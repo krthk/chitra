@@ -20,6 +20,7 @@ bool isCatalogCommand(const QString &command);
 int runCatalogCommand(const QStringList &args);
 int runExport(const QStringList &args);
 int runShow(const QStringList &args);
+int runPropose(const QStringList &args); // clipropose.cpp; 3 when the user cancelled, 4 when --timeout ran out
 int runIndex(const QStringList &args); // returns the worker's exit code when it ran
 
 // What the image index answers, as JSON: the worker's `query` or `text` command with its
@@ -42,6 +43,12 @@ struct Captured {
     QStringList messages; // also still written to stderr
 };
 Captured capture(const QStringList &args);
+
+// The photo ids among the arguments, "-" standing for those on standard input; false when that
+// can't be read.
+bool photoIds(const QStringList &arguments, QStringList *ids);
+// Starts the Chitra window, detached.
+bool startApp(const QStringList &args);
 
 void out(const QString &line);
 void note(const QString &message);                               // stderr

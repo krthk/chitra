@@ -423,6 +423,27 @@
   "Couldn’t create “%1” in iCloud. Nothing was added.": "Couldn’t create “%1” in iCloud. Nothing was added.",
   "Drop to add %Ln items to a new album": { "one": "Drop to add %Ln item to a new album", "other": "Drop to add %Ln items to a new album" },
   "Album name": "Album name",
+  "Another program asks to create this album in iCloud with %Ln items.": {
+    "one": "Another program asks to create this album in iCloud with %Ln item.",
+    "other": "Another program asks to create this album in iCloud with %Ln items."
+  },
+  "%Ln proposed items can’t be added and are left out.": {
+    "one": "%Ln proposed item can’t be added and is left out.",
+    "other": "%Ln proposed items can’t be added and are left out."
+  },
+  "Create Album": "Create Album",
+  "Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.": {
+    "one": "Created “%1”, but iCloud didn’t confirm adding %Ln item. Check the album before trying again.",
+    "other": "Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again."
+  },
+  "Created “%1”, but %Ln items couldn’t be added.": {
+    "one": "Created “%1”, but %Ln item couldn’t be added.",
+    "other": "Created “%1”, but %Ln items couldn’t be added."
+  },
+  "Created “%1” with %Ln items.": {
+    "one": "Created “%1” with %Ln item.",
+    "other": "Created “%1” with %Ln items."
+  },
   "New Album": "New Album",
   "Sample library": "Sample library",
   "Closes the sample library and opens Chitra to sign in": "Closes the sample library and opens Chitra to sign in",

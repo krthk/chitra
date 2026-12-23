@@ -92,6 +92,8 @@ class CloudKitHosts:
         self.relations: list[dict[str, Any]] = []  # CPLContainerRelation changes, for the album relation feed
         self.zone_changes: list[dict[str, Any]] = []  # for the next photo-zone changes/zone, then none
         self.on_lookup = lambda: None  # e.g. an album create lands while a lookup is in flight
+        # serverErrorCodes for the next requests that write this record (by name), then it is taken.
+        self.record_errors: dict[str, list[str]] = {}
         self.modify_answers: list[tuple[int, dict[str, Any]]] = []  # for the next modifies, instead of taking them
         self.assets: dict[str, dict[str, Any]] = {}  # CPLAsset records, by name
         self.lookup_errors: list[str] = []  # serverErrorCodes for the records of the next lookups
@@ -152,7 +154,10 @@ class CloudKitHosts:
             records = []
             for op in body["operations"]:
                 record = {**op["record"], "recordChangeTag": "tag-1"}
-                if record["recordType"] == "CPLAlbum":
+                if self.record_errors.get(record["recordName"]):
+                    record = {"recordName": record["recordName"],
+                              "serverErrorCode": self.record_errors[record["recordName"]].pop(0)}
+                elif record["recordType"] == "CPLAlbum":
                     self.on_album_create()
                     if self.album_create_error:
                         record = {"recordName": record["recordName"], "serverErrorCode": self.album_create_error}
@@ -852,6 +857,218 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual((reply["ok"], reply["code"]), (False, "album_create_failed"))
         self.assertEqual([ep for _, ep, _ in self.hosts.requests], ["/records/modify"])
         self.assertEqual(self.album_titles(), [])
+
+    # album_add: photos already in iCloud join a user album (#436).
+
+    def seed_photos(self, *names: str, zone: str = "PrimarySync", **fields: Any) -> None:
+        rows = []
+        for name in names:
+            row = server_mod._asset_to_row(_FakeAsset(name, f"{name}.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)),
+                                           zone)
+            for key, value in fields.items():
+                setattr(row, key, value)
+            rows.append(row)
+        self.srv.db.upsert_asset_batch(rows)
+
+    def new_album(self) -> str:
+        self.srv._ensure_libraries()
+        album_id = self.create_album("Trip")["album_id"]
+        self.hosts.requests.clear()
+        self.out.seek(0)
+        self.out.truncate()
+        return album_id
+
+    def add(self, album_id: str, *names: str) -> dict[str, Any]:
+        with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
+            self.srv.handle_command({"cmd": "album_add", "id": 4, "album_id": album_id, "asset_ids": list(names)})
+            self.wait_for("album_added")
+        (reply,) = self.events("album_added")
+        return reply
+
+    def members(self, album_id: str) -> list[str]:
+        with self.srv.db._lock:
+            return [r[0] for r in self.srv.db._conn.execute(
+                "SELECT asset_id FROM album_assets WHERE album_id = ? ORDER BY asset_id", (album_id,))]
+
+    def added_requests(self) -> list[list[str]]:
+        return [[op["record"]["recordName"].split("-IN-")[0] for op in body["operations"]]
+                for _, body in self.hosts.sent("/records/modify")]
+
+    def test_photos_join_a_new_album_once_each_with_the_upload_queues_record(self) -> None:
+        self.seed_photos("P1", "P2", "P3")
+        album = self.new_album()
+        reply = self.add(album, "P2", "P1", "P2")
+        self.assertEqual(reply, {"event": "album_added", "id": 4, "album_id": album, "ok": True,
+                                 "added": ["P2", "P1"], "failed": []})
+        ((database, body),) = self.hosts.sent("/records/modify")
+        self.assertEqual((database, body["zoneID"], body["atomic"]), ("private", PERSONAL, False))
+        lib = self.srv._libraries["root"]
+        for sent, name in zip(body["operations"], ("P2", "P1"), strict=True):
+            self.assertEqual(sent, writes_mod.album_relation(lib, name, album).model_dump(mode="json", exclude_none=True))
+        self.assertEqual(self.members(album), ["P1", "P2"])
+        names = [e["event"] for e in _parse_events(self.out)]
+        self.assertLess(names.index("albums_updated"), names.index("album_added"))
+        with self.srv.db._lock:
+            count = self.srv.db._conn.execute("SELECT item_count FROM albums WHERE album_id = ?", (album,)).fetchone()[0]
+        self.assertEqual(count, 2)
+
+    def test_many_photos_go_in_batches(self) -> None:
+        names = [f"P{n:03}" for n in range(250)]
+        self.seed_photos(*names)
+        album = self.new_album()
+        self.assertTrue(self.add(album, *names)["ok"])
+        self.assertEqual([len(sent) for sent in self.added_requests()], [100, 100, 50])
+        self.assertEqual(self.members(album), names)
+
+    def test_only_live_photos_of_the_personal_library_are_sent(self) -> None:
+        self.seed_photos("mine")
+        self.seed_photos("shared-library", zone="SharedSync-A")
+        self.seed_photos("hidden", is_hidden=True)
+        self.seed_photos("deleted", is_deleted=True)
+        self.seed_photos("shared-album", source_id="icloud_shared")
+        album = self.new_album()
+        rest = ["shared-library", "hidden", "deleted", "shared-album", "unknown"]
+        reply = self.add(album, "mine", *rest)
+        self.assertEqual((reply["ok"], reply["code"], reply["added"]), (False, "album_add_failed", ["mine"]))
+        self.assertEqual(reply["failed"], [{"asset_id": name, "code": "not_addable"} for name in rest])
+        self.assertEqual(self.added_requests(), [["mine"]])
+
+    def test_a_refused_photo_leaves_the_others_in_and_only_busy_ones_are_sent_again(self) -> None:
+        self.seed_photos("P1", "P2", "P3", "P4")
+        album = self.new_album()
+        self.hosts.record_errors = {f"P1-IN-{album}": ["BAD_REQUEST"], f"P2-IN-{album}": ["THROTTLED"],
+                                    f"P3-IN-{album}": ["SERVER_RECORD_CHANGED"]}  # P3 was in it already
+        reply = self.add(album, "P1", "P2", "P3", "P4")
+        self.assertEqual((reply["ok"], sorted(reply["added"])), (False, ["P2", "P3", "P4"]))
+        self.assertEqual(reply["failed"], [{"asset_id": "P1", "code": "refused"}])
+        self.assertEqual(self.added_requests(), [["P1", "P2", "P3", "P4"], ["P2"]])
+        self.assertEqual(self.members(album), ["P2", "P3", "P4"])
+
+    def test_a_busy_zone_is_tried_again_a_few_times_only(self) -> None:
+        self.seed_photos("P1")
+        album = self.new_album()
+        for answers, ok in (([BUSY], True), ([BUSY] * 4, False)):
+            with self.subTest(answers=len(answers)):
+                self.hosts.requests.clear()
+                self.out.seek(0)
+                self.out.truncate()
+                self.hosts.modify_answers = list(answers)
+                reply = self.add(album, "P1")
+                self.assertEqual(reply["ok"], ok)
+                self.assertEqual(len(self.added_requests()), 2 if ok else 4)
+                self.assertFalse(self.events("auth_state"))  # busy never ends the session
+
+    def test_a_session_lost_midway_keeps_what_was_added_and_sends_nothing_more(self) -> None:
+        names = [f"P{n:03}" for n in range(250)]
+        self.seed_photos(*names)
+        album = self.new_album()
+        lib = self.srv._libraries["root"]
+        real = lib._client.modify
+
+        def modify(**kwargs: Any) -> Any:
+            if len(self.added_requests()) == 1:
+                self.hosts.failures["records/modify"] = [(401, {"serverErrorCode": "AUTHENTICATION_FAILED"})]
+            return real(**kwargs)
+
+        with patch.object(lib._client, "modify", modify):
+            reply = self.add(album, *names)
+        self.assertEqual((reply["ok"], reply["added"]), (False, names[:100]))
+        self.assertEqual({f["code"] for f in reply["failed"]}, {"not_confirmed"})
+        self.assertEqual([f["asset_id"] for f in reply["failed"]], names[100:])
+        self.assertEqual(self.members(album), names[:100])
+        self.assertNotIn(names[200:], self.added_requests())  # the third batch never left
+        self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
+        self.assertFalse(self.events("capabilities")[-1]["canAlbums"])
+
+    def test_a_photo_missing_from_the_answer_is_not_confirmed_whatever_the_others_got(self) -> None:
+        """iCloud may have taken it, so it is neither sent again nor called refused; the busy one,
+        which iCloud named, is sent again alone. No later batch leaves."""
+        names = [f"P{n:03}" for n in range(1, 151)]
+        self.seed_photos(*names)
+        for busy, silent in (("P001", "P002"), ("P002", "P001")):
+            with self.subTest(busy=busy):
+                album = self.new_album()
+                self.hosts.modify_answers = [(200, {"records": [
+                    {"recordName": f"{name}-IN-{album}", "serverErrorCode": "THROTTLED"} if name == busy else
+                    {"recordName": f"{name}-IN-{album}", "recordType": "CPLContainerRelation", "fields": {},
+                     "recordChangeTag": "tag-1"} for name in names[:100] if name != silent]})]
+                reply = self.add(album, *names)
+                self.assertEqual(self.added_requests(), [names[:100], [busy]])
+                self.assertEqual(sorted(reply["added"]), [n for n in names[:100] if n != silent])
+                self.assertEqual({f["asset_id"]: f["code"] for f in reply["failed"]},
+                                 dict.fromkeys([silent, *names[100:]], "not_confirmed"))
+                self.assertEqual(self.members(album), [n for n in names[:100] if n != silent])
+
+    def test_a_photo_missing_from_a_good_answer_is_not_confirmed(self) -> None:
+        self.seed_photos("P1", "P2")
+        album = self.new_album()
+        self.hosts.modify_answers = [(200, {"records": [
+            {"recordName": f"P1-IN-{album}", "recordType": "CPLContainerRelation", "fields": {}, "recordChangeTag": "t"}]})]
+        reply = self.add(album, "P1", "P2")
+        self.assertEqual((reply["added"], reply["failed"]), (["P1"], [{"asset_id": "P2", "code": "not_confirmed"}]))
+        self.assertEqual(len(self.added_requests()), 1)
+
+    def test_a_photo_whose_deletion_arrives_while_the_user_decides_is_not_sent(self) -> None:
+        self.seed_photos("stays", "counting", "held")
+        album = self.new_album()
+        with self.srv.db._write() as cur:  # a sync still counting (0), and the mass-delete guard (1)
+            cur.executemany("INSERT INTO pending_deletions (source_id, asset_id, held) VALUES ('icloud', ?, ?)",
+                            [("counting", 0), ("held", 1)])
+        reply = self.add(album, "counting", "stays", "held")
+        self.assertEqual(self.added_requests(), [["stays"]])
+        self.assertEqual(reply["failed"], [{"asset_id": "counting", "code": "not_addable"},
+                                           {"asset_id": "held", "code": "not_addable"}])
+
+    def test_libraries_that_did_not_open_are_announced_once_the_try_is_over(self) -> None:
+        self.assertEqual(self.events("libraries_failed"), [])
+        self.hosts.zones_list_failing = {"private"}
+        try:
+            self.srv._ensure_libraries()
+        except Exception:
+            pass
+        self.assertEqual(len(self.events("libraries_failed")), 1)
+        self.hosts.zones_list_failing = set()
+        self.srv._ensure_libraries(force_refresh=True)
+        self.assertEqual(len(self.events("libraries_failed")), 1)
+        self.assertTrue(self.events("capabilities")[-1]["canAlbums"])
+
+    def test_an_unclear_failure_is_not_sent_again(self) -> None:
+        self.seed_photos("P1")
+        album = self.new_album()
+        lib = self.srv._libraries["root"]
+        sent: list[int] = []
+
+        def timeout(**kwargs: Any) -> Any:
+            sent.append(1)
+            raise server_mod.requests.Timeout("read timed out")
+
+        with patch.object(lib._client, "modify", timeout):
+            reply = self.add(album, "P1")
+        self.assertEqual((sent, reply["added"]), ([1], []))
+        self.assertEqual(reply["failed"], [{"asset_id": "P1", "code": "not_confirmed"}])
+        self.assertEqual(self.members(album), [])
+
+    def test_adding_photos_is_refused_without_a_request(self) -> None:
+        self.seed_photos("P1")
+        album = self.new_album()
+        with self.srv.db._lock:
+            self.srv.db._conn.execute("INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES"
+                                      " ('icloud_shared', 'THEIRS', '', 'shared', 'Family')")
+            self.srv.db._conn.commit()
+        ready = self.srv._auth_ready
+        for command, code in (({"album_id": album, "asset_ids": []}, "invalid_request"),
+                              ({"album_id": album, "asset_ids": ["P"] * 501}, "invalid_request"),
+                              ({"album_id": album, "asset_ids": [1]}, "invalid_request"),
+                              ({"asset_ids": ["P1"]}, "invalid_request"),
+                              ({"album_id": "THEIRS", "asset_ids": ["P1"]}, "album_unavailable"),
+                              ({"album_id": album, "asset_ids": ["P1"]}, "writes_unavailable")):
+            with self.subTest(code=code, command=str(command)[:60]):
+                if code == "writes_unavailable":
+                    ready.clear()  # signed out
+                self.srv.handle_command({"cmd": "album_add", "id": 9, **command})
+                reply = self.events("album_added")[-1]
+                self.assertEqual((reply["ok"], reply["code"], reply["added"], reply["failed"]), (False, code, [], []))
+        self.assertEqual(self.hosts.requests, [])
 
     def upload_into(self, album_id: str, asset_id: str) -> dict[str, Any]:
         """Drop one file on the album; the queue's answer. Only the upload itself is stood in for."""

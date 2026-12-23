@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include "albumproposal.h"
 #include "catalogquery.h"
 #include "clicatalog.h"
 
@@ -66,7 +67,7 @@ struct Params {
 };
 
 struct Tool {
-    const char *name; // also the command's
+    const char *name; // also the command's, with a space for each "_": propose_album is `propose album`
     const char *title;
     const char *description;
     Params params;
@@ -136,6 +137,14 @@ constexpr Param kExport[] = {
     {"timeout", Type::Integer, "Give up when no download has finished for this many seconds. Default 300.",
      nullptr, 1, 86400},
 };
+constexpr Param kProposeAlbum[] = {
+    {"title", Type::String, "Title of the new album, at most 255 characters. The user sees it as given.",
+     nullptr, 0, 0, true, true},
+    {"ids", Type::Strings, "Ids from search, in the order to add them.", nullptr, 1,
+     chitra::AlbumProposal::kMaxPhotos, true, true},
+    {"timeout", Type::Integer, "How many seconds to wait for the outcome. Default 240.", nullptr, 1, 3600,
+     false, false, "240"},
+};
 constexpr Param kShow[] = {{"id", Type::String, "Id from search.", nullptr, 0, 0, true, true}};
 
 // A command that prints JSON becomes a tool with a line here.
@@ -186,6 +195,17 @@ const Tool kTools[] = {
      "Show a photo in Chitra",
       "Open one photo in the Chitra window on the user's screen, starting Chitra if needed.",
      kShow, {}, /*libraryData=*/false, /*json=*/false, /*readOnly=*/false},
+    {"propose_album",
+     "Propose an album",
+     "Ask the user, in the Chitra window on their screen, to confirm creating an iCloud album "
+     "with these photos. Nothing is created unless they confirm. The title is shown to the user "
+     "as given. Waits for their answer; tell them to look at Chitra. \"outcome\" is created, "
+     "cancelled, failed, unavailable (see \"message\") or unanswered: the time ran out while the "
+     "question was still open in Chitra, where they can still answer it, or while the album was "
+     "being created. Don't propose it again then; the albums tool shows whether it exists. "
+     "Photos that weren't added, or that iCloud didn't confirm, are in \"skipped\". Adding to "
+     "an existing album isn't possible.",
+     kProposeAlbum, {}, /*libraryData=*/false, /*json=*/true, /*readOnly=*/false},
 };
 
 QList<Param> paramsOf(const Tool &tool) {
@@ -241,8 +261,9 @@ QJsonObject toolList() {
             {QStringLiteral("annotations"),
              QJsonObject{{QStringLiteral("readOnlyHint"), tool.readOnly},
                          {QStringLiteral("destructiveHint"), tool.destructive},
-                         // The two that act outside the catalog: export can make the app
-                         // download from iCloud, show starts the app, which syncs.
+                         // Those that act outside the catalog: export can make the app download
+                         // from iCloud, show starts the app, which syncs, and propose_album can
+                         // end in an album in iCloud.
                          {QStringLiteral("openWorldHint"), !tool.readOnly}}},
         });
     }
@@ -252,7 +273,7 @@ QJsonObject toolList() {
 // The command line that does what the arguments ask, or an error for the agent. The
 // command checks the values themselves (dates, ranges, names).
 bool commandLine(const Tool &tool, const QJsonObject &arguments, QStringList *args, QString *error) {
-    *args = {QStringLiteral("chitra"), QLatin1String(tool.name)};
+    *args = QStringList{QStringLiteral("chitra")} + QString::fromLatin1(tool.name).split(QLatin1Char('_'));
     if (tool.json)
         *args << QStringLiteral("--json");
     QStringList positional;
@@ -321,8 +342,9 @@ bool commandLine(const Tool &tool, const QJsonObject &arguments, QStringList *ar
         for (const QString &text : std::as_const(values)) {
             if (param.positional) {
                 // `export -` reads ids from standard input, which is the protocol's here.
-                if (text == QLatin1String("-") || text.isEmpty())
-                    return wrong(QStringLiteral("ids from search"));
+                const bool ids = param.type == Type::Strings;
+                if (text.isEmpty() || (ids && text == QLatin1String("-")))
+                    return wrong(ids ? QStringLiteral("ids from search") : QStringLiteral("some text"));
                 positional << text;
             } else {
                 *args << option + QLatin1Char('=') + text;
@@ -496,8 +518,8 @@ private:
     bool m_failed = false;
 };
 
-// Codex starts servers with a bare environment, without which `show` and `export`'s
-// downloads can't reach the desktop session.
+// Codex starts servers with a bare environment, without which `show`, `propose album` and
+// `export`'s downloads can't reach the desktop session.
 void adoptSessionEnvironment() {
     QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
     if (runtime.isEmpty()) {

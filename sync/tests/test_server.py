@@ -2764,10 +2764,10 @@ class SyncProtocolV2Tests(unittest.TestCase):
             thread.join(timeout=10)
             self.assertFalse(thread.is_alive())
 
-    def test_hello_announces_v9_and_a_baseline_with_everything_off(self) -> None:
+    def test_hello_announces_its_version_and_a_baseline_with_everything_off(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         events = _parse_events(self.out)
-        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 12, "ok": True,
+        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 13, "ok": True,
                                      "video_streaming": True})
         # Not signed in yet: nothing may be offered, whatever the switch says.
         self.assertEqual(events[1], self._all(False))
@@ -2812,6 +2812,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
             self._resume()
         self.assertEqual(self._events("auth_state")[-1]["state"], "authenticated")
         self.assertFalse(self._last_caps()["canAlbums"])
+        self.assertEqual(_parse_events(self.out)[-1], {"event": "libraries_failed"})
 
     def _discovery_that_waits(self, result: Any = None) -> tuple[threading.Event, threading.Event, list[Any]]:
         """A _discover_libraries that holds until released: (started, release, calls)."""

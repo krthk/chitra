@@ -1488,7 +1488,7 @@ for line in sys.stdin:
     with log.open('a') as out:
         out.write(cmd + (' remove' if msg.get('remove_library') else '') + '\n')
     if cmd == 'hello':
-        emit('hello', id=msg.get('id'), ok=True, protocol=12)
+        emit('hello', id=msg.get('id'), ok=True, protocol=13)
     elif cmd == 'auth_resume':
         auth('@STATE@', 'qa@example.com')
     elif cmd == 'sign_out' and msg.get('remove_library'):
@@ -5641,6 +5641,260 @@ for line in sys.stdin:
         QString created;
         QTRY_VERIFY(!(created = createdAlbum()).isEmpty());
         QCOMPARE(uploads().last().value("album_id").toString(), created);
+    }
+
+    // #436: the sheet an album proposal opens. Its photos are the proposed ones, drawn; keys and
+    // mouse answer it; the grid gets the focus back.
+    void albumProposalSheet_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("dark-en") << "en" << false << QSize(1280, 800);
+        QTest::newRow("light-ar-minimum") << "ar" << true << QSize(720, 480);
+        QTest::newRow("dark-ru-minimum") << "ru" << false << QSize(720, 480);
+    }
+    void albumProposalSheet() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QFETCH(QSize, size);
+        QStringList outcomes; // outlives ui, whose backend answers an open proposal as it goes
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        const QString script = ui.dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        // 40 photos, each its own colour.
+        const auto colorOf = [](int i) { return QColor::fromHsv(i * 9, 200, 220); };
+        QVERIFY(ui.init("album-proposal-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
+                        [&](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                return false;
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            QVector<chitra::LightAsset> photos;
+            for (int i = 0; i < 40; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QStringLiteral("p%1").arg(i);
+                a.filename = a.assetId + ".HEIC";
+                a.thumbChecksum = "proposal-" + a.assetId;
+                a.localDay = 20261115;
+                a.captureEpochMs = 1794744000000LL - i * 1000;
+                a.width = 96;
+                a.height = 72;
+                QImage image(96, 72, QImage::Format_RGB32);
+                image.fill(colorOf(i));
+                QByteArray png;
+                QBuffer buffer(&png);
+                if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG")
+                    || cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", png).isEmpty())
+                    return false;
+                photos.push_back(a);
+            }
+            return fixtures::seedAssets(db, "icloud", photos);
+        }, script, true));
+        ui.window->resize(size);
+        QTRY_COMPARE(ui.root->size().toSize(), size);
+        QTRY_VERIFY(ui.backend->canAlbums());
+        QTRY_COMPARE(ui.backend->totalCount(), 40);
+        const auto commands = [&] {
+            QStringList out;
+            for (const QByteArray &line : fixtures::readFile(ui.dir.filePath("upload.commands")).split('\n'))
+                if (const QJsonObject o = QJsonDocument::fromJson(line).object(); !o.isEmpty())
+                    out << o.value("cmd").toString();
+            return out;
+        };
+        const auto propose = [&](const QString &title, const QStringList &ids) {
+            ui.backend->albumProposal()->propose(title, ids, {}, [&](const QString &json) {
+                outcomes << QJsonDocument::fromJson(json.toUtf8()).object().value("outcome").toString();
+            });
+        };
+        auto *dialog = ui.window->findChild<QObject *>("albumProposalDialog");
+        auto *loader = dialog ? qvariant_cast<QQuickItem *>(dialog->property("contentItem")) : nullptr;
+        QVERIFY(loader && !loader->property("active").toBool()); // costs nothing until asked
+        ui.root->forceActiveFocus();
+        QTRY_VERIFY(ui.visibleTile("icloud|p0"));
+        click(ui.window, ui.visibleTile("icloud|p0"));
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+        const int focused = ui.backend->focusedIndex();
+
+        // A long title and one photo that can't be added, so every line shows.
+        QStringList ids{"nope"};
+        for (int i = 39; i >= 0; --i)
+            ids << QStringLiteral("p%1").arg(i);
+        const QString title = QStringLiteral("<b>Peaks</b> ") + QString("long title ").repeated(22).trimmed();
+        QVERIFY(title.size() > 200 && title.size() <= chitra::AlbumProposal::kMaxTitleLength);
+        propose(title, ids);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *photos = named(ui.root, "albumProposalPhotos");
+        QVERIFY(photos && photos->hasActiveFocus()); // not a button: typing can't answer it
+        QCOMPARE(photos->property("count").toInt(), 40);
+        auto *titleLabel = named(ui.root, "albumProposalTitle");
+        QCOMPARE(titleLabel->property("text").toString(), title);
+        QCOMPARE(titleLabel->property("textFormat").toInt(), int(Qt::PlainText));
+        QTRY_VERIFY(!titleLabel->property("truncated").toBool()); // once laid out
+        QVERIFY(named(ui.root, "albumProposalLeftOut")->isVisible());
+        QVERIFY(!named(ui.root, "albumProposalBlocked")->isVisible());
+        settle(ui.window);
+
+        // Everything is inside the dialog, and the dialog inside the window.
+        const auto sceneRect = [](QQuickItem *item) { return item->mapRectToScene(QRectF(0, 0, item->width(), item->height())); };
+        const QRectF frame = sceneRect(qvariant_cast<QQuickItem *>(dialog->property("background")));
+        QVERIFY(QRectF(QPointF(), QSizeF(size)).contains(frame));
+        QRectF above;
+        for (const char *name : {"albumProposalTitle", "albumProposalText", "albumProposalPhotos", "albumProposalLeftOut",
+                                 "albumProposalCreateButton"}) {
+            const QRectF rect = sceneRect(named(ui.root, name));
+            QVERIFY2(frame.contains(rect) && rect.height() > 10, name);
+            QVERIFY2(above.isNull() || rect.top() >= above.bottom() - 0.5, name);
+            above = rect;
+        }
+        auto *cancelButton = named(ui.root, "albumProposalCancelButton");
+        auto *createButton = named(ui.root, "albumProposalCreateButton");
+        QVERIFY(frame.contains(sceneRect(cancelButton)));
+        QCOMPARE(sceneRect(cancelButton).center().x() > sceneRect(createButton).center().x(), language == "ar");
+
+        // The first tiles show the first proposed photos: by identity and by pixels.
+        for (int i = 0; i < 4; ++i) {
+            auto *tile = named(ui.root, QStringLiteral("albumProposalPhoto_%1").arg(i));
+            QVERIFY(tile);
+            QCOMPARE(mapProperty(tile, "modelData").value("key").toString(), QStringLiteral("icloud|p%1").arg(39 - i));
+            auto *thumb = named(tile, "albumProposalThumbnail");
+            QTRY_COMPARE(thumb->property("status").toInt(), 1);
+            const auto drawn = [&] {
+                const QImage shot = ui.window->grabWindow();
+                const QPointF at = tile->mapToScene(QPointF(tile->width() / 2, 12));
+                const QColor pixel = shot.pixelColor((at * shot.devicePixelRatio()).toPoint()), want = colorOf(39 - i);
+                return qAbs(pixel.red() - want.red()) < 6 && qAbs(pixel.green() - want.green()) < 6
+                    && qAbs(pixel.blue() - want.blue()) < 6;
+            };
+            QTRY_VERIFY(drawn());
+        }
+        const QPointF first = named(ui.root, "albumProposalPhoto_0")->mapToScene(QPointF());
+        QCOMPARE(named(ui.root, "albumProposalPhoto_1")->mapToScene(QPointF()).x() < first.x(), language == "ar");
+        QVERIFY(ui.snapshot("open"));
+
+        // Return, and the grid's own keys, do nothing here. Arrows and the wheel look through the photos.
+        pressKey(ui.window, Qt::Key_Return);
+        pressChar(ui.window, 'F');
+        pressKey(ui.window, Qt::Key_Down);
+        QVERIFY(photos->property("currentIndex").toInt() > 0);
+        QVERIFY(dialog->property("opened").toBool() && !ui.backend->viewerOpen());
+        const QPointF middle = photos->mapToScene(QPointF(photos->width() / 2, photos->height() / 2));
+        QWheelEvent wheel(middle, middle, QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(ui.window, &wheel);
+        QTRY_VERIFY(photos->property("contentY").toReal() > 0);
+
+        // Escape: cancelled, nothing sent, the grid as it was.
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(outcomes, QStringList{"cancelled"});
+        QTRY_VERIFY(!loader->property("active").toBool());
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+        QCOMPARE(ui.backend->focusedIndex(), focused);
+
+        // Cancel by mouse.
+        propose("Peaks", {"p1"});
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        click(ui.window, named(ui.root, "albumProposalCancelButton"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(outcomes, (QStringList{"cancelled", "cancelled"}));
+        QVERIFY(commands().isEmpty());
+
+        // Tab, Tab, Return: created, with its photos in the sidebar, and no view change.
+        propose("Peaks", {"p1", "p2"});
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(ui.snapshot("short"));
+        pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(named(ui.root, "albumProposalCancelButton")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(named(ui.root, "albumProposalCreateButton")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QTRY_COMPARE(outcomes.size(), 3);
+        QCOMPARE(outcomes.last(), QString("created"));
+        QCOMPARE(commands(), (QStringList{"album_create", "album_add"}));
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 1);
+        QTRY_COMPARE(ui.backend->userAlbums().first().toMap().value("itemCount").toInt(), 2);
+        QTRY_VERIFY(named(ui.root, "userAlbum_0") && named(ui.root, "userAlbum_0")->isVisible());
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+
+        // The libraries close while it asks: Create turns off until they are back, and the sheet
+        // says why. When they can't be opened it goes away, and gives the keys back.
+        propose("Peaks", {"p1"});
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(named(ui.root, "albumProposalCreateButton")->isEnabled());
+        const auto setMode = [&](const QByteArray &mode) {
+            QFile file(ui.dir.filePath("upload.mode"));
+            return file.open(QIODevice::WriteOnly) && file.write(mode) == mode.size();
+        };
+        QVERIFY(setMode("libraries_closed"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(!ui.backend->canAlbums());
+        QTRY_VERIFY(!named(ui.root, "albumProposalCreateButton")->isEnabled());
+        QVERIFY(named(ui.root, "albumProposalBlocked")->isVisible());
+        QVERIFY(ui.snapshot("blocked"));
+        QVERIFY(setMode("libraries_fail"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(outcomes.last(), QString("unavailable"));
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+        QCOMPARE(commands().size(), 2);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Nothing in a title may displace the photos or the buttons, at the smallest window.
+    void albumProposalTitleCannotDisplaceTheButtons() {
+        UiHarness ui;
+        const QString script = ui.dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        QVERIFY(ui.init("album-proposal-title", "en", false, [](const QString &dataDir, const QString &) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                return false;
+            QVector<chitra::LightAsset> photos;
+            for (int i = 0; i < 12; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QStringLiteral("p%1").arg(i);
+                a.localDay = 20261115;
+                a.captureEpochMs = 1794744000000LL - i * 1000;
+                a.width = a.height = 96;
+                photos.push_back(a);
+            }
+            return fixtures::seedAssets(db, "icloud", photos);
+        }, script, true));
+        ui.window->resize(720, 480);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+        QTRY_VERIFY(ui.backend->canAlbums());
+        auto *dialog = ui.window->findChild<QObject *>("albumProposalDialog");
+        QStringList ids{"nope"};
+        for (int i = 0; i < 12; ++i)
+            ids << QStringLiteral("p%1").arg(i);
+        // As wide as 255 characters get.
+        ui.backend->albumProposal()->propose(QString(255, QChar(0x9F98)), ids, {}, [](const QString &) {});
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        settle(ui.window);
+        const auto sceneRect = [](QQuickItem *item) { return item->mapRectToScene(QRectF(0, 0, item->width(), item->height())); };
+        const QRectF frame = sceneRect(qvariant_cast<QQuickItem *>(dialog->property("background")));
+        QVERIFY(QRectF(0, 0, 720, 480).contains(frame));
+        auto *title = named(ui.root, "albumProposalTitle");
+        QVERIFY2(title->property("lineCount").toInt() <= 4, qPrintable(QString::number(title->property("lineCount").toInt())));
+        QRectF above;
+        for (const char *name : {"albumProposalTitle", "albumProposalText", "albumProposalPhotos", "albumProposalLeftOut",
+                                 "albumProposalCreateButton"}) {
+            const QRectF rect = sceneRect(named(ui.root, name));
+            QVERIFY2(frame.contains(rect) && rect.height() > 10, name);
+            QVERIFY2(above.isNull() || rect.top() >= above.bottom() - 0.5, name);
+            above = rect;
+        }
+        QVERIFY(sceneRect(named(ui.root, "albumProposalPhotos")).height() >= 59);
+        QVERIFY(ui.snapshot("open"));
+        ui.backend->albumProposal()->cancel();
     }
 
     void uploadDropWithWritesOffSaysWhyAndSendsNothing() {
@@ -14599,7 +14853,7 @@ for line in sys.stdin:
         audit("context menu");
         pressKey(ui.window, Qt::Key_Escape);
         for (const char *popupName : {"help", "debugDialog", "preferencesDialog", "aboutDialog", "signOutDialog", "applicationMenu", "signInDialog",
-                                       "twoFactorDialog", "accountDialog", "uploadConfirmDialog", "deleteDialog"}) {
+                                       "twoFactorDialog", "accountDialog", "uploadConfirmDialog", "albumProposalDialog", "deleteDialog"}) {
             auto *popup = ui.window->findChild<QObject *>(popupName);
             QVERIFY2(popup, popupName);
             QMetaObject::invokeMethod(popup, "open");

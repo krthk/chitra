@@ -235,6 +235,35 @@ Downloads downloadFiles(const QVector<CachedFile> &wanted, CacheTier tier, int t
     return result;
 }
 
+bool photoIds(const QStringList &arguments, QStringList *ids) {
+    for (const QString &argument : arguments) {
+        if (argument != QLatin1String("-")) {
+            *ids << argument;
+            continue;
+        }
+        QFile input;
+        if (!input.open(stdin, QIODevice::ReadOnly))
+            return false;
+        for (const QByteArray &line : input.readAll().split('\n')) {
+            if (const QString id = QString::fromUtf8(line).trimmed(); !id.isEmpty())
+                *ids << id;
+        }
+    }
+    ids->removeDuplicates();
+    return true;
+}
+
+bool startApp(const QStringList &args) {
+    QProcess app;
+    app.setProgram(QCoreApplication::applicationFilePath());
+    app.setArguments(args);
+    // Not this command's streams: a script reading them would wait until the window closes.
+    app.setStandardInputFile(QProcess::nullDevice());
+    app.setStandardOutputFile(QProcess::nullDevice());
+    app.setStandardErrorFile(QProcess::nullDevice());
+    return app.startDetached();
+}
+
 int runExport(const QStringList &args) {
     const QString command = QStringLiteral("export");
     QCommandLineParser parser;
@@ -266,20 +295,8 @@ int runExport(const QStringList &args) {
     }
 
     QStringList ids;
-    for (const QString &argument : parser.positionalArguments()) {
-        if (argument != QLatin1String("-")) {
-            ids << argument;
-            continue;
-        }
-        QFile input;
-        if (!input.open(stdin, QIODevice::ReadOnly))
-            return runtimeError(QStringLiteral("could not read standard input"));
-        for (const QByteArray &line : input.readAll().split('\n')) {
-            if (const QString id = QString::fromUtf8(line).trimmed(); !id.isEmpty())
-                ids << id;
-        }
-    }
-    ids.removeDuplicates();
+    if (!photoIds(parser.positionalArguments(), &ids))
+        return runtimeError(QStringLiteral("could not read standard input"));
     if (parser.positionalArguments().isEmpty())
         return usageError(command, QStringLiteral("give at least one photo id, or - to read them from standard input"));
     if (parser.value(QStringLiteral("to")).isEmpty())
@@ -408,15 +425,8 @@ int runShow(const QStringList &args) {
             return 0;
         return runtimeError(QStringLiteral("Chitra is running but didn't answer"));
     }
-    QProcess app;
-    app.setProgram(QCoreApplication::applicationFilePath());
-    app.setArguments({uri});
-    // Not this command's streams: a script reading them would wait until the window closes.
-    app.setStandardInputFile(QProcess::nullDevice());
-    app.setStandardOutputFile(QProcess::nullDevice());
-    app.setStandardErrorFile(QProcess::nullDevice());
-    if (!app.startDetached())
-        return runtimeError(QStringLiteral("could not start %1").arg(app.program()));
+    if (!startApp({uri}))
+        return runtimeError(QStringLiteral("could not start %1").arg(QCoreApplication::applicationFilePath()));
     return 0;
 }
 

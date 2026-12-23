@@ -543,6 +543,27 @@
     "other": "Loslassen, um %Ln Objekte zu einem neuen Album hinzuzufügen"
   },
   "Album name": "Albumname",
+  "Another program asks to create this album in iCloud with %Ln items.": {
+    "one": "Ein anderes Programm möchte dieses Album mit %Ln Objekt in iCloud erstellen.",
+    "other": "Ein anderes Programm möchte dieses Album mit %Ln Objekten in iCloud erstellen."
+  },
+  "%Ln proposed items can’t be added and are left out.": {
+    "one": "%Ln vorgeschlagenes Objekt kann nicht hinzugefügt werden und wird ausgelassen.",
+    "other": "%Ln vorgeschlagene Objekte können nicht hinzugefügt werden und werden ausgelassen."
+  },
+  "Create Album": "Album erstellen",
+  "Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.": {
+    "one": "„%1“ wurde erstellt, aber iCloud hat das Hinzufügen von %Ln Objekt nicht bestätigt. Prüfe das Album, bevor du es erneut versuchst.",
+    "other": "„%1“ wurde erstellt, aber iCloud hat das Hinzufügen von %Ln Objekten nicht bestätigt. Prüfe das Album, bevor du es erneut versuchst."
+  },
+  "Created “%1”, but %Ln items couldn’t be added.": {
+    "one": "„%1“ wurde erstellt, aber %Ln Objekt konnte nicht hinzugefügt werden.",
+    "other": "„%1“ wurde erstellt, aber %Ln Objekte konnten nicht hinzugefügt werden."
+  },
+  "Created “%1” with %Ln items.": {
+    "one": "„%1“ wurde mit %Ln Objekt erstellt.",
+    "other": "„%1“ wurde mit %Ln Objekten erstellt."
+  },
   "New Album": "Neues Album",
   "Sample library": "Beispielmediathek",
   "Closes the sample library and opens Chitra to sign in": "Schließt die Beispielmediathek und öffnet Chitra zum Anmelden",

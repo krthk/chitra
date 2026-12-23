@@ -426,6 +426,22 @@
   "Couldn’t create “%1” in iCloud. Nothing was added.": "iCloud에 “%1” 앨범을 생성할 수 없습니다. 추가된 항목이 없습니다.",
   "Drop to add %Ln items to a new album": { "other": "놓아서 %Ln개 항목을 새 앨범에 추가" },
   "Album name": "앨범 이름",
+  "Another program asks to create this album in iCloud with %Ln items.": {
+    "other": "다른 프로그램이 %Ln개 항목으로 이 앨범을 iCloud에 생성하려고 합니다."
+  },
+  "%Ln proposed items can’t be added and are left out.": {
+    "other": "제안된 %Ln개 항목은 추가할 수 없어 제외됩니다."
+  },
+  "Create Album": "앨범 생성",
+  "Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.": {
+    "other": "“%1” 앨범을 생성했지만 iCloud에서 %Ln개 항목의 추가를 확인하지 못했습니다. 다시 시도하기 전에 앨범을 확인하세요."
+  },
+  "Created “%1”, but %Ln items couldn’t be added.": {
+    "other": "“%1” 앨범을 생성했지만 %Ln개 항목을 추가할 수 없습니다."
+  },
+  "Created “%1” with %Ln items.": {
+    "other": "%Ln개 항목으로 “%1” 앨범을 생성했습니다."
+  },
   "New Album": "새 앨범",
   "Sample library": "샘플 보관함",
   "Closes the sample library and opens Chitra to sign in": "샘플 보관함을 닫고 로그인 화면을 엽니다",

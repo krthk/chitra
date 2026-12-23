@@ -432,6 +432,32 @@
   "Couldn’t create “%1” in iCloud. Nothing was added.": "No se pudo crear “%1” en iCloud. No se añadió nada.",
   "Drop to add %Ln items to a new album": { "one": "Suelta para añadir %Ln elemento a un álbum nuevo", "many": "Suelta para añadir %Ln de elementos a un álbum nuevo", "other": "Suelta para añadir %Ln elementos a un álbum nuevo" },
   "Album name": "Nombre del álbum",
+  "Another program asks to create this album in iCloud with %Ln items.": {
+    "one": "Otro programa pide crear este álbum en iCloud con %Ln elemento.",
+    "many": "Otro programa pide crear este álbum en iCloud con %Ln de elementos.",
+    "other": "Otro programa pide crear este álbum en iCloud con %Ln elementos."
+  },
+  "%Ln proposed items can’t be added and are left out.": {
+    "one": "%Ln elemento propuesto no se puede añadir y se omite.",
+    "many": "%Ln de elementos propuestos no se pueden añadir y se omiten.",
+    "other": "%Ln elementos propuestos no se pueden añadir y se omiten."
+  },
+  "Create Album": "Crear álbum",
+  "Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.": {
+    "one": "Se creó “%1”, pero iCloud no confirmó que se añadiera %Ln elemento. Revisa el álbum antes de volver a intentarlo.",
+    "many": "Se creó “%1”, pero iCloud no confirmó que se añadieran %Ln de elementos. Revisa el álbum antes de volver a intentarlo.",
+    "other": "Se creó “%1”, pero iCloud no confirmó que se añadieran %Ln elementos. Revisa el álbum antes de volver a intentarlo."
+  },
+  "Created “%1”, but %Ln items couldn’t be added.": {
+    "one": "Se creó “%1”, pero no se pudo añadir %Ln elemento.",
+    "many": "Se creó “%1”, pero no se pudieron añadir %Ln de elementos.",
+    "other": "Se creó “%1”, pero no se pudieron añadir %Ln elementos."
+  },
+  "Created “%1” with %Ln items.": {
+    "one": "Se creó “%1” con %Ln elemento.",
+    "many": "Se creó “%1” con %Ln de elementos.",
+    "other": "Se creó “%1” con %Ln elementos."
+  },
   "New Album": "Álbum nuevo",
   "Sample library": "Fototeca de muestra",
   "Closes the sample library and opens Chitra to sign in": "Cierra la fototeca de muestra y abre Chitra para iniciar sesión",

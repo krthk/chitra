@@ -81,6 +81,8 @@ VIEW_PRESETS: dict[str, dict] = {
     # Popups no key opens: "open" is the objectName.
     "icloud-menu": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "syncDetailsPopup"},
     "sign-out": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "signOutDialog"},
+    # The sheet `chitra propose album` opens, for this many of the newest photos.
+    "proposal": {"keys": "", "delay_ms": 2000, "info_open": False, "proposal": 28},
 }
 
 # Days until iCloud removes each showcase photo in Recently Deleted; None is a photo iCloud
@@ -325,12 +327,12 @@ for line in sys.stdin:
     cmd = message.get("cmd")
     if cmd == "hello":
         can_write = message.get("icloud_writes") is True
-        emit({{"event": "hello", "id": message["id"], "protocol": 12, "ok": True}})
+        emit({{"event": "hello", "id": message["id"], "protocol": 13, "ok": True}})
         announce_held()
     elif cmd == "auth_resume":
         emit({{"event": "auth_state", "state": auth_state, "apple_id": "you@example.com"}})
         allowed = can_write and auth_state == "authenticated"
-        emit({{"event": "capabilities", "canFavorite": allowed, "canDelete": allowed}})
+        emit({{"event": "capabilities", "canFavorite": allowed, "canDelete": allowed, "canAlbums": allowed}})
     elif cmd in ("sync", "sync_start"):
         if auth_state == "authenticated":
             emit({{"event": "sync_progress", "zone": "PrimarySync", "synced": 0, "total": 0, "phase": "idle"}})
@@ -792,6 +794,18 @@ def ensure_binary(root: Path) -> Path:
     return build_dir / "chitra"
 
 
+def launch_command(root: Path, binary: Path, session: Path, *, proposal: int = 0) -> list[str]:
+    """How a shot starts the app: directly, or through `chitra propose album` on a private bus."""
+    if not proposal:
+        return [str(binary)]
+    with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as db:
+        ids = [row[0] for row in db.execute(
+            "SELECT asset_id FROM assets WHERE source_id='icloud' AND is_hidden=0 AND is_deleted=0 "
+            "ORDER BY capture_epoch_ms DESC LIMIT ?", (proposal,))]
+    return ["dbus-run-session", "--config-file", str(root / "tests/session-bus.conf"), "--",
+            str(binary), "propose", "album", "Golden Hour", *ids]
+
+
 def capture_shot(
     root: Path,
     binary: Path,
@@ -829,8 +843,11 @@ def capture_shot(
             env["CHITRA_LOOK_VIEW"] = preset["view"]
         if preset.get("open"):
             env["CHITRA_LOOK_OPEN"] = preset["open"]
-        proc = subprocess.run([str(binary)], env=env, capture_output=True, text=True, timeout=45)
-        if proc.returncode != 0:
+        proposal = preset.get("proposal", 0)
+        proc = subprocess.run(launch_command(root, binary, session, proposal=proposal),
+                              env=env, capture_output=True, text=True, timeout=45)
+        # The app quits with the proposal unanswered, which the command reports as cancelled (3).
+        if proc.returncode != (3 if proposal else 0):
             raise RuntimeError(f"chitra exited {proc.returncode}:\n{proc.stderr}")
         for bad in ("qrc:/Main.qml:", "TypeError:", "ReferenceError:"):
             if bad in proc.stderr:

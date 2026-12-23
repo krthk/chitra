@@ -193,6 +193,21 @@ class ShowcaseTests(unittest.TestCase):
             display_bytes = (session / "cache/chitra" / display_rel).read_bytes()
             self.assertTrue(display_bytes.startswith(b"\xff\xd8\xff\xe1"))
 
+    def test_the_proposal_preset_proposes_photos_of_the_showcase_on_a_private_bus(self):
+        showcase = load_showcase()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_hermetic_root(Path(tmp) / "repo")
+            session = Path(tmp) / "session"
+            showcase.build_showcase_profile(root, session)
+            self.assertEqual(showcase.launch_command(root, Path("chitra"), session), ["chitra"])
+            command = showcase.launch_command(root, Path("chitra"), session, proposal=2)
+            self.assertEqual(command[0], "dbus-run-session")
+            self.assertEqual(command[4:8], ["chitra", "propose", "album", "Golden Hour"])
+            with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as db:
+                known = {row[0] for row in db.execute("SELECT asset_id FROM assets")}
+            self.assertEqual(len(command[8:]), 2)
+            self.assertLessEqual(set(command[8:]), known)
+
     def test_the_deleted_preset_moves_photos_to_recently_deleted_and_no_other_does(self):
         showcase = load_showcase()
         self.assertEqual(showcase.VIEW_PRESETS["deleted"]["view"], "deleted")

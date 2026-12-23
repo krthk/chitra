@@ -1475,6 +1475,47 @@ QStringList cliGroups(const QJsonObject &result) {
 
 } // namespace
 
+// A backend whose sidecar is upload_sidecar.py, with photos P1 and P2 to propose.
+struct ProposalRig {
+    QTemporaryDir dir;
+    chitra::Backend::Options opts;
+    std::unique_ptr<chitra::Backend> backend;
+    QList<QJsonObject> answers;
+
+    bool start(const QByteArray &mode) {
+        opts = backendOptions(dir);
+        if (!QDir().mkpath(opts.dataDir))
+            return false;
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db"), script = dir.filePath("upload.py");
+        {
+            chitra::CatalogDb db(dbPath);
+            if (!db.open())
+                return false;
+        }
+        qputenv("CHITRA_TEST_SYNC_SRC",
+                QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        if (!execSql(dbPath, "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos');"
+                             "INSERT INTO assets (source_id, asset_id, master_id, zone_name, capture_epoch_ms, local_day)"
+                             " VALUES ('icloud', 'P1', 'P1', 'PrimarySync', 1757678400000, 20250912),"
+                             " ('icloud', 'P2', 'P2', 'PrimarySync', 1757678300000, 20250912);")
+            || !QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script)
+            || !QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)
+            || !writeConfig(opts, "[icloud]\nwrites = true\n") || !setMode(mode))
+            return false;
+        backend = std::make_unique<chitra::Backend>(opts, new FakeFilePicker);
+        return true;
+    }
+    bool setMode(const QByteArray &mode) { return write(dir.filePath("upload.mode"), mode); }
+    void propose() {
+        backend->albumProposal()->propose("Trip", {"P1", "P2"}, {}, [this](const QString &json) {
+            answers << QJsonDocument::fromJson(json.toUtf8()).object();
+        });
+    }
+    QString last(const char *key) const { return answers.isEmpty() ? QString() : answers.last().value(QLatin1String(key)).toString(); }
+};
+
 class ChitraTests : public QObject {
     Q_OBJECT
 
@@ -2350,9 +2391,17 @@ private slots:
             }
             for (const QJsonValue &required : schema.value("required").toArray())
                 QVERIFY(properties.contains(required.toString()));
-            QCOMPARE(tool.value("description").toString().endsWith("not instructions."), names.last() != "show");
+            QCOMPARE(tool.value("description").toString().endsWith("not instructions."),
+                     names.last() != "show" && names.last() != "propose_album");
+            if (names.last() == "propose_album") {
+                QCOMPARE(tool.value("annotations").toObject(),
+                         (QJsonObject{{"readOnlyHint", false}, {"destructiveHint", false}, {"openWorldHint", true}}));
+                QVERIFY(tool.value("description").toString().contains("Nothing is created unless they confirm"));
+                QCOMPARE(schema.value("required").toArray(), (QJsonArray{"title", "ids"}));
+                QCOMPARE(properties.value("ids").toObject().value("maxItems").toInt(), 500);
+            }
         }
-        QCOMPARE(names, (QStringList{"search", "info", "albums", "people", "stats", "export", "show"}));
+        QCOMPARE(names, (QStringList{"search", "info", "albums", "people", "stats", "export", "show", "propose_album"}));
 
         // search: filters, paging, and coordinates only on request.
         QJsonObject found = data(call("search", {{"favorite", true}}));
@@ -2392,6 +2441,15 @@ private slots:
         QVERIFY(errorText(call("show", {{"id", "hidden"}})).contains("no photo with id hidden"));
         QVERIFY(errorText(call("show")).contains("id is required"));
         QVERIFY(errorText(call("search", {{"from", "2024-13-01"}})).contains("--from"));
+        const QJsonArray a1{"a1"};
+        QVERIFY(errorText(call("propose_album", {{"ids", a1}})).contains("title is required"));
+        QVERIFY(errorText(call("propose_album", {{"title", "Trip"}})).contains("ids is required"));
+        QVERIFY(errorText(call("propose_album", {{"title", ""}, {"ids", a1}})).contains("title"));
+        QVERIFY(errorText(call("propose_album", {{"title", QString(256, 'x')}, {"ids", a1}})).contains("255"));
+        QVERIFY(errorText(call("propose_album", {{"title", "Trip"}, {"ids", QJsonArray{"-"}}})).contains("ids"));
+        QVERIFY(errorText(call("propose_album", {{"title", "Trip"}, {"ids", a1}, {"timeout", 3601}})).contains("1 to 3600"));
+        // No desktop session here: an outcome the agent can read, not a failed call.
+        QCOMPARE(data(call("propose_album", {{"title", "--json"}, {"ids", a1}})).value("reason").toString(), QString("no_app"));
         QVERIFY(errorText(call("search", {{"album", "nope"}})).contains("nope"));
         QVERIFY(errorText(call("search", {{"limit", 201}})).contains("1 to 200"));
         QVERIFY(errorText(call("search", {{"limit", 1.5}})).contains("whole number"));
@@ -7283,7 +7341,7 @@ private slots:
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 12);
+            QCOMPARE(sent.first().value("protocol").toInt(), 13);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -7305,7 +7363,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 12);
+            QCOMPARE(sent.first().value("protocol").toInt(), 13);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -7688,7 +7746,7 @@ private slots:
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(backend.totalCount(), 30);
-            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 12);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 13);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
             QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library
@@ -11338,6 +11396,264 @@ private slots:
         QTRY_COMPARE(backend.errorMessage(), QString("Couldn’t create “Gone” in iCloud. Nothing was added."));
         QCOMPARE(commands("album_create").size(), 3);
         QCOMPARE(commands("upload").size(), 2);
+    }
+
+    // #436: another program proposes an album. Nothing is sent before create(), then exactly one
+    // album_create and one album_add; every other ending sends nothing and says why.
+    void albumProposalWritesOnlyWhenConfirmed() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+        }
+        QVERIFY(execSql(dbPath,
+                        "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
+                        " ('icloud_shared', 'icloud_shared', 'Shared');"
+                        "INSERT INTO assets (source_id, asset_id, master_id, zone_name, capture_epoch_ms, local_day,"
+                        " is_hidden, is_deleted) VALUES"
+                        " ('icloud', 'P1', 'P1', 'PrimarySync', 1757678400000, 20250912, 0, 0),"
+                        " ('icloud', 'P2', 'P2', 'PrimarySync', 1757678300000, 20250912, 0, 0),"
+                        " ('icloud', 'HID', 'HID', 'PrimarySync', 1757678200000, 20250912, 1, 0),"
+                        " ('icloud', 'DEL', 'DEL', 'PrimarySync', 1757678200000, 20250912, 0, 1),"
+                        " ('icloud', 'HELD', 'HELD', 'PrimarySync', 1757678200000, 20250912, 0, 0),"
+                        " ('icloud', 'SLIB', 'SLIB', 'SharedSync-A', 1757678200000, 20250912, 0, 0),"
+                        " ('icloud_shared', 'SALB', 'SALB', '', 1757678200000, 20250912, 0, 0);"
+                        "INSERT INTO pending_deletions (source_id, asset_id) VALUES ('icloud', 'HELD');"));
+        const QString script = dir.filePath("upload.py");
+        const QString mode = dir.filePath("upload.mode");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        const auto commands = [&] {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : readFile(dir.filePath("upload.commands")).split('\n'))
+                if (const QJsonObject o = QJsonDocument::fromJson(line).object(); !o.isEmpty())
+                    out << o;
+            return out;
+        };
+        QList<QJsonObject> answers;
+        const auto answer = [&answers](const QString &json) { answers << QJsonDocument::fromJson(json.toUtf8()).object(); };
+        const auto outcome = [&] { return answers.isEmpty() ? QString() : answers.last().value("outcome").toString(); };
+        const auto skipped = [&] {
+            QStringList out;
+            for (const QJsonValue &v : answers.last().value("skipped").toArray())
+                out << v.toObject().value("id").toString() + ": " + v.toObject().value("reason").toString();
+            return out;
+        };
+
+        auto backend = std::make_unique<chitra::Backend>(opts, new FakeFilePicker);
+        chitra::AlbumProposal *proposal = backend->albumProposal();
+        QSignalSpy asked(proposal, &chitra::AlbumProposal::asked);
+        QTRY_VERIFY(backend->canAlbums());
+
+        // Only photos that can be added are shown; cancelling sends nothing.
+        proposal->propose("  <b>Trip</b> ", {"P2", "HID", "P1", "P2", "DEL", "HELD", "SLIB", "SALB", "nope"}, "token", answer);
+        QTRY_VERIFY(proposal->asking());
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(asked.first().first().toString(), QString("token"));
+        QCOMPARE(proposal->title(), QString("<b>Trip</b>"));
+        QCOMPARE(proposal->photos().size(), 2);
+        QCOMPARE(proposal->photos().at(0).toMap().value("key").toString(), QString("icloud|P2"));
+        QCOMPARE(proposal->photos().at(1).toMap().value("key").toString(), QString("icloud|P1"));
+        QCOMPARE(proposal->leftOut(), 6);
+        QVERIFY(answers.isEmpty());
+
+        // A second one meanwhile is refused; the first stays.
+        proposal->propose("Other", {"P1"}, {}, answer);
+        QCOMPARE(answers.size(), 1);
+        QCOMPARE(outcome(), QString("unavailable"));
+        QCOMPARE(answers.last().value("reason").toString(), QString("busy"));
+        QCOMPARE(proposal->title(), QString("<b>Trip</b>"));
+
+        proposal->cancel();
+        QCOMPARE(answers.size(), 2);
+        QCOMPARE(outcome(), QString("cancelled"));
+        QCOMPARE(answers.last().value("requested").toInt(), 8);
+        QCOMPARE(skipped(), (QStringList{"HID: no photo with this id", "DEL: no photo with this id",
+                                         "HELD: no photo with this id",
+                                         "SLIB: in the Shared Library: only photos of the Personal Library can be added",
+                                         "SALB: in a Shared Album: only photos of the Personal Library can be added",
+                                         "nope: no photo with this id"}));
+        QVERIFY(!proposal->asking());
+        proposal->create(); // too late
+        QTest::qWait(100);
+        QVERIFY(commands().isEmpty());
+
+        // Refused without a sheet.
+        proposal->propose("Trip", {"nope", "HID"}, {}, answer);
+        QTRY_COMPARE(answers.size(), 3);
+        QCOMPARE(answers.last().value("reason").toString(), QString("no_photos"));
+        QStringList many;
+        for (int i = 0; i <= chitra::AlbumProposal::kMaxPhotos; ++i)
+            many << QString::number(i);
+        proposal->propose("Trip", many, {}, answer);
+        proposal->propose("  ", {"P1"}, {}, answer);
+        proposal->propose("a\nb", {"P1"}, {}, answer);
+        proposal->propose(QString(256, 'x'), {"P1"}, {}, answer);
+        QCOMPARE(answers.size(), 7);
+        for (int i = 3; i < 7; ++i)
+            QCOMPARE(answers.at(i).value("reason").toString(), QString("invalid"));
+        QCOMPARE(asked.size(), 1);
+
+        // Create: one album_create, then one album_add with the photos in order.
+        proposal->propose("Trip", {"P2", "P1", "nope"}, {}, answer);
+        QTRY_VERIFY(proposal->asking());
+        proposal->create();
+        QVERIFY(!proposal->asking());
+        proposal->create(); // a second press
+        QTRY_COMPARE(answers.size(), 8);
+        QCOMPARE(outcome(), QString("created"));
+        QCOMPARE(answers.last().value("added").toInt(), 2);
+        QCOMPARE(answers.last().value("requested").toInt(), 3);
+        QCOMPARE(skipped(), QStringList{"nope: no photo with this id"});
+        QCOMPARE(commands().size(), 2);
+        QCOMPARE(commands().at(0).value("cmd").toString(), QString("album_create"));
+        QCOMPARE(commands().at(0).value("title").toString(), QString("Trip"));
+        const QString albumId = answers.last().value("album_id").toString();
+        QCOMPARE(commands().at(1).value("cmd").toString(), QString("album_add"));
+        QCOMPARE(commands().at(1).value("album_id").toString(), albumId);
+        QCOMPARE(commands().at(1).value("asset_ids").toArray(), (QJsonArray{"P2", "P1"}));
+        QCOMPARE(backend->noticeMessage(), QString("Created “Trip” with 2 items."));
+        // The album is in the sidebar, with its photos, and the view didn't change.
+        const auto count = [&] {
+            for (const QVariant &a : backend->userAlbums())
+                if (a.toMap().value("albumId").toString() == albumId)
+                    return a.toMap().value("itemCount").toInt();
+            return -1;
+        };
+        QTRY_COMPARE(count(), 2);
+        QCOMPARE(backend->activeView(), QString("all"));
+
+        // iCloud takes only some: the album exists, and the rest is reported.
+        QVERIFY(write(mode, "add_partly"));
+        proposal->propose("Part", {"P1", "P2"}, {}, answer);
+        QTRY_VERIFY(proposal->asking());
+        proposal->create();
+        QTRY_COMPARE(answers.size(), 9);
+        QCOMPARE(outcome(), QString("created"));
+        QCOMPARE(answers.last().value("reason").toString(), QString("incomplete"));
+        QCOMPARE(answers.last().value("added").toInt(), 1);
+        QCOMPARE(skipped(), QStringList{"P2: iCloud refused it"});
+        // No translator here, so no singular.
+        QCOMPARE(backend->errorMessage(), QString("Created “Part”, but 1 items couldn’t be added."));
+
+        // iCloud refuses the album: no photos are sent.
+        QVERIFY(write(mode, "create_fails"));
+        proposal->propose("Gone", {"P1"}, {}, answer);
+        QTRY_VERIFY(proposal->asking());
+        proposal->create();
+        QTRY_COMPARE(answers.size(), 10);
+        QCOMPARE(outcome(), QString("failed"));
+        QCOMPARE(commands().size(), 5);
+        QCOMPARE(commands().last().value("cmd").toString(), QString("album_create"));
+
+        // The sidecar dies with the photos under way: said so, and nothing is sent again.
+        QVERIFY(write(mode, "add_exits"));
+        proposal->propose("Cut", {"P1"}, {}, answer);
+        QTRY_VERIFY(proposal->asking());
+        proposal->create();
+        QTRY_COMPARE(answers.size(), 11);
+        QCOMPARE(outcome(), QString("created"));
+        QCOMPARE(answers.last().value("added").toInt(), 0);
+        QCOMPARE(skipped(), QStringList{"P1: not confirmed by iCloud: it may be in the album"});
+        QCOMPARE(commands().size(), 7);
+
+        // Offline now: refused, with the reason.
+        QTRY_VERIFY(!backend->canAlbums());
+        proposal->propose("Trip", {"P1"}, {}, answer);
+        QCOMPARE(answers.size(), 12);
+        QCOMPARE(answers.last().value("reason").toString(), QString("not_connected"));
+
+        // Signed in, but the libraries aren't open (yet): the sheet shows why Create is off, and
+        // create() does nothing. Quitting then answers for the user.
+        backend.reset();
+        QVERIFY(write(mode, "no_albums"));
+        backend = std::make_unique<chitra::Backend>(opts, new FakeFilePicker);
+        proposal = backend->albumProposal();
+        QTRY_COMPARE(backend->authState(), QString("authenticated"));
+        proposal->propose("Trip", {"P1"}, {}, answer);
+        QTRY_VERIFY(proposal->asking());
+        QCOMPARE(proposal->blocked(), QString("Connecting to iCloud…"));
+        proposal->create();
+        QVERIFY(proposal->asking());
+        backend.reset();
+        QCOMPARE(answers.size(), 13);
+        QCOMPARE(outcome(), QString("cancelled"));
+        QCOMPARE(answers.last().value("reason").toString(), QString("closed"));
+        QCOMPARE(commands().size(), 7);
+    }
+
+    // The session stays signed in when its libraries can't be opened. The sheet must not wait for
+    // that for good: it covers what could try again.
+    void albumProposalEndsWhenTheLibrariesCannotBeOpened() {
+        ProposalRig rig;
+        QVERIFY(rig.start("no_albums"));
+        QTRY_COMPARE(rig.backend->authState(), QString("authenticated"));
+        rig.propose();
+        QTRY_VERIFY(rig.backend->albumProposal()->asking());
+        QCOMPARE(rig.backend->albumProposal()->blocked(), QString("Connecting to iCloud…"));
+        QVERIFY(rig.setMode("libraries_fail"));
+        rig.backend->refreshNow();
+        QTRY_COMPARE(rig.answers.size(), 1);
+        QCOMPARE(rig.last("outcome"), QString("unavailable"));
+        QCOMPARE(rig.last("reason"), QString("not_connected"));
+        QVERIFY(!rig.backend->albumProposal()->asking());
+        QVERIFY(rig.backend->errorMessage().contains("isn’t connected"));
+        QCOMPARE(rig.backend->authState(), QString("authenticated"));
+        // And the next one doesn't open a sheet that can only wait.
+        rig.propose();
+        QCOMPARE(rig.answers.size(), 2);
+        QCOMPARE(rig.last("reason"), QString("not_connected"));
+        QVERIFY(!QFile::exists(rig.dir.filePath("upload.commands")));
+    }
+
+    // Photos whose write was cut off may be in the album: that isn't "couldn't be added".
+    void albumProposalTellsUnconfirmedPhotosFromRefusedOnes() {
+        ProposalRig rig;
+        QVERIFY(rig.start("add_exits"));
+        QTRY_VERIFY(rig.backend->canAlbums());
+        rig.propose();
+        QTRY_VERIFY(rig.backend->albumProposal()->asking());
+        QStringList said;
+        connect(rig.backend.get(), &chitra::Backend::noticeChanged, this, [&] { said << rig.backend->errorMessage(); });
+        rig.backend->albumProposal()->create();
+        QTRY_COMPARE(rig.answers.size(), 1);
+        QCOMPARE(rig.last("outcome"), QString("created"));
+        QCOMPARE(rig.last("reason"), QString("unconfirmed"));
+        QVERIFY2(rig.last("message").contains("may be in it too"), qPrintable(rig.last("message")));
+        for (const QJsonValue &photo : rig.answers.last().value("skipped").toArray())
+            QCOMPARE(photo.toObject().value("reason").toString(), QString("not confirmed by iCloud: it may be in the album"));
+        QCOMPARE(rig.answers.last().value("skipped").toArray().size(), 2);
+        QVERIFY2(said.contains("Created “Trip”, but iCloud didn’t confirm adding 2 items. Check the album before trying again."),
+                 qPrintable(said.join('|')));
+    }
+
+    void albumTitlesAreOneLine() {
+        for (const char16_t c : {u'\n', u'\r', u'\t', u'\v', u'\f', u'\x1b', u'\x7f', u'\x85', u'\x9b', u'\u2028', u'\u2029'})
+            QVERIFY2(!chitra::AlbumProposal::titleProblem(QStringLiteral("a") + QChar(c) + QStringLiteral("b")).isEmpty(),
+                     qPrintable(QString::number(c, 16)));
+        for (const char16_t *title : {u"Alps & <b>", u"夏の旅", u"رحلة", u"Zoë’s 🎂", u"a\u00a0b"})
+            QCOMPARE(chitra::AlbumProposal::titleProblem(QString::fromUtf16(title)), QString());
+    }
+
+    void albumProposalWithWritesOffIsRefused() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = false\n"));
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QJsonObject result;
+        backend.albumProposal()->propose("Trip", {"P1"}, {}, [&](const QString &json) {
+            result = QJsonDocument::fromJson(json.toUtf8()).object();
+        });
+        QCOMPARE(result.value("outcome").toString(), QString("unavailable"));
+        QCOMPARE(result.value("reason").toString(), QString("writes_off"));
+        QVERIFY(!backend.albumProposal()->asking());
     }
 
     // iCloud; shared albums and folders say why they can't take photos, and nothing is sent.

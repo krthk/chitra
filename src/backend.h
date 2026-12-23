@@ -35,6 +35,7 @@
 #include "filepicker.h"
 #include "idleinhibitor.h"
 #include "infopanel.h"
+#include "albumproposal.h"
 #include "uploadcontroller.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
@@ -57,6 +58,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QObject *info READ infoObject CONSTANT)
     // Adding photos to iCloud (F3.7): drop, Import, paste, Undo, and the upload queue's state.
     Q_PROPERTY(QObject *uploads READ uploadsObject CONSTANT)
+    Q_PROPERTY(QObject *albumProposal READ albumProposalObject CONSTANT)
     // Demo mode (#178): a sample library in its own process, read-only and never signed in.
     Q_PROPERTY(bool demoMode READ demoMode CONSTANT)
     // A screen reader (or other assistive tool) is listening. Grid tiles describe themselves
@@ -240,6 +242,8 @@ public:
     QObject *infoObject() { return m_info.get(); }
     UploadController *uploads() { return m_uploads.get(); }
     QObject *uploadsObject() { return m_uploads.get(); }
+    AlbumProposal *albumProposal() { return m_albumProposal.get(); }
+    QObject *albumProposalObject() { return m_albumProposal.get(); }
     CatalogDb *database() { return &m_db; }
     CacheManager *cacheManager() { return &m_cache; }
 
@@ -400,7 +404,8 @@ public:
     Q_INVOKABLE void copyInfoCoordinates();
     Q_INVOKABLE void openViewer(int flatIndex);
     Q_INVOKABLE void openViewerForKeys(const QStringList &compositeKeys, int startIndex = 0);
-    // Answers what other processes ask the running app for: `chitra show` and `chitra export` (#18).
+    // Answers what other processes ask the running app for: `chitra show`, `chitra export` (#18)
+    // and `chitra propose` (#436).
     void serve(SingleInstance *instance);
     // Shows the photo a "chitra:show/" URI names; other URIs are ignored.
     void openUris(const QStringList &uris);
@@ -743,6 +748,7 @@ private:
     std::unique_ptr<MapController> m_mapController;
     std::unique_ptr<InfoPanel> m_info;
     std::unique_ptr<UploadController> m_uploads;
+    std::unique_ptr<AlbumProposal> m_albumProposal;
     bool m_infoUpdatePending = false;
 
     std::unique_ptr<ICloudSource> m_icloudSource;
