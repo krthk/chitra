@@ -560,8 +560,8 @@ installs the dependencies named in the script on first use and starts them offli
 - **GPU:** `build` runs on an NVIDIA GPU with driver 580 or newer, and otherwise on the CPU;
   other vendors' GPUs are not supported. The script declares the CPU runtime (160 MB). When
   there is a usable GPU, `build` restarts itself on a second dependency set with CUDA
-  (2.4 GB), so machines without one never download it. If that can't be installed or CUDA
-  doesn't start, it says so and carries on with the CPU. `query` always uses the CPU, where
+  (2.4 GB), so machines without one never download it. If that can't be installed, or CUDA
+  doesn't start or fails midway, a `warning` says so and the CPU does the rest. `query` always uses the CPU, where
   a single text is quicker than starting CUDA.
 - **`index.db`:** `embeddings(source_id, asset_id, image_key, vector)`, one row per photo
   (1.7 kB each, about 510 MB at 300k), and `meta(key, value)`: format version, model,
@@ -573,6 +573,8 @@ installs the dependencies named in the script on first use and starts them offli
   cached thumbnail or preview. Each `build` first removes those that no longer qualify. Results
   can still include a photo hidden or deleted since the last build, so callers filter them
   against the catalog.
+- **Removal:** removing the library, or replacing it with another account's, deletes `index.db`
+  with the cached photos. Signing out alone keeps both.
 - **Interruption:** each batch is one transaction, so a build can be killed at any moment and
   the next continues. Stop it with SIGINT or SIGTERM; uv passes both on, but SIGKILL to uv
   leaves the worker running.
@@ -674,7 +676,7 @@ The full contract, **Sync Protocol v11**, with every command, event, field and t
   fall back to the complete download. See the protocol for cancellation and limits.
 - Versions only add things; each end ignores what it doesn't know.
 - **Sign-out.** One `SyncServer` instance serves one session. Sign-out closes its catalog connection first (so a sync cut off halfway can't save a position past changes it never stored), then its pyicloud session (`SessionGuard`), deletes the session files, and hands the streams to a new instance. Requests that still hang keep only the retired instance alive; their results can't reach the files, the catalog or the UI. The UI fails whatever was waiting for a download.
-- **Remove the library (v11).** `sign_out` with `remove_library` also deletes the rows, cached files, pasted images and catalog backups, then compacts the database so no deleted row can be read from it. A `library-removal` file next to the catalog marks it as under way, so one cut short resumes at the next `hello`. See [Removing the library](sync-protocol.md#removing-the-library-v11).
+- **Remove the library (v11).** `sign_out` with `remove_library` also deletes the rows, cached files, the image index (`index.db` with its `-wal`/`-shm`), pasted images and catalog backups, then compacts the database so no deleted row can be read from it. A `library-removal` file next to the catalog marks it as under way, so one cut short resumes at the next `hello`. See [Removing the library](sync-protocol.md#removing-the-library-v11).
 - **Capabilities (F0.6, v2).** After `hello` and after every `auth_state`, the sidecar sends `capabilities` (`canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums`). Each is true only when the UI's `icloud.writes` switch (sent with `hello`) is on, the session is usable, and the sidecar implements that write; `canAlbums` also needs the opened Personal library to accept a new album, which the sidecar opens right after sign-in (paused or not), so it turns on then, with another `capabilities` event. The UI enables write actions from these flags (`Backend.canFavorite` …) and treats everything as off until told otherwise and whenever the sidecar stops.
 
 **`catalog_batch` coalescing (F0.8b, backward compatible).** The sidecar sends `catalog_batch` only after the changes it reports are committed. The first change after a quiet period is sent at once, so the first crawl page still appears immediately; after that, changes are summed and sent at most once per second (`CATALOG_BATCH_MIN_INTERVAL_SEC`). Anything pending is always sent before `sync_progress` with `phase: "idle"` (the media types backfill sends more after the first of the two), including when a sync stops on an error, so a reload on the idle transition sees every change. The counts in an event are totals since the previous event. `deleted` counts rows that went from shown to deleted exactly once each; `inserted` and `updated` stay approximate, as before (`updated` is always 0 and changed rows count as `inserted`). The UI only uses the event as a reload signal, and a consumer that sums the counts gets the same totals as before. At 300k assets the initial crawl sends 7–8 events instead of 1,501.

@@ -111,7 +111,8 @@ To remove the Arch package, run `sudo pacman -Rs chitra`. To remove an archive i
 ```bash
 rm -rf ~/.local/bin/chitra ~/.local/bin/chitra-sync ~/.local/lib/chitra \
   ~/.local/share/licenses/chitra ~/.local/share/applications/chitra.desktop \
-  ~/.local/share/icons/hicolor/scalable/apps/chitra.svg
+  ~/.local/share/icons/hicolor/scalable/apps/chitra.svg \
+  ~/.local/share/chitra/demo ~/.local/share/chitra/index
 ```
 
 Both keep your data. To delete that too, sign out in Chitra first (the cloud in the sidebar, **Sign Out…**), then run

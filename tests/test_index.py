@@ -13,8 +13,9 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
-from index_worker import WORKER, FakeModel, Library, chitra_index
+from index_worker import WORKER, FakeImages, FakeModel, Library, chitra_index
 
 
 class IndexTest(unittest.TestCase):
@@ -24,10 +25,15 @@ class IndexTest(unittest.TestCase):
         for signum in (signal.SIGINT, signal.SIGTERM):  # main() installs its own
             self.addCleanup(signal.signal, signum, signal.getsignal(signum))
         self.addCleanup(os.umask, os.umask(0o077))
-        self.addCleanup(setattr, os, "nice", os.nice)
-        os.nice = lambda _: 0
+        self.nice = self.patch(os, "nice")
+        self.patch(chitra_index, "gpu_problem", return_value="none in this test")
         self.library = Library(Path(folder.name))
         self.model = FakeModel()
+
+    def patch(self, target, name: str, **options) -> mock.Mock:
+        patcher = mock.patch.object(target, name, **options)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
 
     def run_worker(self, *argv: str) -> tuple[int, list]:
         """The exit code and every JSON line."""
@@ -71,6 +77,39 @@ class IndexTest(unittest.TestCase):
             self.library.add(f"p{i}", b"1 0 0 0", capture_epoch_ms=i)
         self.assertEqual(self.build("--limit", "3")["pending"], 1)
         self.assertEqual(self.library.indexed(), {"p1", "p2", "p3"})
+
+    def test_newest_first_whatever_index_sqlite_reads(self):
+        for i in (3, 0, 2, 1):
+            self.library.add(f"p{i}", b"1 0 0 0", capture_epoch_ms=i, local_day=-i)
+        self.library.sql("DROP INDEX idx_assets_source_sort")
+        self.library.sql("DROP INDEX idx_assets_active_sort")
+        self.assertEqual([p.asset_id for p in chitra_index.live_photos(self.library.catalog)], ["p3", "p2", "p1", "p0"])
+
+    def test_a_gpu_that_fails_midway_hands_over_to_the_cpu(self):
+        for i in range(6):
+            self.library.add(f"p{i}", b"1 0 0 %d" % i)
+        chitra_index.gpu_problem.return_value = None
+        embed = FakeImages.embed
+
+        def fail_on_second_batch(images, batch):
+            if images.provider == "cuda" and images.batches == 1:
+                raise RuntimeError("out of memory")
+            return embed(images, batch)
+
+        self.patch(FakeImages, "embed", autospec=True, side_effect=fail_on_second_batch)
+        code, lines = self.run_worker("build", "--json-progress")
+        self.assertEqual(code, 0, lines)
+        self.assertEqual([(e["event"], e.get("code")) for e in lines if e["event"] in ("start", "warning", "done")],
+                         [("start", None), ("warning", "gpu_runtime"), ("done", None)])
+        self.assertEqual((lines[0]["provider"], lines[-1]["provider"], lines[-1]["indexed"]), ("cuda", "fake", 6))
+        self.assertEqual(self.library.indexed(), {f"p{i}" for i in range(6)})
+
+    def test_the_restart_on_the_gpu_runtime_keeps_the_priority_it_has(self):
+        self.build()
+        self.nice.assert_called_once_with(10)
+        with mock.patch.dict(os.environ, {chitra_index.GPU_ENV_MARKER: "1"}):
+            self.build()
+        self.nice.assert_called_once()
 
     def test_hidden_deleted_and_other_sources_never_enter(self):
         self.library.add("live", b"1 0 0 0")
@@ -190,6 +229,40 @@ class IndexTest(unittest.TestCase):
         self.library.add("a:b", b"1 0 0 0")
         self.build()
         self.assertEqual(self.query("--like", "a:b"), ["a:b"])
+
+    def test_the_photo_to_compare_with_is_found_by_key(self):
+        self.library.add("a:b", b"1 0 0 0")
+        self.build()
+        with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db:
+            statements = []
+            db.set_trace_callback(statements.append)
+            for like in ("a:b", "icloud:a:b", "unknown", "icloud:unknown"):
+                with contextlib.suppress(chitra_index.IndexFailure):
+                    chitra_index.stored_vector(db, like)
+            db.set_trace_callback(None)
+            self.assertGreaterEqual(len(statements), 4)
+            for statement in statements:
+                plan = [row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {statement}")]
+                self.assertRegex(" ".join(plan), r"^SEARCH embeddings USING INDEX \S+ \(source_id=\? AND asset_id=\?\)$")
+
+    def test_a_build_that_commits_while_a_query_ranks_changes_nothing_in_it(self):
+        self.library.add("east", b"1 0 0 0")
+        self.library.add("north", b"0 1 0 0")
+        self.build()
+        writer = sqlite3.connect(self.library.data / "index.db", isolation_level=None)
+        self.addCleanup(writer.close)
+        similarities = chitra_index.similarities
+
+        def commit_then_compare(*args):
+            writer.execute("DELETE FROM embeddings")
+            writer.execute("INSERT INTO embeddings VALUES ('icloud', 'other', 0, ?)", (args[0],))
+            return similarities(*args)
+
+        for query in (("--text", "1 0 0 0"), ("--like", "east")):
+            with self.subTest(query), mock.patch.object(chitra_index, "similarities", commit_then_compare):
+                self.assertEqual(self.query(*query), ["east", "north"])
+            self.assertEqual(self.library.indexed(), {"other"})
+            self.build()
 
     def test_errors_have_their_own_codes(self):
         self.library.add("p", b"1 0 0 0")
