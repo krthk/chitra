@@ -558,8 +558,24 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, const Rank
     // Photos ranked too low to be in the list could match too, unless their scores can't.
     Statement end(m_db->handle(), QStringLiteral("SELECT json_array_length(?1), json_extract(?1, '$[#-1].score')"),
                   {QString::fromUtf8(ranking.json)});
-    const bool capped = end.next() && end.integer(0) >= ranking.asked
+    bool capped = end.next() && end.integer(0) >= ranking.asked
         && (!ranking.minScore || end.real(1) >= *ranking.minScore);
+    // Nor can any be left out when every photo the filters allow is here already.
+    if (capped) {
+        Scope all;
+        if (!resolve(filters, &all, error))
+            return {};
+        if (!ranking.withoutId.isEmpty()) {
+            all.where += QStringLiteral(" AND a.asset_id != ?");
+            all.values << ranking.withoutId;
+        }
+        Statement allowed(m_db->handle(),
+                          QStringLiteral("SELECT COUNT(*) FROM %1 WHERE %2").arg(all.from, all.where), all.values);
+        capped = !allowed.next() || total < allowed.integer(0);
+        allowed.next();
+        if (!allowed.check(error))
+            return {};
+    }
 
     QJsonObject out{
         {QStringLiteral("order"), ranking.byDate ? QStringLiteral("date") : QStringLiteral("content")},

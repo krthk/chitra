@@ -2221,7 +2221,8 @@ private slots:
         QCOMPARE(run({"search", "--json", "--favorite"}), 0);
         QCOMPARE(cliIds(json().object()), (QStringList{"a1", "a3"}));
         QCOMPARE(run({"albums", "--json"}), 0);
-        QCOMPARE(json().array().size(), 5);
+        QCOMPARE(json().object().keys(), QStringList{"albums"});
+        QCOMPARE(json().object().value("albums").toArray().size(), 5);
         QCOMPARE(run({"people", "--json"}), 0);
         QCOMPARE(json().object(), (QJsonObject{{"people", QJsonArray{QJsonObject{
             {"id", "p1"}, {"name", "Ana\x1b[31m"}, {"crops", 2}, {"cached_crops", 1}}}}}));
@@ -2251,10 +2252,14 @@ private slots:
                                          QStringList{"search", "--radius", "5"}, QStringList{"search", "--near", "91,0"},
                                          QStringList{"search", "--kind", "gif"}, QStringList{"stats"},
                                          QStringList{"albums", "--favorite"}, QStringList{"info"},
-                                         QStringList{"people", "--favorite"}, QStringList{"people", "Ana"}}) {
+                                         QStringList{"people", "--favorite"}, QStringList{"people", "Ana"},
+                                         QStringList{"search", "--from", "2024-01-02", "--to", "2024-01-01"},
+                                         QStringList{"stats", "--from=2024-01-02", "--to=2024-01-01"}}) {
             QCOMPARE(run(usage), 2);
             QVERIFY2(out.isEmpty() && !err.isEmpty(), qPrintable(usage.join(' ')));
         }
+
+        QCOMPARE(run({"search", "--from", "2024-01-01", "--to", "2024-01-01"}), 0); // one day is a range
 
         QCOMPARE(snapshot(), before);
         QCOMPARE(QFileInfo(dbPath + "-wal").size(), 0); // absent or empty
@@ -2441,6 +2446,8 @@ private slots:
         QVERIFY(errorText(call("show", {{"id", "hidden"}})).contains("no photo with id hidden"));
         QVERIFY(errorText(call("show")).contains("id is required"));
         QVERIFY(errorText(call("search", {{"from", "2024-13-01"}})).contains("--from"));
+        QVERIFY(errorText(call("search", {{"from", "2024-01-02"}, {"to", "2024-01-01"}})).contains("later than --to"));
+        QVERIFY(errorText(call("stats", {{"from", "2024-01-02"}, {"to", "2024-01-01"}})).contains("later than --to"));
         const QJsonArray a1{"a1"};
         QVERIFY(errorText(call("propose_album", {{"ids", a1}})).contains("title is required"));
         QVERIFY(errorText(call("propose_album", {{"title", "Trip"}})).contains("ids is required"));
@@ -2711,6 +2718,14 @@ private slots:
         }
         QCOMPARE(run({"show", "hidden"}), 1);
         QVERIFY2(err.contains("no photo with id hidden"), err.constData());
+
+        // Nothing to write leaves no folder behind, and doesn't remove one that was there.
+        QCOMPARE(run({"export", "nope", "--to", home.filePath("fresh/deeper"), "--json"}), 3);
+        QCOMPARE(json().value("not_found").toArray(), QJsonArray{"nope"});
+        QVERIFY(!QFileInfo::exists(home.filePath("fresh")));
+        QVERIFY(QDir().mkpath(home.filePath("kept")));
+        QCOMPARE(run({"export", "nope", "--to", home.filePath("kept")}), 3);
+        QVERIFY(QFileInfo::exists(home.filePath("kept")));
 
         QCOMPARE(snapshot(), before);
         QCOMPARE(QFileInfo(dbPath + "-wal").size(), 0);

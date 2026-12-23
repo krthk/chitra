@@ -9514,6 +9514,20 @@ for line in sys.stdin:
     // 13f. Keyboard shortcuts overlay (?) also uses WheelScroller inside its Popup:
     //      touchpad sub-pixel swipes and mouse-wheel notches scroll it smoothly, leave
     //      the photo grid behind it untouched, and stop active motion when closed.
+    void helpOverlayQuestionMarkShowsAndHides() {
+        UiHarness ui;
+        QVERIFY(ui.init("help-toggle", "en", false, seedMultiYearCatalog));
+        auto *help = ui.window->findChild<QObject *>("help");
+        QVERIFY(help);
+        for (int round = 0; round < 2; ++round) {
+            pressChar(ui.window, '?');
+            QTRY_VERIFY(help->property("opened").toBool());
+            pressChar(ui.window, '?');
+            QTRY_VERIFY(!help->property("visible").toBool());
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void helpOverlayTouchpadAndWheelScroll() {
         UiHarness ui;
         ui.hyprlandTouchpadScrollFactor = 0.4;

@@ -392,8 +392,6 @@ QJsonObject callTool(const Tool &tool, const QJsonObject &arguments) {
     const QJsonDocument document = QJsonDocument::fromJson(run.out);
     if (document.isObject())
         data = document.object();
-    else if (document.isArray()) // structuredContent is always an object
-        data.insert(QLatin1String(tool.name), document.array());
     else if (!tool.json && run.code == 0)
         data.insert(QStringLiteral("shown"), arguments.value(QStringLiteral("id")));
     else
