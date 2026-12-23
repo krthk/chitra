@@ -494,7 +494,7 @@ does), and is called from SQL as `chitra_in_region()` after a bounding-box prefi
 its states. A point outside every outline belongs to the nearest one within 15 km:
 simplified coastlines and GPS drift put beaches and piers in the sea.
 
-`chitra index`, `chitra search --text|--like|--ocr` and `chitra info --ocr` (`src/cliindex.cpp`) run the
+`chitra index`, `chitra search --text|--like|--ocr|--person`, `chitra info --ocr` and `chitra people --photos` (`src/cliindex.cpp`) run the
 [image index worker](#image-index-435-445) with the app's data and cache folders: `uv` from
 `PATH`, and the script beside the binary's `share/chitra`, in the source tree or under
 `/usr/share`. `CHITRA_INDEX_WORKER` replaces that whole command prefix (split like
@@ -636,7 +636,7 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 ### Image index (#435, #445)
 
 `share/index/chitra_index.py` (installed as `share/chitra/index/chitra_index.py`) finds
-photos by description, by likeness or by the text in them. It is a separate program with its own dependencies:
+photos by description, by likeness, by the text in them or by who is in them (#446). It is a separate program with its own dependencies:
 the app and `chitra-sync` never load or start it by themselves, and it does nothing in the
 background. One command is one process, run as `uv run --script chitra_index.py …`; uv
 installs the dependencies named in the script on first use and starts them offline after.
@@ -645,7 +645,7 @@ downloads: with the runtime gone from uv's cache it fails and points at `chitra 
 
 - **Model:** SigLIP 2 base, patch 16, 224 px (Apache 2.0), as fp16 ONNX from
   `onnx-community/siglip2-base-patch16-224-ONNX`, pinned to a revision and checksums. The
-  first `build` downloads it (755 MB), and nothing uses the network after that. The smaller
+  first `build` downloads it (755 MB), and the face models below (39 MB); nothing uses the network after that. The smaller
   int8 weights are not an option: they push expected photos out of the top results.
 - **GPU:** `build` runs on an NVIDIA GPU with driver 580 or newer, and otherwise on the CPU;
   other vendors' GPUs are not supported. The script declares the CPU runtime (380 MB). When
@@ -693,6 +693,36 @@ downloads: with the runtime gone from uv's cache it fails and points at `chitra 
   - *Limits:* FTS5's `unicode61` takes a run of Chinese or Japanese as one word, so only its
     beginning can be searched for.
   - The text is whatever someone wrote in a picture. Treat it as untrusted.
+- **Faces (#446):** last, `build` finds the faces in each photo with YuNet (MIT) and turns each
+  into 128 numbers with SFace (Apache 2.0), both from OpenCV's model zoo, pinned and
+  downloaded like the first model. Two pictures of one person give similar vectors. iCloud says who
+  has a name and keeps a few reference pictures of their face ([People](#people-and-face-crops-migration-019)),
+  but not which photos they are in. That is worked out by each query, so a person named, merged or given
+  another picture since the last build needs no second look at any photo.
+  - *Which photos and files:* every photo but not videos, from the same file as text: the cached
+    medium size, else a readable original of an unedited photo, else the thumbnail. A photo looked at in its thumbnail is
+    looked at again once a larger file is cached.
+  - *Small faces:* the picture is shrunk or enlarged to YuNet's 640 pixels; one longer than 800 is also
+    looked at in overlapping parts at 1200, for faces the first look is too coarse for. Faces under
+    16 pixels wide are dropped. In a 480-pixel thumbnail, faces of 20 pixels are nearly all found and
+    recognised, about half of those of 16, none below; in a 2048-pixel medium, nine in ten of 32.
+  - *Tables:* `face_photos` has a row for every photo looked at (`read`, or `failed` when no file can be
+    decoded), with the columns of `ocr`; `faces(photo, n, x, y, width, height, score, vector)` has one
+    per face, in pixels of an image of the size in `face_photos`: 325 bytes a face, so about 200 MB for
+    500,000 faces in 300,000 photos. `face_crops(crop_id, file, model, vector)` holds the
+    reference pictures of people with a name. `meta` has a row `faces` once the stage has begun. An older
+    index gains all of it without redoing the rest, and an edit removes a photo's faces as it does its text.
+  - *A match:* a face belongs to the person with the reference picture most similar to it, among everyone with a
+    name (merged people are one, and people sharing a name are searched as one), if the cosine similarity is at
+    least 0.42. `--min-person` moves that bar, never whom the face belongs to. SFace's authors use 0.363,
+    chosen for comparing two pictures; a library compares each person with every face in it. With 60 people
+    named among 13,233 press photos (LFW), one reference picture of each found 98% of a person's other photos
+    and 5 of someone else at 0.42, against 99% and 18 at 0.363. Nearly all of those 5 were people without
+    a name; with 150 named, a bar alone would add 1.8 of other named people to each.
+    Requiring a distance to the second-best person too gained little up to 0.05. Large age gaps and profiles
+    do much worse: about two thirds and 60% of such pairs reach 0.42. Relatives can pass for each other.
+  - *Privacy:* the vectors exist only in `index.db`. Only people named in iCloud can be searched for;
+    nothing groups or names the faces of others.
 - **What is in it:** `icloud` photos and videos that are neither hidden nor deleted and have a
   cached thumbnail or preview. Each `build` first removes those that no longer qualify. Results
   can still include a photo hidden or deleted since the last build, so callers filter them
@@ -705,9 +735,10 @@ downloads: with the runtime gone from uv's cache it fails and points at `chitra 
 
 | Command | Prints with `--json` (`build`: `--json-progress`) |
 |---|---|
-| `build [--limit N] [--batch B] [--cpu] [--larger-only]` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images` or `text`, `total`, `provider`), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `failed` counts unreadable images, which stay `pending`. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped` and `waiting` in the whole index (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `thumbnail_only` as in `status`. `--limit` applies to each stage. `--larger-only` only reads text again where a larger file is cached now, and indexes nothing new |
-| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `index_bytes`, `model`, `revision`, `model_downloaded`, `provider`, `provider_reason`, `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (everything not looked at yet, photos without an image included) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged) |
-| `query [--text T \| --like [SOURCE:]ID] [--ocr WORDS] [--top N]` | `[{"source", "id", "score"}]`, best first, 20 by default. `--like` includes the photo itself. Scores compare within one query only: a good text match is around 0.1, a similar photo far higher. `--ocr` keeps photos with all the words, each at the start of a word, or `"together"` in quotes, ignoring case and accents, and adds `ocr`, the text around the match. Alone it has no `score` and returns every match unless `--top` is given |
+| `build [--limit N] [--batch B] [--cpu] [--larger-only]` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `failed` counts unreadable images, which stay `pending`. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped` and `waiting` in the whole index (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `thumbnail_only` as in `status`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting` and `needs_larger` in the whole index as in `status`, `provider`, `seconds`. `--limit` applies to each stage. `--larger-only` only reads text again where a larger file is cached now, and indexes nothing new |
+| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `index_bytes`, `model`, `revision`, `model_downloaded`, `provider`, `provider_reason`, `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (everything not looked at yet, photos without an image included) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with nothing larger than a preview cached) and `found`, the faces in those `read` |
+| `query [--text T \| --like [SOURCE:]ID] [--ocr WORDS] [--person NAME [--min-person S]] [--top N]` | `[{"source", "id", "score"}]`, best first, 20 by default. `--like` includes the photo itself. Scores compare within one query only: a good text match is around 0.1, a similar photo far higher. `--ocr` keeps photos with all the words, each at the start of a word, or `"together"` in quotes, ignoring case and accents, and adds `ocr`, the text around the match. Alone it has no `score` and returns every match unless `--top` is given. `--person` keeps photos with a face like the reference pictures of the people of that name (whole, ignoring case; several can share it), more alike than to anyone else's with a name and at least `--min-person` (0.42), and adds `person`, the best similarity; without `--text` and `--like` that is the order |
+| `people` | `[{"id", "photos"}]` for everyone with a name: how many visible photos `query --person` would find by that person's own pictures, each face counted for one person, null when there is none to go by |
 | `text [SOURCE:]ID...` | `[{"source", "id", "state", "rendition", "width", "height", "text"}]` in the order asked, `rendition` being `medium`, `original` or `thumb`; null where there is nothing |
 | `text --thumbnail-only` | `[{"source", "id", "width", "height"}]`: photos read from a thumbnail only, newest first. Cache their medium size and run `build` again to improve them |
 
@@ -716,7 +747,9 @@ failure ends the JSON output with `{"error": {"code", "message"}}`, or prints th
 stderr without the flag. Exit codes: 10 `model_missing`, 11 `index_missing`, 12
 `index_mismatch`, 13 `download_failed`, 14 `locked` (another build is running), 15
 `catalog_unavailable`, 16 `not_indexed` (`--like` a photo without a vector), 17
-`ocr_missing` (no text has been looked for yet: run `build`), 64 `usage`, 70
+`ocr_missing` (no text has been looked for yet: run `build`), 18 `faces_missing` (nor faces), 19
+`unknown_person` (iCloud has no one of that name), 20 `no_face_crops` (no usable reference picture of
+them in the cache), 64 `usage`, 70
 `internal`, 130 `cancelled`. uv exits with 1 or 2, and no JSON, when it can't start the script.
 
 `chitra index --fetch --json` adds its own events after the build's `done`: `start` (`stage`:
@@ -727,8 +760,8 @@ stderr without the flag. Exit codes: 10 `model_missing`, 11 `index_missing`, 12
 `timed_out` (no download ended for 5 minutes); the exit code is 0 for all of them, as the index
 is built. A worker that fails or is stopped ends the output with its `error` and exit code.
 
-`tests/test_index.py` covers all of this with stand-in models. `tests/test_index_model.py`
-runs the real ones over the CC0 pack and rendered text, and says how; it is not part of the suite.
+`tests/test_index.py` and `tests/test_index_faces.py` cover all of this with stand-in models. `tests/test_index_model.py`
+runs the real ones over the CC0 pack, rendered text and painted portraits (`fixtures/portraits`), and says how; it is not part of the suite.
 
 ### Settings (F0.4)
 

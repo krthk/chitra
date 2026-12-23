@@ -1,0 +1,114 @@
+{
+ "about": "Portraits of people long dead from the National Gallery of Art's open-access collection, scaled down, for the real-model test of `chitra search --person` (tests/test_index_model.py). crop-*.jpg stand in for iCloud's reference face crops. Not chosen at random: the model also takes Gilbert Stuart's sitters for one another now and then, and misses some self-portraits of one painter.",
+ "license": "Public domain paintings. The images are marked open access, \"no usage restrictions under the NGA's open access policy\" (openaccess = 1 in published_images.csv of https://github.com/NationalGalleryOfArt/opendata).",
+ "assets": [
+  {
+   "file": "washington-1821.jpg",
+   "person": "George Washington",
+   "title": "George Washington",
+   "artist": "Gilbert Stuart",
+   "date": "c. 1821",
+   "source_url": "https://www.nga.gov/artworks/56916",
+   "image_url": "https://api.nga.gov/iiif/c7e02ea7-3537-4663-8d2b-27c31f0ba3a1/full/!480,480/0/default.jpg"
+  },
+  {
+   "file": "washington-peale.jpg",
+   "person": "George Washington",
+   "title": "George Washington",
+   "artist": "Rembrandt Peale",
+   "date": "1859",
+   "source_url": "https://www.nga.gov/artworks/34064",
+   "image_url": "https://api.nga.gov/iiif/36f868d3-049b-4d0c-a4d9-a5fe5584abb9/full/!480,480/0/default.jpg"
+  },
+  {
+   "file": "adams-1821.jpg",
+   "person": "John Adams",
+   "title": "John Adams",
+   "artist": "Gilbert Stuart",
+   "date": "c. 1821",
+   "source_url": "https://www.nga.gov/artworks/56913",
+   "image_url": "https://api.nga.gov/iiif/46052f6d-93b8-455c-987f-3817781b6c49/full/!480,480/0/default.jpg"
+  },
+  {
+   "file": "jefferson-stuart.jpg",
+   "person": "Thomas Jefferson",
+   "title": "Thomas Jefferson",
+   "artist": "Gilbert Stuart",
+   "date": "c. 1821",
+   "source_url": "https://www.nga.gov/artworks/69391",
+   "image_url": "https://api.nga.gov/iiif/3a14fb6b-82a0-4e1b-beb3-7e6ac89ef686/full/!480,480/0/default.jpg"
+  },
+  {
+   "file": "rembrandt.jpg",
+   "person": "Rembrandt van Rijn",
+   "title": "Self-Portrait",
+   "artist": "Rembrandt van Rijn",
+   "date": "1659",
+   "source_url": "https://www.nga.gov/artworks/79",
+   "image_url": "https://api.nga.gov/iiif/5dc133fb-5304-4ccb-b715-9361f638f281/full/!480,480/0/default.jpg"
+  },
+  {
+   "file": "vangogh.jpg",
+   "person": "Vincent van Gogh",
+   "title": "Self-Portrait",
+   "artist": "Vincent van Gogh",
+   "date": "1889",
+   "source_url": "https://www.nga.gov/artworks/106382",
+   "image_url": "https://api.nga.gov/iiif/54ee6643-e0f9-4b92-a1d2-441e5108724d/full/!480,480/0/default.jpg"
+  },
+  {
+   "file": "leyster.jpg",
+   "person": "Judith Leyster",
+   "title": "Self-Portrait",
+   "artist": "Judith Leyster",
+   "date": "c. 1630",
+   "source_url": "https://www.nga.gov/artworks/37003",
+   "image_url": "https://api.nga.gov/iiif/440fe0d2-b4ca-4afc-a33e-2d4683ece38f/full/!480,480/0/default.jpg"
+  },
+  {
+   "file": "ginevra.jpg",
+   "person": "Ginevra de' Benci",
+   "title": "Ginevra de' Benci [obverse]",
+   "artist": "Leonardo da Vinci",
+   "date": "c. 1474/1478",
+   "source_url": "https://www.nga.gov/artworks/50724",
+   "image_url": "https://api.nga.gov/iiif/8f29e3c9-a289-4d53-abf0-31a66e9e98fa/full/!480,480/0/default.jpg"
+  },
+  {
+   "file": "degas.jpg",
+   "person": "Edgar Degas",
+   "title": "Self-Portrait with White Collar",
+   "artist": "Edgar Degas",
+   "date": "c. 1857",
+   "source_url": "https://www.nga.gov/artworks/92994",
+   "image_url": "https://api.nga.gov/iiif/d03028d8-8e7a-477e-98a4-3175ac424b9f/full/!480,480/0/default.jpg"
+  },
+  {
+   "file": "crop-washington.jpg",
+   "person": "George Washington",
+   "title": "George Washington",
+   "artist": "Edward Savage",
+   "date": "c. 1796",
+   "source_url": "https://www.nga.gov/artworks/46007",
+   "image_url": "https://api.nga.gov/iiif/2dd444f1-f924-4ae3-8935-f13e0cd4a945/full/!480,480/0/default.jpg"
+  },
+  {
+   "file": "crop-adams.jpg",
+   "person": "John Adams",
+   "title": "John Adams",
+   "artist": "Gilbert Stuart",
+   "date": "c. 1800/1815",
+   "source_url": "https://www.nga.gov/artworks/42933",
+   "image_url": "https://api.nga.gov/iiif/6689f0bd-101a-4310-86cd-022ef4b9da1e/full/!480,480/0/default.jpg"
+  },
+  {
+   "file": "crop-jefferson.jpg",
+   "person": "Thomas Jefferson",
+   "title": "Thomas Jefferson",
+   "artist": "George Peter Alexander Healy, after Gilbert Stuart",
+   "date": "1848/1879",
+   "source_url": "https://www.nga.gov/artworks/177789",
+   "image_url": "https://api.nga.gov/iiif/cae563d5-863f-4f53-9327-c062f0ef851d/full/!480,480/0/default.jpg"
+  }
+ ]
+}

@@ -111,9 +111,16 @@ constexpr Param kSearch[] = {
      "appear, a word matches the start of a word, and a part in double quotes is an exact phrase. "
      "Each result then carries an \"ocr\" snippet. Works alone, with every filter, and with text or "
      "like. Only photos the user's `chitra index` has read are found."},
+    {"person", Type::String,
+     "Only photos with this person's face: a name from the people tool, whole, any case. Alone (or with "
+     "ocr) the surest come first; with text or like, their order stands. Each result carries \"person\", how "
+     "alike the face is to the reference pictures iCloud keeps: above 0.6 is nearly always right, below "
+     "0.5 may be someone else, a relative above all. A face counts only for the named person it is most like. Small, turned and much younger faces are missed."},
     {"min_score", Type::Number,
-     "With text or like: leave out results scoring below this. Text scores are low in absolute "
-     "terms (a good match is around 0.1 to 0.15); look at the scores of a first page before using it."},
+     "Leave out results scoring below this. With text or like it is about \"score\": text scores are low in "
+     "absolute terms (a good match is around 0.1 to 0.15), so look at a first page before using it. With "
+     "only person it is about \"person\", and 0.42 unless given; lower finds more, but never a face more like "
+     "someone else with a name."},
     {"limit", Type::Integer, "Results per page, default 50.", nullptr, 1, kMaxSearch},
     {"offset", Type::Integer, "Results to skip, to page through total."},
     kWithGps,
@@ -125,6 +132,9 @@ constexpr Param kInfo[] = {
 };
 constexpr Param kPeople[] = {
     {"all", Type::Boolean, "Also list the people iCloud knows without a name."},
+    {"photos", Type::Boolean,
+     "Also count the photos search finds of each person (\"photos\"; null: there is no picture to go by). "
+     "Takes a few seconds, and needs the user's `chitra index`: without it there are no counts."},
 };
 constexpr Param kStats[] = {
     {"by", Type::String, "What to group by. Default kind.", "camera|lens|year|kind|country", 0, 0, false, false, "kind"},
@@ -153,11 +163,12 @@ const Tool kTools[] = {
      "Search photos",
      "List photos and videos in the user's iCloud Photos library that match all the given "
      "filters, newest first, or, with text or like, ranked by what the photos show (\"order\": "
-     "\"content\"; \"total_capped\" true means more may match than total says). Returns one page "
+     "\"content\"; \"total_capped\" true means more may match than total says). Person finds the photos "
+     "someone named in iCloud Photos is in. Returns one page "
      "of \"assets\" and the \"total\" that match; use offset for the next page. Text and like "
      "combine with every filter, so a description plus place and dates narrows well; a result "
      "ranked by text is a guess to check, for example by exporting thumbnails and looking. "
-     "Shared Albums are searched only when named with album, and not by text or like. "
+     "Shared Albums are searched only when named with album, and not by text, like, ocr or person. "
      "Hidden and deleted photos are never returned. Pass the ids to info, export or show.",
      kSearch, kFilters},
     {"info",
@@ -172,7 +183,7 @@ const Tool kTools[] = {
     {"people",
      "List people",
      "List the people named in the user's iCloud Photos, with how many reference face crops "
-     "iCloud keeps of each. iCloud doesn't say which photos a person is in.",
+     "iCloud keeps of each. To find someone's photos, pass the name to search as person.",
      kPeople},
     {"stats",
      "Count photos",

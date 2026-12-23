@@ -1,5 +1,5 @@
-// `chitra index`, and the image index's side of `chitra search --text`, `--like` and `--ocr`,
-// and of `chitra info --ocr` (#435, #445).
+// `chitra index`, and the image index's side of `chitra search --text`, `--like`, `--ocr` and
+// `--person`, of `chitra info --ocr` and of `chitra people --photos` (#435, #445, #446).
 // The work is done by share/index/chitra_index.py, one process per command; its contract is
 // in docs/architecture.md, "Image index". Nothing else in Chitra starts it. `--fetch` has the
 // running app download larger images of photos whose text was read from a thumbnail.
@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include "backend.h"
+#include "catalogdb.h"
 #include "singleinstance.h"
 
 namespace cli {
@@ -103,6 +104,12 @@ QString errorText(const QJsonObject &error) {
         return QStringLiteral("there is no image index yet: run `chitra index` first");
     if (code == QLatin1String("ocr_missing"))
         return QStringLiteral("the text in your photos hasn't been read yet: run `chitra index` first");
+    if (code == QLatin1String("faces_missing"))
+        return QStringLiteral("the faces in your photos haven't been looked for yet: run `chitra index` first");
+    if (code == QLatin1String("unknown_person"))
+        return message + QStringLiteral(": `chitra people` lists the names");
+    if (code == QLatin1String("no_face_crops"))
+        return message + QStringLiteral(": Chitra downloads those iCloud has when it syncs");
     if (code == QLatin1String("index_mismatch"))
         return QStringLiteral("the image index is from another version of Chitra: run `chitra index` to rebuild it");
     if (code == QLatin1String("not_indexed"))
@@ -164,9 +171,10 @@ public:
         } else if (kind == QLatin1String("fetch_done")) {
             showFetched(e);
         } else if (kind == QLatin1String("start")) {
-            line((e.value(QStringLiteral("stage")).toString() == QLatin1String("text")
-                      ? QStringLiteral("Reading the text in %1 photos on the %2")
-                      : QStringLiteral("Indexing %1 photos on the %2"))
+            const QString stage = e.value(QStringLiteral("stage")).toString();
+            line((stage == QLatin1String("text")    ? QStringLiteral("Reading the text in %1 photos on the %2")
+                  : stage == QLatin1String("faces") ? QStringLiteral("Looking for faces in %1 photos on the %2")
+                                                    : QStringLiteral("Indexing %1 photos on the %2"))
                      .arg(number(e, "total"), processor(e)));
         } else if (kind == QLatin1String("progress")) {
             update(QStringLiteral("%1 of %2 on the %3, %4 a second%5")
@@ -197,6 +205,20 @@ public:
                 line(QStringLiteral("The text in %1 could not be read").arg(number(text, "failed")));
             if (text.value(QStringLiteral("waiting")).toInteger() > 0)
                 line(QStringLiteral("%1 are waiting to be read").arg(number(text, "waiting")));
+            const QJsonObject faces = e.value(QStringLiteral("faces")).toObject();
+            if (!faces.value(QStringLiteral("provider")).isNull() && !faces.isEmpty())
+                line(QStringLiteral("Found %1 faces in %2 photos in %3 s")
+                         .arg(number(faces, "found"), number(faces, "read"))
+                         .arg(faces.value(QStringLiteral("seconds")).toDouble(), 0, 'f', 0));
+            if (faces.value(QStringLiteral("failed")).toInteger() > 0)
+                line(QStringLiteral("%1 could not be looked at for faces").arg(number(faces, "failed")));
+            const qint64 needLarger = faces.value(QStringLiteral("needs_larger")).toInteger();
+            const qint64 left = faces.value(QStringLiteral("waiting")).toInteger() - needLarger;
+            if (left > 0)
+                line(QStringLiteral("%1 are left to look at for faces").arg(QLocale(QLocale::English).toString(left)));
+            if (needLarger > 0)
+                line(QStringLiteral("%1 can't be looked at for faces until a larger image is on this computer")
+                         .arg(number(faces, "needs_larger")));
         }
         std::fflush(stdout);
     }
@@ -273,6 +295,10 @@ void printStatus(const QJsonObject &s) {
     out(QStringLiteral("Text:      read in %1 (%2 from a thumbnail only), %3 waiting, %4 unlikely to hold any, %5 unreadable")
             .arg(number(text, "read"), number(text, "thumbnail_only"), number(text, "waiting"), number(text, "skipped"),
                  number(text, "failed")));
+    const QJsonObject faces = s.value(QStringLiteral("faces")).toObject();
+    out(QStringLiteral("Faces:     %1 in %2 photos, %3 waiting (%4 of them for a larger image), %5 unreadable")
+            .arg(number(faces, "found"), number(faces, "read"), number(faces, "waiting"), number(faces, "needs_larger"),
+                 number(faces, "failed")));
     out(QStringLiteral("Model:     %1, %2").arg(clean(s.value(QStringLiteral("model")).toString()),
             s.value(QStringLiteral("model_downloaded")).toBool() ? QStringLiteral("downloaded")
                                                                  : QStringLiteral("not downloaded (755 MB)")));
@@ -458,14 +484,16 @@ int runIndex(const QStringList &args) {
             "       chitra index status [--json]\n"
             "\n"
             "Indexes what your photos show, for `chitra search --text` and `--like`, then reads the\n"
-            "text in screenshots and in photos that look like they hold some, for `--ocr`. Run it again\n"
-            "to add new photos; Ctrl+C stops it and keeps what is done. Photos never leave this computer.\n"
+            "text in screenshots and in photos that look like they hold some, for `--ocr`, and finds the\n"
+            "faces in photos, for `--person`. Run it again to add new photos; Ctrl+C stops it and keeps\n"
+            "what is done. Photos, and what is found in them, never leave this computer.\n"
             "\n"
-            "The first run downloads the model (755 MB) and what runs it (380 MB, and 2.4 GB more\n"
+            "The first run downloads the models (794 MB) and what runs them (380 MB, and 2.4 GB more\n"
             "with an NVIDIA GPU). It needs uv.\n"
             "\n"
             "  --cpu      Don't use the GPU\n"
-            "  --limit    Index at most this many photos, and read the text in as many, newest first\n"
+            "  --limit    Index at most this many photos, read the text in as many and look for faces\n"
+            "             in as many, newest first\n"
             "  --fetch    Then have the running Chitra app download larger images of photos whose text was\n"
             "             read from a thumbnail, and read them again: it finds small print\n"
             "  --fetch-limit  Download at most this many in one run, newest first (default 500, up to 5000)\n"
@@ -502,6 +530,10 @@ int runIndex(const QStringList &args) {
             return usageError(command, QStringLiteral("--limit is 1 or more"));
         arguments << QStringLiteral("--limit") << QString::number(limit);
     }
+
+    QString outdated;
+    if (!chitra::CatalogDb(QDir(chitra::Backend::defaultOptions().dataDir).filePath(QStringLiteral("catalog.db"))).openReadOnly(&outdated))
+        return runtimeError(outdated); // before hours of work that a later stage couldn't finish
 
     if (pipe2(g_stopPipe, O_CLOEXEC | O_NONBLOCK) != 0)
         return runtimeError(qt_error_string());

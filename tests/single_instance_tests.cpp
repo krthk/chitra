@@ -530,6 +530,8 @@ private slots:
         qputenv("PATH", home.path().toUtf8() + ':' + qgetenv("PATH"));
         qputenv("XDG_DATA_HOME", home.path().toUtf8());
         qunsetenv("CHITRA_INDEX_WORKER");
+        QVERIFY(QDir().mkpath(home.filePath("chitra")));
+        QVERIFY(chitra::CatalogDb(home.filePath("chitra/catalog.db")).open()); // no index without a library
         const QString log = home.filePath("log"), hang = home.filePath("hang");
         QFile uv(home.filePath("uv"));
         QVERIFY(uv.open(QIODevice::WriteOnly));
