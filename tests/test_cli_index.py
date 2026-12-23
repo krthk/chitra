@@ -308,11 +308,49 @@ class CliIndexTest(unittest.TestCase):
         line = self.run_cli("search", *ana, "--text", "1 0 0 0").stdout.splitlines()[0].split("  ")
         self.assertEqual((line[0], float(line[1]) > 0.99, float(line[2]) > 0.97), ("likely", True, True))
 
+    def test_help_states_the_usual_person_score(self):
+        self.assertIn("0.46 unless given", self.run_cli("search", "--help").stdout)
+
+    def test_doubtful_matches_say_so(self):
+        self.add_people()
+        note = "These matches are unsure: iCloud has few or unclear reference pictures of Cy."
+        self.library.add_person("cy2", "Cy", b"1 1 1 1\nface 0 0 1 0")
+        self.library.add("cy", b"1 0 0 0\nface 0 0 48 88", local_day=20240101)  # 0.48
+        self.build()
+        lower = ("--person", "Cy", "--min-score", "0.4")
+        self.assertIs(self.search(*lower)["person_weak"], True)
+        self.assertEqual(self.run_cli("search", *lower).stdout.splitlines()[1:], ["1 of 1", note])
+        for args in ((*lower, "--from", "2025-01-01"), ("--person", "Bo", "--min-score", "0.4")):
+            self.assertNotIn("person_weak", self.search(*args))
+            self.assertNotIn("unsure", self.run_cli("search", *args).stdout)
+
+    def test_a_pet_is_listed_but_cannot_be_searched(self):
+        self.add_people()
+        self.library.sql("UPDATE people SET detection_type = 3 WHERE person_id = 'bo'")
+        run = self.run_cli("search", "--person", "Bo")
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertIn("Bo is a pet, and Chitra can't find pets by their faces", run.stderr)
+        for args in (("--json",), ("--json", "--photos")):
+            listed = json.loads(self.run_cli("people", *args).stdout)["people"]
+            self.assertEqual([p.get("pet") for p in listed], [None, True, None])
+        self.assertIsNone(listed[1]["photos"])
+        lines = self.run_cli("people").stdout.splitlines()
+        self.assertEqual([line.endswith("  (pet)") for line in lines[1:]], [False, True, False])
+
+    def test_a_person_without_a_face_in_their_pictures_says_so(self):
+        self.build()
+        self.library.add_person("di", "Di", b"1 1 1 1")
+        run = self.run_cli("search", "--person", "Di")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("None of iCloud's reference pictures of Di shows a face Chitra can use", run.stderr)
+        self.assertNotIn("when it syncs", run.stderr)
+
     def test_a_person_who_cannot_be_searched_says_why(self):
         self.build()
         self.library.add_person("cy", "Cy", None)
         for name, message in (("Nobody", "no person named Nobody: `chitra people` lists the names"),
-                              ("Cy", "no usable reference picture of Cy on this computer yet")):
+                              ("Cy", "no usable reference picture of Cy on this computer yet: "
+                                     "Chitra downloads those iCloud has when it syncs")):
             run = self.run_cli("search", "--person", name)
             self.assertEqual((run.returncode, run.stdout), (1, ""))
             self.assertIn(message, run.stderr)

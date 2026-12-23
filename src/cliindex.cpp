@@ -89,8 +89,6 @@ QString errorText(const QJsonObject &error) {
         return QStringLiteral("the faces in your photos haven't been looked for yet: run `chitra index` first");
     if (code == QLatin1String("unknown_person"))
         return message + QStringLiteral(": `chitra people` lists the names");
-    if (code == QLatin1String("no_face_crops"))
-        return message + QStringLiteral(": Chitra downloads those iCloud has when it syncs");
     if (code == QLatin1String("index_mismatch"))
         return QStringLiteral("the image index is from another version of Chitra: run `chitra index` to rebuild it");
     if (code == QLatin1String("not_indexed"))

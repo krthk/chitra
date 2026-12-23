@@ -730,14 +730,15 @@ QJsonObject Catalog::people(bool unnamed, QString *error) {
     const ReadTransaction transaction(*m_db);
     struct Person {
         QString name, mergedInto;
+        bool pet = false;
         qint64 crops = 0, cached = 0;
     };
     QHash<QString, Person> all;
     Statement rows(m_db->handle(),
                    QStringLiteral("SELECT person_id, CASE WHEN full_name <> '' THEN full_name ELSE display_name END, "
-                                  "merge_target FROM people WHERE source_id = 'icloud'"));
+                                  "merge_target, detection_type FROM people WHERE source_id = 'icloud'"));
     while (rows.next())
-        all.insert(rows.text(0), {rows.text(1), rows.text(2)});
+        all.insert(rows.text(0), {rows.text(1), rows.text(2), rows.integer(3) == 3});
     if (!rows.check(error))
         return {};
 
@@ -781,12 +782,15 @@ QJsonObject Catalog::people(bool unnamed, QString *error) {
     QJsonArray list;
     for (const QString &id : std::as_const(ids)) {
         const Person &person = all[id];
-        list << QJsonObject{
+        QJsonObject entry{
             {QStringLiteral("id"), id},
             {QStringLiteral("name"), person.name.isEmpty() ? QJsonValue() : QJsonValue(person.name)},
             {QStringLiteral("crops"), person.crops},
             {QStringLiteral("cached_crops"), person.cached},
         };
+        if (person.pet)
+            entry.insert(QStringLiteral("pet"), true); // never matched by face
+        list << entry;
     }
     return {{QStringLiteral("people"), list}};
 }

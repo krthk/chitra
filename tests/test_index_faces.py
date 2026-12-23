@@ -165,7 +165,8 @@ class FacesTest(WorkerTest):
         self.library.add_person("b", "Bo", b"1 1 1 1\n" + BO, merged_into="a")
         self.library.add_person("c", "Cy", b"1 1 1 1\n" + EVA, merged_into="a")
         self.assertEqual(chitra_index.stored_people(self.library.catalog),
-                         {"a": ("Ana", ["a-0"]), "b": ("Bo", ["b-0"]), "c": ("Cy", ["c-0"])})
+                         {person: chitra_index.Person(name, [f"{person}-0"], False, False)
+                          for person, name in (("a", "Ana"), ("b", "Bo"), ("c", "Cy"))})
 
     def test_someone_named_or_given_a_new_picture_after_the_build_is_found_without_another(self):
         self.library.add_person("a", "", b"1 1 1 1\n" + ANA)
@@ -204,9 +205,65 @@ class FacesTest(WorkerTest):
         self.build()
         for name in ("Ana", "Bo", "Cy", "Di"):
             self.assertFails("no_face_crops", "query", "--person", name, "--json")
+
+        def why(name: str) -> str:
+            _, [failed] = self.run_worker("query", "--person", name, "--json")
+            return failed["error"]["message"]
+
+        for name in ("Bo", "Di"):  # the picture is here
+            self.assertEqual(why(name), f"None of iCloud's reference pictures of {name} shows a face Chitra can use")
+        for name in ("Ana", "Cy"):  # not downloaded, or iCloud has none
+            self.assertIn("Chitra downloads those iCloud has when it syncs", why(name))
+        # One of Bo's pictures isn't here yet: it may show the face.
+        self.library.sql("INSERT INTO face_crops (source_id, crop_id, person_id, cached) VALUES ('icloud', 'b-1', 'b', 0)")
+        self.assertIn("Chitra downloads those iCloud has", why("Bo"))
+        self.library.sql("DELETE FROM face_crops WHERE crop_id = 'b-1'")
         _, [counts] = self.run_worker("people", "--json")
         self.assertEqual({p["photos"] for p in counts}, {None})
         self.assertFails("unknown_person", "query", "--person", "", "--json")  # not those without a name
+
+    def test_a_face_needs_to_be_046_alike(self):
+        self.faces.threshold = chitra_index.Faces.threshold  # the stand-in's own is far higher
+        self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA)
+        self.add_photo("below", b"face 44 90 0 0")  # 0.44
+        self.add_photo("above", b"face 48 88 0 0")  # 0.48
+        self.build()
+        self.assertEqual(self.person("Ana"), ["above"])
+        _, [counts] = self.run_worker("people", "--json")
+        self.assertEqual(counts, [{"id": "a", "photos": 1}])
+        self.assertEqual(self.person("Ana", "--min-person", "0.4"), ["above", "below"])
+
+    def test_pets_are_not_matched_by_face(self):
+        self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA)
+        self.library.add_person("t", "Toto", b"1 1 1 1\nface 9 3 0 0")  # 0.95 alike Ana
+        self.library.add_person("t2", "ana", b"1 1 1 1\n" + BO)  # a pet of the same name
+        self.library.sql("UPDATE people SET detection_type = 3 WHERE person_id IN ('t', 't2')")
+        self.add_photo("p", b"face 9 3 0 0")  # nearer the pet's picture than Ana's
+        self.add_photo("q", BO)
+        self.build()
+        self.assertEqual(self.index("SELECT crop_id FROM face_crops"), [("a-0",)])
+        self.assertEqual(self.person("Ana"), ["p"])
+        self.assertFails("pets_not_supported", "query", "--person", "Toto", "--json")
+        self.assertFails("pets_not_supported", "query", "--person", "Ana", "--person", "Toto", "--json")
+        self.assertEqual(self.query("--person", "Toto", "Ana"), ["p"])  # any of them
+        _, [counts] = self.run_worker("people", "--json")
+        self.assertEqual({p["id"]: p["photos"] for p in counts}, {"a": 1, "t": None, "t2": None})
+
+    def test_matches_are_marked_when_even_the_best_is_doubtful(self):
+        self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA)
+        self.library.add_person("b", "Bo", b"1 1 1 1\n" + BO)
+        self.add_photo("weak", b"face 48 0 88 0", local_day=20240101)  # 0.48 like Ana
+        self.add_photo("sure", b"face 0 55 83 0", b"face 48 0 88 0", local_day=20230101)  # 0.55 like Bo
+        self.build()
+
+        def marked(*argv: str) -> list:
+            _, [results] = self.run_worker("query", *argv, "--min-person", "0.4", "--json")
+            return [(r["id"], r.get("person_weak")) for r in results]
+
+        self.assertCountEqual(marked("--person", "ana"), [("weak", ["ana"]), ("sure", ["ana"])])
+        self.assertEqual(marked("--person", "Bo"), [("sure", None)])
+        self.assertEqual(marked("--person", "Bo", "--person", "Ana"), [("sure", ["Ana"])])
+        self.assertEqual(marked("--person", "Ana", "--from", "2025-01-01"), [])
 
     def test_several_people_are_all_in_the_photo_or_any_of_them(self):
         for person, name, face in (("a", "Ana D\u00edaz", ANA), ("b", "Bo", BO), ("e", "Ana Eva", EVA)):
