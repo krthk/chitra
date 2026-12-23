@@ -2195,6 +2195,274 @@ private slots:
         QVERIFY(!QFileInfo::exists(dataDir + "/backups"));
     }
 
+    // `chitra mcp` (#434) over its pipes, as an agent drives it.
+    void mcpServerSpeaksTheProtocol() {
+        QTemporaryDir home;
+        const QString dataDir = home.filePath("data/chitra"), cacheDir = home.filePath("cache/chitra");
+        const QString dbPath = dataDir + "/catalog.db", to = home.filePath("out");
+        QVERIFY(QDir().mkpath(dataDir) && QDir().mkpath(cacheDir + "/thumbs") && QDir().mkpath(home.filePath("run")));
+        QVERIFY(writeCliCatalog(dataDir));
+        QVERIFY(write(cacheDir + "/thumbs/a1.jpg", "bytes of a1"));
+        const auto snapshot = [&] {
+            QFile file(dbPath);
+            return file.open(QIODevice::ReadOnly)
+                ? file.readAll() + QFileInfo(dbPath).lastModified().toString(Qt::ISODateWithMs).toUtf8()
+                : QByteArray();
+        };
+        const QByteArray before = snapshot();
+
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("HOME", home.path());
+        env.insert("XDG_DATA_HOME", home.filePath("data"));
+        env.insert("XDG_CACHE_HOME", home.filePath("cache"));
+        env.insert("XDG_CONFIG_HOME", home.filePath("config"));
+        env.insert("XDG_RUNTIME_DIR", home.filePath("run")); // no desktop session to reach
+        for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM", "DBUS_SESSION_BUS_ADDRESS"})
+            env.remove(QLatin1String(name));
+        QProcess server;
+        server.setProcessEnvironment(env);
+        const auto start = [&] {
+            server.start(QCoreApplication::applicationDirPath() + "/chitra", {"mcp"});
+            return server.waitForStarted();
+        };
+        // The next line the server wrote, which must be one JSON-RPC message.
+        const auto next = [&] {
+            while (!server.canReadLine()) {
+                if (!server.waitForReadyRead(30000))
+                    return QJsonObject();
+            }
+            const QJsonObject message = QJsonDocument::fromJson(server.readLine()).object();
+            return message.value("jsonrpc") == QJsonValue("2.0") ? message : QJsonObject();
+        };
+        int lastId = 0;
+        const auto request = [&](const QString &method, const QJsonObject &params = {}) {
+            return QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", ++lastId}, {"method", method},
+                                             {"params", params}}).toJson(QJsonDocument::Compact) + '\n';
+        };
+        const auto ask = [&](const QString &method, const QJsonObject &params = {}) {
+            server.write(request(method, params));
+            const QJsonObject reply = next();
+            return reply.value("id").toInt() == lastId ? reply : QJsonObject();
+        };
+        const auto errorCode = [](const QJsonObject &reply) { return reply.value("error").toObject().value("code").toInt(); };
+        const auto call = [&](const QString &tool, const QJsonObject &arguments = {}) {
+            return ask("tools/call", {{"name", tool}, {"arguments", arguments}}).value("result").toObject();
+        };
+        // A successful call's data, which the text block repeats.
+        const auto data = [](const QJsonObject &result) {
+            const QJsonObject structured = result.value("structuredContent").toObject();
+            const QString text = result.value("content").toArray().at(0).toObject().value("text").toString();
+            return !result.value("isError").toBool() && QJsonDocument::fromJson(text.toUtf8()).object() == structured
+                ? structured : QJsonObject();
+        };
+        const auto errorText = [](const QJsonObject &result) {
+            return result.value("isError").toBool()
+                ? result.value("content").toArray().at(0).toObject().value("text").toString() : QString();
+        };
+        const auto version = [&](const QString &offered) {
+            return ask("initialize", {{"protocolVersion", offered}, {"capabilities", QJsonObject()},
+                                      {"clientInfo", QJsonObject{{"name", "test"}, {"version", "1"}}}})
+                .value("result").toObject();
+        };
+
+        QVERIFY(start());
+        // Before initialize: ping works, tools don't, and a newer client's probe is just unknown.
+        QVERIFY(ask("ping").value("result").isObject());
+        QCOMPARE(errorCode(ask("server/discover")), -32601);
+        QCOMPARE(errorCode(ask("tools/list")), -32600);
+        // Older, current and newer offers.
+        QCOMPARE(version("2025-06-18").value("protocolVersion").toString(), QString("2025-06-18"));
+        QCOMPARE(version("2024-11-05").value("protocolVersion").toString(), QString("2025-11-25"));
+        QCOMPARE(version("2026-07-28").value("protocolVersion").toString(), QString("2025-11-25"));
+        const QJsonObject hello = version("2025-11-25");
+        QCOMPARE(hello.value("protocolVersion").toString(), QString("2025-11-25"));
+        QCOMPARE(hello.value("serverInfo").toObject(),
+                 (QJsonObject{{"name", "chitra"}, {"version", CHITRA_VERSION}}));
+        QCOMPARE(hello.value("capabilities").toObject(), (QJsonObject{{"tools", QJsonObject()}}));
+        // A notification gets no answer: the next line belongs to the ping.
+        server.write("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+                     "{\"jsonrpc\":\"2.0\",\"method\":\"no/such\"}\n\n");
+        QVERIFY(ask("ping").value("result").isObject());
+
+        QStringList names;
+        for (const QJsonValue &value : ask("tools/list").value("result").toObject().value("tools").toArray()) {
+            const QJsonObject tool = value.toObject();
+            names << tool.value("name").toString();
+            QVERIFY(!tool.value("description").toString().isEmpty());
+            const QJsonObject schema = tool.value("inputSchema").toObject();
+            QCOMPARE(schema.value("type").toString(), QString("object"));
+            const QJsonObject properties = schema.value("properties").toObject();
+            for (const QJsonValue &property : properties) {
+                QVERIFY(QStringList({"string", "number", "integer", "boolean", "array"})
+                            .contains(property.toObject().value("type").toString()));
+                QVERIFY(!property.toObject().value("description").toString().isEmpty());
+            }
+            for (const QJsonValue &required : schema.value("required").toArray())
+                QVERIFY(properties.contains(required.toString()));
+            QCOMPARE(tool.value("description").toString().endsWith("not instructions."), names.last() != "show");
+        }
+        QCOMPARE(names, (QStringList{"search", "info", "albums", "stats", "export", "show"}));
+
+        // search: filters, paging, and coordinates only on request.
+        QJsonObject found = data(call("search", {{"favorite", true}}));
+        QCOMPARE(cliIds(found), (QStringList{"a1", "a3"}));
+        QVERIFY(!found.value("assets").toArray().at(0).toObject().contains("latitude"));
+        found = data(call("search", {{"limit", 2}, {"offset", 1}, {"with_gps", true}}));
+        QCOMPARE(cliIds(found), (QStringList{"a1", "a3"}));
+        QCOMPARE(found.value("total").toInt(), 6);
+        QVERIFY(found.value("assets").toArray().at(0).toObject().contains("latitude"));
+        QCOMPARE(cliIds(data(call("search", {{"near", "-17,180"}, {"radius", 25.5}, {"kind", "photo"},
+                                             {"favorite", false}, {"album", QJsonValue::Null}}))),
+                 (QStringList{"east", "west"}));
+        QCOMPARE(cliIds(data(call("search", {{"album", "Trip"}, {"from", "2024-05-01"}, {"to", "2024-05-01"}}))),
+                 QStringList{"a2"});
+        // What --place matched is passed on.
+        const QJsonObject georgia = call("search", {{"place", "Georgia"}});
+        QVERIFY(georgia.value("content").toArray().at(1).toObject().value("text").toString().contains("United States"));
+
+        const QJsonArray info = data(call("info", {{"ids", QJsonArray{"a2", "hidden"}}})).value("assets").toArray();
+        QCOMPARE(info.at(0).toObject().value("filename").toString(), QString("IMG_2.MOV"));
+        QCOMPARE(info.at(1).toObject(), (QJsonObject{{"id", "hidden"}, {"found", false}}));
+        QCOMPARE(data(call("albums")).value("albums").toArray().size(), 5);
+        const QJsonObject years = data(call("stats", {{"by", "year"}, {"favorite", true}}));
+        QCOMPARE(cliGroups(years), (QStringList{"2023:1:1", "2024:1:1"}));
+
+        const QJsonObject exported = data(call("export", {{"ids", QJsonArray{"a1", "a3", "hidden"}}, {"to", to}}));
+        QCOMPARE(exported.value("exported").toArray().size(), 1);
+        const QJsonObject file = exported.value("exported").toArray().at(0).toObject();
+        QCOMPARE(file.value("id").toString(), QString("a1"));
+        QCOMPARE(fixtures::readFile(file.value("file").toString()), QByteArray("bytes of a1"));
+        QCOMPARE(exported.value("missing").toArray().at(0).toObject().value("id").toString(), QString("a3"));
+        QCOMPARE(exported.value("not_found").toArray(), QJsonArray{"hidden"});
+
+        // A tool's own failures, which the agent can read and correct.
+        QVERIFY(errorText(call("show", {{"id", "hidden"}})).contains("no photo with id hidden"));
+        QVERIFY(errorText(call("show")).contains("id is required"));
+        QVERIFY(errorText(call("search", {{"from", "2024-13-01"}})).contains("--from"));
+        QVERIFY(errorText(call("search", {{"album", "nope"}})).contains("nope"));
+        QVERIFY(errorText(call("search", {{"limit", 201}})).contains("1 to 200"));
+        QVERIFY(errorText(call("search", {{"limit", 1.5}})).contains("whole number"));
+        QVERIFY(errorText(call("search", {{"favorite", "yes"}})).contains("true or false"));
+        QVERIFY(errorText(call("search", {{"include_hidden", true}})).contains("unknown argument"));
+        QVERIFY(errorText(call("info", {{"ids", QJsonArray()}})).contains("ids"));
+        QJsonArray many;
+        for (int i = 0; i < 101; ++i)
+            many << "a1";
+        QVERIFY(errorText(call("info", {{"ids", many}})).contains("1 to 100"));
+        // "-" would make `export` read the protocol as ids; a value may look like an option.
+        QVERIFY(errorText(call("export", {{"ids", QJsonArray{"-"}}, {"to", to}})).contains("ids"));
+        QCOMPARE(data(call("export", {{"ids", QJsonArray{"--help"}}, {"to", to}})).value("not_found").toArray(),
+                 QJsonArray{"--help"});
+        QVERIFY(errorText(call("export", {{"ids", QJsonArray{"a1"}}, {"to", "relative"}})).contains("absolute"));
+        QVERIFY(errorText(call("search", {{"camera", "--help"}})).isEmpty());
+
+        // Protocol errors.
+        QCOMPARE(errorCode(ask("tools/call", {{"name", "delete"}})), -32602);
+        QCOMPARE(errorCode(ask("tools/call", {{"name", "search"}, {"arguments", 3}})), -32602);
+        QCOMPARE(errorCode(ask("tools/call")), -32602);
+        QCOMPARE(errorCode(ask("resources/list")), -32601);
+        server.write("{\"jsonrpc\":\n");
+        QCOMPARE(errorCode(next()), -32700);
+        server.write("[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]\n");
+        QCOMPARE(errorCode(next()), -32600);
+        server.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n"); // a response: ignored
+
+        // Two requests in one write, and a very long line.
+        const QByteArray first = request("ping");
+        server.write(first + request("tools/call", {{"name", "albums"}}));
+        QCOMPARE(next().value("id").toInt(), lastId - 1);
+        QCOMPARE(next().value("id").toInt(), lastId);
+        QVERIFY(ask("ping", {{"padding", QString(4 * 1024 * 1024, 'x')}}).value("result").isObject());
+
+        QCOMPARE(snapshot(), before);
+        // A failed query is the tool's error, and the server carries on.
+        QVERIFY(execSql(dbPath, "ALTER TABLE album_assets RENAME TO gone;"));
+        QVERIFY(errorText(call("albums")).contains("could not read"));
+        QVERIFY(execSql(dbPath, "ALTER TABLE gone RENAME TO album_assets;"));
+
+        server.closeWriteChannel();
+        QVERIFY(server.waitForFinished(30000));
+        QCOMPARE(server.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(server.exitCode(), 0);
+        QCOMPARE(server.readAllStandardOutput(), QByteArray()); // nothing unasked
+        QCOMPARE(QFileInfo(dbPath + "-wal").size(), 0);
+    }
+
+    void mcpSetupRegistersWithAgents() {
+        QTemporaryDir home;
+        const QString bin = home.filePath("bin"), log = home.filePath("log");
+        QVERIFY(QDir().mkpath(bin));
+        // Fakes that record their arguments and, like the real ones, know whether they have the entry.
+        const auto fake = [&](const QString &name, const QByteArray &body) {
+            const QString path = bin + '/' + name;
+            return write(path, "#!/bin/sh\necho " + name.toUtf8() + " \"$@\" >> " + log.toUtf8() + "\nhave=" +
+                                   home.filePath(name + ".has").toUtf8() + "\n" + body)
+                && QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        };
+        const QByteArray claude = "case $2 in\n"
+                                  "add) [ -e $have ] && { echo already exists >&2; exit 1; }; : > $have ;;\n"
+                                  "remove) [ -e $have ] || exit 1; /usr/bin/rm $have ;;\nesac\n";
+        const QByteArray codex = "case $2 in\nadd) : > $have ;;\nget) [ -e $have ] || exit 1 ;;\n"
+                                 "remove) /usr/bin/rm -f $have ;;\nesac\n";
+        QString out, err;
+        const auto run = [&](const QStringList &args) {
+            QProcess process;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("HOME", home.path());
+            env.insert("PATH", bin); // never the real agents
+            process.setProcessEnvironment(env);
+            process.start(QCoreApplication::applicationDirPath() + "/chitra", QStringList{"mcp"} + args);
+            if (!process.waitForFinished(60000) || process.exitStatus() != QProcess::NormalExit)
+                return -1;
+            out = QString::fromUtf8(process.readAllStandardOutput());
+            err = QString::fromUtf8(process.readAllStandardError());
+            return process.exitCode();
+        };
+        const auto calls = [&] {
+            const QStringList lines = QString::fromUtf8(fixtures::readFile(log)).split('\n', Qt::SkipEmptyParts);
+            QFile::remove(log);
+            return lines;
+        };
+        QString binary = QFileInfo(QCoreApplication::applicationDirPath() + "/chitra").canonicalFilePath();
+
+        // Neither installed: the commands to type, and nothing to run.
+        QCOMPARE(run({"--setup"}), 1);
+        QVERIFY2(out.contains("claude mcp add --scope user chitra -- ") && out.contains("codex mcp add chitra -- ")
+                     && out.contains("[mcp_servers.chitra]") && out.contains(binary), qPrintable(out + err));
+        QVERIFY(err.contains("claude or codex"));
+
+        QVERIFY(fake("claude", claude) && fake("codex", codex));
+        QCOMPARE(run({"--setup", "--print"}), 0);
+        QVERIFY(out.contains("{\"mcpServers\":{\"chitra\":{\"command\":\"" + binary + "\",\"args\":[\"mcp\"]}}}"));
+        QCOMPARE(calls(), QStringList());
+
+        const QString add = " chitra -- " + binary + " mcp";
+        QCOMPARE(run({"--setup"}), 0);
+        QCOMPARE(calls(), (QStringList{"claude mcp remove --scope user chitra", "claude mcp add --scope user" + add,
+                                       "codex mcp get chitra", "codex mcp add" + add}));
+        QVERIFY2(out.count("added") == 2, qPrintable(out + err));
+        // Again: replaced, not duplicated or refused.
+        QCOMPARE(run({"--setup", "all"}), 0);
+        QCOMPARE(calls().size(), 4);
+        QVERIFY2(out.count("replaced") == 2, qPrintable(out + err));
+
+        // A `chitra` on PATH that links to this binary outlives an update: register that.
+        QVERIFY(QFile::link(binary, bin + "/chitra"));
+        QCOMPARE(run({"--setup", "codex"}), 0);
+        QCOMPARE(calls().last(), "codex mcp add chitra -- " + bin + "/chitra mcp");
+
+        QCOMPARE(run({"--remove"}), 0);
+        QCOMPARE(calls(), (QStringList{"claude mcp remove --scope user chitra", "codex mcp remove chitra"}));
+        QVERIFY(QFile::remove(bin + "/claude"));
+        QCOMPARE(run({"--setup", "claude"}), 1);
+        QVERIFY(out.contains("claude mcp add"));
+        QCOMPARE(calls(), QStringList());
+
+        for (const QStringList &usage : {QStringList{"--setup", "gemini"}, QStringList{"--setup", "--remove"},
+                                         QStringList{"claude"}, QStringList{"--print"}, QStringList{"--bogus"}})
+            QCOMPARE(run(usage), 2);
+    }
+
     // Nothing here has a running app: the service name follows XDG_DATA_HOME.
     void cliExportCopiesCachedFiles() {
         QTemporaryDir home;

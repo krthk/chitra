@@ -2,6 +2,7 @@
 
 #include "buildinfo.h"
 #include "clicatalog.h"
+#include "climcp.h"
 #include "config.h"
 
 #include <QCoreApplication>
@@ -35,6 +36,7 @@ bool isCliInvocation(int argc, char *argv[]) {
     if (isCatalogCommand(QString::fromLocal8Bit(cmd))
         || std::strcmp(cmd, "probe") == 0
         || std::strcmp(cmd, "config") == 0
+        || std::strcmp(cmd, "mcp") == 0
         || std::strcmp(cmd, "--help") == 0
         || std::strcmp(cmd, "-h") == 0
         || std::strcmp(cmd, "--version") == 0
@@ -103,6 +105,10 @@ static void printUsage() {
         "                             Copy photo files to a folder; the running app downloads missing ones\n"
         "  chitra show <id>           Show a photo in the Chitra window\n"
         "\n"
+        "Use the library from an AI agent (Model Context Protocol):\n"
+        "  chitra mcp --setup         Register Chitra with Claude Code and Codex\n"
+        "  chitra mcp                 The server itself, on standard input and output\n"
+        "\n"
         "Probe options:\n"
         "  --apple-id <email>         Apple ID email (lowercase)\n"
         "  --recheck                  Verify cached session reuse without prompting for password\n"
@@ -134,6 +140,9 @@ int run(int argc, char *argv[]) {
 
     if (isCatalogCommand(cmd))
         return runCatalogCommand(args);
+
+    if (cmd == "mcp")
+        return runMcp(args);
 
     if (cmd == "config") {
         if (args.size() == 3 && args.at(2) == "--print-defaults") {

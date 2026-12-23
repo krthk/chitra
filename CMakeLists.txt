@@ -39,7 +39,8 @@ file(GLOB chitra_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
 list(REMOVE_ITEM chitra_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_library(chitra_core STATIC ${chitra_sources})
 # The command line runs once per call: small code matters there, speed doesn't.
-set_source_files_properties(src/cli.cpp src/clicatalog.cpp src/cliexport.cpp src/cliindex.cpp PROPERTIES COMPILE_OPTIONS -Os)
+set_source_files_properties(src/cli.cpp src/clicatalog.cpp src/cliexport.cpp src/cliindex.cpp src/climcp.cpp
+                            PROPERTIES COMPILE_OPTIONS -Os)
 target_include_directories(chitra_core PUBLIC src)
 target_link_libraries(chitra_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Concurrent SQLite3::SQLite3)

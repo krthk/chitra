@@ -22,6 +22,14 @@ int runIndex(const QStringList &args); // returns the worker's exit code when it
 // --like=<source>:<id>. Empty when it can't answer, with the reason in *error.
 QByteArray queryIndex(const QString &what, int top, QString *error);
 
+// runCatalogCommand() with what it printed and said collected instead, for `chitra mcp`.
+struct Captured {
+    int code = 0;
+    QByteArray out;
+    QStringList messages; // also still written to stderr
+};
+Captured capture(const QStringList &args);
+
 void out(const QString &line);
 void note(const QString &message);                               // stderr
 int usageError(const QString &command, const QString &message);  // returns 2

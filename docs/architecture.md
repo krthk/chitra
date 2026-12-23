@@ -470,6 +470,19 @@ when its reply comes, before the cache limit can evict it. It never starts the a
 (`setAutoStartService(false)`), and the app answers at once when it is offline or signed
 out, because the sidecar would hold the request until the next sign-in.
 
+### MCP server (#434)
+
+`chitra mcp` (`src/climcp.cpp`) is a Model Context Protocol server on stdin and stdout,
+one JSON-RPC message per line, headless like the other commands, single-threaded and gone
+when stdin closes. It speaks the handshake-based protocol (2025-11-25, 2025-06-18); newer
+clients find no `server/discover` and fall back to `initialize`. A tool is a command: its
+arguments are turned into a command line, `cli::capture` runs it, and its `--json` output
+is the result, so the rules above (hidden photos, limits of what is read or started) hold
+without a second implementation. A new tool is a line in `kTools` with its parameters.
+Because calls run one at a time, a long `export` download delays later requests. Codex
+passes servers a bare environment, so the server derives `XDG_RUNTIME_DIR` (for the
+session bus) and the Wayland socket when they are missing.
+
 ### First-sync discovery order
 
 After library discovery, initial/full or interrupted sync lists user albums and

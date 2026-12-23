@@ -13,8 +13,24 @@
 
 namespace cli {
 
+namespace {
+Captured *captured = nullptr; // set while capture() runs a command
+}
+
 void out(const QString &line) {
-    std::fputs((line + QLatin1Char('\n')).toUtf8().constData(), stdout);
+    const QByteArray bytes = (line + QLatin1Char('\n')).toUtf8();
+    if (captured)
+        captured->out += bytes;
+    else
+        std::fputs(bytes.constData(), stdout);
+}
+
+Captured capture(const QStringList &args) {
+    Captured result;
+    captured = &result;
+    result.code = runCatalogCommand(args);
+    captured = nullptr;
+    return result;
 }
 
 // Catalog text is data: keep it from moving the cursor or reordering the line.
@@ -30,12 +46,16 @@ QString clean(const QString &text) {
 }
 
 int usageError(const QString &command, const QString &message) {
+    if (captured)
+        captured->messages << clean(message);
     std::fprintf(stderr, "chitra %s: %s\nSee `chitra %s --help`.\n", qPrintable(command),
                  qPrintable(clean(message)), qPrintable(command));
     return 2;
 }
 
 void note(const QString &message) {
+    if (captured)
+        captured->messages << clean(message);
     std::fprintf(stderr, "chitra: %s\n", qPrintable(clean(message)));
 }
 
@@ -371,8 +391,7 @@ int runCatalogCommand(const QStringList &args) {
     if (json) {
         const QJsonDocument document = command == QLatin1String("albums") ? QJsonDocument(list)
                                                                          : QJsonDocument(result);
-        std::fputs(document.toJson(QJsonDocument::Compact).constData(), stdout);
-        std::fputc('\n', stdout);
+        out(QString::fromUtf8(document.toJson(QJsonDocument::Compact)));
     } else if (isSearch) {
         const QJsonArray assets = result.value(QStringLiteral("assets")).toArray();
         for (const QJsonValue &asset : assets)

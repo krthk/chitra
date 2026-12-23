@@ -295,6 +295,33 @@ private slots:
         QTRY_VERIFY(backend.viewerOpen());
         QCOMPARE(backend.viewerAsset().value("assetId").toString(), QStringLiteral("a/b+c=%|d"));
         QCOMPARE(activated.size(), 1);
+
+        // The same two through `chitra mcp`, started as Codex does: no session bus address.
+        backend.closeViewer();
+        QVERIFY(QDir().mkpath(m_dataHome.filePath("run")));
+        const QString socket = QString::fromUtf8(qgetenv("DBUS_SESSION_BUS_ADDRESS")).section("path=", 1).section(',', 0, 0);
+        // A second name for the socket: libdbus does not follow a symbolic link to it.
+        QCOMPARE(::link(socket.toLocal8Bit().constData(), m_dataHome.filePath("run/bus").toLocal8Bit().constData()), 0);
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.remove("DBUS_SESSION_BUS_ADDRESS");
+        // Should it miss the running app and start one, that must not open a window.
+        for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY"})
+            env.remove(QLatin1String(name));
+        env.insert("QT_QPA_PLATFORM", "offscreen");
+        env.insert("OMARCHY_LOOK_SCREENSHOT", m_dataHome.filePath("mcp-shot.png")); // and it must quit
+        env.insert("XDG_RUNTIME_DIR", m_dataHome.filePath("run"));
+        QProcess server;
+        server.setProcessEnvironment(env);
+        server.start(QCoreApplication::applicationDirPath() + "/chitra", {"mcp"});
+        server.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\"}}\n"
+                     "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"show\","
+                     "\"arguments\":{\"id\":\"a/b+c=%|d\"}}}\n");
+        server.closeWriteChannel();
+        QTRY_VERIFY_WITH_TIMEOUT(ended(server), 15000);
+        const QByteArray replies = server.readAllStandardOutput();
+        QVERIFY2(replies.contains("\"shown\":\"a/b+c=%|d\""), replies.constData());
+        QTRY_VERIFY(backend.viewerOpen());
+        QCOMPARE(backend.viewerAsset().value("assetId").toString(), QStringLiteral("a/b+c=%|d"));
     }
 
     // With no app running, `show` starts one, which opens the photo.

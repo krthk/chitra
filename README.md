@@ -41,7 +41,8 @@ photos it has already cached.
 - **A viewer worth using.** HEIC, zoom to full detail, videos and Live Photos, camera
   and exposure info, and a fullscreen slideshow.
 - **Get photos out, fast.** Copy, drag into any app, export originals, or **Open
-  with…** your editor of choice. Your library stays untouched.
+  with…** your editor of choice. Your library stays untouched. Your AI agent can
+  search it too (`chitra mcp --setup`).
 - **Keyboard-first.** Everything has a key (`H` `J` `K` `L` included); press `?` for the
   full list. Works just as well with a mouse.
 - **At home on your desktop.** Follows the live Omarchy theme in light and dark, and
