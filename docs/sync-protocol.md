@@ -181,8 +181,8 @@ written. A library without an owner adopts the account; another owner gives
 - `sign_out` (Cancel): the new session is dropped and the old library stays, browsable
   offline. Its owner can sign back in and carry on.
 - `clear_library`: `auth_state` `clearing_library`, then the sidecar deletes the rows of
-  `icloud` and `icloud_shared` in short transactions and every cached file the catalog no
-  longer lists, sends `library_cleared`, deletes the catalog's backups, compacts the
+  `icloud` and `icloud_shared` in short transactions, every cached file the catalog no
+  longer lists and the image index (`index.db` with its `-wal`/`-shm`), sends `library_cleared`, deletes the catalog's backups, compacts the
   database, records the new owner and sends `authenticated`. iCloud is never touched.
 
 The owner changes last and the sync positions go first. So after a crash, `sign_out` or an
@@ -197,7 +197,7 @@ remove a library an earlier sign-out kept:
 
 1. `auth_state` `clearing_library`. Sign-in commands are ignored until the end.
 2. The catalog rows and the upload queue go, then `library_cleared`.
-3. The cached files and the images pasted for upload go, with `library_removal` progress.
+3. The cached files, the image index (`index.db` with its `-wal`/`-shm`) and the images pasted for upload go, with `library_removal` progress.
 4. The library's owner is forgotten, the catalog's backups are deleted and the database is
    compacted, so deleted rows can't be read from the file.
 5. `auth_state` `needs_login`.
