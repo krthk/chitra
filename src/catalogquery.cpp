@@ -151,6 +151,12 @@ constexpr int kAssetColumnCount = 13;
 constexpr QLatin1String kMastersJoin(
     " LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id");
 
+// One photo by id, in any source that has photos a search can return: the library and Shared
+// Albums. Listing them lets the (source_id, asset_id) primary key find the row.
+constexpr QLatin1String kVisibleById(
+    "a.source_id IN (SELECT source_id FROM sources WHERE kind IN ('icloud', 'icloud_shared')) "
+    "AND a.asset_id = ? AND a.is_deleted = 0 AND a.is_hidden = 0");
+
 // Zero (what sync stores for a photo without a date) or less is no time at all.
 QJsonValue isoTime(qint64 epochMs, int tzOffsetSec) {
     if (epochMs <= 0)
@@ -596,22 +602,62 @@ QJsonArray Catalog::albums(QString *error) {
     return out;
 }
 
+QString Catalog::cachedPath(const LightAsset &asset, CacheTier tier, QString *error) const {
+    for (const QString &key : CacheManager::lookupKeys(asset, tier)) {
+        const QString path = CacheManager::findPath(*m_db, m_cacheDir, key, tier, error);
+        if (!path.isEmpty())
+            return path;
+    }
+    return {};
+}
+
+CachedFile Catalog::find(const QString &id, const QVector<CacheTier> &tiers, QString *error) {
+    const ReadTransaction transaction(*m_db);
+    CachedFile file;
+    file.id = id;
+    Statement row(m_db->handle(),
+                  QStringLiteral("SELECT a.source_id, COALESCE(m.filename, ''), a.capture_epoch_ms, a.tz_offset_sec, "
+                                 "a.edited_checksum, COALESCE(m.thumb_checksum, ''), COALESCE(m.original_checksum, '') "
+                                 "FROM assets a%1 WHERE %2 LIMIT 1")
+                      .arg(kMastersJoin, kVisibleById),
+                  {id});
+    if (!row.next()) {
+        row.check(error);
+        return file;
+    }
+    file.source = row.text(0);
+    file.filename = row.text(1);
+    file.captureEpochMs = row.integer(2);
+    file.tzOffsetSec = int(row.integer(3));
+    LightAsset asset;
+    asset.sourceId = file.source;
+    asset.assetId = id;
+    asset.editedChecksum = row.text(4);
+    asset.thumbChecksum = row.text(5);
+    asset.originalChecksum = row.text(6);
+    QString cacheError;
+    for (const CacheTier tier : tiers) {
+        file.path = cachedPath(asset, tier, &cacheError);
+        file.tier = tier;
+        if (!file.path.isEmpty() || !cacheError.isEmpty())
+            break;
+    }
+    if (!cacheError.isEmpty())
+        *error = readError(cacheError);
+    return file;
+}
+
 QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) {
     const ReadTransaction transaction(*m_db);
     sqlite3 *db = m_db->handle();
 
     QJsonArray assets;
     for (const QString &id : ids) {
-        // Every source that has photos a search can return: the library and Shared Albums.
-        // Listing them lets the (source_id, asset_id) primary key find the row.
         Statement row(db,
                       QStringLiteral("SELECT %1, a.added_epoch_ms, a.has_adjustments, a.edited_checksum, "
                                      "COALESCE(m.thumb_checksum, ''), COALESCE(m.original_checksum, '') "
-                                     "FROM assets a%2 "
-                                     "WHERE a.source_id IN (SELECT source_id FROM sources "
-                                     "WHERE kind IN ('icloud', 'icloud_shared')) AND a.asset_id = ? "
-                                     "AND a.is_deleted = 0 AND a.is_hidden = 0 LIMIT 1")
-                          .arg(kAssetColumns, kMastersJoin),
+                                     "FROM assets a%2 WHERE %3 LIMIT 1")
+                          .arg(kAssetColumns, kMastersJoin, kVisibleById),
                       {id});
         if (!row.next()) {
             if (!row.check(error))
@@ -627,7 +673,6 @@ QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) 
         out.insert(QStringLiteral("added"), isoTime(row.integer(c), tz));
         out.insert(QStringLiteral("edited"), row.integer(c + 1) != 0);
 
-        // What the app itself would find in its cache.
         LightAsset asset;
         asset.sourceId = source;
         asset.assetId = id;
@@ -637,15 +682,8 @@ QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) 
         QJsonObject files;
         QString cacheError;
         const auto addFile = [&](const char *name, CacheTier tier) {
-            QJsonValue path;
-            for (const QString &key : CacheManager::lookupKeys(asset, tier)) {
-                const QString found = CacheManager::findPath(*m_db, m_cacheDir, key, tier, &cacheError);
-                if (!found.isEmpty()) {
-                    path = found;
-                    break;
-                }
-            }
-            files.insert(QLatin1String(name), path);
+            const QString path = cachedPath(asset, tier, &cacheError);
+            files.insert(QLatin1String(name), path.isEmpty() ? QJsonValue() : QJsonValue(path));
         };
         addFile("preview", CacheTier::Preview);
         addFile("thumb", CacheTier::Thumb);

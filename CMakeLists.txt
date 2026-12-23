@@ -38,6 +38,8 @@ endif()
 file(GLOB chitra_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
 list(REMOVE_ITEM chitra_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_library(chitra_core STATIC ${chitra_sources})
+# The command line runs once per call: small code matters there, speed doesn't.
+set_source_files_properties(src/cli.cpp src/clicatalog.cpp src/cliexport.cpp PROPERTIES COMPILE_OPTIONS -Os)
 target_include_directories(chitra_core PUBLIC src)
 target_link_libraries(chitra_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Concurrent SQLite3::SQLite3)
@@ -190,10 +192,12 @@ set_tests_properties(chitra_ui_tests_hidpi PROPERTIES ENVIRONMENT "QT_QPA_PLATFO
 # Single instance (F0.5): real second processes on a private session bus.
 add_executable(chitra_single_instance_tests tests/single_instance_tests.cpp)
 target_link_libraries(chitra_single_instance_tests PRIVATE chitra_core Qt6::Test)
+add_dependencies(chitra_single_instance_tests chitra) # `chitra export` and `chitra show` against a running app
 find_program(DBUS_RUN_SESSION dbus-run-session)
 if(DBUS_RUN_SESSION)
   add_test(NAME chitra_single_instance_tests
-    COMMAND "${DBUS_RUN_SESSION}" -- $<TARGET_FILE:chitra_single_instance_tests>)
+    COMMAND "${DBUS_RUN_SESSION}" --config-file "${CMAKE_SOURCE_DIR}/tests/session-bus.conf"
+            -- $<TARGET_FILE:chitra_single_instance_tests>)
 else()
   chitra_qt_test(chitra_single_instance_tests)
 endif()

@@ -159,6 +159,12 @@ int main(int argc, char *argv[]) {
                          });
     }
 
+    if (instance) {
+        backend.serve(instance.get());
+        // What this launch was asked to show, when no running instance could take it.
+        backend.openUris(chitra::urisFromArguments(arguments.mid(1), QDir::currentPath()));
+    }
+
     // Refresh on window focus (debounced inside Backend).
     if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
         QObject::connect(window, &QWindow::activeChanged, &backend, [window, &backend] {

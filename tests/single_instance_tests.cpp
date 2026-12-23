@@ -2,13 +2,23 @@
 // instance and launches itself again as the "second launch". Needs a session bus,
 // which CMake gives it with dbus-run-session.
 
+#include <QColor>
 #include <QCoreApplication>
 #include <QDBusConnection>
+#include <QDir>
+#include <QFile>
+#include <QGuiApplication>
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include "backend.h"
+#include "fixture_assets.h"
 #include "singleinstance.h"
 
 #include <pwd.h>
@@ -42,6 +52,72 @@ class SingleInstanceTests : public QObject {
         process->start(QCoreApplication::applicationFilePath(), args);
         return process;
     }
+
+    // A library of three photos where the CLI looks for it, and a sidecar that downloads "ok",
+    // fails "bad" and never answers for "slow".
+    bool makeLibrary() {
+        qputenv("XDG_CACHE_HOME", m_dataHome.filePath("cache").toUtf8());
+        qputenv("XDG_CONFIG_HOME", m_dataHome.filePath("config").toUtf8());
+        const QString dataDir = m_dataHome.filePath("chitra"), cacheDir = m_dataHome.filePath("cache/chitra");
+        if (!QDir().mkpath(dataDir) || !QDir().mkpath(cacheDir + "/display"))
+            return false;
+        chitra::CatalogDb db(dataDir + "/catalog.db");
+        if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+            return false;
+        QVector<chitra::LightAsset> assets;
+        for (const char *id : {"ok", "bad", "slow", "a/b+c=%|d"}) {
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = QLatin1String(id);
+            a.filename = QStringLiteral("IMG.HEIC");
+            a.captureEpochMs = 1783641600000LL + assets.size() * 1000;
+            a.localDay = 20260710;
+            a.width = 400;
+            a.height = 300;
+            assets.push_back(a);
+        }
+        QImage image(400, 300, QImage::Format_RGB32);
+        image.fill(QColor(20, 200, 40));
+        if (!image.save(cacheDir + "/display/shown.png") || !fixtures::seedAssets(db, "icloud", assets)
+            || !db.recordCacheEntry("icloud|a/b+c=%|d", chitra::CacheTier::Display, "display/shown.png", 1, 1))
+            return false;
+        QFile sidecar(sidecarPath());
+        return sidecar.open(QIODevice::WriteOnly)
+            && sidecar.write("#!/usr/bin/env python3\n"
+                             "import json, os, sys\n"
+                             "cache = os.path.join(os.environ['XDG_CACHE_HOME'], 'chitra')\n"
+                             "def emit(**obj):\n"
+                             "    print(json.dumps(obj), flush=True)\n"
+                             "for line in sys.stdin:\n"
+                             "    msg = json.loads(line)\n"
+                             "    cmd = msg.get('cmd')\n"
+                             "    if cmd == 'hello':\n"
+                             "        emit(event='hello', id=msg.get('id'), ok=True)\n"
+                             "    elif cmd == 'auth_resume':\n"
+                             "        emit(event='auth_state', state='authenticated', apple_id='test@example.com', hint='')\n"
+                             "    elif cmd == 'fetch_assets' and msg['tier'] == 'original':\n"
+                             "        for aid in msg['asset_ids']:\n"
+                             "            asset = dict(source_id='icloud', asset_id=aid, tier='original')\n"
+                             "            if aid == 'ok':\n"
+                             "                os.makedirs(os.path.join(cache, 'originals'), exist_ok=True)\n"
+                             "                with open(os.path.join(cache, 'originals', 'ok.heic'), 'wb') as f:\n"
+                             "                    f.write(b'downloaded original')\n"
+                             "                emit(event='asset_ready', cache_key='icloud|ok', rel_path='originals/ok.heic', **asset)\n"
+                             "            elif aid == 'bad':\n"
+                             "                emit(event='asset_failed', reason='record gone', **asset)\n"
+                             "    elif cmd == 'shutdown':\n"
+                             "        break\n") > 0
+            && sidecar.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    }
+    QString sidecarPath() const { return m_dataHome.filePath("fake-sync"); }
+
+    static std::unique_ptr<QProcess> chitraCli(const QStringList &args) {
+        auto process = std::make_unique<QProcess>();
+        process->start(QCoreApplication::applicationDirPath() + "/chitra", args);
+        return process;
+    }
+
+    static bool ended(const QProcess &process) { return process.state() == QProcess::NotRunning; }
 
     static int finish(QProcess &process) {
         if (!process.waitForFinished(15000)) {
@@ -149,6 +225,99 @@ private slots:
         QCOMPARE(finish(*next), 0);
     }
 
+    void showUrisCarryAnyId() {
+        for (const QString &key : {QStringLiteral("icloud|A1"), QStringLiteral("icloud_shared|a/b+c=%|d ../é")}) {
+            const QString uri = chitra::showUri(key);
+            // As an argument of a first launch, too.
+            QCOMPARE(chitra::urisFromArguments({uri}, QDir::currentPath()).size(), 1);
+            QCOMPARE(chitra::showUriKey(chitra::urisFromArguments({uri}, QDir::currentPath()).constFirst()), key);
+        }
+        QCOMPARE(chitra::showUriKey(QStringLiteral("file:///tmp/a.jpg")), QString());
+    }
+
+    // The built `chitra` against a running app: this process, with a scripted sidecar.
+    void exportAndShowReachTheRunningApp() {
+        QVERIFY(makeLibrary());
+        const QString to = m_dataHome.filePath("out");
+        SingleInstance running;
+        QVERIFY(running.claim());
+        chitra::Backend::Options options = chitra::Backend::defaultOptions();
+        QVERIFY(options.dataDir.startsWith(m_dataHome.path()) && options.cacheDir.startsWith(m_dataHome.path()));
+        options.sessionDir = m_dataHome.filePath("session");
+        options.syncExecutable = sidecarPath();
+        options.autoStartICloud = true;
+        chitra::Backend backend(options);
+        backend.serve(&running);
+
+        const auto missing = [](const QJsonObject &result) {
+            QStringList lines;
+            for (const QJsonValue &value : result.value("missing").toArray())
+                lines << value.toObject().value("id").toString() + ": " + value.toObject().value("reason").toString();
+            return lines;
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QStringLiteral("authenticated"), 15000);
+
+        // One arrives, one fails, one never ends.
+        auto process = chitraCli({"export", "slow", "bad", "ok", "--to", to, "--size", "original", "--timeout", "2",
+                                  "--force", "--json"});
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);
+        QCOMPARE(process->exitCode(), 3);
+        const QJsonObject result = QJsonDocument::fromJson(process->readAllStandardOutput()).object();
+        const QByteArray progress = process->readAllStandardError();
+        QCOMPARE(result.value("exported").toArray().size(), 1);
+        const QJsonObject exported = result.value("exported").toArray().at(0).toObject();
+        QCOMPARE(exported.value("id").toString(), QStringLiteral("ok"));
+        QCOMPARE(exported.value("size").toString(), QStringLiteral("original"));
+        QCOMPARE(fixtures::readFile(exported.value("file").toString()), QByteArray("downloaded original"));
+        QCOMPARE(missing(result), (QStringList{"bad: record gone", "slow: timed out waiting for the download"}));
+        QVERIFY2(progress.contains("2 of 3"), progress.constData());
+
+        // Signed out while a download is awaited: it ends, with the reason.
+        process = chitraCli({"export", "slow", "--to", to, "--size", "original", "--json"});
+        QSignalSpy asked(&running, &SingleInstance::downloadRequested);
+        QTRY_COMPARE_WITH_TIMEOUT(asked.size(), 1, 15000);
+        backend.signOut();
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 15000);
+        QCOMPARE(process->exitCode(), 3);
+        QVERIFY(process->readAllStandardOutput().contains("signed out"));
+
+        // And while signed out, nothing can arrive: said at once, not after the timeout.
+        process = chitraCli({"export", "slow", "--to", to, "--size", "original", "--json"});
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 15000);
+        QCOMPARE(missing(QJsonDocument::fromJson(process->readAllStandardOutput()).object()),
+                 QStringList{"slow: Chitra is offline or signed out of iCloud"});
+
+        // Show: that photo, by id, and the window comes forward.
+        QSignalSpy activated(&running, &SingleInstance::activateRequested);
+        process = chitraCli({"show", "a/b+c=%|d"});
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 15000);
+        QCOMPARE(process->exitCode(), 0);
+        QTRY_VERIFY(backend.viewerOpen());
+        QCOMPARE(backend.viewerAsset().value("assetId").toString(), QStringLiteral("a/b+c=%|d"));
+        QCOMPARE(activated.size(), 1);
+    }
+
+    // With no app running, `show` starts one, which opens the photo.
+    void showStartsTheApp() {
+        QVERIFY(QFile::exists(sidecarPath()) || makeLibrary());
+        const QString shot = m_dataHome.filePath("shot.png");
+        // The started app saves a picture of its window and quits (see main.cpp).
+        qputenv("OMARCHY_LOOK_SCREENSHOT", shot.toUtf8());
+        qputenv("CHITRA_SYNC_BIN", sidecarPath().toUtf8());
+        auto process = chitraCli({"show", "a/b+c=%|d"});
+        const bool finished = process->waitForFinished(15000);
+        qunsetenv("OMARCHY_LOOK_SCREENSHOT");
+        qunsetenv("CHITRA_SYNC_BIN");
+        QVERIFY(finished);
+        QCOMPARE(process->exitCode(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(!QImage(shot).isNull(), 30000);
+        const QImage window(shot);
+        const QColor middle = window.pixelColor(window.width() / 2, window.height() / 2);
+        QVERIFY2(std::abs(middle.red() - 20) < 12 && std::abs(middle.green() - 200) < 12 && std::abs(middle.blue() - 40) < 12,
+                 qPrintable(middle.name()));
+        QTRY_VERIFY_WITH_TIMEOUT(!SingleInstance::isRunning(), 15000);
+    }
+
     void argumentsBecomeAbsoluteUris() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -166,10 +335,12 @@ private slots:
 };
 
 int main(int argc, char *argv[]) {
-    QCoreApplication app(argc, argv);
-    const QStringList args = app.arguments();
-    if (args.value(1) == QLatin1String("--claim") || args.value(1) == QLatin1String("--forward"))
-        return runChild(args);
+    const QByteArray mode = argc > 1 ? argv[1] : "";
+    if (mode == "--claim" || mode == "--forward") {
+        QCoreApplication app(argc, argv);
+        return runChild(app.arguments());
+    }
+    QGuiApplication app(argc, argv); // for Backend
     SingleInstanceTests tests;
     return QTest::qExec(&tests, argc, argv);
 }
