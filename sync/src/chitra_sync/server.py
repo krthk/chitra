@@ -52,6 +52,7 @@ from .db import (
     CACHE_TIER_DIRS,
     AlbumMemberRow,
     AlbumRow,
+    AssetDetails,
     AssetRow,
     SyncDatabase,
     ZoneState,
@@ -573,6 +574,85 @@ def _coerce_epoch_ms(val: Any) -> int:
     return 0
 
 
+# The record fields _asset_details() reads, for the backfill to ask for nothing else.
+# Listings and other lookups name no fields, so iCloud returns them all.
+DETAIL_KEYS = ["mediaMetaDataEnc", "keywordsEnc", "burstFlags", "viewCount", "playCount", "shareCount",
+               "lastViewedDateEnc", "lastSharedDate"]
+MAX_DETAIL_TEXT = 200  # characters kept of a camera name or a keyword
+
+
+def _plist_field(record: Any, name: str) -> Any:
+    """The object in a field holding a binary plist (base64, or bytes pyicloud decoded)."""
+    raw = _field_val(record, name, None)
+    try:
+        return plistlib.loads(base64.b64decode(raw) if isinstance(raw, str) else raw) if raw else None
+    except Exception:  # not a plist, or a broken one: the same as not sent
+        return None
+
+
+def _detail_text(raw: Any) -> str:
+    return raw.replace("\0", "")[:MAX_DETAIL_TEXT] if isinstance(raw, str) else ""
+
+
+def _detail_real(raw: Any) -> float | None:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    try:
+        value = float(raw)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _detail_int(raw: Any) -> int:
+    """A count or flag field; 0 for anything SQLite's INTEGER can't hold."""
+    value = _detail_real(raw)
+    return round(value) if value is not None and 0 < value < 2**63 else 0
+
+
+def _asset_details(asset_rec: Any, master_rec: Any) -> AssetDetails:
+    """The asset_details row of an asset and its master. Every field is optional, and one
+    that isn't as expected counts as not sent: details never cost the photo."""
+    meta = _plist_field(master_rec, "mediaMetaDataEnc")
+    exif, tiff, gps = (
+        group if isinstance(meta, dict) and isinstance(group := meta.get(name), dict) else {}
+        for name in ("{Exif}", "{TIFF}", "{GPS}")
+    )
+    iso = exif.get("ISOSpeedRatings")
+    if isinstance(iso, list):
+        iso = iso[0] if iso else None
+    altitude = _detail_real(gps.get("Altitude"))
+    if altitude is not None and gps.get("AltitudeRef") == 1:  # below sea level
+        altitude = -abs(altitude)
+    direction = _detail_real(gps.get("ImgDirection"))
+    words = _plist_field(asset_rec, "keywordsEnc")
+    words = words if isinstance(words, list) and all(isinstance(w, str) for w in words) else []
+    keywords = [text for w in words if (text := _detail_text(w))]
+    viewed = _plist_field(asset_rec, "lastViewedDateEnc")
+    if isinstance(viewed, dt.datetime):
+        viewed = viewed.replace(tzinfo=dt.timezone.utc)  # plistlib's dates are UTC without saying so
+    return AssetDetails(
+        camera_make=_detail_text(tiff.get("Make")),
+        camera_model=_detail_text(tiff.get("Model")),
+        lens_model=_detail_text(exif.get("LensModel")),
+        focal_length=max(0.0, _detail_real(exif.get("FocalLength")) or 0.0),
+        focal_length_35mm=_detail_int(exif.get("FocalLenIn35mmFilm")),
+        f_number=max(0.0, _detail_real(exif.get("FNumber")) or 0.0),
+        exposure_time=max(0.0, _detail_real(exif.get("ExposureTime")) or 0.0),
+        iso=_detail_int(iso),
+        exposure_bias=_detail_real(exif.get("ExposureBiasValue")),
+        altitude=altitude,
+        direction=direction if direction is not None and 0 <= direction <= 360 else None,
+        view_count=_detail_int(_field_val(asset_rec, "viewCount")),
+        play_count=_detail_int(_field_val(asset_rec, "playCount")),
+        share_count=_detail_int(_field_val(asset_rec, "shareCount")),
+        last_viewed_epoch_ms=_coerce_epoch_ms(viewed) if isinstance(viewed, dt.datetime) else 0,
+        last_shared_epoch_ms=_detail_int(_coerce_epoch_ms(_field_val(asset_rec, "lastSharedDate"))),
+        burst_flags=_detail_int(_field_val(asset_rec, "burstFlags")),
+        keywords=json.dumps(keywords, ensure_ascii=False) if keywords else "",
+    )
+
+
 def _extract_shared_asset_urls(asset: Any) -> dict[str, str]:
     """Extract lightweight {version: https_url} map from a Shared Stream PhotoAsset."""
     urls: dict[str, str] = {}
@@ -697,6 +777,8 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
         media_kinds=media_kinds,
         in_recently_deleted=in_recently_deleted,
         expunge_epoch_ms=int(expunge_ms),
+        # Shared Albums' records have none of these fields.
+        details=_asset_details(asset_rec, master_rec) if source_id == "icloud" else None,
     )
 
 
@@ -2435,7 +2517,7 @@ class SyncServer:
             albums_need_sync = mode == "full"
             has_shared_library = False
             primary_zone_lib: tuple[str, Any] | None = None
-            zones_for_kinds_backfill: list[tuple[str, Any, ZoneState]] = []
+            crawled_zones: list[tuple[str, Any, ZoneState]] = []
 
             zones: list[tuple[str, Any, ZoneState | None]] = []
             for lib_key, lib in libs.items():
@@ -2491,8 +2573,8 @@ class SyncServer:
                                 discover_user_first = False
                                 user_albums = None
                         refreshed = self.db.get_zone_state(zone_name)
-                        if refreshed and refreshed.initial_crawl_done and not refreshed.media_kinds_backfilled:
-                            zones_for_kinds_backfill.append((zone_name, lib, refreshed))
+                        if refreshed and refreshed.initial_crawl_done:
+                            crawled_zones.append((zone_name, lib, refreshed))
                         continue
                     self._log(f"Sync token stale for {zone_name}; falling back to newest-first crawl")
 
@@ -2503,8 +2585,8 @@ class SyncServer:
                 self._recently_deleted_stale(zone_name)
                 self._crawl_zone_newest_first(zone_name, lib, mode=mode, existing_state=state)
                 refreshed = self.db.get_zone_state(zone_name)
-                if refreshed and refreshed.initial_crawl_done and not refreshed.media_kinds_backfilled:
-                    zones_for_kinds_backfill.append((zone_name, lib, refreshed))
+                if refreshed and refreshed.initial_crawl_done:
+                    crawled_zones.append((zone_name, lib, refreshed))
                 every_zone_read = every_zone_read and bool(refreshed and refreshed.initial_crawl_done)
                 albums_need_sync = True
 
@@ -2556,11 +2638,18 @@ class SyncServer:
             if not self._sync_stopping():
                 self._queue_missing_album_covers()
 
-            # Media types for zones crawled before they were stored (migration 008).
-            for zname, zlib, zstate in zones_for_kinds_backfill:
-                if self._sync_stopping():
-                    return
-                self._backfill_zone_media_kinds(zname, zlib, zstate)
+            # Media types, then details, for zones crawled before they were stored
+            # (migrations 008 and 017). Only the first shows on screen.
+            for zname, zlib, zstate in crawled_zones:
+                if not zstate.media_kinds_backfilled:
+                    if self._sync_stopping():
+                        return
+                    self._backfill_zone_media_kinds(zname, zlib, zstate)
+            for zname, zlib, zstate in crawled_zones:
+                if not zstate.details_backfilled:
+                    if self._sync_stopping():
+                        return
+                    self._backfill_zone_details(zname, zlib, zstate)
         finally:
             with self._favorite_lock:
                 self._favorite_sync_active = False
@@ -3150,8 +3239,9 @@ class SyncServer:
                 crawl_offset=max(offset, total),
                 preserve_sync_token=preserve_token,
                 # A resumed pre-upgrade crawl holds rows the old parser stored without
-                # kinds. Finishing later pages must not discard their repair.
+                # kinds or details. Finishing later pages must not discard their repair.
                 media_kinds_backfilled=not (existing_state and not existing_state.media_kinds_backfilled),
+                details_backfilled=not (existing_state and not existing_state.details_backfilled),
             )
             if rewinds:
                 self._log(f"Crawl of {zone_name} rewound {rewinds} time(s) over remote deletions")
@@ -3912,6 +4002,55 @@ class SyncServer:
 
         if total_updated > 0:
             self._log(f"Backfilled media types of {total_updated} item(s) in {zone_name}")
+
+    # ------------------------------------------------------------------
+    # Resumable asset details backfill for zones synced before migration 017
+    # ------------------------------------------------------------------
+    def _backfill_zone_details(self, zone_name: str, lib: Any, state: ZoneState) -> None:
+        """Look up every asset of the zone and its master once, LOOKUP_BATCH_ASSETS assets at
+        a time, for asset_details. Resumes like the media types pass above.
+
+        Nothing on screen depends on the rows, so the UI isn't told about them.
+        """
+        client = getattr(_all_photos(lib), "_client", None)
+        cursor_rowid = state.details_backfill_rowid
+        if client is None or not hasattr(client, "lookup"):
+            self.db.store_backfilled_details([], zone_name=zone_name, last_rowid=cursor_rowid, done=True)
+            return
+
+        zone_id_req = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
+        stored = 0
+        done = False
+        while not done and not self._sync_stopping():
+            batch = self.db.list_assets_for_details(zone_name, cursor_rowid, LOOKUP_BATCH_ASSETS)
+            by_name: dict[str, Any] = {}
+            if batch:
+                # Several assets can share a master, so each name is asked for once.
+                names = dict.fromkeys(name for _, aid, mid in batch for name in (aid, mid) if name)
+                try:
+                    resp = client.lookup(record_names=list(names), zone_id=zone_id_req, desired_keys=DETAIL_KEYS)
+                except Exception as exc:
+                    if not self._sync_lost_session(exc):
+                        self._log(f"Details backfill lookup failed in {zone_name}: {exc}")
+                    return
+                for rec in getattr(resp, "records", None) or []:
+                    code = getattr(rec, "serverErrorCode", None)
+                    if code in RETRYABLE_RECORD_ERRORS:
+                        # Before the cursor moves, so the next sync looks this batch up again.
+                        self._log(f"Details backfill paused in {zone_name}: records/lookup {code}")
+                        return
+                    if not code:  # else e.g. deleted since: nothing to store
+                        by_name[str(getattr(rec, "recordName", ""))] = rec
+                cursor_rowid = batch[-1][0]
+
+            updates = [(aid, _asset_details(by_name[aid], by_name.get(mid))) for _, aid, mid in batch if aid in by_name]
+            done = len(batch) < LOOKUP_BATCH_ASSETS
+            self.db.store_backfilled_details(updates, zone_name=zone_name, last_rowid=cursor_rowid, done=done)
+            self.db.pace_bulk_write()
+            stored += len(updates)
+
+        if stored:
+            self._log(f"Backfilled details of {stored} item(s) in {zone_name}")
 
     # ------------------------------------------------------------------
     # Download queue

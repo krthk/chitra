@@ -390,6 +390,20 @@ class UploadQueueTests(unittest.TestCase):
         self.assertEqual(syncs, ["incremental"])
         self.server._api = None
 
+    def test_a_duplicate_keeps_the_photos_details(self):
+        # pyicloud reads an upload back without the fields asset_details comes from.
+        self.icloud.duplicates = {"dup"}
+        path = self.file("dup.jpg")
+        self.upload(path)
+        db = self.server.db
+        with db._write() as cur:  # as a sync stores them
+            cur.execute("INSERT INTO asset_details (source_id, asset_id, camera_model) VALUES ('icloud', 'A_dup', 'M')")
+        self.upload(path)
+        self.assertEqual(self.states()[-1], ("dup.jpg", "duplicate", ""))
+        with db._lock:
+            rows = db._conn.execute("SELECT asset_id, camera_model FROM asset_details").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [("A_dup", "M")])
+
     def test_a_duplicate_keeps_a_delete_confirmed_meanwhile(self):
         self.icloud.duplicates = {"dup"}
         self.server._deleted_overrides.add(("PrimarySync", "A_dup"))

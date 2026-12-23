@@ -1,0 +1,1 @@
+../../../../share/migrations/017_asset_details.sql

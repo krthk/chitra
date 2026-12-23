@@ -239,6 +239,7 @@ erDiagram
     SOURCES ||--o{ ASSETS : "provides"
     MASTERS ||--o{ ASSETS : "referenced by"
     ASSETS ||--o{ CACHE_ENTRIES : "cached as"
+    ASSETS ||--o| ASSET_DETAILS : "described by"
 
     SOURCES {
         text source_id PK "icloud, icloud_shared or upload"
@@ -295,6 +296,11 @@ erDiagram
         int media_kinds "Bitmask of media types (008)"
     }
 
+    ASSET_DETAILS {
+        text source_id PK
+        text asset_id PK "Camera, keywords and usage columns: Asset details, below (017)"
+    }
+
     PENDING_DELETIONS {
         text source_id PK
         text asset_id PK "A live photo iCloud reports deleted (015)"
@@ -344,6 +350,25 @@ Zones synced before it get the rest from a one-off, resumable `records/lookup` p
 over their assets (plus the masters of `.gif` files), tracked in
 `sync_zones.media_kinds_backfilled` / `media_kinds_backfill_rowid`; the pass keeps the
 video and Live Photo bits. Fresh crawls store every bit directly and skip it.
+
+### Asset details (migration 017)
+
+`asset_details` holds what iCloud's records say about a photo and nothing on screen needs
+at load: camera, lens and exposure, altitude and direction (the binary plist in CPLMaster
+`mediaMetaDataEnc`), keywords, burst flags, and view, play and share counts and dates
+(CPLAsset; the counts only in the Personal library). Every field is optional: one that is
+missing or malformed is stored as the column's default and never fails the sync. Assets
+that share a master each get a row. Shared Albums have none of these fields and no rows.
+
+Sync writes the row in the transaction that writes the asset. A change to details alone is
+not counted in `catalog_batch`, so the UI doesn't reload for it. A deleted photo keeps its
+row, as it keeps its `assets` row; removing the library removes both. An upload's row comes
+with the next delta, because pyicloud reads uploads back without these fields. `LightAsset`
+doesn't carry them.
+
+Zones synced before 017 get their rows from a resumable `records/lookup` pass like the one
+for media types, tracked in `sync_zones.details_backfilled` / `details_backfill_rowid`. It
+asks for each asset and its master in one request, and only for the fields it reads.
 
 The UI reads the bits only in SQL: a media-type view (`Backend::activeView` keys in
 `kMediaKindViews`, `src/catalogsnapshot.h`) is a `CatalogFilter.mediaKinds` load like
