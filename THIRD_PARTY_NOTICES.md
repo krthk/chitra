@@ -80,7 +80,8 @@ Chitra's map format with `tools/basemap/build_basemap.py`.
 
 ## Natural Earth
 
-Coastlines, borders, roads, relief and other map data come from
+Coastlines, borders, roads, relief and other map data, and the country and state outlines
+(`share/regions/world.crg`, built with `tools/regions/build_regions.py`), come from
 [Natural Earth](https://www.naturalearthdata.com/), which is in the public domain.
 
 ## Sample library

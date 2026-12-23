@@ -33,6 +33,11 @@ public:
 
     // Returns the absolute path if present on disk and recorded in cache_entries (or at the deterministic location).
     QString lookupPath(const QString &cacheKey, CacheTier tier, bool touchLru = true) const;
+    // The same lookup for a reader that must not change the cache or its database.
+    static QString findPath(const CatalogDb &db, const QString &cacheRoot, const QString &cacheKey, CacheTier tier);
+
+    // The keys an asset's image can be cached under in a tier, the current one first.
+    static QStringList lookupKeys(const LightAsset &asset, CacheTier tier);
 
     // Atomically writes bytes via QSaveFile (no direct-write fallback), records in DB, and enforces Tier 2 LRU.
     QString storeBytes(const QString &cacheKey, CacheTier tier,
@@ -70,8 +75,9 @@ public:
 
 
 private:
-    // Resolves a relative path strictly inside m_cacheRoot (rejects absolute paths and escapes).
-    QString resolveContainedPath(const QString &relPath) const;
+    // Resolves a relative path strictly inside cacheRoot (rejects absolute paths and escapes).
+    static QString resolveContainedPath(const QString &cacheRoot, const QString &relPath);
+    QString resolveContainedPath(const QString &relPath) const { return resolveContainedPath(m_cacheRoot, relPath); }
 
     CatalogDb *m_db = nullptr;
     QString m_cacheRoot;

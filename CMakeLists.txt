@@ -86,6 +86,10 @@ qt_add_resources(chitra_core chitra_i18n PREFIX /i18n BASE src/i18n FILES ${chit
 qt_add_resources(chitra_core chitra_basemap PREFIX /basemap BASE share/basemap
   FILES share/basemap/world.cbm OPTIONS --no-compress)
 
+# Country and state outlines for the command line's --place, already compressed.
+qt_add_resources(chitra_core chitra_regions PREFIX /regions BASE share/regions
+  FILES share/regions/world.crg OPTIONS --no-compress)
+
 # The QML, compiled once for the app and the tests that load the real Main.qml. An object
 # library, so its static initializer registers the files in every executable it links into.
 add_library(chitra_qml OBJECT src/resources.qrc)

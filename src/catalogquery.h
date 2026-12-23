@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 #include <memory>
 #include <optional>
@@ -19,6 +20,7 @@ namespace chitra {
 
 class Basemap;
 class CatalogDb;
+class Regions;
 
 namespace query {
 
@@ -39,9 +41,9 @@ struct Filters {
     bool favorite = false;
     QString camera; // case-insensitive substring of "make model"
     QString lens;
-    QString place;  // resolved against the offline basemap; excludes `near`
+    QString place;  // a country or state (all of it), else a city (within radiusKm); excludes `near`
     std::optional<LatLon> near;
-    double radiusKm = kDefaultRadiusKm; // for place and near
+    double radiusKm = kDefaultRadiusKm; // for a city and near
     Library library = Library::Both;
 };
 
@@ -51,7 +53,7 @@ struct Page {
     bool withGps = false;
 };
 
-enum class StatsBy { Camera, Lens, Year, Kind };
+enum class StatsBy { Camera, Lens, Year, Kind, Country };
 
 // "photo", or a media kind by its singular name or its view key ("panorama"/"panoramas").
 bool isKnownKind(const QString &kind);
@@ -78,11 +80,14 @@ public:
 private:
     struct Scope;
     bool resolve(const Filters &filters, Scope *scope, QString *error);
+    bool listAlbums(QVector<AlbumInfo> *albums, QString *error);
+    bool resolvePlace(const QString &name, std::optional<LatLon> *center, int *region, QJsonObject *area);
     Basemap &basemap();
 
     std::unique_ptr<CatalogDb> m_db;
     QString m_cacheDir;
     std::unique_ptr<Basemap> m_basemap; // loaded only for place names
+    std::unique_ptr<Regions> m_regions; // loads itself for the first photo with a location
 };
 
 } // namespace query

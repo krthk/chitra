@@ -39,8 +39,12 @@ int usageError(const QString &command, const QString &message) {
     return 2;
 }
 
-int runtimeError(const QString &message) {
+void note(const QString &message) {
     std::fprintf(stderr, "chitra: %s\n", qPrintable(clean(message)));
+}
+
+int runtimeError(const QString &message) {
+    note(message);
     return 1;
 }
 
@@ -59,6 +63,8 @@ QString assetLine(const QJsonObject &a) {
         a.value(QStringLiteral("favorite")).toBool() ? QStringLiteral("*") : QStringLiteral("-"),
         a.value(QStringLiteral("filename")).toString(),
         a.value(QStringLiteral("place")).toString(),
+        a.value(QStringLiteral("region")).toString(),
+        a.value(QStringLiteral("country")).toString(),
     };
     if (a.contains(QStringLiteral("latitude")))
         cells << QStringLiteral("%1,%2")
@@ -107,7 +113,7 @@ void printHelp(const QString &command) {
         return;
     }
     out(command == QLatin1String("stats")
-            ? QStringLiteral("Usage: chitra stats --by camera|lens|year|kind [filters] [--json]\n")
+            ? QStringLiteral("Usage: chitra stats --by camera|lens|year|kind|country [filters] [--json]\n")
             : QStringLiteral("Usage: chitra search [filters] [--limit N] [--offset N] [--with-gps] [--json]\n"));
     out(QStringLiteral(
             "Filters (all must match):\n"
@@ -116,8 +122,9 @@ void printHelp(const QString &command) {
             "  --kind <%1>\n"
             "  --favorite\n"
             "  --camera <text>, --lens <text>      Part of the name, any case\n"
-            "  --place <name> | --near <lat>,<lon>\n"
-            "  --radius <km>                       Around --place or --near (default 25)\n"
+            "  --place <name>                      All of a country or state (\"Punjab, India\"), or near a city\n"
+            "  --near <lat>,<lon>\n"
+            "  --radius <km>                       Around a city or --near (default 25)\n"
             "  --library personal|shared|all       Default: all")
             .arg(query::kindNames().join(QLatin1Char('|'))));
 }
@@ -253,8 +260,10 @@ int runCatalogCommand(const QStringList &args) {
                 by = query::StatsBy::Lens;
             else if (name == QLatin1String("year"))
                 by = query::StatsBy::Year;
+            else if (name == QLatin1String("country"))
+                by = query::StatsBy::Country;
             else if (name != QLatin1String("kind"))
-                return usageError(command, QStringLiteral("--by is camera, lens, year or kind"));
+                return usageError(command, QStringLiteral("--by is camera, lens, year, kind or country"));
         }
     }
 
@@ -277,6 +286,22 @@ int runCatalogCommand(const QStringList &args) {
         list = catalog.albums(&error);
     if (!error.isEmpty())
         return runtimeError(error);
+
+    // What --place turned out to mean, when that may not be what was asked.
+    const QJsonObject area = result.value(QStringLiteral("area")).toObject();
+    const QString areaKind = area.value(QStringLiteral("kind")).toString();
+    if ((areaKind == QLatin1String("country") || areaKind == QLatin1String("state"))
+        && parser.isSet(QStringLiteral("radius")))
+        note(QStringLiteral("--radius is ignored: %1 is matched by its outline")
+                 .arg(area.value(QStringLiteral("name")).toString()));
+    if (area.contains(QStringLiteral("also"))) {
+        QStringList others;
+        for (const QJsonValue &other : area.value(QStringLiteral("also")).toArray())
+            others << QLatin1Char('"') + other.toString() + QLatin1Char('"');
+        note(QStringLiteral("matched the %1 %2; also --place %3")
+                 .arg(areaKind, area.value(QStringLiteral("name")).toString(),
+                      others.join(QStringLiteral(" or "))));
+    }
 
     if (json) {
         const QJsonDocument document = command == QLatin1String("albums") ? QJsonDocument(list)

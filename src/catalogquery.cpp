@@ -14,7 +14,9 @@
 #include <cmath>
 
 #include "basemap.h"
+#include "cachemanager.h"
 #include "catalogdb.h"
+#include "regions.h"
 
 namespace chitra::query {
 
@@ -22,7 +24,10 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kEarthRadiusKm = 6371.0;
-constexpr double kKmPerDegree = 111.32;
+
+QString readError(const QString &detail) {
+    return QStringLiteral("could not read the photo library: %1").arg(detail);
+}
 
 // The singular names of the MediaKind bits, in bit order (kMediaKindViews holds the view keys).
 constexpr const char *kKindNames[kMediaKindCount] = {
@@ -51,6 +56,25 @@ double haversineKm(double lat1, double lon1, double lat2, double lon2) {
 void sqlDistanceKm(sqlite3_context *context, int, sqlite3_value **v) {
     sqlite3_result_double(context, haversineKm(sqlite3_value_double(v[0]), sqlite3_value_double(v[1]),
                                                sqlite3_value_double(v[2]), sqlite3_value_double(v[3])));
+}
+
+// chitra_in_region(latitude, longitude, region id)
+void sqlInRegion(sqlite3_context *context, int, sqlite3_value **v) {
+    auto *regions = static_cast<Regions *>(sqlite3_user_data(context));
+    sqlite3_result_int(context, regions->contains(sqlite3_value_int(v[2]), sqlite3_value_double(v[0]),
+                                                  sqlite3_value_double(v[1])));
+}
+
+// chitra_country(latitude, longitude): its name, NULL without a location or a country
+void sqlCountry(sqlite3_context *context, int, sqlite3_value **v) {
+    if (sqlite3_value_type(v[0]) == SQLITE_NULL || sqlite3_value_type(v[1]) == SQLITE_NULL)
+        return;
+    auto *regions = static_cast<Regions *>(sqlite3_user_data(context));
+    const int id = regions->at(sqlite3_value_double(v[0]), sqlite3_value_double(v[1])).country;
+    if (id < 0)
+        return;
+    const QByteArray name = regions->region(id).name.toUtf8();
+    sqlite3_result_text(context, name.constData(), int(name.size()), SQLITE_TRANSIENT);
 }
 
 // A prepared statement with its values bound in order to the '?' placeholders.
@@ -86,7 +110,7 @@ public:
         if (m_rc == SQLITE_DONE)
             return true;
         if (error)
-            *error = QStringLiteral("could not read the photo library: %1").arg(QString::fromUtf8(sqlite3_errmsg(m_db)));
+            *error = readError(QString::fromUtf8(sqlite3_errmsg(m_db)));
         return false;
     }
 
@@ -132,7 +156,7 @@ QString isoTime(qint64 epochMs, int tzOffsetSec) {
         .toString(Qt::ISODate);
 }
 
-QJsonObject assetJson(const Statement &row, Basemap &basemap, bool withGps) {
+QJsonObject assetJson(const Statement &row, Basemap &basemap, Regions &regions, bool withGps) {
     const bool video = row.text(6) == QLatin1String("video");
     const int bits = int(row.integer(5)) | (video ? MediaVideo : 0);
     QJsonArray kinds;
@@ -158,6 +182,11 @@ QJsonObject assetJson(const Statement &row, Basemap &basemap, bool withGps) {
         const double lat = row.real(11), lon = row.real(12);
         if (const QString place = basemap.nearestPlaceName(lat, lon); !place.isEmpty())
             out.insert(QStringLiteral("place"), place);
+        const Regions::Location location = regions.at(lat, lon);
+        if (location.country >= 0)
+            out.insert(QStringLiteral("country"), regions.region(location.country).name);
+        if (location.state >= 0)
+            out.insert(QStringLiteral("region"), regions.region(location.state).name);
         if (withGps) {
             out.insert(QStringLiteral("latitude"), lat);
             out.insert(QStringLiteral("longitude"), lon);
@@ -190,7 +219,7 @@ struct Catalog::Scope {
 
 Catalog::Catalog(const QString &dataDir, const QString &cacheDir)
     : m_db(std::make_unique<CatalogDb>(QDir(dataDir).filePath(QStringLiteral("catalog.db")))),
-      m_cacheDir(cacheDir) {}
+      m_cacheDir(cacheDir), m_regions(std::make_unique<Regions>()) {}
 
 Catalog::~Catalog() = default;
 
@@ -199,6 +228,10 @@ bool Catalog::open(QString *error) {
         return false;
     sqlite3_create_function(m_db->handle(), "chitra_km", 4, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nullptr,
                             sqlDistanceKm, nullptr, nullptr);
+    sqlite3_create_function(m_db->handle(), "chitra_in_region", 3, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
+                            m_regions.get(), sqlInRegion, nullptr, nullptr);
+    sqlite3_create_function(m_db->handle(), "chitra_country", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
+                            m_regions.get(), sqlCountry, nullptr, nullptr);
     return true;
 }
 
@@ -206,6 +239,67 @@ Basemap &Catalog::basemap() {
     if (!m_basemap)
         m_basemap = std::make_unique<Basemap>();
     return *m_basemap;
+}
+
+bool Catalog::listAlbums(QVector<AlbumInfo> *albums, QString *error) {
+    QString failure;
+    *albums = m_db->listAlbums(QString(), Library::Both, &failure);
+    if (failure.isEmpty())
+        return true;
+    *error = readError(failure);
+    return false;
+}
+
+// A country or state by its whole name, else the offline map's best match: a country or
+// state there too, or a city, which has only a center. False: no such place.
+bool Catalog::resolvePlace(const QString &name, std::optional<LatLon> *center, int *region, QJsonObject *area) {
+    QVector<int> found = m_regions->find(name);
+    // The states of that name that weren't chosen, as --place takes them.
+    const auto mentionOthers = [&] {
+        QJsonArray also;
+        for (const int id : std::as_const(found)) {
+            const Regions::Region other = m_regions->region(id);
+            if (!other.isCountry())
+                also << other.name + QStringLiteral(", ") + m_regions->region(other.country).name;
+        }
+        if (!also.isEmpty())
+            area->insert(QStringLiteral("also"), also);
+    };
+    // A country can't be a city that shares its name; a state can.
+    if (found.isEmpty() || !m_regions->region(found.first()).isCountry()) {
+        const QVariantList hits = basemap().searchPlaces(name, 1);
+        if (hits.isEmpty() && found.isEmpty())
+            return false;
+        const QVariantMap hit = hits.isEmpty() ? QVariantMap() : hits.first().toMap();
+        const QString label = hit.value(QStringLiteral("name")).toString();
+        const LatLon at{hit.value(QStringLiteral("lat")).toDouble(), hit.value(QStringLiteral("lon")).toDouble()};
+        const auto holdsHit = [&](int id) { return m_regions->contains(id, at.lat, at.lon); };
+        const bool isCity = hit.value(QStringLiteral("kind")) == QLatin1String("city");
+        if (found.isEmpty() && !isCity) { // part of a name: the country or state the map means
+            found = m_regions->find(label);
+            std::stable_partition(found.begin(), found.end(), holdsHit);
+        }
+        // San Jose is the city in California, not Costa Rica's province of that name; but
+        // Paris is its own département, whose outline is better than a circle.
+        const bool otherCity = isCity && label.compare(name.trimmed(), Qt::CaseInsensitive) == 0
+            && std::none_of(found.cbegin(), found.cend(), holdsHit);
+        if (found.isEmpty() || otherCity) {
+            *center = at;
+            area->insert(QStringLiteral("kind"), QStringLiteral("place"));
+            area->insert(QStringLiteral("name"), label);
+            mentionOthers();
+            return true;
+        }
+    }
+
+    *region = found.takeFirst();
+    const Regions::Region match = m_regions->region(*region);
+    area->insert(QStringLiteral("kind"), match.isCountry() ? QStringLiteral("country") : QStringLiteral("state"));
+    area->insert(QStringLiteral("name"), match.name);
+    if (!match.isCountry())
+        area->insert(QStringLiteral("country"), m_regions->region(match.country).name);
+    mentionOthers();
+    return true;
 }
 
 bool Catalog::resolve(const Filters &f, Scope *scope, QString *error) {
@@ -218,14 +312,16 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error) {
     QStringList where{QStringLiteral("a.is_deleted = 0 AND a.is_hidden = 0")};
 
     if (!f.album.isEmpty()) {
-        const QVector<AlbumInfo> all = m_db->listAlbums();
+        QVector<AlbumInfo> all;
+        if (!listAlbums(&all, error))
+            return false;
         QVector<AlbumInfo> matches;
-        for (const AlbumInfo &album : all) {
+        for (const AlbumInfo &album : std::as_const(all)) {
             if (album.kind != QLatin1String("folder") && album.albumId == f.album)
                 matches << album;
         }
         if (matches.isEmpty()) {
-            for (const AlbumInfo &album : all) {
+            for (const AlbumInfo &album : std::as_const(all)) {
                 if (album.kind != QLatin1String("folder")
                     && album.title.compare(f.album, Qt::CaseInsensitive) == 0)
                     matches << album;
@@ -269,28 +365,44 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error) {
     }
 
     std::optional<LatLon> center = f.near;
-    if (!f.place.isEmpty()) {
-        const QVariantList hits = basemap().searchPlaces(f.place, 1);
-        if (hits.isEmpty()) {
-            *error = QStringLiteral("no place called \"%1\" in the offline map").arg(f.place);
-            return false;
+    int region = -1;
+    if (!f.place.isEmpty() && !resolvePlace(f.place, &center, &region, &scope->area)) {
+        *error = QStringLiteral("no place called \"%1\" in the offline map").arg(f.place);
+        return false;
+    }
+    if (region >= 0) {
+        // Bounding boxes for idx_assets_geo, then the exact outline.
+        const QVector<Regions::Box> boxes = m_regions->boxes(region);
+        double south = 90.0, north = -90.0;
+        QStringList anyBox;
+        QVariantList bounds;
+        for (const Regions::Box &box : boxes) {
+            south = std::min(south, box.south);
+            north = std::max(north, box.north);
+            anyBox << QStringLiteral("(a.latitude BETWEEN ? AND ? AND a.longitude BETWEEN ? AND ?)");
+            bounds << box.south << box.north << box.west << box.east;
         }
-        const QVariantMap hit = hits.first().toMap();
-        center = LatLon{hit.value(QStringLiteral("lat")).toDouble(), hit.value(QStringLiteral("lon")).toDouble()};
-        scope->area.insert(QStringLiteral("place"), hit.value(QStringLiteral("name")).toString());
+        where << QStringLiteral("a.latitude IS NOT NULL AND a.longitude IS NOT NULL "
+                                "AND a.latitude BETWEEN ? AND ? AND (%1) "
+                                "AND chitra_in_region(a.latitude, a.longitude, ?)")
+                     .arg(anyBox.join(QStringLiteral(" OR ")));
+        scope->values << south << north << bounds << region;
+        if (f.album.isEmpty())
+            scope->from += QStringLiteral(" INDEXED BY idx_assets_geo");
     }
     if (center) {
         // A bounding box for idx_assets_geo, then the exact distance.
-        const double dLat = f.radiusKm / kKmPerDegree;
+        // A hair wider than the circle, so that rounding can't leave its edge out.
+        const double angle = f.radiusKm / kEarthRadiusKm + 1e-8;
+        const double dLat = angle * 180.0 / kPi;
         const double south = center->lat - dLat, north = center->lat + dLat;
         where << QStringLiteral("a.latitude IS NOT NULL AND a.longitude IS NOT NULL "
                                 "AND a.latitude BETWEEN ? AND ?");
         scope->values << south << north;
-        // A box that reaches a pole, or half way round, takes every longitude.
-        const double cosLat = std::cos(std::min(90.0, std::max(std::abs(south), std::abs(north)))
-                                       * kPi / 180.0);
-        const double dLon = cosLat > 0.01 ? dLat / cosLat : 360.0;
-        if (dLon < 180.0) {
+        // A circle that reaches a pole takes every longitude.
+        if (south > -90.0 && north < 90.0) {
+            const double dLon = std::asin(std::min(1.0, std::sin(angle) / std::cos(center->lat * kPi / 180.0)))
+                * 180.0 / kPi;
             double west = center->lon - dLon, east = center->lon + dLon;
             const bool wraps = west < -180.0 || east > 180.0;
             if (west < -180.0)
@@ -355,7 +467,7 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, QString *e
                    values);
     QJsonArray assets;
     while (rows.next())
-        assets << assetJson(rows, basemap(), page.withGps);
+        assets << assetJson(rows, basemap(), *m_regions, page.withGps);
     if (!rows.check(error))
         return {};
 
@@ -393,6 +505,10 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error) {
     case StatsBy::Kind:
         byName = QStringLiteral("kind");
         key = QStringLiteral("'', a.media_kinds");
+        break;
+    case StatsBy::Country:
+        byName = QStringLiteral("country");
+        key = QStringLiteral("'', chitra_country(a.latitude, a.longitude)");
         break;
     }
     if ((by == StatsBy::Camera || by == StatsBy::Lens) && !scope.detailsJoined)
@@ -447,15 +563,20 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error) {
             {QStringLiteral("favorites"), groups[name].favorites},
         };
     }
-    return {{QStringLiteral("by"), byName}, {QStringLiteral("total"), total}, {QStringLiteral("groups"), out}};
+    QJsonObject result{
+        {QStringLiteral("by"), byName}, {QStringLiteral("total"), total}, {QStringLiteral("groups"), out}};
+    if (!scope.area.isEmpty())
+        result.insert(QStringLiteral("area"), scope.area);
+    return result;
 }
 
 QJsonArray Catalog::albums(QString *error) {
-    Q_UNUSED(error)
     const ReadTransaction transaction(*m_db);
     QJsonArray out;
-    const QVector<AlbumInfo> all = m_db->listAlbums();
-    for (const AlbumInfo &album : all) {
+    QVector<AlbumInfo> all;
+    if (!listAlbums(&all, error))
+        return {};
+    for (const AlbumInfo &album : std::as_const(all)) {
         out << QJsonObject{
             {QStringLiteral("id"), album.albumId},
             {QStringLiteral("source"), album.sourceId},
@@ -471,20 +592,6 @@ QJsonArray Catalog::albums(QString *error) {
 QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) {
     const ReadTransaction transaction(*m_db);
     sqlite3 *db = m_db->handle();
-
-    // A file of the cache, only if it is there and inside the cache folder.
-    const QString root = QDir(m_cacheDir).absolutePath() + QLatin1Char('/');
-    const auto cached = [&](const QStringList &keys, CacheTier tier) {
-        for (const QString &key : keys) {
-            const QString rel = key.isEmpty() ? QString() : m_db->lookupCacheRelPath(key, tier);
-            if (rel.isEmpty() || QDir::isAbsolutePath(rel))
-                continue;
-            const QString path = QDir::cleanPath(root + rel);
-            if (path.startsWith(root) && QFileInfo(path).isFile())
-                return path;
-        }
-        return QString();
-    };
 
     QJsonArray assets;
     for (const QString &id : ids) {
@@ -505,7 +612,7 @@ QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) 
             assets << QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("found"), false}};
             continue;
         }
-        QJsonObject out = assetJson(row, basemap(), withGps);
+        QJsonObject out = assetJson(row, basemap(), *m_regions, withGps);
         const QString source = row.text(0);
         const int tz = int(row.integer(3));
         constexpr int c = kAssetColumnCount;
@@ -513,16 +620,30 @@ QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) 
         out.insert(QStringLiteral("added"), row.integer(c) > 0 ? QJsonValue(isoTime(row.integer(c), tz)) : QJsonValue());
         out.insert(QStringLiteral("edited"), row.integer(c + 1) != 0);
 
-        const QString composite = source + QLatin1Char('|') + id;
-        const QString edited = row.text(c + 2);
+        // What the app itself would find in its cache.
+        LightAsset asset;
+        asset.sourceId = source;
+        asset.assetId = id;
+        asset.editedChecksum = row.text(c + 2);
+        asset.thumbChecksum = row.text(c + 3);
+        asset.originalChecksum = row.text(c + 4);
         QJsonObject files;
-        const auto addFile = [&files](const char *name, const QString &path) {
-            files.insert(QLatin1String(name), path.isEmpty() ? QJsonValue() : QJsonValue(path));
+        const auto addFile = [&](const char *name, CacheTier tier) {
+            QJsonValue path;
+            for (const QString &key : CacheManager::lookupKeys(asset, tier)) {
+                const QString found = CacheManager::findPath(*m_db, m_cacheDir, key, tier);
+                if (!found.isEmpty()) {
+                    path = found;
+                    break;
+                }
+            }
+            files.insert(QLatin1String(name), path);
         };
-        addFile("thumb", cached({row.text(c + 3), composite}, CacheTier::Thumb));
-        addFile("medium", cached({edited, composite}, CacheTier::Display));
-        addFile("original", cached({row.text(c + 4), composite}, CacheTier::Original));
-        addFile("video", cached({composite}, CacheTier::Video));
+        addFile("preview", CacheTier::Preview);
+        addFile("thumb", CacheTier::Thumb);
+        addFile("medium", CacheTier::Display);
+        addFile("original", CacheTier::Original);
+        addFile("video", CacheTier::Video);
         out.insert(QStringLiteral("files"), files);
 
         Statement memberships(db,

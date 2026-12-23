@@ -420,6 +420,13 @@ a WAL database that no one else has open.) Hidden and deleted photos are exclude
 every query. Filters that no index covers (camera, lens) scan the visible assets once,
 looking each one's details up by primary key.
 
+`--place` with a country or state matches its outline: `Regions` (`src/regions.*`) reads
+the embedded `share/regions/world.crg` on first use (about 15 ms and 8 MB; the GUI never
+does), and is called from SQL as `chitra_in_region()` after a bounding-box prefilter on
+`idx_assets_geo`, so totals and pages come from the same query. A country is the union of
+its states. A point outside every outline belongs to the nearest one within 15 km:
+simplified coastlines and GPS drift put beaches and piers in the sea.
+
 ### First-sync discovery order
 
 After library discovery, initial/full or interrupted sync lists user albums and

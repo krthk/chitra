@@ -82,6 +82,7 @@
 #include "guiwatchdog.h"
 #include <QResource>
 #include "basemap.h"
+#include "regions.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
 #include "memorytuning.h"
@@ -1596,10 +1597,29 @@ private slots:
 
         QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{48.857, 2.352}; f.radiusKm = 5; }), QStringList{"a1"});
         QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{48.857, 2.352}; }), (QStringList{"a1", "a3"}));
+        // The very edge of the circle, 24.99 km away in each direction; 25.01 km is outside.
+        for (const double lat : {0.0, 60.0, 84.0}) {
+            const double dLat = 24.99 / 6371.0 * 180.0 / M_PI;
+            const double dLon = 2 * std::asin(std::sin(24.99 / 6371.0 / 2) / std::cos(lat * M_PI / 180.0)) * 180.0 / M_PI;
+            for (const QPointF off : {QPointF(0, dLat), QPointF(0, -dLat), QPointF(dLon, 0), QPointF(-dLon, 0)}) {
+                QVERIFY(execSql(dir.filePath("catalog.db"),
+                                QStringLiteral("UPDATE assets SET latitude=%1, longitude=%2 WHERE asset_id='a4'")
+                                    .arg(lat + off.y(), 0, 'f', 9).arg(20 + off.x(), 0, 'f', 9).toUtf8()));
+                QCOMPARE(ids([&](auto &f) { f.near = cliq::LatLon{lat, 20}; f.radiusKm = 25; }), QStringList{"a4"});
+                QCOMPARE(ids([&](auto &f) { f.near = cliq::LatLon{lat, 20}; f.radiusKm = 24.98; }), QStringList());
+            }
+        }
+        // The easternmost point of a circle is nearer the pole than its center.
+        QVERIFY(execSql(dir.filePath("catalog.db"),
+                        "UPDATE assets SET latitude=89.0, longitude=109.0 WHERE asset_id='a4'"));
+        QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{88.0, 20}; f.radiusKm = 249; }), QStringList{"a4"});
+        QVERIFY(execSql(dir.filePath("catalog.db"),
+                        "UPDATE assets SET latitude=NULL, longitude=NULL WHERE asset_id='a4'"));
         // Inside the bounding box, outside the circle.
         QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{48.957, 2.502}; f.radiusKm = 14; }), QStringList());
         QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{-17.0, 180.0}; }), (QStringList{"east", "west"}));
-        QCOMPARE(ids([](auto &f) { f.place = "Paris"; }), (QStringList{"a1", "a3"}));
+        // Paris is a département of its own, so Versailles isn't in it.
+        QCOMPARE(ids([](auto &f) { f.place = "Paris"; }), QStringList{"a1"});
         QCOMPARE(ids([](auto &f) { f.place = "London"; }), QStringList{"a2"});
 
         QCOMPARE(ids([](auto &f) { f.library = chitra::Library::Personal; }),
@@ -1646,6 +1666,261 @@ private slots:
         QVERIFY2(error.contains("Zzyzxqq"), qPrintable(error));
     }
 
+    // The real outlines against well-known places.
+    void regionsAtLandmarks_data() {
+        QTest::addColumn<double>("lat");
+        QTest::addColumn<double>("lon");
+        QTest::addColumn<QString>("where"); // "country/state", "country" (any state) or ""
+        const auto row = [](const char *name, double lat, double lon, const char *where) {
+            QTest::newRow(name) << lat << lon << QString::fromUtf8(where);
+        };
+        row("Eiffel Tower", 48.8584, 2.2945, "France/Paris");
+        row("Geneva", 46.2044, 6.1432, "Switzerland/Geneva");
+        row("Annemasse", 46.1934, 6.2342, "France");
+        row("Strasbourg cathedral", 48.5819, 7.7510, "France");
+        row("Kehl town hall", 48.5740, 7.8150, "Germany");
+        // Natural Earth draws the Vatican as a token 100 m wide, just north of the basilica.
+        row("Vatican", 41.9032, 12.4534, "Vatican");
+        row("Colosseum", 41.8902, 12.4922, "Italy");
+        row("San Marino", 43.9356, 12.4473, "San Marino");
+        row("Monaco casino", 43.7392, 7.4273, "Monaco");
+        row("Nice", 43.7009, 7.2683, "France");
+        row("Maseru", -29.3100, 27.4800, "Lesotho");
+        row("Thabana Ntlenyana", -29.4670, 29.2680, "Lesotho");
+        row("Bloemfontein", -29.1183, 26.2249, "South Africa/Free State");
+        row("Iolani Palace", 21.3067, -157.8588, "United States/Hawaii");
+        row("Anchorage", 61.2176, -149.8997, "United States/Alaska");
+        row("Attu Island", 52.9000, 172.9000, "United States/Alaska");
+        row("Anadyr", 64.7337, 177.4968, "Russia");
+        row("Uelen", 66.1590, -169.8090, "Russia");
+        row("Male", 4.1755, 73.5093, "Maldives");
+        row("Suva", -18.1416, 178.4419, "Fiji");
+        row("Taveuni, east of 180", -16.8500, -179.9700, "Fiji");
+        row("Pitcairn", -25.0667, -130.1000, "Pitcairn Is.");
+        row("Nauru", -0.5228, 166.9315, "Nauru");
+        row("Kansas City, Missouri", 39.0997, -94.5786, "United States/Missouri");
+        row("Kansas City, Kansas", 39.1141, -94.6275, "United States/Kansas");
+        row("White House", 38.8977, -77.0365, "United States/District of Columbia");
+        row("Space Needle", 47.6205, -122.3493, "United States/Washington");
+        row("Taj Mahal", 27.1751, 78.0421, "India/Uttar Pradesh");
+        row("Golden Temple", 31.6200, 74.8765, "India/Punjab");
+        row("Badshahi Mosque", 31.5881, 74.3107, "Pakistan/Punjab");
+        row("Tbilisi", 41.7151, 44.8271, "Georgia/Tbilisi");
+        row("Santa Monica Pier", 34.0082, -118.4998, "United States/California");
+        row("700 m off Nice", 43.6880, 7.2683, "France");
+        row("5 km off Miami Beach", 25.7900, -80.0800, "United States/Florida");
+        row("South Pole", -90.0, 0.0, "Antarctica");
+        row("Mid-Pacific", -45.0, -130.0, "");
+        row("Mid-Atlantic", 30.0, -40.0, "");
+        row("60 km off Nice", 43.1500, 7.4000, "");
+        row("Null Island", 0.0, 0.0, "");
+        row("North Pole", 90.0, 0.0, "");
+        row("no such latitude", 91.0, 0.0, "");
+        row("not a number", qQNaN(), 0.0, "");
+    }
+
+    void regionsAtLandmarks() {
+        QFETCH(double, lat);
+        QFETCH(double, lon);
+        QFETCH(QString, where);
+        static chitra::Regions regions;
+        const chitra::Regions::Location at = regions.at(lat, lon);
+        const QString country = regions.region(at.country).name, state = regions.region(at.state).name;
+        QCOMPARE(where.contains('/') ? country + '/' + state : country, where);
+        for (const int id : {at.country, at.state}) {
+            if (id < 0)
+                continue;
+            QVERIFY(regions.contains(id, lat, lon));
+            // The SQL prefilter must never lose a photo the outline accepts.
+            const QVector<chitra::Regions::Box> boxes = regions.boxes(id);
+            QVERIFY(std::any_of(boxes.begin(), boxes.end(), [&](const chitra::Regions::Box &b) {
+                return lat >= b.south && lat <= b.north && lon >= b.west && lon <= b.east;
+            }));
+        }
+        QVERIFY(!regions.contains(regions.find("Portugal").value(0), lat, lon));
+        QVERIFY(!regions.contains(-1, lat, lon));
+    }
+
+    void regionsFileAndNames() {
+        chitra::Regions regions;
+        QVERIFY(!regions.isLoaded()); // nothing is read until the first question
+        const auto named = [&](const QString &name) {
+            QStringList out;
+            for (const int id : regions.find(name)) {
+                const chitra::Regions::Region r = regions.region(id);
+                out << (r.isCountry() ? r.name : r.name + '/' + regions.region(r.country).name);
+            }
+            return out;
+        };
+        QCOMPARE(named("united states"), QStringList{"United States"});
+        QVERIFY(regions.isLoaded());
+        QCOMPARE(named("USA"), QStringList{"United States"});
+        QCOMPARE(named(" India "), QStringList{"India"});
+        QCOMPARE(named("Dominican Republic"), QStringList{"Dominican Rep."});
+        QCOMPARE(named("cote d'ivoire"), QStringList{QString::fromUtf8("Côte d'Ivoire")});
+        QCOMPARE(named("Georgia"), (QStringList{"Georgia", "Georgia/United States"}));
+        QCOMPARE(named("Georgia, United States"), QStringList{"Georgia/United States"});
+        QCOMPARE(named("Punjab"), (QStringList{"Punjab/Pakistan", "Punjab/India"}));
+        QCOMPARE(named("punjab,india"), QStringList{"Punjab/India"});
+        QCOMPARE(named("Washington, D.C."), QStringList{"District of Columbia/United States"});
+        for (const char *none : {"", ",", "Fran", "Georgia, France", "Zzyzxqq"})
+            QCOMPARE(named(none), QStringList());
+
+        int countries = 0;
+        for (int id = 0; id < regions.count(); ++id) {
+            countries += regions.region(id).isCountry();
+            // One id owns no outline only if the build dropped it: the two disputed areas
+            // Natural Earth also gives to a neighbor's state.
+            if (regions.boxes(id).isEmpty())
+                QVERIFY2(QStringList({"Cyprus U.N. Buffer Zone", "Bir Tawil"}).contains(regions.region(id).name),
+                         qPrintable(regions.region(id).name));
+        }
+        QCOMPARE(countries, 258);
+        QVERIFY(regions.count() > 4500);
+
+        // The map's own labels name countries this file knows.
+        chitra::Basemap basemap;
+        for (const char *name : {"France", "United States", "Dem. Rep. Congo", "Czechia", "Faeroe Is."}) {
+            const QVariantMap hit = basemap.searchPlaces(name, 1).value(0).toMap();
+            QCOMPARE(named(hit.value("name").toString()), QStringList{name});
+        }
+    }
+
+    void regionsDamagedFile() {
+        QTemporaryDir dir;
+        QFile source(":/regions/world.crg");
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        const QByteArray good = source.readAll();
+        const QByteArray raw = qUncompress(good.mid(4));
+        const auto loads = [&](const QByteArray &bytes) {
+            QFile file(dir.filePath("test.crg"));
+            if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
+                return true;
+            file.close();
+            chitra::Regions regions(file.fileName());
+            return regions.ensureLoaded() || regions.at(48.8584, 2.2945).country >= 0
+                || !regions.find("France").isEmpty();
+        };
+        QVERIFY(loads(good));
+        QVERIFY(!loads({}));
+        QVERIFY(!loads("CRG2" + good.mid(4)));
+        QVERIFY(!loads(good.left(good.size() / 2)));
+        for (const qsizetype size : {qsizetype(0), qsizetype(1), qsizetype(5000), raw.size() / 2, raw.size() - 1})
+            QVERIFY(!loads("CRG1" + qCompress(raw.left(size))));
+        QVERIFY(!loads("CRG1" + qCompress(QByteArray(1000, char(0xFF)))));
+        chitra::Regions missing(dir.filePath("none.crg"));
+        QCOMPARE(missing.at(48.8584, 2.2945).country, -1);
+    }
+
+    void cliPlaceMatchesOutlines() {
+        QTemporaryDir dir;
+        QVERIFY(writeCliCatalog(dir.path()));
+        struct Photo {
+            const char *id;
+            double lat, lon;
+        };
+        // Newest first.
+        const Photo photos[] = {
+            {"strasbourg", 48.5819, 7.7510}, {"kehl", 48.5740, 7.8150},      {"geneva", 46.2044, 6.1432},
+            {"offnice", 43.6880, 7.2683},    {"monaco", 43.7392, 7.4273},    {"honolulu", 21.3067, -157.8588},
+            {"attu", 52.9000, 172.9000},     {"kcmo", 39.0997, -94.5786},    {"kcks", 39.1141, -94.6275},
+            {"atlanta", 33.7490, -84.3880},  {"tbilisi", 41.7151, 44.8271},  {"agra", 27.1751, 78.0421},
+            {"amritsar", 31.6200, 74.8765},  {"lahore", 31.5881, 74.3107},   {"sanjose", 37.3382, -121.8863},
+            {"ocean", -45.0, -130.0},
+        };
+        QString sql;
+        int minute = 60;
+        const auto add = [&](const QString &id, double lat, double lon, bool hidden, bool deleted) {
+            sql += QStringLiteral("INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
+                                  "local_day, is_hidden, is_deleted, latitude, longitude) VALUES "
+                                  "('icloud','%1','PrimarySync','m-%1',%2,20200101,%3,%4,%5,%6);")
+                       .arg(id).arg(1577836800000LL + --minute * 60000LL).arg(int(hidden)).arg(int(deleted))
+                       .arg(lat, 0, 'f', 6).arg(lon, 0, 'f', 6);
+        };
+        for (const Photo &photo : photos)
+            add(photo.id, photo.lat, photo.lon, false, false);
+        add("hiddenagra", 27.1751, 78.0421, true, false);
+        add("deletedagra", 27.1751, 78.0421, false, true);
+        QVERIFY(execSql(dir.filePath("catalog.db"), sql.toUtf8().constData()));
+
+        cliq::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        const auto find = [&](const QString &place, cliq::Page page = {}, double radius = cliq::kDefaultRadiusKm) {
+            cliq::Filters filters;
+            filters.place = place;
+            filters.radiusKm = radius;
+            return catalog.search(filters, page, &error);
+        };
+        const QStringList french{"a1", "a3", "strasbourg", "offnice"};
+        const QStringList american{"honolulu", "attu", "kcmo", "kcks", "atlanta", "sanjose"};
+
+        const QJsonObject france = find("france");
+        QCOMPARE(cliIds(france), french);
+        QCOMPARE(france.value("total").toInt(), 4);
+        QCOMPARE(france.value("area").toObject(), (QJsonObject{{"kind", "country"}, {"name", "France"}}));
+        QCOMPARE(cliIds(find("France", {}, 1)), french); // no radius
+        QCOMPARE(cliIds(find("India")), (QStringList{"agra", "amritsar"}));
+        QCOMPARE(cliIds(find("United States")), american);
+        QCOMPARE(cliIds(find("United Sta")), american); // as the map's search completes it
+        QCOMPARE(cliIds(find("Fiji")), (QStringList{"east", "west"}));
+        QCOMPARE(cliIds(find("Alaska")), QStringList{"attu"});
+        QCOMPARE(cliIds(find("Missouri")), QStringList{"kcmo"});
+        QCOMPARE(cliIds(find("Portugal")), QStringList());
+        QCOMPARE(find("Portugal").value("total").toInt(-1), 0);
+
+        const QJsonObject georgia = find("Georgia");
+        QCOMPARE(cliIds(georgia), QStringList{"tbilisi"});
+        QCOMPARE(georgia.value("area").toObject().value("also").toArray(), QJsonArray{"Georgia, United States"});
+        const QJsonObject state = find("Georgia, United States");
+        QCOMPARE(cliIds(state), QStringList{"atlanta"});
+        QCOMPARE(state.value("area").toObject(),
+                 (QJsonObject{{"kind", "state"}, {"name", "Georgia"}, {"country", "United States"}}));
+        QCOMPARE(cliIds(find("Punjab")), QStringList{"lahore"});
+        QCOMPARE(cliIds(find("Punjab, India")), QStringList{"amritsar"});
+
+        // Cities, one of which shares its name with a province elsewhere.
+        const QJsonObject london = find("London", {}, 5);
+        QCOMPARE(cliIds(london), QStringList{"a2"});
+        QCOMPARE(london.value("area").toObject(),
+                 (QJsonObject{{"kind", "place"}, {"name", "London"}, {"radius_km", 5.0}}));
+        const QJsonObject sanJose = find("San Jose");
+        QCOMPARE(cliIds(sanJose), QStringList{"sanjose"});
+        QVERIFY(sanJose.value("area").toObject().value("also").toArray().contains(QString::fromUtf8("San José, Costa Rica")));
+
+        // Pages of an exact match.
+        const QJsonObject page = find("United States", cliq::Page{2, 3, false});
+        QCOMPARE(cliIds(page), american.mid(3, 2));
+        QCOMPARE(page.value("total").toInt(), 6);
+        QCOMPARE(cliIds(find("United States", cliq::Page{2, 6, false})), QStringList());
+
+        // An album narrows a place like any other filter.
+        cliq::Filters trip;
+        trip.place = "France";
+        trip.album = "Trip";
+        QCOMPARE(cliIds(catalog.search(trip, {}, &error)), QStringList{"a1"});
+
+        const QJsonObject honolulu = find("Hawaii").value("assets").toArray().first().toObject();
+        QCOMPARE(honolulu.value("country").toString(), QStringLiteral("United States"));
+        QCOMPARE(honolulu.value("region").toString(), QStringLiteral("Hawaii"));
+        QVERIFY(!honolulu.contains("latitude"));
+        const QJsonArray info = catalog.info({"agra", "ocean", "a4"}, false, &error).value("assets").toArray();
+        QCOMPARE(info.at(0).toObject().value("country").toString(), QStringLiteral("India"));
+        QCOMPARE(info.at(0).toObject().value("region").toString(), QStringLiteral("Uttar Pradesh"));
+        for (const int without : {1, 2})
+            QVERIFY(!info.at(without).toObject().contains("country") && !info.at(without).toObject().contains("region"));
+
+        QCOMPARE(cliGroups(catalog.stats(cliq::StatsBy::Country, {}, &error)),
+                 (QStringList{"United States:6:0", "France:4:2", "?:2:0", "Fiji:2:0", "India:2:0", "Georgia:1:0",
+                              "Germany:1:0", "Monaco:1:0", "Pakistan:1:0", "Switzerland:1:0", "United Kingdom:1:0"}));
+        cliq::Filters inFrance;
+        inFrance.place = "France";
+        const QJsonObject years = catalog.stats(cliq::StatsBy::Year, inFrance, &error);
+        QCOMPARE(cliGroups(years), (QStringList{"2020:2:0", "2023:1:1", "2024:1:1"}));
+        QCOMPARE(years.value("area").toObject().value("name").toString(), QStringLiteral("France"));
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+
     void cliAlbumsByTitleAndId() {
         QTemporaryDir dir;
         QVERIFY(writeCliCatalog(dir.path()));
@@ -1689,6 +1964,16 @@ private slots:
         QFile thumb(cache.filePath("thumbs/a1.jpg"));
         QVERIFY(thumb.open(QIODevice::WriteOnly));
         thumb.close();
+        QTemporaryDir elsewhere;
+        QFile secret(elsewhere.filePath("secret.jpg"));
+        QVERIFY(secret.open(QIODevice::WriteOnly));
+        secret.close();
+        QVERIFY(QFile::link(secret.fileName(), cache.filePath("thumbs/a4.jpg")));
+        QVERIFY(QDir(cache.path()).mkpath("previews"));
+        QVERIFY(thumb.copy(cache.filePath("previews/a4.jpg")));
+        QVERIFY(execSql(dir.filePath("catalog.db"),
+                        "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES "
+                        "('t-a4','preview','previews/a4.jpg'), ('t-a4','thumb','thumbs/a4.jpg');"));
         QFile outside(cache.filePath("../outside.jpg"));
         const bool madeOutside = !outside.exists() && outside.open(QIODevice::WriteOnly);
         outside.close();
@@ -1723,9 +2008,16 @@ private slots:
         QCOMPARE(a1.value("view_count").toInt(), 3);
         QCOMPARE(a1.value("albums").toArray(), (QJsonArray{QJsonObject{{"id", "trip"}, {"title", "Trip"}}}));
         const QJsonObject files = a1.value("files").toObject();
-        QCOMPARE(files.value("thumb").toString(), cache.filePath("thumbs/a1.jpg"));
+        QCOMPARE(files.value("thumb").toString(), QFileInfo(thumb).canonicalFilePath());
+        QVERIFY(files.value("preview").isNull());
         QVERIFY(files.value("medium").isNull()); // its row escapes the cache
         QVERIFY(files.value("original").isNull());
+        // A photo with only the grid's preview cached; and links, which count only inside the cache.
+        const QJsonObject a4 = assets.last().toObject().value("files").toObject();
+        QCOMPARE(a4.value("preview").toString(), QFileInfo(cache.filePath("previews/a4.jpg")).canonicalFilePath());
+        QVERIFY(a4.value("thumb").isNull());
+        QVERIFY(a4.value("medium").isNull());
+        QVERIFY(a4.value("original").isNull());
         QVERIFY(!a1.contains("latitude"));
         QVERIFY(catalog.info({"a1"}, true, &error).value("assets").toArray().first().toObject().contains("latitude"));
 
@@ -1804,6 +2096,13 @@ private slots:
         QCOMPARE(json().object().value("total").toInt(), 6);
         QCOMPARE(run({"search", "--near", "-17,180"}), 0);
         QVERIFY2(out.contains("east") && out.endsWith("2 of 2\n"), out.constData());
+        QCOMPARE(run({"search", "--place", "France", "--radius", "5", "--json"}), 0);
+        QCOMPARE(cliIds(json().object()), (QStringList{"a1", "a3"}));
+        QVERIFY2(err.contains("--radius is ignored"), err.constData());
+        QCOMPARE(run({"search", "--place", "Georgia"}), 0);
+        QVERIFY2(err.contains("Georgia, United States"), err.constData());
+        QCOMPARE(run({"stats", "--by=country"}), 0);
+        QVERIFY2(out.contains("France") && err.isEmpty(), out.constData());
         // Catalog text reaches a terminal without its control characters.
         QCOMPARE(run({"info", "a1"}), 0);
         QVERIFY2(out.contains("IMG [31m.HEIC") && !out.contains('\x1b'), out.constData());
@@ -1824,6 +2123,14 @@ private slots:
         QCOMPARE(snapshot(), before);
         QCOMPARE(QFileInfo(dbPath + "-wal").size(), 0); // absent or empty
         QVERIFY(!QFileInfo::exists(dataDir + "/backups"));
+
+        // A query that fails is an error, not an empty list.
+        QVERIFY(execSql(dbPath, "ALTER TABLE album_assets RENAME TO gone;"));
+        QCOMPARE(run({"albums", "--json"}), 1);
+        QVERIFY2(out.isEmpty() && err.contains("could not read"), err.constData());
+        QCOMPARE(run({"search", "--album", "Trip", "--json"}), 1);
+        QVERIFY2(out.isEmpty() && err.contains("could not read"), err.constData());
+        QVERIFY(execSql(dbPath, "ALTER TABLE gone RENAME TO album_assets;"));
 
         // An older schema is refused, not migrated.
         sqlite3 *raw = nullptr;

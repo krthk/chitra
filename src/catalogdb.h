@@ -83,7 +83,9 @@ public:
 
     // Albums & Shared Albums (F2.1 / F4.7)
     // Counts and activity cover the library's photos only; Shared Albums always count all theirs.
-    QVector<AlbumInfo> listAlbums(const QString &sourceFilter = QString(), Library library = Library::Both) const;
+    // On a database error the list is empty or cut short, and *error (if given) says why.
+    QVector<AlbumInfo> listAlbums(const QString &sourceFilter = QString(), Library library = Library::Both,
+                                  QString *error = nullptr) const;
     bool upsertAlbum(const AlbumInfo &album);
     bool replaceAlbumAssets(const QString &sourceId, const QString &albumId, const QStringList &assetIds);
 

@@ -822,7 +822,8 @@ bool CatalogDb::hasSharedLibrary() const {
     return found;
 }
 
-QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter, Library library) const {
+QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter, Library library,
+                                         QString *error) const {
     QMutexLocker locker(&m_mutex);
     QVector<AlbumInfo> out;
     if (!m_db)
@@ -856,13 +857,17 @@ QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter, Library li
 
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK)
+    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK) {
+        if (error)
+            *error = QString::fromUtf8(sqlite3_errmsg(m_db));
         return out;
+    }
     const QByteArray srcUtf8 = sourceFilter.toUtf8();
     if (!sourceFilter.isEmpty())
         sqlite3_bind_text(stmt, 1, srcUtf8.constData(), int(srcUtf8.size()), SQLITE_TRANSIENT);
 
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
+    int rc;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         AlbumInfo a;
         a.sourceId = columnText(stmt, 0);
         a.albumId = columnText(stmt, 1);
@@ -879,6 +884,8 @@ QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter, Library li
         a.lastUpdatedEpochMs = qMax(a.lastUpdatedEpochMs, a.remoteUpdatedEpochMs);
         out.push_back(std::move(a));
     }
+    if (rc != SQLITE_DONE && error)
+        *error = QString::fromUtf8(sqlite3_errmsg(m_db));
     sqlite3_finalize(stmt);
     return out;
 }
