@@ -38,8 +38,9 @@ using chitra::query::CachedFile;
 constexpr int kCancelled = 130;
 constexpr int kDefaultFetchLimit = 500;
 constexpr int kMaxFetchLimit = 5000;
-// Downloaded, then read, before the next ones: the app removes the files opened longest ago
-// when its cache is full, and this many of the newest always fit (at least 512 MB is theirs).
+// Downloaded, then read, before the next ones: the app removes the files opened longest ago when
+// its cache is full. This many medium sizes fit unless the user set a very small limit; one that
+// is gone before it is read keeps the text of its thumbnail.
 constexpr qsizetype kFetchBatch = 50;
 constexpr int kFetchTimeoutSec = 300; // as for `chitra export`
 
@@ -294,11 +295,12 @@ void passOnStop(int) {
 using ShowLine = std::function<void(const QByteArray &text, const QJsonObject &object)>;
 
 // Runs the worker, showing each line it prints, and returns the exit code for this command.
-// *last is its last line.
-int runWorker(const QStringList &arguments, Progress &progress, const ShowLine &show, QJsonObject *last) {
+// *last is its last line. `offline`: as for startWorker().
+int runWorker(const QStringList &arguments, Progress &progress, const ShowLine &show, QJsonObject *last,
+              bool offline = false) {
     QProcess worker;
     QString error;
-    if (!startWorker(worker, arguments, &error))
+    if (!startWorker(worker, arguments, &error, offline))
         return runtimeError(error);
     g_workerPid = sig_atomic_t(worker.processId());
     if (g_stopped) // just before the worker could be told
@@ -360,12 +362,19 @@ int fetchLarger(const QJsonObject &done, int limit, bool cpu, Progress &progress
     if (!chitra::SingleInstance::isRunning())
         return finish(QLatin1StringView("app_not_running"));
 
-    QString error;
-    const QByteArray listed = askIndex({QStringLiteral("text"), QStringLiteral("--thumbnail-only")}, &error);
+    QByteArray listed;
+    QJsonObject lastLine;
+    const int listCode = runWorker({QStringLiteral("text"), QStringLiteral("--thumbnail-only"), QStringLiteral("--json")},
+                                   progress, [&](const QByteArray &text, const QJsonObject &object) {
+        if (!object.contains(QStringLiteral("error")))
+            listed = text;
+        else if (!g_stopped) // cancelled() says that
+            show(text, object);
+    }, &lastLine, /*offline=*/true);
     if (g_stopped)
         return cancelled();
-    if (!error.isEmpty())
-        return runtimeError(error);
+    if (listCode != 0)
+        return listCode;
     QVector<CachedFile> wanted;
     for (const QJsonValue &photo : QJsonDocument::fromJson(listed).array()) {
         if (wanted.size() == limit)
@@ -409,8 +418,10 @@ int fetchLarger(const QJsonObject &done, int limit, bool cpu, Progress &progress
                 arguments << QStringLiteral("--cpu");
             QJsonObject last;
             const int code = runWorker(arguments, progress, [&](const QByteArray &text, const QJsonObject &event) {
-                const bool warning = event.value(QStringLiteral("event")).toString() == QLatin1String("warning");
-                if (warning || event.contains(QStringLiteral("error")))
+                const QString kind = event.value(QStringLiteral("event")).toString();
+                // The GPU runtime can be needed here first, when the build before had nothing to do.
+                if (kind == QLatin1String("warning") || kind == QLatin1String("gpu_runtime_download")
+                    || event.contains(QStringLiteral("error")))
                     show(text, event);
                 if (event.value(QStringLiteral("code")).toString() == QLatin1String("gpu_runtime"))
                     cpu = true; // the GPU won't do for the next batch either

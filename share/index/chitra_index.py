@@ -518,7 +518,8 @@ def larger_images(cache: Path, photo: Photo) -> list[ImageFile]:
 # Text in photos (#445): what was decided for each photo, and what was read, by ocr.id.
 # state: read, skipped (unlikely to hold text), failed (no readable image) or waiting (to be read).
 # rendition: what it was read from: medium, original or thumb. medium_key is the ImageFile.key of the first two.
-# bad_medium: the fingerprints, one a line, of those that couldn't be decoded, so that they aren't tried again.
+# bad_medium: the fingerprints, one a line, of those (originals too) that couldn't be decoded, so that they
+# aren't tried again.
 OCR_TABLE = """CREATE TABLE ocr (id INTEGER PRIMARY KEY, source_id TEXT NOT NULL, asset_id TEXT NOT NULL,
     state TEXT NOT NULL, image_key INTEGER NOT NULL, rule TEXT NOT NULL, model TEXT, rendition TEXT, medium_key TEXT,
     width INTEGER, height INTEGER, bad_medium TEXT, UNIQUE (source_id, asset_id))"""
@@ -601,8 +602,10 @@ def undecided(row: OcrRow | None, photo: Photo, rule: str) -> bool:
 
 
 def improvable(row: OcrRow) -> bool:
-    """Read from a thumbnail only, and a medium size may do better: none was tried in vain."""
-    return row.state == "read" and row.rendition == "thumb" and not row.bad_medium
+    """Read from a thumbnail only, and a medium size may do better: none was tried in vain. (An
+    original may have been: that says nothing about the medium.)"""
+    return row.state == "read" and row.rendition == "thumb" \
+        and all(bad.startswith("original:") for bad in (row.bad_medium or "").splitlines())
 
 
 def has_ocr(db: sqlite3.Connection) -> bool:
@@ -764,9 +767,13 @@ def read_text(db: sqlite3.Connection, model, models: Path, ocr, photos: list[Pho
             continue
         again = row.state == "waiting" or (row.state == "read" and row.model != ocr.name)
         bad = (row.bad_medium or "").split("\n")
-        # Not again when only the file it was read from has left the cache since. An original is as good as a medium.
+        # Of the kind it was read from, only a file that comes before that one is better, also when that one has
+        # left the cache since. An original is as good as a medium.
+        better = photo.larger_keys
+        if not again and row.medium_key in better:
+            better = better[:better.index(row.medium_key)]
         files = [file for file in larger_images(args.cache_dir, photo)
-                 if (again or row.rendition in (None, "thumb") or (row.rendition == file.rendition and row.medium_key != file.key))
+                 if (again or row.rendition in (None, "thumb") or (row.rendition == file.rendition and file.key in better))
                  and (fingerprint := file.fingerprint()) and fingerprint not in bad]
         if again and (path := cached_image(args.cache_dir, photo.thumbs)):  # a preview is too small
             files.append(ImageFile("thumb", None, path))

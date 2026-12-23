@@ -612,8 +612,11 @@ downloads: with the runtime gone from uv's cache it fails and points at `chitra 
     newest photos from `text --thumbnail-only`, up to `--fetch-limit`, and has the running app
     download their medium size through the same `org.chitra.Library.Download` as `chitra
     export`. The app evicts the files opened longest ago some seconds after downloads arrive, so
-    50 are downloaded and then read with `build --larger-only` before the next 50: the newest 50
-    always fit in what the smallest cache limit leaves for them.
+    50 are downloaded and then read with `build --larger-only` before the next 50. Medium sizes
+    of a few MB fit that way, but it isn't guaranteed: a very small `limit_gb`, or previews that
+    take up most of the limit, leave less room, and iCloud may have only a large original to
+    offer. A file evicted before it was read leaves the text from the thumbnail, and the photo is
+    offered again by the next `--fetch`.
   - *Limits:* FTS5's `unicode61` takes a run of Chinese or Japanese as one word, so only its
     beginning can be searched for.
   - The text is whatever someone wrote in a picture. Treat it as untrusted.

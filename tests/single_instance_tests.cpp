@@ -506,6 +506,74 @@ private slots:
         QCOMPARE(requested.size(), 1);
     }
 
+    // A stand-in for uv, which `chitra index` starts its worker with: "text" lists one photo (or
+    // hangs), and reading the downloaded image needs the GPU runtime first.
+    void indexFetchStopsAndReportsLikeTheBuild() {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const auto restore = qScopeGuard([path = qgetenv("PATH"), data = qgetenv("XDG_DATA_HOME")] {
+            qputenv("PATH", path);
+            qputenv("XDG_DATA_HOME", data);
+        });
+        qputenv("PATH", home.path().toUtf8() + ':' + qgetenv("PATH"));
+        qputenv("XDG_DATA_HOME", home.path().toUtf8());
+        qunsetenv("CHITRA_INDEX_WORKER");
+        const QString log = home.filePath("log"), hang = home.filePath("hang");
+        QFile uv(home.filePath("uv"));
+        QVERIFY(uv.open(QIODevice::WriteOnly));
+        uv.write("#!/usr/bin/env python3\n"
+                 "import json, os, sys, time\n"
+                 "args, home = sys.argv[1:], os.path.dirname(os.path.abspath(__file__))\n"
+                 "with open(os.path.join(home, 'log'), 'a') as f:\n"
+                 "    f.write(' '.join(a for a in args if '/' not in a) + '\\n')\n"
+                 "def emit(**obj):\n"
+                 "    print(json.dumps(obj), flush=True)\n"
+                 "if 'text' in args:\n"
+                 "    if os.path.exists(os.path.join(home, 'hang')):\n"
+                 "        time.sleep(60)\n"
+                 "    print(json.dumps([{'source': 'icloud', 'id': 'p'}]))\n"
+                 "elif '--larger-only' in args:\n"
+                 "    emit(event='gpu_runtime_download')\n"
+                 "    emit(event='warning', code='gpu_runtime', message='using the CPU')\n"
+                 "    emit(event='done', text={'read': 1, 'thumbnail_only': 0})\n"
+                 "else:\n"
+                 "    emit(event='done', provider=None, text={'read': 0, 'thumbnail_only': 1})\n");
+        uv.close();
+        QVERIFY(uv.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+        SingleInstance running;
+        QVERIFY(running.claim());
+        connect(&running, &SingleInstance::downloadRequested, this,
+                [](const QString &, const QString &, const QString &, const QString &,
+                   const SingleInstance::DownloadAnswer &answer) { answer({}); });
+
+        // Stopped while the photos are listed: at once, not when the list is there.
+        QVERIFY(fixtures::readFile(log).isEmpty());
+        QFile hanging(hang);
+        QVERIFY(hanging.open(QIODevice::WriteOnly));
+        auto process = chitraCli({"index", "--fetch", "--json"});
+        QTRY_VERIFY_WITH_TIMEOUT(fixtures::readFile(log).contains("text --thumbnail-only"), 30000);
+        QVERIFY2(fixtures::readFile(log).contains("run --offline --script text"), fixtures::readFile(log).constData());
+        process->terminate();
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 15000);
+        QCOMPARE(process->exitCode(), 130);
+        const QByteArray stopped = process->readAllStandardOutput();
+        QCOMPARE(stopped.count("\"cancelled\""), 1);
+        QVERIFY(hanging.remove());
+
+        // What the second build has to say about the GPU runtime is passed on, once each.
+        process = chitraCli({"index", "--fetch", "--json"});
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);
+        QCOMPARE(process->exitCode(), 0);
+        QStringList events;
+        for (const QByteArray &line : process->readAllStandardOutput().trimmed().split('\n'))
+            events << QJsonDocument::fromJson(line).object().value("event").toString();
+        QCOMPARE(events, (QStringList{"done", "start", "gpu_runtime_download", "warning", "progress", "fetch_done"}));
+        process = chitraCli({"index", "--fetch"});
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);
+        QVERIFY(process->readAllStandardOutput().contains("Installing the GPU runtime (about 2.4 GB, once)"));
+    }
+
     // With no app running, `show` starts one, which opens the photo.
     void showStartsTheApp() {
         QVERIFY(QFile::exists(sidecarPath()) || makeLibrary());

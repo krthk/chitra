@@ -539,6 +539,43 @@ class IndexTest(unittest.TestCase):
         self.build()
         self.assertEqual((self.query("--ocr", "older"), self.query("--ocr", "newer")), ([], ["p"]))
 
+    def test_the_better_of_two_files_of_a_kind_is_read_once(self):
+        """Both keys of a rendition can be cached: the one of its checksum is the newer."""
+        def clear():
+            self.library.sql("DELETE FROM assets")
+            self.library.sql("DELETE FROM masters")
+
+        for tier, rendition in (("display", "medium"), ("original", "original")):
+            with self.subTest(tier):
+                clear()
+                name = f"p-{tier}"
+                self.add_text(name, "blurry")
+                self.library.cache_image(f"icloud|{name}", tier, b"0 0 0 1\nolder")
+                self.build()
+                self.assertEqual(self.text(name)[0]["text"], "older")
+                column = "assets SET edited_checksum" if tier == "display" else "masters SET original_checksum"
+                self.library.sql(f"UPDATE {column} = 'ck-{tier}'")
+                self.library.cache_image(f"ck-{tier}", tier, b"0 0 0 1\nnewer")
+                self.build()
+                self.assertEqual([(t["text"], t["rendition"]) for t in self.text(name)], [("newer", rendition)])
+                self.ocr.read.clear()
+                self.build()
+                self.assertEqual((self.ocr.read, self.text(name)[0]["text"]), ([], "newer"))
+                # Nor once the newer one has left the cache.
+                (self.library.cache / f"{tier}s/{chitra_index.key_hash(f'ck-{tier}')}.jpg").unlink()
+                self.build()
+                self.assertEqual((self.ocr.read, self.text(name)[0]["text"]), ([], "newer"))
+
+    def test_a_damaged_original_does_not_rule_out_a_medium_size(self):
+        self.add_original("p", "damaged")
+        self.assertEqual(self.build()["text"]["thumbnail_only"], 1)
+        self.assertEqual(self.status()["text"]["thumbnail_only"], 1)
+        _, [listed] = self.run_worker("text", "--thumbnail-only", "--json")
+        self.assertEqual([photo["id"] for photo in listed], ["p"])
+        self.library.cache_image("icloud|p", "display", b"0 0 0 1\ndamaged")
+        self.assertEqual(self.build("--larger-only")["text"]["thumbnail_only"], 0)  # now it is ruled out
+        self.assertEqual(self.run_worker("text", "--thumbnail-only", "--json"), (0, [[]]))
+
     def test_a_damaged_medium_size_falls_back_to_the_thumbnail(self):
         self.add_text("new", "from the thumbnail")
         self.library.cache_image("icloud|new", "display", b"0 0 0 1\ndamaged")
