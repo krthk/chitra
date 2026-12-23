@@ -298,6 +298,8 @@ int runCatalogCommand(const QStringList &args) {
             return usageError(command, QStringLiteral("--from takes a date as YYYY-MM-DD"));
         if (given("to") && !parseDate(value("to"), &filters.to))
             return usageError(command, QStringLiteral("--to takes a date as YYYY-MM-DD"));
+        if (given("from") && given("to") && filters.from > filters.to)
+            return usageError(command, QStringLiteral("--from is later than --to"));
         filters.album = value("album");
         filters.kind = value("kind");
         if (given("kind") && !query::isKnownKind(filters.kind))
@@ -459,8 +461,7 @@ int runCatalogCommand(const QStringList &args) {
     }
 
     if (json) {
-        const QJsonDocument document = command == QLatin1String("albums") ? QJsonDocument(list)
-                                                                         : QJsonDocument(result);
+        const QJsonDocument document(command == QLatin1String("albums") ? QJsonObject{{command, list}} : result);
         out(QString::fromUtf8(document.toJson(QJsonDocument::Compact)));
     } else if (isSearch) {
         const QJsonArray assets = result.value(QStringLiteral("assets")).toArray();

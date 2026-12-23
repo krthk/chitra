@@ -16,6 +16,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSocketNotifier>
 #include <QTimeZone>
@@ -290,7 +291,7 @@ int runExport(const QStringList &args) {
             "  --timeout    Give up when no download has finished for this long (default 300)\n"
             "\n"
             "What isn't cached is downloaded by the Chitra app if it is running. Exit code 3 means\n"
-            "some photos weren't exported."));
+            "some or all photos weren't exported."));
         return 0;
     }
 
@@ -325,8 +326,16 @@ int runExport(const QStringList &args) {
     if (!catalog.open(&error))
         return runtimeError(error);
     const QDir dir(QFileInfo(parser.value(QStringLiteral("to"))).absoluteFilePath());
+    QStringList created; // the folders that aren't there yet, innermost first
+    for (QString path = dir.path(); !QFileInfo::exists(path); path = QFileInfo(path).path())
+        created << path;
     if (!QDir().mkpath(dir.path()))
         return runtimeError(QStringLiteral("could not create %1").arg(dir.path()));
+    // Nothing exported: take them away again. (rmdir leaves a folder with anything in it.)
+    const auto removeEmpty = qScopeGuard([&created] {
+        for (const QString &path : std::as_const(created))
+            QDir().rmdir(path);
+    });
 
     Exporter exporter(dir, parser.isSet(QStringLiteral("force")));
     QVector<CachedFile> uncached;

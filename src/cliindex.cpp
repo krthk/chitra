@@ -196,7 +196,7 @@ public:
             if (text.value(QStringLiteral("failed")).toInteger() > 0)
                 line(QStringLiteral("The text in %1 could not be read").arg(number(text, "failed")));
             if (text.value(QStringLiteral("waiting")).toInteger() > 0)
-                line(QStringLiteral("%1 are left to read").arg(number(text, "waiting")));
+                line(QStringLiteral("%1 are waiting to be read").arg(number(text, "waiting")));
         }
         std::fflush(stdout);
     }

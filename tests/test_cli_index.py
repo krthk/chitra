@@ -330,6 +330,7 @@ class CliIndexTest(unittest.TestCase):
             self.assertEqual([a["id"] for a in result["assets"]], ["paris"])
             return result["total"], result["total_capped"], "best matches" in run.stderr
 
+        self.library.add("unranked", b"1 1 1 1", is_favorite=1)  # a favorite the list doesn't have
         self.assertEqual(capped(4999), (1, False, False))
         self.assertEqual(capped(5000), (1, True, False))
         self.assertEqual(capped(5000, "--favorite"), (1, False, False))  # filters ask for more
@@ -341,6 +342,29 @@ class CliIndexTest(unittest.TestCase):
         result = json.loads(self.run_cli("search", "--json", "--text", "x", "--min-score", "0.2",
                                          CHITRA_INDEX_WORKER=run).stdout)
         self.assertEqual((result["total"], result["total_capped"]), (1, False))
+
+    def test_a_full_list_that_holds_all_the_filters_allow_is_not_capped(self):
+        def search(*args: str) -> tuple:
+            # A full list: the two visible photos of "Trip" rank among it, the rest has left the catalog.
+            ranked = [{"source": "icloud", "id": asset, "score": 0.5} for asset in ("video", "weak")]
+            ranked += [{"source": "icloud", "id": f"gone{i}", "score": 0.25} for i in range(49998)]
+            run = self.run_cli("search", "--text", "x", *args,
+                               CHITRA_INDEX_WORKER=self.fake_worker(json.dumps(ranked), 0))
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return run.stdout.splitlines()[-1], "best matches" in run.stderr
+
+        self.library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'hidden'")
+        self.assertEqual(search("--album", "Trip"), ("2 of 2", False))
+        self.assertEqual(search("--album", "Trip", "--limit", "1"), ("1 of 2", False))
+        self.library.add("unranked", b"1 1 1 1")
+        self.library.sql("INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'trip', 'unranked')")
+        self.assertEqual(search("--album", "Trip"), ("2 of at least 2", True))
+
+    def test_index_says_waiting_as_status_does(self):
+        done = {"event": "done", "indexed": 0, "removed": 0, "seconds": 1, "text": {"provider": None, "waiting": 3}}
+        run = self.run_cli("index", CHITRA_INDEX_WORKER=self.fake_worker(json.dumps(done), 0))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("3 are waiting to be read", run.stdout)
 
     def test_text_reaches_the_worker_whole(self):
         for text in ("--json", "-1", "a \"dog\" & $HOME; été"):

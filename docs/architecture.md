@@ -508,7 +508,8 @@ A search by content is one `query` for the top 5,000, or 50,000 when there are f
 worker scans every vector either way, but returning 50,000 of 300,000 takes about 1.5 s
 longer. SQLite reads the worker's JSON as a table in rank order (`json_each`) and joins the
 photos by primary key, with the same filters and hidden and deleted exclusion as any search.
-`total_capped` says that the list was full, so photos ranked below it were never looked at.
+`total_capped` says that the list was full, so photos ranked below it were never looked at,
+unless every photo the filters allow (counted then, without the ranking) is in the result.
 
 `chitra export` and `chitra show` (`src/cliexport.cpp`) read the catalog the same way.
 `export` copies files that `CacheManager` resolves inside the cache. For the rest it calls

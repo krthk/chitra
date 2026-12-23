@@ -732,7 +732,7 @@ ApplicationWindow {
     }
 
     // Keyboard-first shortcuts (all bare keys disabled while typing in dialogs or viewing help).
-    Shortcut { sequence: "?"; enabled: !win.dialogTyping && !applicationMenu.opened; onActivated: help.opened ? help.close() : help.open() }
+    Shortcut { sequence: "?"; enabled: !win.dialogTyping && !applicationMenu.opened; onActivated: help.open() }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: win.sidebarOpen = !win.sidebarOpen }
     // Slideshow (F1.18), loaded only while it runs; it takes the keys until it ends.
@@ -6779,6 +6779,9 @@ ApplicationWindow {
             spacing: 8
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
+
+            // The window's "?" shortcut doesn't reach past a modal popup.
+            Shortcut { sequence: "?"; enabled: help.visible; onActivated: help.close() }
 
             Label {
                 text: qsTr("Keyboard Shortcuts")

@@ -197,7 +197,7 @@ to include them.
 |---|---|
 | `chitra search [filters]` | Photos and videos, newest first: 50 at a time (`--limit`, up to 500; `--offset`), and how many match. `--text` and `--like` [search by what a photo shows](#search-by-what-a-photo-shows), `--ocr` [by the text in it](#search-by-the-text-in-photos) |
 | `chitra info <id>...` | Everything known about each photo: albums, camera and exposure, keywords, view and share counts, `burst_flags` (iCloud's own burst bits), and the files cached on this computer (`preview`, the grid's 192-pixel image; `thumb`, `medium`, `original` and `video`). `--ocr` adds [the text in it](#search-by-the-text-in-photos) |
-| `chitra albums` | Albums, folders and Shared Albums, with their ids and counts |
+| `chitra albums` | Albums, folders and Shared Albums, with their ids and counts (`--json`: `{"albums": [...]}`) |
 | `chitra people` | The people you named in iCloud Photos, with the number of reference face pictures iCloud keeps of each (`crops`) and how many are on this computer (`cached_crops`). Someone merged into another person counts as that person. `--all` adds the people without a name. iCloud doesn't share which photos a person is in |
 | `chitra stats --by camera\|lens\|year\|kind\|country [filters]` | How many match per group, and how many of those are favorites |
 
@@ -205,7 +205,7 @@ Filters all have to match:
 
 | Filter | Matches |
 |---|---|
-| `--from`, `--to` `YYYY-MM-DD` | The day a photo was taken, where it was taken. Photos without a date never match |
+| `--from`, `--to` `YYYY-MM-DD` | The day a photo was taken, where it was taken. Photos without a date never match. `--from` can't be later than `--to` |
 | `--album <title or id>` | One album or Shared Album |
 | `--kind <kind>` | `photo`, `video`, `live`, `portrait`, `panorama`, `timelapse`, `slomo`, `burst`, `screenshot` or `animated` |
 | `--favorite` | Favorites |
@@ -272,7 +272,8 @@ takes about 1.7 kB per photo.
 - **`total` counts the photos ranked**, after the filters. A search ranks the best 5,000
   matches in the library, or the best 50,000 when there are filters, which then apply to
   those. In a bigger library `total_capped` is `true` when there could be more (in text:
-  "at least"), so a narrow filter can miss photos that match the description poorly.
+  "at least"), so a narrow filter can miss photos that match the description poorly. It is
+  `false` when every photo the filters allow is counted.
 - `--like` leaves out the photo itself. Shared Albums aren't indexed. A photo hidden or
   deleted since the last `chitra index` is never listed.
 
@@ -354,9 +355,10 @@ finished for that long. `export` never starts the app and never contacts iCloud 
 Previews can't be downloaded: the app makes them from thumbnails.
 
 `--json` prints `{"to", "exported": [{"id", "file", "size", "bytes"}], "missing": [{"id",
-"reason"}], "not_found": [id]}`. The exit code is 3 when some photos are missing or not
-found (the others were exported), 1 when nothing could be done (no library, a folder that
-can't be created) and 2 for a mistake in the arguments.
+"reason"}], "not_found": [id]}`. The exit code is 3 when some or all photos are missing or
+not found (any others were exported), 1 when nothing could be done (no library, a folder
+that can't be created) and 2 for a mistake in the arguments. A folder is only left behind
+when something was exported into it.
 
 `chitra show <id>` brings the Chitra window forward and opens that photo, starting Chitra
 if it isn't running. `Esc` goes back to where you were. An unknown or hidden id is an
