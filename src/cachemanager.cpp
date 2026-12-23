@@ -60,10 +60,10 @@ QString CacheManager::shardedRelPath(CacheTier tier, const QString &cacheKey, co
         .arg(tierDirName(tier), hex.mid(0, 2), hex.mid(2, 2), hex, sanitizeExt(ext));
 }
 
-QString CacheManager::resolveContainedPath(const QString &relPath) const {
+QString CacheManager::resolveContainedPath(const QString &cacheRoot, const QString &relPath) {
     if (relPath.isEmpty() || QDir::isAbsolutePath(relPath))
         return {};
-    const QString root = QDir(m_cacheRoot).canonicalPath();
+    const QString root = QDir(cacheRoot).canonicalPath();
     if (root.isEmpty())
         return {};
     const QString candidate = QDir::cleanPath(QDir(root).filePath(relPath));
@@ -80,14 +80,34 @@ QString CacheManager::resolveContainedPath(const QString &relPath) const {
     return candidate;
 }
 
+QStringList CacheManager::lookupKeys(const LightAsset &asset, CacheTier tier) {
+    QString checksum;
+    if (tier == CacheTier::Thumb || tier == CacheTier::Preview)
+        checksum = asset.thumbChecksum;
+    else if (tier == CacheTier::Display)
+        checksum = asset.editedChecksum;
+    else if (tier == CacheTier::Original)
+        checksum = asset.originalChecksum;
+    if (checksum.isEmpty())
+        return {asset.compositeKey()};
+    if (tier == CacheTier::Preview) // derived from that thumbnail only
+        return {checksum};
+    return {checksum, asset.compositeKey()};
+}
+
+QString CacheManager::findPath(const CatalogDb &db, const QString &cacheRoot, const QString &cacheKey,
+                               CacheTier tier, QString *error) {
+    if (cacheKey.isEmpty())
+        return {};
+    const QString abs = resolveContainedPath(cacheRoot, db.lookupCacheRelPath(cacheKey, tier, error));
+    return !abs.isEmpty() && QFileInfo::exists(abs) ? abs : QString();
+}
+
 QString CacheManager::lookupPath(const QString &cacheKey, CacheTier tier, bool touchLru) const {
-    if (!m_db || cacheKey.isEmpty())
+    if (!m_db)
         return {};
-    const QString rel = m_db->lookupCacheRelPath(cacheKey, tier);
-    if (rel.isEmpty())
-        return {};
-    const QString abs = resolveContainedPath(rel);
-    if (abs.isEmpty() || !QFileInfo::exists(abs))
+    const QString abs = findPath(*m_db, m_cacheRoot, cacheKey, tier);
+    if (abs.isEmpty())
         return {};
     if (touchLru && tier != CacheTier::Thumb && tier != CacheTier::Preview && tier != CacheTier::PreviewSource)
         m_db->touchCacheEntry(cacheKey, tier, QDateTime::currentMSecsSinceEpoch());

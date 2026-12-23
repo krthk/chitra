@@ -396,31 +396,12 @@ QString ThumbImageProvider::resolveDiskPath(const LightAsset &asset, CacheTier t
     if (!m_cache)
         return {};
 
-    if (tier == CacheTier::Preview) {
-        const QString key = asset.thumbChecksum.isEmpty() ? asset.compositeKey() : asset.thumbChecksum;
-        return m_cache->lookupPath(key, CacheTier::Preview, false);
-    }
-
-    const QString primaryKey = (tier == CacheTier::Thumb && !asset.thumbChecksum.isEmpty())
-        ? asset.thumbChecksum
-        : (tier == CacheTier::Display && !asset.editedChecksum.isEmpty())
-            ? asset.editedChecksum
-            : asset.compositeKey();
-
-    if (const QString p = m_cache->lookupPath(primaryKey, tier, tier != CacheTier::Thumb); !p.isEmpty())
-        return p;
-    if (primaryKey != asset.compositeKey()) {
-        if (const QString p = m_cache->lookupPath(asset.compositeKey(), tier, tier != CacheTier::Thumb); !p.isEmpty())
+    for (const QString &key : CacheManager::lookupKeys(asset, tier)) {
+        if (const QString p = m_cache->lookupPath(key, tier); !p.isEmpty())
             return p;
     }
-    if (tier == CacheTier::Display && !asset.isVideo()) {
-        if (!asset.originalChecksum.isEmpty()) {
-            if (const QString orig = m_cache->lookupPath(asset.originalChecksum, CacheTier::Original, true); !orig.isEmpty())
-                return orig;
-        }
-        if (const QString orig = m_cache->lookupPath(asset.compositeKey(), CacheTier::Original, true); !orig.isEmpty())
-            return orig;
-    }
+    if (tier == CacheTier::Display && !asset.isVideo())
+        return resolveDiskPath(asset, CacheTier::Original);
     return {};
 }
 
@@ -584,7 +565,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     if (tier == CacheTier::Preview) {
         const QString path = assetOpt ? resolveDiskPath(*assetOpt, tier) : QString();
         const QString previewKey = assetOpt
-            ? (assetOpt->thumbChecksum.isEmpty() ? assetOpt->compositeKey() : assetOpt->thumbChecksum) : QString();
+            ? CacheManager::lookupKeys(*assetOpt, CacheTier::Preview).constFirst() : QString();
         // This local-only layer has no remote waiter. A missing/corrupt preview
         // is a transparent 1px sentinel, never a gray successful photo or error
         // warning. QML uses its implicit dimensions to keep the existing cue.

@@ -186,6 +186,56 @@ between fit and full detail.
 | `?` | Show or hide shortcuts overlay |
 | `Q` | Quit |
 
+## Search from the command line
+
+`chitra` can also answer questions about your library in a terminal or a script, without
+opening a window. These commands only read the catalog on this computer: no network, no
+sign-in, no changes. Hidden and deleted photos are never listed, and there is no option
+to include them.
+
+| Command | What it prints |
+|---|---|
+| `chitra search [filters]` | Photos and videos, newest first: 50 at a time (`--limit`, up to 500; `--offset`), and how many match |
+| `chitra info <id>...` | Everything known about each photo: albums, camera and exposure, keywords, view and share counts, `burst_flags` (iCloud's own burst bits), and the files cached on this computer (`preview`, the grid's 192-pixel image; `thumb`, `medium`, `original` and `video`) |
+| `chitra albums` | Albums, folders and Shared Albums, with their ids and counts |
+| `chitra stats --by camera\|lens\|year\|kind\|country [filters]` | How many match per group, and how many of those are favorites |
+
+Filters all have to match:
+
+| Filter | Matches |
+|---|---|
+| `--from`, `--to` `YYYY-MM-DD` | The day a photo was taken, where it was taken. Photos without a date never match |
+| `--album <title or id>` | One album or Shared Album |
+| `--kind <kind>` | `photo`, `video`, `live`, `portrait`, `panorama`, `timelapse`, `slomo`, `burst`, `screenshot` or `animated` |
+| `--favorite` | Favorites |
+| `--camera <text>`, `--lens <text>` | Part of the camera's or lens's name, ignoring case for the letters A to Z |
+| `--place <name>` | Anywhere in a country, state or province (English names), or within `--radius` km (default 25) of a city |
+| `--near <lat>,<lon>` | Within `--radius` km of a point |
+| `--library personal\|shared\|all` | One library, or both (the default, whatever the window shows) |
+
+`search` covers your iCloud library; Shared Albums are searched only when you name one
+with `--album`. Photos still waiting to upload are left out. Coordinates are printed only
+with `--with-gps`; the nearest place name, the state or province (`region`) and the
+country are always shown. What iCloud doesn't know, such as the date of an undated photo,
+is `null`. Add `--json` for one JSON
+document:
+
+```console
+$ chitra search --camera "iphone 15" --favorite --limit 1 --json
+{"assets":[{"captured":"2024-03-10T05:00:00+09:00","country":"France","favorite":true,"filename":"IMG_0001.HEIC","height":3024,"id":"AbC123","kind":["photo","live"],"place":"Paris","region":"Paris","source":"icloud","width":4032}],"limit":1,"offset":0,"total":12}
+```
+
+`--place` takes a country first, then a state (the largest of that name), then a city; but a
+major city wins over a state elsewhere that shares its name (San Jose, Victoria). Add the
+country to pick a state: `--place "Georgia, United States"`. A photo up to 15 km off a
+coast counts as in the nearest country and state. Overseas territories with their own
+entry on the map, such as Puerto Rico, aren't part of the country they belong to. The
+`area` in the JSON says what was matched, and `also` lists other states of that name.
+
+The exit code is 0 on success, 1 when a command can't answer (no library yet, an unknown
+id or album) and 2 for a mistake in the arguments. After an update that changes the
+catalog, open the Chitra window once before using these commands.
+
 ## Configuration
 
 Change settings in **Preferences** (`Ctrl+,`, or **Chitra ▾ → Preferences** in the
@@ -263,7 +313,8 @@ Useful CLI commands:
 
 - `chitra --version`: print the app version and build commit.
 - `chitra --demo`: explore the sample library without signing in (nothing is kept).
-- `chitra --help`: list CLI commands and probe options.
+- `chitra --help`: list CLI commands and probe options (see also
+  [Search from the command line](#search-from-the-command-line)).
 - `chitra probe` (`--apple-id`, `--recheck`, `--samples`, `--json`): verify
   authentication, two-factor codes, and CloudKit Photos access in a terminal. Probe
   output can contain recent filenames; review it before sharing.

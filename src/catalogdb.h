@@ -21,6 +21,12 @@ struct sqlite3;
 
 namespace chitra {
 
+// " AND ..." terms that hold asset rows to one library, or to a view's own conditions
+// (Favorites, media types, Recently Added, Edited, held deletions). prefix is the assets
+// table alias ("a." or empty).
+QString librarySql(Library library, QLatin1String prefix);
+QString viewFilterSql(const CatalogFilter &filter, QLatin1String prefix);
+
 class CatalogDb {
     Q_DECLARE_TR_FUNCTIONS(CatalogDb)
 
@@ -33,6 +39,11 @@ public:
     CatalogDb &operator=(const CatalogDb &) = delete;
 
     bool open(QString *errorOut = nullptr);
+    // For the CLI: never creates, migrates or writes the catalog, and refuses one whose
+    // schema isn't exactly this build's. Errors are in English.
+    bool openReadOnly(QString *errorOut = nullptr);
+    // The connection, for queries that live outside this class (catalogquery.cpp).
+    sqlite3 *handle() const { return m_db; }
     void close();
     bool isOpen() const { return m_db != nullptr; }
     QString dbPath() const { return m_dbPath; }
@@ -72,7 +83,9 @@ public:
 
     // Albums & Shared Albums (F2.1 / F4.7)
     // Counts and activity cover the library's photos only; Shared Albums always count all theirs.
-    QVector<AlbumInfo> listAlbums(const QString &sourceFilter = QString(), Library library = Library::Both) const;
+    // On a database error the list is empty or cut short, and *error (if given) says why.
+    QVector<AlbumInfo> listAlbums(const QString &sourceFilter = QString(), Library library = Library::Both,
+                                  QString *error = nullptr) const;
     bool upsertAlbum(const AlbumInfo &album);
     bool replaceAlbumAssets(const QString &sourceId, const QString &albumId, const QStringList &assetIds);
 
@@ -106,7 +119,8 @@ public:
     // Two-tier cache bookkeeping
     bool recordCacheEntry(const QString &cacheKey, CacheTier tier,
                           const QString &relPath, qint64 sizeBytes, qint64 nowEpochMs);
-    QString lookupCacheRelPath(const QString &cacheKey, CacheTier tier) const;
+    // Empty when there is no entry, and on a database error, which sets *error (if given).
+    QString lookupCacheRelPath(const QString &cacheKey, CacheTier tier, QString *error = nullptr) const;
     bool hasCacheEntry(const QString &cacheKey, CacheTier tier) const;
     bool removeCacheEntry(const QString &cacheKey, CacheTier tier, const QString &expectedRelPath);
     // Whether any photo still has this thumbnail. Reads the whole table: for rare checks only.

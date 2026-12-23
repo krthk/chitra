@@ -1,6 +1,7 @@
 #include "cli.h"
 
 #include "buildinfo.h"
+#include "clicatalog.h"
 #include "config.h"
 
 #include <QCoreApplication>
@@ -31,7 +32,8 @@ bool isCliInvocation(int argc, char *argv[]) {
     if (argc < 2)
         return false;
     const char *cmd = argv[1];
-    if (std::strcmp(cmd, "probe") == 0
+    if (isCatalogCommand(QString::fromLocal8Bit(cmd))
+        || std::strcmp(cmd, "probe") == 0
         || std::strcmp(cmd, "config") == 0
         || std::strcmp(cmd, "--help") == 0
         || std::strcmp(cmd, "-h") == 0
@@ -82,6 +84,14 @@ static void printUsage() {
         "  chitra --help              Show this help\n"
         "  chitra --version           Show version\n"
         "\n"
+        "Read the photo library (no window, no network; `--help` after each lists its options):\n"
+        "  chitra search [filters]    List photos and videos, newest first\n"
+        "  chitra info <id>...        Show everything known about photos\n"
+        "  chitra albums              List albums and folders\n"
+        "  chitra stats --by camera|lens|year|kind\n"
+        "                             Count photos by group\n"
+        "  Add --json for machine-readable output. Hidden and deleted photos are never listed.\n"
+        "\n"
         "Probe options:\n"
         "  --apple-id <email>         Apple ID email (lowercase)\n"
         "  --recheck                  Verify cached session reuse without prompting for password\n"
@@ -110,6 +120,9 @@ int run(int argc, char *argv[]) {
             std::printf("chitra %s\n", qPrintable(app.applicationVersion()));
         return 0;
     }
+
+    if (isCatalogCommand(cmd))
+        return runCatalogCommand(args);
 
     if (cmd == "config") {
         if (args.size() == 3 && args.at(2) == "--print-defaults") {

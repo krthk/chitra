@@ -1,0 +1,351 @@
+#include "clicatalog.h"
+
+#include <QCommandLineParser>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+
+#include <cmath>
+#include <cstdio>
+
+#include "backend.h"
+#include "catalogquery.h"
+
+namespace cli {
+
+namespace {
+
+namespace query = chitra::query;
+
+void out(const QString &line) {
+    std::fputs((line + QLatin1Char('\n')).toUtf8().constData(), stdout);
+}
+
+// Catalog text is data: keep it from moving the cursor or reordering the line.
+QString clean(const QString &text) {
+    QString safe;
+    safe.reserve(text.size());
+    for (const QChar ch : text) {
+        const ushort u = ch.unicode();
+        const bool bidi = (u >= 0x202A && u <= 0x202E) || (u >= 0x2066 && u <= 0x2069);
+        safe += ch.category() == QChar::Other_Control || bidi ? QLatin1Char(' ') : ch;
+    }
+    return safe;
+}
+
+int usageError(const QString &command, const QString &message) {
+    std::fprintf(stderr, "chitra %s: %s\nSee `chitra %s --help`.\n", qPrintable(command),
+                 qPrintable(clean(message)), qPrintable(command));
+    return 2;
+}
+
+void note(const QString &message) {
+    std::fprintf(stderr, "chitra: %s\n", qPrintable(clean(message)));
+}
+
+int runtimeError(const QString &message) {
+    note(message);
+    return 1;
+}
+
+QString kinds(const QJsonObject &asset) {
+    QStringList names;
+    for (const QJsonValue &kind : asset.value(QStringLiteral("kind")).toArray())
+        names << kind.toString();
+    return names.join(QLatin1Char(','));
+}
+
+QString assetLine(const QJsonObject &a) {
+    QStringList cells{
+        a.value(QStringLiteral("id")).toString(),
+        a.value(QStringLiteral("captured")).toString(QStringLiteral("-")),
+        kinds(a),
+        a.value(QStringLiteral("favorite")).toBool() ? QStringLiteral("*") : QStringLiteral("-"),
+        a.value(QStringLiteral("filename")).toString(),
+        a.value(QStringLiteral("place")).toString(),
+        a.value(QStringLiteral("region")).toString(),
+        a.value(QStringLiteral("country")).toString(),
+    };
+    if (a.contains(QStringLiteral("latitude")))
+        cells << QStringLiteral("%1,%2")
+                     .arg(a.value(QStringLiteral("latitude")).toDouble(), 0, 'f', 6)
+                     .arg(a.value(QStringLiteral("longitude")).toDouble(), 0, 'f', 6);
+    return clean(cells.join(QStringLiteral("  ")));
+}
+
+void printInfo(const QJsonObject &result) {
+    for (const QJsonValue &value : result.value(QStringLiteral("assets")).toArray()) {
+        const QJsonObject asset = value.toObject();
+        if (!asset.value(QStringLiteral("found")).toBool())
+            continue; // reported on stderr
+        out(clean(asset.value(QStringLiteral("id")).toString()));
+        for (auto it = asset.begin(); it != asset.end(); ++it) {
+            if (it.key() == QLatin1String("id") || it.key() == QLatin1String("found"))
+                continue;
+            QStringList parts;
+            const QJsonValue v = it.value();
+            if (v.isArray()) {
+                for (const QJsonValue &item : v.toArray())
+                    parts << (item.isObject() ? item.toObject().value(QStringLiteral("title")).toString()
+                                              : item.toString());
+            } else if (v.isObject()) {
+                const QJsonObject files = v.toObject();
+                for (auto file = files.begin(); file != files.end(); ++file) {
+                    if (!file.value().isNull())
+                        parts << file.key() + QLatin1Char('=') + file.value().toString();
+                }
+            } else if (!v.isNull()) {
+                parts << v.toVariant().toString();
+            }
+            if (!parts.isEmpty())
+                out(clean(QStringLiteral("  %1: %2").arg(it.key(), parts.join(QStringLiteral(", ")))));
+        }
+    }
+}
+
+void printHelp(const QString &command) {
+    if (command == QLatin1String("info")) {
+        out(QStringLiteral("Usage: chitra info <id>... [--with-gps] [--json]"));
+        return;
+    }
+    if (command == QLatin1String("albums")) {
+        out(QStringLiteral("Usage: chitra albums [--json]"));
+        return;
+    }
+    out(command == QLatin1String("stats")
+            ? QStringLiteral("Usage: chitra stats --by camera|lens|year|kind|country [filters] [--json]\n")
+            : QStringLiteral("Usage: chitra search [filters] [--limit N] [--offset N] [--with-gps] [--json]\n"));
+    out(QStringLiteral(
+            "Filters (all must match):\n"
+            "  --from YYYY-MM-DD, --to YYYY-MM-DD  Capture day, local to the photo\n"
+            "  --album <title or id>\n"
+            "  --kind <%1>\n"
+            "  --favorite\n"
+            "  --camera <text>, --lens <text>      Part of the name, any case\n"
+            "  --place <name>                      All of a country or state (\"Punjab, India\"), or near a city\n"
+            "  --near <lat>,<lon>\n"
+            "  --radius <km>                       Around a city or --near (default 25)\n"
+            "  --library personal|shared|all       Default: all")
+            .arg(query::kindNames().join(QLatin1Char('|'))));
+}
+
+bool parseDate(const QString &text, QDate *date) {
+    *date = QDate::fromString(text, Qt::ISODate);
+    return text.size() == 10 && date->isValid();
+}
+
+} // namespace
+
+bool isCatalogCommand(const QString &command) {
+    return command == QLatin1String("search") || command == QLatin1String("info")
+        || command == QLatin1String("albums") || command == QLatin1String("stats");
+}
+
+int runCatalogCommand(const QStringList &args) {
+    const QString command = args.value(1);
+    const bool isSearch = command == QLatin1String("search");
+    const bool isStats = command == QLatin1String("stats");
+    const bool isInfo = command == QLatin1String("info");
+
+    QCommandLineParser parser;
+    const auto flag = [&parser](const char *name) { parser.addOption(QCommandLineOption(QLatin1String(name))); };
+    const auto option = [&parser](const char *name) {
+        parser.addOption(QCommandLineOption(QLatin1String(name), QString(), QStringLiteral("value")));
+    };
+    flag("json");
+    flag("help");
+    if (isSearch || isStats) {
+        for (const char *name : {"from", "to", "album", "kind", "camera", "lens", "place", "near", "radius", "library"})
+            option(name);
+        flag("favorite");
+    }
+    if (isSearch) {
+        option("limit");
+        option("offset");
+    }
+    if (isSearch || isInfo)
+        flag("with-gps");
+    if (isStats)
+        option("by");
+
+    QStringList rest = args;
+    rest.removeAt(1);
+    if (!parser.parse(rest))
+        return usageError(command, parser.errorText());
+    if (parser.isSet(QStringLiteral("help"))) {
+        printHelp(command);
+        return 0;
+    }
+    const QStringList ids = parser.positionalArguments();
+    if (isInfo && ids.isEmpty())
+        return usageError(command, QStringLiteral("give at least one photo id"));
+    if (!isInfo && !ids.isEmpty())
+        return usageError(command, QStringLiteral("unexpected argument \"%1\"").arg(ids.first()));
+
+    query::Filters filters;
+    query::Page page;
+    query::StatsBy by = query::StatsBy::Kind;
+    page.withGps = (isSearch || isInfo) && parser.isSet(QStringLiteral("with-gps"));
+
+    if (isSearch || isStats) {
+        const auto given = [&parser](const char *name) { return parser.isSet(QLatin1String(name)); };
+        const auto value = [&parser](const char *name) { return parser.value(QLatin1String(name)); };
+        for (const char *name : {"from", "to", "album", "kind", "camera", "lens", "place"}) {
+            if (given(name) && value(name).trimmed().isEmpty())
+                return usageError(command, QStringLiteral("--%1 needs a value").arg(QLatin1String(name)));
+        }
+        if (given("from") && !parseDate(value("from"), &filters.from))
+            return usageError(command, QStringLiteral("--from takes a date as YYYY-MM-DD"));
+        if (given("to") && !parseDate(value("to"), &filters.to))
+            return usageError(command, QStringLiteral("--to takes a date as YYYY-MM-DD"));
+        filters.album = value("album");
+        filters.kind = value("kind");
+        if (given("kind") && !query::isKnownKind(filters.kind))
+            return usageError(command, QStringLiteral("--kind is one of %1")
+                                           .arg(query::kindNames().join(QStringLiteral(", "))));
+        filters.favorite = given("favorite");
+        filters.camera = value("camera");
+        filters.lens = value("lens");
+        filters.place = value("place");
+        if (given("near")) {
+            const QStringList parts = value("near").split(QLatin1Char(','));
+            bool latOk = false, lonOk = false;
+            query::LatLon near;
+            if (parts.size() == 2) {
+                near.lat = parts[0].trimmed().toDouble(&latOk);
+                near.lon = parts[1].trimmed().toDouble(&lonOk);
+            }
+            // Written so that NaN fails too.
+            if (!latOk || !lonOk || !(std::abs(near.lat) <= 90) || !(std::abs(near.lon) <= 180))
+                return usageError(command, QStringLiteral("--near takes <lat>,<lon> in degrees"));
+            filters.near = near;
+        }
+        if (given("near") && given("place"))
+            return usageError(command, QStringLiteral("use --place or --near, not both"));
+        if (given("radius")) {
+            bool ok = false;
+            filters.radiusKm = value("radius").toDouble(&ok);
+            if (!ok || !(filters.radiusKm > 0 && filters.radiusKm <= 20040))
+                return usageError(command, QStringLiteral("--radius takes a distance in km above 0"));
+            if (!given("near") && !given("place"))
+                return usageError(command, QStringLiteral("--radius needs --place or --near"));
+        }
+        if (given("library")) {
+            const QString library = value("library");
+            if (library == QLatin1String("personal"))
+                filters.library = chitra::Library::Personal;
+            else if (library == QLatin1String("shared"))
+                filters.library = chitra::Library::Shared;
+            else if (library != QLatin1String("all"))
+                return usageError(command, QStringLiteral("--library is personal, shared or all"));
+        }
+        if (isSearch) {
+            bool ok = false;
+            if (given("limit")) {
+                page.limit = value("limit").toInt(&ok);
+                if (!ok || page.limit < 1 || page.limit > query::kMaxLimit)
+                    return usageError(command, QStringLiteral("--limit is from 1 to %1").arg(query::kMaxLimit));
+            }
+            if (given("offset")) {
+                page.offset = value("offset").toInt(&ok);
+                if (!ok || page.offset < 0)
+                    return usageError(command, QStringLiteral("--offset is 0 or more"));
+            }
+        }
+        if (isStats) {
+            const QString name = value("by");
+            if (name == QLatin1String("camera"))
+                by = query::StatsBy::Camera;
+            else if (name == QLatin1String("lens"))
+                by = query::StatsBy::Lens;
+            else if (name == QLatin1String("year"))
+                by = query::StatsBy::Year;
+            else if (name == QLatin1String("country"))
+                by = query::StatsBy::Country;
+            else if (name != QLatin1String("kind"))
+                return usageError(command, QStringLiteral("--by is camera, lens, year, kind or country"));
+        }
+    }
+
+    const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
+    query::Catalog catalog(paths.dataDir, paths.cacheDir);
+    QString error;
+    if (!catalog.open(&error))
+        return runtimeError(error);
+
+    const bool json = parser.isSet(QStringLiteral("json"));
+    QJsonObject result;
+    QJsonArray list;
+    if (isSearch)
+        result = catalog.search(filters, page, &error);
+    else if (isStats)
+        result = catalog.stats(by, filters, &error);
+    else if (isInfo)
+        result = catalog.info(ids, page.withGps, &error);
+    else
+        list = catalog.albums(&error);
+    if (!error.isEmpty())
+        return runtimeError(error);
+
+    // What --place turned out to mean, when that may not be what was asked.
+    const QJsonObject area = result.value(QStringLiteral("area")).toObject();
+    const QString areaKind = area.value(QStringLiteral("kind")).toString();
+    if ((areaKind == QLatin1String("country") || areaKind == QLatin1String("state"))
+        && parser.isSet(QStringLiteral("radius")))
+        note(QStringLiteral("--radius is ignored: %1 is matched by its outline")
+                 .arg(area.value(QStringLiteral("name")).toString()));
+    if (area.contains(QStringLiteral("also"))) {
+        QStringList others;
+        for (const QJsonValue &other : area.value(QStringLiteral("also")).toArray())
+            others << QLatin1Char('"') + other.toString() + QLatin1Char('"');
+        note(QStringLiteral("matched the %1 %2; also --place %3")
+                 .arg(areaKind, area.value(QStringLiteral("name")).toString(),
+                      others.join(QStringLiteral(" or "))));
+    }
+
+    if (json) {
+        const QJsonDocument document = command == QLatin1String("albums") ? QJsonDocument(list)
+                                                                         : QJsonDocument(result);
+        std::fputs(document.toJson(QJsonDocument::Compact).constData(), stdout);
+        std::fputc('\n', stdout);
+    } else if (isSearch) {
+        const QJsonArray assets = result.value(QStringLiteral("assets")).toArray();
+        for (const QJsonValue &asset : assets)
+            out(assetLine(asset.toObject()));
+        out(QStringLiteral("%1 of %2").arg(assets.size()).arg(result.value(QStringLiteral("total")).toInteger()));
+    } else if (isStats) {
+        out(QStringLiteral("count  favorites  %1").arg(result.value(QStringLiteral("by")).toString()));
+        for (const QJsonValue &value : result.value(QStringLiteral("groups")).toArray()) {
+            const QJsonObject group = value.toObject();
+            out(clean(QStringLiteral("%1  %2  %3")
+                          .arg(group.value(QStringLiteral("count")).toInteger(), 5)
+                          .arg(group.value(QStringLiteral("favorites")).toInteger(), 9)
+                          .arg(group.value(QStringLiteral("key")).toString(QStringLiteral("(unknown)")))));
+        }
+        out(QStringLiteral("%1 matching").arg(result.value(QStringLiteral("total")).toInteger()));
+    } else if (isInfo) {
+        printInfo(result);
+    } else {
+        for (const QJsonValue &value : std::as_const(list)) {
+            const QJsonObject album = value.toObject();
+            out(clean(QStringList{album.value(QStringLiteral("id")).toString(),
+                                  album.value(QStringLiteral("kind")).toString(),
+                                  QString::number(album.value(QStringLiteral("count")).toInteger()),
+                                  album.value(QStringLiteral("parent")).toString(QStringLiteral("-")),
+                                  album.value(QStringLiteral("title")).toString()}
+                          .join(QStringLiteral("  "))));
+        }
+    }
+
+    int code = 0;
+    if (isInfo) {
+        for (const QJsonValue &value : result.value(QStringLiteral("assets")).toArray()) {
+            if (!value.toObject().value(QStringLiteral("found")).toBool())
+                code = runtimeError(QStringLiteral("no photo with id %1")
+                                        .arg(value.toObject().value(QStringLiteral("id")).toString()));
+        }
+    }
+    return code;
+}
+
+} // namespace cli

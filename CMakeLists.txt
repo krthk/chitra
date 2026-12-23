@@ -86,6 +86,10 @@ qt_add_resources(chitra_core chitra_i18n PREFIX /i18n BASE src/i18n FILES ${chit
 qt_add_resources(chitra_core chitra_basemap PREFIX /basemap BASE share/basemap
   FILES share/basemap/world.cbm OPTIONS --no-compress)
 
+# Country and state outlines for the command line's --place, already compressed.
+qt_add_resources(chitra_core chitra_regions PREFIX /regions BASE share/regions
+  FILES share/regions/world.crg OPTIONS --no-compress)
+
 # The QML, compiled once for the app and the tests that load the real Main.qml. An object
 # library, so its static initializer registers the files in every executable it links into.
 add_library(chitra_qml OBJECT src/resources.qrc)
@@ -132,7 +136,8 @@ endif()
 # allocation fails, #345), in every build type: CI runs Release.
 target_link_options(chitra_tests PRIVATE -rdynamic)
 target_compile_definitions(chitra_tests PRIVATE CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-add_dependencies(chitra_tests chitra_demo)
+# Some tests run the built binary (the command line).
+add_dependencies(chitra_tests chitra_demo chitra)
 chitra_qt_test(chitra_tests)
 set_tests_properties(chitra_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
