@@ -81,7 +81,8 @@ class CliIndexTest(unittest.TestCase):
         return [a["id"] for a in self.search(*args)["assets"]]
 
     def fake_worker(self, output: str, code: int) -> str:
-        """A worker that records its arguments, prints `output` and exits with `code`."""
+        """A worker that records its arguments, prints `output` and exits with `code`, for an index that exists."""
+        (self.library.data / "index.db").touch()
         script = self.root / "worker.py"
         script.write_text(f"import sys\nopen({str(self.root / 'argv')!r}, 'w').write('\\n'.join(sys.argv[1:]))\n"
                           f"print({output!r}) if {output!r} else None\nsys.exit({code})\n")
@@ -182,6 +183,37 @@ class CliIndexTest(unittest.TestCase):
         page = self.search(*text, "--offset", "9")
         self.assertEqual((page["assets"], page["total"]), ([], 5))
 
+    def test_the_mcp_search_tool_ranks_by_content(self):
+        self.build()
+
+        def call(number: int, **arguments) -> dict:
+            return {"jsonrpc": "2.0", "id": number, "method": "tools/call",
+                    "params": {"name": "search", "arguments": arguments}}
+
+        requests = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                     "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                                "clientInfo": {"name": "test", "version": "1"}}},
+                    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                    call(2, text="1 0 0 0", limit=2), call(3, text="a", like="best"),
+                    call(4, like="weak", min_score=-1.0), call(5, like="hidden")]
+        run = subprocess.run([BINARY, "mcp"], input="".join(json.dumps(r) + "\n" for r in requests), env=self.env,
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        results = {reply["id"]: reply["result"] for reply in map(json.loads, run.stdout.splitlines())}
+
+        def data(number: int) -> dict:
+            self.assertFalse(results[number].get("isError"), results[number])
+            return json.loads(results[number]["content"][0]["text"])
+
+        ranked = data(2)
+        self.assertEqual([a["id"] for a in ranked["assets"]], VISIBLE[:2])
+        self.assertEqual((ranked["order"], ranked["total"], ranked["total_capped"]), ("content", 5, False))
+        self.assertGreater(ranked["assets"][0]["score"], ranked["assets"][1]["score"])
+        self.assertTrue(results[3]["isError"])  # text and like together, and the next call still works
+        self.assertEqual([a["id"] for a in data(4)["assets"]], ["paris", "video", "best", "opposite"])
+        self.assertTrue(results[5]["isError"])
+        self.assertIn("no photo with id hidden", results[5]["content"][0]["text"])
+
     def test_like_leaves_out_the_photo_itself(self):
         self.build()
         self.assertEqual(self.ids("--like", "weak"), ["paris", "video", "best", "opposite"])
@@ -231,6 +263,13 @@ class CliIndexTest(unittest.TestCase):
             run = self.run_cli(*command)
             self.assertEqual((run.returncode, run.stdout), (1, ""))
             self.assertIn("run `chitra index` first", run.stderr)
+        # Without an index the worker isn't started at all: uv could fetch its runtime for nothing.
+        worker = self.fake_worker("[]", 0)
+        (self.library.data / "index.db").unlink()
+        run = self.run_cli("search", "--text", "x", CHITRA_INDEX_WORKER=worker)
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertIn("run `chitra index` first", run.stderr)
+        self.assertFalse((self.root / "argv").exists())
         errors = {"model_missing": (10, "run `chitra index` first"), "index_missing": (11, "run `chitra index` first"),
                   "index_mismatch": (12, "to rebuild it"), "download_failed": (13, "said so"), "locked": (14, "said so"),
                   "catalog_unavailable": (15, "said so"), "not_indexed": (16, "said so: run `chitra index`"),
@@ -256,6 +295,7 @@ class CliIndexTest(unittest.TestCase):
 
     def test_uv_runs_the_script_or_is_reported_missing(self):
         env = {"CHITRA_INDEX_WORKER": "", "PATH": str(self.root / "bin")}
+        (self.library.data / "index.db").touch()  # a search looks for an index before it looks for uv
         for command in (("index",), ("index", "status"), ("search", "--text", "x")):
             run = self.run_cli(*command, **env)
             self.assertEqual((run.returncode, run.stdout), (1, ""))
@@ -267,6 +307,9 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual(self.run_cli("index", "--cpu", "--limit", "7", **env).returncode, 0)
         self.assertEqual((self.root / "argv").read_text().split()[:7],
                          ["run", "--script", str(WORKER), "build", "--json-progress", "--cpu", "--limit"])
+        # A search never lets uv fetch anything: a runtime gone from its cache is an error.
+        self.run_cli("search", "--text", "x", **env)
+        self.assertEqual((self.root / "argv").read_text().split()[:5], ["run", "--offline", "--script", str(WORKER), "query"])
 
     def test_mistakes(self):
         for args in (["index", "stray"], ["index", "status", "--cpu"], ["index", "--limit", "0"], ["index", "build", "x"],

@@ -281,7 +281,8 @@ With `--json`, `search` adds `"order": "content"`, `total_capped` and each photo
 
 To remove it all, delete `index.db` (and `index.db-wal`, `index.db-shm`, `index.lock` if
 they are there) and the `models` folder from `~/.local/share/chitra`. `uv cache clean`
-removes the software, along with everything else uv has cached.
+removes the software, along with everything else uv has cached. A search never downloads
+anything, so after that it fails until `chitra index` has installed the software again.
 
 ### Export and show photos
 
@@ -325,6 +326,53 @@ can't be created) and 2 for a mistake in the arguments.
 `chitra show <id>` brings the Chitra window forward and opens that photo, starting Chitra
 if it isn't running. `Esc` goes back to where you were. An unknown or hidden id is an
 error (exit code 1).
+
+## Use Chitra from your agent
+
+```console
+$ chitra mcp --setup
+```
+
+This registers Chitra with Claude Code and Codex, whichever you have installed
+(`chitra mcp --setup claude` or `codex` for one of them). Start a new agent session, then
+ask, for example:
+
+- "Find my photos from Japan in 2019 and export the best 20 thumbnails to ~/japan."
+- "Which camera did I use most last year?"
+- "How many videos are in my Trip album, and when were they taken?"
+- "Show me my latest favorite from Paris."
+
+The agent can search and count photos, list albums, read a photo's details, export files
+to a folder and open a photo in Chitra. It can't edit, delete, hide or upload anything.
+
+- Searching and details only read the catalog on this computer. What the agent reads
+  (file names, dates, albums, place names; coordinates if it asks) goes wherever the agent
+  sends its conversation, which for a hosted model is that company.
+- **`export` hands your photo files to the agent.** A file that isn't cached is downloaded
+  by the running Chitra app, as with `chitra export`.
+- Hidden and deleted photos are never listed or exported.
+- The server itself uploads nothing and opens no network connection. `export` can make the
+  running app download files from iCloud, and `show` starts or raises the app, which syncs
+  as it always does.
+
+`--setup` runs `claude mcp add` (for every project) or `codex mcp add`, and replaces an
+existing `chitra` entry, so run it again if you move Chitra. `chitra mcp --setup --print`
+only shows what it would run, and `chitra mcp --remove` undoes it
+(`claude mcp remove --scope user chitra`, `codex mcp remove chitra`).
+
+For another agent, or by hand, run `chitra mcp` as a stdio server. Use the full path if
+the agent doesn't find `chitra`:
+
+```json
+{"mcpServers":{"chitra":{"command":"chitra","args":["mcp"]}}}
+```
+
+```toml
+# ~/.codex/config.toml
+[mcp_servers.chitra]
+command = "chitra"
+args = ["mcp"]
+```
 
 ## Configuration
 

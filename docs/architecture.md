@@ -472,6 +472,19 @@ out, because the sidecar would hold the request until the next sign-in. An `orig
 only exported from a cache entry under the original's checksum: when iCloud lists no
 original, the sidecar caches the next best version under the photo's own key instead.
 
+### MCP server (#434)
+
+`chitra mcp` (`src/climcp.cpp`) is a Model Context Protocol server on stdin and stdout,
+one JSON-RPC message per line, headless like the other commands, single-threaded and gone
+when stdin closes. It speaks the handshake-based protocol (2025-11-25, 2025-06-18); newer
+clients find no `server/discover` and fall back to `initialize`. A tool is a command: its
+arguments are turned into a command line, `cli::capture` runs it, and its `--json` output
+is the result, so the rules above (hidden photos, limits of what is read or started) hold
+without a second implementation. A new tool is a line in `kTools` with its parameters.
+Because calls run one at a time, a long `export` download delays later requests. Codex
+passes servers a bare environment, so the server derives `XDG_RUNTIME_DIR` (for the
+session bus) and the Wayland socket when they are missing.
+
 ### First-sync discovery order
 
 After library discovery, initial/full or interrupted sync lists user albums and
@@ -554,6 +567,8 @@ photos by description or by likeness. It is a separate program with its own depe
 the app and `chitra-sync` never load or start it by themselves, and it does nothing in the
 background. One command is one process, run as `uv run --script chitra_index.py …`; uv
 installs the dependencies named in the script on first use and starts them offline after.
+`chitra search` runs it with uv's `--offline`, so a search (an agent's included) never
+downloads: with the runtime gone from uv's cache it fails and points at `chitra index`.
 
 - **Model:** SigLIP 2 base, patch 16, 224 px (Apache 2.0), as fp16 ONNX from
   `onnx-community/siglip2-base-patch16-224-ONNX`, pinned to a revision and checksums. The
