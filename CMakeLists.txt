@@ -146,6 +146,7 @@ set_tests_properties(chitra_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscre
 
 add_executable(chitra_ui_tests tests/qa_ui_tests.cpp tests/throw_trace.cpp)
 target_link_options(chitra_ui_tests PRIVATE -rdynamic)
+target_compile_definitions(chitra_ui_tests PRIVATE CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 # QuickTest only for qWaitForPolish; the app doesn't link it.
 target_link_libraries(chitra_ui_tests PRIVATE chitra_core chitra_qml Qt6::Test Qt6::QuickTest)
 add_dependencies(chitra_ui_tests chitra_demo)

@@ -504,7 +504,8 @@ SIGTERM on and waits; if `chitra` itself is killed, the kernel sends that SIGTER
 `chitra index` exits with the worker's code, or 1 when the worker could not start or ended
 without its JSON.
 
-`src/indexworker.*` holds how the worker is found and started.
+`src/indexworker.*` holds how the worker is found and started, for the command line and for
+[the search field](#search-in-the-app-465).
 
 A search by content is one `query` for the top 5,000, or 50,000 when there are filters: the
 worker scans every vector either way, but returning 50,000 of 300,000 takes about 1.5 s
@@ -778,6 +779,36 @@ is built. A worker that fails or is stopped ends the output with its `error` and
 
 `tests/test_index.py` and `tests/test_index_faces.py` cover all of this with stand-in models. `tests/test_index_model.py`
 runs the real ones over the CC0 pack, rendered text and painted portraits (`fixtures/portraits`), and says how; it is not part of the suite.
+
+### Search in the app (#465)
+
+The search field shows what it finds as a grid view (`activeView == "search"`), with the
+selection, viewer, Info and export every view has. `SearchController` is created, and
+`PhotoSearchField.qml` loaded, when the field is first used.
+
+1. On Enter, a thread of its own reads the people's names (`Catalog::people`) and
+   `parseSearch()` splits the text into chips and a description.
+2. Unless a date alone answers it, the [image index worker](#image-index-435-445) runs one
+   `query` as a `QProcess` of the GUI process, which only starts it and collects its output.
+   It is started from the GUI thread because the kernel's SIGTERM on the parent's death follows
+   the thread that forked. There is no resident worker: nothing runs between searches.
+3. `Catalog::match` turns the answer into photo keys, and `CatalogLoader` reads them
+   (`CatalogFilter.hits`) as one complete first part. Dates are a plain range
+   (`firstDay`/`lastDay`) in the same filter, so they need no index.
+
+**Nothing changes until that first part arrives**: view, layout and photos switch in one turn.
+A newer search, `Esc` or going anywhere else stops the worker (SIGTERM) and raises the
+generation, so what still arrives is dropped. A failure shows as a search without photos and
+`SearchState.qml` says why.
+
+With a description the snapshot is `ranked`: the best 200 in rank order, as one group without a
+day, which the row model lays out dense and without the timeline. `gridGranularity` reads
+`all` for as long as it is shown; the user's own choice is untouched. Without one, the photos
+go by date like any view.
+
+A search is one step of the history however often it changes. The grid it began from is parked
+(its snapshot, kept only while the search is open), so `Esc` puts it back at once on the same row
+even at 300k photos, and then reads what the catalog reported meanwhile.
 
 ### Settings (F0.4)
 

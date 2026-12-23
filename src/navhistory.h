@@ -12,16 +12,18 @@
 #include <optional>
 
 #include "photorowmodel.h"
+#include "searchquery.h"
 #include "types.h"
 
 namespace chitra {
 
 struct NavEntry {
-    QString view = QStringLiteral("all"); // all | favorites | album | map
+    QString view = QStringLiteral("all"); // all | favorites | album | search | map
     QString sourceId;
     QString albumSourceId;
     QString albumId;
     QString albumTitle;
+    SearchResultPtr search; // of the search view
     QString granularity = QStringLiteral("days");
 
     // Grid position: the photo at the top of the grid (Days/All) and the focused photo, by
@@ -51,7 +53,7 @@ struct NavEntry {
     bool viewerOpen() const { return viewerIndex >= 0 && viewerIndex < viewerAssets.size(); }
     bool sameView(const NavEntry &o) const {
         return view == o.view && sourceId == o.sourceId && albumSourceId == o.albumSourceId
-            && albumId == o.albumId;
+            && albumId == o.albumId && search == o.search;
     }
 };
 

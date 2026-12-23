@@ -6,6 +6,8 @@
         <file alias="HeartIcon.qml">HeartIcon.qml</file>
         <file alias="SyncIcon.qml">SyncIcon.qml</file>
         <file alias="MapView.qml">MapView.qml</file>
+        <file alias="PhotoSearchField.qml">PhotoSearchField.qml</file>
+        <file alias="SearchState.qml">SearchState.qml</file>
         <file alias="VideoPlayerView.qml">VideoPlayerView.qml</file>
         <file alias="FingerPinchHandler.qml">FingerPinchHandler.qml</file>
         <file alias="LoadingThumbnail.qml">LoadingThumbnail.qml</file>

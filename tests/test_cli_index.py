@@ -202,6 +202,7 @@ class CliIndexTest(unittest.TestCase):
                     call(2, text="1 0 0 0", limit=2), call(3, text="a", like="best"),
                     call(4, like="weak", min_score=-1.0), call(5, like="hidden"),
                     call(6, person="bo", min_score=0.8), call(7, person="Zed"),
+                    call(9, person=["bo"], min_score=0.8), call(10, person=["bo", "Zed"]), call(11, person=[]),
                     {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "people", "arguments": {"photos": True}}}]
         run = subprocess.run([BINARY, "mcp"], input="".join(json.dumps(r) + "\n" for r in requests), env=self.env,
                              capture_output=True, text=True, timeout=60)
@@ -223,6 +224,9 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual([(a["id"], round(a["person"], 2)) for a in data(6)["assets"]], [("weak", 1.0)])
         self.assertTrue(results[7]["isError"])
         self.assertIn("no person named Zed", results[7]["content"][0]["text"])
+        self.assertEqual(data(9)["assets"], data(6)["assets"])
+        self.assertIn("no person named Zed", results[10]["content"][0]["text"])  # both are asked for
+        self.assertTrue(results[11]["isError"])
         self.assertEqual([p["photos"] for p in data(8)["people"]], [1])
 
     def add_receipts(self):

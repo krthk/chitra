@@ -71,7 +71,7 @@ CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, 
         side.sourceId = filter.sourceId;
     // The view's own total stands in for the count it is; the others are read.
     const bool narrowed = filter.isAlbum() || filter.mediaKinds != 0 || filter.addedSinceMs > 0 || filter.editedOnly
-        || filter.heldDeletionsOnly || filter.deletedOnly;
+        || filter.heldDeletionsOnly || filter.deletedOnly || filter.hits || filter.firstDay > 0 || filter.lastDay > 0;
     c.all = !filter.favoritesOnly && !narrowed ? total : m_db->countAssetsForFilter(side);
     CatalogFilter favorites = side;
     favorites.favoritesOnly = true;
@@ -125,6 +125,34 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
         m_db->beginRead();
         filter.library = m_db->effectiveLibrary(filter.library);
         auto snap = std::make_shared<CatalogSnapshot>();
+        if (filter.hits) { // no index counts them by day, and there are few: all in one part
+            snap->ranked = filter.hits->ranked;
+            const bool read = m_db->streamGridAssets(filter, -1, [&](GridAsset &&g) {
+                snap->items.push_back(std::move(g));
+                return !cancelled(generation);
+            });
+            snap->rebuildDays();
+            snap->loaded = snap->size();
+            snap->maxRowid = m_db->maxAssetRowid();
+            Message m;
+            m.kind = read ? Message::Kind::FirstPart : Message::Kind::Failed;
+            m.generation = generation;
+            m.counts = readCounts(filter, snap->size(), newCutoffMs, recentSinceMs);
+            m.snapshot = std::move(snap);
+            m_db->endRead();
+            if (!read)
+                m.error = QStringLiteral("could not read the photos a search found");
+            if (cancelled(generation))
+                return;
+            post(std::move(m));
+            if (read) {
+                Message done;
+                done.kind = Message::Kind::LoadDone;
+                done.generation = generation;
+                post(std::move(done));
+            }
+            return;
+        }
         snap->setSkeleton(m_db->loadDayCounts(filter));
         snap->maxRowid = m_db->maxAssetRowid();
         const int total = snap->size();
@@ -212,8 +240,9 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         const qint64 maxRowid = m_db->maxAssetRowid();
         SnapshotPtr next;
         QSet<int> touched;
-        // Photos enter and leave an album or Recently Deleted without a new rowid.
-        if (filter.isAlbum() || filter.deletedOnly)
+        // Photos enter and leave an album or Recently Deleted without a new rowid, and those a
+        // search found are a fixed list.
+        if (filter.isAlbum() || filter.deletedOnly || filter.hits)
             verify = true;
         if (!verify) {
             // New rows only: the sidecar updates rows in place, and new rows get higher rowids
@@ -235,6 +264,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         }
         if (verify && !cancelled(generation)) {
             next = std::make_shared<CatalogSnapshot>();
+            next->ranked = base->ranked;
             next->items.reserve(base->items.size());
             m_db->streamGridAssets(filter, -1, [&](GridAsset &&g) {
                 next->items.push_back(std::move(g));

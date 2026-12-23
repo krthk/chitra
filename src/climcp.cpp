@@ -111,12 +111,14 @@ constexpr Param kSearch[] = {
      "appear, a word matches the start of a word, and a part in double quotes is an exact phrase. "
      "Each result then carries an \"ocr\" snippet. Works alone, with every filter, and with text or "
      "like. Only photos the user's `chitra index` has read are found."},
-    {"person", Type::String,
-     "Only photos with this person's face: a name from the people tool, whole, any case. Alone (or with "
+    {"person", Type::Strings,
+     "Only photos with this person's face: a name from the people tool, whole, any case. With several "
+     "names, only photos with all of them in. Alone (or with "
      "ocr) the surest come first; with text or like, their order stands. Each result carries \"person\", how "
      "alike the face is to the reference pictures iCloud keeps: above 0.6 is nearly always right, below "
      "0.5 may be someone else, a relative above all. A face counts only for the named person it is most like. Small, turned and much younger faces are missed. "
-     "\"person_weak\": true means all of the person's matches are unsure. Pets can't be searched for."},
+     "\"person_weak\": true means all of the person's matches are unsure. Pets can't be searched for.",
+     nullptr, 1, 20},
     {"min_score", Type::Number,
      "Leave out results scoring below this. With text or like it is about \"score\": text scores are low in "
      "absolute terms (a good match is around 0.1 to 0.15), so look at a first page before using it. With "
@@ -341,8 +343,9 @@ bool commandLine(const Tool &tool, const QJsonObject &arguments, QStringList *ar
             values << value.toString();
             break;
         case Type::Strings: {
-            const QJsonArray list = value.toArray();
-            if (!value.isArray() || list.size() < param.min || list.size() > param.max)
+            // One name need not come in a list.
+            const QJsonArray list = value.isString() && !param.positional ? QJsonArray{value} : value.toArray();
+            if (list.isEmpty() || list.size() < param.min || list.size() > param.max)
                 return wrong(QStringLiteral("a list of %1 to %2 strings").arg(param.min).arg(param.max));
             for (const QJsonValue &item : list) {
                 if (!item.isString())

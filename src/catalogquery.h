@@ -1,6 +1,6 @@
 // Read-only catalog queries for the command line (#18): search, info, albums, people and stats,
 // each returned as JSON. Hidden and deleted photos are never returned. Nothing here
-// writes, and nothing runs in the GUI process.
+// writes. The search field (SearchController) uses people() and match(), off the GUI thread.
 
 #pragma once
 

@@ -100,6 +100,7 @@
 #include "translator.h"
 
 #include "fixture_assets.h"
+#include "search_worker.h"
 
 #include <sqlite3.h>
 
@@ -899,6 +900,18 @@ QByteArray syncUpsertSql(const QVector<SyncRow> &rows) {
                "OR excluded.is_deleted IS NOT assets.is_deleted;\n";
     }
     return sql + "COMMIT;\n";
+}
+
+QString described(const chitra::SearchQuery &query) {
+    QStringList parts;
+    for (const chitra::SearchChip &chip : query.chips) {
+        parts << (chip.kind == chitra::SearchChip::Person ? "person(" + chip.names.join('|') + ')'
+                  : chip.kind == chitra::SearchChip::Date ? QStringLiteral("date(%1-%2)").arg(chip.firstDay).arg(chip.lastDay)
+                                                          : "words(" + chip.label + ')');
+    }
+    if (!query.text.isEmpty())
+        parts << "text(" + query.text + ')';
+    return parts.join(' ');
 }
 
 // Counts the database pages (SQLite page-cache hits and misses) that statements read on
@@ -5124,6 +5137,663 @@ private slots:
         QCOMPARE(again.activeView(), QString("all"));
         QTRY_COMPARE(again.rowModel()->loadedCount(), int(rows.size()));
         QTRY_COMPARE(again.rowModel()->compositeKeyAt(again.focusedIndex()), QString("icloud|late-0988-000"));
+    }
+
+    void searchReadsWhatWasTyped_data() {
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<QString>("expected");
+        QTest::addColumn<QString>("locale");
+        const auto row = [](const char *name, const QString &typed, const QString &expected, const QString &locale = "en_US") {
+            QTest::newRow(name) << typed << expected << locale;
+        };
+        row("description", "beach at sunset", "text(beach at sunset)");
+        row("full name", "anna berg", "person(Anna Berg)");
+        row("shared first name", "Anna", "person(Anna Berg|Anna Lind)");
+        row("only first name", "ben on the beach", "person(Ben Ode) text(on the beach)");
+        row("whole words", "bend annabel", "text(bend annabel)");
+        row("name inside a sentence", "Anna Berg, Ben's birthday cake", "person(Anna Berg) person(Ben Ode) text(birthday cake)");
+        row("only joining words left", "Anna Lind and Ben in 2021", "date(20210101-20211231) person(Anna Lind) person(Ben Ode)");
+        row("title is no first name", "dr lunch", "text(dr lunch)");
+        row("twice", "ben Ben", "person(Ben Ode)");
+        row("unspaced script", QStringLiteral("\u82b1\u5b50\u306e\u8a95\u751f\u65e5"), QStringLiteral("person(\u82b1\u5b50) text(\u306e\u8a95\u751f\u65e5)"));
+        row("year", "2019 snow", "date(20190101-20191231) text(snow)");
+        row("month", "snow February 2020", "date(20200201-20200229) text(snow)");
+        row("day", "2020-02-03", "date(20200203-20200203)");
+        row("next year", "2027", "date(20270101-20271231)");
+        row("too late", "2028", "text(2028)");
+        row("too early", "1899 map", "text(1899 map)");
+        row("short number", "route 66", "text(route 66)");
+        row("german month", QStringLiteral("M\u00e4rz 2020"), "date(20200301-20200331)", "de_DE");
+        row("english month in german", "March 2020", "date(20200301-20200331)", "de_DE");
+        row("spanish month", "junio de 2021", "date(20210601-20210630)", "es_ES");
+        row("japanese month", QStringLiteral("2021\u5e746\u6708"), "date(20210601-20210630)", "ja_JP");
+        row("quoted", "\"green market\" Ben", "person(Ben Ode) words(green market)");
+        row("quoted number and name", "\"ben 2019\"", "words(ben 2019)");
+        row("curly quotes", QStringLiteral("\u201cexit\u201d door"), "words(exit) text(door)");
+        row("open quote", "\"exit door", "text(\"exit door)");
+        row("empty quotes", "\" \"", "");
+        row("quotes part names", "anna \"x\" berg", "person(Anna Berg|Anna Lind) words(x) text(berg)");
+        row("nothing", "   ", "");
+    }
+    void searchReadsWhatWasTyped() {
+        QFETCH(QString, typed);
+        QFETCH(QString, expected);
+        QFETCH(QString, locale);
+        const QStringList names{"Anna Berg", "Anna Lind", "Ben Ode", "Dr. Kay", QStringLiteral("\u82b1\u5b50")};
+        QCOMPARE(described(chitra::parseSearch(typed, {}, names, QLocale(locale), 2026)), expected);
+    }
+
+    void searchAddsToTheChipsAndKeepsPlainWords() {
+        const QStringList names{"Ben Ode", "Rose"};
+        const QLocale en(QLocale::English);
+        const auto first = chitra::parseSearch("Ben 2019", {}, names, en, 2026);
+        // A new date replaces the old one; the same person isn't added twice.
+        const auto second = chitra::parseSearch("ben 2020 snow", first.chips, names, en, 2026);
+        QCOMPARE(described(second), QString("date(20200101-20201231) person(Ben Ode) text(snow)"));
+        // Names inside one another: the longest, and what is left of it is nobody else.
+        const QStringList nested{"Maria", "Anna Maria", QStringLiteral("\u592a\u90ce"), QStringLiteral("\u5c71\u7530\u592a\u90ce")};
+        const auto read = [&](const QString &typed) { return described(chitra::parseSearch(typed, {}, nested, en, 2026)); };
+        QCOMPARE(read(QStringLiteral("\u5c71\u7530\u592a\u90ce\u306e\u5199\u771f")),
+                 QStringLiteral("person(\u5c71\u7530\u592a\u90ce) text(\u306e\u5199\u771f)"));
+        QCOMPARE(read(QStringLiteral("\u592a\u90ce\u3068\u5c71\u7530\u592a\u90ce")),
+                 QStringLiteral("person(\u592a\u90ce) person(\u5c71\u7530\u592a\u90ce)"));
+        QCOMPARE(read("Anna Maria at sea"), QString("person(Anna Maria) text(at sea)"));
+        QCOMPARE(read("maria and anna maria"), QString("person(Anna Maria) person(Maria)"));
+        // Words turned back into text describe the picture, also where they'd be a name or a year.
+        QCOMPARE(described(chitra::parseSearch("rose garden", {}, names, en, 2026)), QString("person(Rose) text(garden)"));
+        QCOMPARE(described(chitra::parseSearch("rose garden", {}, names, en, 2026, {"rose"})), QString("text(rose garden)"));
+        QCOMPARE(described(chitra::parseSearch("rose Rose", {}, names, en, 2026, {"rose"})), QString("person(Rose) text(rose)"));
+    }
+
+    // A search is a view: its photos in its order, one step of history, and Escape goes back to
+    // the very row.
+    void backendSearchShowsRankedPhotosAndGoesBack() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QDate today(2026, 6, 1);
+        opts.today = [&today] { return today; };
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 3, 15), 500, 5);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        SearchWorker worker(opts.dataDir);
+        chitra::Backend backend(opts, nullptr);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_COMPARE(model->loadedCount(), 2500);
+        chitra::SearchController *search = backend.search();
+        const auto shown = [&] {
+            QStringList ids;
+            for (int i = 0; i < model->totalAssets(); ++i)
+                ids << model->compositeKeyAt(i).section('|', 1);
+            return ids;
+        };
+
+        backend.setFocusedIndex(1501);
+        const int topRow = model->rowForAssetIndex(1500);
+        backend.noteViewportTop(topRow, 2024, 5);
+        const chitra::SnapshotPtr library = model->snapshot();
+
+        // Nothing changes until the answer is here.
+        const QStringList found{rows[2000].id, rows[3].id, "gone", rows[900].id};
+        worker.find(found);
+        worker.hold(true);
+        QSignalSpy viewChanged(&backend, &chitra::Backend::viewChanged);
+        search->run("  dogs  playing ");
+        QVERIFY(search->isRunning());
+        QTRY_COMPARE(worker.asked().size(), 1);
+        QVERIFY2(worker.asked().first().startsWith("query --json --text=dogs playing --top 1000"), qPrintable(worker.asked().first()));
+        QCOMPARE(viewChanged.count(), 0);
+        QCOMPARE(model->snapshot(), library);
+        QCOMPARE(backend.gridGranularity(), QString("days"));
+        worker.hold(false);
+        QTRY_COMPARE(backend.activeView(), QString("search"));
+        QCOMPARE(shown(), QStringList({rows[2000].id, rows[3].id, rows[900].id}));
+        QVERIFY(!search->isRunning());
+        QVERIFY(search->isRanked() && !search->isCapped());
+        QCOMPARE(search->text(), QString("dogs playing"));
+        QCOMPARE(search->problem(), QString());
+
+        // No days in a ranked list, and nothing to switch; the user's choice stays.
+        QCOMPARE(backend.gridGranularity(), QString("all"));
+        QCOMPARE(model->rowCount(), 1);
+        QVERIFY(model->yearBuckets().isEmpty()); // no timeline rail
+        backend.setGridGranularity("years");
+        QCOMPARE(backend.gridGranularity(), QString("all"));
+
+        // The viewer steps in that order.
+        backend.openViewer(0);
+        backend.stepViewer(1);
+        QCOMPARE(backend.viewerAsset().value("compositeKey").toString(), "icloud|" + rows[3].id);
+        backend.closeViewer();
+        QCOMPARE(backend.activeView(), QString("search"));
+
+        // A catalog update keeps the order, and drops a photo deleted since.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_deleted = 1 WHERE asset_id = '" + rows[3].id.toUtf8() + "';"));
+        today = today.addDays(1); // the catalog is read again
+        backend.refreshNow();
+        QTRY_COMPARE(shown(), QStringList({rows[2000].id, rows[900].id}));
+        QCOMPARE(backend.gridGranularity(), QString("all"));
+
+        worker.find({rows[42].id});
+        search->run("cats");
+        QTRY_COMPARE(shown(), QStringList{rows[42].id});
+
+        // Back at once, without reading the library again, to the same row and photo.
+        QSignalSpy position(&backend, &chitra::Backend::navigationPositionRequested);
+        backend.leaveSearch();
+        QCOMPARE(backend.activeView(), QString("all"));
+        QCOMPARE(model->totalAssets(), 2500);
+        QCOMPARE(position.count(), 1);
+        QVERIFY(std::abs(position.first().first().toInt() - topRow) <= 1);
+        QCOMPARE(backend.focusedIndex(), 1501);
+        QCOMPARE(backend.gridGranularity(), QString("days"));
+        QVERIFY(search->chips().isEmpty() && search->text().isEmpty());
+        // It then catches up on what changed meanwhile.
+        QTRY_COMPARE(model->totalAssets(), 2499);
+        QVERIFY(!backend.canGoBack());
+        backend.goForward();
+        QTRY_COMPARE(shown(), QStringList({rows[2000].id, rows[900].id})); // as it was when the photo was opened
+        QCOMPARE(search->text(), QString("dogs playing"));
+        backend.goBack();
+        QTRY_COMPARE(model->totalAssets(), 2499);
+        QCOMPARE(backend.activeView(), QString("all"));
+    }
+
+    void backendSearchByChipsKeepsDays() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 6, 2); // Dec 29 to Jan 3
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Anna Berg'), "
+                                "('icloud', 'p2', 'Anna Lind'), ('icloud', 'p3', 'Ben Ode');"));
+        chitra::Backend backend(opts, nullptr);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_COMPARE(model->loadedCount(), 12);
+        chitra::SearchController *search = backend.search();
+        const auto labels = [&] {
+            QStringList out;
+            for (const QVariant &chip : search->chips())
+                out << chip.toMap().value("label").toString();
+            return out;
+        };
+
+        // A date needs no index, and shows days; the years in use give way to them.
+        backend.setGridGranularity("years");
+        search->run("2024");
+        QTRY_COMPARE(backend.activeView(), QString("search"));
+        QCOMPARE(model->totalAssets(), 6);
+        QCOMPARE(backend.gridGranularity(), QString("days"));
+        QVERIFY(!search->isRanked());
+        QVERIFY(model->rowAt(0).isHeader);
+        QCOMPARE(labels(), QStringList{"2024"});
+        search->run("2025"); // instead of it
+        QTRY_COMPARE(labels(), QStringList{"2025"});
+        QTRY_VERIFY(!search->isRunning());
+        QCOMPARE(model->totalAssets(), 6);
+        QCOMPARE(model->compositeKeyAt(0), "icloud|" + rows[0].id);
+        search->run("2024");
+        QTRY_COMPARE(model->compositeKeyAt(0), "icloud|" + rows[6].id);
+
+        // Chips add up, and are asked for together. Found worst first, shown by date.
+        SearchWorker worker(opts.dataDir);
+        worker.find({rows[8].id, rows[6].id, rows[0].id});
+        search->run("anna Ben \"happy new\"");
+        QTRY_COMPARE(model->totalAssets(), 2);
+        QCOMPARE(model->compositeKeyAt(0), "icloud|" + rows[6].id);
+        QCOMPARE(model->rowCount(), 4); // two days
+        QCOMPARE(labels(), QStringList({"2024", "Anna", "Ben", "happy new"}));
+        QVERIFY2(worker.asked().last().startsWith("query --json --person Anna Berg Anna Lind --person=Ben Ode "
+                                                  "--ocr=\"happy new\" --from=2024-01-01 --to=2024-12-31"),
+                 qPrintable(worker.asked().last()));
+
+        // Without the date, the third photo; without anything, back to the library in years.
+        search->removeChip(0, QString());
+        QTRY_COMPARE(model->totalAssets(), 3);
+        QCOMPARE(labels(), QStringList({"Anna", "Ben", "happy new"}));
+        search->removeChip(2, QString());
+        QTRY_COMPARE(labels().size(), 2);
+        QTRY_VERIFY(!search->isRunning());
+        // Back to words, and they stay words.
+        QCOMPARE(search->takeLastChipAsText(), QString("Ben"));
+        QCOMPARE(labels(), QStringList{"Anna"});
+        search->run("Ben");
+        QTRY_VERIFY(!search->isRunning());
+        QCOMPARE(labels(), QStringList{"Anna"});
+        QCOMPARE(search->text(), QString("Ben"));
+        QVERIFY(search->isRanked());
+        QCOMPARE(search->takeLastChipAsText(), QString("anna"));
+        search->run("");
+        QTRY_COMPARE(backend.activeView(), QString("all"));
+        QCOMPARE(backend.gridGranularity(), QString("years"));
+        QVERIFY(!backend.canGoBack()); // however often it changed, the search was one step
+        QTRY_COMPARE(model->totalAssets(), 12);
+    }
+
+    void backendSearchDropsWhatIsNoLongerWanted() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 6, 2);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        SearchWorker worker(opts.dataDir);
+        chitra::Backend backend(opts, nullptr);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_COMPARE(model->loadedCount(), 12);
+        chitra::SearchController *search = backend.search();
+
+        // A newer search stops the older one.
+        worker.find({rows[1].id});
+        worker.hold(true);
+        search->run("first");
+        QTRY_COMPARE(worker.asked().size(), 1);
+        search->run("second");
+        QTRY_VERIFY(worker.asked().contains("stopped"));
+        QTRY_COMPARE(worker.asked().size(), 3);
+        // Escape stops it too, and what was there stays.
+        backend.leaveSearch();
+        QVERIFY(!search->isRunning());
+        QTRY_COMPARE(worker.asked().count("stopped"), 2);
+        QCOMPARE(backend.activeView(), QString("all"));
+        // As do going somewhere else, staying and opening a photo.
+        const QVector<std::function<void()>> elsewhere{[&] { backend.setView("favorites"); }, [&] { backend.setView("favorites"); },
+                                                       [&] { backend.setView("all"); }, [&] { backend.openViewer(0); }};
+        for (const auto &go : elsewhere) {
+            const qsizetype before = worker.asked().size();
+            search->run("third");
+            QTRY_COMPARE(worker.asked().size(), before + 1);
+            go();
+            QVERIFY(!search->isRunning());
+            QVERIFY(search->text().isEmpty());
+            QTRY_COMPARE(worker.asked().size(), before + 2);
+        }
+        worker.hold(false);
+        // Its photos being read already: the last moment to change one's mind.
+        backend.closeViewer();
+        connect(search, &chitra::SearchController::found, &backend, [&] { backend.setView("all"); });
+        search->run("fourth");
+        QTRY_COMPARE(worker.asked().last().section(' ', 2, 2), QString("--text=fourth"));
+        QTRY_VERIFY(!search->isRunning());
+        QTest::qWait(50);
+        QCOMPARE(backend.activeView(), QString("all"));
+        QCOMPARE(model->totalAssets(), 12);
+        QTRY_VERIFY(!backend.viewLoading());
+    }
+
+    // Whatever takes the user somewhere else ends a search: while the worker looks, and while the
+    // photos it found are being read.
+    void backendSearchEndsWhereverTheUserGoes() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 6, 2);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id LIKE '%-001';"
+                                "INSERT INTO sources (source_id, kind, label) VALUES ('icloud_shared', 'icloud_shared', 'Shared');"
+                                "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'trip', 'album', 'Trip');"
+                                "INSERT INTO album_assets (source_id, album_id, asset_id) SELECT 'icloud', 'trip', asset_id FROM assets;"));
+        SearchWorker worker(opts.dataDir);
+        worker.find({rows[1].id});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 12);
+        QTRY_VERIFY(backend.hasSharedLibrary());
+        chitra::SearchController *search = backend.search();
+        struct Step {
+            const char *name;
+            std::function<void()> from; // where the search is started
+            std::function<void()> go;
+        };
+        const auto all = [&] { backend.setLibrary("both"); backend.setView("all"); backend.showSource(""); backend.closeViewer(); };
+        const auto map = [&] { all(); backend.setView("map"); };
+        const auto jumped = [&] { all(); backend.goToDate("2024-12-31"); };
+        const Step steps[] = {
+            {"view", all, [&] { backend.setView("favorites"); }},
+            {"same view", all, [&] { backend.setView("all"); }},
+            {"recently added", all, [&] { backend.setView("recent"); }},
+            {"recently deleted", all, [&] { backend.setView("deleted"); }},
+            {"review", all, [&] { backend.setView("deletions"); }},
+            {"source", all, [&] { backend.showSource("icloud_shared"); }},
+            {"album", all, [&] { backend.openAlbum("icloud", "trip"); }},
+            {"places", all, [&] { backend.setView("map"); }},
+            {"place of a photo", all, [&] { backend.showOnMap(1, 2); }},
+            {"another place", map, [&] { backend.showOnMap(3, 4); }},
+            {"back in places", [&] { map(); backend.showOnMap(3, 4); }, [&] { backend.goBack(); }},
+            {"photo", all, [&] { backend.openViewer(2); }},
+            {"photo from outside", all, [&] { backend.openViewerForKeys({"icloud|" + rows[2].id}); }},
+            {"slideshow", all, [&] { backend.startSlideshow(); }},
+            {"date", all, [&] { QVERIFY(backend.goToDate("2025-01-01")); }},
+            {"year on the timeline", all, [&] { QVERIFY(backend.jumpToYear(2024) >= 0); }},
+            {"month on the timeline", all, [&] { QVERIFY(backend.jumpToYearMonth(2024, 12) >= 0); }},
+            {"year or month card", all, [&] { backend.recordNavigation(); }},
+            {"back in a view", jumped, [&] { backend.goBack(); }},
+            {"forward in a view", [&] { jumped(); backend.goBack(); }, [&] { backend.goForward(); }},
+            {"back to a view", [&] { all(); backend.setView("favorites"); }, [&] { backend.goBack(); }},
+            {"library", all, [&] { backend.setLibrary("personal"); }},
+            {"library in places", map, [&] { backend.setLibrary("personal"); }},
+            {"escape", all, [&] { backend.leaveSearch(); }},
+        };
+        QStringList survived;
+        for (const bool reading : {false, true}) {
+            for (const Step &step : steps) {
+                const QByteArray where = QByteArray(step.name) + (reading ? ", photos being read" : ", worker running");
+                step.from();
+                QTRY_VERIFY2(!backend.viewLoading(), where);
+                QSignalSpy found(search, &chitra::SearchController::found);
+                const qsizetype asked = worker.asked().size();
+                worker.hold(!reading);
+                if (reading) // Backend was connected first: its read has begun
+                    connect(search, &chitra::SearchController::found, &backend, step.go, Qt::SingleShotConnection);
+                search->run("dogs");
+                QTRY_COMPARE(worker.asked().size(), asked + 1);
+                if (reading)
+                    QTRY_COMPARE(found.count(), 1);
+                else
+                    step.go();
+                if (search->isRunning()) {
+                    survived << where;
+                    search->cancel();
+                }
+                worker.hold(false);
+                QTest::qWait(30);
+                QTRY_VERIFY2(!backend.viewLoading(), where);
+                if (backend.activeView() == "search" && !survived.contains(where))
+                    survived << where;
+            }
+        }
+        QVERIFY2(survived.isEmpty(), qPrintable(survived.join("; ")));
+    }
+
+    // A search may be found while a large library still loads. Ended then, the library is read
+    // again, and the user stays where they went meanwhile.
+    void backendSearchEndedWhileTheLibraryLoadsKeepsThePlace() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), syncRows("s", QDate(2025, 1, 3), 500, 5)));
+        chitra::Backend backend(opts, nullptr);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QCOMPARE(model->loadedCount(), 2000); // the first part; the rest arrives with the event loop
+        auto result = std::make_shared<chitra::SearchResult>();
+        result->query = chitra::parseSearch("2024", {}, {}, QLocale(QLocale::English), 2026);
+        emit backend.search()->found(result);
+        QSignalSpy top(&backend, &chitra::Backend::scrollToRowRequested);
+        QSignalSpy position(&backend, &chitra::Backend::navigationPositionRequested);
+        QVERIFY(backend.goToDate("2023-10-01"));
+        QCOMPARE(position.count(), 1);
+        const int row = position.first().first().toInt(), focused = backend.focusedIndex();
+        QVERIFY(row > 0 && focused > 0);
+        QTRY_COMPARE(model->loadedCount(), 2500);
+        QTRY_VERIFY(!backend.viewLoading());
+        QCOMPARE(backend.activeView(), QString("all"));
+        QCOMPARE(top.count(), 0);
+        QCOMPARE(position.last().first().toInt(), row);
+        QCOMPARE(backend.focusedIndex(), focused);
+    }
+
+    // A source has its own numbers in the sidebar, also after a search of everything.
+    void backendSearchGivesASourceItsCountsBack() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 6, 2);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0}));
+            QVector<chitra::LightAsset> shared(3);
+            for (int i = 0; i < shared.size(); ++i) {
+                shared[i].sourceId = "icloud_shared";
+                shared[i].assetId = QStringLiteral("sh-%1").arg(i);
+                shared[i].localDay = 20240601 + i;
+                shared[i].captureEpochMs = 1717200000000LL + i * 86400000LL;
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud_shared", shared));
+        }
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_favorite = asset_id IN ('sh-1', '" + rows[0].id.toUtf8() + "', '"
+                                + rows[1].id.toUtf8() + "');"));
+        SearchWorker worker(opts.dataDir);
+        worker.find({rows[1].id});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE(backend.totalCount(), 12);
+        backend.showSource("icloud_shared");
+        QTRY_COMPARE(backend.totalCount(), 3);
+        QTRY_VERIFY(!backend.viewLoading());
+        QCOMPARE(backend.allCount(), 3);
+        QCOMPARE(backend.favoritesCount(), 1);
+        backend.search()->run("dogs");
+        QTRY_COMPARE(backend.activeView(), QString("search"));
+        QTRY_COMPARE(backend.totalCount(), 1);
+        QCOMPARE(backend.allCount(), 12);
+        QCOMPARE(backend.favoritesCount(), 2);
+        backend.leaveSearch();
+        QCOMPARE(backend.activeSourceId(), QString("icloud_shared"));
+        QCOMPARE(backend.totalCount(), 3); // at once, and so are they
+        QCOMPARE(backend.allCount(), 3);
+        QCOMPARE(backend.favoritesCount(), 1);
+    }
+
+    // A newer search while the photos of an older one are being read: they are not shown, and the
+    // newer one goes on. The same when only the query is edited.
+    void backendSearchReplacedWhileItsPhotosAreRead() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 6, 2);
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        SearchWorker worker(opts.dataDir);
+        worker.find({rows[1].id});
+        chitra::Backend backend(opts, nullptr);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_COMPARE(model->loadedCount(), 12);
+        chitra::SearchController *search = backend.search();
+        QStringList next{"second", ""};
+        // Connected after Backend, so its read has begun.
+        connect(search, &chitra::SearchController::found, &backend, [&] {
+            if (next.isEmpty())
+                return;
+            const QString text = next.takeFirst();
+            if (text.isEmpty()) {
+                search->takeLastChipAsText();
+            } else {
+                worker.hold(true);
+                search->run(text);
+            }
+        });
+        QSignalSpy views(&backend, &chitra::Backend::viewChanged);
+        search->run("first");
+        QTRY_COMPARE(worker.asked().size(), 2);
+        QTest::qWait(100); // time enough for the read
+        QCOMPARE(views.count(), 0);
+        QCOMPARE(model->totalAssets(), 12);
+        QVERIFY(search->isRunning());
+        QCOMPARE(search->text(), QString("second"));
+        next.clear();
+        worker.find({rows[4].id, rows[5].id});
+        // It read its answer before that: ask again.
+        search->run("third");
+        QTRY_COMPARE(worker.asked().size(), 4);
+        worker.hold(false);
+        QTRY_COMPARE(backend.activeView(), QString("search"));
+        QCOMPARE(views.count(), 1);
+        QCOMPARE(model->compositeKeyAt(0), "icloud|" + rows[4].id);
+
+        next = QStringList{""};
+        search->run("2025"); // a chip, which goes back to text as soon as its photos are found
+        QTRY_VERIFY(next.isEmpty());
+        QTest::qWait(100);
+        QCOMPARE(views.count(), 1);
+        QCOMPARE(search->chips().size(), 0);
+        QCOMPARE(model->totalAssets(), 2);
+    }
+
+    void backendSearchTakesNamesOfPetsAsWords() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("s", QDate(2025, 1, 3), 2, 2)));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name, detection_type) VALUES "
+                                "('icloud', 'p1', 'Anna', 1), ('icloud', 'p2', 'Rex', 3);"));
+        SearchWorker worker(opts.dataDir);
+        worker.find({"s-0000-000"});
+        chitra::Backend backend(opts, nullptr);
+        backend.search()->run("Rex Anna");
+        QTRY_COMPARE(backend.activeView(), QString("search"));
+        QCOMPARE(backend.search()->chips().size(), 1);
+        QCOMPARE(backend.search()->text(), QString("Rex"));
+        QVERIFY(worker.asked().last().startsWith("query --json --person=Anna --text=Rex "));
+    }
+
+    // Every way the library changes reaches the search, and an answer for another one is asked for again.
+    void backendSearchFollowsTheLibrary() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("p", QDate(2026, 11, 30), 3, 1) + syncRows("s", QDate(2026, 11, 29), 2, 1)));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id LIKE 's-%';"));
+        const QString sidecar = dir.filePath("fake-sync");
+        QVERIFY(write(sidecar, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "def emit(**event): print(json.dumps(event), flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    cmd = json.loads(line).get('cmd')\n"
+            "    if cmd == 'auth_resume': emit(event='auth_state', state='authenticated')\n"
+            "    elif cmd == 'sign_out':\n"
+            "        emit(event='library_cleared')\n"
+            "        emit(event='auth_state', state='needs_login')\n"
+            "    elif cmd == 'shutdown': break\n")));
+        QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.syncExecutable = sidecar;
+        opts.autoStartICloud = true;
+        SearchWorker worker(opts.dataDir);
+        worker.find({"p-0000-000", "p-0001-000", "p-0002-000", "s-0000-000", "s-0001-000"});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE(backend.totalCount(), 5);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        chitra::SearchController *search = backend.search(); // for both
+        const auto count = [&](const QString &text) {
+            search->run(text);
+            return QTest::qWaitFor([&] { return !search->isRunning(); }) ? backend.totalCount() : -1;
+        };
+
+        backend.setView("map"); // chosen there
+        backend.setLibrary("shared");
+        backend.setView("all");
+        QTRY_COMPARE(backend.totalCount(), 2);
+        QCOMPARE(count("dogs"), 2);
+        QVERIFY(worker.asked().last().contains("--top 50000")); // the worker can't tell the libraries apart
+
+        // Back to it from another library: its photos there, not what is left of the old ones.
+        backend.setView("favorites");
+        QTRY_COMPARE(backend.totalCount(), 0);
+        backend.setLibrary("personal");
+        QTRY_VERIFY(!backend.viewLoading());
+        const qsizetype asked = worker.asked().size();
+        backend.goBack();
+        QCOMPARE(backend.activeView(), QString("search"));
+        QVERIFY(search->isOutdated()); // nothing is said about them until the others are here
+        QTRY_COMPARE(backend.totalCount(), 3);
+        QVERIFY(!search->isOutdated());
+        QCOMPARE(worker.asked().size(), asked + 1);
+        backend.goBack();
+        backend.goForward(); // the same library: as it was
+        QTRY_COMPARE(backend.totalCount(), 3);
+        QCOMPARE(worker.asked().size(), asked + 1);
+
+        worker.hold(true);
+        search->run("cats");
+        QTRY_COMPARE(worker.asked().size(), asked + 2);
+        backend.signOut(true); // back to both, and nothing of the old library arrives later
+        QTRY_COMPARE(backend.authState(), QString("needs_login"));
+        QTRY_COMPARE(backend.totalCount(), 5);
+        QCOMPARE(backend.activeView(), QString("all"));
+        QVERIFY(!search->isRunning());
+        worker.hold(false);
+        QCOMPARE(count("dogs"), 5);
+        QVERIFY(worker.asked().last().contains("--top 1000 "));
+    }
+
+    void backendSearchSaysWhyThereIsNothing_data() {
+        QTest::addColumn<QString>("code");
+        QTest::addColumn<int>("exitCode");
+        QTest::addColumn<QString>("problem");
+        QTest::newRow("no index") << "index_missing" << 11 << "no-index";
+        QTest::newRow("no model") << "model_missing" << 10 << "no-index";
+        QTest::newRow("other version") << "index_mismatch" << 12 << "other-version";
+        QTest::newRow("no text read") << "ocr_missing" << 17 << "no-text";
+        QTest::newRow("no faces") << "faces_missing" << 18 << "no-faces";
+        QTest::newRow("no reference picture") << "no_face_crops" << 20 << "no-picture";
+        QTest::newRow("renamed since") << "unknown_person" << 19 << "";
+        QTest::newRow("uv without the runtime") << "" << 2 << "no-runtime";
+        QTest::newRow("crash") << "" << 70 << "failed";
+    }
+    void backendSearchSaysWhyThereIsNothing() {
+        QFETCH(QString, code);
+        QFETCH(int, exitCode);
+        QFETCH(QString, problem);
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), syncRows("s", QDate(2025, 1, 3), 2, 2)));
+        SearchWorker worker(opts.dataDir);
+        if (code.isEmpty())
+            worker.answer({{"exit", exitCode}});
+        else
+            worker.fail(code, exitCode);
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 4);
+        backend.search()->run("dogs");
+        QTRY_COMPARE(backend.activeView(), QString("search"));
+        QCOMPARE(backend.search()->problem(), problem);
+        QCOMPARE(backend.totalCount(), 0);
+        QVERIFY(!backend.search()->isRunning());
+        backend.leaveSearch();
+        QCOMPARE(backend.totalCount(), 4);
+    }
+
+    void backendSearchWithoutAnIndexOrInTheSampleLibrary() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), syncRows("s", QDate(2025, 1, 3), 2, 2)));
+        for (const bool demo : {false, true}) {
+            opts.demo = demo;
+            chitra::Backend backend(opts, nullptr);
+            QTRY_COMPARE(backend.rowModel()->loadedCount(), 4);
+            backend.search()->run("dogs");
+            QTRY_COMPARE(backend.activeView(), QString("search"));
+            QCOMPARE(backend.search()->problem(), QString(demo ? "sample-library" : "no-index"));
+        }
+    }
+
+    void backendSearchShowsAtMostTheBest200() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 50, 5);
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        SearchWorker worker(opts.dataDir);
+        QStringList ids;
+        for (const SyncRow &row : rows)
+            ids.prepend(row.id);
+        worker.find(ids);
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 250);
+        backend.search()->run("dogs");
+        QTRY_COMPARE(backend.totalCount(), 200);
+        QVERIFY(backend.search()->isCapped());
+        QCOMPARE(backend.rowModel()->compositeKeyAt(0), "icloud|" + ids.first());
+        // Exact matches are all shown.
+        backend.search()->run("\"dogs\"");
+        QTRY_COMPARE(backend.totalCount(), 250);
+        QVERIFY(!backend.search()->isCapped());
     }
 
     void backendHistoryReturnsToPhotosPlacesAndGridPositions() {
