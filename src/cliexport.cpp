@@ -17,11 +17,13 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QSet>
+#include <QSocketNotifier>
 #include <QTimeZone>
 #include <QTimer>
 
 #include <cstdio>
 #include <functional>
+#include <optional>
 
 #include "backend.h"
 #include "catalogquery.h"
@@ -151,48 +153,76 @@ private:
     QSet<QString> m_written;
 };
 
-// Has the running app download `wanted` and copies each file as it arrives, before the
-// cache limit can remove it.
+// Copies each file as it arrives, before the cache limit can remove it.
 void download(chitra::query::Catalog &catalog, const QVector<CachedFile> &wanted, CacheTier tier, int timeoutSec,
               Exporter *exporter) {
     note(QStringLiteral("asking Chitra to download %1 of size %2").arg(wanted.size()).arg(sizeName(tier)));
+    QSet<QString> waiting;
+    for (const CachedFile &file : wanted)
+        waiting.insert(file.id);
+    downloadFiles(wanted, tier, timeoutSec, [&](const CachedFile &asked, QString error) {
+        if (error.isEmpty()) {
+            const CachedFile file = catalog.find(asked.id, {tier}, &error);
+            if (!file.path.isEmpty())
+                exporter->add(file);
+            else if (error.isEmpty())
+                error = QStringLiteral("no longer in the cache");
+        }
+        if (!error.isEmpty())
+            exporter->miss(asked.id, error);
+        waiting.remove(asked.id);
+        note(QStringLiteral("%1 of %2%3").arg(wanted.size() - waiting.size()).arg(wanted.size())
+                 .arg(error.isEmpty() ? QString() : QStringLiteral(" (failed: %1)").arg(error)));
+        return true;
+    });
+    for (const CachedFile &file : wanted) {
+        if (waiting.contains(file.id))
+            exporter->miss(file.id, QStringLiteral("timed out waiting for the download"));
+    }
+}
+
+} // namespace
+
+Downloads downloadFiles(const QVector<CachedFile> &wanted, CacheTier tier, int timeoutSec,
+                        const std::function<bool(const CachedFile &, const QString &error)> &ended, int stopFd) {
+    if (wanted.isEmpty())
+        return Downloads::Ended;
     QEventLoop loop;
-    QTimer quiet; // nothing has finished for this long
+    Downloads result = Downloads::Ended;
+    const auto quit = [&](Downloads why) {
+        result = why;
+        loop.quit();
+    };
+    QTimer quiet; // nothing has ended for this long
     quiet.setSingleShot(true);
     quiet.setInterval(timeoutSec * 1000);
-    QObject::connect(&quiet, &QTimer::timeout, &loop, &QEventLoop::quit);
+    QObject::connect(&quiet, &QTimer::timeout, &loop, [&] { quit(Downloads::TimedOut); });
+    std::optional<QSocketNotifier> stop;
+    if (stopFd >= 0) {
+        stop.emplace(stopFd, QSocketNotifier::Read);
+        QObject::connect(&*stop, &QSocketNotifier::activated, &loop, [&] { quit(Downloads::Stopped); });
+    }
 
-    QVector<bool> done(wanted.size(), false);
     qsizetype next = 0, finished = 0;
     QObject calls; // owns the watchers
     std::function<void()> startNext = [&] {
         if (next >= wanted.size())
             return;
-        const qsizetype i = next++;
-        const CachedFile &file = wanted.at(i);
+        const CachedFile &file = wanted.at(next++);
         auto *watcher = new QDBusPendingCallWatcher(
             SingleInstance::requestDownload(file.source, file.id, chitra::cacheTierName(tier)), &calls);
-        QObject::connect(watcher, &QDBusPendingCallWatcher::finished, &loop, [&, i, watcher] {
+        QObject::connect(watcher, &QDBusPendingCallWatcher::finished, &calls, [&, watcher] {
             watcher->deleteLater();
+            if (result != Downloads::Ended) // given up, in the same turn of the loop
+                return;
             const QDBusPendingReply<QString> reply = *watcher;
-            const QString id = wanted.at(i).id;
-            QString error = reply.isError() ? QStringLiteral("Chitra didn't answer: %1").arg(reply.error().message())
-                                            : reply.value();
-            if (error.isEmpty()) {
-                const CachedFile file = catalog.find(id, {tier}, &error);
-                if (!file.path.isEmpty())
-                    exporter->add(file);
-                else if (error.isEmpty())
-                    error = QStringLiteral("no longer in the cache");
-            }
-            if (!error.isEmpty())
-                exporter->miss(id, error);
-            done[i] = true;
-            ++finished;
-            note(QStringLiteral("%1 of %2%3").arg(finished).arg(wanted.size())
-                     .arg(error.isEmpty() ? QString() : QStringLiteral(" (failed: %1)").arg(error)));
+            const bool goOn = ended(file, reply.isError()
+                                              ? QStringLiteral("Chitra didn't answer: %1").arg(reply.error().message())
+                                              : reply.value());
             quiet.start();
-            if (finished == wanted.size())
+            if (!goOn)
+                quit(Downloads::Stopped);
+            else if (++finished == wanted.size())
                 loop.quit();
             else
                 startNext();
@@ -202,13 +232,8 @@ void download(chitra::query::Catalog &catalog, const QVector<CachedFile> &wanted
     for (int i = 0; i < kDownloadsAtOnce; ++i)
         startNext();
     loop.exec();
-    for (qsizetype i = 0; i < wanted.size(); ++i) {
-        if (!done.at(i))
-            exporter->miss(wanted.at(i).id, QStringLiteral("timed out waiting for the download"));
-    }
+    return result;
 }
-
-} // namespace
 
 int runExport(const QStringList &args) {
     const QString command = QStringLiteral("export");

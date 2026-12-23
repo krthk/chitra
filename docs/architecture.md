@@ -594,19 +594,26 @@ downloads: with the runtime gone from uv's cache it fails and points at `chitra 
     similarity of at least 0.07 to one of 14 prompts ("a receipt", "a sign with text", …).
     On test pictures that chose every document or sign with ten or more words and 13% of
     ordinary photos, but only a third of the ordinary photos with a few words somewhere.
-  - *From which file:* the cached medium size, else the thumbnail; a preview is too small. A
-    photo read from its thumbnail is read again by the first `build` that finds a medium. One
-    that can't be decoded is passed over for the thumbnail, or for the text already read.
-    Larger files (a cached medium can be a full-size original) are decoded at 2048 pixels.
+  - *From which file:* the cached medium size; else, as in the viewer, the cached original of a
+    photo without edits, if Pillow can open it (not HEIC or RAW); else the thumbnail. A preview
+    is too small. A photo read from its thumbnail is read again by the first `build` that finds
+    a larger file. One that can't be decoded, or that just left the cache, is passed over for the
+    next, or for the text already read. Everything is decoded at 2048 pixels at most.
   - *Tables:* `ocr` has a row for every photo looked at. `state` is `read`, `skipped` (unlikely
     to hold text), `failed` (no image of it can be decoded) or `waiting`. A photo whose reading
     fails for another reason, such as memory running out, is tried again by the next build.
     `rule` is a hash of the prompts and threshold: when it changes, or a skipped photo turns out
     to be a screenshot, the photo is looked at again. When the thumbnail's key (`image_key`) or
-    that of the medium it was read from (`medium_key`) is no longer the photo's, it was edited:
+    that of the medium or original it was read from (`medium_key`) is no longer the photo's, it was edited:
     `build` removes its row and text before doing anything else. `ocr_text(text)` is an FTS5
     table on the same row ids, with lines in reading order. A build adds both to an older index
     without embedding anything again, and `meta` has a row `ocr` once photos have been chosen.
+  - *Fetching* (`chitra index --fetch`, never by itself): after the build, the command takes the
+    newest photos from `text --thumbnail-only`, up to `--fetch-limit`, and has the running app
+    download their medium size through the same `org.chitra.Library.Download` as `chitra
+    export`. The app evicts the files opened longest ago some seconds after downloads arrive, so
+    50 are downloaded and then read with `build --larger-only` before the next 50: the newest 50
+    always fit in what the smallest cache limit leaves for them.
   - *Limits:* FTS5's `unicode61` takes a run of Chinese or Japanese as one word, so only its
     beginning can be searched for.
   - The text is whatever someone wrote in a picture. Treat it as untrusted.
@@ -622,11 +629,11 @@ downloads: with the runtime gone from uv's cache it fails and points at `chitra 
 
 | Command | Prints with `--json` (`build`: `--json-progress`) |
 |---|---|
-| `build [--limit N] [--batch B] [--cpu]` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images` or `text`, `total`, `provider`), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `failed` counts unreadable images, which stay `pending`. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped` and `waiting` in the whole index (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `--limit` applies to each stage |
-| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `index_bytes`, `model`, `revision`, `model_downloaded`, `provider`, `provider_reason`, `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (everything not looked at yet, photos without an image included) and `thumbnail_only` (those of `read` that a medium could improve) |
+| `build [--limit N] [--batch B] [--cpu] [--larger-only]` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images` or `text`, `total`, `provider`), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `failed` counts unreadable images, which stay `pending`. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped` and `waiting` in the whole index (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `thumbnail_only` as in `status`. `--limit` applies to each stage. `--larger-only` only reads text again where a larger file is cached now, and indexes nothing new |
+| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `index_bytes`, `model`, `revision`, `model_downloaded`, `provider`, `provider_reason`, `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (everything not looked at yet, photos without an image included) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged) |
 | `query [--text T \| --like [SOURCE:]ID] [--ocr WORDS] [--top N]` | `[{"source", "id", "score"}]`, best first, 20 by default. `--like` includes the photo itself. Scores compare within one query only: a good text match is around 0.1, a similar photo far higher. `--ocr` keeps photos with all the words, each at the start of a word, or `"together"` in quotes, ignoring case and accents, and adds `ocr`, the text around the match. Alone it has no `score` and returns every match unless `--top` is given |
-| `text [SOURCE:]ID...` | `[{"source", "id", "state", "rendition", "width", "height", "text"}]` in the order asked, `rendition` being `medium` or `thumb`; null where there is nothing |
-| `text --thumbnail-only` | `[{"source", "id", "width", "height"}]`: photos read from a thumbnail only. Cache their medium size and run `build` again to improve them |
+| `text [SOURCE:]ID...` | `[{"source", "id", "state", "rendition", "width", "height", "text"}]` in the order asked, `rendition` being `medium`, `original` or `thumb`; null where there is nothing |
+| `text --thumbnail-only` | `[{"source", "id", "width", "height"}]`: photos read from a thumbnail only, newest first. Cache their medium size and run `build` again to improve them |
 
 Every command takes `--data-dir` and `--cache-dir`, which default to the app's folders. A
 failure ends the JSON output with `{"error": {"code", "message"}}`, or prints the message to
@@ -635,6 +642,14 @@ stderr without the flag. Exit codes: 10 `model_missing`, 11 `index_missing`, 12
 `catalog_unavailable`, 16 `not_indexed` (`--like` a photo without a vector), 17
 `ocr_missing` (no text has been looked for yet: run `build`), 64 `usage`, 70
 `internal`, 130 `cancelled`. uv exits with 1 or 2, and no JSON, when it can't start the script.
+
+`chitra index --fetch --json` adds its own events after the build's `done`: `start` (`stage`:
+`fetch`, `total`), `progress` (`stage`, `done`, `total`, `failed`) after each batch, and last
+`fetch_done` (`outcome`, `requested`, `fetched`, `failed`, `read`, `remaining`, `failures`:
+`[{"id", "reason"}]`). `requested` counts downloads that ended, `remaining` is the new
+`thumbnail_only`. `outcome` is `done`, `app_not_running`, `offline` (or signed out) or
+`timed_out` (no download ended for 5 minutes); the exit code is 0 for all of them, as the index
+is built. A worker that fails or is stopped ends the output with its `error` and exit code.
 
 `tests/test_index.py` covers all of this with stand-in models. `tests/test_index_model.py`
 runs the real ones over the CC0 pack and rendered text, and says how; it is not part of the suite.

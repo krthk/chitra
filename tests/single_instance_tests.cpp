@@ -339,6 +339,173 @@ private slots:
         QCOMPARE(backend.viewerAsset().value("assetId").toString(), QStringLiteral("a/b+c=%|d"));
     }
 
+    // `chitra index --fetch` against a running app: this process, with a scripted sidecar whose
+    // cache only ever holds the 50 newest medium sizes. The worker's models are stand-ins.
+    void indexFetchesLargerImagesAndReadsThem() {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const auto restore = qScopeGuard([names = QList<QByteArray>{"XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"},
+                                          values = QList<QByteArray>{qgetenv("XDG_DATA_HOME"), qgetenv("XDG_CACHE_HOME"),
+                                                                     qgetenv("XDG_CONFIG_HOME")}] {
+            for (qsizetype i = 0; i < names.size(); ++i)
+                values.at(i).isNull() ? qunsetenv(names.at(i)) : qputenv(names.at(i), values.at(i));
+            qunsetenv("CHITRA_INDEX_WORKER");
+        });
+        qputenv("XDG_DATA_HOME", home.path().toUtf8());
+        qputenv("XDG_CACHE_HOME", home.filePath("cache").toUtf8());
+        qputenv("XDG_CONFIG_HOME", home.filePath("config").toUtf8());
+        qputenv("CHITRA_INDEX_WORKER", "python3 \"" CHITRA_SOURCE_DIR "/tests/index_worker.py\"");
+        const QString cacheDir = home.filePath("cache/chitra");
+        QVERIFY(QDir().mkpath(home.filePath("chitra")) && QDir().mkpath(cacheDir + "/thumb") && QDir().mkpath(cacheDir + "/display"));
+
+        // 60 photos of documents with only a thumbnail cached, p59 the newest. "bad" is newer still, "slow" newest.
+        QStringList ids;
+        for (int i = 0; i < 60; ++i)
+            ids << QStringLiteral("p%1").arg(i, 2, 10, QLatin1Char('0'));
+        ids << QStringLiteral("bad") << QStringLiteral("slow");
+        const auto writeFile = [](const QString &path, const QByteArray &data) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+        };
+        {
+            chitra::CatalogDb db(home.filePath("chitra/catalog.db"));
+            QVERIFY(db.open() && db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            for (const QString &id : std::as_const(ids)) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = id;
+                a.filename = QStringLiteral("IMG.HEIC");
+                a.captureEpochMs = 1783641600000LL + assets.size() * 1000;
+                a.localDay = 20260710;
+                a.width = a.height = 400;
+                assets.push_back(a);
+                QVERIFY(writeFile(cacheDir + "/thumb/" + id, "0 0 0 1\nblurry"));
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+            for (const QString &id : std::as_const(ids))
+                QVERIFY(db.recordCacheEntry("icloud|" + id, chitra::CacheTier::Thumb, "thumb/" + id, 1, 1));
+        }
+        const QString sidecar = home.filePath("fake-sync");
+        QVERIFY(writeFile(sidecar, "#!/usr/bin/env python3\n"
+                                   "import json, os, sys\n"
+                                   "folder = os.path.join(os.environ['XDG_CACHE_HOME'], 'chitra', 'display')\n"
+                                   "kept = []\n"
+                                   "def emit(**obj):\n"
+                                   "    print(json.dumps(obj), flush=True)\n"
+                                   "for line in sys.stdin:\n"
+                                   "    msg = json.loads(line)\n"
+                                   "    cmd = msg.get('cmd')\n"
+                                   "    if cmd == 'hello':\n"
+                                   "        emit(event='hello', id=msg.get('id'), ok=True)\n"
+                                   "    elif cmd == 'auth_resume':\n"
+                                   "        emit(event='auth_state', state='authenticated', apple_id='test@example.com', hint='')\n"
+                                   "    elif cmd == 'fetch_assets' and msg['tier'] == 'display':\n"
+                                   "        for aid in msg['asset_ids']:\n"
+                                   "            asset = dict(source_id='icloud', asset_id=aid, tier='display')\n"
+                                   "            if aid == 'bad':\n"
+                                   "                emit(event='asset_failed', reason='record gone', **asset)\n"
+                                   "            elif aid != 'slow':\n"
+                                   "                with open(os.path.join(folder, aid), 'w') as f:\n"
+                                   "                    f.write('0 0 0 1\\nfineprint')\n"
+                                   "                kept.append(aid)\n"
+                                   "                if len(kept) > 50:\n"
+                                   "                    os.remove(os.path.join(folder, kept.pop(0)))\n"
+                                   "                emit(event='asset_ready', cache_key='icloud|' + aid, rel_path='display/' + aid, **asset)\n"
+                                   "    elif cmd == 'shutdown':\n"
+                                   "        break\n"));
+        QVERIFY(QFile::setPermissions(sidecar, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+        const auto lastLine = [](QProcess &process) {
+            return QJsonDocument::fromJson(process.readAllStandardOutput().trimmed().split('\n').last()).object();
+        };
+        const auto readFrom = [&](const QString &id) {
+            auto process = chitraCli({"info", id, "--ocr", "--json"});
+            process->waitForFinished(15000);
+            return lastLine(*process).value("assets").toArray().at(0)["ocr_read_from"].toString();
+        };
+
+        // No app: the index is built, and that is a success.
+        auto process = chitraCli({"index", "--fetch", "--json"});
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);
+        QCOMPARE(process->exitCode(), 0);
+        QJsonObject result = lastLine(*process);
+        QCOMPARE(result.value("event").toString(), QStringLiteral("fetch_done"));
+        QCOMPARE(result.value("outcome").toString(), QStringLiteral("app_not_running"));
+        QCOMPARE(result.value("remaining").toInt(), 62);
+
+        SingleInstance running;
+        QVERIFY(running.claim());
+        QSignalSpy requested(&running, &SingleInstance::downloadRequested);
+        QSignalSpy gone(&running, &SingleInstance::callerGone);
+        chitra::Backend::Options options = chitra::Backend::defaultOptions();
+        QVERIFY(options.dataDir.startsWith(home.path()) && options.cacheDir.startsWith(home.path()));
+        options.sessionDir = home.filePath("session");
+        options.syncExecutable = sidecar;
+        options.autoStartICloud = true;
+        chitra::Backend backend(options);
+        backend.serve(&running);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QStringLiteral("authenticated"), 15000);
+
+        // Without the flag nothing is asked for; the summary says what it would do.
+        process = chitraCli({"index"});
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);
+        const QByteArray summary = process->readAllStandardOutput();
+        QVERIFY2(summary.contains("62 could be read better") && summary.contains("--fetch"), summary.constData());
+        QCOMPARE(requested.size(), 0);
+
+        // Stopped while "slow" is awaited: what arrived is kept, and the app hears of it.
+        process = chitraCli({"index", "--fetch", "--fetch-limit", "3", "--json"});
+        QTRY_COMPARE_WITH_TIMEOUT(requested.size(), 3, 30000);
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(cacheDir + "/display/p59"), 15000);
+        process->terminate();
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 15000);
+        QCOMPARE(process->exitCode(), 130);
+        QCOMPARE(lastLine(*process).value("error")["code"].toString(), QStringLiteral("cancelled"));
+        QTRY_COMPARE_WITH_TIMEOUT(gone.size(), 1, 15000);
+
+        // The newest first, no more than the limit, and a failure is counted, not fatal.
+        chitra::CatalogDb db(home.filePath("chitra/catalog.db"));
+        QVERIFY(db.open());
+        QCOMPARE(sqlite3_exec(db.handle(), "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'slow'", nullptr, nullptr, nullptr), SQLITE_OK);
+        requested.clear();
+        process = chitraCli({"index", "--fetch", "--fetch-limit", "3", "--json"});
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);
+        QCOMPARE(process->exitCode(), 0);
+        QStringList asked;
+        for (const QList<QVariant> &request : std::as_const(requested))
+            asked << request.at(1).toString() + ' ' + request.at(2).toString();
+        QCOMPARE(asked, (QStringList{"bad display", "p58 display", "p57 display"})); // the build itself read p59
+        result = lastLine(*process);
+        QCOMPARE(result.value("outcome").toString(), QStringLiteral("done"));
+        QCOMPARE(result.value("fetched").toInt(), 2);
+        QCOMPARE(result.value("read").toInt(), 2);
+        QCOMPARE(result.value("failed").toInt(), 1);
+        QCOMPARE(result.value("failures").toArray().at(0)["reason"].toString(), QStringLiteral("record gone"));
+        QCOMPARE(result.value("remaining").toInt(), 58);
+        QCOMPARE(readFrom("p57"), QStringLiteral("medium"));
+        QCOMPARE(readFrom("p56"), QStringLiteral("thumb"));
+
+        // More than the cache can hold: each batch is read before the next replaces it.
+        process = chitraCli({"index", "--fetch", "--json"});
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 60000);
+        QCOMPARE(process->exitCode(), 0);
+        result = lastLine(*process);
+        QCOMPARE(result.value("fetched").toInt(), 57);
+        QCOMPARE(result.value("read").toInt(), 57);
+        QCOMPARE(result.value("remaining").toInt(), 1); // "bad"
+
+        // Signed out: said once, and still a success.
+        backend.signOut();
+        requested.clear();
+        process = chitraCli({"index", "--fetch"});
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);
+        QCOMPARE(process->exitCode(), 0);
+        const QByteArray text = process->readAllStandardOutput();
+        QCOMPARE(text.count("offline or signed out"), 1);
+        QCOMPARE(requested.size(), 1);
+    }
+
     // With no app running, `show` starts one, which opens the photo.
     void showStartsTheApp() {
         QVERIFY(QFile::exists(sidecarPath()) || makeLibrary());

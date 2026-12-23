@@ -193,7 +193,8 @@ set_tests_properties(chitra_ui_tests_hidpi PROPERTIES ENVIRONMENT "QT_QPA_PLATFO
 # Single instance (F0.5): real second processes on a private session bus.
 add_executable(chitra_single_instance_tests tests/single_instance_tests.cpp)
 target_link_libraries(chitra_single_instance_tests PRIVATE chitra_core Qt6::Test)
-add_dependencies(chitra_single_instance_tests chitra) # `chitra export` and `chitra show` against a running app
+target_compile_definitions(chitra_single_instance_tests PRIVATE CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+add_dependencies(chitra_single_instance_tests chitra) # `chitra export`, `show` and `index --fetch` against a running app
 find_program(DBUS_RUN_SESSION dbus-run-session)
 if(DBUS_RUN_SESSION)
   add_test(NAME chitra_single_instance_tests

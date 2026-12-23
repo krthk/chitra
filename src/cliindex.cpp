@@ -1,7 +1,8 @@
 // `chitra index`, and the image index's side of `chitra search --text`, `--like` and `--ocr`,
 // and of `chitra info --ocr` (#435, #445).
 // The work is done by share/index/chitra_index.py, one process per command; its contract is
-// in docs/architecture.md, "Image index". Nothing else in Chitra starts it.
+// in docs/architecture.md, "Image index". Nothing else in Chitra starts it. `--fetch` has the
+// running app download larger images of photos whose text was read from a thumbnail.
 
 #include "clicatalog.h"
 
@@ -9,25 +10,38 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
 #include <QProcess>
 #include <QStandardPaths>
 
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
+#include <functional>
 
+#include <fcntl.h>
 #include <sys/prctl.h>
 #include <unistd.h>
 
 #include "backend.h"
+#include "singleinstance.h"
 
 namespace cli {
 
 namespace {
 
+using chitra::query::CachedFile;
+
 constexpr int kCancelled = 130;
+constexpr int kDefaultFetchLimit = 500;
+constexpr int kMaxFetchLimit = 5000;
+// Downloaded, then read, before the next ones: the app removes the files opened longest ago
+// when its cache is full, and this many of the newest always fit (at least 512 MB is theirs).
+constexpr qsizetype kFetchBatch = 50;
+constexpr int kFetchTimeoutSec = 300; // as for `chitra export`
 
 // Starts the worker; its stderr is this command's. False when it can't, with the reason.
 bool startWorker(QProcess &worker, const QStringList &arguments, QString *error, bool offline = false) {
@@ -139,6 +153,15 @@ public:
             line(QStringLiteral("Installing the GPU runtime (about 2.4 GB, once)"));
         } else if (kind == QLatin1String("warning")) {
             line(e.value(QStringLiteral("message")).toString());
+        } else if (kind == QLatin1String("start") && isFetch(e)) {
+            line(QStringLiteral("Asking Chitra to download larger images of %1 photos").arg(number(e, "total")));
+        } else if (kind == QLatin1String("progress") && isFetch(e)) {
+            const qint64 failed = e.value(QStringLiteral("failed")).toInteger();
+            update(QStringLiteral("%1 of %2 downloaded and read%3")
+                       .arg(number(e, "done"), number(e, "total"),
+                            failed > 0 ? QStringLiteral(", %1 failed").arg(number(e, "failed")) : QString()));
+        } else if (kind == QLatin1String("fetch_done")) {
+            showFetched(e);
         } else if (kind == QLatin1String("start")) {
             line((e.value(QStringLiteral("stage")).toString() == QLatin1String("text")
                       ? QStringLiteral("Reading the text in %1 photos on the %2")
@@ -184,7 +207,40 @@ public:
         std::fflush(stdout);
     }
 
+    // After a build without --fetch.
+    void suggestFetch(const QJsonObject &done) {
+        const QJsonObject text = done.value(QStringLiteral("text")).toObject();
+        if (text.value(QStringLiteral("thumbnail_only")).toInteger() > 0)
+            line(QStringLiteral("%1 could be read better from a larger image: `chitra index --fetch` downloads them")
+                     .arg(number(text, "thumbnail_only")));
+    }
+
 private:
+    static bool isFetch(const QJsonObject &e) {
+        return e.value(QStringLiteral("stage")).toString() == QLatin1String("fetch");
+    }
+
+    void showFetched(const QJsonObject &e) {
+        const QString outcome = e.value(QStringLiteral("outcome")).toString();
+        if (outcome == QLatin1String("app_not_running"))
+            line(QStringLiteral("Chitra isn't running, so larger images can't be downloaded: open it and run this again"));
+        else if (outcome == QLatin1String("offline"))
+            line(QStringLiteral("Chitra is offline or signed out of iCloud, so larger images can't be downloaded now"));
+        else if (outcome == QLatin1String("timed_out"))
+            line(QStringLiteral("Stopped waiting: no download has finished for %1 minutes").arg(kFetchTimeoutSec / 60));
+        if (e.value(QStringLiteral("requested")).toInteger() > 0)
+            line(QStringLiteral("Downloaded larger images of %1 photos and read the text in %2")
+                     .arg(number(e, "fetched"), number(e, "read")));
+        const QJsonArray failures = e.value(QStringLiteral("failures")).toArray();
+        if (!failures.isEmpty())
+            line(QStringLiteral("%1 could not be downloaded (the first: %2)")
+                     .arg(number(e, "failed"), failures.first()[QStringLiteral("reason")].toString()));
+        if (e.value(QStringLiteral("remaining")).toInteger() > 0)
+            line(QStringLiteral("%1 were read from a thumbnail only").arg(number(e, "remaining")));
+        else if (outcome == QLatin1String("done"))
+            line(QStringLiteral("No photo is left whose text was read from a thumbnail only"));
+    }
+
     void line(const QString &text) {
         end();
         out(clean(text));
@@ -224,11 +280,152 @@ void printStatus(const QJsonObject &s) {
 
 volatile sig_atomic_t g_workerPid = 0;
 volatile sig_atomic_t g_stopped = 0;
+int g_stopPipe[2] = {-1, -1}; // readable once stopped, for the event loop that waits for downloads
 
 void passOnStop(int) {
+    const int savedErrno = errno;
     if (g_workerPid > 0 && !g_stopped)
         kill(g_workerPid, SIGTERM);
     g_stopped = 1;
+    [[maybe_unused]] const ssize_t written = write(g_stopPipe[1], "", 1);
+    errno = savedErrno;
+}
+
+using ShowLine = std::function<void(const QByteArray &text, const QJsonObject &object)>;
+
+// Runs the worker, showing each line it prints, and returns the exit code for this command.
+// *last is its last line.
+int runWorker(const QStringList &arguments, Progress &progress, const ShowLine &show, QJsonObject *last) {
+    QProcess worker;
+    QString error;
+    if (!startWorker(worker, arguments, &error))
+        return runtimeError(error);
+    g_workerPid = sig_atomic_t(worker.processId());
+    if (g_stopped) // just before the worker could be told
+        kill(g_workerPid, SIGTERM);
+    std::signal(SIGINT, passOnStop);
+    std::signal(SIGTERM, passOnStop);
+    *last = {};
+    const auto readLines = [&] {
+        while (worker.canReadLine()) {
+            const QByteArray text = worker.readLine();
+            *last = QJsonDocument::fromJson(text).object();
+            show(text, *last);
+        }
+    };
+    while (worker.waitForReadyRead(-1))
+        readLines();
+    g_workerPid = 0;
+    worker.waitForFinished(-1);
+    readLines();
+
+    if (worker.exitStatus() == QProcess::NormalExit && worker.exitCode() == 0)
+        return 0;
+    if (last->contains(QStringLiteral("error")))
+        return worker.exitCode();
+    progress.end();
+    if (g_stopped) // before the worker was up
+        return kCancelled;
+    return runtimeError(brokenText(worker));
+}
+
+// After a build: has the running app download the medium size of photos whose text was read
+// from a thumbnail, and has the worker read those again. `done` is that build's last event.
+int fetchLarger(const QJsonObject &done, int limit, bool cpu, Progress &progress, const ShowLine &show) {
+    const auto emitEvent = [&](const QJsonObject &event) {
+        show(QJsonDocument(event).toJson(QJsonDocument::Compact) + '\n', event);
+    };
+    qint64 remaining = done.value(QStringLiteral("text"))[QStringLiteral("thumbnail_only")].toInteger();
+    qint64 requested = 0, fetched = 0, read = 0;
+    QJsonArray failures;
+    const auto finish = [&](QLatin1StringView outcome) {
+        emitEvent({{QStringLiteral("event"), QStringLiteral("fetch_done")},
+                   {QStringLiteral("outcome"), outcome},
+                   {QStringLiteral("requested"), requested},
+                   {QStringLiteral("fetched"), fetched},
+                   {QStringLiteral("failed"), failures.size()},
+                   {QStringLiteral("read"), read},
+                   {QStringLiteral("remaining"), remaining},
+                   {QStringLiteral("failures"), failures}});
+        return 0; // the index itself is built, whatever became of the downloads
+    };
+    const auto cancelled = [&] {
+        emitEvent({{QStringLiteral("error"),
+                    QJsonObject{{QStringLiteral("code"), QStringLiteral("cancelled")},
+                                {QStringLiteral("message"), QStringLiteral("Stopped; what was downloaded and read is kept")}}}});
+        return kCancelled;
+    };
+    if (remaining == 0)
+        return finish(QLatin1StringView("done"));
+    if (!chitra::SingleInstance::isRunning())
+        return finish(QLatin1StringView("app_not_running"));
+
+    QString error;
+    const QByteArray listed = askIndex({QStringLiteral("text"), QStringLiteral("--thumbnail-only")}, &error);
+    if (g_stopped)
+        return cancelled();
+    if (!error.isEmpty())
+        return runtimeError(error);
+    QVector<CachedFile> wanted;
+    for (const QJsonValue &photo : QJsonDocument::fromJson(listed).array()) {
+        if (wanted.size() == limit)
+            break;
+        CachedFile file;
+        file.source = photo[QStringLiteral("source")].toString();
+        file.id = photo[QStringLiteral("id")].toString();
+        wanted << file;
+    }
+
+    emitEvent({{QStringLiteral("event"), QStringLiteral("start")}, {QStringLiteral("stage"), QStringLiteral("fetch")},
+               {QStringLiteral("total"), wanted.size()}});
+    QLatin1StringView outcome{"done"};
+    for (qsizetype from = 0; from < wanted.size() && outcome == QLatin1StringView("done"); from += kFetchBatch) {
+        const qint64 before = fetched;
+        const QVector<CachedFile> batch = wanted.mid(from, kFetchBatch);
+        const Downloads end = downloadFiles(batch, chitra::CacheTier::Display, kFetchTimeoutSec,
+                                            [&](const CachedFile &file, const QString &reason) {
+            if (reason == chitra::kOfflineAnswer || reason == chitra::kWentOfflineAnswer) {
+                outcome = QLatin1StringView("offline");
+                return false;
+            }
+            if (!reason.isEmpty() && !chitra::SingleInstance::isRunning()) {
+                outcome = QLatin1StringView("app_not_running");
+                return false;
+            }
+            ++requested;
+            if (reason.isEmpty())
+                ++fetched;
+            else
+                failures << QJsonObject{{QStringLiteral("id"), file.id}, {QStringLiteral("reason"), reason}};
+            return true;
+        }, g_stopPipe[0]);
+        if (g_stopped)
+            return cancelled();
+        if (end == Downloads::TimedOut)
+            outcome = QLatin1StringView("timed_out");
+        if (fetched > before) {
+            QStringList arguments{QStringLiteral("build"), QStringLiteral("--json-progress"), QStringLiteral("--larger-only")};
+            if (cpu)
+                arguments << QStringLiteral("--cpu");
+            QJsonObject last;
+            const int code = runWorker(arguments, progress, [&](const QByteArray &text, const QJsonObject &event) {
+                const bool warning = event.value(QStringLiteral("event")).toString() == QLatin1String("warning");
+                if (warning || event.contains(QStringLiteral("error")))
+                    show(text, event);
+                if (event.value(QStringLiteral("code")).toString() == QLatin1String("gpu_runtime"))
+                    cpu = true; // the GPU won't do for the next batch either
+            }, &last);
+            if (code != 0)
+                return code;
+            const QJsonObject text = last.value(QStringLiteral("text")).toObject();
+            read += text.value(QStringLiteral("read")).toInteger();
+            remaining = text.value(QStringLiteral("thumbnail_only")).toInteger();
+        }
+        emitEvent({{QStringLiteral("event"), QStringLiteral("progress")}, {QStringLiteral("stage"), QStringLiteral("fetch")},
+                   {QStringLiteral("done"), requested}, {QStringLiteral("total"), wanted.size()},
+                   {QStringLiteral("failed"), failures.size()}});
+    }
+    return finish(outcome);
 }
 
 } // namespace
@@ -236,16 +433,17 @@ void passOnStop(int) {
 int runIndex(const QStringList &args) {
     const QString command = QStringLiteral("index");
     QCommandLineParser parser;
-    for (const char *name : {"json", "help", "cpu"})
+    for (const char *name : {"json", "help", "cpu", "fetch"})
         parser.addOption(QCommandLineOption(QLatin1String(name)));
-    parser.addOption(QCommandLineOption(QStringLiteral("limit"), QString(), QStringLiteral("value")));
+    for (const char *name : {"limit", "fetch-limit"})
+        parser.addOption(QCommandLineOption(QLatin1String(name), QString(), QStringLiteral("value")));
     QStringList rest = args;
     rest.removeAt(1);
     if (!parser.parse(rest))
         return usageError(command, parser.errorText());
     if (parser.isSet(QStringLiteral("help"))) {
         out(QStringLiteral(
-            "Usage: chitra index [build] [--cpu] [--limit N] [--json]\n"
+            "Usage: chitra index [build] [--cpu] [--limit N] [--fetch [--fetch-limit N]] [--json]\n"
             "       chitra index status [--json]\n"
             "\n"
             "Indexes what your photos show, for `chitra search --text` and `--like`, then reads the\n"
@@ -257,6 +455,9 @@ int runIndex(const QStringList &args) {
             "\n"
             "  --cpu      Don't use the GPU\n"
             "  --limit    Index at most this many photos, and read the text in as many, newest first\n"
+            "  --fetch    Then have the running Chitra app download larger images of photos whose text was\n"
+            "             read from a thumbnail, and read them again: it finds small print\n"
+            "  --fetch-limit  Download at most this many in one run, newest first (default 500, up to 5000)\n"
             "  --json     One JSON object per line as it goes"));
         return 0;
     }
@@ -265,8 +466,20 @@ int runIndex(const QStringList &args) {
     const bool isBuild = what == QLatin1String("build");
     if (words.size() > 1 || (!isBuild && what != QLatin1String("status")))
         return usageError(command, QStringLiteral("unexpected argument \"%1\"").arg(words.last()));
-    if (!isBuild && (parser.isSet(QStringLiteral("cpu")) || parser.isSet(QStringLiteral("limit"))))
-        return usageError(command, QStringLiteral("--cpu and --limit are for building the index"));
+    for (const char *name : {"cpu", "limit", "fetch", "fetch-limit"}) {
+        if (!isBuild && parser.isSet(QLatin1String(name)))
+            return usageError(command, QStringLiteral("--%1 is for building the index").arg(QLatin1String(name)));
+    }
+    const bool fetch = parser.isSet(QStringLiteral("fetch"));
+    int fetchLimit = kDefaultFetchLimit;
+    if (parser.isSet(QStringLiteral("fetch-limit"))) {
+        bool ok = false;
+        fetchLimit = parser.value(QStringLiteral("fetch-limit")).toInt(&ok);
+        if (!fetch)
+            return usageError(command, QStringLiteral("--fetch-limit needs --fetch"));
+        if (!ok || fetchLimit < 1 || fetchLimit > kMaxFetchLimit)
+            return usageError(command, QStringLiteral("--fetch-limit is from 1 to %1").arg(kMaxFetchLimit));
+    }
 
     QStringList arguments{what, isBuild ? QStringLiteral("--json-progress") : QStringLiteral("--json")};
     if (parser.isSet(QStringLiteral("cpu")))
@@ -279,49 +492,29 @@ int runIndex(const QStringList &args) {
         arguments << QStringLiteral("--limit") << QString::number(limit);
     }
 
-    QProcess worker;
-    QString error;
-    if (!startWorker(worker, arguments, &error))
-        return runtimeError(error);
-    g_workerPid = sig_atomic_t(worker.processId());
-    std::signal(SIGINT, passOnStop);
-    std::signal(SIGTERM, passOnStop);
-
+    if (pipe2(g_stopPipe, O_CLOEXEC | O_NONBLOCK) != 0)
+        return runtimeError(qt_error_string());
     const bool json = parser.isSet(QStringLiteral("json"));
     Progress progress;
-    QJsonObject last;
-    const auto readLines = [&] {
-        while (worker.canReadLine()) {
-            const QByteArray text = worker.readLine();
-            last = QJsonDocument::fromJson(text).object();
-            if (json) {
-                std::fputs(text.constData(), stdout);
-                std::fflush(stdout);
-            } else if (isBuild) {
-                progress.show(last);
-            }
+    const ShowLine show = [&](const QByteArray &text, const QJsonObject &event) {
+        if (json) {
+            std::fputs(text.constData(), stdout);
+            std::fflush(stdout);
+        } else if (event.contains(QStringLiteral("error"))) {
+            progress.end();
+            note(errorText(event.value(QStringLiteral("error")).toObject()));
+        } else if (isBuild) {
+            progress.show(event);
         }
     };
-    while (worker.waitForReadyRead(-1))
-        readLines();
-    worker.waitForFinished(-1);
-    readLines();
+    QJsonObject last;
+    int code = runWorker(arguments, progress, show, &last);
+    if (code == 0 && fetch)
+        code = g_stopped ? kCancelled : fetchLarger(last, fetchLimit, parser.isSet(QStringLiteral("cpu")), progress, show);
+    else if (code == 0 && !json)
+        isBuild ? progress.suggestFetch(last) : printStatus(last);
     progress.end();
-
-    const QJsonObject failure = last.value(QStringLiteral("error")).toObject();
-    if (worker.exitStatus() == QProcess::NormalExit && worker.exitCode() == 0) {
-        if (!isBuild && !json)
-            printStatus(last);
-        return 0;
-    }
-    if (failure.isEmpty()) {
-        if (g_stopped) // before the worker was up
-            return kCancelled;
-        return runtimeError(brokenText(worker));
-    }
-    if (!json)
-        note(errorText(failure));
-    return worker.exitCode();
+    return code;
 }
 
 QByteArray askIndex(const QStringList &arguments, QString *error) {

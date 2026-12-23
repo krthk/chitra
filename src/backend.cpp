@@ -3806,7 +3806,7 @@ void Backend::downloadForExport(const QString &sourceId, const QString &assetId,
     }
     // Signed out, the sidecar would hold it until the next sign-in.
     if (!canDownload() || !downloadCanArrive(*tier)) {
-        answer(QStringLiteral("Chitra is offline or signed out of iCloud"));
+        answer(kOfflineAnswer);
         return;
     }
     m_waitingDownloads.push_back({sourceId + QLatin1Char('|') + assetId, *tier, caller, answer});
@@ -3825,7 +3825,7 @@ void Backend::answerDownloads(const QString &key, CacheTier tier, const QString 
 void Backend::failWaitingDownloads() {
     const auto waiting = std::exchange(m_waitingDownloads, {});
     for (const WaitingDownload &download : waiting)
-        download.answer(QStringLiteral("Chitra went offline or signed out of iCloud"));
+        download.answer(kWentOfflineAnswer);
 }
 
 bool Backend::canDownload() const {

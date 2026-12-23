@@ -559,6 +559,104 @@ class IndexTest(unittest.TestCase):
         self.build()
         self.assertEqual(self.text("upgraded")[0]["text"], "sharp now")
 
+    def leave_the_cache_when(self, target, name: str, asset: str) -> None:
+        """The app evicts the photo's medium size just before `target.name` looks at it."""
+        real, path = getattr(target, name), self.library.cache / f"displays/{chitra_index.key_hash(f'icloud|{asset}')}.jpg"
+        self.patch(target, name, autospec=True, side_effect=lambda *args: path.unlink(missing_ok=True) or real(*args))
+
+    def test_a_medium_size_that_leaves_the_cache_before_it_is_compared_is_a_miss(self):
+        self.add_text("p", "from the thumbnail")
+        self.library.cache_image("icloud|p", "display", b"0 0 0 1\nsharp")
+        self.leave_the_cache_when(chitra_index.ImageFile, "fingerprint", "p")
+        self.build()
+        self.assertEqual((self.text("p")[0]["text"], self.text("p")[0]["rendition"]), ("from the thumbnail", "thumb"))
+
+    def test_a_medium_size_that_leaves_the_cache_before_it_is_read_is_a_miss(self):
+        self.add_text("p", "from the thumbnail")
+        self.library.cache_image("icloud|p", "display", b"0 0 0 1\nsharp")
+        self.leave_the_cache_when(FakeReader, "load", "p")
+        self.build()
+        self.assertEqual((self.text("p")[0]["text"], self.text("p")[0]["rendition"]), ("from the thumbnail", "thumb"))
+
+    def test_images_that_leave_the_cache_during_a_build_leave_their_photos_for_the_next(self):
+        self.add_text("a", "words")
+        self.add_text("b", "words")
+        gone = self.library.cache / f"thumbs/{chitra_index.key_hash('ck-a')}.jpg"
+        kept = gone.read_bytes()
+        for target, left in ((FakeImages, "images"), (FakeReader, "text")):
+            with self.subTest(left):
+                gone.write_bytes(kept)
+                real = target.load
+                with mock.patch.object(target, "load", autospec=True,
+                                       side_effect=lambda *args: gone.unlink(missing_ok=True) or real(*args)):
+                    self.build()
+                self.assertEqual(self.query("--ocr", "words"), ["b"])
+        self.assertEqual(self.text("a")[0]["state"], "waiting")
+        gone.write_bytes(kept)
+        self.build()
+        self.assertEqual(sorted(self.query("--ocr", "words")), ["a", "b"])
+
+    def add_original(self, asset: str, text: str, suffix=".jpg", **columns) -> None:
+        """A photo with a cached thumbnail and original."""
+        self.add_text(asset, "blurry", **columns)
+        self.library.sql("UPDATE masters SET original_checksum = ? WHERE master_id = ?", f"or-{asset}", f"m-{asset}")
+        self.library.cache_image(f"or-{asset}", "original", b"0 0 0 1\n" + text.encode(), suffix)
+
+    def test_the_original_of_an_unedited_photo_is_read_when_there_is_no_medium(self):
+        self.add_original("p", "sharp")
+        self.add_original("edited", "before the edit", has_adjustments=1)
+        self.add_original("clip", "not a picture")
+        self.library.sql("UPDATE masters SET item_type = 'video' WHERE master_id = 'm-clip'")
+        self.add_original("heic", "damaged", ".HEIC")
+        self.add_original("dng", "tiny preview", ".dng")
+        self.add_original("damaged", "damaged")
+        self.build()
+        self.assertEqual([(t["text"], t["rendition"]) for t in self.text("p", "edited", "clip", "heic", "dng", "damaged")],
+                         [("sharp", "original")] + [("blurry", "thumb")] * 5)
+        # Neither tried again, nor replaced by a medium, which is no better.
+        self.library.cache_image("icloud|p", "display", b"0 0 0 1\nmedium")
+        code, lines = self.run_worker("build", "--json-progress")
+        self.assertEqual((code, [line["event"] for line in lines]), (0, ["done"]))
+        # Edited since: the original isn't the photo any more.
+        self.library.sql("UPDATE assets SET has_adjustments = 1 WHERE asset_id = 'p'")
+        self.assertEqual(self.status()["text"]["waiting"], 1)
+        self.build()
+        self.assertEqual([(t["text"], t["rendition"]) for t in self.text("p")], [("medium", "medium")])
+
+    def test_a_damaged_medium_and_a_damaged_original_are_each_tried_once(self):
+        self.add_original("p", "damaged")
+        self.library.cache_image("icloud|p", "display", b"0 0 0 1\ndamaged")
+        self.build()
+        self.assertEqual(self.text("p")[0]["rendition"], "thumb")
+        code, lines = self.run_worker("build", "--json-progress")
+        self.assertEqual((code, [line["event"] for line in lines]), (0, ["done"]))
+
+    def test_photos_that_a_larger_image_could_improve_are_listed_newest_first(self):
+        for day, name in enumerate(("old", "new", "damaged", "hidden", "sharp")):
+            self.add_text(name, "words", capture_epoch_ms=day)
+        self.library.cache_image("icloud|damaged", "display", b"0 0 0 1\ndamaged")
+        self.library.cache_image("icloud|sharp", "display", b"0 0 0 1\nwords")
+        self.assertEqual(self.build()["text"]["thumbnail_only"], 3)
+        self.library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'hidden'")
+        self.add_text("newest", "words", capture_epoch_ms=9)
+        self.build()
+        _, [listed] = self.run_worker("text", "--thumbnail-only", "--json")
+        self.assertEqual([photo["id"] for photo in listed], ["newest", "new", "old"])
+        self.assertEqual(self.status()["text"]["thumbnail_only"], 3)
+
+    def test_larger_only_reads_what_was_fetched_and_indexes_nothing_new(self):
+        self.add_text("fetched", "blurry")
+        self.add_text("not", "blurry")
+        self.build()
+        self.library.cache_image("icloud|fetched", "display", b"0 0 0 1\nsharp")
+        self.add_text("later", "words")
+        self.library.cache_image("icloud|later", "display", b"0 0 0 1\nwords")
+        self.model.embedded.clear()
+        done = self.build("--larger-only")
+        self.assertEqual((done["indexed"], done["text"]["read"], done["text"]["thumbnail_only"]), (0, 1, 1))
+        self.assertEqual((self.query("--ocr", "sharp"), self.text("later")[0]["state"], self.model.embedded),
+                         (["fetched"], None, []))
+
     def test_a_photo_found_to_be_a_screenshot_later_is_read(self):
         self.library.add("p", b"1 0 0 0\nBoarding pass")
         self.build()

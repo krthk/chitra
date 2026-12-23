@@ -278,6 +278,22 @@ class CliIndexTest(unittest.TestCase):
         self.assertIn("Text:      read in 1 (1 from a thumbnail only), 0 waiting, 7 unlikely to hold any",
                       self.run_cli("index", "status").stdout)
 
+    def test_fetch_is_offered_only_when_it_could_help(self):
+        self.assertNotIn("--fetch", self.run_cli("index").stdout)
+        self.library.add("shot", b"1 0 0 0\nhello", media_kinds=1 << 7)
+        self.assertIn("1 could be read better from a larger image: `chitra index --fetch`", self.run_cli("index").stdout)
+        run = self.run_cli("index", "--fetch")  # no app runs for this library
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertIn("Chitra isn't running", run.stdout)
+        self.assertIn("1 were read from a thumbnail only", run.stdout)
+
+    def test_fetch_options_are_checked(self):
+        for args in (["--fetch-limit", "5"], ["--fetch", "--fetch-limit", "0"], ["--fetch", "--fetch-limit", "5001"],
+                     ["status", "--fetch"]):
+            with self.subTest(args):
+                self.assertEqual(self.run_cli("index", *args).returncode, 2)
+        self.assertFalse((self.library.data / "index.db").exists())
+
     def test_an_index_without_text_says_what_to_run(self):
         self.build()
         with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db:
