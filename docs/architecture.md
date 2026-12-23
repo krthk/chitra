@@ -477,6 +477,8 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 ├── catalog.db-wal / -shm
 ├── settings.ini                # The app's own state: view, info drawer, sync pause, cache bookkeeping
 ├── backups/                    # Newest 3 pre-migration copies of catalog.db (F0.3)
+├── index.db, index.lock        # The image index, if the user built one; safe to delete
+├── models/                     # The model it was built with (755 MB); safe to delete
 └── icloud-session/             # 0700 permissions; pyicloud session & trust cookies
 
 ~/.cache/chitra/
@@ -491,6 +493,54 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 └── originals/                  # Tier 2c: Untouched HEIC/JPEG/MOV originals for Export Original
     └── 3e/7b/3e7b...heic       # Shares Tier 2 LRU budget; atomic write via temp + rename
 ```
+
+### Image index (#435)
+
+`share/index/chitra_index.py` (installed as `share/chitra/index/chitra_index.py`) finds
+photos by description or by likeness. It is a separate program with its own dependencies:
+the app and `chitra-sync` never load or start it by themselves, and it does nothing in the
+background. One command is one process, run as `uv run --script chitra_index.py …`; uv
+installs the dependencies named in the script on first use and starts them offline after.
+
+- **Model:** SigLIP 2 base, patch 16, 224 px (Apache 2.0), as fp16 ONNX from
+  `onnx-community/siglip2-base-patch16-224-ONNX`, pinned to a revision and checksums. The
+  first `build` downloads it (755 MB), and nothing uses the network after that. The smaller
+  int8 weights are not an option: they push expected photos out of the top results.
+- **GPU:** `build` runs on an NVIDIA GPU with driver 580 or newer, and otherwise on the CPU;
+  other vendors' GPUs are not supported. The script declares the CPU runtime (160 MB). When
+  there is a usable GPU, `build` restarts itself on a second dependency set with CUDA
+  (2.4 GB), so machines without one never download it. If that can't be installed or CUDA
+  doesn't start, it says so and carries on with the CPU. `query` always uses the CPU, where
+  a single text is quicker than starting CUDA.
+- **`index.db`:** `embeddings(source_id, asset_id, image_key, vector)`, one row per photo
+  (1.7 kB each, about 510 MB at 300k), and `meta(key, value)`: format version, model,
+  revision, dimension and dtype. `vector` is 768 little-endian float16 of unit length, so
+  a dot product is the cosine similarity. `image_key` is a hash of the thumbnail's cache key;
+  it changes when the photo is edited, and the photo is then embedded again. If any `meta`
+  value differs, the index is rebuilt. The catalog is opened read-only.
+- **What is in it:** `icloud` photos and videos that are neither hidden nor deleted and have a
+  cached thumbnail or preview. Each `build` first removes those that no longer qualify. Results
+  can still include a photo hidden or deleted since the last build, so callers filter them
+  against the catalog.
+- **Interruption:** each batch is one transaction, so a build can be killed at any moment and
+  the next continues. Stop it with SIGINT or SIGTERM; uv passes both on, but SIGKILL to uv
+  leaves the worker running.
+
+| Command | Prints with `--json` (`build`: `--json-progress`) |
+|---|---|
+| `build [--limit N] [--batch B] [--cpu]` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`total`, `provider`), `progress` (`done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `failed` counts unreadable images, which stay `pending`. `provider` is `cuda`, `cpu`, or null when nothing needed embedding |
+| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `index_bytes`, `model`, `revision`, `model_downloaded`, `provider`, `provider_reason` |
+| `query (--text T \| --like [SOURCE:]ID) [--top N]` | `[{"source", "id", "score"}]`, best first, 20 by default. `--like` includes the photo itself. Scores compare within one query only: a good text match is around 0.1, a similar photo far higher |
+
+Every command takes `--data-dir` and `--cache-dir`, which default to the app's folders. A
+failure ends the JSON output with `{"error": {"code", "message"}}`, or prints the message to
+stderr without the flag. Exit codes: 10 `model_missing`, 11 `index_missing`, 12
+`index_mismatch`, 13 `download_failed`, 14 `locked` (another build is running), 15
+`catalog_unavailable`, 16 `not_indexed` (`--like` a photo without a vector), 64 `usage`, 70
+`internal`, 130 `cancelled`. uv exits with 1 or 2, and no JSON, when it can't start the script.
+
+`tests/test_index.py` covers all of this with a stand-in model. `tests/test_index_model.py`
+runs the real one over the CC0 pack and says how; it is not part of the suite.
 
 ### Settings (F0.4)
 
