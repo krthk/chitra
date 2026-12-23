@@ -6949,6 +6949,7 @@ ApplicationWindow {
                 return []
             return [
                 { id: "appPreferences", text: qsTr("Preferences…"), shortcut: "Ctrl+," },
+                { id: "appConnectAgents", text: qsTr("Connect AI agents") },
                 { separator: true },
                 { id: "appShortcuts", text: qsTr("Keyboard Shortcuts"), shortcut: "?" },
                 { id: "appDiagnostics", text: qsTr("Diagnostics"), shortcut: "D" },
@@ -6960,6 +6961,10 @@ ApplicationWindow {
             win.applicationDialogFromMenu = true
             switch (actionId) {
             case "appPreferences": preferencesDialog.open(); break
+            case "appConnectAgents":
+                backend.connectAgents()
+                win.restoreApplicationMenuFocus() // no dialog will close and give it back
+                break
             case "appShortcuts": help.open(); break
             case "appDiagnostics": debugDialog.open(); break
             case "appAbout": aboutDialog.open(); break

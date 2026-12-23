@@ -646,5 +646,11 @@
   "Slideshow: Esc ends, ← → step, Space pauses": "स्लाइडशो: Esc समाप्त, ← → आगे-पीछे, Space रोकें",
   "Time per photo": "प्रति फ़ोटो समय",
   "How long each photo stays on screen in a slideshow (Shift+S).": "स्लाइडशो (Shift+S) में हर फ़ोटो स्क्रीन पर कितनी देर रहती है।",
-  "seconds": "सेकंड"
+  "seconds": "सेकंड",
+  "Connect AI agents": "AI एजेंट कनेक्ट करें",
+  "Chitra is connected to %1. Start a new agent session to use it.": "Chitra %1 से कनेक्ट हो गया है। इसका उपयोग करने के लिए एजेंट का नया सत्र शुरू करें।",
+  "Chitra is connected to %1 and %2. Start a new agent session to use it.": "Chitra %1 और %2 से कनेक्ट हो गया है। इसका उपयोग करने के लिए एजेंट का नया सत्र शुरू करें।",
+  "No AI agent found. Install Claude Code or Codex, then try again.": "कोई AI एजेंट नहीं मिला। Claude Code या Codex इंस्टॉल करें, फिर दोबारा कोशिश करें।",
+  "Couldn't connect Chitra to %1.": "Chitra को %1 से कनेक्ट नहीं किया जा सका।",
+  "Couldn't connect Chitra to %1 or %2.": "Chitra को %1 या %2 से कनेक्ट नहीं किया जा सका।"
 }

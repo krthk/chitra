@@ -633,6 +633,15 @@ bool runAgent(const QString &program, const QStringList &args, QString *output) 
     return finished && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
 }
 
+// An old entry is replaced, so running this again repairs a moved binary. `codex mcp add`
+// overwrites; `claude mcp add` refuses, so that entry is removed first.
+bool addServer(const Agent &agent, const QString &program, const QString &binary, bool *existed, QString *output) {
+    *existed = QLatin1String(agent.key) == QLatin1String("claude")
+        ? runAgent(program, removeArguments(agent), output)
+        : runAgent(program, {QStringLiteral("mcp"), QStringLiteral("get"), QStringLiteral("chitra")}, output);
+    return runAgent(program, addArguments(agent, binary), output);
+}
+
 int configure(bool remove, const QString &target, bool print) {
     const QString binary = ownPath();
     QList<Agent> wanted, installed;
@@ -664,7 +673,6 @@ int configure(bool remove, const QString &target, bool print) {
     for (const Agent &agent : std::as_const(installed)) {
         const QString program = QStandardPaths::findExecutable(QLatin1String(agent.key));
         const QString name = QLatin1String(agent.name);
-        const bool claude = QLatin1String(agent.key) == QLatin1String("claude");
         QString output;
         if (remove) {
             if (runAgent(program, removeArguments(agent), &output))
@@ -673,12 +681,8 @@ int configure(bool remove, const QString &target, bool print) {
                 code = runtimeError(QStringLiteral("%1: nothing removed: %2").arg(name, output));
             continue;
         }
-        // An old entry is replaced, so running this again repairs a moved binary. `codex mcp
-        // add` overwrites; `claude mcp add` refuses, so that entry is removed first.
-        const bool existed = claude ? runAgent(program, removeArguments(agent), &output)
-                                    : runAgent(program, {QStringLiteral("mcp"), QStringLiteral("get"),
-                                                         QStringLiteral("chitra")}, &output);
-        if (runAgent(program, addArguments(agent, binary), &output))
+        bool existed = false;
+        if (addServer(agent, program, binary, &existed, &output))
             out(QStringLiteral("%1: %2 the chitra server (%3 mcp)")
                     .arg(name, existed ? QStringLiteral("replaced") : QStringLiteral("added"), binary));
         else
@@ -689,6 +693,26 @@ int configure(bool remove, const QString &target, bool print) {
 }
 
 } // namespace
+
+AgentSetup setupAgents() {
+    AgentSetup result;
+    const QString binary = ownPath();
+    for (const Agent &agent : kAgents) {
+        const QString program = QStandardPaths::findExecutable(QLatin1String(agent.key));
+        if (program.isEmpty())
+            continue;
+        const QString name = QLatin1String(agent.name);
+        bool existed = false;
+        QString output;
+        if (addServer(agent, program, binary, &existed, &output)) {
+            result.connected << name;
+        } else {
+            result.failed << name;
+            result.errors << QStringLiteral("%1: %2").arg(name, output);
+        }
+    }
+    return result;
+}
 
 int runMcp(const QStringList &args) {
     const QString command = QStringLiteral("mcp");

@@ -600,5 +600,11 @@
   "Slideshow: Esc ends, ← → step, Space pauses": "幻灯片放映：Esc 结束，← → 切换，空格键暂停",
   "Time per photo": "每张照片的时长",
   "How long each photo stays on screen in a slideshow (Shift+S).": "幻灯片放映（Shift+S）中每张照片在屏幕上停留的时间。",
-  "seconds": "秒"
+  "seconds": "秒",
+  "Connect AI agents": "连接 AI 代理",
+  "Chitra is connected to %1. Start a new agent session to use it.": "Chitra 已连接到 %1。开始新的代理会话即可使用。",
+  "Chitra is connected to %1 and %2. Start a new agent session to use it.": "Chitra 已连接到 %1 和 %2。开始新的代理会话即可使用。",
+  "No AI agent found. Install Claude Code or Codex, then try again.": "未找到 AI 代理。请安装 Claude Code 或 Codex，然后重试。",
+  "Couldn't connect Chitra to %1.": "无法将 Chitra 连接到 %1。",
+  "Couldn't connect Chitra to %1 or %2.": "无法将 Chitra 连接到 %1 或 %2。"
 }

@@ -10,4 +10,13 @@ namespace cli {
 // args is the whole argument list (args[1] is "mcp"). Returns the exit code.
 int runMcp(const QStringList &args);
 
+// The agents setupAgents() found, by name, and what those that failed said.
+struct AgentSetup {
+    QStringList connected, failed, errors;
+};
+
+// What `chitra mcp --setup` does for every agent on PATH, for the application menu. Runs the
+// agents' commands and waits for them: not for the GUI thread.
+AgentSetup setupAgents();
+
 } // namespace cli

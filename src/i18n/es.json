@@ -540,5 +540,11 @@
   "Slideshow: Esc ends, ← → step, Space pauses": "Presentación: Esc termina, ← → pasan de foto, Espacio pausa",
   "Time per photo": "Tiempo por foto",
   "How long each photo stays on screen in a slideshow (Shift+S).": "Cuánto tiempo permanece cada foto en pantalla en una presentación (Shift+S).",
-  "seconds": "segundos"
+  "seconds": "segundos",
+  "Connect AI agents": "Conectar agentes de IA",
+  "Chitra is connected to %1. Start a new agent session to use it.": "Chitra está conectado a %1. Inicia una nueva sesión del agente para usarlo.",
+  "Chitra is connected to %1 and %2. Start a new agent session to use it.": "Chitra está conectado a %1 y %2. Inicia una nueva sesión del agente para usarlo.",
+  "No AI agent found. Install Claude Code or Codex, then try again.": "No se encontró ningún agente de IA. Instala Claude Code o Codex y vuelve a intentarlo.",
+  "Couldn't connect Chitra to %1.": "No se pudo conectar Chitra a %1.",
+  "Couldn't connect Chitra to %1 or %2.": "No se pudo conectar Chitra a %1 ni a %2."
 }

@@ -26,6 +26,7 @@
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QUrl>
+#include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
 #include <cmath>
@@ -33,6 +34,7 @@
 
 #include "buildinfo.h"
 #include "cli.h"
+#include "climcp.h"
 #include "datequery.h"
 #include "demo.h"
 #include "dragout.h"
@@ -4708,6 +4710,29 @@ void Backend::setNotice(const QString &msg) {
     else
         m_noticeTimer.stop();
     emit noticeChanged();
+}
+
+void Backend::connectAgents() {
+    if (m_connectingAgents)
+        return;
+    m_connectingAgents = true;
+    QtConcurrent::run(&cli::setupAgents).then(this, [this](const cli::AgentSetup &result) {
+        m_connectingAgents = false;
+        for (const QString &error : result.errors)
+            appendDebugLog(QStringLiteral("Connecting AI agents failed: ") + error);
+        const QStringList &failed = result.failed, &connected = result.connected;
+        if (failed.size() == 1)
+            setError(tr("Couldn't connect Chitra to %1.").arg(failed.at(0)));
+        else if (failed.size() > 1)
+            setError(tr("Couldn't connect Chitra to %1 or %2.").arg(failed.at(0), failed.at(1)));
+        else if (connected.size() == 1)
+            setNotice(tr("Chitra is connected to %1. Start a new agent session to use it.").arg(connected.at(0)));
+        else if (connected.size() > 1)
+            setNotice(tr("Chitra is connected to %1 and %2. Start a new agent session to use it.")
+                          .arg(connected.at(0), connected.at(1)));
+        else
+            setError(tr("No AI agent found. Install Claude Code or Codex, then try again."));
+    });
 }
 
 void Backend::setError(const QString &msg) {
