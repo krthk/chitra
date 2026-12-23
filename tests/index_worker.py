@@ -77,15 +77,16 @@ class FakeReader:
     def load(self, path: str) -> str:
         text = Path(path).read_text()
         vector(text)
-        return text.partition("\n")[2]
+        text = text.partition("\n")[2]
+        if text == "damaged":
+            raise ValueError(text)
+        return text
 
     def size(self, image: str) -> tuple[int, int]:
         return len(image), 1
 
     def read(self, image: str) -> list[str]:
         stop_after("KILL_AFTER_TEXTS", len(self.ocr.read))
-        if image == "damaged":
-            raise chitra_index.Unreadable(image)
         self.ocr.read.append(image)
         return image.splitlines()
 

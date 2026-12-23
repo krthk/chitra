@@ -584,8 +584,8 @@ downloads: with the runtime gone from uv's cache it fails and points at `chitra 
   (1.7 kB each, about 510 MB at 300k), and `meta(key, value)`: format version, model,
   revision, dimension and dtype. `vector` is 768 little-endian float16 of unit length, so
   a dot product is the cosine similarity. `image_key` is a hash of the thumbnail's cache key;
-  it changes when the photo is edited, and the photo is then embedded again. If any `meta`
-  value differs, the index is rebuilt. The catalog is opened read-only.
+  it changes when the photo is edited, and the photo is then embedded again. If any of
+  these differs, the index is rebuilt. The catalog is opened read-only.
 - **Text in photos:** after embedding, `build` reads text with PP-OCRv6 small (Apache 2.0)
   through `rapidocr`, whose package contains the model files (31 MB, checksums verified), so
   there is no second model download. It knows Latin scripts, Chinese and Japanese; Cyrillic,
@@ -595,13 +595,18 @@ downloads: with the runtime gone from uv's cache it fails and points at `chitra 
     On test pictures that chose every document or sign with ten or more words and 13% of
     ordinary photos, but only a third of the ordinary photos with a few words somewhere.
   - *From which file:* the cached medium size, else the thumbnail; a preview is too small. A
-    photo read from its thumbnail is read again by the first `build` that finds a medium.
-  - *Tables:* `ocr(id, source_id, asset_id, state, image_key, rule, model, rendition, width,
-    height)` has a row for every photo looked at. `state` is `read`, `skipped` (unlikely to hold
-    text), `failed` (not retried until the photo or model changes) or `waiting`. `rule` is a
-    hash of the prompts and threshold: when it or `image_key` changes, the photo is looked at
-    again. `ocr_text(text)` is an FTS5 table on the same row ids, with lines in reading order.
-    A build adds both to an older index without embedding anything again.
+    photo read from its thumbnail is read again by the first `build` that finds a medium. One
+    that can't be decoded is passed over for the thumbnail, or for the text already read.
+    Larger files (a cached medium can be a full-size original) are decoded at 2048 pixels.
+  - *Tables:* `ocr` has a row for every photo looked at. `state` is `read`, `skipped` (unlikely
+    to hold text), `failed` (no image of it can be decoded) or `waiting`. A photo whose reading
+    fails for another reason, such as memory running out, is tried again by the next build.
+    `rule` is a hash of the prompts and threshold: when it changes, or a skipped photo turns out
+    to be a screenshot, the photo is looked at again. When the thumbnail's key (`image_key`) or
+    that of the medium it was read from (`medium_key`) is no longer the photo's, it was edited:
+    `build` removes its row and text before doing anything else. `ocr_text(text)` is an FTS5
+    table on the same row ids, with lines in reading order. A build adds both to an older index
+    without embedding anything again, and `meta` has a row `ocr` once photos have been chosen.
   - *Limits:* FTS5's `unicode61` takes a run of Chinese or Japanese as one word, so only its
     beginning can be searched for.
   - The text is whatever someone wrote in a picture. Treat it as untrusted.
@@ -617,7 +622,7 @@ downloads: with the runtime gone from uv's cache it fails and points at `chitra 
 
 | Command | Prints with `--json` (`build`: `--json-progress`) |
 |---|---|
-| `build [--limit N] [--batch B] [--cpu]` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images` or `text`, `total`, `provider`), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `failed` counts unreadable images, which stay `pending`. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped` and `waiting` in the whole index, `provider`, `seconds`. `--limit` applies to each stage |
+| `build [--limit N] [--batch B] [--cpu]` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images` or `text`, `total`, `provider`), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `failed` counts unreadable images, which stay `pending`. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped` and `waiting` in the whole index (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `--limit` applies to each stage |
 | `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `index_bytes`, `model`, `revision`, `model_downloaded`, `provider`, `provider_reason`, `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (everything not looked at yet, photos without an image included) and `thumbnail_only` (those of `read` that a medium could improve) |
 | `query [--text T \| --like [SOURCE:]ID] [--ocr WORDS] [--top N]` | `[{"source", "id", "score"}]`, best first, 20 by default. `--like` includes the photo itself. Scores compare within one query only: a good text match is around 0.1, a similar photo far higher. `--ocr` keeps photos with all the words, each at the start of a word, or `"together"` in quotes, ignoring case and accents, and adds `ocr`, the text around the match. Alone it has no `score` and returns every match unless `--top` is given |
 | `text [SOURCE:]ID...` | `[{"source", "id", "state", "rendition", "width", "height", "text"}]` in the order asked, `rendition` being `medium` or `thumb`; null where there is nothing |
@@ -631,7 +636,7 @@ stderr without the flag. Exit codes: 10 `model_missing`, 11 `index_missing`, 12
 `ocr_missing` (no text has been looked for yet: run `build`), 64 `usage`, 70
 `internal`, 130 `cancelled`. uv exits with 1 or 2, and no JSON, when it can't start the script.
 
-`tests/test_index.py` covers all of this with a stand-in models. `tests/test_index_model.py`
+`tests/test_index.py` covers all of this with stand-in models. `tests/test_index_model.py`
 runs the real ones over the CC0 pack and rendered text, and says how; it is not part of the suite.
 
 ### Settings (F0.4)

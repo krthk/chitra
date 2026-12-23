@@ -11,7 +11,9 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
+import types
 import unittest
 from unittest import mock
 
@@ -431,6 +433,8 @@ class IndexTest(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db:
             db.execute("DROP TABLE ocr")
             db.execute("DROP TABLE ocr_text")
+            db.execute("DELETE FROM meta WHERE key = 'ocr'")
+            db.commit()
         self.assertEqual((self.query("--like", "p"), self.query("--text", "0 0 0 1")), (["p"], ["p"]))
         self.assertFails("ocr_missing", "query", "--json", "--ocr", "words")
         self.assertFails("ocr_missing", "query", "--json", "--ocr", "words", "--text", "0 0 0 1")
@@ -447,6 +451,136 @@ class IndexTest(unittest.TestCase):
         self.assertEqual((text["read"], text["failed"]), (1, 1))
         self.assertEqual(self.text("damaged")[0]["state"], "failed")
         self.assertEqual(self.build()["text"]["failed"], 0)
+
+    def test_no_text_anywhere_is_an_answer(self):
+        self.build()
+        self.assertEqual((self.query("--ocr", "words"), self.text("p")[0]["state"]), ([], None))
+        self.library.add("art", b"1 0 0 0")
+        self.build()
+        self.assertEqual(self.query("--ocr", "words"), [])
+
+    def test_text_tables_of_another_shape_are_replaced(self):
+        self.add_text("p", "words")
+        self.build()
+        with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db:
+            db.execute("ALTER TABLE ocr DROP COLUMN bad_medium")
+        self.model.embedded.clear()
+        self.build()
+        self.assertEqual((self.query("--ocr", "words"), self.model.embedded), (["p"], []))
+
+    def test_a_photo_that_fails_while_reading_neither_stops_the_build_nor_counts_as_damaged(self):
+        """With the real reader, whose engine fails as onnxruntime does when memory runs out."""
+        for name in ("a", "unlucky", "z"):
+            self.add_text(name, name)
+        modules = types.ModuleType("rapidocr")
+        modules.ONNXRuntimeError = type("ONNXRuntimeError", (Exception,), {})
+        names = ["rapidocr", "rapidocr.inference_engine", "rapidocr.inference_engine.onnxruntime",
+                 "rapidocr.inference_engine.onnxruntime.main"]
+        failing = ["unlucky"]
+
+        def engine(image):
+            if image in failing:
+                raise modules.ONNXRuntimeError("Failed to allocate memory")
+            return mock.Mock(txts=(image,))
+
+        def reader(use_gpu):
+            real = object.__new__(chitra_index.TextReader)
+            real.provider, real.warning, real.engine = "cpu", "", engine
+            real.load, real.size = FakeReader(self.ocr, "").load, FakeReader(self.ocr, "").size
+            return real
+
+        self.ocr.reader = reader
+        with mock.patch.dict(sys.modules, dict.fromkeys(names, modules)):
+            text = self.build()["text"]
+            self.assertEqual((text["read"], text["failed"], text["waiting"]), (2, 1, 1))
+            self.assertEqual(self.text("unlucky")[0]["state"], "waiting")
+            failing.clear()
+            self.assertEqual(self.build()["text"]["read"], 1)
+        self.assertEqual(self.query("--ocr", "unlucky"), ["unlucky"])
+
+    def test_few_images_are_decoded_ahead(self):
+        for i in range(12):
+            self.add_text(f"p{i}", f"word{i}")
+        loaded, ahead, load, read = [], [], FakeReader.load, FakeReader.read
+
+        def slow(reader, image):  # long enough for every image that may be decoded ahead to be
+            time.sleep(0.05)
+            ahead.append(len(loaded) - len(reader.ocr.read))
+            return read(reader, image)
+
+        self.patch(FakeReader, "load", autospec=True, side_effect=lambda r, path: loaded.append(path) or load(r, path))
+        self.patch(FakeReader, "read", autospec=True, side_effect=slow)
+        self.build()
+        self.assertEqual(len(loaded), 12)
+        self.assertLessEqual(max(ahead), 3)  # with the one being read
+
+    def test_a_new_medium_size_replaces_the_text_of_the_old_one(self):
+        """An edit can leave the thumbnail's checksum as it was."""
+        self.add_text("p", "blurry", edited_checksum="ed-1")
+        self.library.cache_image("ed-1", "display", b"0 0 0 1\nbefore")
+        self.build()
+        self.library.sql("UPDATE assets SET edited_checksum = 'ed-2'")
+        self.assertEqual(self.status()["text"]["waiting"], 1)
+        self.library.cache_image("ed-2", "display", b"0 0 0 1\nafter")
+        self.build()
+        self.assertEqual((self.query("--ocr", "before"), self.query("--ocr", "after")), ([], ["p"]))
+        self.ocr.read.clear()
+        self.build()
+        self.assertEqual(self.ocr.read, [])
+
+    def test_a_medium_found_under_the_photos_own_key_gives_way_to_its_checksums(self):
+        self.add_text("p", "blurry")
+        self.library.cache_image("icloud|p", "display", b"0 0 0 1\nolder")
+        self.build()
+        self.library.sql("UPDATE assets SET edited_checksum = 'ed'")
+        self.build()
+        self.assertEqual(self.query("--ocr", "older"), ["p"])
+        self.library.cache_image("ed", "display", b"0 0 0 1\nnewer")
+        self.build()
+        self.assertEqual((self.query("--ocr", "older"), self.query("--ocr", "newer")), ([], ["p"]))
+
+    def test_a_damaged_medium_size_falls_back_to_the_thumbnail(self):
+        self.add_text("new", "from the thumbnail")
+        self.library.cache_image("icloud|new", "display", b"0 0 0 1\ndamaged")
+        self.add_text("upgraded", "read before")
+        self.build()
+        self.assertEqual([(t["text"], t["rendition"]) for t in self.text("new", "upgraded")],
+                         [("from the thumbnail", "thumb"), ("read before", "thumb")])
+        before = self.text("upgraded")
+        self.library.cache_image("icloud|upgraded", "display", b"0 0 0 1\ndamaged")
+        self.build()
+        self.assertEqual(self.text("upgraded"), before)
+        self.assertEqual(self.query("--ocr", "before"), ["upgraded"])
+        # Not tried again, until it is downloaded again.
+        code, lines = self.run_worker("build", "--json-progress")
+        self.assertEqual((code, [line["event"] for line in lines]), (0, ["done"]))
+        medium = self.library.cache / f"displays/{chitra_index.key_hash('icloud|upgraded')}.jpg"
+        medium.write_bytes(b"0 0 0 1\nsharp now")
+        self.build()
+        self.assertEqual(self.text("upgraded")[0]["text"], "sharp now")
+
+    def test_a_photo_found_to_be_a_screenshot_later_is_read(self):
+        self.library.add("p", b"1 0 0 0\nBoarding pass")
+        self.build()
+        self.assertEqual(self.text("p")[0]["state"], "skipped")
+        self.library.sql("UPDATE assets SET media_kinds = 128")
+        self.assertEqual(self.status()["text"]["waiting"], 1)
+        self.build()
+        self.assertEqual((self.query("--ocr", "boarding"), self.status()["text"]["read"]), (["p"], 1))
+
+    def test_the_text_of_an_edited_photo_leaves_at_once(self):
+        """Even when its new image isn't cached yet, or the build stops before it gets there."""
+        for name in ("uncached", "cached"):
+            self.add_text(name, "secret")
+        self.build()
+        for name in ("uncached", "cached"):
+            self.library.sql(f"UPDATE masters SET thumb_checksum = 'new-{name}' WHERE master_id = 'm-{name}'")
+        self.library.cache_image("new-cached", "thumb", b"0 0 0 1\nredacted")
+        self.patch(FakeImages, "embed", side_effect=chitra_index.Cancelled)
+        self.assertFails("cancelled", "build", "--json-progress")
+        self.assertEqual(self.query("--ocr", "secret"), [])
+        for read in self.text("uncached", "cached"):
+            self.assertEqual((read["text"], read["rendition"], read["width"]), (None, None, None))
 
     def test_reading_stops_and_resumes(self):
         for i in range(4):

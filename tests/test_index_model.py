@@ -63,6 +63,26 @@ for path, text in json.load(sys.stdin).items():
 """
 
 
+LOAD_ORIGINAL = """
+import json, os, resource, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+import numpy
+from PIL import Image, ImageOps
+import chitra_index
+with tempfile.TemporaryDirectory() as folder:
+    path = folder + "/original.jpg"
+    if os.fork() == 0:  # so that making it doesn't count
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        Image.new("RGB", (8000, 6000), "white").save(path, exif=exif)
+        os._exit(0)
+    os.wait()
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    image = chitra_index.TextReader.load(path)
+    print(json.dumps([image.shape, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before]))
+"""
+
+
 @unittest.skipUnless(MODELS, "set CHITRA_INDEX_MODELS to a folder for the model")
 class ModelTest(unittest.TestCase):
     def worker(self, library: Library, *argv: str) -> list:
@@ -123,6 +143,13 @@ class ModelTest(unittest.TestCase):
                 for name in PAGES:  # opened in the app since
                     library.cache_image(f"icloud|{name}", "display", Path(folder, f"{name}.medium.jpg").read_bytes()) \
                         if rendition == "thumb" else None
+
+    def test_a_full_size_original_is_decoded_small(self):
+        run = subprocess.run(["uv", "run", "--isolated", "--no-project", "--with", "pillow==13.0.0", "--with", "numpy==2.5.5",
+                              "python", "-c", LOAD_ORIGINAL, WORKER.parent], capture_output=True, text=True, check=True)
+        shape, grown_kb = json.loads(run.stdout)
+        self.assertEqual(shape, [2048, 1536, 3])  # turned upright
+        self.assertLess(grown_kb, 120_000)  # the whole picture takes 190 MB
 
     def test_text_on_the_cpu(self):
         self.check_text("--cpu")

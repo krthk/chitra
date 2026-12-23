@@ -282,6 +282,8 @@ class CliIndexTest(unittest.TestCase):
         self.build()
         with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db:
             db.execute("DROP TABLE ocr")
+            db.execute("DELETE FROM meta WHERE key = 'ocr'")
+            db.commit()
         self.assertEqual(self.ids("--text", "1 0 0 0"), VISIBLE)
         for args in (("search", "--ocr", "total"), ("info", "best", "--ocr")):
             run = self.run_cli(*args)
