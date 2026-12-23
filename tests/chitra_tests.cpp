@@ -2362,6 +2362,11 @@ private slots:
         QCOMPARE(exported(), QStringList());
         QVERIFY2(out.contains("lists no original"), out.constData());
         QCOMPARE(json().value("not_found").toArray(), QJsonArray{"a4"});
+        // ...and `info` doesn't call it the original either.
+        QCOMPARE(run({"info", "a1", "--json"}), 0);
+        const QJsonObject files = json().value("assets").toArray().first().toObject().value("files").toObject();
+        QVERIFY(files.contains("original") && files.value("original").isNull());
+        QVERIFY(files.value("thumb").isString());
     }
 
     // Any program can send these over the bus, without the checks `chitra show` and `export` make.

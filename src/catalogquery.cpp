@@ -689,7 +689,10 @@ QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) 
         QJsonObject files;
         QString cacheError;
         const auto addFile = [&](const char *name, CacheTier tier) {
-            const QString path = cachedPath(asset, tier, &cacheError);
+            // As in find(): only an entry under the original's checksum is the original.
+            const QString path = tier == CacheTier::Original
+                ? CacheManager::findPath(*m_db, m_cacheDir, asset.originalChecksum, tier, &cacheError)
+                : cachedPath(asset, tier, &cacheError);
             files.insert(QLatin1String(name), path.isEmpty() ? QJsonValue() : QJsonValue(path));
         };
         addFile("preview", CacheTier::Preview);
