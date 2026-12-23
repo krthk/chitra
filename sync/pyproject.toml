@@ -7,7 +7,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "keyring>=25.7.0",
-    "pyicloud==2026.12.3",
+    "pyicloud==2026.12.4",
 ]
 
 [project.scripts]
