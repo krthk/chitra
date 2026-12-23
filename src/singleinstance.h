@@ -61,8 +61,10 @@ signals:
     void activateRequested(const QString &activationToken);
     // The user launched Chitra again with files or URLs.
     void openRequested(const QStringList &uris, const QString &activationToken);
+    // `caller` is the asking program's bus name; callerGone() follows when it leaves the bus.
     void downloadRequested(const QString &sourceId, const QString &assetId, const QString &tier,
-                           const chitra::SingleInstance::DownloadAnswer &answer);
+                           const QString &caller, const chitra::SingleInstance::DownloadAnswer &answer);
+    void callerGone(const QString &caller);
 };
 
 // The positional arguments of a launch as URIs: existing paths become file:// URLs

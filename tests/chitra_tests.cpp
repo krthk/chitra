@@ -2237,14 +2237,17 @@ private slots:
 
         QByteArray out, err;
         const auto run = [&](const QStringList &args, const QByteArray &input = {}) {
+            // (offscreen and without a bus, so that `show` can't reach the desktop whatever it does)
             QProcess process;
             QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
             env.insert("HOME", home.path());
             env.insert("XDG_DATA_HOME", home.filePath("data"));
             env.insert("XDG_CACHE_HOME", home.filePath("cache"));
             env.insert("XDG_CONFIG_HOME", home.filePath("config"));
-            for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM"})
+            for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY"})
                 env.remove(QLatin1String(name));
+            env.insert("QT_QPA_PLATFORM", "offscreen");
+            env.insert("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + home.filePath("no-bus"));
             process.setProcessEnvironment(env);
             process.start(QCoreApplication::applicationDirPath() + "/chitra", args);
             process.write(input);
@@ -2332,6 +2335,74 @@ private slots:
 
         QCOMPARE(snapshot(), before);
         QCOMPARE(QFileInfo(dbPath + "-wal").size(), 0);
+
+        // A HEIC that iCloud served as the display JPEG is named for what it is, and a "%1" in
+        // a filename is only text.
+        QVERIFY(write(cacheDir + "/display/a2.jpg", QByteArray("\0\0\0\x18" "ftypheic\0\0\0\0", 16)));
+        QVERIFY(execSql(dbPath, "UPDATE masters SET filename = 'IMG%1%3.jpg' WHERE master_id IN ('m-east', 'm-west');"));
+        QCOMPARE(run({"export", "a2", "east", "west", "--to", to, "--json"}), 0);
+        QCOMPARE(exported(), (QStringList{"a2 medium 20240501-130000_IMG_2.heic", "east thumb undated_IMG%1%3.jpg",
+                                          "west thumb undated_IMG%1%3_2.jpg"}));
+
+        // A copy that fails (the cached "file" is a folder) leaves the link it would replace.
+        const QString link = to + "/20240501-130000_IMG_2.jpg";
+        QVERIFY(QFile::remove(cacheDir + "/display/a2.jpg") && QDir().mkpath(cacheDir + "/display/a2.jpg"));
+        QVERIFY(QFile::remove(link) && QFile::link(home.filePath("target.jpg"), link));
+        QCOMPARE(run({"export", "a2", "--to", to, "--size", "medium", "--force", "--json"}), 3);
+        QCOMPARE(QFileInfo(link).symLinkTarget(), home.filePath("target.jpg"));
+        QCOMPARE(read(home.filePath("target.jpg")), QByteArray("linked"));
+        QCOMPARE(QDir(to).entryList({".chitra*"}, QDir::Files | QDir::Hidden), QStringList());
+
+        // Another version that sync cached where iCloud lists no original isn't passed off as one,
+        // and a photo whose deletion waits for the user's review doesn't leave the app.
+        QVERIFY(execSql(dbPath, "UPDATE masters SET original_checksum = '' WHERE master_id = 'm-a1';"
+                                "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('icloud|a1', 'original', 'originals/a1.heic');"
+                                "INSERT INTO pending_deletions (source_id, asset_id, held) VALUES ('icloud', 'a4', 1);"));
+        QCOMPARE(run({"export", "a1", "a4", "--to", to, "--size", "original", "--json"}), 3);
+        QCOMPARE(exported(), QStringList());
+        QVERIFY2(out.contains("lists no original"), out.constData());
+        QCOMPARE(json().value("not_found").toArray(), QJsonArray{"a4"});
+        // ...and `info` doesn't call it the original either.
+        QCOMPARE(run({"info", "a1", "--json"}), 0);
+        const QJsonObject files = json().value("assets").toArray().first().toObject().value("files").toObject();
+        QVERIFY(files.contains("original") && files.value("original").isNull());
+        QVERIFY(files.value("thumb").isString());
+    }
+
+    // Any program can send these over the bus, without the checks `chitra show` and `export` make.
+    void externalRequestsCantReachHiddenPhotos() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(writeCliCatalog(dir.filePath("data")));
+        QVERIFY(execSql(dir.filePath("data/catalog.db"),
+                        "INSERT INTO pending_deletions (source_id, asset_id, held) VALUES ('icloud', 'a3', 1);"));
+        FakeFilePicker picker;
+        chitra::Backend backend(backendOptions(dir), &picker);
+        chitra::SingleInstance instance; // not on the bus
+        backend.serve(&instance);
+        QStringList answers;
+        const auto answer = [&](const QString &error) { answers << error; };
+        for (const char *key : {"icloud|hidden", "icloud|deleted", "icloud|a3", "icloud|nope", "upload|u1", "icloud_shared|a1"}) {
+            const QString text = QLatin1String(key);
+            instance.handleOpen({chitra::showUri(text)}, {});
+            QVERIFY2(!backend.viewerOpen(), key);
+            answers.clear();
+            emit instance.downloadRequested(text.section('|', 0, 0), text.section('|', 1), "original", ":1.9", answer);
+            QCOMPARE(answers, QStringList{text.startsWith("upload") ? "not something Chitra can download" : "no such photo"});
+        }
+        // The same requests for photos the user can see: shown, and refused only for being offline.
+        for (const char *key : {"icloud|a1", "icloud_shared|s1"}) {
+            const QString text = QLatin1String(key);
+            instance.handleOpen({chitra::showUri(text)}, {});
+            QCOMPARE(backend.viewerAsset().value("compositeKey").toString(), text);
+            answers.clear();
+            emit instance.downloadRequested(text.section('|', 0, 0), text.section('|', 1), "original", ":1.9", answer);
+            QCOMPARE(answers, QStringList{"Chitra is offline or signed out of iCloud"});
+        }
+        // The app's own views still open them.
+        backend.closeViewer();
+        backend.openViewerForKeys({"icloud|deleted"});
+        QVERIFY(backend.viewerOpen());
     }
 
     // `chitra export` waits for a thumbnail the grid also asked for: leaving the grid cancels
@@ -2366,7 +2437,7 @@ private slots:
                        "    cmd = msg.get('cmd')\n"
                        "    if cmd in ('fetch_assets', 'cancel_fetches'):\n"
                        "        with open('" + log.toUtf8() + "', 'a') as f:\n"
-                       "            f.write(' '.join([cmd, msg['tier']] + sorted(msg['asset_ids'])) + '\\n')\n"
+                       "            f.write(' '.join([cmd, msg['tier']] + sorted(msg['asset_ids']) + [p for p in [msg.get('priority')] if p == 'export']) + '\\n')\n"
                        "    if cmd == 'hello':\n"
                        "        print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True}), flush=True)\n"
                        "    elif cmd == 'auth_resume':\n"
@@ -2392,12 +2463,22 @@ private slots:
         backend.prioritizeViewport(0, backend.rowModel()->rowCount() - 1);
         QTRY_VERIFY2(logged().contains("fetch_assets thumb one two"), qPrintable(logged().join(", ")));
         QStringList answers;
-        emit instance.downloadRequested("icloud", "one", "thumb", [&](const QString &error) { answers << error; });
-        emit instance.downloadRequested("icloud", "one", "preview", [&](const QString &error) { answers << error; });
+        emit instance.downloadRequested("icloud", "one", "thumb", ":1.9", [&](const QString &error) { answers << error; });
+        emit instance.downloadRequested("icloud", "one", "preview", ":1.9", [&](const QString &error) { answers << error; });
         QCOMPARE(answers, QStringList{"not something Chitra can download"});
         backend.openViewer(0);
         QTRY_VERIFY2(logged().contains("cancel_fetches thumb two"), qPrintable(logged().join(", ")));
         QVERIFY2(!logged().contains("cancel_fetches thumb one two"), qPrintable(logged().join(", ")));
+        QVERIFY2(logged().contains("fetch_assets thumb one export"), qPrintable(logged().join(", ")));
+
+        // Once the export is gone (stopped, or timed out), it holds nothing back.
+        backend.closeViewer();
+        backend.prioritizeViewport(0, backend.rowModel()->rowCount() - 1);
+        QTRY_COMPARE(logged().count("fetch_assets thumb one two"), 2);
+        emit instance.callerGone(":1.8");
+        emit instance.callerGone(":1.9");
+        backend.openViewer(0);
+        QTRY_VERIFY2(logged().contains("cancel_fetches thumb one two"), qPrintable(logged().join(", ")));
         QCOMPARE(answers.size(), 1);
     }
 
@@ -5120,7 +5201,7 @@ private slots:
             QHash<QString, QString> files;
             for (const char *sub : {"sub1", "sub2"}) {
                 chitra::LightAsset a = lightAsset(sub, 20261209, 1765000000000LL);
-                a.filename = QStringLiteral("IMG_0001.png");
+                a.filename = QStringLiteral("IMG%1%3.png"); // no place markers
                 files.insert(a.assetId, dir.filePath(QStringLiteral("photos/%1/IMG_0001.png").arg(sub)));
                 assets << a;
             }
@@ -5136,12 +5217,12 @@ private slots:
         picker.nextDirectory = dir.filePath("exports");
         backend.exportCurrentOrSelected();
 
-        QTRY_VERIFY(QFileInfo::exists(dir.filePath("exports/IMG_0001.png"))
-                    && QFileInfo::exists(dir.filePath("exports/IMG_0001_1.png")));
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("exports/IMG%1%3.png"))
+                    && QFileInfo::exists(dir.filePath("exports/IMG%1%3_1.png")));
         QTRY_COMPARE(QDir(dir.filePath("exports")).entryList(QDir::Files).size(), 2);
         const QStringList exported = QDir(dir.filePath("exports")).entryList(QDir::Files);
-        QVERIFY(exported.contains("IMG_0001.png"));
-        QVERIFY(exported.contains("IMG_0001_1.png"));
+        QVERIFY(exported.contains("IMG%1%3.png"));
+        QVERIFY(exported.contains("IMG%1%3_1.png"));
     }
 
     void backendSanitizesPathTraversalExportFilenames() {
@@ -5466,6 +5547,8 @@ private slots:
         QCOMPARE(uniqueName("IMG_1.jpg", claimed), QString("IMG_1.jpg"));
         QCOMPARE(uniqueName("IMG_1.jpg", claimed), QString("IMG_1_1.jpg"));
         QCOMPARE(uniqueName("IMG_1.jpg", claimed), QString("IMG_1_2.jpg"));
+        QCOMPARE(uniqueName("IMG%1%3.jpg", claimed), QString("IMG%1%3.jpg"));
+        QCOMPARE(uniqueName("IMG%1%3.jpg", claimed), QString("IMG%1%3_1.jpg"));
 
         // iCloud sometimes serves the HEIC itself as the display rendition.
         const QString servedHeic = dir.filePath("served.jpg");
@@ -6879,7 +6962,7 @@ private slots:
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 11);
+            QCOMPARE(sent.first().value("protocol").toInt(), 12);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -6901,7 +6984,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 11);
+            QCOMPARE(sent.first().value("protocol").toInt(), 12);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -7284,7 +7367,7 @@ private slots:
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(backend.totalCount(), 30);
-            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 11);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 12);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
             QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library

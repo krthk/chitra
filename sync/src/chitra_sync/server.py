@@ -99,7 +99,7 @@ SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 11
+PROTOCOL_VERSION = 12
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
@@ -140,6 +140,7 @@ PRIO_VIEWER_OR_EXPORT = 0
 PRIO_VIEWPORT_THUMB = 1
 PRIO_EAGER_NEWEST = 2
 PRIO_BACKGROUND = 3
+PRIO_EXPORT = 4  # `chitra export`: like the read-ahead, but behind it and never dropped
 # Tiers served by the viewer's own workers.
 VIEWER_TIERS = ("display", "original", "video")
 # Display downloads the viewer's read-ahead may have waiting or running at once. It never
@@ -814,7 +815,9 @@ def _cache_plan_for_info(asset_id: str, tier: str, info: dict[str, Any]) -> tupl
     else:
         cache_key = str(info.get("original_checksum") or f"{source_id}|{asset_id}")
         ext = Path(filename).suffix.lstrip(".") or ("mov" if is_video else "heic")
-        candidate_versions = ("original", "alternative", "medium")
+        # A failed download of the original never stores another version under its checksum:
+        # `chitra export` takes that entry as proof that the file is the original.
+        candidate_versions = ("original",) if info.get("original_checksum") else ("original", "alternative", "medium")
 
     return cache_key, ext, candidate_versions
 
@@ -1391,6 +1394,13 @@ class SyncServer:
             priority = str(msg.get("priority") or "normal")
             if priority == "high":
                 prio = PRIO_VIEWER_OR_EXPORT if tier in VIEWER_TIERS else PRIO_VIEWPORT_THUMB
+            elif priority == "export":
+                if tier not in VIEWER_TIERS:
+                    # Behind the thumbnails on screen, ahead of any backlog that isn't.
+                    self._queue_fetches(tier=tier, asset_ids=asset_ids, priority=PRIO_EAGER_NEWEST,
+                                        order_ms={aid: 1 << 62 for aid in asset_ids})
+                    return
+                prio = PRIO_EXPORT
             else:
                 # Background thumbnails, and the viewer's neighbours read ahead (F1.2).
                 prio = PRIO_BACKGROUND
@@ -4142,7 +4152,7 @@ class SyncServer:
                 if st is None:
                     if (
                         tier == "display"
-                        and priority >= PRIO_BACKGROUND
+                        and priority == PRIO_BACKGROUND
                         and self._read_ahead_downloads_locked() >= READ_AHEAD_DOWNLOADS
                     ):
                         continue
@@ -4150,7 +4160,7 @@ class SyncServer:
                     self._fetch_state[key] = st
                     heapq.heappush(target_heap, (priority, order, next(self._dl_seq), aid, tier, st.gen))
                 elif st.active:
-                    if st.cancelled and priority >= PRIO_EAGER_NEWEST and tier in VIEWER_TIERS:
+                    if st.cancelled and PRIO_EAGER_NEWEST <= priority < PRIO_EXPORT and tier in VIEWER_TIERS:
                         # The viewer read ahead a photo it just left: let the worker abandon
                         # it rather than hold it for a guess, so the next step finds it free.
                         continue
@@ -4184,7 +4194,7 @@ class SyncServer:
         return sum(
             1
             for (_, tier), st in self._fetch_state.items()
-            if tier == "display" and st.prio >= PRIO_BACKGROUND and not st.cancelled
+            if tier == "display" and st.prio == PRIO_BACKGROUND and not st.cancelled
         )
 
     def _cancel_fetches(self, *, tier: str, asset_ids: list[str]) -> None:
@@ -4234,8 +4244,8 @@ class SyncServer:
                     and not head_state.active and head_state.gen == head[5]
                     and sum(st.active for (_, tier), st in self._fetch_state.items() if tier in VIEWER_TIERS)
                     >= max(1, VIEWER_DOWNLOAD_WORKERS - 1)):
-                # Read-ahead never takes the last free viewer worker: the photo the user
-                # steps to always finds one.
+                # Read-ahead and `chitra export` never take the last free viewer worker: the
+                # photo the user steps to always finds one.
                 return None
             _prio, _order, _seq, aid, tier, gen = heapq.heappop(heap)
             st = self._fetch_state.get((aid, tier))

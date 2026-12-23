@@ -698,6 +698,8 @@ CachedFile Catalog::find(const QString &id, const QVector<CacheTier> &tiers, QSt
         row.check(error);
         return file;
     }
+    if (!m_db->mayLeaveApp(row.text(0), id))
+        return file;
     file.source = row.text(0);
     file.filename = row.text(1);
     file.captureEpochMs = row.integer(2);
@@ -708,9 +710,14 @@ CachedFile Catalog::find(const QString &id, const QVector<CacheTier> &tiers, QSt
     asset.editedChecksum = row.text(4);
     asset.thumbChecksum = row.text(5);
     asset.originalChecksum = row.text(6);
+    file.hasOriginal = !asset.originalChecksum.isEmpty();
     QString cacheError;
     for (const CacheTier tier : tiers) {
-        file.path = cachedPath(asset, tier, &cacheError);
+        // Without an original in iCloud, sync caches the next best version in its place, under
+        // the photo's own key. Only an entry under the original's checksum is the original.
+        file.path = tier == CacheTier::Original
+            ? CacheManager::findPath(*m_db, m_cacheDir, asset.originalChecksum, tier, &cacheError)
+            : cachedPath(asset, tier, &cacheError);
         file.tier = tier;
         if (!file.path.isEmpty() || !cacheError.isEmpty())
             break;
@@ -755,7 +762,10 @@ QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) 
         QJsonObject files;
         QString cacheError;
         const auto addFile = [&](const char *name, CacheTier tier) {
-            const QString path = cachedPath(asset, tier, &cacheError);
+            // As in find(): only an entry under the original's checksum is the original.
+            const QString path = tier == CacheTier::Original
+                ? CacheManager::findPath(*m_db, m_cacheDir, asset.originalChecksum, tier, &cacheError)
+                : cachedPath(asset, tier, &cacheError);
             files.insert(QLatin1String(name), path.isEmpty() ? QJsonValue() : QJsonValue(path));
         };
         addFile("preview", CacheTier::Preview);

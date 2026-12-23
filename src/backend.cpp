@@ -2268,12 +2268,18 @@ void Backend::openViewerForKeys(const QStringList &compositeKeys, int startIndex
 void Backend::serve(SingleInstance *instance) {
     connect(instance, &SingleInstance::openRequested, this, &Backend::openUris);
     connect(instance, &SingleInstance::downloadRequested, this, &Backend::downloadForExport);
+    // Stopped or timed out: nobody waits for those downloads any more. They finish behind
+    // everything else, or go with the window's own cancellations.
+    connect(instance, &SingleInstance::callerGone, this, [this](const QString &caller) {
+        m_waitingDownloads.removeIf([&](const WaitingDownload &waiting) { return waiting.caller == caller; });
+    });
 }
 
 void Backend::openUris(const QStringList &uris) {
     for (const QString &uri : uris) {
         const QString key = showUriKey(uri);
-        if (key.isEmpty())
+        // Any program can send one, so `chitra show` having checked isn't enough.
+        if (!m_db.mayLeaveApp(key.section(QLatin1Char('|'), 0, 0), key.section(QLatin1Char('|'), 1)))
             continue;
         endSlideshow(); // someone asked for this photo, not the next one
         openViewerForKeys({key});
@@ -3786,7 +3792,7 @@ void Backend::failWaitingExports() {
 
 // The answers are for the command line, which is English only.
 void Backend::downloadForExport(const QString &sourceId, const QString &assetId, const QString &tierName,
-                                const DownloadAnswer &answer) {
+                                const QString &caller, const DownloadAnswer &answer) {
     static constexpr CacheTier kTiers[] = {CacheTier::Thumb, CacheTier::Display, CacheTier::Original};
     const auto tier = std::find_if(std::begin(kTiers), std::end(kTiers),
                                    [&](CacheTier t) { return cacheTierName(t) == tierName; });
@@ -3794,13 +3800,17 @@ void Backend::downloadForExport(const QString &sourceId, const QString &assetId,
         answer(QStringLiteral("not something Chitra can download"));
         return;
     }
+    if (!m_db.mayLeaveApp(sourceId, assetId)) {
+        answer(QStringLiteral("no such photo"));
+        return;
+    }
     // Signed out, the sidecar would hold it until the next sign-in.
     if (!canDownload() || !downloadCanArrive(*tier)) {
         answer(QStringLiteral("Chitra is offline or signed out of iCloud"));
         return;
     }
-    m_waitingDownloads.push_back({sourceId + QLatin1Char('|') + assetId, *tier, answer});
-    requestAssetFromSource(sourceId, assetId, *tier, true);
+    m_waitingDownloads.push_back({sourceId + QLatin1Char('|') + assetId, *tier, caller, answer});
+    m_icloudSource->requestForExport(assetId, *tier);
 }
 
 void Backend::answerDownloads(const QString &key, CacheTier tier, const QString &error) {
@@ -3905,8 +3915,8 @@ void Backend::performBatchExport(const QVector<LightAsset> &assets, const QStrin
         int counter = 1;
         while (QFileInfo::exists(destPath) || claimedPaths.contains(destPath) || m_exportDests.contains(destPath)) {
             const QString candidate = suffix.isEmpty()
-                ? QStringLiteral("%1_%2").arg(stem).arg(counter)
-                : QStringLiteral("%1_%2.%3").arg(stem).arg(counter).arg(suffix);
+                ? QStringLiteral("%1_%2").arg(stem, QString::number(counter))
+                : QStringLiteral("%1_%2.%3").arg(stem, QString::number(counter), suffix);
             destPath = targetDir.filePath(candidate);
             ++counter;
         }
@@ -4830,6 +4840,8 @@ void Backend::restoreNav(const NavEntry &target, const NavEntry &leaving) {
         // The photo shows at once; it joins its grid (←/→) when that grid has loaded.
         if (p.viewer.isValid())
             showViewerAssets({target.viewerAssets.at(target.viewerIndex)}, 0, true);
+        else if (target.viewerOpen()) // a list of its own, as `chitra show` opens
+            showViewerAssets(target.viewerAssets, target.viewerIndex, false);
         return;
     }
     if (leaving.viewerInGrid && leaving.viewerOpen() && !target.viewerOpen()) {
@@ -4840,6 +4852,8 @@ void Backend::restoreNav(const NavEntry &target, const NavEntry &leaving) {
     closeViewer();
     m_navPending = p;
     resolveNavPending(m_snapshotComplete);
+    if (target.viewerOpen() && !target.viewerInGrid)
+        showViewerAssets(target.viewerAssets, target.viewerIndex, false);
 }
 
 void Backend::resolveNavPending(bool loadDone) {

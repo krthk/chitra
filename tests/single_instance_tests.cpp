@@ -70,6 +70,7 @@ class SingleInstanceTests : public QObject {
             a.sourceId = "icloud";
             a.assetId = QLatin1String(id);
             a.filename = QStringLiteral("IMG.HEIC");
+            a.originalChecksum = QStringLiteral("cs-") + QLatin1String(id);
             a.captureEpochMs = 1783641600000LL + assets.size() * 1000;
             a.localDay = 20260710;
             a.width = 400;
@@ -102,7 +103,7 @@ class SingleInstanceTests : public QObject {
                              "                os.makedirs(os.path.join(cache, 'originals'), exist_ok=True)\n"
                              "                with open(os.path.join(cache, 'originals', 'ok.heic'), 'wb') as f:\n"
                              "                    f.write(b'downloaded original')\n"
-                             "                emit(event='asset_ready', cache_key='icloud|ok', rel_path='originals/ok.heic', **asset)\n"
+                             "                emit(event='asset_ready', cache_key='cs-ok', rel_path='originals/ok.heic', **asset)\n"
                              "            elif aid == 'bad':\n"
                              "                emit(event='asset_failed', reason='record gone', **asset)\n"
                              "    elif cmd == 'shutdown':\n"
@@ -113,6 +114,12 @@ class SingleInstanceTests : public QObject {
 
     static std::unique_ptr<QProcess> chitraCli(const QStringList &args) {
         auto process = std::make_unique<QProcess>();
+        // `show` can start the app: never on the desktop, even when this test is run by hand.
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("QT_QPA_PLATFORM", "offscreen");
+        env.remove("DISPLAY");
+        env.remove("WAYLAND_DISPLAY");
+        process->setProcessEnvironment(env);
         process->start(QCoreApplication::applicationDirPath() + "/chitra", args);
         return process;
     }
@@ -131,6 +138,8 @@ private slots:
     void initTestCase() {
         if (!QDBusConnection::sessionBus().isConnected())
             QSKIP("no session bus (run under dbus-run-session)");
+        if (!qEnvironmentVariableIsSet("CHITRA_TEST_PRIVATE_BUS"))
+            QSKIP("not on a private session bus (run it with ctest)");
         QVERIFY(m_dataHome.isValid());
         // Children inherit this: all of them name the same catalog, apart from any real one.
         qputenv("XDG_DATA_HOME", m_dataHome.path().toUtf8());
@@ -258,6 +267,8 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QStringLiteral("authenticated"), 15000);
 
         // One arrives, one fails, one never ends.
+        QSignalSpy requested(&running, &SingleInstance::downloadRequested);
+        QSignalSpy gone(&running, &SingleInstance::callerGone);
         auto process = chitraCli({"export", "slow", "bad", "ok", "--to", to, "--size", "original", "--timeout", "2",
                                   "--force", "--json"});
         QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);
@@ -271,6 +282,10 @@ private slots:
         QCOMPARE(fixtures::readFile(exported.value("file").toString()), QByteArray("downloaded original"));
         QCOMPARE(missing(result), (QStringList{"bad: record gone", "slow: timed out waiting for the download"}));
         QVERIFY2(progress.contains("2 of 3"), progress.constData());
+        // The app hears that the caller of "slow" gave up.
+        QTRY_COMPARE_WITH_TIMEOUT(gone.size(), 1, 15000);
+        QCOMPARE(gone.at(0).at(0).toString(), requested.at(0).at(3).toString());
+        QVERIFY(!gone.at(0).at(0).toString().isEmpty());
 
         // Signed out while a download is awaited: it ends, with the reason.
         process = chitraCli({"export", "slow", "--to", to, "--size", "original", "--json"});

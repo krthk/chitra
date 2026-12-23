@@ -1488,7 +1488,7 @@ for line in sys.stdin:
     with log.open('a') as out:
         out.write(cmd + (' remove' if msg.get('remove_library') else '') + '\n')
     if cmd == 'hello':
-        emit('hello', id=msg.get('id'), ok=True, protocol=11)
+        emit('hello', id=msg.get('id'), ok=True, protocol=12)
     elif cmd == 'auth_resume':
         auth('@STATE@', 'qa@example.com')
     elif cmd == 'sign_out' and msg.get('remove_library'):
@@ -8088,6 +8088,19 @@ for line in sys.stdin:
         QVERIFY(!ui.backend->slideshowRunning());
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(shows("red", QColor("#e8590c")));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+
+        // One request after another: back through each, also across a change of view.
+        instance.handleOpen({chitra::showUri("icloud|blue")}, {});
+        instance.handleOpen({chitra::showUri("icloud_shared|shared")}, {});
+        QTRY_VERIFY(shows("shared", QColor("#2f9e44")));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(shows("blue", QColor("#1971c2")));
+        ui.backend->setView("favorites");
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        ui.backend->goBack();
+        QTRY_VERIFY(shows("blue", QColor("#1971c2")));
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!ui.backend->viewerOpen());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));

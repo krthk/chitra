@@ -688,6 +688,52 @@ class UploadQueueTests(unittest.TestCase):
         self.wait_until(lambda: "OPEN" in running, "the photo on screen to start")
         self.assertEqual(running, ["N1", "OPEN"])
 
+    def test_cli_exports_wait_behind_the_viewer(self):
+        gate, running = self.hold_downloads()
+        exports = [f"E{i}" for i in range(8)]
+        self.fetch(exports, tier="original", priority="export")
+        self.wait_until(lambda: len(running) == 1, "the first export to start")
+        self.assertFalse(self.server.onscreen_fetches_pending())  # nor do they hold uploads
+        # A photo opened meanwhile starts at once, and its neighbour comes before the other exports.
+        self.fetch(["N1"], tier="display", priority="normal")
+        self.fetch(["OPEN"], tier="display")
+        self.wait_until(lambda: "OPEN" in running, "the photo on screen to start")
+        self.assertEqual(len(running), 2)
+        gate.set()
+        self.wait_until(lambda: len(running) == 10, "the rest to download")
+        self.assertEqual(running[2], "N1")
+        self.assertEqual(sorted(running[:1] + running[3:]), exports)
+
+    def test_cli_exports_of_display_images_are_not_dropped_like_guesses(self):
+        gate, running = self.hold_downloads()
+        self.fetch(["A", "B", "C", "D"], tier="display", priority="export")
+        self.wait_until(lambda: len(running) == 1, "the first export to start")
+        self.fetch(["N1", "N2"], tier="display", priority="normal")  # nor do they use up the guesses
+        self.fetch(["E"], tier="display", priority="export")  # asked for while two guesses wait
+        gate.set()
+        self.wait_until(lambda: len(running) == 7, "all to download")
+        self.assertEqual(sorted(running), ["A", "B", "C", "D", "E", "N1", "N2"])
+
+    def test_cli_exports_a_download_the_viewer_just_cancelled(self):
+        gate, running = self.hold_downloads()
+        self.fetch(["X"], tier="original")
+        self.wait_until(lambda: running == ["X"], "the download to start")
+        self.server.handle_command({"cmd": "cancel_fetches", "tier": "original", "asset_ids": ["X"]})
+        self.fetch(["X"], tier="original", priority="export")
+        gate.set()
+        self.wait_until(lambda: running == ["X", "X"], "it to download again")
+
+    def test_cli_export_thumbnails_wait_only_for_those_on_screen(self):
+        gate, running = self.hold_downloads()
+        self.fetch([f"B{i}" for i in range(6)])
+        self.wait_until(lambda: len(running) == 6, "the downloads to start")
+        self.fetch(["P1", "P2"], tier="thumb", priority="normal")
+        self.fetch(["E1"], tier="thumb", priority="export")
+        self.fetch(["V1"], tier="thumb")
+        with self.server._dl_cond:
+            order = [entry[3] for entry in sorted(self.server._dl_heap)]
+        self.assertEqual(order[:2], ["V1", "E1"])
+
     def test_stepping_onto_a_neighbour_being_read_ahead_holds_uploads(self):
         _gate, running = self.hold_downloads()
         self.fetch(["N1"], tier="display", priority="normal")

@@ -331,6 +331,14 @@ void ICloudSource::requestAssets(const QStringList &assetIds, CacheTier tier, bo
     });
 }
 
+void ICloudSource::requestForExport(const QString &assetId, CacheTier tier) {
+    sendCommand(QStringLiteral("fetch_assets"), {
+        {QStringLiteral("tier"), cacheTierName(tier)},
+        {QStringLiteral("asset_ids"), QJsonArray{assetId}},
+        {QStringLiteral("priority"), QStringLiteral("export")},
+    });
+}
+
 void ICloudSource::cancelAssetRequests(const QStringList &assetIds, CacheTier tier) {
     emit assetRequestsCancelled(assetIds, tier);
     if (m_process.state() == QProcess::NotRunning || assetIds.isEmpty())

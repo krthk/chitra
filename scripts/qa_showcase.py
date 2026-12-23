@@ -325,7 +325,7 @@ for line in sys.stdin:
     cmd = message.get("cmd")
     if cmd == "hello":
         can_write = message.get("icloud_writes") is True
-        emit({{"event": "hello", "id": message["id"], "protocol": 11, "ok": True}})
+        emit({{"event": "hello", "id": message["id"], "protocol": 12, "ok": True}})
         announce_held()
     elif cmd == "auth_resume":
         emit({{"event": "auth_state", "state": auth_state, "apple_id": "you@example.com"}})

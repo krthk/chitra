@@ -178,8 +178,8 @@ QString uniqueName(const QString &name, QSet<QString> &claimed) {
     const QString stem = stemOf(name);
     const QString suffix = fi.suffix();
     for (int n = 1; claimed.contains(candidate); ++n) {
-        candidate = suffix.isEmpty() ? QStringLiteral("%1_%2").arg(stem).arg(n)
-                                     : QStringLiteral("%1_%2.%3").arg(stem).arg(n).arg(suffix);
+        candidate = suffix.isEmpty() ? QStringLiteral("%1_%2").arg(stem, QString::number(n))
+                                     : QStringLiteral("%1_%2.%3").arg(stem, QString::number(n), suffix);
     }
     claimed.insert(candidate);
     return candidate;

@@ -632,6 +632,24 @@ std::optional<LightAsset> CatalogDb::getAsset(const QString &sourceId, const QSt
     return result;
 }
 
+bool CatalogDb::mayLeaveApp(const QString &sourceId, const QString &assetId) const {
+    QMutexLocker locker(&m_mutex);
+    sqlite3_stmt *stmt = nullptr;
+    if (!m_db || sqlite3_prepare_v2(m_db,
+                                    "SELECT 1 FROM assets a JOIN sources s ON s.source_id = a.source_id "
+                                    "WHERE a.source_id = ?1 AND a.asset_id = ?2 AND a.is_deleted = 0 AND a.is_hidden = 0 "
+                                    "AND s.kind IN ('icloud', 'icloud_shared') AND NOT EXISTS "
+                                    "(SELECT 1 FROM pending_deletions WHERE source_id = ?1 AND asset_id = ?2);",
+                                    -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    const QByteArray s = sourceId.toUtf8(), a = assetId.toUtf8();
+    sqlite3_bind_text(stmt, 1, s.constData(), s.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, a.constData(), a.size(), SQLITE_TRANSIENT);
+    const bool allowed = sqlite3_step(stmt) == SQLITE_ROW;
+    sqlite3_finalize(stmt);
+    return allowed;
+}
+
 QString CatalogDb::uploadPath(const QString &placeholderId) const {
     QMutexLocker locker(&m_mutex);
     bool ok = false;
