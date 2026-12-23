@@ -9479,19 +9479,25 @@ for line in sys.stdin:
             QVERIFY(from > 0);
             grid->setProperty("contentY", top ? gapY - 8 : gapY + 8 - grid->height());
             QTRY_VERIFY(!timer->property("running").toBool());
-            QTRY_VERIFY(!lastHighIds(from).isEmpty());
+            // The lookup for the previous position may still be under way, and its request can
+            // land after the marker: wait for the one that covers what is on screen now.
+            QStringList missed;
+            (void)QTest::qWaitFor([&] {
+                const QSet<QString> ids = lastHighIds(from);
+                missed.clear();
+                findItem(grid, [&](QQuickItem *i) {
+                    const QString key = i->property("compositeKey").toString();
+                    if (key.startsWith("icloud|") && inViewport(i, grid) && !ids.contains(key.mid(7)))
+                        missed << key;
+                    return false;
+                });
+                return missed.isEmpty();
+            });
+            QVERIFY2(missed.isEmpty(), qPrintable("on screen but not prioritized: " + missed.join(", ")));
             const QSet<QString> asked = lastHighIds(from);
             QVERIFY2(asked.size() <= perScreen, qPrintable(QStringLiteral("%1 probe in a gap: asked for %2 photos, a "
                                                                           "screen holds at most %3")
                                                                .arg(top ? "top" : "bottom").arg(asked.size()).arg(perScreen)));
-            QStringList missed;
-            findItem(grid, [&](QQuickItem *i) {
-                const QString key = i->property("compositeKey").toString();
-                if (key.startsWith("icloud|") && inViewport(i, grid) && !asked.contains(key.mid(7)))
-                    missed << key;
-                return false;
-            });
-            QVERIFY2(missed.isEmpty(), qPrintable("on screen but not prioritized: " + missed.join(", ")));
         }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
