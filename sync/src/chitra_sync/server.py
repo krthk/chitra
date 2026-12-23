@@ -3694,7 +3694,7 @@ class SyncServer:
 
                 if not more_coming:
                     _flush_relations(done=True)
-                    chg_all, covers_all = self.db.refresh_album_summaries("icloud")
+                    chg_all, covers_all = self.db.refresh_album_summaries("icloud", stopping=self._sync_stopping)
                     if chg_all > 0:
                         self._emit({"event": "albums_updated"})
                     if covers_all:
