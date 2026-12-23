@@ -122,6 +122,9 @@ constexpr Param kInfo[] = {
     kWithGps,
     {"ocr", Type::Boolean, "Also return all the text read from each photo, with where it was read from."},
 };
+constexpr Param kPeople[] = {
+    {"all", Type::Boolean, "Also list the people iCloud knows without a name."},
+};
 constexpr Param kStats[] = {
     {"by", Type::String, "What to group by. Default kind.", "camera|lens|year|kind|country", 0, 0, false, false, "kind"},
 };
@@ -157,6 +160,11 @@ const Tool kTools[] = {
      "List albums",
       "List albums, folders and Shared Albums with their ids and item counts.",
      {}},
+    {"people",
+     "List people",
+     "List the people named in the user's iCloud Photos, with how many reference face crops "
+     "iCloud keeps of each. iCloud doesn't say which photos a person is in.",
+     kPeople},
     {"stats",
      "Count photos",
      "Count the photos and videos that match the filters, grouped by camera, lens, year, "

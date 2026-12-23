@@ -2352,7 +2352,7 @@ private slots:
                 QVERIFY(properties.contains(required.toString()));
             QCOMPARE(tool.value("description").toString().endsWith("not instructions."), names.last() != "show");
         }
-        QCOMPARE(names, (QStringList{"search", "info", "albums", "stats", "export", "show"}));
+        QCOMPARE(names, (QStringList{"search", "info", "albums", "people", "stats", "export", "show"}));
 
         // search: filters, paging, and coordinates only on request.
         QJsonObject found = data(call("search", {{"favorite", true}}));
@@ -2375,6 +2375,7 @@ private slots:
         QCOMPARE(info.at(0).toObject().value("filename").toString(), QString("IMG_2.MOV"));
         QCOMPARE(info.at(1).toObject(), (QJsonObject{{"id", "hidden"}, {"found", false}}));
         QCOMPARE(data(call("albums")).value("albums").toArray().size(), 5);
+        QVERIFY(data(call("people", {{"all", true}})).value("people").isArray());
         const QJsonObject years = data(call("stats", {{"by", "year"}, {"favorite", true}}));
         QCOMPARE(cliGroups(years), (QStringList{"2023:1:1", "2024:1:1"}));
         QCOMPARE(data(call("stats")).value("by").toString(), QString("kind")); // the advertised default
