@@ -1,4 +1,5 @@
-"""The image index worker (#435) with the real model, over the CC0 pack. Not part of ctest:
+"""The image index worker (#435, #445) with the real models, over the CC0 pack and rendered text.
+Not part of ctest:
 
     CHITRA_INDEX_MODELS=build/index-models python -m unittest discover -s tests -p test_index_model.py -v
 
@@ -6,6 +7,7 @@ Downloads the model (755 MB) into that folder once, and through uv the runtime: 
 2.4 GB with an NVIDIA GPU. Needs uv. GPU tests skip themselves on a machine without one."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -42,6 +44,25 @@ LIKE = {
 }
 
 
+# Rendered by RENDER as a white page. The words to find later are in the middle of the text.
+PAGES = {
+    "receipt": "GREEN MARKET\n12 Harbour Street\nTomatoes 1.2 kg    3.48\nOlive oil 750 ml    8.95\nTOTAL    30.66\nThank you",
+    "letter": "Dear Marta,\nYour lease agreement will be renewed\nfor a further twelve months, starting\n"
+              "on the first of April.\nYours sincerely",
+    "sign": "Rue de Rivoli\nEXIT 24",
+}
+RENDER = """
+import json, sys
+from PIL import Image, ImageDraw, ImageFont
+for path, text in json.load(sys.stdin).items():
+    for size, name in ((2048, path + ".medium.jpg"), (480, path + ".thumb.jpg")):
+        image = Image.new("RGB", (1536, 2048), "white")
+        ImageDraw.Draw(image).multiline_text((120, 300), text, "black", ImageFont.load_default(56), spacing=40)
+        image.thumbnail((size, size))
+        image.save(name, quality=80)
+"""
+
+
 @unittest.skipUnless(MODELS, "set CHITRA_INDEX_MODELS to a folder for the model")
 class ModelTest(unittest.TestCase):
     def worker(self, library: Library, *argv: str) -> list:
@@ -73,6 +94,42 @@ class ModelTest(unittest.TestCase):
                     self.assertEqual(ids[0], photo)
                     self.assertIn(ids[1], expected)
             return done
+
+    def check_text(self, *flags: str) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            library = Library(Path(folder))
+            models = Path(MODELS).resolve()
+            models.mkdir(parents=True, exist_ok=True)
+            (library.data / "models").symlink_to(models)
+            subprocess.run(["uv", "run", "--isolated", "--no-project", "--with", "pillow==13.0.0", "python", "-c", RENDER],
+                           input=json.dumps({f"{folder}/{name}": text for name, text in PAGES.items()}), text=True, check=True)
+            for name in PAGES:
+                library.add(name, Path(folder, f"{name}.thumb.jpg").read_bytes())
+            for asset in cc0_assets()[:20]:
+                library.add(asset["id"], (ROOT / "fixtures/cc0" / asset["file"]).read_bytes())
+            words = {name: re.findall(r"\w+", text) for name, text in PAGES.items()}
+            for rendition in ("thumb", "medium"):
+                done = self.worker(library, "build", "--json-progress", *flags)[-1]["text"]
+                self.assertEqual((done["provider"], done["failed"], done["waiting"]), ("cpu" if flags else "cuda", 0, 0))
+                self.assertGreater(done["read"] if rendition == "medium" else done["skipped"], 2)
+                for page, [read] in ((name, self.worker(library, "text", "--json", name)[0]) for name in PAGES):
+                    with self.subTest(page=page, rendition=rendition):
+                        print(f"{done['provider']}  {page} from its {rendition}: {read['text']!r}")
+                        self.assertEqual(read["rendition"], rendition)
+                        self.assertEqual(re.findall(r"\w+", read["text"]), words[page])
+                for query, page in {"total harbour": "receipt", '"lease agreement"': "letter", "rivoli": "sign"}.items():
+                    with self.subTest(query=query, rendition=rendition):
+                        self.assertEqual([m["id"] for m in self.worker(library, "query", "--json", "--ocr", query)[0]], [page])
+                for name in PAGES:  # opened in the app since
+                    library.cache_image(f"icloud|{name}", "display", Path(folder, f"{name}.medium.jpg").read_bytes()) \
+                        if rendition == "thumb" else None
+
+    def test_text_on_the_cpu(self):
+        self.check_text("--cpu")
+
+    @unittest.skipIf(chitra_index.gpu_problem(), "no usable NVIDIA GPU")
+    def test_text_on_the_gpu(self):
+        self.check_text()
 
     def test_retrieval_on_the_cpu(self):
         self.assertEqual(self.check_retrieval("--cpu")["provider"], "cpu")

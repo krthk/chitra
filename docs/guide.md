@@ -195,8 +195,8 @@ to include them.
 
 | Command | What it prints |
 |---|---|
-| `chitra search [filters]` | Photos and videos, newest first: 50 at a time (`--limit`, up to 500; `--offset`), and how many match. `--text` and `--like` [search by what a photo shows](#search-by-what-a-photo-shows) |
-| `chitra info <id>...` | Everything known about each photo: albums, camera and exposure, keywords, view and share counts, `burst_flags` (iCloud's own burst bits), and the files cached on this computer (`preview`, the grid's 192-pixel image; `thumb`, `medium`, `original` and `video`) |
+| `chitra search [filters]` | Photos and videos, newest first: 50 at a time (`--limit`, up to 500; `--offset`), and how many match. `--text` and `--like` [search by what a photo shows](#search-by-what-a-photo-shows), `--ocr` [by the text in it](#search-by-the-text-in-photos) |
+| `chitra info <id>...` | Everything known about each photo: albums, camera and exposure, keywords, view and share counts, `burst_flags` (iCloud's own burst bits), and the files cached on this computer (`preview`, the grid's 192-pixel image; `thumb`, `medium`, `original` and `video`). `--ocr` adds [the text in it](#search-by-the-text-in-photos) |
 | `chitra albums` | Albums, folders and Shared Albums, with their ids and counts |
 | `chitra stats --by camera\|lens\|year\|kind\|country [filters]` | How many match per group, and how many of those are favorites |
 
@@ -249,14 +249,14 @@ $ chitra search --like AbC123 --kind photo
 ```
 
 It needs [uv](https://docs.astral.sh/uv/) (on Arch: `sudo pacman -S uv`). The first run
-downloads the model (755 MB) and the software that runs it: 160 MB, and with an NVIDIA GPU
+downloads the model (755 MB) and the software that runs it: 380 MB, and with an NVIDIA GPU
 (driver 580 or newer) another 2.4 GB. **Your photos and what you search for never leave
 this computer**, and Chitra never starts indexing by itself.
 
 | Command | What it does |
 |---|---|
-| `chitra index` | Indexes the photos that aren't yet, newest first, and drops hidden and deleted ones. Run it again after new photos arrive. `--limit <n>` stops after that many, `--cpu` leaves the GPU alone |
-| `chitra index status` | Shows how many are indexed and left, and whether it would use the GPU or the CPU |
+| `chitra index` | Indexes the photos that aren't yet, newest first, drops hidden and deleted ones, then [reads text](#search-by-the-text-in-photos). Run it again after new photos arrive. `--limit <n>` stops each of the two after that many, `--cpu` leaves the GPU alone |
+| `chitra index status` | Shows how many are indexed and left, how many had their text read, and whether it would use the GPU or the CPU |
 
 It works from the thumbnails Chitra has already downloaded, and a video counts as its still
 picture. A processor alone manages 13 to 19 photos a second, so 10,000 take 9 to 13
@@ -277,9 +277,37 @@ takes about 1.7 kB per photo.
 With `--json`, `search` adds `"order": "content"`, `total_capped` and each photo's `score`;
 `chitra index --json` prints one JSON object per line as it goes. `chitra index` exits with
 0 when done, 1 when it can't start, 130 when stopped, and otherwise with
-[the worker's code](architecture.md#image-index-435).
+[the worker's code](architecture.md#image-index-435-445).
 
-To remove it all, delete `index.db` (and `index.db-wal`, `index.db-shm`, `index.lock` if
+### Search by the text in photos
+
+`chitra index` also reads the text in screenshots, receipts, signs and documents, so `search`
+can find them by it:
+
+```console
+$ chitra search --ocr "boarding gate"
+$ chitra search --ocr '"green market" total' --from 2024-01-01
+$ chitra search --ocr invoice --text "a photo of a printed letter" --json
+$ chitra info AbC123 --ocr
+```
+
+- **All words must be there**, in any order and case, with or without accents. Each matches
+  the start of a word (`invoice` finds "invoices"); words in double quotes must stand
+  together exactly.
+- **Newest first**, or best match first together with `--text` or `--like`. All filters work.
+  Each photo comes with the text around the match (`ocr` in the JSON), and `chitra info <id>
+  --ocr` prints all of it (`ocr`, `ocr_state`, `ocr_read_from`).
+- **Not every photo is read**: only screenshots and photos that look like they hold text. A few
+  words in the background of an ordinary photo are often missed.
+- **Small print needs the medium size.** Chitra reads the medium-sized image if you have opened
+  the photo, and its thumbnail otherwise, where letters lower than about a hundredth of the
+  picture blur. After you open more photos, `chitra index` reads those again.
+- It reads Latin alphabets, Chinese and Japanese, but not Cyrillic, Korean, Arabic or Thai. In
+  Chinese and Japanese, only the beginning of a run of text can be searched for.
+
+An RTX 4060 Ti reads 5 to 10 photos with text a second, a processor alone about 2.
+
+To remove the index, delete `index.db` (and `index.db-wal`, `index.db-shm`, `index.lock` if
 they are there) and the `models` folder from `~/.local/share/chitra`. `uv cache clean`
 removes the software, along with everything else uv has cached. A search never downloads
 anything, so after that it fails until `chitra index` has installed the software again.

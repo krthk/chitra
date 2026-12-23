@@ -1,4 +1,5 @@
-// `chitra index`, and the image index's side of `chitra search --text` and `--like` (#435).
+// `chitra index`, and the image index's side of `chitra search --text`, `--like` and `--ocr`,
+// and of `chitra info --ocr` (#435, #445).
 // The work is done by share/index/chitra_index.py, one process per command; its contract is
 // in docs/architecture.md, "Image index". Nothing else in Chitra starts it.
 
@@ -85,6 +86,8 @@ QString errorText(const QJsonObject &error) {
     const QString message = error.value(QStringLiteral("message")).toString();
     if (code == QLatin1String("index_missing") || code == QLatin1String("model_missing"))
         return QStringLiteral("there is no image index yet: run `chitra index` first");
+    if (code == QLatin1String("ocr_missing"))
+        return QStringLiteral("the text in your photos hasn't been read yet: run `chitra index` first");
     if (code == QLatin1String("index_mismatch"))
         return QStringLiteral("the image index is from another version of Chitra: run `chitra index` to rebuild it");
     if (code == QLatin1String("not_indexed"))
@@ -137,7 +140,10 @@ public:
         } else if (kind == QLatin1String("warning")) {
             line(e.value(QStringLiteral("message")).toString());
         } else if (kind == QLatin1String("start")) {
-            line(QStringLiteral("Indexing %1 photos on the %2").arg(number(e, "total"), processor(e)));
+            line((e.value(QStringLiteral("stage")).toString() == QLatin1String("text")
+                      ? QStringLiteral("Reading the text in %1 photos on the %2")
+                      : QStringLiteral("Indexing %1 photos on the %2"))
+                     .arg(number(e, "total"), processor(e)));
         } else if (kind == QLatin1String("progress")) {
             update(QStringLiteral("%1 of %2 on the %3, %4 a second%5")
                        .arg(number(e, "done"), number(e, "total"), processor(e))
@@ -158,6 +164,15 @@ public:
                          .arg(number(e, "skipped_no_image")));
             if (e.value(QStringLiteral("pending")).toInteger() > 0)
                 line(QStringLiteral("%1 are left to index").arg(number(e, "pending")));
+            const QJsonObject text = e.value(QStringLiteral("text")).toObject();
+            if (!text.value(QStringLiteral("provider")).isNull() && !text.isEmpty())
+                line(QStringLiteral("Read the text in %1 photos in %2 s")
+                         .arg(number(text, "read"))
+                         .arg(text.value(QStringLiteral("seconds")).toDouble(), 0, 'f', 0));
+            if (text.value(QStringLiteral("failed")).toInteger() > 0)
+                line(QStringLiteral("The text in %1 could not be read").arg(number(text, "failed")));
+            if (text.value(QStringLiteral("waiting")).toInteger() > 0)
+                line(QStringLiteral("%1 are left to read").arg(number(text, "waiting")));
         }
         std::fflush(stdout);
     }
@@ -197,6 +212,10 @@ void printStatus(const QJsonObject &s) {
                                                             QLocale::DataSizeSIFormat)));
     out(QStringLiteral("To index:  %1").arg(number(s, "pending")));
     out(QStringLiteral("No image:  %1 (their thumbnails aren't on this computer yet)").arg(number(s, "no_image")));
+    const QJsonObject text = s.value(QStringLiteral("text")).toObject();
+    out(QStringLiteral("Text:      read in %1 (%2 from a thumbnail only), %3 waiting, %4 unlikely to hold any, %5 unreadable")
+            .arg(number(text, "read"), number(text, "thumbnail_only"), number(text, "waiting"), number(text, "skipped"),
+                 number(text, "failed")));
     out(QStringLiteral("Model:     %1, %2").arg(clean(s.value(QStringLiteral("model")).toString()),
             s.value(QStringLiteral("model_downloaded")).toBool() ? QStringLiteral("downloaded")
                                                                  : QStringLiteral("not downloaded (755 MB)")));
@@ -229,14 +248,15 @@ int runIndex(const QStringList &args) {
             "Usage: chitra index [build] [--cpu] [--limit N] [--json]\n"
             "       chitra index status [--json]\n"
             "\n"
-            "Indexes what your photos show, for `chitra search --text` and `--like`. Run it again to\n"
-            "add new photos; Ctrl+C stops it and keeps what is done. Photos never leave this computer.\n"
+            "Indexes what your photos show, for `chitra search --text` and `--like`, then reads the\n"
+            "text in screenshots and in photos that look like they hold some, for `--ocr`. Run it again\n"
+            "to add new photos; Ctrl+C stops it and keeps what is done. Photos never leave this computer.\n"
             "\n"
-            "The first run downloads the model (755 MB) and what runs it (160 MB, and 2.4 GB more\n"
+            "The first run downloads the model (755 MB) and what runs it (380 MB, and 2.4 GB more\n"
             "with an NVIDIA GPU). It needs uv.\n"
             "\n"
             "  --cpu      Don't use the GPU\n"
-            "  --limit    Index at most this many photos, newest first\n"
+            "  --limit    Index at most this many photos, and read the text in as many, newest first\n"
             "  --json     One JSON object per line as it goes"));
         return 0;
     }
@@ -304,7 +324,7 @@ int runIndex(const QStringList &args) {
     return worker.exitCode();
 }
 
-QByteArray queryIndex(const QString &what, int top, QString *error) {
+QByteArray askIndex(const QStringList &arguments, QString *error) {
     // Nothing to ask without an index, and starting the worker could make uv fetch its
     // runtime: a search, an agent's included, never downloads anything.
     if (!QFileInfo::exists(QDir(chitra::Backend::defaultOptions().dataDir).filePath(QStringLiteral("index.db")))) {
@@ -312,8 +332,7 @@ QByteArray queryIndex(const QString &what, int top, QString *error) {
         return {};
     }
     QProcess worker;
-    if (!startWorker(worker, {QStringLiteral("query"), what, QStringLiteral("--top"), QString::number(top),
-                              QStringLiteral("--json")}, error, /*offline=*/true))
+    if (!startWorker(worker, arguments + QStringList{QStringLiteral("--json")}, error, /*offline=*/true))
         return {};
     worker.waitForFinished(-1);
     const QByteArray result = worker.readAllStandardOutput();

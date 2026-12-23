@@ -526,9 +526,12 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, const Rank
     Statement matches(m_db->handle(),
                       QStringLiteral("WITH ranked AS MATERIALIZED (SELECT key AS rank, "
                                      "json_extract(value, '$.source') AS source_id, json_extract(value, '$.id') AS asset_id, "
-                                     "json_extract(value, '$.score') AS score FROM json_each(?)) "
-                                     "SELECT a.rowid, r.score FROM %1 WHERE %2 ORDER BY r.rank")
-                          .arg(scope.from, where),
+                                     "json_extract(value, '$.score') AS score, json_extract(value, '$.ocr') AS ocr "
+                                     "FROM json_each(?)) "
+                                     "SELECT a.rowid, r.score, r.ocr FROM %1 WHERE %2 ORDER BY %3")
+                          .arg(scope.from, where,
+                               ranking.byDate ? QStringLiteral("a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC")
+                                              : QStringLiteral("r.rank")),
                       values);
     qint64 total = 0;
     QJsonArray assets;
@@ -543,7 +546,10 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, const Rank
             return {};
         }
         QJsonObject asset = assetJson(row, basemap(), *m_regions, page.withGps);
-        asset.insert(QStringLiteral("score"), matches.real(1));
+        if (!ranking.byDate)
+            asset.insert(QStringLiteral("score"), matches.real(1));
+        if (!matches.isNull(2))
+            asset.insert(QStringLiteral("ocr"), matches.text(2));
         assets << asset;
     }
     if (!matches.check(error))
@@ -556,7 +562,7 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, const Rank
         && (!ranking.minScore || end.real(1) >= *ranking.minScore);
 
     QJsonObject out{
-        {QStringLiteral("order"), QStringLiteral("content")},
+        {QStringLiteral("order"), ranking.byDate ? QStringLiteral("date") : QStringLiteral("content")},
         {QStringLiteral("total"), total},
         {QStringLiteral("total_capped"), capped},
         {QStringLiteral("limit"), page.limit},

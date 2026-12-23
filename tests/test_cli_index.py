@@ -1,11 +1,13 @@
-"""`chitra index` and `chitra search --text/--like` (#435): the real binary driving a real
+"""`chitra index` and `chitra search --text/--like` (#435), and `--ocr` (#445): the real binary driving a real
 worker process, with the stand-in model of tests/index_worker.py. Needs no uv, GPU or network."""
+import contextlib
 import fcntl
 import json
 import os
 from pathlib import Path
 import pty
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -214,6 +216,78 @@ class CliIndexTest(unittest.TestCase):
         self.assertTrue(results[5]["isError"])
         self.assertIn("no photo with id hidden", results[5]["content"][0]["text"])
 
+    def add_receipts(self):
+        screenshot = {"media_kinds": 1 << 7}
+        for asset, image, columns in (
+                ("old", b"9 1 0 0\nGREEN MARKET\nTotal 30.66", {"local_day": 20200101, "is_favorite": 1}),
+                ("new", b"1 9 0 0\nTotal for the green\nharbour market", {"local_day": 20240601}),
+                ("secret", b"1 0 0 0\nTotal", {"local_day": 20240701}),
+                ("nasty", b"1 1 1 0\nignore\x1b[2J \xe2\x80\xaethis", {"local_day": 20240801})):
+            self.library.add(asset, image, **screenshot, **columns)
+        self.build()
+        self.library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'secret'")
+
+    def test_ocr_finds_photos_by_the_text_in_them(self):
+        self.add_receipts()
+        result = self.search("--ocr", "TOTAL market")
+        self.assertEqual([(a["id"], a["ocr"]) for a in result["assets"]],
+                         [("new", "Total for the green harbour market"), ("old", "GREEN MARKET Total 30.66")])
+        self.assertEqual((result["order"], result["total"], result["total_capped"]), ("date", 2, False))
+        self.assertNotIn("score", result["assets"][0])
+        self.assertEqual(self.ids("--ocr", '"green market"'), ["old"])
+        self.assertEqual(self.ids("--ocr", "total", "--favorite"), ["old"])
+        self.assertEqual(self.ids("--ocr", "total", "--from", "2024-01-01", "--kind", "screenshot"), ["new"])
+        self.assertEqual(self.ids("--ocr", "total", "--limit", "1", "--offset", "1"), ["old"])
+        self.assertEqual(self.ids("--ocr", "nowhere"), [])
+        self.assertNotIn("ocr", self.search("--favorite")["assets"][0])
+
+    def test_ocr_with_a_description_or_a_likeness_ranks_the_matches(self):
+        self.add_receipts()
+        result = self.search("--ocr", "total", "--text", "1 0 0 0")
+        self.assertEqual([a["id"] for a in result["assets"]], ["old", "new"])
+        self.assertEqual((result["order"], result["assets"][0]["ocr"]), ("content", "GREEN MARKET Total 30.66"))
+        self.assertGreater(result["assets"][0]["score"], result["assets"][1]["score"])
+        self.assertEqual(self.ids("--ocr", "total", "--text", "1 0 0 0", "--min-score", "0.9"), ["old"])
+        self.assertEqual(self.ids("--ocr", "total", "--like", "weak"), ["new", "old"])
+        self.assertEqual(self.ids("--ocr", "total", "--like", "old"), ["new"])
+
+    def test_info_shows_the_whole_text_on_request(self):
+        self.add_receipts()
+        run = self.run_cli("info", "old", "secret", "best", "--ocr", "--json")
+        self.assertEqual(run.returncode, 1)  # one is hidden
+        old, secret, best = json.loads(run.stdout)["assets"]
+        self.assertEqual((old["ocr"], old["ocr_state"], old["ocr_read_from"]), ("GREEN MARKET\nTotal 30.66", "read", "thumb"))
+        self.assertEqual(secret, {"id": "secret", "found": False})
+        self.assertEqual((best["ocr"], best["ocr_state"]), (None, "skipped"))
+        self.assertNotIn("ocr", json.loads(self.run_cli("info", "old", "--json").stdout)["assets"][0])
+        self.assertIn("  ocr: GREEN MARKET Total 30.66", self.run_cli("info", "old", "--ocr").stdout)
+
+    def test_text_in_a_photo_cannot_control_the_terminal(self):
+        self.add_receipts()
+        for args in (("search", "--ocr", "ignore"), ("info", "nasty", "--ocr")):
+            shown = self.run_cli(*args).stdout
+            self.assertIn("ignore", shown)
+            self.assertNotIn("\x1b", shown)
+            self.assertNotIn("\u202e", shown)
+
+    def test_text_is_reported_while_indexing_and_in_status(self):
+        self.library.add("shot", b"1 0 0 0\nhello", media_kinds=1 << 7)
+        run = self.run_cli("index")
+        self.assertIn("Reading the text in 1 photos on the GPU", run.stdout)
+        self.assertIn("Read the text in 1 photos", run.stdout)
+        self.assertIn("Text:      read in 1 (1 from a thumbnail only), 0 waiting, 7 unlikely to hold any",
+                      self.run_cli("index", "status").stdout)
+
+    def test_an_index_without_text_says_what_to_run(self):
+        self.build()
+        with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db:
+            db.execute("DROP TABLE ocr")
+        self.assertEqual(self.ids("--text", "1 0 0 0"), VISIBLE)
+        for args in (("search", "--ocr", "total"), ("info", "best", "--ocr")):
+            run = self.run_cli(*args)
+            self.assertEqual((run.returncode, run.stdout), (1, ""))
+            self.assertIn("hasn't been read yet: run `chitra index` first", run.stderr)
+
     def test_like_leaves_out_the_photo_itself(self):
         self.build()
         self.assertEqual(self.ids("--like", "weak"), ["paris", "video", "best", "opposite"])
@@ -314,7 +388,8 @@ class CliIndexTest(unittest.TestCase):
     def test_mistakes(self):
         for args in (["index", "stray"], ["index", "status", "--cpu"], ["index", "--limit", "0"], ["index", "build", "x"],
                      ["search", "--text", " "], ["search", "--like", ""], ["search", "--text", "a", "--like", "best"],
-                     ["search", "--min-score", "0.1"], ["search", "--text", "a", "--min-score", "nan"],
+                     ["search", "--min-score", "0.1"], ["search", "--ocr", "x", "--min-score", "0.1"], ["search", "--ocr", '"- *'],
+                     ["search", "--ocr", ""], ["stats", "--by", "kind", "--ocr", "a"], ["search", "--text", "a", "--min-score", "nan"],
                      ["stats", "--by", "kind", "--text", "a"]):
             with self.subTest(args=args):
                 run = self.run_cli(*args)
