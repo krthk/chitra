@@ -1094,6 +1094,7 @@ class SyncServer:
         # The running sync is done with the library and only backfills what older versions
         # didn't store: it gives way to a sync_start, queued the same way.
         self._sync_backfilling = False
+        self._failed_face_crops: set[str] = set()  # not downloaded by an earlier people pass
         self._sync_paused = False  # the user paused library updates (sync_stop until sync_start)
         # The running sync's session, for _sync_lost_session and _sync_loop. Only the sync thread uses it.
         self._sync_session: Session = (None, None)
@@ -2732,7 +2733,7 @@ class SyncServer:
             owe_kinds = [zone for zone in crawled_zones if not zone[2].media_kinds_backfilled]
             owe_details = [zone for zone in crawled_zones if not zone[2].details_backfilled]
             owe_people = [zone for zone in crawled_zones if zone[0] == PERSONAL_ZONE
-                          and (self._face_crops_lost() or not zone[2].people_backfilled)]
+                          and (self._face_crops_lost(zone[0]) or not zone[2].people_backfilled)]
             if (owe_kinds or owe_details or owe_people) and not self._sync_stopping():
                 with self._state_lock:
                     self._sync_backfilling = True
@@ -2912,8 +2913,10 @@ class SyncServer:
             if dead_assets or dead_masters:
                 # After the upserts: a record changed and then deleted in one delta ends deleted.
                 self.db.record_deletions(dead_assets, dead_masters)
-                if zone_name == PERSONAL_ZONE:
-                    self._delete_people(dead_assets)  # a deletion doesn't say what it was
+                # A deletion doesn't say what it was. People go when their own reading gets to
+                # it: by then it knows of any crop that moved to someone else before.
+                if zone_name == PERSONAL_ZONE and any(self.db.people_named(dead_assets)):
+                    self.db.owe_people(zone_name)
                 stats["applied"] += len(dead_assets) + len(dead_masters)
                 dead_assets.clear()
                 dead_masters.clear()
@@ -4244,22 +4247,29 @@ class SyncServer:
                 elif rtype == "CPLFaceCrop":
                     crops.append(_face_crop_row(rec))
                     urls[rec.recordName] = _extract_record_download_url(rec, FACE_CROP_FILE_KEY)
-            self._delete_people(gone)  # first: a failure here must leave the position behind it
-            missing = self.db.store_people(zone_name, people, crops, page.syncToken)
+            # In this order: a deleted person takes the crops they still have, not one the page
+            # gives to someone else, and an interruption before the last step repeats the page.
+            if people or crops:
+                self.db.store_people(people, crops)
+            self._delete_people(gone)
+            missing = self.db.people_page_stored(zone_name, page.syncToken, urls)
             self.db.pace_bulk_write()
             read, more = True, bool(page.moreComing)
             self._download_face_crops(lib, zone_name, {c: urls[c] for c in missing}, failed)
 
-        # What an earlier pass stored but didn't get to download.
-        after = ""
-        while not self._people_interrupted(failed):
-            batch = self.db.uncached_face_crops(after, LOOKUP_BATCH_ASSETS)
-            if not batch:
-                if not failed:
-                    self.db.people_done(zone_name)
-                return
-            after = batch[-1]
-            self._download_face_crops(lib, zone_name, dict.fromkeys(batch), failed)
+        # What an earlier pass stored but didn't get to download. Those that failed before come
+        # last, or a few that always fail would use up every pass.
+        put_off = set(self._failed_face_crops)
+        for retry in (False, True):
+            after = ""
+            while batch := self.db.uncached_face_crops(after, LOOKUP_BATCH_ASSETS):
+                if self._people_interrupted(failed):
+                    return
+                after = batch[-1]
+                wanted = [c for c in batch if (c in put_off) == retry]
+                self._download_face_crops(lib, zone_name, dict.fromkeys(wanted), failed)
+        if not failed and not self._people_interrupted(failed):
+            self.db.people_done(zone_name)
 
     def _people_interrupted(self, failed: set[str]) -> bool:
         return self._sync_stopping() or self._sync_next_mode is not None or len(failed) >= FACE_CROP_MAX_FAILURES
@@ -4270,12 +4280,16 @@ class SyncServer:
         A crop iCloud has no file for is passed over: asking at every sync wouldn't help. One
         that may work later joins ``failed``.
         """
+        def fail(*crop_ids: str) -> None:
+            failed.update(crop_ids)
+            self._failed_face_crops.update(crop_ids)
+
         expired: list[str] = []
         for fresh in (False, True):
             if fresh:
                 if not expired or self._people_interrupted(failed):
                     return
-                urls = self._fresh_face_crop_urls(lib, zone_name, expired, failed)
+                urls = self._fresh_face_crop_urls(lib, zone_name, expired, fail)
             for crop_id, url in urls.items():
                 if self._people_interrupted(failed):
                     return
@@ -4291,16 +4305,20 @@ class SyncServer:
                     continue
                 except Exception as exc:
                     self._log(f"Face crop download failed ({crop_id}): {exc}")
-                    if not (isinstance(exc, _AssetHttpError) and exc.http_status < 500):
-                        failed.add(crop_id)
+                    # Not for good: no answer, a server error, a timeout or throttling.
+                    status = exc.http_status if isinstance(exc, _AssetHttpError) else 0
+                    if not 400 <= status < 500 or status in (408, 429):
+                        fail(crop_id)
                     continue
                 if written:
                     self.db.face_crop_cached(crop_id)
                     failed.discard(crop_id)
+                    self._failed_face_crops.discard(crop_id)
                 elif not self._stop_event.is_set():
-                    failed.add(crop_id)
+                    fail(crop_id)
 
-    def _fresh_face_crop_urls(self, lib: Any, zone_name: str, crop_ids: list[str], failed: set[str]) -> dict[str, str]:
+    def _fresh_face_crop_urls(self, lib: Any, zone_name: str, crop_ids: list[str],
+                              fail: Callable[..., None]) -> dict[str, str]:
         """New download URLs, by crop; without the crops that have none."""
         client = _all_photos(lib)._client
         zone_id = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
@@ -4313,11 +4331,11 @@ class SyncServer:
             except Exception as exc:
                 if not self._sync_lost_session(exc):
                     self._log(f"Face crop lookup failed in {zone_name}: {exc}")
-                failed.update(names)
+                fail(*names)
                 break
             for rec in getattr(resp, "records", None) or ():
                 if getattr(rec, "serverErrorCode", None) in RETRYABLE_RECORD_ERRORS:
-                    failed.add(str(rec.recordName))
+                    fail(str(rec.recordName))
                 elif url := _extract_record_download_url(rec, FACE_CROP_FILE_KEY):
                     urls[rec.recordName] = url
         return urls
@@ -4335,9 +4353,9 @@ class SyncServer:
                 self._log(f"Could not delete a face crop's file: {exc.strerror}")
         self.db.delete_people(people, crops)
 
-    def _face_crops_lost(self) -> bool:
+    def _face_crops_lost(self, zone_name: str) -> bool:
         """Whether the user emptied the cache, so that the crops must be downloaded again."""
-        return not (self.cache_dir / CACHE_TIER_DIRS["face"]).is_dir() and self.db.face_crops_lost()
+        return not (self.cache_dir / CACHE_TIER_DIRS["face"]).is_dir() and self.db.face_crops_lost(zone_name)
 
     # ------------------------------------------------------------------
     # Download queue

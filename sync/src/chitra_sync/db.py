@@ -1548,20 +1548,18 @@ class SyncDatabase:
             cur.execute("UPDATE sync_zones SET people_backfilled = 1 WHERE source_id = 'icloud' AND zone_name = ?",
                         (zone_name,))
 
-    def store_people(self, zone_name: str, people: Iterable[PersonRow], crops: Iterable[FaceCropRow],
-                     sync_token: str) -> list[str]:
-        """Store one page of people changes and the position after it in one transaction.
-
-        A crop whose checksum changed no longer counts as cached. Returns the page's crops
-        that aren't.
-        """
-        crops = list(crops)
+    def store_people(self, people: Iterable[PersonRow], crops: Iterable[FaceCropRow]) -> None:
+        """A crop whose checksum changed no longer counts as cached."""
         with self._write() as cur:
             cur.executemany(_UPSERT_PERSON_SQL, [astuple(p) for p in people])
             cur.executemany(_UPSERT_FACE_CROP_SQL, [astuple(c) for c in crops])
+
+    def people_page_stored(self, zone_name: str, sync_token: str, crop_ids: Iterable[str]) -> list[str]:
+        """Move the zone's position past a page. Returns those of its crops that aren't cached."""
+        with self._write() as cur:
             missing = cur.execute("SELECT crop_id FROM face_crops WHERE source_id = 'icloud' AND cached = 0"
                                   " AND crop_id IN (SELECT value FROM json_each(?))",
-                                  (json.dumps([c.crop_id for c in crops]),)).fetchall()
+                                  (json.dumps(list(crop_ids)),)).fetchall()
             cur.execute("UPDATE sync_zones SET people_sync_token = ? WHERE source_id = 'icloud' AND zone_name = ?",
                         (sync_token, zone_name))
         return [r[0] for r in missing]
@@ -1594,10 +1592,15 @@ class SyncDatabase:
         with self._write() as cur:
             cur.execute("UPDATE face_crops SET cached = 1 WHERE source_id = 'icloud' AND crop_id = ?", (crop_id,))
 
-    def face_crops_lost(self) -> bool:
-        """The cached files are gone (the user emptied the cache). Whether there were any."""
+    def face_crops_lost(self, zone_name: str) -> bool:
+        """The cached files are gone (the user emptied the cache): the zone owes them, until
+        all are back. Whether there were any."""
         with self._write() as cur:
-            return cur.execute("UPDATE face_crops SET cached = 0 WHERE cached = 1").rowcount > 0
+            lost = cur.execute("UPDATE face_crops SET cached = 0 WHERE cached = 1").rowcount > 0
+            if lost:
+                cur.execute("UPDATE sync_zones SET people_backfilled = 0 WHERE source_id = 'icloud' AND zone_name = ?",
+                            (zone_name,))
+        return lost
 
     def record_cache_entry(self, cache_key: str, tier: str, rel_path: str, size_bytes: int) -> None:
         now_ms = int(time.time() * 1000)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -208,29 +209,40 @@ class PeopleTests(unittest.TestCase):
         self.assert_complete()
 
     def test_a_deletion_removes_the_crop_or_the_person_with_all_their_crops(self) -> None:
-        for in_feed in (True, False):  # whether the feed of people reports deletions too
-            with self.subTest(people_feed_tombstones=in_feed):
-                self.setUp()
-                self.zone.people_feed_tombstones = in_feed
-                self.zone.set_crop("C2b", "P2")
-                self.sync()
-                self.assert_complete()
-                self.zone.delete_people("C1")
-                self.assertEqual(self.sync(), [], "a deletion is complete in the delta")
-                self.assert_complete()
-                self.zone.delete_people("P2")
-                self.sync()
-                self.assertEqual(set(self.people()), {"P1", "P3", "P4"})
-                self.assertEqual(set(self.crops()), {"C3", "C4"})
-                self.assertEqual(set(self.files()), {face_crop_rel_path(c) for c in ("C3", "C4")})
-                self.assertEqual(self.sql("SELECT COUNT(*) FROM assets WHERE is_deleted = 0"), [(20,)])
+        self.zone.set_crop("C2b", "P2")
+        self.sync()
+        self.assert_complete()
+        self.zone.delete_people("C1")
+        self.sync()
+        self.assert_complete()
+        self.zone.delete_people("P2")
+        self.sync()
+        self.assertEqual(set(self.people()), {"P1", "P3", "P4"})
+        self.assertEqual(set(self.crops()), {"C3", "C4"})
+        self.assertEqual(set(self.files()), {face_crop_rel_path(c) for c in ("C3", "C4")})
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM assets WHERE is_deleted = 0"), [(20,)])
+        self.zone.remove_permanently([3])
+        self.assertEqual(self.sync(), [], "a photo's deletion is nobody's")
+
+    def test_a_crop_changed_on_the_page_that_deletes_its_person_goes_too(self) -> None:
+        self.sync()
+        self.zone.set_crop("C2", "P2", rev=2)
+        self.zone.delete_people("P2")
+        self.sync()
+        self.assertEqual(set(self.crops()), {"C1", "C3", "C4"})
+        self.assertEqual(set(self.files()), {face_crop_rel_path(c) for c in ("C1", "C3", "C4")})
+        self.assertEqual(self.state()[0], 1)
 
     def test_a_person_deleted_after_their_crop_moved_leaves_the_crop(self) -> None:
         self.sync()
+        stored = self.crops(), self.files()
         self.zone.set_crop("C2", "P1")
         self.zone.delete_people("P2")
+        self.sync(self.at("people", 1, self.raising(Fault("offline"))))
+        self.assertEqual((self.crops(), self.files()), stored, "nothing goes on what was known before")
         self.sync()
         self.assert_complete()
+        self.assertEqual(len(self.zone.crop_requests), 4, "the file stayed")
         self.assertEqual(self.crops()["C2"], ("P1", 1))
 
     def test_a_deletion_during_the_first_reading_is_seen(self) -> None:
@@ -322,13 +334,43 @@ class PeopleTests(unittest.TestCase):
         self.sync()
         self.assert_complete()
 
-    def test_an_emptied_cache_gets_its_crops_back(self) -> None:
+    def test_a_throttled_or_timed_out_download_is_tried_at_the_next_sync(self) -> None:
+        for status in (429, 408):
+            with self.subTest(status):
+                self.setUp()
+                self.zone.crop_status = {"C1": status}
+                self.sync()
+                self.assertEqual(self.state()[0], 0)
+                self.zone.crop_status = {}
+                self.sync()
+                self.assert_complete()
+
+    def test_crops_that_always_fail_do_not_use_up_every_pass(self) -> None:
+        for n in range(5, 12):
+            self.zone.set_crop(f"C{n}", "P1")
         self.sync()
-        for path in sorted((self.tmp / "cache/faces").rglob("*"), reverse=True):
-            path.rmdir() if path.is_dir() else path.unlink()
-        (self.tmp / "cache/faces").rmdir()
+        shutil.rmtree(self.tmp / "cache/faces")
+        self.zone.crop_status = {c: 503 for c in ("C1", "C10", "C11", "C2")}  # the first by id
+        for _ in range(3):
+            self.sync()
+        self.assertEqual({c for c, (_, cached) in self.crops().items() if not cached}, set(self.zone.crop_status))
+        self.assertEqual(self.state()[0], 0)
+        self.zone.crop_status = {}
         self.sync()
         self.assert_complete()
+
+    def test_an_emptied_cache_gets_its_crops_back(self) -> None:
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted):
+                self.setUp()
+                self.sync()
+                shutil.rmtree(self.tmp / "cache/faces")
+                if interrupted:
+                    self.sync(self.at("face", 2, lambda: self.srv.handle_command({"cmd": "sync_stop"})))
+                    self.assertLess(len(self.files()), 4)
+                    self.restart()
+                self.sync()
+                self.assert_complete()
 
     def test_only_the_personal_library_is_read(self) -> None:
         shared = FakeZone("SharedSync-1", count=5, prefix="s-")

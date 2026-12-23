@@ -438,7 +438,7 @@ after `idle`, stores each page with the position after it (`sync_zones.people_sy
 from the photos' own token), and gives way like the passes above. `people_backfilled` is 0 while
 there is something to read or download. The photo delta receives these records too, but
 pyicloud passes on only their names, so the delta sets the flag back to 0 before its token
-moves past them. A crawl does the same, because it sees no changes. A sync in which no person
+moves past them, also for a deletion of someone or something stored here. A crawl does the same, because it sees no changes. A sync in which no person
 changed sends nothing extra.
 
 **Files.** Each crop is downloaded in the same pass, one at a time, from the URL in its record,
@@ -446,8 +446,8 @@ or after a `records/lookup` if that expired. The file's name comes from the crop
 version replaces the old one. Crops have no `cache_entries` row: they don't count toward the
 cache limit and are never evicted, since they are small and matching needs all of them. If the
 user deletes the `faces/` folder, the next sync downloads them again. A crop iCloud has no file for
-(HTTP 4xx) is passed over until something about people changes. After three other failures the
-pass stops until the next sync.
+(HTTP 4xx, except throttling and timeouts) is passed over until something about people changes.
+After three other failures the pass stops until the next sync, which tries those crops last.
 
 **Deleting.** A crop goes, file first, when iCloud reports it or its person deleted, or when the
 library is removed or replaced. Nothing else deletes people: not a failed or refused request,

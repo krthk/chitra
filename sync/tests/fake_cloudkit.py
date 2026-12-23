@@ -25,9 +25,8 @@ logs nothing about its albums.
 People are CPLPerson and CPLFaceCrop records, kept as the JSON iCloud sends (the shapes come
 from a read-only probe) and parsed by pyicloud's own models. As there, only ``changes/zone``
 serves them (``desiredRecordTypes``), a page can hold none of them though more is coming, and
-a query for them fails. Assumed, not checked against a live account: ``records/lookup``
-returns a face crop by name, and the filtered feed includes tombstones
-(``people_feed_tombstones``).
+a query for them fails. The filtered feed also reports every deletion in the zone, of
+whatever type, and ``records/lookup`` returns a face crop by name (both seen live).
 """
 
 from __future__ import annotations
@@ -244,8 +243,7 @@ class _FakeClient:
                     if any(later[0] == name for later in zone.changes[i + 1:]):
                         continue  # a record comes once, where it last changed
                     if deleted:
-                        if zone.people_feed_tombstones:
-                            records.append({"recordName": name, "deleted": True})
+                        records.append({"recordName": name, "deleted": True})
                     elif rtype in zone_req.desiredRecordTypes:
                         records.append(zone.person_record(name, zone_req.desiredKeys))
                 more = end < len(zone.changes)
@@ -432,7 +430,6 @@ class FakeZone:
         self.failing_albums: set[str] = set()  # listing their members fails
         self.member_requests: list[tuple[str, int]] = []  # (album, offset), before any fault
         self.people: dict[str, dict[str, Any]] = {}  # CPLPerson and CPLFaceCrop records, by name
-        self.people_feed_tombstones = True
         self.people_requests: list[str | None] = []  # the token of each people request, before any fault
         self.crop_urls = 0  # numbers the download URLs, of which each reply has new ones
         self.crop_urls_expired_up_to = 0
