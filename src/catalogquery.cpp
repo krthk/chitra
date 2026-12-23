@@ -311,7 +311,7 @@ bool Catalog::resolvePlace(const QString &name, std::optional<LatLon> *center, i
     return true;
 }
 
-bool Catalog::resolve(const Filters &f, Scope *scope, QString *error) {
+bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, bool ranked) {
     CatalogFilter view;
     view.library = f.library;
     view.favoritesOnly = f.favorite;
@@ -351,6 +351,10 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error) {
         }
         view.albumSourceId = matches.first().sourceId;
         view.albumId = matches.first().albumId;
+        if (ranked && view.albumSourceId != QLatin1String("icloud")) {
+            *error = QStringLiteral("Shared Albums can't be searched by content: their photos aren't in the image index");
+            return false;
+        }
         // CROSS JOIN: read the memberships, then each asset by primary key (see listAlbums).
         scope->from = QStringLiteral("album_assets aa CROSS JOIN assets a "
                                      "ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id");
@@ -361,6 +365,13 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error) {
         // The unary + keeps SQLite on the date-order index.
         where << QStringLiteral("+a.source_id IN (%1)").arg(kLibrarySources);
     }
+    if (ranked) {
+        // Each ranked photo by primary key, then its membership.
+        scope->from = QStringLiteral("ranked r CROSS JOIN assets a ON a.source_id = r.source_id AND a.asset_id = r.asset_id");
+        if (!f.album.isEmpty())
+            scope->from += QStringLiteral(" CROSS JOIN album_assets aa ON aa.source_id = a.source_id AND aa.asset_id = a.asset_id");
+    }
+    const bool byPlace = f.album.isEmpty() && !ranked; // idx_assets_geo finds the photos
 
     if (bit == 0)
         where << QStringLiteral("(a.media_kinds & %1) = 0").arg(int(MediaVideo));
@@ -400,7 +411,7 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error) {
                                 "AND chitra_in_region(a.latitude, a.longitude, ?)")
                      .arg(anyBox.join(QStringLiteral(" OR ")));
         scope->values << south << north << bounds << region;
-        if (f.album.isEmpty())
+        if (byPlace)
             scope->from += QStringLiteral(" INDEXED BY idx_assets_geo");
     }
     if (center) {
@@ -429,7 +440,7 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error) {
         where << QStringLiteral("chitra_km(a.latitude, a.longitude, ?, ?) <= ?");
         scope->values << center->lat << center->lon << f.radiusKm;
         scope->area.insert(QStringLiteral("radius_km"), f.radiusKm);
-        if (f.album.isEmpty())
+        if (byPlace)
             scope->from += QStringLiteral(" INDEXED BY idx_assets_geo");
     }
 
@@ -486,6 +497,68 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, QString *e
 
     QJsonObject out{
         {QStringLiteral("total"), total},
+        {QStringLiteral("limit"), page.limit},
+        {QStringLiteral("offset"), page.offset},
+        {QStringLiteral("assets"), assets},
+    };
+    if (!scope.area.isEmpty())
+        out.insert(QStringLiteral("area"), scope.area);
+    return out;
+}
+
+QJsonObject Catalog::search(const Filters &filters, const Page &page, const Ranking &ranking, QString *error) {
+    const ReadTransaction transaction(*m_db);
+    Scope scope;
+    if (!resolve(filters, &scope, error, true))
+        return {};
+
+    QString where = scope.where;
+    QVariantList values{QString::fromUtf8(ranking.json)};
+    values << scope.values;
+    if (ranking.minScore) {
+        where += QStringLiteral(" AND r.score >= ?");
+        values << *ranking.minScore;
+    }
+    if (!ranking.withoutId.isEmpty()) {
+        where += QStringLiteral(" AND a.asset_id != ?");
+        values << ranking.withoutId;
+    }
+    Statement matches(m_db->handle(),
+                      QStringLiteral("WITH ranked AS MATERIALIZED (SELECT key AS rank, "
+                                     "json_extract(value, '$.source') AS source_id, json_extract(value, '$.id') AS asset_id, "
+                                     "json_extract(value, '$.score') AS score FROM json_each(?)) "
+                                     "SELECT a.rowid, r.score FROM %1 WHERE %2 ORDER BY r.rank")
+                          .arg(scope.from, where),
+                      values);
+    qint64 total = 0;
+    QJsonArray assets;
+    for (; matches.next(); ++total) {
+        if (total < page.offset || total - page.offset >= page.limit)
+            continue;
+        Statement row(m_db->handle(),
+                      QStringLiteral("SELECT %1 FROM assets a%2 WHERE a.rowid = ?").arg(kAssetColumns, kMastersJoin),
+                      {matches.integer(0)});
+        if (!row.next()) {
+            row.check(error);
+            return {};
+        }
+        QJsonObject asset = assetJson(row, basemap(), *m_regions, page.withGps);
+        asset.insert(QStringLiteral("score"), matches.real(1));
+        assets << asset;
+    }
+    if (!matches.check(error))
+        return {};
+
+    // Photos ranked too low to be in the list could match too, unless their scores can't.
+    Statement end(m_db->handle(), QStringLiteral("SELECT json_array_length(?1), json_extract(?1, '$[#-1].score')"),
+                  {QString::fromUtf8(ranking.json)});
+    const bool capped = end.next() && end.integer(0) >= ranking.asked
+        && (!ranking.minScore || end.real(1) >= *ranking.minScore);
+
+    QJsonObject out{
+        {QStringLiteral("order"), QStringLiteral("content")},
+        {QStringLiteral("total"), total},
+        {QStringLiteral("total_capped"), capped},
         {QStringLiteral("limit"), page.limit},
         {QStringLiteral("offset"), page.offset},
         {QStringLiteral("assets"), assets},

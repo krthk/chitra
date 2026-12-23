@@ -48,6 +48,12 @@ namespace {
 
 namespace query = chitra::query;
 
+// How many photos to ask the image index for. It scores the whole library either way, but
+// each one returned costs time: 50,000 of 300,000 took about 1.5 s more than 5,000. Filters
+// apply afterwards, so with any of them it takes the longer list to leave enough.
+constexpr int kRanked = 5000;
+constexpr int kRankedToFilter = 50000;
+
 QString kinds(const QJsonObject &asset) {
     QStringList names;
     for (const QJsonValue &kind : asset.value(QStringLiteral("kind")).toArray())
@@ -66,6 +72,8 @@ QString assetLine(const QJsonObject &a) {
         a.value(QStringLiteral("region")).toString(),
         a.value(QStringLiteral("country")).toString(),
     };
+    if (a.contains(QStringLiteral("score")))
+        cells.insert(1, QString::number(a.value(QStringLiteral("score")).toDouble(), 'f', 4));
     if (a.contains(QStringLiteral("latitude")))
         cells << QStringLiteral("%1,%2")
                      .arg(a.value(QStringLiteral("latitude")).toDouble(), 0, 'f', 6)
@@ -114,7 +122,15 @@ void printHelp(const QString &command) {
     }
     out(command == QLatin1String("stats")
             ? QStringLiteral("Usage: chitra stats --by camera|lens|year|kind|country [filters] [--json]\n")
-            : QStringLiteral("Usage: chitra search [filters] [--limit N] [--offset N] [--with-gps] [--json]\n"));
+            : QStringLiteral("Usage: chitra search [--text <description> | --like <id>] [filters]\n"
+                             "                     [--limit N] [--offset N] [--with-gps] [--json]\n"));
+    if (command == QLatin1String("search"))
+        out(QStringLiteral(
+            "By content, best match first (run `chitra index` once before; filters apply too):\n"
+            "  --text <description>                What the photo shows, like \"a dog on a beach\"\n"
+            "  --like <id>                         Photos that look like this one\n"
+            "  --min-score <number>                Leave out weaker matches (no default; good --text matches\n"
+            "                                      score around 0.1, --like ones far higher)\n"));
     out(QStringLiteral(
             "Filters (all must match):\n"
             "  --from YYYY-MM-DD, --to YYYY-MM-DD  Capture day, local to the photo\n"
@@ -139,7 +155,7 @@ bool parseDate(const QString &text, QDate *date) {
 bool isCatalogCommand(const QString &command) {
     return command == QLatin1String("search") || command == QLatin1String("info")
         || command == QLatin1String("albums") || command == QLatin1String("stats")
-        || command == QLatin1String("export") || command == QLatin1String("show");
+        || command == QLatin1String("index") || command == QLatin1String("export") || command == QLatin1String("show");
 }
 
 int runCatalogCommand(const QStringList &args) {
@@ -148,6 +164,8 @@ int runCatalogCommand(const QStringList &args) {
         return runExport(args);
     if (command == QLatin1String("show"))
         return runShow(args);
+    if (command == QLatin1String("index"))
+        return runIndex(args);
     const bool isSearch = command == QLatin1String("search");
     const bool isStats = command == QLatin1String("stats");
     const bool isInfo = command == QLatin1String("info");
@@ -165,6 +183,8 @@ int runCatalogCommand(const QStringList &args) {
         flag("favorite");
     }
     if (isSearch) {
+        for (const char *name : {"text", "like", "min-score"})
+            option(name);
         option("limit");
         option("offset");
     }
@@ -190,6 +210,8 @@ int runCatalogCommand(const QStringList &args) {
     query::Filters filters;
     query::Page page;
     query::StatsBy by = query::StatsBy::Kind;
+    const bool byContent = isSearch && (parser.isSet(QStringLiteral("text")) || parser.isSet(QStringLiteral("like")));
+    query::Ranking ranking;
     page.withGps = (isSearch || isInfo) && parser.isSet(QStringLiteral("with-gps"));
 
     if (isSearch || isStats) {
@@ -246,6 +268,19 @@ int runCatalogCommand(const QStringList &args) {
         }
         if (isSearch) {
             bool ok = false;
+            for (const char *name : {"text", "like"}) {
+                if (given(name) && value(name).trimmed().isEmpty())
+                    return usageError(command, QStringLiteral("--%1 needs a value").arg(QLatin1String(name)));
+            }
+            if (given("text") && given("like"))
+                return usageError(command, QStringLiteral("use --text or --like, not both"));
+            if (given("min-score")) {
+                if (!byContent)
+                    return usageError(command, QStringLiteral("--min-score needs --text or --like"));
+                ranking.minScore = value("min-score").toDouble(&ok);
+                if (!ok || !(std::abs(*ranking.minScore) <= 1))
+                    return usageError(command, QStringLiteral("--min-score is from -1 to 1"));
+            }
             if (given("limit")) {
                 page.limit = value("limit").toInt(&ok);
                 if (!ok || page.limit < 1 || page.limit > query::kMaxLimit)
@@ -281,7 +316,32 @@ int runCatalogCommand(const QStringList &args) {
     const bool json = parser.isSet(QStringLiteral("json"));
     QJsonObject result;
     QJsonArray list;
-    if (isSearch)
+    if (byContent) {
+        QString what = QStringLiteral("--text=") + parser.value(QStringLiteral("text"));
+        if (parser.isSet(QStringLiteral("like"))) {
+            const QString id = parser.value(QStringLiteral("like"));
+            // The index may still hold a photo hidden since: that one isn't to be found.
+            const query::CachedFile photo = catalog.find(id, {}, &error);
+            if (!error.isEmpty())
+                return runtimeError(error);
+            if (photo.source.isEmpty())
+                return runtimeError(QStringLiteral("no photo with id %1").arg(id));
+            what = QStringLiteral("--like=%1:%2").arg(photo.source, id);
+            ranking.withoutId = id;
+        }
+        bool filtered = false;
+        for (const char *name : {"from", "to", "album", "kind", "favorite", "camera", "lens", "place", "near"})
+            filtered = filtered || parser.isSet(QLatin1String(name));
+        filtered = filtered || filters.library != chitra::Library::Both;
+        ranking.asked = filtered ? kRankedToFilter : kRanked;
+        ranking.json = queryIndex(what, int(ranking.asked), &error);
+        if (!error.isEmpty())
+            return runtimeError(error);
+        result = catalog.search(filters, page, ranking, &error);
+        if (result.value(QStringLiteral("total_capped")).toBool() && filtered)
+            note(QStringLiteral("the filters were applied to the %1 best matches in the library, not to all of it")
+                     .arg(ranking.asked));
+    } else if (isSearch)
         result = catalog.search(filters, page, &error);
     else if (isStats)
         result = catalog.stats(by, filters, &error);
@@ -317,7 +377,9 @@ int runCatalogCommand(const QStringList &args) {
         const QJsonArray assets = result.value(QStringLiteral("assets")).toArray();
         for (const QJsonValue &asset : assets)
             out(assetLine(asset.toObject()));
-        out(QStringLiteral("%1 of %2").arg(assets.size()).arg(result.value(QStringLiteral("total")).toInteger()));
+        out((result.value(QStringLiteral("total_capped")).toBool() ? QStringLiteral("%1 of at least %2")
+                                                                   : QStringLiteral("%1 of %2"))
+                .arg(assets.size()).arg(result.value(QStringLiteral("total")).toInteger()));
     } else if (isStats) {
         out(QStringLiteral("count  favorites  %1").arg(result.value(QStringLiteral("by")).toString()));
         for (const QJsonValue &value : result.value(QStringLiteral("groups")).toArray()) {

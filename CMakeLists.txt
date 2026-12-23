@@ -39,7 +39,7 @@ file(GLOB chitra_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
 list(REMOVE_ITEM chitra_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_library(chitra_core STATIC ${chitra_sources})
 # The command line runs once per call: small code matters there, speed doesn't.
-set_source_files_properties(src/cli.cpp src/clicatalog.cpp src/cliexport.cpp PROPERTIES COMPILE_OPTIONS -Os)
+set_source_files_properties(src/cli.cpp src/clicatalog.cpp src/cliexport.cpp src/cliindex.cpp PROPERTIES COMPILE_OPTIONS -Os)
 target_include_directories(chitra_core PUBLIC src)
 target_link_libraries(chitra_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Concurrent SQLite3::SQLite3)
@@ -250,6 +250,10 @@ set_tests_properties(chitra_demo_tests PROPERTIES ENVIRONMENT "CHITRA_BINARY=$<T
 # The image index worker with a stand-in model; tests/test_index_model.py needs the real one.
 add_test(NAME chitra_index_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_index.py" -v)
+# The commands that drive it, in the built binary.
+add_test(NAME chitra_cli_index_tests
+  COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_cli_index.py" -v)
+set_tests_properties(chitra_cli_index_tests PROPERTIES ENVIRONMENT "CHITRA_BINARY=$<TARGET_FILE:chitra>")
 
 add_test(NAME chitra_installer_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" "${CMAKE_SOURCE_DIR}/tests/test_install.py" -v)

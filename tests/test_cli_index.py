@@ -1,0 +1,295 @@
+"""`chitra index` and `chitra search --text/--like` (#435): the real binary driving a real
+worker process, with the stand-in model of tests/index_worker.py. Needs no uv, GPU or network."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import pty
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from index_worker import WORKER, Library
+
+BINARY = os.environ.get("CHITRA_BINARY", "")
+PARIS = {"latitude": 48.857, "longitude": 2.352}
+
+# In the order "1 0 0 0" ranks them. `score` is the first number once the length is 1.
+PHOTOS = {
+    "hidden": (b"1 0 0 0", {}),  # hidden and deleted after the build
+    "deleted": (b"99 1 0 0", {}),
+    "best": (b"9 1 0 0", {"local_day": 20240310, **PARIS}),
+    "video": (b"7 3 0 0", {"local_day": 20240501, "media_kinds": 1}),
+    "paris": (b"5 5 0 0", {"local_day": 20230701, "is_favorite": 1, **PARIS}),
+    "weak": (b"1 9 0 0", {"local_day": 20240311}),
+    "opposite": (b"-1 0 0 0", {"local_day": 20220101}),
+}
+
+VISIBLE = ["best", "video", "paris", "weak", "opposite"]
+
+
+def command(*parts) -> str:
+    return " ".join(f'"{part}"' for part in parts)
+
+
+@unittest.skipUnless(BINARY, "set CHITRA_BINARY to the built chitra")
+class CliIndexTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        base = self.root / "xdg"
+        base.mkdir()
+        self.library = Library(base)
+        # The app's own folders, as XDG names them.
+        for kind in ("data", "cache"):
+            (self.root / kind).mkdir()
+            (base / kind).rename(self.root / kind / "chitra")
+        self.library.data, self.library.cache = self.root / "data/chitra", self.root / "cache/chitra"
+        self.library.catalog = self.library.data / "catalog.db"
+        self.library.sql("INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud'), "
+                         "('icloud_shared', 'icloud_shared', 'Shared Albums')")
+        for asset, (image, columns) in PHOTOS.items():
+            self.library.add(asset, image, **columns)
+        self.library.sql("INSERT INTO albums (source_id, album_id, kind, title) VALUES "
+                         "('icloud', 'trip', 'album', 'Trip'), ('icloud_shared', 'fam', 'shared', 'Family')")
+        self.library.sql("INSERT INTO album_assets (source_id, album_id, asset_id) VALUES "
+                         "('icloud', 'trip', 'weak'), ('icloud', 'trip', 'video'), ('icloud', 'trip', 'hidden')")
+        self.env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM")}
+        self.env |= {"HOME": str(self.root), "XDG_DATA_HOME": str(self.root / "data"),
+                     "XDG_CACHE_HOME": str(self.root / "cache"), "XDG_CONFIG_HOME": str(self.root / "config"),
+                     "CHITRA_INDEX_WORKER": command(sys.executable, Path(__file__).with_name("index_worker.py"))}
+
+    def run_cli(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run([BINARY, *args], env=self.env | env, capture_output=True, text=True, timeout=60)
+
+    def build(self):
+        run = self.run_cli("index", "--json")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'hidden'")
+        self.library.sql("UPDATE assets SET is_deleted = 1 WHERE asset_id = 'deleted'")
+        return [json.loads(line) for line in run.stdout.splitlines()]
+
+    def search(self, *args: str) -> dict:
+        run = self.run_cli("search", "--json", *args)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
+
+    def ids(self, *args: str) -> list[str]:
+        return [a["id"] for a in self.search(*args)["assets"]]
+
+    def fake_worker(self, output: str, code: int) -> str:
+        """A worker that records its arguments, prints `output` and exits with `code`."""
+        script = self.root / "worker.py"
+        script.write_text(f"import sys\nopen({str(self.root / 'argv')!r}, 'w').write('\\n'.join(sys.argv[1:]))\n"
+                          f"print({output!r}) if {output!r} else None\nsys.exit({code})\n")
+        return command(sys.executable, script)
+
+    def lock_is_free(self) -> bool:
+        with (self.library.data / "index.lock").open("w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                return False
+
+    def test_index_passes_events_through_and_status_counts(self):
+        events = self.build()
+        self.assertEqual([e["event"] for e in events][-1], "done")
+        self.assertIn("progress", [e["event"] for e in events])
+        self.assertEqual(events[-1]["indexed"], len(PHOTOS))
+        self.assertEqual(self.library.indexed(), set(PHOTOS))
+        status = json.loads(self.run_cli("index", "status", "--json").stdout)
+        self.assertEqual((status["index"], status["indexed"], status["pending"]), ("ok", len(VISIBLE), 0))
+        self.assertIn("Indexed:   5 photos", self.run_cli("index", "status").stdout)
+
+    def test_index_as_text(self):
+        run = self.run_cli("index", "--limit", "3")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines()[0], "Indexing 3 photos on the GPU")
+        self.assertIn("Indexed 3 photos", run.stdout)
+        self.assertIn("4 are left to index", run.stdout)
+        self.assertNotIn("\x1b", run.stdout)  # the updating line is for terminals
+
+    def test_index_on_a_terminal_updates_one_line(self):
+        events = [{"event": "download", "done_bytes": 5_000_000, "total_bytes": 755_000_000},
+                  {"event": "start", "total": 9000, "provider": "cpu"},
+                  {"event": "progress", "done": 1000, "total": 9000, "rate": 20.0, "provider": "cpu"}]
+        primary, secondary = pty.openpty()
+        worker = self.fake_worker("\n".join(map(json.dumps, events)), 0)
+        process = subprocess.Popen([BINARY, "index"], env=self.env | {"CHITRA_INDEX_WORKER": worker}, stdout=secondary)
+        self.assertEqual(process.wait(60), 0)
+        os.close(secondary)
+        shown = os.read(primary, 65536).decode()
+        os.close(primary)
+        self.assertIn("\r\x1b[KDownloading the model: 5 of 755 MB", shown)
+        self.assertIn("Indexing 9,000 photos on the CPU", shown)
+        self.assertIn("\r\x1b[K1,000 of 9,000 on the CPU, 20 a second, 6 min left", shown)
+
+    def test_stopping_the_command_stops_the_worker(self):
+        # A killed command can't wait for its worker, but must not leave it running either.
+        for signum, code in ((signal.SIGTERM, 130), (signal.SIGINT, 130), (signal.SIGKILL, -signal.SIGKILL)):
+            with self.subTest(signal=signum.name):
+                (self.library.data / "index.db").unlink(missing_ok=True)
+                # The stand-in model waits after its first batch (it sends itself signal 0).
+                process = subprocess.Popen([BINARY, "index", "--json"], env=self.env | {"KILL_AFTER": "0:1"},
+                                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                while json.loads(process.stdout.readline())["event"] != "progress":
+                    pass
+                self.assertFalse(self.lock_is_free())
+                process.send_signal(signum)
+                rest = process.stdout.read()  # ends when the worker's own copy is closed too
+                self.assertEqual(process.wait(60), code)
+                process.stdout.close()
+                if signum == signal.SIGKILL:
+                    with (self.library.data / "index.lock").open("w") as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX)  # returns once the worker has ended
+                else:
+                    self.assertEqual(json.loads(rest)["error"]["code"], "cancelled")
+                self.assertTrue(self.lock_is_free())
+                self.assertEqual(len(self.library.indexed()), 2)
+
+    def test_text_ranks_by_content_and_drops_hidden_and_deleted(self):
+        self.build()
+        result = self.search("--text", "1 0 0 0")
+        self.assertEqual([a["id"] for a in result["assets"]], VISIBLE)
+        self.assertEqual((result["order"], result["total"], result["total_capped"]), ("content", 5, False))
+        scores = [a["score"] for a in result["assets"]]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        self.assertAlmostEqual(scores[0], 9 / 82 ** 0.5, places=2)
+        self.assertNotIn("order", self.search())  # by date, as ever
+        text = self.run_cli("search", "--text", "1 0 0 0", "--limit", "1").stdout.splitlines()
+        self.assertEqual(text[0].split("  ")[:2], ["best", f"{scores[0]:.4f}"])
+        self.assertEqual(text[1], "1 of 5")
+
+    def test_filters_and_paging_keep_the_ranking(self):
+        self.build()
+        text = ("--text", "1 0 0 0")
+        self.assertEqual(self.ids(*text, "--from", "2024-01-01"), ["best", "video", "weak"])
+        self.assertEqual(self.ids(*text, "--kind", "video"), ["video"])
+        self.assertEqual(self.ids(*text, "--kind", "photo"), ["best", "paris", "weak", "opposite"])
+        self.assertEqual(self.ids(*text, "--album", "Trip"), ["video", "weak"])
+        self.assertEqual(self.ids(*text, "--album", "Trip", "--to", "2024-03-31"), ["weak"])
+        self.assertEqual(self.ids(*text, "--favorite"), ["paris"])
+        self.assertEqual(self.ids(*text, "--place", "France"), ["best", "paris"])
+        self.assertEqual(self.ids(*text, "--near", "48.857,2.352", "--radius", "5"), ["best", "paris"])
+        self.assertEqual(self.ids(*text, "--camera", "nikon"), [])
+        self.assertEqual(self.ids(*text, "--min-score", "0.5"), ["best", "video", "paris"])
+        page = self.search(*text, "--limit", "2", "--offset", "1")
+        self.assertEqual(([a["id"] for a in page["assets"]], page["total"]), (["video", "paris"], 5))
+        page = self.search(*text, "--offset", "9")
+        self.assertEqual((page["assets"], page["total"]), ([], 5))
+
+    def test_like_leaves_out_the_photo_itself(self):
+        self.build()
+        self.assertEqual(self.ids("--like", "weak"), ["paris", "video", "best", "opposite"])
+        for asset in ("hidden", "deleted", "unknown"):  # the first two are still in the index
+            run = self.run_cli("search", "--like", asset)
+            self.assertEqual((run.returncode, run.stdout), (1, ""))
+            self.assertIn(f"no photo with id {asset}", run.stderr)
+        self.library.add("new", b"1 1 1 1")
+        run = self.run_cli("search", "--like", "new")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("run `chitra index` to add new photos", run.stderr)
+
+    def test_a_full_list_from_the_worker_caps_the_total(self):
+        def capped(size: int, *args: str) -> tuple:
+            # As many as asked for, all but one of them no longer in the catalog.
+            ranked = [{"source": "icloud", "id": f"gone{i}", "score": 0.5} for i in range(size - 1)]
+            ranked.append({"source": "icloud", "id": "paris", "score": 0.25})
+            run = self.run_cli("search", "--json", "--text", "x", *args,
+                               CHITRA_INDEX_WORKER=self.fake_worker(json.dumps(ranked), 0))
+            self.assertEqual(run.returncode, 0, run.stderr)
+            result = json.loads(run.stdout)
+            self.assertEqual([a["id"] for a in result["assets"]], ["paris"])
+            return result["total"], result["total_capped"], "best matches" in run.stderr
+
+        self.assertEqual(capped(4999), (1, False, False))
+        self.assertEqual(capped(5000), (1, True, False))
+        self.assertEqual(capped(5000, "--favorite"), (1, False, False))  # filters ask for more
+        self.assertEqual(capped(50000, "--favorite"), (1, True, True))
+        self.assertEqual(capped(5000, "--min-score", "0.25"), (1, True, False))
+        # Nothing below the list could still reach the score.
+        run = self.fake_worker(json.dumps([{"source": "icloud", "id": "best", "score": 0.5}]
+                                          + [{"source": "icloud", "id": "weak", "score": 0.1}] * 4999), 0)
+        result = json.loads(self.run_cli("search", "--json", "--text", "x", "--min-score", "0.2",
+                                         CHITRA_INDEX_WORKER=run).stdout)
+        self.assertEqual((result["total"], result["total_capped"]), (1, False))
+
+    def test_text_reaches_the_worker_whole(self):
+        for text in ("--json", "-1", "a \"dog\" & $HOME; été"):
+            run = self.run_cli("search", f"--text={text}", CHITRA_INDEX_WORKER=self.fake_worker("[]", 0))
+            self.assertEqual((run.returncode, run.stdout), (0, "0 of 0\n"), run.stderr)
+            self.assertEqual((self.root / "argv").read_text().split("\n"),
+                             ["query", f"--text={text}", "--top", "5000", "--json", "--data-dir",
+                              str(self.library.data), "--cache-dir", str(self.library.cache)])
+
+    def test_worker_errors(self):
+        for command in (("search", "--text", "1 0 0 0"), ("search", "--like", "best")):
+            run = self.run_cli(*command)
+            self.assertEqual((run.returncode, run.stdout), (1, ""))
+            self.assertIn("run `chitra index` first", run.stderr)
+        errors = {"model_missing": (10, "run `chitra index` first"), "index_missing": (11, "run `chitra index` first"),
+                  "index_mismatch": (12, "to rebuild it"), "download_failed": (13, "said so"), "locked": (14, "said so"),
+                  "catalog_unavailable": (15, "said so"), "not_indexed": (16, "said so: run `chitra index`"),
+                  "internal": (70, "said so"), "cancelled": (130, "said so")}
+        for code, (exit_code, message) in errors.items():
+            with self.subTest(code=code):
+                output = json.dumps({"error": {"code": code, "message": "said so"}})
+                worker = self.fake_worker(output, exit_code)
+                run = self.run_cli("search", "--text", "x", "--json", CHITRA_INDEX_WORKER=worker)
+                self.assertEqual((run.returncode, run.stdout), (1, ""))
+                self.assertIn(message, run.stderr)
+                run = self.run_cli("index", CHITRA_INDEX_WORKER=worker)
+                self.assertEqual((run.returncode, run.stdout), (exit_code, ""))
+                self.assertIn(message, run.stderr)
+                run = self.run_cli("index", "--json", CHITRA_INDEX_WORKER=worker)
+                self.assertEqual((run.returncode, run.stdout), (exit_code, output + "\n"))
+        # uv, when it can't start the worker: its own message and no JSON.
+        worker = self.fake_worker("", 2)
+        for command in (("search", "--text", "x"), ("index",), ("index", "--json"), ("index", "status")):
+            run = self.run_cli(*command, CHITRA_INDEX_WORKER=worker)
+            self.assertEqual((run.returncode, run.stdout), (1, ""))
+            self.assertIn("worker failed (exit code 2)", run.stderr)
+
+    def test_uv_runs_the_script_or_is_reported_missing(self):
+        env = {"CHITRA_INDEX_WORKER": "", "PATH": str(self.root / "bin")}
+        for command in (("index",), ("index", "status"), ("search", "--text", "x")):
+            run = self.run_cli(*command, **env)
+            self.assertEqual((run.returncode, run.stdout), (1, ""))
+            self.assertIn("needs uv", run.stderr)
+        uv = self.root / "bin/uv"
+        uv.parent.mkdir()
+        uv.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{self.root}/argv'\n")
+        uv.chmod(0o755)
+        self.assertEqual(self.run_cli("index", "--cpu", "--limit", "7", **env).returncode, 0)
+        self.assertEqual((self.root / "argv").read_text().split()[:7],
+                         ["run", "--script", str(WORKER), "build", "--json-progress", "--cpu", "--limit"])
+
+    def test_mistakes(self):
+        for args in (["index", "stray"], ["index", "status", "--cpu"], ["index", "--limit", "0"], ["index", "build", "x"],
+                     ["search", "--text", " "], ["search", "--like", ""], ["search", "--text", "a", "--like", "best"],
+                     ["search", "--min-score", "0.1"], ["search", "--text", "a", "--min-score", "nan"],
+                     ["stats", "--by", "kind", "--text", "a"]):
+            with self.subTest(args=args):
+                run = self.run_cli(*args)
+                self.assertEqual((run.returncode, run.stdout), (2, ""))
+                self.assertTrue(run.stderr)
+        self.build()
+        run = self.run_cli("search", "--text", "1 0 0 0", "--album", "Family")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("Shared Albums can't be searched by content", run.stderr)
+
+    def test_the_catalog_is_never_written(self):
+        self.build()
+        before = self.library.catalog.read_bytes()
+        self.search("--text", "1 0 0 0", "--favorite")
+        self.search("--like", "best")
+        self.assertEqual(self.run_cli("index").returncode, 0)
+        self.assertEqual(self.library.catalog.read_bytes(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

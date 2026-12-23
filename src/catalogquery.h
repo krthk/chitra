@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <QByteArray>
 #include <QDate>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -53,6 +54,14 @@ struct Page {
     bool withGps = false;
 };
 
+// Photos in the order the image index put them, for a search by content (#435).
+struct Ranking {
+    QByteArray json; // [{"source", "id", "score"}], best first
+    qint64 asked = 0; // how many the index was asked for; as many in json: it may hold more
+    std::optional<double> minScore;
+    QString withoutId; // the photo others were compared with; empty: none
+};
+
 enum class StatsBy { Camera, Lens, Year, Kind, Country };
 
 // "photo", or a media kind by its singular name or its view key ("panorama"/"panoramas").
@@ -82,6 +91,8 @@ public:
     // These return an empty value and set *error when they can't answer (an unknown
     // album or place, or a failed query).
     QJsonObject search(const Filters &filters, const Page &page, QString *error);
+    // Best match first instead of newest, with a "score" for each photo.
+    QJsonObject search(const Filters &filters, const Page &page, const Ranking &ranking, QString *error);
     QJsonObject stats(StatsBy by, const Filters &filters, QString *error);
     QJsonArray albums(QString *error);
     // {"assets": [...]} in the order asked; an unknown id (also: hidden or deleted) is
@@ -92,7 +103,8 @@ public:
 
 private:
     struct Scope;
-    bool resolve(const Filters &filters, Scope *scope, QString *error);
+    // ranked: over the CTE `ranked` (source_id, asset_id) instead of the whole library.
+    bool resolve(const Filters &filters, Scope *scope, QString *error, bool ranked = false);
     bool listAlbums(QVector<AlbumInfo> *albums, QString *error);
     bool resolvePlace(const QString &name, std::optional<LatLon> *center, int *region, QJsonObject *area);
     Basemap &basemap();

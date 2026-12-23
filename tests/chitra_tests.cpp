@@ -1545,7 +1545,7 @@ private slots:
         char *signInArgs[] = {prog, signIn};
         QVERIFY(!cli::isCliInvocation(2, signInArgs));
 
-        for (const char *name : {"search", "info", "albums", "stats", "export", "show"}) {
+        for (const char *name : {"search", "info", "albums", "stats", "index", "export", "show"}) {
             QByteArray command(name);
             char *args[] = {prog, command.data()};
             QVERIFY2(cli::isCliInvocation(2, args), name);
