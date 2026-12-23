@@ -526,9 +526,10 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, const Rank
     Statement matches(m_db->handle(),
                       QStringLiteral("WITH ranked AS MATERIALIZED (SELECT key AS rank, "
                                      "json_extract(value, '$.source') AS source_id, json_extract(value, '$.id') AS asset_id, "
-                                     "json_extract(value, '$.score') AS score, json_extract(value, '$.ocr') AS ocr "
+                                     "json_extract(value, '$.score') AS score, json_extract(value, '$.ocr') AS ocr, "
+                                     "json_extract(value, '$.person') AS person "
                                      "FROM json_each(?)) "
-                                     "SELECT a.rowid, r.score, r.ocr FROM %1 WHERE %2 ORDER BY %3")
+                                     "SELECT a.rowid, r.score, r.ocr, r.person FROM %1 WHERE %2 ORDER BY %3")
                           .arg(scope.from, where,
                                ranking.byDate ? QStringLiteral("a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC")
                                               : QStringLiteral("r.rank")),
@@ -546,10 +547,12 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, const Rank
             return {};
         }
         QJsonObject asset = assetJson(row, basemap(), *m_regions, page.withGps);
-        if (!ranking.byDate)
+        if (!matches.isNull(1))
             asset.insert(QStringLiteral("score"), matches.real(1));
         if (!matches.isNull(2))
             asset.insert(QStringLiteral("ocr"), matches.text(2));
+        if (!matches.isNull(3))
+            asset.insert(QStringLiteral("person"), matches.real(3));
         assets << asset;
     }
     if (!matches.check(error))

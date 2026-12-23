@@ -17,53 +17,10 @@ import types
 import unittest
 from unittest import mock
 
-from index_worker import WORKER, FakeImages, FakeModel, FakeOcr, FakeReader, Library, chitra_index
+from index_worker import WORKER, FakeFaces, FakeImages, FakeModel, FakeOcr, FakeReader, WorkerTest, chitra_index
 
 
-class IndexTest(unittest.TestCase):
-    def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        for signum in (signal.SIGINT, signal.SIGTERM):  # main() installs its own
-            self.addCleanup(signal.signal, signum, signal.getsignal(signum))
-        self.addCleanup(os.umask, os.umask(0o077))
-        self.nice = self.patch(os, "nice")
-        self.patch(chitra_index, "gpu_problem", return_value="none in this test")
-        self.library = Library(Path(folder.name))
-        self.model, self.ocr = FakeModel(), FakeOcr()
-
-    def patch(self, target, name: str, **options) -> mock.Mock:
-        patcher = mock.patch.object(target, name, **options)
-        self.addCleanup(patcher.stop)
-        return patcher.start()
-
-    def run_worker(self, *argv: str) -> tuple[int, list]:
-        """The exit code and every JSON line."""
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            code = chitra_index.main([*argv, *self.library.args], self.model, self.ocr)
-        return code, [json.loads(line) for line in out.getvalue().splitlines()]
-
-    def build(self, *argv: str) -> dict:
-        code, lines = self.run_worker("build", "--json-progress", *argv)
-        self.assertEqual(code, 0, lines)
-        self.assertEqual(lines[-1]["event"], "done")
-        return lines[-1]
-
-    def status(self) -> dict:
-        code, lines = self.run_worker("status", "--json")
-        self.assertEqual(code, 0, lines)
-        return lines[0]
-
-    def query(self, *argv: str) -> list[str]:
-        code, lines = self.run_worker("query", "--json", *argv)
-        self.assertEqual(code, 0, lines)
-        return [r["id"] for r in lines[0]]
-
-    def assertFails(self, code: str, *argv: str):
-        exit_code, lines = self.run_worker(*argv)
-        self.assertEqual((exit_code, lines[-1]["error"]["code"]), (chitra_index.EXIT[code], code))
-
+class IndexTest(WorkerTest):
     def test_build_adds_only_photos_not_yet_indexed(self):
         for i in range(5):
             self.library.add(f"p{i}", b"1 0 0 %d" % i)
@@ -102,7 +59,7 @@ class IndexTest(unittest.TestCase):
         code, lines = self.run_worker("build", "--json-progress")
         self.assertEqual(code, 0, lines)
         self.assertEqual([(e["event"], e.get("code")) for e in lines if e["event"] in ("start", "warning", "done")],
-                         [("start", None), ("warning", "gpu_runtime"), ("done", None)])
+                         [("start", None), ("warning", "gpu_runtime"), ("start", None), ("done", None)])
         self.assertEqual((lines[0]["provider"], lines[-1]["provider"], lines[-1]["indexed"]), ("cuda", "fake", 6))
         self.assertEqual(self.library.indexed(), {f"p{i}" for i in range(6)})
 
@@ -751,7 +708,7 @@ class IndexTest(unittest.TestCase):
         self.build()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            chitra_index.main(["query", "--ocr", "word", *self.library.args], self.model, self.ocr)
+            chitra_index.main(["query", "--ocr", "word", *self.library.args], self.model, self.ocr, self.faces)
         self.assertEqual(out.getvalue(), "icloud  p  word  [2J  end\n")
 
     def test_the_catalog_is_never_written(self):

@@ -54,10 +54,11 @@ struct Page {
     bool withGps = false;
 };
 
-// The photos the image index found, for a search by content (#435) or by the text in them (#445).
+// The photos the image index found, for a search by content (#435), by the text in them (#445) or by
+// who is in them (#446).
 struct Ranking {
-    // [{"source", "id", "score", "ocr"}]: best first, or no "score" and in any order. "ocr" is
-    // the text that matched, when that was asked for.
+    // [{"source", "id", "score", "ocr", "person"}]: best first, or in any order with byDate. "ocr" is
+    // the text that matched and "person" how alike the face is, when those were asked for.
     QByteArray json;
     bool byDate = false; // newest first instead of in the order of json
     qint64 asked = 0; // how many the index was asked for; as many in json: it may hold more
@@ -95,7 +96,7 @@ public:
     // These return an empty value and set *error when they can't answer (an unknown
     // album or place, or a failed query).
     QJsonObject search(const Filters &filters, const Page &page, QString *error);
-    // Among the photos in the ranking, with their "score" and "ocr".
+    // Among the photos in the ranking, with their "score", "ocr" and "person".
     QJsonObject search(const Filters &filters, const Page &page, const Ranking &ranking, QString *error);
     QJsonObject stats(StatsBy by, const Filters &filters, QString *error);
     QJsonArray albums(QString *error);

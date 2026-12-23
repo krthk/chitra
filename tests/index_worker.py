@@ -2,20 +2,27 @@
 
 Run as a script it is the worker with a stand-in model, for tests that need a real process.
 KILL_AFTER=<signal>:<batches> makes it signal itself once that many batches are embedded, and
-KILL_AFTER_TEXTS once that many photos' text is read."""
+KILL_AFTER_TEXTS once that many photos' text is read, KILL_AFTER_FACES once that many were looked at for faces."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import signal
 import sqlite3
 import struct
 import sys
+import tempfile
 import time
+import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = ROOT / "share/index/chitra_index.py"
 sys.path.insert(0, str(ROOT / "sync/src"))
 from chitra_sync import schema  # noqa: E402
+from chitra_sync.db import face_crop_rel_path  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("chitra_index", WORKER)
 chitra_index = importlib.util.module_from_spec(spec)
@@ -58,7 +65,7 @@ class FakeModel:
 
 
 class FakeOcr:
-    """Reads the lines below an image's vector."""
+    """Reads the lines below an image's vector, other than its faces."""
     name = "fake-ocr"
 
     def __init__(self):
@@ -77,7 +84,7 @@ class FakeReader:
     def load(self, path: str) -> str:
         text = Path(path).read_text()
         vector(text)
-        text = text.partition("\n")[2]
+        text = "\n".join(line for line in text.split("\n")[1:] if not line.startswith("face "))
         if text == "damaged":
             raise ValueError(text)
         return text
@@ -89,6 +96,50 @@ class FakeReader:
         stop_after("KILL_AFTER_TEXTS", len(self.ocr.read))
         self.ocr.read.append(image)
         return image.splitlines()
+
+
+class FakeFaces:
+    """Finds a face in each "face <vector>" line of an image."""
+    name, threshold = "fake-faces", 0.9
+    fail_download = False
+
+    def __init__(self):
+        self.looked_at: list[str] = []
+
+    def downloaded(self, models: Path) -> bool:
+        return (models / "fake-faces").exists()
+
+    def download(self, models: Path, report) -> None:
+        if self.fail_download:
+            raise chitra_index.IndexFailure("download_failed", "no network")
+        models.mkdir(exist_ok=True)
+        (models / "fake-faces").touch()
+
+    def reader(self, models: Path, use_gpu: bool):
+        return FakeFaceReader(self, "cuda" if use_gpu else "fake")
+
+
+class FakeFaceReader:
+    warning = ""
+
+    def __init__(self, faces: FakeFaces, provider: str):
+        self.faces, self.provider = faces, provider
+
+    def load(self, path: str) -> str:
+        text = Path(path).read_text()
+        vector(text)
+        if "damaged" in text:
+            raise ValueError(text)
+        return text
+
+    def size(self, image: str) -> tuple[int, int]:
+        return len(image), 1
+
+    def read(self, image: str) -> list:
+        stop_after("KILL_AFTER_FACES", len(self.faces.looked_at))
+        self.faces.looked_at.append(image)
+        return [chitra_index.Face(n, 0, 50, 60, 0.9, vector(line[5:]))
+                for n, line in enumerate(image.splitlines()) if line.startswith("face ")]
 
 
 def stop_after(variable: str, done: int) -> None:
@@ -149,6 +200,21 @@ class Library:
         path.write_bytes(image)
         self.sql("INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES (?, ?, ?)", key, tier, rel)
 
+    def add_person(self, person: str, name: str, *crops: bytes | None, merged_into="") -> None:
+        """crops: the reference pictures, None for one that isn't downloaded yet."""
+        self.sql("INSERT INTO people (source_id, person_id, full_name, merge_target) VALUES ('icloud', ?, ?, ?)",
+                 person, name, merged_into)
+        for n, image in enumerate(crops):
+            self.sql("INSERT INTO face_crops (source_id, crop_id, person_id, cached) VALUES ('icloud', ?, ?, ?)",
+                     f"{person}-{n}", person, image is not None)
+            if image is not None:
+                self.write_crop(f"{person}-{n}", image)
+
+    def write_crop(self, crop: str, image: bytes) -> None:
+        path = self.cache / face_crop_rel_path(crop)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(image)
+
     def indexed(self) -> set[str]:
         db = sqlite3.connect(self.data / "index.db")
         try:
@@ -157,9 +223,56 @@ class Library:
             db.close()
 
 
+class WorkerTest(unittest.TestCase):
+    """The worker in this process, with the stand-ins, on a library of its own."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for signum in (signal.SIGINT, signal.SIGTERM):  # main() installs its own
+            self.addCleanup(signal.signal, signum, signal.getsignal(signum))
+        self.addCleanup(os.umask, os.umask(0o077))
+        self.nice = self.patch(os, "nice")
+        self.patch(chitra_index, "gpu_problem", return_value="none in this test")
+        self.library = Library(Path(folder.name))
+        self.model, self.ocr, self.faces = FakeModel(), FakeOcr(), FakeFaces()
+
+    def patch(self, target, name: str, **options) -> mock.Mock:
+        patcher = mock.patch.object(target, name, **options)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def run_worker(self, *argv: str) -> tuple[int, list]:
+        """The exit code and every JSON line."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = chitra_index.main([*argv, *self.library.args], self.model, self.ocr, self.faces)
+        return code, [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def build(self, *argv: str) -> dict:
+        code, lines = self.run_worker("build", "--json-progress", *argv)
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(lines[-1]["event"], "done")
+        return lines[-1]
+
+    def status(self) -> dict:
+        code, lines = self.run_worker("status", "--json")
+        self.assertEqual(code, 0, lines)
+        return lines[0]
+
+    def query(self, *argv: str) -> list[str]:
+        code, lines = self.run_worker("query", "--json", *argv)
+        self.assertEqual(code, 0, lines)
+        return [r["id"] for r in lines[0]]
+
+    def assertFails(self, code: str, *argv: str):
+        exit_code, lines = self.run_worker(*argv)
+        self.assertEqual((exit_code, lines[-1]["error"]["code"]), (chitra_index.EXIT[code], code))
+
+
 def cc0_assets() -> list[dict]:
     return json.loads((ROOT / "fixtures/cc0/manifest.json").read_text())["assets"]
 
 
 if __name__ == "__main__":
-    sys.exit(chitra_index.main(sys.argv[1:], FakeModel(), FakeOcr()))
+    sys.exit(chitra_index.main(sys.argv[1:], FakeModel(), FakeOcr(), FakeFaces()))

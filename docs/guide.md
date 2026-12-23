@@ -195,10 +195,10 @@ to include them.
 
 | Command | What it prints |
 |---|---|
-| `chitra search [filters]` | Photos and videos, newest first: 50 at a time (`--limit`, up to 500; `--offset`), and how many match. `--text` and `--like` [search by what a photo shows](#search-by-what-a-photo-shows), `--ocr` [by the text in it](#search-by-the-text-in-photos) |
+| `chitra search [filters]` | Photos and videos, newest first: 50 at a time (`--limit`, up to 500; `--offset`), and how many match. `--text` and `--like` [search by what a photo shows](#search-by-what-a-photo-shows), `--ocr` [by the text in it](#search-by-the-text-in-photos), `--person` [by who is in it](#search-by-who-is-in-photos) |
 | `chitra info <id>...` | Everything known about each photo: albums, camera and exposure, keywords, view and share counts, `burst_flags` (iCloud's own burst bits), and the files cached on this computer (`preview`, the grid's 192-pixel image; `thumb`, `medium`, `original` and `video`). `--ocr` adds [the text in it](#search-by-the-text-in-photos) |
 | `chitra albums` | Albums, folders and Shared Albums, with their ids and counts (`--json`: `{"albums": [...]}`) |
-| `chitra people` | The people you named in iCloud Photos, with the number of reference face pictures iCloud keeps of each (`crops`) and how many are on this computer (`cached_crops`). Someone merged into another person counts as that person. `--all` adds the people without a name. iCloud doesn't share which photos a person is in |
+| `chitra people` | The people you named in iCloud Photos, with the number of reference face pictures iCloud keeps of each (`crops`) and how many are on this computer (`cached_crops`). Someone merged into another person counts as that person. `--all` adds the people without a name, `--photos` how many photos [`search --person`](#search-by-who-is-in-photos) finds of each |
 | `chitra stats --by camera\|lens\|year\|kind\|country [filters]` | How many match per group, and how many of those are favorites |
 
 Filters all have to match:
@@ -250,15 +250,15 @@ $ chitra search --like AbC123 --kind photo
 ```
 
 It needs [uv](https://docs.astral.sh/uv/) (on Arch: `sudo pacman -S uv`). The first run
-downloads the model (755 MB) and the software that runs it: 380 MB, and with an NVIDIA GPU
+downloads the models (794 MB) and the software that runs it: 380 MB, and with an NVIDIA GPU
 (driver 580 or newer) another 2.4 GB. **Your photos and what you search for never leave
 this computer**, and Chitra never starts indexing by itself.
 
 | Command | What it does |
 |---|---|
-| `chitra index` | Indexes the photos that aren't yet, newest first, drops hidden and deleted ones, then [reads text](#search-by-the-text-in-photos). Run it again after new photos arrive. `--limit <n>` stops each of the two after that many, `--cpu` leaves the GPU alone |
+| `chitra index` | Indexes the photos that aren't yet, newest first, drops hidden and deleted ones, then [reads text](#search-by-the-text-in-photos) and [finds faces](#search-by-who-is-in-photos). Run it again after new photos arrive. `--limit <n>` stops each of the three after that many, `--cpu` leaves the GPU alone |
 | `chitra index --fetch` | The same, then has the running Chitra app download [larger images for small print](#search-by-the-text-in-photos), at most 500 in one run (`--fetch-limit <n>`, up to 5,000) |
-| `chitra index status` | Shows how many are indexed and left, how many had their text read, and whether it would use the GPU or the CPU |
+| `chitra index status` | Shows how many are indexed and left, how many had their text read, how many faces were found, and whether it would use the GPU or the CPU |
 
 It works from the thumbnails Chitra has already downloaded, and a video counts as its still
 picture. A processor alone manages 13 to 19 photos a second, so 10,000 take 9 to 13
@@ -314,6 +314,35 @@ $ chitra info AbC123 --ocr
   Chinese and Japanese, only the beginning of a run of text can be searched for.
 
 An RTX 4060 Ti reads 5 to 10 photos with text a second, a processor alone about 2.
+
+### Search by who is in photos
+
+`chitra index` also finds the faces in your photos, so `search` can find the people you have
+named in iCloud Photos:
+
+```console
+$ chitra people
+$ chitra search --person "Ana Díaz"
+$ chitra search --person "Ana Díaz" --text "at the beach" --from 2023-01-01
+$ chitra people --photos
+```
+
+- **The name is one `chitra people` lists**, whole, in any case. Name someone in Apple Photos on your
+  phone or Mac, let Chitra sync, and they can be searched for at once. If two people have the same
+  name, you get both.
+- **Surest first**, or in the order of `--text` or `--like`. All filters and `--ocr` work too. `person`
+  in the JSON says how alike the face is, up to 1.
+- **It is a guess.** Chitra compares faces with the few reference pictures iCloud keeps, so this isn't the
+  list Apple Photos shows, and among the last results there can be someone else, a relative above all. `--min-score 0.5` leaves out more of those, and
+  a number below the usual 0.42 finds more photos.
+- **Some photos are missed**: faces turned away, someone much younger than in the reference pictures
+  (children change fast), and faces smaller than about a twenty-fifth of the picture's longer side
+  when only the thumbnail is on this computer. After you open more photos, `chitra index` looks at
+  those again. Videos aren't looked at.
+- **Faces stay on this computer**, in the index. Chitra doesn't group or name the faces of anyone else.
+
+An RTX 4060 Ti looks at 230 to 300 thumbnails a second and about 50 medium-sized images, a processor
+alone at about 25 and 10. The index takes about 0.4 kB more per face.
 
 To remove the index, delete `index.db` (and `index.db-wal`, `index.db-shm`, `index.lock` if
 they are there) and the `models` folder from `~/.local/share/chitra`. `uv cache clean`

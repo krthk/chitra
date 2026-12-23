@@ -1,5 +1,5 @@
-"""`chitra index` and `chitra search --text/--like` (#435), and `--ocr` (#445): the real binary driving a real
-worker process, with the stand-in model of tests/index_worker.py. Needs no uv, GPU or network."""
+"""`chitra index` and `chitra search --text/--like` (#435), `--ocr` (#445) and `--person` (#446): the real
+binary driving a real worker process, with the stand-in model of tests/index_worker.py. Needs no uv, GPU or network."""
 import contextlib
 import fcntl
 import json
@@ -186,6 +186,9 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual((page["assets"], page["total"]), ([], 5))
 
     def test_the_mcp_search_tool_ranks_by_content(self):
+        self.library.add_person("bo", "Bo", b"1 1 1 1\nface 0 1 0 0")
+        self.library.cache_image("ck-video", "display", b"7 3 0 0\nface 0 1 0 0")  # videos aren't looked at
+        self.library.cache_image("icloud|weak", "display", b"1 9 0 0\nface 0 1 0 0")
         self.build()
 
         def call(number: int, **arguments) -> dict:
@@ -197,7 +200,9 @@ class CliIndexTest(unittest.TestCase):
                                 "clientInfo": {"name": "test", "version": "1"}}},
                     {"jsonrpc": "2.0", "method": "notifications/initialized"},
                     call(2, text="1 0 0 0", limit=2), call(3, text="a", like="best"),
-                    call(4, like="weak", min_score=-1.0), call(5, like="hidden")]
+                    call(4, like="weak", min_score=-1.0), call(5, like="hidden"),
+                    call(6, person="bo", min_score=0.8), call(7, person="Zed"),
+                    {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "people", "arguments": {"photos": True}}}]
         run = subprocess.run([BINARY, "mcp"], input="".join(json.dumps(r) + "\n" for r in requests), env=self.env,
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -215,6 +220,10 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual([a["id"] for a in data(4)["assets"]], ["paris", "video", "best", "opposite"])
         self.assertTrue(results[5]["isError"])
         self.assertIn("no photo with id hidden", results[5]["content"][0]["text"])
+        self.assertEqual([(a["id"], round(a["person"], 2)) for a in data(6)["assets"]], [("weak", 1.0)])
+        self.assertTrue(results[7]["isError"])
+        self.assertIn("no person named Zed", results[7]["content"][0]["text"])
+        self.assertEqual([p["photos"] for p in data(8)["people"]], [1])
 
     def add_receipts(self):
         screenshot = {"media_kinds": 1 << 7}
@@ -250,6 +259,93 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual(self.ids("--ocr", "total", "--text", "1 0 0 0", "--min-score", "0.9"), ["old"])
         self.assertEqual(self.ids("--ocr", "total", "--like", "weak"), ["new", "old"])
         self.assertEqual(self.ids("--ocr", "total", "--like", "old"), ["new"])
+
+    def add_people(self):
+        self.library.add_person("ana", "Ana D\u00edaz", b"1 1 1 1\nface 1 0 0 0")
+        self.library.add_person("bo", "Bo", b"1 1 1 1\nface 0 1 0 0")
+        self.library.add_person("cy", "Cy", None)
+        for asset, image, columns in (
+                ("sure", b"1 9 0 0\nface 0 1 0 0\nface 1 0 0 0", {"local_day": 20200101, "is_favorite": 1}),
+                ("likely", b"9 1 0 0\nTotal\nface 9 2 0 0", {"local_day": 20240601, "media_kinds": 1 << 7}),
+                ("maybe", b"5 5 0 0\nface 2 1 0 0", {"local_day": 20240602}),
+                ("secret", b"1 0 0 0\nface 1 0 0 0", {"local_day": 20240701})):
+            self.library.add(asset, image, **columns)
+        events = self.build()
+        self.library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'secret'")
+        return events
+
+    def test_person_finds_photos_of_someone_surest_first(self):
+        self.add_people()
+        result = self.search("--person", "ana D\u00cdAZ")
+        self.assertEqual([a["id"] for a in result["assets"]], ["sure", "likely"])
+        self.assertEqual((result["order"], result["total"], result["total_capped"]), ("content", 2, False))
+        self.assertAlmostEqual(result["assets"][0]["person"], 1, places=3)
+        self.assertNotIn("score", result["assets"][0])
+        self.assertEqual(self.ids("--person", "Bo"), ["sure"])
+        self.assertEqual(self.ids("--person", "Ana D\u00edaz", "--favorite"), ["sure"])
+        self.assertEqual(self.ids("--person", "Ana D\u00edaz", "--from", "2024-01-01"), ["likely"])
+        self.assertEqual(self.ids("--person", "Ana D\u00edaz", "--limit", "1", "--offset", "1"), ["likely"])
+        # Lower than what counts as a match otherwise, and higher.
+        self.assertEqual(self.ids("--person", "Ana D\u00edaz", "--min-score", "0.5"), ["sure", "likely", "maybe"])
+        self.assertEqual(self.ids("--person", "Ana D\u00edaz", "--min-score", "0.99"), ["sure"])
+        self.assertNotIn("person", self.search("--favorite")["assets"][0])
+        line = self.run_cli("search", "--person", "Bo").stdout.splitlines()[0]
+        self.assertEqual(line.split("  ")[:2], ["sure", "1.0000"])
+
+    def test_person_with_a_description_a_likeness_or_words(self):
+        self.add_people()
+        ana = ("--person", "Ana D\u00edaz")
+        result = self.search(*ana, "--text", "1 0 0 0")
+        self.assertEqual([a["id"] for a in result["assets"]], ["likely", "sure"])
+        self.assertEqual([sorted({"score", "person"} & a.keys()) for a in result["assets"]], [["person", "score"]] * 2)
+        self.assertEqual(self.ids(*ana, "--text", "1 0 0 0", "--min-score", "0.9"), ["likely"])  # of the description
+        self.assertEqual(self.ids(*ana, "--like", "weak"), ["sure", "likely"])
+        result = self.search(*ana, "--ocr", "total")
+        self.assertEqual([(a["id"], a["ocr"]) for a in result["assets"]], [("likely", "Total")])
+        line = self.run_cli("search", *ana, "--text", "1 0 0 0").stdout.splitlines()[0].split("  ")
+        self.assertEqual((line[0], float(line[1]) > 0.99, float(line[2]) > 0.97), ("likely", True, True))
+
+    def test_a_person_who_cannot_be_searched_says_why(self):
+        self.build()
+        self.library.add_person("cy", "Cy", None)
+        for name, message in (("Nobody", "no person named Nobody: `chitra people` lists the names"),
+                              ("Cy", "no usable reference picture of Cy on this computer yet")):
+            run = self.run_cli("search", "--person", name)
+            self.assertEqual((run.returncode, run.stdout), (1, ""))
+            self.assertIn(message, run.stderr)
+        with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db:
+            db.execute("DELETE FROM meta WHERE key = 'faces'")
+            db.commit()
+        run = self.run_cli("search", "--person", "Cy")
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertIn("haven't been looked for yet: run `chitra index` first", run.stderr)
+
+    def test_people_counts_photos_only_when_asked(self):
+        def people(*args: str, **env: str) -> tuple[list, str]:
+            run = self.run_cli("people", "--json", *args, **env)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return json.loads(run.stdout)["people"], run.stderr
+
+        self.library.add_person("x", "", None)
+        listed, message = people("--photos")
+        self.assertEqual(listed, [])
+        self.assertIn("can't count photos: there is no image index yet: run `chitra index` first", message)
+        self.add_people()
+        listed, message = people("--photos", "--all")
+        self.assertEqual([(p["name"], p["photos"]) for p in listed], [("Ana D\u00edaz", 2), ("Bo", 1), ("Cy", None), (None, None)])
+        self.assertEqual(message, "")
+        self.assertEqual(self.run_cli("people", "--photos").stdout.splitlines()[:2],
+                         ["photos  crops  cached  id  name", "     2      1       1  ana  Ana D\u00edaz"])
+        listed, message = people(CHITRA_INDEX_WORKER="/nonexistent")  # the worker isn't started
+        self.assertEqual((listed[0].get("photos", "none"), message), ("none", ""))
+
+    def test_faces_are_reported_while_indexing_and_in_status(self):
+        self.assertEqual(self.add_people()[-1]["faces"]["found"], 5)
+        self.library.add("late", b"1 0 0 0\nface 1 0 0 0")
+        run = self.run_cli("index")
+        self.assertIn("Looking for faces in 1 photos on the GPU", run.stdout)
+        self.assertIn("Found 1 faces in 1 photos", run.stdout)
+        self.assertRegex(self.run_cli("index", "status").stdout, r"Faces:     5 in \d+ photos, 0 waiting, 0 unreadable")
 
     def test_info_shows_the_whole_text_on_request(self):
         self.add_receipts()
@@ -389,6 +485,8 @@ class CliIndexTest(unittest.TestCase):
         errors = {"model_missing": (10, "run `chitra index` first"), "index_missing": (11, "run `chitra index` first"),
                   "index_mismatch": (12, "to rebuild it"), "download_failed": (13, "said so"), "locked": (14, "said so"),
                   "catalog_unavailable": (15, "said so"), "not_indexed": (16, "said so: run `chitra index`"),
+                  "faces_missing": (18, "run `chitra index` first"), "unknown_person": (19, "said so: `chitra people`"),
+                  "no_face_crops": (20, "said so"),
                   "internal": (70, "said so"), "cancelled": (130, "said so")}
         for code, (exit_code, message) in errors.items():
             with self.subTest(code=code):
@@ -430,6 +528,7 @@ class CliIndexTest(unittest.TestCase):
     def test_mistakes(self):
         for args in (["index", "stray"], ["index", "status", "--cpu"], ["index", "--limit", "0"], ["index", "build", "x"],
                      ["search", "--text", " "], ["search", "--like", ""], ["search", "--text", "a", "--like", "best"],
+                     ["search", "--person", " "], ["stats", "--by", "kind", "--person", "Ana"], ["people", "--person", "Ana"],
                      ["search", "--min-score", "0.1"], ["search", "--ocr", "x", "--min-score", "0.1"], ["search", "--ocr", '"- *'],
                      ["search", "--ocr", ""], ["stats", "--by", "kind", "--ocr", "a"], ["search", "--text", "a", "--min-score", "nan"],
                      ["stats", "--by", "kind", "--text", "a"]):

@@ -1,9 +1,10 @@
-"""The image index worker (#435, #445) with the real models, over the CC0 pack and rendered text.
+"""The image index worker (#435, #445, #446) with the real models, over the CC0 pack, rendered text
+and painted portraits.
 Not part of ctest:
 
     CHITRA_INDEX_MODELS=build/index-models python -m unittest discover -s tests -p test_index_model.py -v
 
-Downloads the model (755 MB) into that folder once, and through uv the runtime: 160 MB, plus
+Downloads the models (794 MB) into that folder once, and through uv the runtime: 160 MB, plus
 2.4 GB with an NVIDIA GPU. Needs uv. GPU tests skip themselves on a machine without one."""
 import json
 import os
@@ -82,6 +83,23 @@ with tempfile.TemporaryDirectory() as folder:
     print(json.dumps([image.shape, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before]))
 """
 
+COUNT_FACES = """
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import cv2
+import chitra_index
+faces, models = chitra_index.Faces(), Path(sys.argv[2])
+if not faces.downloaded(models):
+    faces.download(models, lambda event: None)
+reader, counts = faces.reader(models, False), {}
+for path in sys.argv[3:]:
+    image = reader.load(path)
+    large = cv2.resize(image, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+    counts[Path(path).name] = [len(reader.read(image)), len(reader.read(large))]
+print(json.dumps(counts))
+"""
+
 
 @unittest.skipUnless(MODELS, "set CHITRA_INDEX_MODELS to a folder for the model")
 class ModelTest(unittest.TestCase):
@@ -143,6 +161,52 @@ class ModelTest(unittest.TestCase):
                 for name in PAGES:  # opened in the app since
                     library.cache_image(f"icloud|{name}", "display", Path(folder, f"{name}.medium.jpg").read_bytes()) \
                         if rendition == "thumb" else None
+
+    def check_people(self, *flags: str) -> None:
+        portraits = json.loads((ROOT / "fixtures/portraits/manifest.json").read_text())["assets"]
+        with tempfile.TemporaryDirectory() as folder:
+            library = Library(Path(folder))
+            models = Path(MODELS).resolve()
+            models.mkdir(parents=True, exist_ok=True)
+            (library.data / "models").symlink_to(models)
+            photos: dict[str, set[str]] = {}
+            for portrait in portraits:
+                image = (ROOT / "fixtures/portraits" / portrait["file"]).read_bytes()
+                if portrait["file"].startswith("crop-"):
+                    library.add_person(portrait["file"], portrait["person"], image)
+                else:
+                    library.add(portrait["file"], image)
+                    photos.setdefault(portrait["person"], set()).add(portrait["file"])
+            for asset in cc0_assets()[:20]:
+                library.add(asset["id"], (ROOT / "fixtures/cc0" / asset["file"]).read_bytes())
+            done = self.worker(library, "build", "--json-progress", *flags)[-1]["faces"]
+            self.assertEqual((done["provider"], done["failed"], done["waiting"]), ("cpu" if flags else "cuda", 0, 0))
+            self.assertGreaterEqual(done["found"], sum(map(len, photos.values())))
+            named = [p["person"] for p in portraits if p["file"].startswith("crop-")]
+            for person in named:
+                with self.subTest(person=person):
+                    found = self.worker(library, "query", "--json", "--person", person)[0]
+                    print(f"{done['provider']}  {person}: {[(r['id'], round(r['person'], 2)) for r in found]}")
+                    self.assertEqual({r["id"] for r in found}, photos[person])
+            counts = {p["id"]: p["photos"] for p in self.worker(library, "people", "--json")[0]}
+            self.assertEqual(counts, {p["file"]: len(photos[p["person"]]) for p in portraits if p["file"].startswith("crop-")})
+
+    def test_a_large_face_is_not_found_again_in_pieces(self):
+        portraits = [p for p in sorted((ROOT / "fixtures/portraits").glob("*.jpg")) if not p.name.startswith("crop-")]
+        run = subprocess.run(["uv", "run", "--isolated", "--no-project", "--with", "onnxruntime==1.32.0",
+                              "--with", "opencv-python-headless==5.1.0.95", "--with", "pillow==13.0.0", "python", "-c",
+                              COUNT_FACES, WORKER.parent, Path(MODELS).resolve(), *portraits],
+                             stdout=subprocess.PIPE, text=True, check=True)
+        for name, (as_is, enlarged) in json.loads(run.stdout).items():
+            with self.subTest(portrait=name):
+                self.assertEqual(enlarged, as_is)
+
+    def test_people_on_the_cpu(self):
+        self.check_people("--cpu")
+
+    @unittest.skipIf(chitra_index.gpu_problem(), "no usable NVIDIA GPU")
+    def test_people_on_the_gpu(self):
+        self.check_people()
 
     def test_a_full_size_original_is_decoded_small(self):
         run = subprocess.run(["uv", "run", "--isolated", "--no-project", "--with", "pillow==13.0.0", "--with", "numpy==2.5.5",
