@@ -257,8 +257,16 @@ this computer**, and Chitra never starts indexing by itself.
 | Command | What it does |
 |---|---|
 | `chitra index` | Indexes the photos that aren't yet, newest first, drops hidden and deleted ones, then [reads text](#search-by-the-text-in-photos) and [finds faces](#search-by-who-is-in-photos). Run it again after new photos arrive. `--limit <n>` stops each of the three after that many, `--cpu` leaves the GPU alone |
-| `chitra index --fetch` | The same, then has the running Chitra app download [larger images for small print](#search-by-the-text-in-photos), at most 500 in one run (`--fetch-limit <n>`, up to 5,000) |
-| `chitra index status` | Shows how many are indexed and left, how many had their text read, how many faces were found, and whether it would use the GPU or the CPU |
+| `chitra index --fetch` | The same, then has the running Chitra app download [screen-size images of photos with text](#search-by-the-text-in-photos), a few MB each, at most 500 in one run (`--fetch-limit <n>`, up to 5,000) |
+| `chitra index --fetch-thumbnails` | The same, then has the app download [thumbnails to find faces in](#search-by-who-is-in-photos), tens of kB each, at most 5,000 in one run (`--fetch-limit <n>`, up to 100,000) |
+| `chitra index status` | Shows how many are indexed and left, how many had their text read, how many faces were found, how many wait for a larger image and which command gets it, and whether it would use the GPU or the CPU |
+
+Chitra keeps a small preview of every photo on this computer, but a thumbnail only of those you
+have scrolled past. A preview is enough to search by what a photo shows, but not to read text or find faces:
+that is what the two `--fetch` options are for. Nothing is downloaded without them. The app must be running
+and signed in; if it isn't, the command says so and the index is still built. With both, the text comes first,
+and `--fetch-limit` (then up to 5,000) counts for each separately. Run the command again for the next ones;
+Ctrl+C keeps what was downloaded and read. A photo iCloud has no image of is reported as failed.
 
 It works from the thumbnails Chitra has already downloaded, and a video counts as its still
 picture. A processor alone manages 13 to 19 photos a second, so 10,000 take 9 to 13
@@ -305,11 +313,10 @@ $ chitra info AbC123 --ocr
 - **Small print needs the medium size.** Chitra reads the medium-sized image if you have opened
   the photo (or a cached original), and its thumbnail otherwise, where letters lower than about
   a hundredth of the picture blur. After you open more photos, `chitra index` reads those again.
-- **`chitra index --fetch` gets the medium sizes for you**, newest first, only for photos that
-  hold text and were read from a thumbnail. The Chitra app downloads them, so it must be running
-  and signed in; if it isn't, the index is still built. They go into Chitra's cache like photos
-  you open, so when the cache is full they push out the ones you opened longest ago. Run it
-  again for the next 500. Ctrl+C keeps what was downloaded and read.
+- **`chitra index --fetch` gets the medium sizes for you**: first for photos that seem to hold text but
+  have only a small preview here, so none of it could be read, then for those read from a thumbnail, each
+  newest first. They go into Chitra's cache like photos
+  you open, so when the cache is full they push out the ones you opened longest ago.
 - It reads Latin alphabets, Chinese and Japanese, but not Cyrillic, Korean, Arabic or Thai. In
   Chinese and Japanese, only the beginning of a run of text can be searched for.
 
@@ -340,8 +347,10 @@ $ chitra people --photos
 - **Some photos are missed**: faces turned away, someone much younger than in the reference pictures
   (children change fast), and faces smaller than about a twenty-fifth of the picture's longer side
   when only the thumbnail is on this computer. After you open more photos, `chitra index` looks at
-  those again. Photos with only a small preview on this computer aren't looked at until a larger image is;
-  `chitra index status` says how many. Videos aren't looked at.
+  those again. Videos aren't looked at.
+- **Photos with only a small preview here aren't looked at.** `chitra index --fetch-thumbnails` gets
+  their thumbnails, newest first. When thumbnails fill their share of Chitra's cache, those of the oldest photos
+  are removed; faces found in them stay in the index.
 - **Faces stay on this computer**, in the index. Chitra doesn't group or name the faces of anyone else.
 
 An RTX 4060 Ti looks at 230 to 300 thumbnails a second and about 50 medium-sized images, a processor

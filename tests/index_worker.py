@@ -260,6 +260,12 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(code, 0, lines)
         return lines[0]
 
+    def larger(self, size: str) -> list[str]:
+        code, lines = self.run_worker("larger", size, "--json")
+        self.assertEqual(code, 0, lines)
+        self.assertLessEqual({photo["source"] for photo in lines[0]}, {"icloud"})
+        return [photo["id"] for photo in lines[0]]
+
     def query(self, *argv: str) -> list[str]:
         code, lines = self.run_worker("query", "--json", *argv)
         self.assertEqual(code, 0, lines)

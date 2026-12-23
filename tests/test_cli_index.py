@@ -352,9 +352,21 @@ class CliIndexTest(unittest.TestCase):
     def test_a_photo_with_only_a_preview_is_reported_as_waiting_for_a_larger_image(self):
         self.library.add("small", b"1 0 0 0\nface 1 0 0 0", tier="preview")
         run = self.run_cli("index")
-        self.assertIn("1 can't be looked at for faces until a larger image is on this computer", run.stdout)
+        self.assertIn("1 have only a preview too small to find faces in: `chitra index --fetch-thumbnails`", run.stdout)
         self.assertNotIn("left to look at for faces", run.stdout)
-        self.assertIn("1 waiting (1 of them for a larger image)", self.run_cli("index", "status").stdout)
+        status = self.run_cli("index", "status").stdout
+        self.assertIn("1 waiting (1 of them for a larger image)", status)
+        self.assertIn("`chitra index --fetch-thumbnails`", status)
+        self.assertNotIn("`chitra index --fetch`", status)  # it holds no text
+
+    def test_nothing_is_promised_for_a_photo_without_any_image(self):
+        self.library.add("nothing", None, media_kinds=1 << 7)  # a screenshot
+        run = self.run_cli("index")
+        self.assertIn("1 have no image of any size on this computer", run.stdout)
+        status = self.run_cli("index", "status").stdout
+        self.assertIn("No image:  1", status)
+        for text in (run.stdout, status):
+            self.assertNotRegex(text, r"--fetch|are left|once|yet|[1-9]\d* waiting")
 
     def test_a_catalog_to_upgrade_is_refused_before_any_work(self):
         self.library.sql("PRAGMA user_version = 18")
@@ -389,7 +401,7 @@ class CliIndexTest(unittest.TestCase):
         run = self.run_cli("index")
         self.assertIn("Reading the text in 1 photos on the GPU", run.stdout)
         self.assertIn("Read the text in 1 photos", run.stdout)
-        self.assertIn("Text:      read in 1 (1 from a thumbnail only), 0 waiting, 7 unlikely to hold any",
+        self.assertIn("Text:      read in 1 (1 from a thumbnail only), 0 waiting (0 of them for a larger image), 7 unlikely to hold any",
                       self.run_cli("index", "status").stdout)
 
     def test_fetch_is_offered_only_when_it_could_help(self):
@@ -399,14 +411,16 @@ class CliIndexTest(unittest.TestCase):
         run = self.run_cli("index", "--fetch")  # no app runs for this library
         self.assertEqual((run.returncode, run.stderr), (0, ""))
         self.assertIn("Chitra isn't running", run.stdout)
-        self.assertIn("1 were read from a thumbnail only", run.stdout)
+        self.assertIn("1 with text still have only a thumbnail or preview", run.stdout)
 
     def test_fetch_options_are_checked(self):
         for args in (["--fetch-limit", "5"], ["--fetch", "--fetch-limit", "0"], ["--fetch", "--fetch-limit", "5001"],
-                     ["status", "--fetch"]):
+                     ["--fetch-thumbnails", "--fetch-limit", "100001"], ["--fetch-thumbnails", "--fetch", "--fetch-limit", "5001"],
+                     ["status", "--fetch"], ["status", "--fetch-thumbnails"]):
             with self.subTest(args):
                 self.assertEqual(self.run_cli("index", *args).returncode, 2)
         self.assertFalse((self.library.data / "index.db").exists())
+        self.assertEqual(self.run_cli("index", "--fetch-thumbnails", "--fetch-limit", "100000").returncode, 0)
 
     def test_an_index_without_text_says_what_to_run(self):
         self.build()

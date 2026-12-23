@@ -15,11 +15,12 @@
 """Chitra's local image index (#435, #445, #446): find photos by description, by likeness, by the
 text in them or by who is in them.
 
-    uv run --script chitra_index.py build  [--json-progress] [--limit N] [--batch B] [--cpu] [--larger-only]
+    uv run --script chitra_index.py build  [--json-progress] [--limit N] [--batch B] [--cpu] [--photo ID]...
     uv run --script chitra_index.py status [--json]
     uv run --script chitra_index.py query  [--text TEXT | --like [SOURCE:]ID] [--ocr WORDS]
                                                  [--person NAME [--min-person SCORE]] [--top N] [--json]
-    uv run --script chitra_index.py text   (ID... | --thumbnail-only) [--json]
+    uv run --script chitra_index.py text   ID... [--json]
+    uv run --script chitra_index.py larger (medium | thumb) [--json]
     uv run --script chitra_index.py people [--json]
 
 Nothing runs this unless the user asks. `build` embeds the thumbnails Chitra has already
@@ -963,7 +964,7 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
             db.executemany("DELETE FROM face_photos WHERE id = ?", forget_faces)
 
         todo, skipped = [], 0
-        for photo in () if args.larger_only else photos:
+        for photo in () if args.photo else photos:
             if known.get(photo.id) != photo.image_key:
                 if path := cached_image(args.cache_dir, photo.thumbs + photo.previews):
                     todo.append((photo, path))
@@ -971,7 +972,7 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
                     skipped += 1
         del known, texts, seen
 
-        if not args.larger_only and not model.downloaded(models):
+        if not args.photo and not model.downloaded(models):
             model.download(models, report)
         use_gpu = not args.cpu and gpu_problem() is None
 
@@ -986,8 +987,7 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
         done = embed_photos(db, model, models, todo, args, may_use_gpu, report)
         done |= {"removed": len(gone), "skipped_no_image": skipped, "pending": len(todo) - done["indexed"]}
         done["text"] = read_text(db, model, models, ocr, photos, args, may_use_gpu, report)
-        if not args.larger_only:
-            done["faces"] = read_faces(db, faces, models, photos, args, may_use_gpu, report)
+        done["faces"] = read_faces(db, faces, models, photos, args, may_use_gpu, report)
         report({"event": "done", **done})
 
 
@@ -1039,17 +1039,14 @@ def decoded(load: Callable, items: Iterable[tuple], ahead: int) -> Iterator[tupl
 
 def read_text(db: sqlite3.Connection, model, models: Path, ocr, photos: list[Photo], args: argparse.Namespace,
               may_use_gpu: Callable[[], bool], report: Callable[[dict], None]) -> dict:
-    if not args.larger_only:
+    if not args.photo:
         choose_for_text(db, model, models, photos)
     todo, rows = [], ocr_rows(db)
     for photo in photos:
         row = rows.get(photo.id)
         if row is None or row.state == "skipped":
             continue
-        if args.larger_only and row.rendition != "thumb":
-            continue
-        again = row.state == "waiting" or (row.state == "read" and row.model != ocr.name)
-        if files := files_to_read(args.cache_dir, photo, row, again):
+        if chosen(args, photo) and (files := files_to_read(args.cache_dir, photo, row, unread(row, ocr))):
             todo.append((row, files))
     del rows
     todo = todo[:args.limit]
@@ -1079,10 +1076,51 @@ def read_text(db: sqlite3.Connection, model, models: Path, ocr, photos: list[Pho
             counts["failed" if lines is None else "read"] += 1
             provider = session.provider
             report(progress("text", counts.total(), len(todo), started, provider))
-    rows = ocr_rows(db).values()
-    states = Counter(row.state for row in rows)
-    return {"read": counts["read"], "failed": counts["failed"], "skipped": states["skipped"],
-            "waiting": states["waiting"], "thumbnail_only": sum(map(improvable, rows)), "provider": provider, "seconds": round(time.monotonic() - started, 1)}
+    rows = ocr_rows(db)
+    left = text_known(rows, ocr, [photo for photo in photos if photo.id in rows], args.cache_dir)
+    return {"read": counts["read"], "failed": counts["failed"],
+            **{key: left[key] for key in ("skipped", *WAITING, "thumbnail_only")},
+            "provider": provider, "seconds": round(time.monotonic() - started, 1)}
+
+
+def chosen(args: argparse.Namespace, photo: Photo) -> bool:
+    return not args.photo or photo.asset_id in args.photo
+
+
+# Photos not looked at yet; those of them that need something larger than the preview they have; and,
+# not among those waiting, the ones without any image.
+WAITING = ("waiting", "needs_larger", "no_image")
+
+
+def count_waiting(counts: Counter, cache: Path, photo: Photo, row: ReadRow | None) -> None:
+    if files_to_read(cache, photo, row, True):
+        counts["waiting"] += 1
+    elif cached_image(cache, photo.previews):
+        counts["waiting"] += 1
+        counts["needs_larger"] += 1
+    else:
+        counts["no_image"] += 1
+
+
+def unread(row: ReadRow, ocr) -> bool:
+    """Chosen for its text, which hasn't been read, or by an older model."""
+    return row.state == "waiting" or (row.state == "read" and row.model != ocr.name)
+
+
+def text_known(rows: dict[tuple[str, str], ReadRow], ocr, photos: list[Photo], cache: Path, rule: str | None = None) -> Counter:
+    """How many photos are read, skipped, failed or waiting. With a rule, those to be chosen by it wait too."""
+    counts = Counter()
+    for photo in photos:
+        row = rows.get(photo.id)
+        if rule and undecided(row, photo, rule):  # it may hold none, so nothing larger is needed yet
+            counts["waiting" if cached_image(cache, photo.thumbs + photo.previews) or larger_images(cache, photo)
+                   else "no_image"] += 1
+        elif outdated(row, photo) or unread(row, ocr):
+            count_waiting(counts, cache, photo, row)
+        else:
+            counts[row.state] += 1
+            counts["thumbnail_only"] += improvable(row)
+    return counts
 
 
 def files_to_read(cache: Path, photo: Photo, row: ReadRow | None, again: bool) -> list[ImageFile]:
@@ -1171,7 +1209,7 @@ def read_faces(db: sqlite3.Connection, faces, models: Path, photos: list[Photo],
     todo = []
     for photo in photos:
         row = rows.get(photo.id)
-        if files := files_to_read(args.cache_dir, photo, row, row is None or row.model != faces.name):
+        if chosen(args, photo) and (files := files_to_read(args.cache_dir, photo, row, row is None or row.model != faces.name)):
             todo.append((photo, row, files))
     todo = todo[:args.limit]
     people = stored_people(args.data_dir / "catalog.db")
@@ -1221,7 +1259,7 @@ def read_faces(db: sqlite3.Connection, faces, models: Path, photos: list[Photo],
             report(progress("faces", counts["read"] + counts["failed"], len(todo), started, provider))
     left = faces_known(face_rows(db), faces, photos, args.cache_dir)
     return {"read": counts["read"], "failed": counts["failed"], "found": counts["found"],
-            "waiting": left["waiting"], "needs_larger": left["needs_larger"], "provider": provider,
+            **{key: left[key] for key in WAITING}, "provider": provider,
             "seconds": round(time.monotonic() - started, 1)}
 
 
@@ -1231,8 +1269,7 @@ def current(row: ReadRow | None, faces, photo: Photo) -> bool:
 
 
 def faces_known(rows: dict[tuple[str, str], ReadRow], faces, photos: list[Photo], cache: Path) -> Counter:
-    """How many photos are read, failed or waiting; needs_larger are those waiting that have no image in
-    the cache large enough to look for faces in."""
+    """How many photos are read, failed or waiting."""
     counts = Counter()
     for photo in photos:
         if photo.video:
@@ -1241,8 +1278,7 @@ def faces_known(rows: dict[tuple[str, str], ReadRow], faces, photos: list[Photo]
         if current(row, faces, photo):
             counts[row.state] += 1
         else:
-            counts["waiting"] += 1
-            counts["needs_larger"] += not files_to_read(cache, photo, row, True)
+            count_waiting(counts, cache, photo, row)
     return counts
 
 
@@ -1286,15 +1322,7 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
                 found = dict(db.execute("SELECT photo, COUNT(*) FROM faces GROUP BY photo"))
     stale = [p for p in photos if known.get(p.id) != p.image_key]
     pending = sum(cached_image(args.cache_dir, p.thumbs + p.previews) is not None for p in stale)
-    text, rule = Counter(), text_rule(model)
-    for photo in photos:
-        row = texts.get(photo.id)
-        if not undecided(row, photo, rule) and not outdated(row, photo) and row.state != "waiting" \
-                and (row.state != "read" or row.model == ocr.name):
-            text[row.state] += 1
-            text["thumbnail_only"] += improvable(row)
-        else:
-            text["waiting"] += 1
+    text = text_known(texts, ocr, photos, args.cache_dir, text_rule(model))
     looked_at = faces_known(seen, faces, photos, args.cache_dir)
     problem = gpu_problem()
     return {
@@ -1308,10 +1336,10 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
         "model_downloaded": model.downloaded(args.data_dir / "models"),
         "provider": "cpu" if problem else "cuda",
         "provider_reason": problem or "NVIDIA GPU found",
-        "text": {key: text[key] for key in ("read", "skipped", "failed", "waiting", "thumbnail_only")},
+        "text": {key: text[key] for key in ("read", "skipped", "failed", *WAITING, "thumbnail_only")},
         "text_model": ocr.name,
         "faces": {"found": sum(found.get(row.id, 0) for p in photos if current(row := seen.get(p.id), faces, p)),
-                  **{key: looked_at[key] for key in ("read", "failed", "waiting", "needs_larger")}},
+                  **{key: looked_at[key] for key in ("read", "failed", *WAITING)}},
         "face_model": faces.name,
     }
 
@@ -1414,18 +1442,36 @@ def people(args: argparse.Namespace, model, faces) -> list[dict]:
         return [{"id": person, "photos": len(photos[person].keys() & visible) if person in photos else None} for person in named]
 
 
+def larger(args: argparse.Namespace, model, ocr, faces) -> list[dict]:
+    """The photos that a file of this size would help, newest first. medium: to read their text, before all
+    those whose text hasn't been read. thumb: to look for faces in, when there is only a preview."""
+    photos, cache = live_photos(args.data_dir / "catalog.db"), args.cache_dir
+
+    def only_preview(photo: Photo, row: ReadRow | None) -> bool:
+        return not files_to_read(cache, photo, row, True) and cached_image(cache, photo.previews) is not None
+
+    with closing(open_index(args, model)) as db:
+        db.execute("BEGIN")
+        if args.size == "thumb":
+            need_faces(db)
+            rows = face_rows(db)
+            found = [photo for photo in photos if not photo.video and not current(row := rows.get(photo.id), faces, photo)
+                     and only_preview(photo, row)]
+        else:
+            need_ocr(db)
+            rows = ocr_rows(db)
+            photos = [photo for photo in photos if (row := rows.get(photo.id)) and not outdated(row, photo)]
+            found = [photo for photo in photos if unread(row := rows[photo.id], ocr) and only_preview(photo, row)]
+            found += [photo for photo in photos if not unread(row := rows[photo.id], ocr) and improvable(row)]
+    return [{"source": photo.source_id, "id": photo.asset_id} for photo in found]
+
+
 def text(args: argparse.Namespace, model) -> list[dict]:
-    """What was read in these photos, or which photos were read from a thumbnail only."""
+    """What was read in these photos."""
     columns = "o.source_id, o.asset_id, o.state, o.rendition, o.width, o.height"
     with closing(open_index(args, model)) as db:
         db.execute("BEGIN")
         need_ocr(db)
-        if args.thumbnail_only:
-            sizes = {row_id: size for row_id, *size in db.execute("SELECT id, width, height FROM ocr")}
-            rows = ocr_rows(db)
-            return [dict(zip(("source", "id", "width", "height"), (*photo.id, *sizes[row.id])))
-                    for photo in live_photos(args.data_dir / "catalog.db")
-                    if (row := rows.get(photo.id)) and improvable(row) and not outdated(row, photo)]
         results = []
         for wanted in args.ids:
             source, _, asset = wanted.partition(":")
@@ -1472,7 +1518,7 @@ def reporter(as_json: bool) -> Callable[[dict], None]:
                 event.get("stage"), "") + " {total} photos on {provider}",
             "progress": "{done} of {total} ({rate} a second)",
             "done": "Indexed {indexed}, removed {removed}, unreadable {failed}, no cached image {skipped_no_image}; "
-                    "read the text in {text[read]}" + (", found {faces[found]} faces in {faces[read]}" if "faces" in event else ""),
+                    "read the text in {text[read]}, found {faces[found]} faces in {faces[read]}",
         }[kind].format(**event), flush=True)
     return report
 
@@ -1505,8 +1551,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
     command = commands.add_parser("build", parents=[common], help="index photos that aren't yet")
     command.add_argument("--limit", type=positive, help="index at most this many, newest first")
     command.add_argument("--batch", type=positive, help="photos per batch (default: 16 on a GPU, 8 on the CPU)")
-    command.add_argument("--larger-only", action="store_true",
-                         help="only read text again where a larger image is cached now, and index nothing new")
+    command.add_argument("--photo", action="append", metavar="ID",
+                         help="only read the text and find the faces in this photo (can be repeated), if it has a larger "
+                              "image now, and index nothing new")
     command.add_argument("--cpu", action="store_true", help="don't use the GPU")
     command.add_argument("--json-progress", dest="json", action="store_true")
     command = commands.add_parser("status", parents=[common], help="what is indexed")
@@ -1522,13 +1569,17 @@ def parse(argv: list[str]) -> argparse.Namespace:
     command.add_argument("--top", type=positive, help="default: 20, or all without --text or --like")
     command.add_argument("--json", action="store_true")
     command = commands.add_parser("text", parents=[common], help="the text read in photos")
-    what = command.add_mutually_exclusive_group(required=True)
-    what.add_argument("ids", nargs="*", metavar="[SOURCE:]ID", default=[])
-    what.add_argument("--thumbnail-only", action="store_true", help="list photos that a larger image could improve, newest first")
+    command.add_argument("ids", nargs="+", metavar="[SOURCE:]ID")
+    command.add_argument("--json", action="store_true")
+    command = commands.add_parser("larger", parents=[common], help="photos that need a larger image than is cached")
+    command.add_argument("size", choices=("medium", "thumb"), help="medium: to read text; thumb: to find faces")
     command.add_argument("--json", action="store_true")
     command = commands.add_parser("people", parents=[common], help="how many photos each named person is in")
     command.add_argument("--json", action="store_true")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.command == "build":
+        args.photo = frozenset(args.photo or ())
+    return args
 
 
 def main(argv: list[str], model=None, ocr=None, faces=None) -> int:
@@ -1549,8 +1600,9 @@ def main(argv: list[str], model=None, ocr=None, faces=None) -> int:
             result = status(args, model, ocr, faces)
             print(json.dumps(result) if as_json else "\n".join(f"{k}: {v}" for k, v in result.items()))
         else:
-            result = text(args, model) if args.command == "text" else (
-                query if args.command == "query" else people)(args, model, faces)
+            result = text(args, model) if args.command == "text" \
+                else larger(args, model, ocr, faces) if args.command == "larger" \
+                else (query if args.command == "query" else people)(args, model, faces)
             print(json.dumps(result) if as_json else "\n".join(
                 "  ".join(printable(value) for value in row.values() if value is not None) for row in result))
         return 0

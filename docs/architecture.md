@@ -682,13 +682,13 @@ downloads: with the runtime gone from uv's cache it fails and points at `chitra 
     table on the same row ids, with lines in reading order. A build adds both to an older index
     without embedding anything again, and `meta` has a row `ocr` once photos have been chosen.
   - *Fetching* (`chitra index --fetch`, never by itself): after the build, the command takes the
-    newest photos from `text --thumbnail-only`, up to `--fetch-limit`, and has the running app
+    first photos of `larger medium`, up to `--fetch-limit`, has the running app
     download their medium size through the same `org.chitra.Library.Download` as `chitra
-    export`. The app evicts the files opened longest ago some seconds after downloads arrive, so
-    50 are downloaded and then read with `build --larger-only` before the next 50. Medium sizes
+    export`, and names those that arrived in `build --photo`. The app evicts the files opened longest ago
+    within seconds of downloads arriving, so 50 are downloaded and read before the next 50. Medium sizes
     of a few MB fit that way, but it isn't guaranteed: a very small `limit_gb`, or previews that
     take up most of the limit, leave less room, and iCloud may have only a large original to
-    offer. A file evicted before it was read leaves the text from the thumbnail, and the photo is
+    offer. A file evicted before it was read changes nothing, and the photo is
     offered again by the next `--fetch`.
   - *Limits:* FTS5's `unicode61` takes a run of Chinese or Japanese as one word, so only its
     beginning can be searched for.
@@ -702,6 +702,13 @@ downloads: with the runtime gone from uv's cache it fails and points at `chitra 
   - *Which photos and files:* every photo but not videos, from the same file as text: the cached
     medium size, else a readable original of an unedited photo, else the thumbnail. A photo looked at in its thumbnail is
     looked at again once a larger file is cached.
+  - *Fetching* (`chitra index --fetch-thumbnails`, never by itself): as for text, with the thumbnails of
+    `larger thumb`, 1,000 at a time. A batch costs about 6 s on top of the work in a library of 300,000 (reading
+    the catalog and starting the GPU), hence more than for text. Thumbnails have up to three quarters of the
+    cache limit, less the previews. Over that, `ThumbnailCap` removes those of the oldest photos until a tenth is free: at
+    the smallest automatic limit (2 GiB) up to 150 MB, room for several batches. A batch of the oldest photos can
+    lose files to such a pass before it is read; the next run offers them again. Once looked at, a photo
+    doesn't need its thumbnail any more. The sidecar queues these downloads behind the thumbnails on screen.
   - *Small faces:* the picture is shrunk or enlarged to YuNet's 640 pixels; one longer than 800 is also
     looked at in overlapping parts at 1200, for faces the first look is too coarse for. Faces under
     16 pixels wide are dropped. In a 480-pixel thumbnail, faces of 20 pixels are nearly all found and
@@ -735,12 +742,13 @@ downloads: with the runtime gone from uv's cache it fails and points at `chitra 
 
 | Command | Prints with `--json` (`build`: `--json-progress`) |
 |---|---|
-| `build [--limit N] [--batch B] [--cpu] [--larger-only]` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `failed` counts unreadable images, which stay `pending`. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped` and `waiting` in the whole index (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `thumbnail_only` as in `status`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting` and `needs_larger` in the whole index as in `status`, `provider`, `seconds`. `--limit` applies to each stage. `--larger-only` only reads text again where a larger file is cached now, and indexes nothing new |
-| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `index_bytes`, `model`, `revision`, `model_downloaded`, `provider`, `provider_reason`, `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (everything not looked at yet, photos without an image included) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with nothing larger than a preview cached) and `found`, the faces in those `read` |
+| `build [--limit N] [--batch B] [--cpu] [--photo ID]...` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `failed` counts unreadable images, which stay `pending`. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped`, `waiting`, `needs_larger`, `no_image` and `thumbnail_only` in the whole index, as in `status` but only of photos chosen for their text (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting`, `needs_larger` and `no_image` in the whole index as in `status`, `provider`, `seconds`. `--limit` applies to each stage. `--photo` (repeatable) only reads the text and finds the faces in these photos, where a file large enough or a better one is cached now, and indexes nothing new |
+| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `index_bytes`, `model`, `revision`, `model_downloaded`, `provider`, `provider_reason`, `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (also not looked at, but there is no image of any size; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with nothing larger than a preview cached), `no_image` (as for text) and `found`, the faces in those `read` |
 | `query [--text T \| --like [SOURCE:]ID] [--ocr WORDS] [--person NAME [--min-person S]] [--top N]` | `[{"source", "id", "score"}]`, best first, 20 by default. `--like` includes the photo itself. Scores compare within one query only: a good text match is around 0.1, a similar photo far higher. `--ocr` keeps photos with all the words, each at the start of a word, or `"together"` in quotes, ignoring case and accents, and adds `ocr`, the text around the match. Alone it has no `score` and returns every match unless `--top` is given. `--person` keeps photos with a face like the reference pictures of the people of that name (whole, ignoring case; several can share it), more alike than to anyone else's with a name and at least `--min-person` (0.42), and adds `person`, the best similarity; without `--text` and `--like` that is the order |
 | `people` | `[{"id", "photos"}]` for everyone with a name: how many visible photos `query --person` would find by that person's own pictures, each face counted for one person, null when there is none to go by |
 | `text [SOURCE:]ID...` | `[{"source", "id", "state", "rendition", "width", "height", "text"}]` in the order asked, `rendition` being `medium`, `original` or `thumb`; null where there is nothing |
-| `text --thumbnail-only` | `[{"source", "id", "width", "height"}]`: photos read from a thumbnail only, newest first. Cache their medium size and run `build` again to improve them |
+| `larger medium` | `[{"source", "id"}]`: photos whose text a medium size would help to read. First `needs_larger`, then `thumbnail_only`, each newest first. Cache it and run `build` again |
+| `larger thumb` | The same for photos that need a thumbnail to look for faces in (`needs_larger` of `faces`), newest first |
 
 Every command takes `--data-dir` and `--cache-dir`, which default to the app's folders. A
 failure ends the JSON output with `{"error": {"code", "message"}}`, or prints the message to
@@ -752,11 +760,13 @@ stderr without the flag. Exit codes: 10 `model_missing`, 11 `index_missing`, 12
 them in the cache), 64 `usage`, 70
 `internal`, 130 `cancelled`. uv exits with 1 or 2, and no JSON, when it can't start the script.
 
-`chitra index --fetch --json` adds its own events after the build's `done`: `start` (`stage`:
-`fetch`, `total`), `progress` (`stage`, `done`, `total`, `failed`) after each batch, and last
-`fetch_done` (`outcome`, `requested`, `fetched`, `failed`, `read`, `remaining`, `failures`:
-`[{"id", "reason"}]`). `requested` counts downloads that ended, `remaining` is the new
-`thumbnail_only`. `outcome` is `done`, `app_not_running`, `offline` (or signed out) or
+`chitra index --fetch --json` and `--fetch-thumbnails` add their own events after the build's `done`, each with
+`size`, `medium` or `thumb`: `start` (`stage`: `fetch`, `total`), `progress` (`stage`, `done`, `total`,
+`failed`) after each batch and every 100 downloads within one, and last
+`fetch_done` (`outcome`, `requested`, `fetched`, `failed`, `read`, `faces_read`, `faces_found`, `remaining`, `failures`:
+`[{"id", "reason"}]`). `requested` counts downloads that ended, `read` and `faces_read` the photos read and
+looked at since, and `remaining` is what `larger` would still list. With both flags `medium` comes first, and
+`thumb` follows only if its `outcome` is `done`. `outcome` is `done`, `app_not_running`, `offline` (or signed out) or
 `timed_out` (no download ended for 5 minutes); the exit code is 0 for all of them, as the index
 is built. A worker that fails or is stopped ends the output with its `error` and exit code.
 
