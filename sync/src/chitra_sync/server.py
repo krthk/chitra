@@ -1023,6 +1023,9 @@ class SyncServer:
         self._sync_cancel = threading.Event()
         self._sync_running = False
         self._sync_next_mode: str | None = None
+        # The running sync is done with the library and only backfills asset details, which
+        # nothing on screen needs: it gives way to a sync_start, queued the same way.
+        self._sync_backfilling_details = False
         self._sync_paused = False  # the user paused library updates (sync_stop until sync_start)
         # The running sync's session, for _sync_lost_session and _sync_loop. Only the sync thread uses it.
         self._sync_session: Session = (None, None)
@@ -2055,7 +2058,7 @@ class SyncServer:
             if self._api is None:
                 return
             if self._sync_running:
-                if self._sync_cancel.is_set():
+                if self._sync_cancel.is_set() or self._sync_backfilling_details:
                     full = "full" in (mode, self._sync_next_mode)
                     self._sync_next_mode = "full" if full else mode
                 return
@@ -2120,6 +2123,7 @@ class SyncServer:
                     # Decide and clear _sync_running under one lock, or a sync_start in
                     # between would queue a run nobody picks up.
                     next_mode, self._sync_next_mode = self._sync_next_mode, None
+                    self._sync_backfilling_details = False
                     # A sign-in since sent a sync_start that found this run going and was
                     # dropped: run again under its session, in full if a full run was cut short.
                     if self._replaced_locked(self._sync_session) and not self._sync_paused:
@@ -2645,10 +2649,14 @@ class SyncServer:
                     if self._sync_stopping():
                         return
                     self._backfill_zone_media_kinds(zname, zlib, zstate)
-            for zname, zlib, zstate in crawled_zones:
-                if not zstate.details_backfilled:
-                    if self._sync_stopping():
-                        return
+            owed = [zone for zone in crawled_zones if not zone[2].details_backfilled]
+            if owed and not self._sync_stopping():
+                with self._state_lock:
+                    self._sync_backfilling_details = True
+                # The library is up to date: the UI must not show it syncing for this.
+                self._flush_catalog_batch()
+                self._emit_sync_progress("", 0, 0, "idle", force=True)
+                for zname, zlib, zstate in owed:
                     self._backfill_zone_details(zname, zlib, zstate)
         finally:
             with self._favorite_lock:
@@ -4010,6 +4018,10 @@ class SyncServer:
         """Look up every asset of the zone and its master once, LOOKUP_BATCH_ASSETS assets at
         a time, for asset_details. Resumes like the media types pass above.
 
+        Gives way to a queued sync between batches; that sync, or a later one, goes on from
+        the saved cursor. An asset whose record or master didn't come back is passed over:
+        its details aren't known, and a delta may have stored them already.
+
         Nothing on screen depends on the rows, so the UI isn't told about them.
         """
         client = getattr(_all_photos(lib), "_client", None)
@@ -4021,7 +4033,7 @@ class SyncServer:
         zone_id_req = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
         stored = 0
         done = False
-        while not done and not self._sync_stopping():
+        while not done and not self._sync_stopping() and self._sync_next_mode is None:
             batch = self.db.list_assets_for_details(zone_name, cursor_rowid, LOOKUP_BATCH_ASSETS)
             by_name: dict[str, Any] = {}
             if batch:
@@ -4039,11 +4051,12 @@ class SyncServer:
                         # Before the cursor moves, so the next sync looks this batch up again.
                         self._log(f"Details backfill paused in {zone_name}: records/lookup {code}")
                         return
-                    if not code:  # else e.g. deleted since: nothing to store
+                    if not code and not getattr(rec, "deleted", None):  # a tombstone has no fields
                         by_name[str(getattr(rec, "recordName", ""))] = rec
                 cursor_rowid = batch[-1][0]
 
-            updates = [(aid, _asset_details(by_name[aid], by_name.get(mid))) for _, aid, mid in batch if aid in by_name]
+            updates = [(aid, _asset_details(by_name[aid], by_name.get(mid))) for _, aid, mid in batch
+                       if aid in by_name and (not mid or mid in by_name)]
             done = len(batch) < LOOKUP_BATCH_ASSETS
             self.db.store_backfilled_details(updates, zone_name=zone_name, last_rowid=cursor_rowid, done=done)
             self.db.pace_bulk_write()

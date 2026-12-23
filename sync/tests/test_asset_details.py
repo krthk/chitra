@@ -18,6 +18,7 @@ from typing import Any
 from unittest.mock import patch
 
 from fake_cloudkit import Fault, FakeZone
+from pyicloud.services.photos.exceptions import PhotosAuthError
 from scale_harness import EventSink, make_server
 
 from chitra_sync import server as S
@@ -280,6 +281,146 @@ class DetailSyncTests(unittest.TestCase):
             self.sync_once(zone)
         self.assertEqual(self.stored(), {a: d for a, d in expected.items() if a != order[250]})
         self.assertEqual(self.flags()[0], 1)
+
+    def test_backfill_passes_over_assets_whose_record_or_master_did_not_come_back(self) -> None:
+        zone = self.zone(60)
+        self.sync_once(zone)
+        expected = self.expected(zone)
+        kept, bare = zone.asset_name(20), zone.asset_name(21)  # one a delta has stored already, one not
+        for case in ("tombstone", "missing", "NOT_FOUND"):
+            for part in ("A", "M"):  # the asset's record, or its master's
+                with self.subTest(case, part=part):
+                    self.make_pre_017()
+                    self.sql("INSERT INTO asset_details (source_id, asset_id, camera_model) VALUES ('icloud', ?, 'Kept')",
+                             kept)
+                    names = {name.replace("A", part) for name in (kept, bare)}
+                    zone.lookup_tombstones = names if case == "tombstone" else set()
+                    zone.lookup_missing = names if case == "missing" else set()
+                    zone.record_errors = dict.fromkeys(names, case) if case == "NOT_FOUND" else {}
+                    self.sync_once(zone)
+                    self.assertEqual(self.stored(), {a: d for a, d in expected.items() if a not in (kept, bare)}
+                                     | {kept: AssetDetails(camera_model="Kept")})
+                    self.assertEqual(self.flags()[0], 1)  # they don't hold the rest up
+
+    def run_sync_thread(self, zone: FakeZone, on_rpc: Any) -> SimpleNamespace:
+        """One sync_start on the sidecar's own sync thread, until that thread ends.
+        ``on_rpc(run, kind)`` is called on it for every request."""
+        srv, sink, service = make_server(self.tmp, [zone])
+        self.addCleanup(srv.shutdown)
+        run = SimpleNamespace(srv=srv, sink=sink, syncs=[], asked=[], backfills=0)
+        client, run_sync = service.library("PrimarySync").all._client, srv._run_sync
+        lookup = client.lookup
+
+        def count_lookup(**kw: Any) -> Any:
+            if kw.get("desired_keys") is not None:
+                run.backfills += 1
+                run.asked += [n for n in kw["record_names"] if n.startswith("A")]
+                on_rpc(run, "backfill")
+            return lookup(**kw)
+
+        def count_sync(mode: str) -> None:
+            run.syncs.append((mode, run.backfills))
+            run_sync(mode)
+
+        for target, name, stand_in in ((client, "lookup", count_lookup), (srv, "_run_sync", count_sync)):
+            patcher = patch.object(target, name, stand_in)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        zone.fault_hook = lambda kind, _offset: on_rpc(run, kind)
+        run.start = lambda: self.start_and_join(srv)
+        run.start()
+        return run
+
+    def start_and_join(self, srv: Any) -> None:
+        with patch.object(S, "EAGER_THUMB_PREFETCH", 0):
+            srv.handle_command({"cmd": "sync_start", "mode": "incremental"})
+            srv._sync_thread.join(timeout=30)  # a guard against a hang
+        self.assertFalse(srv._sync_thread.is_alive())
+        self.assertFalse(srv._sync_running)
+
+    def test_a_sync_requested_during_the_backfill_runs_next_and_the_backfill_goes_on_after_it(self) -> None:
+        requests = {
+            "incremental": lambda srv: srv.handle_command({"cmd": "sync_start", "mode": "incremental"}),
+            "full": lambda srv: srv.handle_command({"cmd": "sync_start", "mode": "full"}),
+            "after an upload": lambda srv: srv._sync_after_upload(),
+        }
+        for label, request in requests.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                self.tmp, self.db = Path(tmp), Path(tmp) / "catalog.db"
+                zone = self.zone(150)
+                self.sync_once(zone)
+                self.make_pre_017()
+                phases = []
+
+                def on_rpc(run: Any, kind: str) -> None:
+                    if kind == "backfill":
+                        phases.append(run.sink.progress[-1]["phase"])
+                        if run.backfills == 2:
+                            (new,) = zone.add_new(1)
+                            zone.asset_details[new], zone.master_details[new] = {"viewCount": new}, _meta(f"Model {new}")
+                            request(run.srv)
+
+                run = self.run_sync_thread(zone, on_rpc)
+                # The batch in flight is kept, and no other starts before the requested sync.
+                self.assertEqual(run.syncs, [("incremental", 0), ("full" if label == "full" else "incremental", 2)])
+                self.assertEqual(self.stored(), self.expected(zone))  # the new photo included
+                self.assertEqual(self.flags()[0], 1)
+                self.assertEqual(len(run.asked), len(set(run.asked)), "a finished batch was looked up again")
+                self.assertGreaterEqual(len(run.asked), 150)
+                self.assertEqual(set(phases), {"idle"}, "the UI must not show a library sync meanwhile")
+                run.srv.shutdown()
+
+    def test_a_sync_requested_during_a_delta_is_dropped_as_ever(self) -> None:
+        zone = self.zone(60)
+        self.sync_once(zone)
+        self.make_pre_017()
+
+        def on_rpc(run: Any, kind: str) -> None:
+            if kind == "changes":
+                run.srv.handle_command({"cmd": "sync_start", "mode": "incremental"})
+
+        run = self.run_sync_thread(zone, on_rpc)
+        self.assertEqual(run.syncs, [("incremental", 0)])
+        self.assertEqual(self.stored(), self.expected(zone))
+
+        # Also in the sync a backfill gave way to: that one is a sync like any other.
+        self.make_pre_017()
+
+        def also_on_first_batch(run: Any, kind: str) -> None:
+            if kind == "changes" or run.backfills == 1:
+                run.srv.handle_command({"cmd": "sync_start", "mode": "incremental"})
+
+        run.srv.shutdown()
+        run = self.run_sync_thread(zone, also_on_first_batch)
+        self.assertEqual(run.syncs, [("incremental", 0), ("incremental", 1)])
+        self.assertEqual(self.stored(), self.expected(zone))
+
+    def test_a_pause_or_a_refused_session_drops_the_sync_the_backfill_gave_way_to(self) -> None:
+        for label in ("pause", "refused"):
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                self.tmp, self.db = Path(tmp), Path(tmp) / "catalog.db"
+                zone = self.zone(100)
+                self.sync_once(zone)
+                self.make_pre_017()
+
+                def on_rpc(run: Any, kind: str) -> None:
+                    if kind == "backfill" and run.backfills == 2:
+                        run.srv.handle_command({"cmd": "sync_start", "mode": "incremental"})
+                        if label == "refused":
+                            raise PhotosAuthError("401 Unauthorized")
+                        run.srv.handle_command({"cmd": "sync_stop"})
+
+                run = self.run_sync_thread(zone, on_rpc)
+                self.assertEqual(run.syncs, [("incremental", 0)])
+                self.assertEqual(run.backfills, 2)
+                # A batch that was answered is kept, one that was refused is not.
+                self.assertEqual(len(self.stored()), 50 if label == "pause" else 25)
+                self.assertEqual(self.flags()[0], 0)
+                run.srv._auth_ready.set()  # signed in again
+                run.start()
+                self.assertEqual(self.stored(), self.expected(zone))
+                self.assertEqual(self.flags()[0], 1)
+                run.srv.shutdown()
 
     def test_a_crawl_begun_before_the_upgrade_still_gets_its_backfill(self) -> None:
         zone = self.zone(600)

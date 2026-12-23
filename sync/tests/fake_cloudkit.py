@@ -29,6 +29,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 
 import requests
+from pyicloud.common.cloudkit.models import CKTombstoneRecord
 from pyicloud.services.photos.models import PhotoChangeEvent
 from pyicloud.session import PyiCloudSession
 from requests.adapters import BaseAdapter
@@ -178,6 +179,11 @@ class _FakeClient:
             if rn in zone.record_errors:
                 records.append(SimpleNamespace(recordName=rn, serverErrorCode=zone.record_errors[rn]))
                 continue
+            if rn in zone.lookup_missing:
+                continue
+            if rn in zone.lookup_tombstones:
+                records.append(CKTombstoneRecord(recordName=rn, deleted=True))
+                continue
             if rn == zone.asset_name(key):
                 extra = {"duration": round(zone.video_duration_sec(key) * 1000)} if zone.is_video(key) else {}
                 extra.update(zone.subtype_fields(key) | zone.asset_details.get(key, {}))
@@ -325,6 +331,8 @@ class FakeZone:
         self.deleted_index_ignores_rank = False  # a Recently Deleted index that answers every page alike
         # recordName -> serverErrorCode: lookups return an error entry for these instead.
         self.record_errors: dict[str, str] = {}
+        self.lookup_tombstones: set[str] = set()  # recordNames lookups answer with a tombstone, no error code
+        self.lookup_missing: set[str] = set()  # and those they leave out
         self.download_hook: Callable[[FakeAsset, str], None] | None = None
         # By key: more fields of the CPLAsset and CPLMaster records (asset_details, 017).
         self.asset_details: dict[int, dict[str, Any]] = {}

@@ -368,7 +368,11 @@ doesn't carry them.
 
 Zones synced before 017 get their rows from a resumable `records/lookup` pass like the one
 for media types, tracked in `sync_zones.details_backfilled` / `details_backfill_rowid`. It
-asks for each asset and its master in one request, and only for the fields it reads.
+asks for each asset and its master in one request, and only for the fields it reads. An
+asset is passed over if its record or its master doesn't come back (deleted, or an error
+that a retry won't fix), so what a delta stored is never replaced by defaults. The pass runs
+last in a sync, after `idle`, and gives way: a sync requested meanwhile is queued, the pass
+stops at its next batch with the cursor saved, and goes on at the end of that sync.
 
 The UI reads the bits only in SQL: a media-type view (`Backend::activeView` keys in
 `kMediaKindViews`, `src/catalogsnapshot.h`) is a `CatalogFilter.mediaKinds` load like
