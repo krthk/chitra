@@ -21,6 +21,12 @@ struct sqlite3;
 
 namespace chitra {
 
+// " AND ..." terms that hold asset rows to one library, or to a view's own conditions
+// (Favorites, media types, Recently Added, Edited, held deletions). prefix is the assets
+// table alias ("a." or empty).
+QString librarySql(Library library, QLatin1String prefix);
+QString viewFilterSql(const CatalogFilter &filter, QLatin1String prefix);
+
 class CatalogDb {
     Q_DECLARE_TR_FUNCTIONS(CatalogDb)
 
@@ -33,6 +39,11 @@ public:
     CatalogDb &operator=(const CatalogDb &) = delete;
 
     bool open(QString *errorOut = nullptr);
+    // For the CLI: never creates, migrates or writes the catalog, and refuses one whose
+    // schema isn't exactly this build's. Errors are in English.
+    bool openReadOnly(QString *errorOut = nullptr);
+    // The connection, for queries that live outside this class (catalogquery.cpp).
+    sqlite3 *handle() const { return m_db; }
     void close();
     bool isOpen() const { return m_db != nullptr; }
     QString dbPath() const { return m_dbPath; }

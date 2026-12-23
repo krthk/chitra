@@ -409,6 +409,17 @@ back to Both when another account takes over the library, and applies on the loa
 connection so the first frame is already filtered. The thumbnail disk projection stays
 on the whole library (`CatalogCounts.wholeLibrary`), because that is what gets cached.
 
+### Command-line reads (#18)
+
+`chitra search|info|albums|stats` run in the `chitra` binary before any GUI object exists
+(`cli::isCliInvocation`): no window, sidecar or network. `query::Catalog`
+(`src/catalogquery.*`) returns JSON and `src/clicatalog.cpp` parses and prints. The
+catalog is opened with `CatalogDb::openReadOnly`, which never creates or migrates it and
+refuses any schema but this build's. (SQLite may leave an empty `-wal` and a `-shm` beside
+a WAL database that no one else has open.) Hidden and deleted photos are excluded in
+every query. Filters that no index covers (camera, lens) scan the visible assets once,
+looking each one's details up by primary key.
+
 ### First-sync discovery order
 
 After library discovery, initial/full or interrupted sync lists user albums and

@@ -132,7 +132,8 @@ endif()
 # allocation fails, #345), in every build type: CI runs Release.
 target_link_options(chitra_tests PRIVATE -rdynamic)
 target_compile_definitions(chitra_tests PRIVATE CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-add_dependencies(chitra_tests chitra_demo)
+# Some tests run the built binary (the command line).
+add_dependencies(chitra_tests chitra_demo chitra)
 chitra_qt_test(chitra_tests)
 set_tests_properties(chitra_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 

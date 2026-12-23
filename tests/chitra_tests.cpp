@@ -74,6 +74,7 @@
 #include "gridlayout.h"
 #include "handout.h"
 #include "cli.h"
+#include "catalogquery.h"
 #include "datequery.h"
 #include "demo.h"
 #include "filepicker.h"
@@ -1348,6 +1349,127 @@ struct ViewportThumbFixture {
     }
 };
 
+namespace {
+
+namespace cliq = chitra::query;
+
+// A small catalog with every case `chitra search` has to tell apart (#18). Returns false
+// with the SQLite message on stderr.
+bool writeCliCatalog(const QString &dataDir) {
+    const QString dbPath = QDir(dataDir).filePath(QStringLiteral("catalog.db"));
+    {
+        chitra::CatalogDb db(dbPath);
+        QString error;
+        if (!db.open(&error)) {
+            qWarning("%s", qPrintable(error));
+            return false;
+        }
+    }
+    QString sql = QStringLiteral(
+        "INSERT INTO sources (source_id, kind, label) VALUES "
+        "('icloud','icloud','iCloud'), ('icloud_shared','icloud_shared','Shared Albums'), "
+        "('upload','upload','Uploads');");
+    const auto add = [&sql](const QString &source, const QString &id, const QString &zone, const QString &utc,
+                            int tzHours, int localDay, const QString &type, int kinds, bool favorite, bool hidden,
+                            bool deleted, const QString &lat, const QString &lon, const QString &filename) {
+        const qint64 ms = QDateTime::fromString(utc, Qt::ISODate).toMSecsSinceEpoch();
+        sql += QStringLiteral("INSERT INTO masters (source_id, master_id, filename, item_type, width, height, "
+                              "thumb_checksum, original_checksum) VALUES ('%1','m-%2','%3','%4',4032,3024,"
+                              "'t-%2','o-%2');")
+                   .arg(source, id, filename, type);
+        sql += QStringLiteral("INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
+                              "tz_offset_sec, local_day, added_epoch_ms, media_kinds, is_favorite, is_hidden, "
+                              "is_deleted, latitude, longitude, duration_ms) VALUES ('%1','%2','%3','m-%2',")
+                   .arg(source, id, zone);
+        sql += QStringLiteral("%1,%2,%3,%1,%4,%5,%6,").arg(ms).arg(tzHours * 3600).arg(localDay).arg(kinds)
+                   .arg(int(favorite)).arg(int(hidden));
+        sql += QStringLiteral("%1,%2,%3,%4);").arg(int(deleted)).arg(lat, lon).arg(type == QLatin1String("video") ? 12500 : 0);
+    };
+    const QString none = QStringLiteral("NULL");
+    const QString parisLat = QStringLiteral("48.857"), parisLon = QStringLiteral("2.352");
+    const QString primary = QStringLiteral("PrimarySync"), sharedZone = QStringLiteral("SharedSync-1");
+    // Taken on 9 March in UTC, 10 March where it was taken.
+    add("icloud", "a1", primary, "2024-03-09T20:00:00Z", 9, 20240310, "image", 0, true, false, false,
+        parisLat, parisLon, QStringLiteral("IMG\x1b[31m.HEIC"));
+    add("icloud", "a2", primary, "2024-05-01T12:00:00Z", 1, 20240501, "video", chitra::MediaVideo, false, false, false,
+        "51.507", "-0.128", "IMG_2.MOV");
+    // Versailles: 17 km from the middle of Paris, in the Shared Library.
+    add("icloud", "a3", sharedZone, "2023-07-01T12:00:00Z", 2, 20230701, "image", chitra::MediaScreenshot, true,
+        false, false, "48.804", "2.120", "IMG_3.PNG");
+    add("icloud", "a4", primary, "2022-01-01T12:00:00Z", 0, 20220101, "image", chitra::MediaPanorama, false, false,
+        false, none, none, "IMG_4.JPG");
+    // Either side of the antimeridian.
+    add("icloud", "east", primary, "2021-02-02T12:00:00Z", 12, 20210203, "image", 0, false, false, false,
+        "-17.0", "179.95", "E.JPG");
+    add("icloud", "west", primary, "2021-02-01T12:00:00Z", -12, 20210201, "image", 0, false, false, false,
+        "-17.0", "-179.95", "W.JPG");
+    add("icloud", "hidden", primary, "2024-03-10T12:00:00Z", 0, 20240310, "image", 0, true, true, false,
+        parisLat, parisLon, "H.HEIC");
+    add("icloud", "deleted", primary, "2024-03-10T13:00:00Z", 0, 20240310, "image", 0, true, false, true,
+        parisLat, parisLon, "D.HEIC");
+    add("icloud_shared", "s1", "", "2024-06-01T12:00:00Z", 0, 20240601, "image", 0, false, false, false,
+        none, none, "S.JPG");
+    add("upload", "u1", primary, "2024-07-01T12:00:00Z", 0, 20240701, "image", 0, false, false, false,
+        none, none, "U.JPG");
+
+    const auto details = [&sql](const QString &id, const QString &make, const QString &model, const QString &lens) {
+        sql += QStringLiteral("INSERT INTO asset_details (source_id, asset_id, camera_make, camera_model, lens_model) "
+                              "VALUES ('icloud','%1','%2','%3','%4');")
+                   .arg(id, make, model, lens);
+    };
+    details("a1", "Apple", "iPhone 15 Pro", "iPhone 15 Pro back camera");
+    details("a2", "SONY", "ILCE-7M4", "FE 35mm F1.8");
+    details("a3", "Apple", "iPhone 15 Pro", "");
+    details("hidden", "Leica", "Q3", "Summilux");
+    details("deleted", "Leica", "Q3", "Summilux");
+    sql += QStringLiteral(
+        "UPDATE asset_details SET f_number = 1.8, iso = 64, exposure_bias = 0, keywords = '[\"tower\"]', "
+        "view_count = 3 WHERE asset_id = 'a1';"
+        "INSERT INTO albums (source_id, album_id, kind, title, parent_id) VALUES "
+        "('icloud','f1','folder','Places',''), ('icloud','trip','album','Trip','f1'), "
+        "('icloud','dup1','album','Dup',''), ('icloud','dup2','album','Dup',''), "
+        "('icloud_shared','fam','shared','Family','');"
+        "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES "
+        "('icloud','trip','a1'), ('icloud','trip','a2'), ('icloud','trip','hidden'), ('icloud','trip','deleted'), "
+        "('icloud_shared','fam','s1'), ('upload','trip','u1');"
+        // One thumbnail on disk, and a row that points outside the cache.
+        "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES "
+        "('t-a1','thumb','thumbs/a1.jpg'), ('icloud|a1','display','../outside.jpg');");
+
+    sqlite3 *raw = nullptr;
+    if (sqlite3_open(dbPath.toUtf8().constData(), &raw) != SQLITE_OK)
+        return false;
+    char *message = nullptr;
+    const bool ok = sqlite3_exec(raw, sql.toUtf8().constData(), nullptr, nullptr, &message) == SQLITE_OK;
+    if (!ok)
+        qWarning("%s", message);
+    sqlite3_free(message);
+    sqlite3_close(raw);
+    return ok;
+}
+
+QStringList cliIds(const QJsonObject &result) {
+    QStringList ids;
+    for (const QJsonValue &asset : result.value(QStringLiteral("assets")).toArray())
+        ids << asset.toObject().value(QStringLiteral("id")).toString();
+    return ids;
+}
+
+// "key:count:favorites" per group, in order.
+QStringList cliGroups(const QJsonObject &result) {
+    QStringList groups;
+    for (const QJsonValue &value : result.value(QStringLiteral("groups")).toArray()) {
+        const QJsonObject g = value.toObject();
+        groups << QStringLiteral("%1:%2:%3")
+                      .arg(g.value(QStringLiteral("key")).toString(QStringLiteral("?")))
+                      .arg(g.value(QStringLiteral("count")).toInt())
+                      .arg(g.value(QStringLiteral("favorites")).toInt());
+    }
+    return groups;
+}
+
+} // namespace
+
 class ChitraTests : public QObject {
     Q_OBJECT
 
@@ -1417,6 +1539,303 @@ private slots:
         QVERIFY(!cli::isCliInvocation(2, demoArgs));
         char *signInArgs[] = {prog, signIn};
         QVERIFY(!cli::isCliInvocation(2, signInArgs));
+
+        for (const char *name : {"search", "info", "albums", "stats"}) {
+            QByteArray command(name);
+            char *args[] = {prog, command.data()};
+            QVERIFY2(cli::isCliInvocation(2, args), name);
+        }
+        // Files to upload, even ones that share a command's name.
+        for (const char *name : {"./search", "/tmp/stats", "info.jpg"}) {
+            QByteArray path(name);
+            char *args[] = {prog, path.data()};
+            QVERIFY2(!cli::isCliInvocation(2, args), name);
+        }
+    }
+
+    void cliSearchFiltersAndPaging() {
+        QTemporaryDir dir;
+        QVERIFY(writeCliCatalog(dir.path()));
+        cliq::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        const auto find = [&](const cliq::Filters &filters, cliq::Page page = {}) {
+            QString failure;
+            const QJsonObject result = catalog.search(filters, page, &failure);
+            if (!failure.isEmpty())
+                qWarning("%s", qPrintable(failure));
+            return result;
+        };
+        const auto ids = [&](const std::function<void(cliq::Filters &)> &set) {
+            cliq::Filters filters;
+            set(filters);
+            return cliIds(find(filters));
+        };
+
+        const QStringList everything{"a2", "a1", "a3", "a4", "east", "west"};
+        QCOMPARE(ids([](auto &) {}), everything);
+
+        // Dates are the photo's own day: a1 was taken on 9 March UTC.
+        QCOMPARE(ids([](auto &f) { f.from = QDate(2024, 3, 10); }), (QStringList{"a2", "a1"}));
+        QCOMPARE(ids([](auto &f) { f.to = QDate(2024, 3, 9); }), (QStringList{"a3", "a4", "east", "west"}));
+        QCOMPARE(ids([](auto &f) { f.from = QDate(2023, 7, 1); f.to = QDate(2024, 3, 10); }),
+                 (QStringList{"a1", "a3"}));
+
+        QCOMPARE(ids([](auto &f) { f.favorite = true; }), (QStringList{"a1", "a3"}));
+        QCOMPARE(ids([](auto &f) { f.kind = "video"; }), QStringList{"a2"});
+        QCOMPARE(ids([](auto &f) { f.kind = "videos"; }), QStringList{"a2"});
+        QCOMPARE(ids([](auto &f) { f.kind = "photo"; }), (QStringList{"a1", "a3", "a4", "east", "west"}));
+        QCOMPARE(ids([](auto &f) { f.kind = "screenshot"; }), QStringList{"a3"});
+        QCOMPARE(ids([](auto &f) { f.kind = "panorama"; }), QStringList{"a4"});
+
+        QCOMPARE(ids([](auto &f) { f.camera = "iphone 15"; }), (QStringList{"a1", "a3"}));
+        QCOMPARE(ids([](auto &f) { f.camera = "apple iphone"; }), (QStringList{"a1", "a3"}));
+        QCOMPARE(ids([](auto &f) { f.camera = "leica"; }), QStringList());
+        QCOMPARE(ids([](auto &f) { f.lens = "35MM"; }), QStringList{"a2"});
+        QCOMPARE(ids([](auto &f) { f.camera = "apple"; f.lens = "back"; }), QStringList{"a1"});
+
+        QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{48.857, 2.352}; f.radiusKm = 5; }), QStringList{"a1"});
+        QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{48.857, 2.352}; }), (QStringList{"a1", "a3"}));
+        // Inside the bounding box, outside the circle.
+        QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{48.957, 2.502}; f.radiusKm = 14; }), QStringList());
+        QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{-17.0, 180.0}; }), (QStringList{"east", "west"}));
+        QCOMPARE(ids([](auto &f) { f.place = "Paris"; }), (QStringList{"a1", "a3"}));
+        QCOMPARE(ids([](auto &f) { f.place = "London"; }), QStringList{"a2"});
+
+        QCOMPARE(ids([](auto &f) { f.library = chitra::Library::Personal; }),
+                 (QStringList{"a2", "a1", "a4", "east", "west"}));
+        QCOMPARE(ids([](auto &f) { f.library = chitra::Library::Shared; }), QStringList{"a3"});
+
+        // All together.
+        cliq::Filters all;
+        all.from = QDate(2023, 1, 1);
+        all.to = QDate(2024, 12, 31);
+        all.kind = "photo";
+        all.favorite = true;
+        all.camera = "apple";
+        all.lens = "pro";
+        all.place = "Paris";
+        all.album = "Trip";
+        QCOMPARE(cliIds(find(all)), QStringList{"a1"});
+
+        cliq::Page page;
+        page.limit = 2;
+        page.offset = 1;
+        QJsonObject result = find({}, page);
+        QCOMPARE(cliIds(result), (QStringList{"a1", "a3"}));
+        QCOMPARE(result.value("total").toInt(), 6);
+        QCOMPARE(result.value("limit").toInt(), 2);
+        QCOMPARE(result.value("offset").toInt(), 1);
+        page.offset = 6;
+        result = find({}, page);
+        QCOMPARE(cliIds(result), QStringList());
+        QCOMPARE(result.value("total").toInt(), 6);
+
+        const QJsonObject a1 = find({}, cliq::Page{1, 1, false}).value("assets").toArray().first().toObject();
+        QCOMPARE(a1.value("captured").toString(), QStringLiteral("2024-03-10T05:00:00+09:00"));
+        QCOMPARE(a1.value("kind").toArray(), QJsonArray{"photo"});
+        QCOMPARE(a1.value("place").toString(), QStringLiteral("Paris"));
+        QVERIFY(!a1.contains("latitude") && !a1.contains("longitude") && !a1.contains("duration_s"));
+        const QJsonObject a2 = find({}, cliq::Page{1, 0, true}).value("assets").toArray().first().toObject();
+        QCOMPARE(a2.value("duration_s").toDouble(), 12.5);
+        QCOMPARE(a2.value("latitude").toDouble(), 51.507);
+
+        cliq::Filters unknown;
+        unknown.place = "Zzyzxqq";
+        QVERIFY(catalog.search(unknown, {}, &error).isEmpty());
+        QVERIFY2(error.contains("Zzyzxqq"), qPrintable(error));
+    }
+
+    void cliAlbumsByTitleAndId() {
+        QTemporaryDir dir;
+        QVERIFY(writeCliCatalog(dir.path()));
+        cliq::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        const auto album = [&](const QString &name) {
+            cliq::Filters filters;
+            filters.album = name;
+            error.clear();
+            return catalog.search(filters, {}, &error);
+        };
+        QCOMPARE(cliIds(album("trip")), (QStringList{"a2", "a1"})); // the id
+        QCOMPARE(cliIds(album("TRIP")), (QStringList{"a2", "a1"})); // the title
+        QCOMPARE(cliIds(album("Family")), QStringList{"s1"});
+        QCOMPARE(cliIds(album("dup1")), QStringList());
+        QVERIFY(error.isEmpty());
+        QVERIFY(album("Dup").isEmpty());
+        QVERIFY2(error.contains("dup1") && error.contains("dup2"), qPrintable(error));
+        QVERIFY(album("Places").isEmpty()); // a folder
+        QVERIFY(!error.isEmpty());
+        QVERIFY(album("nope").isEmpty());
+        QVERIFY(!error.isEmpty());
+
+        QStringList listed;
+        for (const QJsonValue &value : catalog.albums(&error)) {
+            const QJsonObject a = value.toObject();
+            listed << QStringLiteral("%1:%2:%3:%4").arg(a.value("id").toString(), a.value("kind").toString(),
+                                                       a.value("parent").toString("-"))
+                          .arg(a.value("count").toInt());
+        }
+        listed.sort();
+        QCOMPARE(listed, (QStringList{"dup1:album:-:0", "dup2:album:-:0", "f1:folder:-:0", "fam:shared:-:1",
+                                      "trip:album:f1:2"}));
+    }
+
+    void cliInfoAndStats() {
+        QTemporaryDir dir, cache;
+        QVERIFY(writeCliCatalog(dir.path()));
+        QVERIFY(QDir(cache.path()).mkpath("thumbs"));
+        QFile thumb(cache.filePath("thumbs/a1.jpg"));
+        QVERIFY(thumb.open(QIODevice::WriteOnly));
+        thumb.close();
+        QFile outside(cache.filePath("../outside.jpg"));
+        const bool madeOutside = !outside.exists() && outside.open(QIODevice::WriteOnly);
+        outside.close();
+        const auto removeOutside = qScopeGuard([&] {
+            if (madeOutside)
+                outside.remove();
+        });
+        cliq::Catalog catalog(dir.path(), cache.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+
+        const QJsonArray assets =
+            catalog.info({"a1", "hidden", "deleted", "u1", "s1", "a4"}, false, &error).value("assets").toArray();
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QStringList found;
+        for (const QJsonValue &value : assets) {
+            const QJsonObject a = value.toObject();
+            found << a.value("id").toString() + (a.value("found").toBool() ? "+" : "-");
+            if (!a.value("found").toBool())
+                QCOMPARE(a.size(), 2); // nothing about a hidden or deleted photo
+        }
+        QCOMPARE(found, (QStringList{"a1+", "hidden-", "deleted-", "u1-", "s1+", "a4+"}));
+
+        const QJsonObject a1 = assets.first().toObject();
+        QCOMPARE(a1.value("camera_model").toString(), QStringLiteral("iPhone 15 Pro"));
+        QCOMPARE(a1.value("f_number").toDouble(), 1.8);
+        QCOMPARE(a1.value("iso").toInt(), 64);
+        QVERIFY(a1.value("exposure_bias_ev").isDouble()); // a recorded 0, not "unknown"
+        QVERIFY(a1.value("altitude_m").isNull());
+        QVERIFY(a1.value("focal_length_mm").isNull());
+        QCOMPARE(a1.value("keywords").toArray(), QJsonArray{"tower"});
+        QCOMPARE(a1.value("view_count").toInt(), 3);
+        QCOMPARE(a1.value("albums").toArray(), (QJsonArray{QJsonObject{{"id", "trip"}, {"title", "Trip"}}}));
+        const QJsonObject files = a1.value("files").toObject();
+        QCOMPARE(files.value("thumb").toString(), cache.filePath("thumbs/a1.jpg"));
+        QVERIFY(files.value("medium").isNull()); // its row escapes the cache
+        QVERIFY(files.value("original").isNull());
+        QVERIFY(!a1.contains("latitude"));
+        QVERIFY(catalog.info({"a1"}, true, &error).value("assets").toArray().first().toObject().contains("latitude"));
+
+        const auto stats = [&](cliq::StatsBy by, const cliq::Filters &filters = {}) {
+            return catalog.stats(by, filters, &error);
+        };
+        QCOMPARE(cliGroups(stats(cliq::StatsBy::Camera)),
+                 (QStringList{"?:3:0", "Apple iPhone 15 Pro:2:2", "SONY ILCE-7M4:1:0"}));
+        QCOMPARE(cliGroups(stats(cliq::StatsBy::Lens)),
+                 (QStringList{"?:4:1", "FE 35mm F1.8:1:0", "iPhone 15 Pro back camera:1:1"}));
+        QCOMPARE(cliGroups(stats(cliq::StatsBy::Year)),
+                 (QStringList{"2021:2:0", "2024:2:1", "2022:1:0", "2023:1:1"}));
+        QCOMPARE(cliGroups(stats(cliq::StatsBy::Kind)),
+                 (QStringList{"photo:5:2", "panorama:1:0", "screenshot:1:1", "video:1:0"}));
+        cliq::Filters favorites;
+        favorites.favorite = true;
+        const QJsonObject filtered = stats(cliq::StatsBy::Year, favorites);
+        QCOMPARE(cliGroups(filtered), (QStringList{"2023:1:1", "2024:1:1"}));
+        QCOMPARE(filtered.value("total").toInt(), 2);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+
+    // The real binary: JSON and exit codes, and a catalog it never writes to.
+    void cliBinaryReadsWithoutWriting() {
+        QTemporaryDir home;
+        const QString dataDir = home.filePath("data/chitra");
+        const QString dbPath = dataDir + "/catalog.db";
+        QByteArray out, err;
+        const auto run = [&](const QStringList &args) {
+            QProcess process;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("HOME", home.path());
+            env.insert("XDG_DATA_HOME", home.filePath("data"));
+            env.insert("XDG_CACHE_HOME", home.filePath("cache"));
+            env.insert("XDG_CONFIG_HOME", home.filePath("config"));
+            // No display at all: these commands must not need one.
+            env.remove("DISPLAY");
+            env.remove("WAYLAND_DISPLAY");
+            env.remove("QT_QPA_PLATFORM");
+            process.setProcessEnvironment(env);
+            process.start(QCoreApplication::applicationDirPath() + "/chitra", args);
+            if (!process.waitForFinished(60000) || process.exitStatus() != QProcess::NormalExit)
+                return -1;
+            out = process.readAllStandardOutput();
+            err = process.readAllStandardError();
+            return process.exitCode();
+        };
+        const auto snapshot = [&] {
+            QFile file(dbPath);
+            if (!file.open(QIODevice::ReadOnly))
+                return QByteArray();
+            return file.readAll() + QFileInfo(dbPath).lastModified().toString(Qt::ISODateWithMs).toUtf8();
+        };
+        const auto json = [&] {
+            QJsonParseError parse;
+            const QJsonDocument document = QJsonDocument::fromJson(out, &parse);
+            return parse.error == QJsonParseError::NoError ? document : QJsonDocument();
+        };
+
+        // No library: an error, and nothing created.
+        QCOMPARE(run({"search", "--json"}), 1);
+        QVERIFY2(err.contains("no photo library"), err.constData());
+        QVERIFY(out.isEmpty());
+        QVERIFY(!QFileInfo::exists(home.filePath("data")));
+
+        QVERIFY(QDir().mkpath(dataDir));
+        QVERIFY(writeCliCatalog(dataDir));
+        const QByteArray before = snapshot();
+        QVERIFY(!before.isEmpty());
+
+        QCOMPARE(run({"search", "--json", "--favorite"}), 0);
+        QCOMPARE(cliIds(json().object()), (QStringList{"a1", "a3"}));
+        QCOMPARE(run({"albums", "--json"}), 0);
+        QCOMPARE(json().array().size(), 5);
+        QCOMPARE(run({"stats", "--by=year", "--json"}), 0);
+        QCOMPARE(json().object().value("total").toInt(), 6);
+        QCOMPARE(run({"search", "--near", "-17,180"}), 0);
+        QVERIFY2(out.contains("east") && out.endsWith("2 of 2\n"), out.constData());
+        // Catalog text reaches a terminal without its control characters.
+        QCOMPARE(run({"info", "a1"}), 0);
+        QVERIFY2(out.contains("IMG [31m.HEIC") && !out.contains('\x1b'), out.constData());
+
+        QCOMPARE(run({"info", "a1", "hidden", "--json"}), 1);
+        QCOMPARE(json().object().value("assets").toArray().size(), 2);
+        QVERIFY2(err.contains("hidden"), err.constData());
+
+        for (const QStringList &usage : {QStringList{"search", "--include-hidden"}, QStringList{"search", "--limit", "501"},
+                                         QStringList{"search", "--from", "2024-13-01"}, QStringList{"search", "stray"},
+                                         QStringList{"search", "--radius", "5"}, QStringList{"search", "--near", "91,0"},
+                                         QStringList{"search", "--kind", "gif"}, QStringList{"stats"},
+                                         QStringList{"albums", "--favorite"}, QStringList{"info"}}) {
+            QCOMPARE(run(usage), 2);
+            QVERIFY2(out.isEmpty() && !err.isEmpty(), qPrintable(usage.join(' ')));
+        }
+
+        QCOMPARE(snapshot(), before);
+        QCOMPARE(QFileInfo(dbPath + "-wal").size(), 0); // absent or empty
+        QVERIFY(!QFileInfo::exists(dataDir + "/backups"));
+
+        // An older schema is refused, not migrated.
+        sqlite3 *raw = nullptr;
+        QCOMPARE(sqlite3_open(dbPath.toUtf8().constData(), &raw), SQLITE_OK);
+        QCOMPARE(sqlite3_exec(raw, "PRAGMA user_version = 16;", nullptr, nullptr, nullptr), SQLITE_OK);
+        sqlite3_close(raw);
+        const QByteArray old = snapshot();
+        QCOMPARE(run({"search", "--json"}), 1);
+        QVERIFY2(err.contains("schema 16"), err.constData());
+        QVERIFY(out.isEmpty());
+        QCOMPARE(snapshot(), old);
+        QVERIFY(!QFileInfo::exists(dataDir + "/backups"));
     }
 
     void cliFindsSyncExecutable() {

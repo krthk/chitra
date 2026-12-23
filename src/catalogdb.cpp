@@ -9,6 +9,34 @@
 
 namespace chitra {
 
+// Holds asset rows to one library; prefix is the assets table alias ("a." or empty). The
+// Shared Library's zone is SharedSync-<uuid>, and anything else (the personal zone, files
+// waiting to upload to it) is personal. The range is idx_assets_shared_library's own.
+QString librarySql(Library library, QLatin1String prefix) {
+    if (library == Library::Both)
+        return QString();
+    return QStringLiteral(" AND %2(%1zone_name >= 'SharedSync' AND %1zone_name < 'SharedSynd')")
+        .arg(prefix, library == Library::Personal ? QStringLiteral("NOT ") : QString());
+}
+
+// The view's own conditions on assets (Favorites, a media type, Recently Added, Edited);
+// prefix is the assets table alias ("a." or empty). Values are integers, so inlined.
+QString viewFilterSql(const CatalogFilter &filter, QLatin1String prefix) {
+    QString sql;
+    if (filter.favoritesOnly)
+        sql += QStringLiteral(" AND %1is_favorite = 1").arg(prefix);
+    if (filter.mediaKinds != 0)
+        sql += QStringLiteral(" AND (%1media_kinds & %2) != 0").arg(prefix).arg(filter.mediaKinds);
+    if (filter.addedSinceMs > 0)
+        sql += QStringLiteral(" AND %1added_epoch_ms >= %2").arg(prefix).arg(filter.addedSinceMs);
+    if (filter.editedOnly)
+        sql += QStringLiteral(" AND %1has_adjustments != 0").arg(prefix);
+    if (filter.heldDeletionsOnly)
+        sql += QStringLiteral(" AND (%1source_id, %1asset_id) IN "
+                              "(SELECT source_id, asset_id FROM pending_deletions WHERE held = 1)").arg(prefix);
+    return sql;
+}
+
 namespace {
 
 QString columnText(sqlite3_stmt *stmt, int col) {
@@ -26,16 +54,6 @@ QString excludeNonLibrarySql(QLatin1String sourceIdColumn, bool hasSharedAlbums)
     if (!hasSharedAlbums)
         return QString();
     return QStringLiteral(" AND %1 NOT IN (%2)").arg(sourceIdColumn, kSharedSources);
-}
-
-// Holds asset rows to one library; prefix is the assets table alias ("a." or empty). The
-// Shared Library's zone is SharedSync-<uuid>, and anything else (the personal zone, files
-// waiting to upload to it) is personal. The range is idx_assets_shared_library's own.
-QString librarySql(Library library, QLatin1String prefix) {
-    if (library == Library::Both)
-        return QString();
-    return QStringLiteral(" AND %2(%1zone_name >= 'SharedSync' AND %1zone_name < 'SharedSynd')")
-        .arg(prefix, library == Library::Personal ? QStringLiteral("NOT ") : QString());
 }
 
 // COUNT(*) of the library's visible assets matching `where`, grouped by `key` unless it is
@@ -77,24 +95,6 @@ QString visibleSql(const CatalogFilter &filter, QLatin1String prefix) {
     if (filter.deletedOnly)
         return QStringLiteral("%1in_recently_deleted != 0 AND %1is_deleted = 1 AND %1is_hidden = 0").arg(prefix);
     return QStringLiteral("%1is_deleted = 0 AND %1is_hidden = 0").arg(prefix);
-}
-
-// The view's own conditions on assets (Favorites, a media type, Recently Added, Edited);
-// prefix is the assets table alias ("a." or empty). Values are integers, so inlined.
-QString viewFilterSql(const CatalogFilter &filter, QLatin1String prefix) {
-    QString sql;
-    if (filter.favoritesOnly)
-        sql += QStringLiteral(" AND %1is_favorite = 1").arg(prefix);
-    if (filter.mediaKinds != 0)
-        sql += QStringLiteral(" AND (%1media_kinds & %2) != 0").arg(prefix).arg(filter.mediaKinds);
-    if (filter.addedSinceMs > 0)
-        sql += QStringLiteral(" AND %1added_epoch_ms >= %2").arg(prefix).arg(filter.addedSinceMs);
-    if (filter.editedOnly)
-        sql += QStringLiteral(" AND %1has_adjustments != 0").arg(prefix);
-    if (filter.heldDeletionsOnly)
-        sql += QStringLiteral(" AND (%1source_id, %1asset_id) IN "
-                              "(SELECT source_id, asset_id FROM pending_deletions WHERE held = 1)").arg(prefix);
-    return sql;
 }
 
 // How long a statement waits for chitra-sync's write lock. Reads never wait (WAL); a
@@ -223,6 +223,46 @@ bool CatalogDb::open(QString *errorOut) {
         return false;
     }
 
+    return true;
+}
+
+bool CatalogDb::openReadOnly(QString *errorOut) {
+    QMutexLocker locker(&m_mutex);
+    if (m_db)
+        return true;
+    const auto fail = [&](const QString &message) {
+        if (errorOut)
+            *errorOut = message;
+        sqlite3_close(m_db);
+        m_db = nullptr;
+        return false;
+    };
+    if (!QFileInfo(m_dbPath).isFile())
+        return fail(QStringLiteral("no photo library at %1. Open Chitra and sign in first.").arg(m_dbPath));
+    if (sqlite3_open_v2(m_dbPath.toUtf8().constData(), &m_db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nullptr)
+        != SQLITE_OK)
+        return fail(QStringLiteral("cannot open %1: %2")
+                        .arg(m_dbPath, QString::fromUtf8(m_db ? sqlite3_errmsg(m_db) : "out of memory")));
+    sqlite3_busy_timeout(m_db, kBusyTimeoutMs);
+
+    QString loadErr;
+    const QVector<MigrationStep> steps = SchemaMigrations::load(m_migrationsDir, &loadErr);
+    if (steps.isEmpty())
+        return fail(QStringLiteral("cannot read the schema: %1").arg(loadErr));
+    bool ok = false;
+    const int version = SchemaMigrations::userVersion(m_db, &ok);
+    if (!ok)
+        return fail(QStringLiteral("cannot read %1: %2").arg(m_dbPath, QString::fromUtf8(sqlite3_errmsg(m_db))));
+    if (version < steps.last().version)
+        return fail(QStringLiteral("the photo library is at schema %1 and this version needs %2. "
+                                   "Open the Chitra window once to upgrade it.")
+                        .arg(version)
+                        .arg(steps.last().version));
+    if (version > steps.last().version)
+        return fail(QStringLiteral("the photo library was made by a newer version of Chitra (schema %1; this "
+                                   "version supports up to %2). Update Chitra.")
+                        .arg(version)
+                        .arg(steps.last().version));
     return true;
 }
 
