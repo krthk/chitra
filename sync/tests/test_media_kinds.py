@@ -1,5 +1,6 @@
 """Media types (Videos, Panoramas, Screenshots, ...): derived from CPLAsset subtype fields,
-stored in assets.media_kinds, and backfilled once for catalogs synced before migration 008."""
+stored in assets.media_kinds, and backfilled once for catalogs synced before migration 008.
+How the backfill shares the sync thread is in test_backfills.py."""
 
 from __future__ import annotations
 
@@ -250,6 +251,23 @@ class MediaKindSyncTests(unittest.TestCase):
             self.assertEqual(stored[gone], expected[gone] & 3)
             del stored[gone]
             self.assertEqual(stored, {n: v for n, v in expected.items() if n != gone})
+
+    def test_backfill_keeps_the_kinds_of_records_that_come_back_as_tombstones(self) -> None:
+        # Deleted in iCloud, still shown here (its deletion held, say): a tombstone has no
+        # fields, which isn't the same as a photo of no media type.
+        zone = FakeZone(count=60, video_every=12)
+        self.sync_once(zone)
+        expected = _expected(zone)
+        gif = next(k for k in range(60) if zone.is_gif(k))
+        typed = next(k for k in range(60) if expected[zone.asset_name(k)] & ~S.MEDIA_KINDS_NOT_FROM_ASSET)
+        conn = sqlite3.connect(str(self.db))
+        conn.execute("UPDATE sync_zones SET media_kinds_backfilled = 0, media_kinds_backfill_rowid = 0")
+        conn.commit()
+        conn.close()
+        zone.lookup_tombstones = {zone.master_name(gif), zone.asset_name(typed)}
+        self.sync_once(zone)
+        self.assertEqual(_stored(self.db), expected)
+        self.assertEqual(_zone_flags(self.db)[0], 1)
 
     def test_backfill_marks_every_asset_that_shares_a_gif_master(self) -> None:
         zone = FakeZone(count=300, video_every=12)

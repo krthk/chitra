@@ -144,6 +144,9 @@ class CloudKitHosts:
                                  stored.get(r["recordName"]) or {"recordName": r["recordName"],
                                                                  "serverErrorCode": "NOT_FOUND"}
                                  for r in body["records"]]}
+            if (wanted := body.get("desiredKeys")) is not None:
+                reply["records"] = [r | {"fields": {k: v for k, v in r["fields"].items() if k in wanted}}
+                                    if "fields" in r else r for r in reply["records"]]
         elif endpoint == "records/modify":
             # Accepted as sent, with the change tag CloudKit gives a saved record.
             records = []
@@ -623,6 +626,36 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.srv._run_sync("incremental")  # iCloud is back
         self.assertEqual(db.get_zone_state("PrimarySync").sync_token, "tok-next")
         self.assertEqual(self.events("auth_state"), [])
+
+    def test_a_value_pyicloud_cannot_parse_does_not_hold_the_backfills_up(self) -> None:
+        # pyicloud rejects a whole lookup over one bad value, and the next sync would ask for
+        # the same batch again, for good.
+        self.hosts.private_zones = self.hosts.private_zones[:1]
+        self.hosts.shared_zones = []
+        db = self.srv.db
+        db.upsert_zone_state("PrimarySync", sync_token="tok-stored", total_remote_count=2, initial_crawl_done=True)
+        db.upsert_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
+                             initial_crawl_done=True)
+        when = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        self.srv._upsert_asset_batch([server_mod._asset_to_row(_FakeAsset(a, f"{a}.jpg", when), "PrimarySync")
+                                      for a in ("A1", "A2")])
+        with db._write() as cur:
+            cur.execute("UPDATE assets SET media_kinds = 0")
+            cur.execute("UPDATE sync_zones SET media_kinds_backfilled = 0, details_backfilled = 0")
+        for name in ("A1", "A2"):
+            self.hosts.asset(name)
+        self.hosts.assets["A1"]["fields"]["someCount"] = {"type": "INT64", "value": "not a number"}
+        self.hosts.assets["A2"]["fields"]["assetSubtypeV2"] = {"type": "INT64", "value": 3}
+        client = server_mod._all_photos(self.srv._ensure_libraries()["root"])._client
+        with self.assertRaises(PhotosApiError):
+            client.lookup(record_names=["A1", "A2"], zone_id=server_mod._make_zone_id_req("PrimarySync"))
+
+        self.srv._run_sync("incremental")
+        state = db.get_zone_state("PrimarySync")
+        self.assertEqual((state.media_kinds_backfilled, state.details_backfilled), (True, True))
+        with db._lock:
+            kinds = dict(db._conn.execute("SELECT asset_id, media_kinds FROM assets").fetchall())
+        self.assertEqual(kinds, {"A1": 0, "A2": server_mod.MEDIA_SCREENSHOT})
 
     def test_a_server_error_is_reported_as_icloud_s_problem_on_each_sync_path(self) -> None:
         # pyicloud words a 409 and a 500 as "Authentication required"; the user sees our wording.

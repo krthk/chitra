@@ -351,6 +351,17 @@ over their assets (plus the masters of `.gif` files), tracked in
 `sync_zones.media_kinds_backfilled` / `media_kinds_backfill_rowid`; the pass keeps the
 video and Live Photo bits. Fresh crawls store every bit directly and skip it.
 
+This pass, then the one for [asset details](#asset-details-migration-017), run last in a
+sync, after `idle`, and give way: a sync requested meanwhile is queued, the pass stops at its
+next batch with the cursor saved, and goes on at the end of that sync. Both ask only for the
+fields they read. pyicloud rejects a whole response over one value it can't parse, so an
+unrelated field could otherwise fail the same batch at every sync. Media types show in the
+sidebar, so their pass still sends `catalog_batch`; the UI reloads for it while idle.
+
+Only zones whose crawl is done are backfilled. The checkpoints that `sync_zones` keeps next to
+the real zones (`PrimarySync:AlbumMembers`, `PrimarySync:AlbumRelations`, `SharedStream:v2`)
+have no assets, so those from before 008 or 017 keep the flag at 0; nothing reads it.
+
 ### Asset details (migration 017)
 
 `asset_details` holds what iCloud's records say about a photo and nothing on screen needs
@@ -367,12 +378,10 @@ with the next delta, because pyicloud reads uploads back without these fields. `
 doesn't carry them.
 
 Zones synced before 017 get their rows from a resumable `records/lookup` pass like the one
-for media types, tracked in `sync_zones.details_backfilled` / `details_backfill_rowid`. It
-asks for each asset and its master in one request, and only for the fields it reads. An
-asset is passed over if its record or its master doesn't come back (deleted, or an error
-that a retry won't fix), so what a delta stored is never replaced by defaults. The pass runs
-last in a sync, after `idle`, and gives way: a sync requested meanwhile is queued, the pass
-stops at its next batch with the cursor saved, and goes on at the end of that sync.
+for media types, after it, tracked in `sync_zones.details_backfilled` /
+`details_backfill_rowid`. It asks for each asset and its master in one request. An asset is
+passed over if its record or its master doesn't come back (deleted, or an error
+that a retry won't fix), so what a delta stored is never replaced by defaults.
 
 The UI reads the bits only in SQL: a media-type view (`Backend::activeView` keys in
 `kMediaKindViews`, `src/catalogsnapshot.h`) is a `CatalogFilter.mediaKinds` load like
@@ -566,7 +575,7 @@ The full contract, **Sync Protocol v11**, with every command, event, field and t
 - **Remove the library (v11).** `sign_out` with `remove_library` also deletes the rows, cached files, pasted images and catalog backups, then compacts the database so no deleted row can be read from it. A `library-removal` file next to the catalog marks it as under way, so one cut short resumes at the next `hello`. See [Removing the library](sync-protocol.md#removing-the-library-v11).
 - **Capabilities (F0.6, v2).** After `hello` and after every `auth_state`, the sidecar sends `capabilities` (`canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums`). Each is true only when the UI's `icloud.writes` switch (sent with `hello`) is on, the session is usable, and the sidecar implements that write; `canAlbums` also needs the opened Personal library to accept a new album, which the sidecar opens right after sign-in (paused or not), so it turns on then, with another `capabilities` event. The UI enables write actions from these flags (`Backend.canFavorite` …) and treats everything as off until told otherwise and whenever the sidecar stops.
 
-**`catalog_batch` coalescing (F0.8b, backward compatible).** The sidecar sends `catalog_batch` only after the changes it reports are committed. The first change after a quiet period is sent at once, so the first crawl page still appears immediately; after that, changes are summed and sent at most once per second (`CATALOG_BATCH_MIN_INTERVAL_SEC`). Anything pending is always sent before `sync_progress` with `phase: "idle"`, including when a sync stops on an error, so a reload on the idle transition sees every change. The counts in an event are totals since the previous event. `deleted` counts rows that went from shown to deleted exactly once each; `inserted` and `updated` stay approximate, as before (`updated` is always 0 and changed rows count as `inserted`). The UI only uses the event as a reload signal, and a consumer that sums the counts gets the same totals as before. At 300k assets the initial crawl sends 7–8 events instead of 1,501.
+**`catalog_batch` coalescing (F0.8b, backward compatible).** The sidecar sends `catalog_batch` only after the changes it reports are committed. The first change after a quiet period is sent at once, so the first crawl page still appears immediately; after that, changes are summed and sent at most once per second (`CATALOG_BATCH_MIN_INTERVAL_SEC`). Anything pending is always sent before `sync_progress` with `phase: "idle"` (the media types backfill sends more after the first of the two), including when a sync stops on an error, so a reload on the idle transition sees every change. The counts in an event are totals since the previous event. `deleted` counts rows that went from shown to deleted exactly once each; `inserted` and `updated` stay approximate, as before (`updated` is always 0 and changed rows count as `inserted`). The UI only uses the event as a reload signal, and a consumer that sums the counts gets the same totals as before. At 300k assets the initial crawl sends 7–8 events instead of 1,501.
 
 **Scale behaviour of the sidecar (F0.8b).** Measured with `bin/sync-scale` (fake CloudKit, 300k assets):
 

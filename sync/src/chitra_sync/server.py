@@ -532,6 +532,12 @@ def _int_field(record: Any, name: str) -> int:
         return 0
 
 
+# The record fields the two functions below read. The backfill asks for no others: pyicloud
+# rejects a whole response over one value it can't parse, and a batch that always fails
+# would hold up its zone for good.
+MEDIA_KIND_KEYS = ["assetSubtypeV2", "assetSubtype", "burstFlags", "adjustmentRenderType", "itemType"]
+
+
 def _asset_record_kinds(asset_rec: Any) -> int:
     """The media_kinds bits a CPLAsset record carries on its own."""
     subtype = _int_field(asset_rec, "assetSubtypeV2") or _int_field(asset_rec, "assetSubtype")
@@ -575,7 +581,7 @@ def _coerce_epoch_ms(val: Any) -> int:
 
 
 # The record fields _asset_details() reads, for the backfill to ask for nothing else.
-# Listings and other lookups name no fields, so iCloud returns them all.
+# Listings and a delta's lookups name no fields, so iCloud returns them all.
 DETAIL_KEYS = ["mediaMetaDataEnc", "keywordsEnc", "burstFlags", "viewCount", "playCount", "shareCount",
                "lastViewedDateEnc", "lastSharedDate"]
 MAX_DETAIL_TEXT = 200  # characters kept of a camera name or a keyword
@@ -1023,9 +1029,9 @@ class SyncServer:
         self._sync_cancel = threading.Event()
         self._sync_running = False
         self._sync_next_mode: str | None = None
-        # The running sync is done with the library and only backfills asset details, which
-        # nothing on screen needs: it gives way to a sync_start, queued the same way.
-        self._sync_backfilling_details = False
+        # The running sync is done with the library and only backfills what older versions
+        # didn't store: it gives way to a sync_start, queued the same way.
+        self._sync_backfilling = False
         self._sync_paused = False  # the user paused library updates (sync_stop until sync_start)
         # The running sync's session, for _sync_lost_session and _sync_loop. Only the sync thread uses it.
         self._sync_session: Session = (None, None)
@@ -2058,7 +2064,7 @@ class SyncServer:
             if self._api is None:
                 return
             if self._sync_running:
-                if self._sync_cancel.is_set() or self._sync_backfilling_details:
+                if self._sync_cancel.is_set() or self._sync_backfilling:
                     full = "full" in (mode, self._sync_next_mode)
                     self._sync_next_mode = "full" if full else mode
                 return
@@ -2123,7 +2129,7 @@ class SyncServer:
                     # Decide and clear _sync_running under one lock, or a sync_start in
                     # between would queue a run nobody picks up.
                     next_mode, self._sync_next_mode = self._sync_next_mode, None
-                    self._sync_backfilling_details = False
+                    self._sync_backfilling = False
                     # A sign-in since sent a sync_start that found this run going and was
                     # dropped: run again under its session, in full if a full run was cut short.
                     if self._replaced_locked(self._sync_session) and not self._sync_paused:
@@ -2138,6 +2144,7 @@ class SyncServer:
         except BaseException:
             with self._state_lock:
                 self._sync_running = False
+                self._sync_backfilling = False
             if not self._retired:  # signed out: the catalog closed under it
                 raise
 
@@ -2643,20 +2650,19 @@ class SyncServer:
                 self._queue_missing_album_covers()
 
             # Media types, then details, for zones crawled before they were stored
-            # (migrations 008 and 017). Only the first shows on screen.
-            for zname, zlib, zstate in crawled_zones:
-                if not zstate.media_kinds_backfilled:
-                    if self._sync_stopping():
-                        return
-                    self._backfill_zone_media_kinds(zname, zlib, zstate)
-            owed = [zone for zone in crawled_zones if not zone[2].details_backfilled]
-            if owed and not self._sync_stopping():
+            # (migrations 008 and 017). Media types first: the sidebar counts them.
+            owe_kinds = [zone for zone in crawled_zones if not zone[2].media_kinds_backfilled]
+            owe_details = [zone for zone in crawled_zones if not zone[2].details_backfilled]
+            if (owe_kinds or owe_details) and not self._sync_stopping():
                 with self._state_lock:
-                    self._sync_backfilling_details = True
+                    self._sync_backfilling = True
                 # The library is up to date: the UI must not show it syncing for this.
                 self._flush_catalog_batch()
                 self._emit_sync_progress("", 0, 0, "idle", force=True)
-                for zname, zlib, zstate in owed:
+                for zname, zlib, zstate in owe_kinds:
+                    self._backfill_zone_media_kinds(zname, zlib, zstate)
+                self._flush_catalog_batch()  # the details pass reports nothing and can take hours
+                for zname, zlib, zstate in owe_details:
                     self._backfill_zone_details(zname, zlib, zstate)
         finally:
             with self._favorite_lock:
@@ -3922,11 +3928,13 @@ class SyncServer:
     def _backfill_zone_media_kinds(self, zone_name: str, lib: Any, state: ZoneState) -> None:
         """Look up every asset of the zone once, LOOKUP_BATCH_ASSETS at a time, for its media types.
 
-        Like the runtime backfill, a rowid cursor is saved with every batch, so an
-        interrupted pass resumes where it stopped. Bits the asset record can't carry
-        (video, Live Photo) were set by migration 008 or by sync and are kept. GIFs are
-        the one kind only the master record shows, so the masters of ``.gif`` files are
-        looked up in the same request and their itemType decides.
+        A rowid cursor is saved with every batch, so an interrupted pass resumes where it
+        stopped. It gives way to a queued sync between batches; that sync, or a later one,
+        goes on from the saved cursor.
+
+        Bits the asset record can't carry (video, Live Photo) were set by migration 008 or by
+        sync and are kept. GIFs are the one kind only the master record shows, so the masters
+        of ``.gif`` files are looked up in the same request and their itemType decides.
         """
         client = getattr(_all_photos(lib), "_client", None)
         if client is None or not hasattr(client, "lookup"):
@@ -3940,7 +3948,7 @@ class SyncServer:
         cursor_rowid = state.media_kinds_backfill_rowid
         total_updated = 0
 
-        while not self._sync_stopping():
+        while not self._sync_stopping() and self._sync_next_mode is None:
             batch = self.db.list_assets_for_media_kinds(zone_name, cursor_rowid, LOOKUP_BATCH_ASSETS)
             if not batch:
                 self.db.update_asset_media_kinds(
@@ -3955,6 +3963,7 @@ class SyncServer:
                 resp = client.lookup(
                     record_names=[aid for _, aid, _, _ in batch] + sorted(set(gif_master_of.values())),
                     zone_id=zone_id_req,
+                    desired_keys=MEDIA_KIND_KEYS,
                 )
                 records = list(getattr(resp, "records", None) or [])
             except Exception as exc:
@@ -3973,7 +3982,7 @@ class SyncServer:
                     # moves, so the next sync looks this batch up again.
                     self._log(f"Media type backfill paused in {zone_name}: records/lookup {code}")
                     return
-                if code:
+                if code or getattr(rec, "deleted", None):
                     continue  # e.g. deleted since: nothing to classify
                 rname = str(
                     getattr(rec, "recordName", None)
@@ -3999,10 +4008,10 @@ class SyncServer:
             updated = self.db.update_asset_media_kinds(
                 updates, zone_name=zone_name, last_rowid=last_rowid, done=done
             )
-            if updated:
-                # Per batch, so the UI hears about committed rows even if a later batch fails.
-                self._note_catalog_change(0, updated, 0)
-                total_updated += updated
+            # Per batch, so the UI hears about committed rows even if a later batch fails. Also
+            # with none, which sends changes held back earlier once they are due.
+            self._note_catalog_change(0, updated, 0)
+            total_updated += updated
             self.db.pace_bulk_write()
             cursor_rowid = last_rowid
             if done:
@@ -4016,10 +4025,9 @@ class SyncServer:
     # ------------------------------------------------------------------
     def _backfill_zone_details(self, zone_name: str, lib: Any, state: ZoneState) -> None:
         """Look up every asset of the zone and its master once, LOOKUP_BATCH_ASSETS assets at
-        a time, for asset_details. Resumes like the media types pass above.
+        a time, for asset_details. Resumes and gives way like the media types pass above.
 
-        Gives way to a queued sync between batches; that sync, or a later one, goes on from
-        the saved cursor. An asset whose record or master didn't come back is passed over:
+        An asset whose record or master didn't come back is passed over:
         its details aren't known, and a delta may have stored them already.
 
         Nothing on screen depends on the rows, so the UI isn't told about them.

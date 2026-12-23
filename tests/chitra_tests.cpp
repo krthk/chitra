@@ -960,8 +960,9 @@ bool seedICloudCatalog(const QString &dbPath, const QVector<SyncRow> &rows) {
 
 // A mock chitra-sync that answers auth_resume as signed in; each sync_start runs the next
 // batch-N.sql in dir (if the test wrote one) against dbPath between a 'changes' and an 'idle'
-// progress event. Returns its launcher, or empty if it couldn't be written.
-QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath) {
+// progress event, or after both with idleFirst, as a backfill does. Returns its launcher, or
+// empty if it couldn't be written.
+QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath, bool idleFirst = false) {
     const QString mock = dir.filePath("mock_sidecar.py");
     const QString launcher = dir.filePath("chitra-sync");
     const auto executable = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
@@ -979,6 +980,8 @@ QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath) {
         "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})\n"
         "    elif cmd == 'sync_start':\n"
         "        emit({'event': 'sync_progress', 'phase': 'changes', 'synced': 0, 'total': 0})\n"
+        "        if '--idle-first' in sys.argv:\n"
+        "            emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 0, 'total': 0})\n"
         "        path = os.path.join(batch_dir, 'batch-%d.sql' % n)\n"
         "        if os.path.exists(path):\n"
         "            n += 1\n"
@@ -986,12 +989,13 @@ QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath) {
         "            con.executescript(open(path).read())\n"
         "            con.close()\n"
         "            emit({'event': 'catalog_batch', 'inserted': 1, 'updated': 0, 'deleted': 0})\n"
-        "        emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 0, 'total': 0})\n"
+        "        if '--idle-first' not in sys.argv:\n"
+        "            emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 0, 'total': 0})\n"
         "    elif cmd == 'shutdown':\n"
         "        break\n"))
         && QFile::setPermissions(mock, executable)
         && write(launcher, ("#!/bin/bash\nexec python3 '" + mock + "' --db '" + dbPath + "' --batches '"
-                            + dir.path() + "' \"$@\"\n").toUtf8())
+                            + dir.path() + (idleFirst ? "' --idle-first" : "'") + " \"$@\"\n").toUtf8())
         && QFile::setPermissions(launcher, executable);
     return ok ? launcher : QString();
 }
@@ -2282,6 +2286,35 @@ private slots:
         }));
         QCOMPARE(resets.count(), 0);
         QCOMPARE(model->compositeKeyAt(backend.viewerIndex()), viewerKey);
+    }
+
+    // The media types backfill reports its changes after the sync went idle: the sidebar count
+    // and an open media type view follow them, though the rows keep their rowids.
+    void mediaTypesStoredAfterTheSyncWentIdleShowUp() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("data"));
+        const QString dbPath = dir.filePath("data/catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("a", QDate(2026, 11, 30), 10, 25))); // past the unthrottled 200
+        QVERIFY(execSql(dbPath, "UPDATE assets SET media_kinds = 128 WHERE rowid <= 220;"));
+
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.syncExecutable = writeBatchSidecar(dir, dbPath, true);
+        QVERIFY(!opts.syncExecutable.isEmpty());
+        opts.autoStartICloud = true;
+        chitra::Backend backend(opts);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        backend.setView("screenshots");
+        QTRY_COMPARE(backend.totalCount(), 220);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 220);
+        const auto screenshots = [&] { return backend.mediaKindCounts().at(7).toInt(); };
+        QCOMPARE(screenshots(), 220);
+
+        QVERIFY(write(dir.filePath("batch-1.sql"), "UPDATE assets SET media_kinds = 128 WHERE rowid <= 225;"));
+        backend.refreshNow();
+        QTRY_COMPARE(screenshots(), 225);
+        QTRY_COMPARE(backend.totalCount(), 225);
+        QCOMPARE(backend.syncPhase(), QString("idle"));
+        QVERIFY(!backend.syncBusy());
     }
 
     // Video runtimes go from assets.duration_ms to the tile badge text, for videos only.
