@@ -2109,6 +2109,8 @@ QString Backend::library() const {
 
 void Backend::saveLibrary(Library library) {
     m_library = library;
+    if (m_search)
+        m_search->setLibrary(library);
     QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
     settings.setValue(QStringLiteral("ui/library"), libraryKey(library));
     emit libraryChanged();
@@ -2137,8 +2139,6 @@ void Backend::setLibrary(const QString &key) {
         reloadCatalog(ReloadKind::Full); // the sidebar's counts
         return;
     }
-    if (m_search)
-        m_search->setLibrary(m_library);
     if (m_activeView == QLatin1String("search")) {
         m_parked = {};
         closeViewer();
@@ -2224,6 +2224,7 @@ SearchController *Backend::search() {
     if (!m_search) {
         m_search = std::make_unique<SearchController>(SearchController::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo});
         m_search->setLibrary(m_library);
+        connect(m_search.get(), &SearchController::superseded, this, &Backend::dropPendingSearch);
         connect(m_search.get(), &SearchController::found, this, &Backend::showSearch);
         connect(m_search.get(), &SearchController::emptied, this, &Backend::leaveSearch);
         connect(m_search.get(), &SearchController::logged, this, &Backend::appendDebugLog);
@@ -2280,6 +2281,12 @@ void Backend::commitSearch() {
 }
 
 void Backend::cancelSearch() {
+    dropPendingSearch();
+    if (m_search)
+        m_search->show(m_activeSearch);
+}
+
+void Backend::dropPendingSearch() {
     if (std::exchange(m_pendingSearch, nullptr)) {
         // Its photos won't be shown: let the grid catch up on what it missed.
         ++m_loadGeneration;
@@ -2292,8 +2299,6 @@ void Backend::cancelSearch() {
         else
             reloadCatalog(missed);
     }
-    if (m_search)
-        m_search->show(m_activeSearch);
 }
 
 void Backend::leaveSearch() {
@@ -5049,6 +5054,10 @@ void Backend::stepHistory(int delta) {
         target = delta < 0 ? m_nav.back(*target) : m_nav.forward(*target);
     if (target)
         restoreNav(*target, leaving);
+    // Found in the library chosen then. Not while one of its photos is open: a new answer closes
+    // it, and closing it is a step that comes by here.
+    if (m_activeView == QLatin1String("search") && !m_viewerOpen && search()->isOutdated() && !search()->isRunning())
+        search()->rerun();
     emit navigationChanged();
 }
 

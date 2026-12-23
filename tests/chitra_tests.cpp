@@ -5190,6 +5190,15 @@ private slots:
         // A new date replaces the old one; the same person isn't added twice.
         const auto second = chitra::parseSearch("ben 2020 snow", first.chips, names, en, 2026);
         QCOMPARE(described(second), QString("date(20200101-20201231) person(Ben Ode) text(snow)"));
+        // Names inside one another: the longest, and what is left of it is nobody else.
+        const QStringList nested{"Maria", "Anna Maria", QStringLiteral("\u592a\u90ce"), QStringLiteral("\u5c71\u7530\u592a\u90ce")};
+        const auto read = [&](const QString &typed) { return described(chitra::parseSearch(typed, {}, nested, en, 2026)); };
+        QCOMPARE(read(QStringLiteral("\u5c71\u7530\u592a\u90ce\u306e\u5199\u771f")),
+                 QStringLiteral("person(\u5c71\u7530\u592a\u90ce) text(\u306e\u5199\u771f)"));
+        QCOMPARE(read(QStringLiteral("\u592a\u90ce\u3068\u5c71\u7530\u592a\u90ce")),
+                 QStringLiteral("person(\u592a\u90ce) person(\u5c71\u7530\u592a\u90ce)"));
+        QCOMPARE(read("Anna Maria at sea"), QString("person(Anna Maria) text(at sea)"));
+        QCOMPARE(read("maria and anna maria"), QString("person(Anna Maria) person(Maria)"));
         // Words turned back into text describe the picture, also where they'd be a name or a year.
         QCOMPARE(described(chitra::parseSearch("rose garden", {}, names, en, 2026)), QString("person(Rose) text(garden)"));
         QCOMPARE(described(chitra::parseSearch("rose garden", {}, names, en, 2026, {"rose"})), QString("text(rose garden)"));
@@ -5411,6 +5420,143 @@ private slots:
         QCOMPARE(backend.activeView(), QString("all"));
         QCOMPARE(model->totalAssets(), 12);
         QTRY_VERIFY(!backend.viewLoading());
+    }
+
+    // A newer search while the photos of an older one are being read: they are not shown, and the
+    // newer one goes on. The same when only the query is edited.
+    void backendSearchReplacedWhileItsPhotosAreRead() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 6, 2);
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        SearchWorker worker(opts.dataDir);
+        worker.find({rows[1].id});
+        chitra::Backend backend(opts, nullptr);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_COMPARE(model->loadedCount(), 12);
+        chitra::SearchController *search = backend.search();
+        QStringList next{"second", ""};
+        // Connected after Backend, so its read has begun.
+        connect(search, &chitra::SearchController::found, &backend, [&] {
+            if (next.isEmpty())
+                return;
+            const QString text = next.takeFirst();
+            if (text.isEmpty()) {
+                search->takeLastChipAsText();
+            } else {
+                worker.hold(true);
+                search->run(text);
+            }
+        });
+        QSignalSpy views(&backend, &chitra::Backend::viewChanged);
+        search->run("first");
+        QTRY_COMPARE(worker.asked().size(), 2);
+        QTest::qWait(100); // time enough for the read
+        QCOMPARE(views.count(), 0);
+        QCOMPARE(model->totalAssets(), 12);
+        QVERIFY(search->isRunning());
+        QCOMPARE(search->text(), QString("second"));
+        next.clear();
+        worker.find({rows[4].id, rows[5].id});
+        // It read its answer before that: ask again.
+        search->run("third");
+        QTRY_COMPARE(worker.asked().size(), 4);
+        worker.hold(false);
+        QTRY_COMPARE(backend.activeView(), QString("search"));
+        QCOMPARE(views.count(), 1);
+        QCOMPARE(model->compositeKeyAt(0), "icloud|" + rows[4].id);
+
+        next = QStringList{""};
+        search->run("2025"); // a chip, which goes back to text as soon as its photos are found
+        QTRY_VERIFY(next.isEmpty());
+        QTest::qWait(100);
+        QCOMPARE(views.count(), 1);
+        QCOMPARE(search->chips().size(), 0);
+        QCOMPARE(model->totalAssets(), 2);
+    }
+
+    void backendSearchTakesNamesOfPetsAsWords() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("s", QDate(2025, 1, 3), 2, 2)));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name, detection_type) VALUES "
+                                "('icloud', 'p1', 'Anna', 1), ('icloud', 'p2', 'Rex', 3);"));
+        SearchWorker worker(opts.dataDir);
+        worker.find({"s-0000-000"});
+        chitra::Backend backend(opts, nullptr);
+        backend.search()->run("Rex Anna");
+        QTRY_COMPARE(backend.activeView(), QString("search"));
+        QCOMPARE(backend.search()->chips().size(), 1);
+        QCOMPARE(backend.search()->text(), QString("Rex"));
+        QVERIFY(worker.asked().last().startsWith("query --json --person=Anna --text=Rex "));
+    }
+
+    // Every way the library changes reaches the search, and an answer for another one is asked for again.
+    void backendSearchFollowsTheLibrary() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("p", QDate(2026, 11, 30), 3, 1) + syncRows("s", QDate(2026, 11, 29), 2, 1)));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id LIKE 's-%';"));
+        const QString sidecar = dir.filePath("fake-sync");
+        QVERIFY(write(sidecar, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "def emit(**event): print(json.dumps(event), flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    cmd = json.loads(line).get('cmd')\n"
+            "    if cmd == 'auth_resume': emit(event='auth_state', state='authenticated')\n"
+            "    elif cmd == 'sign_out':\n"
+            "        emit(event='library_cleared')\n"
+            "        emit(event='auth_state', state='needs_login')\n"
+            "    elif cmd == 'shutdown': break\n")));
+        QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.syncExecutable = sidecar;
+        opts.autoStartICloud = true;
+        SearchWorker worker(opts.dataDir);
+        worker.find({"p-0000-000", "p-0001-000", "p-0002-000", "s-0000-000", "s-0001-000"});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE(backend.totalCount(), 5);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        chitra::SearchController *search = backend.search(); // for both
+        const auto count = [&](const QString &text) {
+            search->run(text);
+            return QTest::qWaitFor([&] { return !search->isRunning(); }) ? backend.totalCount() : -1;
+        };
+
+        backend.setView("map"); // chosen there
+        backend.setLibrary("shared");
+        backend.setView("all");
+        QTRY_COMPARE(backend.totalCount(), 2);
+        QCOMPARE(count("dogs"), 2);
+        QVERIFY(worker.asked().last().contains("--top 50000")); // the worker can't tell the libraries apart
+
+        // Back to it from another library: its photos there, not what is left of the old ones.
+        backend.setView("favorites");
+        QTRY_COMPARE(backend.totalCount(), 0);
+        backend.setLibrary("personal");
+        QTRY_VERIFY(!backend.viewLoading());
+        const qsizetype asked = worker.asked().size();
+        backend.goBack();
+        QCOMPARE(backend.activeView(), QString("search"));
+        QVERIFY(search->isOutdated()); // nothing is said about them until the others are here
+        QTRY_COMPARE(backend.totalCount(), 3);
+        QVERIFY(!search->isOutdated());
+        QCOMPARE(worker.asked().size(), asked + 1);
+        backend.goBack();
+        backend.goForward(); // the same library: as it was
+        QTRY_COMPARE(backend.totalCount(), 3);
+        QCOMPARE(worker.asked().size(), asked + 1);
+
+        backend.signOut(true); // back to both
+        QTRY_COMPARE(backend.authState(), QString("needs_login"));
+        QTRY_COMPARE(backend.totalCount(), 5);
+        QCOMPARE(count("dogs"), 5);
+        QVERIFY(worker.asked().last().contains("--top 1000 "));
     }
 
     void backendSearchSaysWhyThereIsNothing_data() {

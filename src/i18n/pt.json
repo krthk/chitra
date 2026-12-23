@@ -723,7 +723,7 @@
   "Chitra looks at your photos with a tool called uv, which isn’t installed. Install it with your package manager, then search again.": "O Chitra vê as suas fotografias com uma ferramenta chamada uv, que não está instalada. Instale-a com o seu gestor de pacotes e pesquise novamente.",
   "Some of what it runs on is missing. To download it again, run this in a terminal:": "Falta parte do que é necessário para funcionar. Para a descarregar novamente, execute isto num terminal:",
   "Try a year, or a month and a year. In your own library you can also search for what is in the photos.": "Tente um ano, ou um mês e um ano. Na sua fototeca também pode pesquisar pelo que aparece nas fotografias.",
-  "Try again. If it keeps happening, press D to see the log.": "Tente novamente. Se continuar a acontecer, prima D para ver o registo.",
+  "Try again. If it keeps happening, the log says why.": "Tente novamente. Se continuar a acontecer, o registo explica porquê.",
   "Copied": "Copiado",
   "Press Esc to go back to your photos.": "Prima Esc para voltar às suas fotografias.",
   "Search: beach sunset, Anna 2019, \"invoice\"": "Pesquisar: praia pôr do sol, Anna 2019, \"fatura\"",

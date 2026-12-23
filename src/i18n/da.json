@@ -563,7 +563,7 @@
   "Chitra looks at your photos with a tool called uv, which isn’t installed. Install it with your package manager, then search again.": "Chitra ser på dine fotos med et værktøj, der hedder uv, og det er ikke installeret. Installer det med din pakkehåndtering, og søg igen.",
   "Some of what it runs on is missing. To download it again, run this in a terminal:": "Noget af det, søgningen kører på, mangler. Hent det igen ved at køre dette i en terminal:",
   "Try a year, or a month and a year. In your own library you can also search for what is in the photos.": "Prøv et år, eller en måned og et år. I dit eget bibliotek kan du også søge efter, hvad der er på billederne.",
-  "Try again. If it keeps happening, press D to see the log.": "Prøv igen. Hvis det bliver ved, så tryk på D for at se loggen.",
+  "Try again. If it keeps happening, the log says why.": "Prøv igen. Hvis det bliver ved, står årsagen i loggen.",
   "Copied": "Kopieret",
   "Press Esc to go back to your photos.": "Tryk på Esc for at gå tilbage til dine fotos.",
   "Search: beach sunset, Anna 2019, \"invoice\"": "Søg: strand solnedgang, Anna 2019, \"faktura\"",

@@ -894,6 +894,8 @@ ApplicationWindow {
                 win.leaveViewer()
             else if (win.inMap && backend.mapController.drawerOpen)
                 backend.mapController.closeDrawer()
+            else if (!win.inSearch && win.searchField && win.searchField.search.running)
+                backend.leaveSearch() // before its photos take the place of these
             else if (backend.selectedCount > 0)
                 backend.clearSelection()
             else if (win.inSearch)
@@ -2426,7 +2428,7 @@ ApplicationWindow {
                                 Label {
                                     id: photoCountLabel
                                     objectName: "photoCountLabel"
-                                    visible: !win.inSearch || backend.search.problem === ""
+                                    visible: !win.inSearch || (backend.search.problem === "" && !backend.search.outdated)
                                     text: {
                                         const _lang = translator.language
                                         // Every photo matches a description somewhat: say that these are the best.
@@ -4543,7 +4545,7 @@ ApplicationWindow {
                             Loader {
                                 id: searchStateLoader
                                 objectName: "searchStateLoader"
-                                active: win.inSearch && backend.totalCount === 0 && !backend.viewLoading && !win.removingLibrary
+                                active: win.inSearch && !backend.search.outdated && backend.totalCount === 0 && !backend.viewLoading && !win.removingLibrary
                                 anchors.centerIn: parent
                                 width: Math.min(440, parent.width - 48)
                                 sourceComponent: SearchState {
@@ -4551,6 +4553,7 @@ ApplicationWindow {
                                     person: backend.search.problemPerson
                                     themeObj: theme
                                     languageKey: translator.language
+                                    onDiagnosticsRequested: debugDialog.open()
                                 }
                             }
 

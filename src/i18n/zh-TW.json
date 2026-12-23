@@ -631,7 +631,7 @@
   "Chitra looks at your photos with a tool called uv, which isn’t installed. Install it with your package manager, then search again.": "Chitra 使用名為 uv 的工具檢視照片，但它尚未安裝。請用套件管理程式安裝，然後重新搜尋。",
   "Some of what it runs on is missing. To download it again, run this in a terminal:": "缺少搜尋執行所需的部分內容。若要重新下載，請在終端機中執行：",
   "Try a year, or a month and a year. In your own library you can also search for what is in the photos.": "請嘗試年份，或年份加月份。在您自己的圖庫中，還可以依照片內容搜尋。",
-  "Try again. If it keeps happening, press D to see the log.": "請再試一次。如果問題持續發生，請按 D 檢視記錄。",
+  "Try again. If it keeps happening, the log says why.": "請再試一次。如果問題持續發生，記錄中會說明原因。",
   "Copied": "已拷貝",
   "Press Esc to go back to your photos.": "按 Esc 返回照片。",
   "Search: beach sunset, Anna 2019, \"invoice\"": "搜尋：海灘日落、Anna 2019、\"發票\"",

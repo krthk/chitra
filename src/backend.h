@@ -644,6 +644,7 @@ private:
     void showSearch(SearchResultPtr result);
     void commitSearch();
     void cancelSearch(); // the user went somewhere else meanwhile
+    void dropPendingSearch();
     void applySearchFilter(CatalogFilter *filter, const SearchResultPtr &search) const;
     bool restoreParkedGrid();
     // Another view's photos in the grid; the layout may follow (gridGranularity).

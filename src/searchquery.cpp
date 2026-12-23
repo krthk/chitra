@@ -3,10 +3,12 @@
 #include "datequery.h"
 
 #include <QHash>
+#include <QMap>
 #include <QRegularExpression>
 #include <QSet>
 
 #include <algorithm>
+#include <iterator>
 #include <optional>
 
 namespace chitra {
@@ -205,9 +207,21 @@ SearchQuery parseSearch(const QString &typed, const QVector<SearchChip> &before,
     }
     // Such a name can be anywhere in a run of characters: set it apart.
     std::sort(unspaced.begin(), unspaced.end(), [](const QString &a, const QString &b) { return a.size() > b.size(); });
+    // Longest first, and no part of one is another's: where each begins, and its length.
+    QMap<qsizetype, qsizetype> apart;
     for (const QString &name : std::as_const(unspaced)) {
-        if (const qsizetype at = text.indexOf(name); at >= 0)
-            text.replace(at, name.size(), QLatin1Char(' ') + name + QLatin1Char(' '));
+        for (qsizetype at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + name.size())) {
+            const auto after = apart.lowerBound(at);
+            const bool free = (after == apart.cend() || after.key() >= at + name.size())
+                && (after == apart.cbegin() || std::prev(after).key() + std::prev(after).value() <= at);
+            if (free)
+                apart.insert(at, name.size());
+        }
+    }
+    for (auto it = apart.cend(); it != apart.cbegin();) { // from the end, so the places stay right
+        --it;
+        text.insert(it.key() + it.value(), QLatin1Char(' '));
+        text.insert(it.key(), QLatin1Char(' '));
     }
 
     Reader reader(text);

@@ -104,6 +104,13 @@ QString SearchController::problem() const {
     return QStringLiteral("failed");
 }
 
+void SearchController::setLibrary(Library library) {
+    const bool before = isOutdated();
+    m_library = library;
+    if (isOutdated() != before)
+        emit resultChanged();
+}
+
 void SearchController::run(const QString &text) {
     start(text, m_query.chips);
 }
@@ -120,6 +127,7 @@ QString SearchController::takeLastChipAsText() {
     if (m_query.chips.isEmpty())
         return {};
     stop();
+    emit superseded();
     SearchQuery query = m_query;
     const SearchChip chip = query.chips.takeLast();
     if (chip.kind != SearchChip::Words) // quotes say what is meant: those are read again
@@ -172,6 +180,7 @@ void SearchController::stop() {
 
 void SearchController::start(const QString &text, const QVector<SearchChip> &chips) {
     stop();
+    emit superseded();
     const int generation = m_generation;
     m_plain.removeIf([&](const QString &words) { return !text.contains(words); });
     setRunning(true);
@@ -181,8 +190,11 @@ void SearchController::start(const QString &text, const QVector<SearchChip> &chi
         query::Catalog catalog(paths.dataDir, paths.cacheDir);
         if (catalog.open(&error)) {
             const QJsonArray people = catalog.people(false, &error).value(QStringLiteral("people")).toArray();
-            for (const QJsonValue &person : people)
+            for (const QJsonValue &person : people) {
+                if (person[QStringLiteral("pet")].toBool())
+                    continue; // nobody finds pets by their face: the name is a word like any other
                 names << person[QStringLiteral("name")].toString();
+            }
         }
         const SearchQuery query = parseSearch(text, chips, names, QLocale(), QDate::currentDate().year(), plain);
 
@@ -313,6 +325,7 @@ void SearchController::end(SearchProblem problem, const QString &detail) {
 }
 
 void SearchController::endWith(SearchResult result) {
+    result.library = m_library;
     emit found(std::make_shared<const SearchResult>(std::move(result)));
 }
 

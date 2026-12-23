@@ -16189,6 +16189,30 @@ for line in sys.stdin:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Escape stops the first search also once a click has taken the keyboard out of the field.
+    void searchIsStoppedByEscapeFromTheGrid() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-stop", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({"2019-03-2"});
+        worker.hold(true);
+        pressChar(ui.window, '/');
+        typeText(ui.window, "dogs");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(worker.asked().size(), 1);
+        click(ui.window, ui.visibleTile("icloud|2026-12-1"));
+        QVERIFY(!named(ui.root, "searchInput")->hasActiveFocus());
+        QVERIFY(ui.backend->search()->isRunning());
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(!ui.backend->search()->isRunning());
+        QTRY_COMPARE(worker.asked().last(), QString("stopped"));
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QCOMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(named(ui.root, "searchInput")->property("text").toString().isEmpty());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void searchChipsByKeyboardAndMouse() {
         UiHarness ui;
         QVERIFY(ui.init("search-chips", "en", false, seedMultiYearCatalog));
@@ -16292,6 +16316,20 @@ for line in sys.stdin:
         if (command) {
             click(ui.window, copy);
             QCOMPARE(QGuiApplication::clipboard()->text(), QString("chitra index"));
+        }
+        // The log, by keyboard from the field, where D is a letter.
+        auto *diagnostics = named(ui.root, "searchStateDiagnostics");
+        QCOMPARE(diagnostics && diagnostics->isVisible(), code == "internal");
+        if (code == "internal") {
+            for (int i = 0; i < 20 && !diagnostics->hasActiveFocus(); ++i)
+                pressKey(ui.window, Qt::Key_Tab);
+            QVERIFY(diagnostics->hasActiveFocus());
+            pressKey(ui.window, Qt::Key_Return);
+            auto *dialog = ui.engine.rootObjects().constFirst()->findChild<QObject *>("debugDialog");
+            QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+            pressChar(ui.window, '/');
         }
         // The field keeps the keyboard, to change the search or leave it.
         QVERIFY(named(ui.root, "searchInput")->hasActiveFocus());

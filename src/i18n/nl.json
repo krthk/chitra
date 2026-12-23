@@ -677,7 +677,7 @@
   "Chitra looks at your photos with a tool called uv, which isn’t installed. Install it with your package manager, then search again.": "Chitra bekijkt je foto’s met een hulpmiddel dat uv heet en dat niet is geïnstalleerd. Installeer het met je pakketbeheerder en zoek opnieuw.",
   "Some of what it runs on is missing. To download it again, run this in a terminal:": "Een deel van wat nodig is ontbreekt. Voer dit uit in een terminal om het opnieuw te downloaden:",
   "Try a year, or a month and a year. In your own library you can also search for what is in the photos.": "Probeer een jaar, of een maand en een jaar. In je eigen bibliotheek kun je ook zoeken op wat er op de foto’s staat.",
-  "Try again. If it keeps happening, press D to see the log.": "Probeer het opnieuw. Blijft het gebeuren, druk dan op D om het logboek te bekijken.",
+  "Try again. If it keeps happening, the log says why.": "Probeer het opnieuw. Blijft het gebeuren, dan staat in het logboek waarom.",
   "Copied": "Gekopieerd",
   "Press Esc to go back to your photos.": "Druk op Esc om terug te gaan naar je foto’s.",
   "Search: beach sunset, Anna 2019, \"invoice\"": "Zoek: strand zonsondergang, Anna 2019, \"factuur\"",

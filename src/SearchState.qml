@@ -14,6 +14,7 @@ ColumnLayout {
     property string person: ""
     property var themeObj: null
     property string languageKey: "en"
+    signal diagnosticsRequested()
 
     readonly property color fg: themeObj ? themeObj.foreground : "white"
     readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
@@ -46,7 +47,7 @@ ColumnLayout {
         case "no-uv": return qsTr("Chitra looks at your photos with a tool called uv, which isn’t installed. Install it with your package manager, then search again.")
         case "no-runtime": return qsTr("Some of what it runs on is missing. To download it again, run this in a terminal:")
         case "sample-library": return qsTr("Try a year, or a month and a year. In your own library you can also search for what is in the photos.")
-        default: return qsTr("Try again. If it keeps happening, press D to see the log.")
+        default: return qsTr("Try again. If it keeps happening, the log says why.")
         }
     }
 
@@ -126,6 +127,27 @@ ColumnLayout {
                     color: root.themeObj ? root.themeObj.accent : "white"
                 }
             }
+        }
+    }
+
+    // A button: the keyboard is in the search field, where D is a letter.
+    AbstractButton {
+        id: diagnosticsButton
+        objectName: "searchStateDiagnostics"
+        visible: root.problem === "failed"
+        Layout.alignment: Qt.AlignHCenter
+        focusPolicy: Qt.TabFocus
+        text: qsTr("Diagnostics")
+        Accessible.role: Accessible.Button
+        Accessible.name: text
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
+        onClicked: root.diagnosticsRequested()
+        contentItem: Label {
+            text: diagnosticsButton.text
+            font.pixelSize: 13
+            font.underline: diagnosticsButton.hovered || diagnosticsButton.activeFocus
+            color: root.themeObj ? root.themeObj.accent : "white"
         }
     }
 

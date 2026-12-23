@@ -59,6 +59,7 @@ struct SearchResult {
     bool capped = false; // only the best matches are shown
     SearchProblem problem = SearchProblem::None;
     QString person; // NoPicture: of whom
+    Library library = Library::Both; // the one searched
 };
 using SearchResultPtr = std::shared_ptr<const SearchResult>;
 

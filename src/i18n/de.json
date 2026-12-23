@@ -677,7 +677,7 @@
   "Chitra looks at your photos with a tool called uv, which isn’t installed. Install it with your package manager, then search again.": "Chitra sieht sich deine Fotos mit einem Werkzeug namens uv an, das nicht installiert ist. Installiere es mit deiner Paketverwaltung und suche dann erneut.",
   "Some of what it runs on is missing. To download it again, run this in a terminal:": "Ein Teil dessen, was sie zum Laufen braucht, fehlt. Führe dies in einem Terminal aus, um es erneut zu laden:",
   "Try a year, or a month and a year. In your own library you can also search for what is in the photos.": "Versuche ein Jahr oder einen Monat mit Jahr. In deiner eigenen Mediathek kannst du auch nach dem Inhalt der Fotos suchen.",
-  "Try again. If it keeps happening, press D to see the log.": "Versuche es erneut. Wenn es wieder passiert, drücke D, um das Protokoll zu sehen.",
+  "Try again. If it keeps happening, the log says why.": "Versuche es erneut. Wenn es wieder passiert, steht der Grund im Protokoll.",
   "Copied": "Kopiert",
   "Press Esc to go back to your photos.": "Drücke Esc, um zu deinen Fotos zurückzukehren.",
   "Search: beach sunset, Anna 2019, \"invoice\"": "Suchen: Strand Sonnenuntergang, Anna 2019, \"Rechnung\"",

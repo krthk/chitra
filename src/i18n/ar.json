@@ -861,7 +861,7 @@
   "Chitra looks at your photos with a tool called uv, which isn’t installed. Install it with your package manager, then search again.": "ينظر Chitra إلى صورك بأداة تسمى uv، وهي غير مثبتة. ثبّتها باستخدام مدير الحزم، ثم ابحث مرة أخرى.",
   "Some of what it runs on is missing. To download it again, run this in a terminal:": "جزء مما يحتاجه البحث مفقود. لتنزيله من جديد، شغّل هذا الأمر في الطرفية:",
   "Try a year, or a month and a year. In your own library you can also search for what is in the photos.": "جرّب سنة، أو شهرًا وسنة. في مكتبتك يمكنك أيضًا البحث عمّا يظهر في الصور.",
-  "Try again. If it keeps happening, press D to see the log.": "حاول مرة أخرى. إذا تكرر ذلك، فاضغط D لعرض السجل.",
+  "Try again. If it keeps happening, the log says why.": "حاول مرة أخرى. إذا تكرر ذلك، فستجد السبب في السجل.",
   "Copied": "تم النسخ",
   "Press Esc to go back to your photos.": "اضغط Esc للعودة إلى صورك.",
   "Search: beach sunset, Anna 2019, \"invoice\"": "بحث: غروب على الشاطئ، Anna 2019، \"فاتورة\"",

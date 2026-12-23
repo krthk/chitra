@@ -555,7 +555,7 @@
   "Chitra looks at your photos with a tool called uv, which isn’t installed. Install it with your package manager, then search again.": "Chitra は uv というツールで写真を調べますが、インストールされていません。パッケージマネージャでインストールしてから、もう一度検索してください。",
   "Some of what it runs on is missing. To download it again, run this in a terminal:": "検索に必要なものの一部がありません。もう一度ダウンロードするには、ターミナルで次を実行してください:",
   "Try a year, or a month and a year. In your own library you can also search for what is in the photos.": "年、または年と月で試してください。自分のライブラリでは、写真の内容でも検索できます。",
-  "Try again. If it keeps happening, press D to see the log.": "もう一度お試しください。繰り返す場合は、D を押してログを確認してください。",
+  "Try again. If it keeps happening, the log says why.": "もう一度お試しください。繰り返す場合は、ログに原因が記録されています。",
   "Copied": "コピーしました",
   "Press Esc to go back to your photos.": "Esc を押すと写真に戻ります。",
   "Search: beach sunset, Anna 2019, \"invoice\"": "検索: 海辺の夕日、Anna 2019、\"請求書\"",

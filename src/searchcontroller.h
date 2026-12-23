@@ -28,6 +28,8 @@ class SearchController : public QObject {
     Q_PROPERTY(QVariantList chips READ chips NOTIFY queryChanged)
     Q_PROPERTY(QString text READ text NOTIFY queryChanged)
     Q_PROPERTY(bool running READ isRunning NOTIFY runningChanged)
+    // The photos on screen are from a search of another library, and the right ones on their way.
+    Q_PROPERTY(bool outdated READ isOutdated NOTIFY resultChanged)
     // About the photos on screen: ranked, capped, and why there are none ("" when none match).
     Q_PROPERTY(bool ranked READ isRanked NOTIFY resultChanged)
     Q_PROPERTY(bool capped READ isCapped NOTIFY resultChanged)
@@ -47,11 +49,15 @@ public:
     SearchController(const Paths &paths, QObject *parent = nullptr);
     ~SearchController() override;
 
-    void setLibrary(Library library) { m_library = library; }
+    void setLibrary(Library library);
 
     QVariantList chips() const;
     QString text() const { return m_query.text; }
     bool isRunning() const { return m_running; }
+    // Their keys were filtered, and the best ones chosen, for the library of then.
+    bool isOutdated() const {
+        return m_shown && m_shown->hits && m_shown->problem == SearchProblem::None && m_shown->library != m_library;
+    }
     bool isRanked() const { return m_shown && m_shown->hits && m_shown->hits->ranked; }
     bool isCapped() const { return m_shown && m_shown->capped; }
     QString problem() const;
@@ -75,6 +81,7 @@ signals:
     void queryChanged();
     void runningChanged();
     void resultChanged();
+    void superseded(); // the query changed: photos found before are no longer wanted
     // Still running until show() says the grid has it.
     void found(const chitra::SearchResultPtr &result);
     void emptied(); // Enter with nothing to search for
