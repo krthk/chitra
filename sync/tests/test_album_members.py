@@ -15,7 +15,7 @@ from fake_cloudkit import FakeZone
 from scale_harness import make_server
 
 from chitra_sync import server as S
-from chitra_sync.db import AlbumRow
+from chitra_sync.db import AlbumRow, SyncDatabase
 
 ALBUMS = ["AL1", "AL2", "AL3", "AL4", "AL5"]
 
@@ -217,12 +217,13 @@ class AlbumMembersTests(unittest.TestCase):
 
     def test_refreshing_albums_locks_the_catalog_for_one_album_at_a_time(self) -> None:
         self.sync()
-        db = self.srv.db
+        self.srv.shutdown()  # its download threads record thumbnails in transactions of their own
+        self.srv = None
         self.sql("UPDATE albums SET item_count = 0 WHERE album_id = 'AL1'")
-        db.reset_txn_stats()
+        db = SyncDatabase(self.tmp / "catalog.db")
+        self.addCleanup(db.close)
         statements: list[str] = []
         db._conn.set_trace_callback(statements.append)
-        self.addCleanup(db._conn.set_trace_callback, None)
         self.assertEqual(db.refresh_album_summaries("icloud", ALBUMS)[0], 1)  # only what was wrong
         db._conn.set_trace_callback(None)
         self.assertEqual(db.txn_stats()["count"], len(ALBUMS))
