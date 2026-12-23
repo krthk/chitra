@@ -11,7 +11,7 @@ import os
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
@@ -44,6 +44,45 @@ def compute_local_day(capture_epoch_ms: int, tz_offset_sec: int) -> int:
     return local_dt.year * 10000 + local_dt.month * 100 + local_dt.day
 
 
+@dataclass(frozen=True)
+class AssetDetails:
+    """What asset_details holds for one asset (017); the defaults mean iCloud didn't say."""
+
+    camera_make: str = ""
+    camera_model: str = ""
+    lens_model: str = ""
+    focal_length: float = 0.0
+    focal_length_35mm: int = 0
+    f_number: float = 0.0
+    exposure_time: float = 0.0
+    iso: int = 0
+    exposure_bias: float | None = None
+    altitude: float | None = None
+    direction: float | None = None
+    view_count: int = 0
+    play_count: int = 0
+    share_count: int = 0
+    last_viewed_epoch_ms: int = 0
+    last_shared_epoch_ms: int = 0
+    burst_flags: int = 0
+    keywords: str = ""  # JSON array of strings
+
+
+_DETAIL_COLUMNS = tuple(f.name for f in fields(AssetDetails))
+_UPSERT_DETAILS_SQL = f"""
+    INSERT INTO asset_details (source_id, asset_id, {", ".join(_DETAIL_COLUMNS)})
+    VALUES (?, ?{", ?" * len(_DETAIL_COLUMNS)})
+    ON CONFLICT(source_id, asset_id) DO UPDATE SET {", ".join(f"{c} = excluded.{c}" for c in _DETAIL_COLUMNS)}
+    WHERE {" OR ".join(f"excluded.{c} IS NOT asset_details.{c}" for c in _DETAIL_COLUMNS)}
+"""
+
+
+def _upsert_details(cur: sqlite3.Cursor, rows: Iterable[tuple[str, str, AssetDetails]]) -> None:
+    """Store ``(source_id, asset_id, details)``, writing only rows that differ."""
+    cur.executemany(_UPSERT_DETAILS_SQL,
+                    [(sid, aid, *(getattr(d, c) for c in _DETAIL_COLUMNS)) for sid, aid, d in rows])
+
+
 @dataclass
 class AssetRow:
     source_id: str
@@ -74,6 +113,7 @@ class AssetRow:
     media_kinds: int = 0  # bitmask of MEDIA_* in server.py
     in_recently_deleted: bool = False  # deleted, and iCloud still holds it in Recently Deleted
     expunge_epoch_ms: int = 0  # the record's dateExpunged as sent; 0 = not sent
+    details: AssetDetails | None = None  # None for Shared Albums, whose records have none
 
 
 @dataclass
@@ -111,6 +151,8 @@ class ZoneState:
     crawl_offset: int = 0
     media_kinds_backfilled: bool = False
     media_kinds_backfill_rowid: int = 0
+    details_backfilled: bool = False
+    details_backfill_rowid: int = 0
 
 
 # Rows per tombstone write transaction. Marking a row deleted rewrites it in the four
@@ -265,6 +307,7 @@ class SyncDatabase:
                 cur.execute(f"DELETE FROM {table} WHERE source_id = 'upload'")
         for table in ("album_assets", "assets", "masters"):
             self._delete_in_chunks(table, mine)
+        self._delete_in_chunks("asset_details", mine, key="source_id, asset_id")  # WITHOUT ROWID
         self.drop_unused_cache_entries()
 
     def drop_unused_cache_entries(self) -> None:
@@ -292,12 +335,12 @@ class SyncDatabase:
             if self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchone()[0]:
                 raise sqlite3.OperationalError("the catalog is in use, so deleted rows are still in it")
 
-    def _delete_in_chunks(self, table: str, where: str) -> None:
+    def _delete_in_chunks(self, table: str, where: str, key: str = "rowid") -> None:
         deleted = 1
         while deleted:
             with self._write() as cur:
                 deleted = cur.execute(
-                    f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {where} LIMIT ?)",
+                    f"DELETE FROM {table} WHERE ({key}) IN (SELECT {key} FROM {table} WHERE {where} LIMIT ?)",
                     (CLEAR_TXN_ROWS,),
                 ).rowcount
             self.pace_bulk_write()
@@ -321,7 +364,8 @@ class SyncDatabase:
             row = self._conn.execute(
                 """
                 SELECT zone_name, sync_token, total_remote_count, initial_crawl_done,
-                       last_sync_epoch_ms, crawl_offset, media_kinds_backfilled, media_kinds_backfill_rowid
+                       last_sync_epoch_ms, crawl_offset, media_kinds_backfilled, media_kinds_backfill_rowid,
+                       details_backfilled, details_backfill_rowid
                 FROM sync_zones WHERE source_id = ? AND zone_name = ?
                 """,
                 (source_id, zone_name),
@@ -337,6 +381,8 @@ class SyncDatabase:
             crawl_offset=int(row["crawl_offset"] or 0),
             media_kinds_backfilled=bool(row["media_kinds_backfilled"]),
             media_kinds_backfill_rowid=int(row["media_kinds_backfill_rowid"] or 0),
+            details_backfilled=bool(row["details_backfilled"]),
+            details_backfill_rowid=int(row["details_backfill_rowid"] or 0),
         )
 
     def upsert_zone_state(
@@ -349,6 +395,7 @@ class SyncDatabase:
         crawl_offset: int | None = None,
         preserve_sync_token: bool = False,
         media_kinds_backfilled: bool | None = None,
+        details_backfilled: bool | None = None,
         source_id: str = "icloud",
     ) -> None:
         now_ms = int(time.time() * 1000)
@@ -363,21 +410,26 @@ class SyncDatabase:
             if media_kinds_backfilled is not None
             else "sync_zones.media_kinds_backfilled"
         )
+        details_expr = (
+            "excluded.details_backfilled" if details_backfilled is not None else "sync_zones.details_backfilled"
+        )
         with self._write() as cur:
             cur.execute(
                 f"""
                 INSERT INTO sync_zones (
                     source_id, zone_name, sync_token, total_remote_count,
-                    initial_crawl_done, last_sync_epoch_ms, crawl_offset, media_kinds_backfilled
+                    initial_crawl_done, last_sync_epoch_ms, crawl_offset, media_kinds_backfilled,
+                    details_backfilled
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(source_id, zone_name) DO UPDATE SET
                     sync_token = {token_expr},
                     total_remote_count = excluded.total_remote_count,
                     initial_crawl_done = excluded.initial_crawl_done,
                     last_sync_epoch_ms = excluded.last_sync_epoch_ms,
                     crawl_offset = {offset_expr},
-                    media_kinds_backfilled = {kinds_expr}
+                    media_kinds_backfilled = {kinds_expr},
+                    details_backfilled = {details_expr}
                 """,
                 (
                     source_id,
@@ -387,9 +439,11 @@ class SyncDatabase:
                     1 if initial_crawl_done else 0,
                     now_ms,
                     int(crawl_offset or 0),
-                    # A zone first written by this code stores every asset's kinds as it
-                    # crawls; only rows migration 008 found need the backfill.
+                    # A zone first written by this code stores every asset's kinds and
+                    # details as it crawls; only rows migrations 008 and 017 found need
+                    # the backfills.
                     0 if media_kinds_backfilled is False else 1,
+                    0 if details_backfilled is False else 1,
                 ),
             )
 
@@ -433,7 +487,8 @@ class SyncDatabase:
         """Insert or update a batch of assets and masters in a single WAL transaction using executemany.
 
         Returns ``(changed_active, changed_deleted)`` reflecting only rows that were actually
-        inserted or modified.
+        inserted or modified. A change to ``asset_details`` alone doesn't count: nothing on
+        screen depends on it, and the counts make the UI reload.
 
         A row marked deleted never takes down a photo that is live in the catalog: that
         deletion is recorded for ``settle_deletions()``. A live row brings a photo back and
@@ -579,6 +634,7 @@ class SyncDatabase:
                 asset_params,
             )
             asset_changes = self._conn.total_changes - before_assets
+            _upsert_details(cur, [(r.source_id, r.asset_id, r.details) for r in batch if r.details is not None])
 
             if zone_name is not None and crawl_offset is not None:
                 now_ms = int(time.time() * 1000)
@@ -1335,6 +1391,54 @@ class SyncDatabase:
                 (int(last_rowid), 1 if done else 0, source_id, zone_name),
             )
         return updated
+
+    # ------------------------------------------------------------------
+    # Asset details backfill (catalogs synced before migration 017)
+    # ------------------------------------------------------------------
+    def list_assets_for_details(
+        self,
+        zone_name: str,
+        after_rowid: int,
+        limit: int,
+        source_id: str = "icloud",
+    ) -> list[tuple[int, str, str]]:
+        """``(rowid, asset_id, master_id)`` of the zone's live assets after ``after_rowid``.
+
+        NOT INDEXED for the same reason as in ``list_assets_for_media_kinds``.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT rowid AS rowid, asset_id, master_id FROM assets NOT INDEXED
+                WHERE source_id = ? AND zone_name = ? AND is_deleted = 0 AND rowid > ?
+                ORDER BY rowid ASC
+                LIMIT ?
+                """,
+                (source_id, zone_name, int(after_rowid), max(1, int(limit))),
+            ).fetchall()
+        return [(int(r["rowid"]), str(r["asset_id"]), str(r["master_id"])) for r in rows]
+
+    def store_backfilled_details(
+        self,
+        updates: Iterable[tuple[str, AssetDetails]],
+        *,
+        zone_name: str,
+        last_rowid: int,
+        done: bool = False,
+        source_id: str = "icloud",
+    ) -> None:
+        """Store ``(asset_id, details)`` and advance the zone's cursor in one transaction."""
+        with self._write() as cur:
+            _upsert_details(cur, [(source_id, aid, details) for aid, details in updates])
+            cur.execute(
+                """
+                UPDATE sync_zones
+                SET details_backfill_rowid = MAX(details_backfill_rowid, ?),
+                    details_backfilled = CASE WHEN ? THEN 1 ELSE details_backfilled END
+                WHERE source_id = ? AND zone_name = ?
+                """,
+                (int(last_rowid), 1 if done else 0, source_id, zone_name),
+            )
 
     def record_cache_entry(self, cache_key: str, tier: str, rel_path: str, size_bytes: int) -> None:
         now_ms = int(time.time() * 1000)

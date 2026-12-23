@@ -10,6 +10,7 @@ import datetime as dt
 import io
 import json
 from pathlib import Path
+import plistlib
 import tempfile
 import time
 from types import SimpleNamespace
@@ -100,6 +101,7 @@ class CloudKitHosts:
         self.zones_list_failing: set[str] = set()  # databases that answer zones/list 500
         self.album_listing_error: tuple[int, dict[str, Any]] | None = None  # answers every album listing
         self.photos_in: dict[str, list[str]] = {}  # each zone's photos (asset record names), newest first
+        self.photo_fields: dict[str, dict[str, Any]] = {}  # more fields of the listed records, by record name
         self.deleted_in: dict[str, list[str]] = {}  # each zone's Recently Deleted (asset record names)
         self.deleted_listing_answers: list[tuple[int, dict[str, Any]]] = []  # for the next listings of it
         self.failures: dict[str, list[tuple[int, dict[str, Any]]]] = {}  # by endpoint: answers for the next requests
@@ -180,26 +182,33 @@ class CloudKitHosts:
             if body["query"]["recordType"] == "CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted":  # All Photos
                 start = next(f["fieldValue"]["value"] for f in body["query"]["filterBy"] if f["fieldName"] == "startRank")
                 names = self.photos_in.get(body["zoneID"]["zoneName"], [])[start:start + body["resultsLimit"] // 2]
-                return 200, json.dumps({"records": [r for name in names for r in _photo(name)]}).encode()
+                return self.listed([r for name in names for r in _photo(name)], body)
             if body["query"]["recordType"] == "CPLContainerRelationLiveByAssetDate":  # an album's photos
                 wanted = {f["fieldName"]: f["fieldValue"]["value"] for f in body["query"]["filterBy"]}
                 names = [name.split("-IN-")[0] for name in self.members
                          if name.endswith(f"-IN-{wanted['parentId']}") and name not in self.unlisted_members]
                 names = names[wanted["startRank"]:][:body["resultsLimit"] // 2]
-                return 200, json.dumps({"records": [r for name in names for r in _photo(name)]}).encode()
+                return self.listed([r for name in names for r in _photo(name)], body)
             if body["query"]["recordType"] == DELETED_INDEX:
                 if self.deleted_listing_answers:
                     status, reply = self.deleted_listing_answers.pop(0)
                     return status, json.dumps(reply).encode(), {"Content-Type": "application/json"}
                 start = next(f["fieldValue"]["value"] for f in body["query"]["filterBy"] if f["fieldName"] == "startRank")
                 names = self.deleted_in.get(body["zoneID"]["zoneName"], [])[start:start + body["resultsLimit"] // 2]
-                return 200, json.dumps({"records": [r for name in names for r in _photo(
+                return self.listed([r for name in names for r in _photo(
                     name, isDeleted={"type": "INT64", "value": 1},
-                    dateExpunged={"type": "TIMESTAMP", "value": 1_800_000_000_000})]}).encode()
+                    dateExpunged={"type": "TIMESTAMP", "value": 1_800_000_000_000})], body)
             reply = {"records": [r for name, r in self.albums.items() if name not in self.unlisted] if listing else []}
         else:
             return 404, b"{}"
         return 200, json.dumps(reply).encode()
+
+    def listed(self, records: list[dict[str, Any]], body: dict[str, Any]) -> tuple[int, bytes]:
+        """A photo listing's page: of each record, only the fields the query asked for, if it named any."""
+        wanted = body.get("desiredKeys")
+        return 200, json.dumps({"records": [
+            r | {"fields": {k: v for k, v in (r["fields"] | self.photo_fields.get(r["recordName"], {})).items()
+                            if wanted is None or k in wanted}} for r in records]}).encode()
 
     def add_album(self, record: dict[str, Any]) -> dict[str, Any]:
         record = {**record, "fields": {k: v for k, v in record["fields"].items()
@@ -1191,6 +1200,31 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.hosts.requests.clear()
         self.srv._run_sync("incremental")  # nothing changed: not listed again
         self.assertEqual(self.deleted_listings(), [])
+
+    def test_a_crawl_through_pyicloud_receives_the_details_it_stores(self) -> None:
+        # pyicloud's listings name no fields, so all come back. If one ever names its
+        # PHOTO_DESIRED_KEYS, which lack these, a crawl would store empty details and mark
+        # the zone as done.
+        def blob(value: Any) -> dict[str, Any]:
+            data = plistlib.dumps(value, fmt=plistlib.FMT_BINARY)
+            return {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(data).decode()}
+
+        viewed = dt.datetime(2026, 1, 2, 3, 4, 5)
+        self.hosts.photos_in = {"PrimarySync": ["P1"]}
+        self.hosts.photo_fields = {
+            "M_P1": {"mediaMetaDataEnc": blob({"{TIFF}": {"Model": "Synthetic One"}})},
+            "P1": {"keywordsEnc": blob(["Beach"]), "lastViewedDateEnc": blob(viewed),
+                   "lastSharedDate": {"type": "TIMESTAMP", "value": 1_770_000_000_000},
+                   **{k: {"type": "INT64", "value": n} for n, k in enumerate(
+                       ("burstFlags", "viewCount", "playCount", "shareCount"), start=1)}}}
+        self.srv._run_sync("incremental")
+        with self.srv.db._lock:
+            rows = self.srv.db._conn.execute(
+                "SELECT asset_id, camera_model, keywords, last_viewed_epoch_ms, last_shared_epoch_ms, burst_flags,"
+                " view_count, play_count, share_count FROM asset_details").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [
+            ("P1", "Synthetic One", '["Beach"]', int(viewed.replace(tzinfo=dt.timezone.utc).timestamp() * 1000),
+             1_770_000_000_000, 1, 2, 3, 4)])
 
     def test_a_recently_deleted_listing_icloud_fails_changes_nothing_and_is_read_by_the_next_sync(self) -> None:
         self.hosts.private_zones = self.hosts.private_zones[:1]

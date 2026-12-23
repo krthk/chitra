@@ -29,6 +29,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 
 import requests
+from pyicloud.common.cloudkit.models import CKTombstoneRecord
 from pyicloud.services.photos.models import PhotoChangeEvent
 from pyicloud.session import PyiCloudSession
 from requests.adapters import BaseAdapter
@@ -116,7 +117,7 @@ class FakeAsset:
         name = zone.asset_name(key)
         self.asset_id = name
         self.id = name
-        self.master_id = zone.master_name(key)
+        self.master_id = zone.master_name(zone.master_key(key))
         video = zone.is_video(key)
         self.item_type = "movie" if video else "image"
         self.filename = f"IMG_{key:07d}.{'MOV' if video else 'GIF' if zone.is_gif(key) else 'HEIC'}"
@@ -138,9 +139,11 @@ class FakeAsset:
             self.asset_record["fields"]["dateExpunged"] = {"value": over["expunge_ms"]}
         if video:
             self.asset_record["fields"]["duration"] = {"value": round(zone.video_duration_sec(key) * 1000)}
-        for field, value in zone.subtype_fields(key).items():
+        for field, value in (zone.subtype_fields(key) | zone.asset_details.get(key, {})).items():
             self.asset_record["fields"][field] = {"value": value}
         self.master_record = {"fields": {"itemType": {"value": zone.master_item_type(key)}}}
+        for field, value in zone.master_details.get(zone.master_key(key), {}).items():
+            self.master_record["fields"][field] = {"value": value}
         rev = over.get("rev", 0)
         if video:
             self.versions = {
@@ -165,7 +168,7 @@ class _FakeClient:
         self._zone = zone
 
     def lookup(self, *, record_names: list[str], zone_id: Any, desired_keys: Any = None) -> Any:
-        del zone_id, desired_keys
+        del zone_id
         zone = self._zone
         zone.rpc("lookup", len(record_names))
         records: list[FakeRecord] = []
@@ -176,12 +179,22 @@ class _FakeClient:
             if rn in zone.record_errors:
                 records.append(SimpleNamespace(recordName=rn, serverErrorCode=zone.record_errors[rn]))
                 continue
+            if rn in zone.lookup_missing:
+                continue
+            if rn in zone.lookup_tombstones:
+                records.append(CKTombstoneRecord(recordName=rn, deleted=True))
+                continue
             if rn == zone.asset_name(key):
                 extra = {"duration": round(zone.video_duration_sec(key) * 1000)} if zone.is_video(key) else {}
-                extra.update(zone.subtype_fields(key))
-                records.append(FakeRecord(rn, "CPLAsset", master_ref=zone.master_name(key), extra=extra))
+                extra.update(zone.subtype_fields(key) | zone.asset_details.get(key, {}))
+                rtype, master_ref = "CPLAsset", zone.master_name(zone.master_key(key))
             else:
-                records.append(FakeRecord(rn, "CPLMaster", extra={"itemType": zone.master_item_type(key)}))
+                extra = {"itemType": zone.master_item_type(key)} | zone.master_details.get(key, {})
+                rtype, master_ref = "CPLMaster", None
+            if desired_keys is not None:  # CloudKit then returns no other field
+                extra = {k: v for k, v in extra.items() if k in desired_keys}
+                master_ref = master_ref if "masterRef" in desired_keys else None
+            records.append(FakeRecord(rn, rtype, master_ref=master_ref, extra=extra))
         return SimpleNamespace(records=records)
 
 
@@ -318,7 +331,13 @@ class FakeZone:
         self.deleted_index_ignores_rank = False  # a Recently Deleted index that answers every page alike
         # recordName -> serverErrorCode: lookups return an error entry for these instead.
         self.record_errors: dict[str, str] = {}
+        self.lookup_tombstones: set[str] = set()  # recordNames lookups answer with a tombstone, no error code
+        self.lookup_missing: set[str] = set()  # and those they leave out
         self.download_hook: Callable[[FakeAsset, str], None] | None = None
+        # By key: more fields of the CPLAsset and CPLMaster records (asset_details, 017).
+        self.asset_details: dict[int, dict[str, Any]] = {}
+        self.master_details: dict[int, dict[str, Any]] = {}
+        self.shared_masters: dict[int, int] = {}  # a duplicated photo's key -> the key whose master it uses
 
     # --- identity -------------------------------------------------------
     def asset_name(self, key: int) -> str:
@@ -326,6 +345,9 @@ class FakeZone:
 
     def master_name(self, key: int) -> str:
         return f"{self.prefix}M{key:07d}"
+
+    def master_key(self, key: int) -> int:
+        return self.shared_masters.get(key, key)
 
     def key_for_name(self, name: str) -> int | None:
         body = name[len(self.prefix):] if name.startswith(self.prefix) else name

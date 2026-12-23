@@ -383,7 +383,7 @@ class AccountMismatchTests(AccountTestCase):
         self.assertFalse(backup.exists())
         self.assertNotIn(b"alice-A0000007", b"".join(p.read_bytes() for p in self.root.glob("catalog.db*")))
         self.assertEqual(self.stored(), {"scan"})
-        for name in ("sync_zones", "albums", "album_assets"):
+        for name in ("sync_zones", "albums", "album_assets", "asset_details"):
             self.assertEqual(self.table(name), [], name)
 
         self.sync()
@@ -519,7 +519,8 @@ class RemoveLibraryTests(AccountTestCase):
         self.assertFalse(any(p.exists() for p in self.leftovers))
         self.assertFalse((self.root / "library-removal").exists())
         self.assertEqual(self.session_files(), [])
-        for name in ("sources", "assets", "masters", "albums", "album_assets", "sync_zones", "cache_entries"):
+        for name in ("sources", "assets", "masters", "albums", "album_assets", "asset_details", "sync_zones",
+                     "cache_entries"):
             self.assertEqual([r for r in self.table(name) if r[0] != "upload"], [], name)
         self.srv.db.close()  # settles the WAL, as quitting does
         # Many SQLite builds zero deleted rows by themselves (SECURE_DELETE) and hide a missing

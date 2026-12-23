@@ -201,6 +201,9 @@ class Uploader:
         seeded = None
         if asset is not None:
             catalog_row = _asset_to_row(asset, PERSONAL_ZONE)
+            # pyicloud reads an upload back without these fields. The next sync's delta has them;
+            # until then a duplicate keeps what its photo already has.
+            catalog_row.details = None
             asset_id = catalog_row.asset_id
             if not duplicate:
                 # Before the photo is published, so opening it never starts a download.
