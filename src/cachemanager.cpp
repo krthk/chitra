@@ -96,10 +96,10 @@ QStringList CacheManager::lookupKeys(const LightAsset &asset, CacheTier tier) {
 }
 
 QString CacheManager::findPath(const CatalogDb &db, const QString &cacheRoot, const QString &cacheKey,
-                               CacheTier tier) {
+                               CacheTier tier, QString *error) {
     if (cacheKey.isEmpty())
         return {};
-    const QString abs = resolveContainedPath(cacheRoot, db.lookupCacheRelPath(cacheKey, tier));
+    const QString abs = resolveContainedPath(cacheRoot, db.lookupCacheRelPath(cacheKey, tier, error));
     return !abs.isEmpty() && QFileInfo::exists(abs) ? abs : QString();
 }
 

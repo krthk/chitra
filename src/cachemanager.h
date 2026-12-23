@@ -34,7 +34,9 @@ public:
     // Returns the absolute path if present on disk and recorded in cache_entries (or at the deterministic location).
     QString lookupPath(const QString &cacheKey, CacheTier tier, bool touchLru = true) const;
     // The same lookup for a reader that must not change the cache or its database.
-    static QString findPath(const CatalogDb &db, const QString &cacheRoot, const QString &cacheKey, CacheTier tier);
+    // *error (if given) is set when the database can't be read, rather than has no entry.
+    static QString findPath(const CatalogDb &db, const QString &cacheRoot, const QString &cacheKey, CacheTier tier,
+                            QString *error = nullptr);
 
     // The keys an asset's image can be cached under in a tier, the current one first.
     static QStringList lookupKeys(const LightAsset &asset, CacheTier tier);

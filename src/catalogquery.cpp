@@ -151,7 +151,10 @@ constexpr int kAssetColumnCount = 13;
 constexpr QLatin1String kMastersJoin(
     " LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id");
 
-QString isoTime(qint64 epochMs, int tzOffsetSec) {
+// Zero (what sync stores for a photo without a date) or less is no time at all.
+QJsonValue isoTime(qint64 epochMs, int tzOffsetSec) {
+    if (epochMs <= 0)
+        return {};
     return QDateTime::fromMSecsSinceEpoch(epochMs, QTimeZone::fromSecondsAheadOfUtc(tzOffsetSec))
         .toString(Qt::ISODate);
 }
@@ -360,7 +363,7 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error) {
         scope->values << f.from.year() * 10000 + f.from.month() * 100 + f.from.day();
     }
     if (f.to.isValid()) {
-        where << QStringLiteral("a.local_day <= ?");
+        where << QStringLiteral("a.local_day > 0 AND a.local_day <= ?"); // 0: no date
         scope->values << f.to.year() * 10000 + f.to.month() * 100 + f.to.day();
     }
 
@@ -370,9 +373,13 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error) {
         *error = QStringLiteral("no place called \"%1\" in the offline map").arg(f.place);
         return false;
     }
-    if (region >= 0) {
+    const QVector<Regions::Box> boxes = m_regions->boxes(region);
+    if (region >= 0 && boxes.isEmpty()) {
+        // A disputed area whose land the outlines give to a neighbor (Bir Tawil): no photo
+        // is in it, just as none has it as its country.
+        where << QStringLiteral("0");
+    } else if (region >= 0) {
         // Bounding boxes for idx_assets_geo, then the exact outline.
-        const QVector<Regions::Box> boxes = m_regions->boxes(region);
         double south = 90.0, north = -90.0;
         QStringList anyBox;
         QVariantList bounds;
@@ -500,7 +507,7 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error) {
         break;
     case StatsBy::Year:
         byName = QStringLiteral("year");
-        key = QStringLiteral("'', a.local_day / 10000");
+        key = QStringLiteral("'', NULLIF(a.local_day / 10000, 0)");
         break;
     case StatsBy::Kind:
         byName = QStringLiteral("kind");
@@ -617,7 +624,7 @@ QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) 
         const int tz = int(row.integer(3));
         constexpr int c = kAssetColumnCount;
         out.insert(QStringLiteral("found"), true);
-        out.insert(QStringLiteral("added"), row.integer(c) > 0 ? QJsonValue(isoTime(row.integer(c), tz)) : QJsonValue());
+        out.insert(QStringLiteral("added"), isoTime(row.integer(c), tz));
         out.insert(QStringLiteral("edited"), row.integer(c + 1) != 0);
 
         // What the app itself would find in its cache.
@@ -628,10 +635,11 @@ QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) 
         asset.thumbChecksum = row.text(c + 3);
         asset.originalChecksum = row.text(c + 4);
         QJsonObject files;
+        QString cacheError;
         const auto addFile = [&](const char *name, CacheTier tier) {
             QJsonValue path;
             for (const QString &key : CacheManager::lookupKeys(asset, tier)) {
-                const QString found = CacheManager::findPath(*m_db, m_cacheDir, key, tier);
+                const QString found = CacheManager::findPath(*m_db, m_cacheDir, key, tier, &cacheError);
                 if (!found.isEmpty()) {
                     path = found;
                     break;
@@ -644,6 +652,10 @@ QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) 
         addFile("medium", CacheTier::Display);
         addFile("original", CacheTier::Original);
         addFile("video", CacheTier::Video);
+        if (!cacheError.isEmpty()) {
+            *error = readError(cacheError);
+            return {};
+        }
         out.insert(QStringLiteral("files"), files);
 
         Statement memberships(db,
@@ -665,7 +677,7 @@ QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) 
                     QStringLiteral("SELECT camera_make, camera_model, lens_model, focal_length, focal_length_35mm, "
                                    "f_number, exposure_time, iso, exposure_bias, altitude, direction, keywords, "
                                    "view_count, play_count, share_count, last_viewed_epoch_ms, "
-                                   "last_shared_epoch_ms FROM asset_details WHERE source_id = ? AND asset_id = ?"),
+                                   "last_shared_epoch_ms, burst_flags FROM asset_details WHERE source_id = ? AND asset_id = ?"),
                     {source, id});
         const bool has = d.next();
         if (!has && !d.check(error))
@@ -675,9 +687,7 @@ QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) 
         const auto positive = [&](int col) { return has && d.real(col) > 0 ? QJsonValue(d.real(col)) : QJsonValue(); };
         const auto recorded = [&](int col) { return has && !d.isNull(col) ? QJsonValue(d.real(col)) : QJsonValue(); };
         const auto count = [&](int col) { return has ? QJsonValue(d.integer(col)) : QJsonValue(); };
-        const auto when = [&](int col) {
-            return has && d.integer(col) > 0 ? QJsonValue(isoTime(d.integer(col), tz)) : QJsonValue();
-        };
+        const auto when = [&](int col) { return has ? isoTime(d.integer(col), tz) : QJsonValue(); };
         out.insert(QStringLiteral("camera_make"), text(0));
         out.insert(QStringLiteral("camera_model"), text(1));
         out.insert(QStringLiteral("lens_model"), text(2));
@@ -696,6 +706,7 @@ QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) 
         out.insert(QStringLiteral("share_count"), count(14));
         out.insert(QStringLiteral("last_viewed"), when(15));
         out.insert(QStringLiteral("last_shared"), when(16));
+        out.insert(QStringLiteral("burst_flags"), positive(17));
         assets << out;
     }
     return {{QStringLiteral("assets"), assets}};

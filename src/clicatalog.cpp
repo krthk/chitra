@@ -58,7 +58,7 @@ QString kinds(const QJsonObject &asset) {
 QString assetLine(const QJsonObject &a) {
     QStringList cells{
         a.value(QStringLiteral("id")).toString(),
-        a.value(QStringLiteral("captured")).toString(),
+        a.value(QStringLiteral("captured")).toString(QStringLiteral("-")),
         kinds(a),
         a.value(QStringLiteral("favorite")).toBool() ? QStringLiteral("*") : QStringLiteral("-"),
         a.value(QStringLiteral("filename")).toString(),

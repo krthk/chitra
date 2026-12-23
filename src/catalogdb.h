@@ -119,7 +119,8 @@ public:
     // Two-tier cache bookkeeping
     bool recordCacheEntry(const QString &cacheKey, CacheTier tier,
                           const QString &relPath, qint64 sizeBytes, qint64 nowEpochMs);
-    QString lookupCacheRelPath(const QString &cacheKey, CacheTier tier) const;
+    // Empty when there is no entry, and on a database error, which sets *error (if given).
+    QString lookupCacheRelPath(const QString &cacheKey, CacheTier tier, QString *error = nullptr) const;
     bool hasCacheEntry(const QString &cacheKey, CacheTier tier) const;
     bool removeCacheEntry(const QString &cacheKey, CacheTier tier, const QString &expectedRelPath);
     // Whether any photo still has this thumbnail. Reads the whole table: for rare checks only.

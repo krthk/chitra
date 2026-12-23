@@ -1425,7 +1425,7 @@ bool writeCliCatalog(const QString &dataDir) {
     details("deleted", "Leica", "Q3", "Summilux");
     sql += QStringLiteral(
         "UPDATE asset_details SET f_number = 1.8, iso = 64, exposure_bias = 0, keywords = '[\"tower\"]', "
-        "view_count = 3 WHERE asset_id = 'a1';"
+        "view_count = 3, burst_flags = 20 WHERE asset_id = 'a1';"
         "INSERT INTO albums (source_id, album_id, kind, title, parent_id) VALUES "
         "('icloud','f1','folder','Places',''), ('icloud','trip','album','Trip','f1'), "
         "('icloud','dup1','album','Dup',''), ('icloud','dup2','album','Dup',''), "
@@ -1868,6 +1868,17 @@ private slots:
         QCOMPARE(cliIds(find("Missouri")), QStringList{"kcmo"});
         QCOMPARE(cliIds(find("Portugal")), QStringList());
         QCOMPARE(find("Portugal").value("total").toInt(-1), 0);
+        // Disputed areas whose land a neighbor's outline covers.
+        for (const char *name : {"Bir Tawil", "Cyprus U.N. Buffer Zone"}) {
+            const QJsonObject none = find(name);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            QCOMPARE(none.value("total").toInt(-1), 0);
+            QCOMPARE(none.value("area").toObject().value("name").toString(), QString(name));
+            cliq::Filters there;
+            there.place = name;
+            QCOMPARE(catalog.stats(cliq::StatsBy::Year, there, &error).value("total").toInt(-1), 0);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+        }
 
         const QJsonObject georgia = find("Georgia");
         QCOMPARE(cliIds(georgia), QStringList{"tbilisi"});
@@ -1918,6 +1929,34 @@ private slots:
         const QJsonObject years = catalog.stats(cliq::StatsBy::Year, inFrance, &error);
         QCOMPARE(cliGroups(years), (QStringList{"2020:2:0", "2023:1:1", "2024:1:1"}));
         QCOMPARE(years.value("area").toObject().value("name").toString(), QStringLiteral("France"));
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+
+    void cliUndatedPhotos() {
+        QTemporaryDir dir;
+        QVERIFY(writeCliCatalog(dir.path()));
+        // As sync stores a photo without a date.
+        QVERIFY(execSql(dir.filePath("catalog.db"),
+                        "UPDATE assets SET capture_epoch_ms = 0, local_day = 0 WHERE asset_id = 'a4';"));
+        cliq::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+
+        const QJsonObject all = catalog.search({}, {}, &error);
+        QCOMPARE(cliIds(all), (QStringList{"a2", "a1", "a3", "east", "west", "a4"}));
+        QVERIFY(all.value("assets").toArray().last().toObject().value("captured").isNull());
+        QVERIFY(catalog.info({"a4"}, false, &error).value("assets").toArray().first().toObject().value("captured").isNull());
+
+        cliq::Filters until;
+        until.to = QDate(2023, 12, 31);
+        QCOMPARE(cliIds(catalog.search(until, {}, &error)), (QStringList{"a3", "east", "west"}));
+        cliq::Filters since;
+        since.from = QDate(1900, 1, 1);
+        QVERIFY(!cliIds(catalog.search(since, {}, &error)).contains("a4"));
+
+        const QJsonObject years = catalog.stats(cliq::StatsBy::Year, {}, &error);
+        QCOMPARE(cliGroups(years), (QStringList{"2021:2:0", "2024:2:1", "?:1:0", "2023:1:1"}));
+        QVERIFY(years.value("groups").toArray().at(2).toObject().value("key").isNull());
         QVERIFY2(error.isEmpty(), qPrintable(error));
     }
 
@@ -2006,6 +2045,7 @@ private slots:
         QVERIFY(a1.value("focal_length_mm").isNull());
         QCOMPARE(a1.value("keywords").toArray(), QJsonArray{"tower"});
         QCOMPARE(a1.value("view_count").toInt(), 3);
+        QCOMPARE(a1.value("burst_flags").toInt(), 20);
         QCOMPARE(a1.value("albums").toArray(), (QJsonArray{QJsonObject{{"id", "trip"}, {"title", "Trip"}}}));
         const QJsonObject files = a1.value("files").toObject();
         QCOMPARE(files.value("thumb").toString(), QFileInfo(thumb).canonicalFilePath());
@@ -2131,6 +2171,12 @@ private slots:
         QCOMPARE(run({"search", "--album", "Trip", "--json"}), 1);
         QVERIFY2(out.isEmpty() && err.contains("could not read"), err.constData());
         QVERIFY(execSql(dbPath, "ALTER TABLE gone RENAME TO album_assets;"));
+        QVERIFY(execSql(dbPath, "ALTER TABLE cache_entries RENAME TO gone;"));
+        QCOMPARE(run({"info", "a1", "--json"}), 1);
+        QVERIFY2(out.isEmpty() && err.contains("could not read"), err.constData());
+        QVERIFY(execSql(dbPath, "ALTER TABLE gone RENAME TO cache_entries;"));
+        QCOMPARE(run({"search", "--place", "Bir Tawil", "--json"}), 0);
+        QCOMPARE(run({"stats", "--by=year", "--place", "Bir Tawil", "--json"}), 0);
 
         // An older schema is refused, not migrated.
         sqlite3 *raw = nullptr;

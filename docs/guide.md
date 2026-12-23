@@ -196,7 +196,7 @@ to include them.
 | Command | What it prints |
 |---|---|
 | `chitra search [filters]` | Photos and videos, newest first: 50 at a time (`--limit`, up to 500; `--offset`), and how many match |
-| `chitra info <id>...` | Everything known about each photo: albums, camera and exposure, keywords, view and share counts, and the files cached on this computer (`preview`, the grid's 192-pixel image; `thumb`, `medium`, `original` and `video`) |
+| `chitra info <id>...` | Everything known about each photo: albums, camera and exposure, keywords, view and share counts, `burst_flags` (iCloud's own burst bits), and the files cached on this computer (`preview`, the grid's 192-pixel image; `thumb`, `medium`, `original` and `video`) |
 | `chitra albums` | Albums, folders and Shared Albums, with their ids and counts |
 | `chitra stats --by camera\|lens\|year\|kind\|country [filters]` | How many match per group, and how many of those are favorites |
 
@@ -204,11 +204,11 @@ Filters all have to match:
 
 | Filter | Matches |
 |---|---|
-| `--from`, `--to` `YYYY-MM-DD` | The day a photo was taken, where it was taken |
+| `--from`, `--to` `YYYY-MM-DD` | The day a photo was taken, where it was taken. Photos without a date never match |
 | `--album <title or id>` | One album or Shared Album |
 | `--kind <kind>` | `photo`, `video`, `live`, `portrait`, `panorama`, `timelapse`, `slomo`, `burst`, `screenshot` or `animated` |
 | `--favorite` | Favorites |
-| `--camera <text>`, `--lens <text>` | Part of the camera's or lens's name, in any case |
+| `--camera <text>`, `--lens <text>` | Part of the camera's or lens's name, ignoring case for the letters A to Z |
 | `--place <name>` | Anywhere in a country, state or province (English names), or within `--radius` km (default 25) of a city |
 | `--near <lat>,<lon>` | Within `--radius` km of a point |
 | `--library personal\|shared\|all` | One library, or both (the default, whatever the window shows) |
@@ -216,7 +216,8 @@ Filters all have to match:
 `search` covers your iCloud library; Shared Albums are searched only when you name one
 with `--album`. Photos still waiting to upload are left out. Coordinates are printed only
 with `--with-gps`; the nearest place name, the state or province (`region`) and the
-country are always shown. Add `--json` for one JSON
+country are always shown. What iCloud doesn't know, such as the date of an undated photo,
+is `null`. Add `--json` for one JSON
 document:
 
 ```console

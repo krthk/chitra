@@ -1220,14 +1220,17 @@ bool CatalogDb::thumbnailInUse(const QString &cacheKey) const {
     return inUse;
 }
 
-QString CatalogDb::lookupCacheRelPath(const QString &cacheKey, CacheTier tier) const {
+QString CatalogDb::lookupCacheRelPath(const QString &cacheKey, CacheTier tier, QString *error) const {
     QMutexLocker locker(&m_mutex);
     if (!m_db)
         return {};
     const char *sql = "SELECT rel_path FROM cache_entries WHERE cache_key = ?1 AND tier = ?2 LIMIT 1;";
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        if (error)
+            *error = QString::fromUtf8(sqlite3_errmsg(m_db));
         return {};
+    }
 
     const QByteArray k = cacheKey.toUtf8();
     const QByteArray t = cacheTierName(tier).toUtf8();
@@ -1235,8 +1238,11 @@ QString CatalogDb::lookupCacheRelPath(const QString &cacheKey, CacheTier tier) c
     sqlite3_bind_text(stmt, 2, t.constData(), t.size(), SQLITE_TRANSIENT);
 
     QString rel;
-    if (sqlite3_step(stmt) == SQLITE_ROW)
+    const int rc = sqlite3_step(stmt);
+    if (rc == SQLITE_ROW)
         rel = columnText(stmt, 0);
+    else if (rc != SQLITE_DONE && error)
+        *error = QString::fromUtf8(sqlite3_errmsg(m_db));
     sqlite3_finalize(stmt);
     return rel;
 }
