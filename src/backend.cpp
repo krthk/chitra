@@ -677,6 +677,7 @@ void Backend::releaseMemory() {
 
 void Backend::attachSource(ICloudSource *source) {
     connect(source, &ICloudSource::catalogChanged, this, [this](bool rowsDeleted) {
+        m_batchSinceIdle = true;
         // A delta read finds new rows by rowid. Once a row is gone, SQLite can give its rowid
         // to the next insert (an upload placeholder replaced by its photo, then another), so
         // the new row hides below the last rowid read: read the whole view instead.
@@ -817,10 +818,12 @@ void Backend::attachSource(ICloudSource *source) {
                     emit syncChanged();
                 // When a sync finishes, flush any coalesced batch and read every row once:
                 // updates and tombstones (favorites, deletes on the iPhone) keep their rowid,
-                // so only this verify pass shows them.
+                // so only this verify pass shows them. The media types backfill changes rows
+                // between two idles, so the second verifies too if a batch came in between.
                 if (phase == QLatin1String("idle") && m_previews)
                     m_previews->refresh();
-                if (phase == QLatin1String("idle") && (m_reloadCoalesceTimer.isActive() || isBusyPhase(prevPhase))) {
+                if (phase == QLatin1String("idle")
+                    && (std::exchange(m_batchSinceIdle, false) || isBusyPhase(prevPhase))) {
                     m_reloadCoalesceTimer.stop();
                     // Album counts follow deletes and hides that only this pass shows.
                     if (m_loader)

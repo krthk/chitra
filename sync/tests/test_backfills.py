@@ -245,14 +245,61 @@ class BackfillTests(unittest.TestCase):
                 self.assertEqual(media, [False, False] + [due] * (len(media) - 2))
                 self.assertEqual({t for kind, t in told if kind == DETAILS}, {True})
 
-    def test_a_backfill_that_crashes_leaves_the_next_sync_a_normal_one(self) -> None:
-        zone = self.upgraded_catalog(30, (MEDIA,))
-        srv, _, _ = make_server(self.tmp, [zone])
-        self.addCleanup(srv.shutdown)
-        with patch.object(srv, "_backfill_zone_media_kinds", side_effect=sqlite3.OperationalError("disk I/O error")):
-            with self.assertRaises(sqlite3.OperationalError):
-                srv._sync_loop("incremental")
-        self.assertFalse(srv._sync_running or srv._sync_backfilling)
+    def test_a_shutdown_during_a_lookup_resumes_with_the_right_batch(self) -> None:
+        for owed, label in itertools.product(OWED, ("answered in time", "answered too late")):
+            with self.subTest(label, owed=owed):
+                zone = self.upgraded_catalog(150, owed)
+                order = [r[0] for r in self.sql("SELECT asset_id FROM assets ORDER BY rowid")]
+
+                def on_rpc(run: Any, kind: str) -> None:
+                    if kind not in owed or len(run.batches) != 2:
+                        return
+                    if label == "answered in time":  # shutdown() is still waiting for the sync
+                        run.srv.handle_command({"cmd": "shutdown"})
+                    else:  # it gave up waiting and closed the catalog
+                        with patch.object(run.srv._sync_thread, "join"):
+                            run.srv.shutdown()
+
+                with patch("threading.excepthook") as crashed:
+                    run = self.run_sync_thread(zone, on_rpc)
+                self.assertEqual([c.args[0].exc_type for c in crashed.call_args_list],
+                                 [] if label == "answered in time" else [sqlite3.ProgrammingError])
+                self.assertEqual(len(run.batches), 2)
+                run.srv.shutdown()
+
+                kept = 50 if label == "answered in time" else 25
+                last = self.sql("SELECT rowid FROM assets WHERE asset_id = ?", order[kept - 1])[0][0]
+                self.assertEqual([self.cursor(name) for name in owed], [(0, last), (0, 0)][: len(owed)])
+
+                run = self.run_sync_thread(zone, lambda run, kind: None)
+                for name in owed:
+                    asked = [a for of, assets in run.batches if of == name for a in assets]
+                    self.assertEqual(asked, order[kept:] if name == owed[0] else order)
+                run.srv.shutdown()
+                self.assert_complete(zone)
+
+    def test_a_crash_drops_the_sync_it_gave_way_to_and_leaves_the_next_a_normal_one(self) -> None:
+        for owed, store in (((MEDIA,), "update_asset_media_kinds"), ((DETAILS,), "store_backfilled_details")):
+            with self.subTest(owed=owed):
+                zone = self.upgraded_catalog(60, owed)
+                failing = []
+
+                def on_rpc(run: Any, kind: str) -> None:
+                    if kind in owed and len(run.batches) == 1:
+                        run.srv.handle_command(START)
+                        failing.append(patch.object(run.srv.db, store, side_effect=sqlite3.OperationalError("disk")))
+                        failing[0].start()
+
+                with patch("threading.excepthook") as crashed:
+                    run = self.run_sync_thread(zone, on_rpc)
+                failing[0].stop()
+                self.assertEqual([c.args[0].exc_type for c in crashed.call_args_list], [sqlite3.OperationalError])
+                self.assertEqual(run.syncs, [("incremental", 0)])
+                self.assertFalse(run.srv._sync_backfilling)
+                run.start()
+                self.assertEqual(run.syncs, [("incremental", 0), ("incremental", 1)])
+                run.srv.shutdown()
+                self.assert_complete(zone)
 
 
 if __name__ == "__main__":

@@ -960,8 +960,8 @@ bool seedICloudCatalog(const QString &dbPath, const QVector<SyncRow> &rows) {
 
 // A mock chitra-sync that answers auth_resume as signed in; each sync_start runs the next
 // batch-N.sql in dir (if the test wrote one) against dbPath between a 'changes' and an 'idle'
-// progress event, or after both with idleFirst, as a backfill does. Returns its launcher, or
-// empty if it couldn't be written.
+// progress event. With idleFirst it sends only an 'idle', and that before the batch, as in a
+// backfill. Returns its launcher, or empty if it couldn't be written.
 QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath, bool idleFirst = false) {
     const QString mock = dir.filePath("mock_sidecar.py");
     const QString launcher = dir.filePath("chitra-sync");
@@ -979,9 +979,8 @@ QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath, bool 
         "    if cmd == 'auth_resume':\n"
         "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})\n"
         "    elif cmd == 'sync_start':\n"
-        "        emit({'event': 'sync_progress', 'phase': 'changes', 'synced': 0, 'total': 0})\n"
-        "        if '--idle-first' in sys.argv:\n"
-        "            emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 0, 'total': 0})\n"
+        "        idle_first = '--idle-first' in sys.argv\n"
+        "        emit({'event': 'sync_progress', 'phase': 'idle' if idle_first else 'changes', 'synced': 0, 'total': 0})\n"
         "        path = os.path.join(batch_dir, 'batch-%d.sql' % n)\n"
         "        if os.path.exists(path):\n"
         "            n += 1\n"
@@ -989,7 +988,7 @@ QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath, bool 
         "            con.executescript(open(path).read())\n"
         "            con.close()\n"
         "            emit({'event': 'catalog_batch', 'inserted': 1, 'updated': 0, 'deleted': 0})\n"
-        "        if '--idle-first' not in sys.argv:\n"
+        "        if not idle_first:\n"
         "            emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 0, 'total': 0})\n"
         "    elif cmd == 'shutdown':\n"
         "        break\n"))
@@ -2315,6 +2314,41 @@ private slots:
         QTRY_COMPARE(backend.totalCount(), 225);
         QCOMPARE(backend.syncPhase(), QString("idle"));
         QVERIFY(!backend.syncBusy());
+
+        // One photo leaves the view and another joins it: the count stays, so only the idle that
+        // ends the backfill (here the next request's) can show it. The panorama tells when the
+        // batch itself has been read.
+        const auto shown = [&] {
+            QSet<QString> ids;
+            for (int i = 0; i < backend.totalCount(); ++i)
+                ids.insert(backend.rowModel()->assetAt(i).value("assetId").toString());
+            return ids;
+        };
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        const auto stored = [&] {
+            chitra::CatalogFilter filter;
+            filter.mediaKinds = 128;
+            QSet<QString> ids;
+            db.streamGridAssets(filter, -1, [&](chitra::GridAsset &&g) {
+                ids.insert(g.assetId());
+                return true;
+            });
+            return ids;
+        };
+        const QSet<QString> before = stored();
+        QCOMPARE(shown(), before);
+        QVERIFY(write(dir.filePath("batch-2.sql"), "UPDATE assets SET media_kinds = 0 WHERE rowid = 3;"
+                                                   "UPDATE assets SET media_kinds = 128 WHERE rowid = 230;"
+                                                   "UPDATE assets SET media_kinds = 8 WHERE rowid = 240;"));
+        backend.refreshNow();
+        QTRY_COMPARE(backend.mediaKindCounts().at(3).toInt(), 1);
+        QCOMPARE(screenshots(), 225);
+        const QSet<QString> after = stored();
+        QVERIFY(after != before);
+        backend.refreshNow();
+        QTRY_COMPARE(shown() - after, QSet<QString>());
+        QCOMPARE(shown(), after);
     }
 
     // Video runtimes go from assets.duration_ms to the tile badge text, for videos only.

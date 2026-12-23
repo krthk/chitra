@@ -2145,6 +2145,9 @@ class SyncServer:
             with self._state_lock:
                 self._sync_running = False
                 self._sync_backfilling = False
+                # Not run now: what failed (the disk, say) would likely fail it too. The next
+                # focus or R syncs, and must not find this request still queued.
+                self._sync_next_mode = None
             if not self._retired:  # signed out: the catalog closed under it
                 raise
 
