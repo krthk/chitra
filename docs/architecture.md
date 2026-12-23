@@ -437,6 +437,22 @@ does), and is called from SQL as `chitra_in_region()` after a bounding-box prefi
 its states. A point outside every outline belongs to the nearest one within 15 km:
 simplified coastlines and GPS drift put beaches and piers in the sea.
 
+`chitra index` and `chitra search --text|--like` (`src/cliindex.cpp`) run the
+[image index worker](#image-index-435) with the app's data and cache folders: `uv` from
+`PATH`, and the script beside the binary's `share/chitra`, in the source tree or under
+`/usr/share`. `CHITRA_INDEX_WORKER` replaces that whole command prefix (split like
+`QProcess::splitCommand`), which is how `tests/test_cli_index.py` runs without uv or the
+model. The worker gets its own session, so Ctrl+C reaches only `chitra`, which passes one
+SIGTERM on and waits; if `chitra` itself is killed, the kernel sends that SIGTERM.
+`chitra index` exits with the worker's code, or 1 when the worker could not start or ended
+without its JSON.
+
+A search by content is one `query` for the top 5,000, or 50,000 when there are filters: the
+worker scans every vector either way, but returning 50,000 of 300,000 takes about 1.5 s
+longer. SQLite reads the worker's JSON as a table in rank order (`json_each`) and joins the
+photos by primary key, with the same filters and hidden and deleted exclusion as any search.
+`total_capped` says that the list was full, so photos ranked below it were never looked at.
+
 `chitra export` and `chitra show` (`src/cliexport.cpp`) read the catalog the same way.
 `export` copies files that `CacheManager` resolves inside the cache. For the rest it calls
 `org.chitra.Library.Download` on the running app, eight at a time, and copies each file

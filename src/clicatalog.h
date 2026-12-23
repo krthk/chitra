@@ -1,9 +1,10 @@
 // The commands that read the catalog: parses the arguments and prints what catalogquery
 // returns. Output is plain English, like the rest of the command line. `export` and `show`
-// are in cliexport.cpp.
+// are in cliexport.cpp, `index` and what `search` asks the image index in cliindex.cpp.
 
 #pragma once
 
+#include <QByteArray>
 #include <QStringList>
 
 namespace cli {
@@ -15,6 +16,11 @@ bool isCatalogCommand(const QString &command);
 int runCatalogCommand(const QStringList &args);
 int runExport(const QStringList &args);
 int runShow(const QStringList &args);
+int runIndex(const QStringList &args); // returns the worker's exit code when it ran
+
+// The image index's best `top` photos as JSON, for `what`: --text=<description> or
+// --like=<source>:<id>. Empty when it can't answer, with the reason in *error.
+QByteArray queryIndex(const QString &what, int top, QString *error);
 
 void out(const QString &line);
 void note(const QString &message);                               // stderr

@@ -189,13 +189,13 @@ between fit and full detail.
 ## Search from the command line
 
 `chitra` can also answer questions about your library in a terminal or a script, without
-opening a window. These commands only read the catalog on this computer: no network, no
-sign-in, no changes. Hidden and deleted photos are never listed, and there is no option
+opening a window. The commands in this table only read the catalog on this computer: no
+network, no sign-in, no changes. Hidden and deleted photos are never listed, and there is no option
 to include them.
 
 | Command | What it prints |
 |---|---|
-| `chitra search [filters]` | Photos and videos, newest first: 50 at a time (`--limit`, up to 500; `--offset`), and how many match |
+| `chitra search [filters]` | Photos and videos, newest first: 50 at a time (`--limit`, up to 500; `--offset`), and how many match. `--text` and `--like` [search by what a photo shows](#search-by-what-a-photo-shows) |
 | `chitra info <id>...` | Everything known about each photo: albums, camera and exposure, keywords, view and share counts, `burst_flags` (iCloud's own burst bits), and the files cached on this computer (`preview`, the grid's 192-pixel image; `thumb`, `medium`, `original` and `video`) |
 | `chitra albums` | Albums, folders and Shared Albums, with their ids and counts |
 | `chitra stats --by camera\|lens\|year\|kind\|country [filters]` | How many match per group, and how many of those are favorites |
@@ -235,6 +235,53 @@ entry on the map, such as Puerto Rico, aren't part of the country they belong to
 The exit code is 0 on success, 1 when a command can't answer (no library yet, an unknown
 id or album) and 2 for a mistake in the arguments. After an update that changes the
 catalog, open the Chitra window once before using these commands.
+
+### Search by what a photo shows
+
+`chitra index` looks at your photos once, on this computer, and writes down what each one
+shows. Then `search` can find them by a description, or by likeness to another photo:
+
+```console
+$ chitra index
+$ chitra search --text "a dog on a beach" --limit 10
+$ chitra search --text "cherry blossoms" --place Japan --from 2023-01-01
+$ chitra search --like AbC123 --kind photo
+```
+
+It needs [uv](https://docs.astral.sh/uv/) (on Arch: `sudo pacman -S uv`). The first run
+downloads the model (755 MB) and the software that runs it: 160 MB, and with an NVIDIA GPU
+(driver 580 or newer) another 2.4 GB. **Your photos and what you search for never leave
+this computer**, and Chitra never starts indexing by itself.
+
+| Command | What it does |
+|---|---|
+| `chitra index` | Indexes the photos that aren't yet, newest first, and drops hidden and deleted ones. Run it again after new photos arrive. `--limit <n>` stops after that many, `--cpu` leaves the GPU alone |
+| `chitra index status` | Shows how many are indexed and left, and whether it would use the GPU or the CPU |
+
+It works from the thumbnails Chitra has already downloaded, and a video counts as its still
+picture. A processor alone manages 13 to 19 photos a second, so 10,000 take 9 to 13
+minutes; an RTX 4060 Ti does about 400 a second. Ctrl+C stops it and keeps what is done. The index
+takes about 1.7 kB per photo.
+
+- **Results are the best matches first**, each with a `score`, and all other filters work
+  too. Every photo has some score, so the list doesn't end where the good matches do. Compare
+  scores only within one search: a good `--text` match is around 0.1 to 0.15, and photos
+  that look alike score far higher with `--like`. `--min-score <number>` cuts the list.
+- **`total` counts the photos ranked**, after the filters. A search ranks the best 5,000
+  matches in the library, or the best 50,000 when there are filters, which then apply to
+  those. In a bigger library `total_capped` is `true` when there could be more (in text:
+  "at least"), so a narrow filter can miss photos that match the description poorly.
+- `--like` leaves out the photo itself. Shared Albums aren't indexed. A photo hidden or
+  deleted since the last `chitra index` is never listed.
+
+With `--json`, `search` adds `"order": "content"`, `total_capped` and each photo's `score`;
+`chitra index --json` prints one JSON object per line as it goes. `chitra index` exits with
+0 when done, 1 when it can't start, 130 when stopped, and otherwise with
+[the worker's code](architecture.md#image-index-435).
+
+To remove it all, delete `index.db` (and `index.db-wal`, `index.db-shm`, `index.lock` if
+they are there) and the `models` folder from `~/.local/share/chitra`. `uv cache clean`
+removes the software, along with everything else uv has cached.
 
 ### Export and show photos
 
