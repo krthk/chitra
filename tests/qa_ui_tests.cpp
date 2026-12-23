@@ -4271,6 +4271,7 @@ private slots:
         auto *first = named(ui.root, "contextMenuItem_appPreferences");
         QTRY_VERIFY(first && first->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Down); // past Connect AI agents
         pressKey(ui.window, Qt::Key_Return);
         auto *help = ui.window->findChild<QObject *>("help");
         QTRY_VERIFY(help->property("opened").toBool());
@@ -4314,15 +4315,53 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #464: the menu's Connect AI agents, by keyboard, with stand-ins for the agents.
+    void applicationMenuConnectsAgents() {
+        UiHarness ui;
+        QVERIFY(ui.init("app-menu-connect-agents", "en", false, seedMultiYearCatalog));
+        QTemporaryDir agents;
+        QVERIFY(fixtures::fakeAgent(agents.path(), "claude") && fixtures::fakeAgent(agents.path(), "codex"));
+        const QByteArray oldPath = qgetenv("PATH"), oldHome = qgetenv("HOME");
+        const auto restore = qScopeGuard([&] {
+            qputenv("PATH", oldPath);
+            qputenv("HOME", oldHome);
+        });
+        qputenv("PATH", agents.filePath("bin").toUtf8()); // never the real agents
+        qputenv("HOME", agents.path().toUtf8());
+        auto *button = named(ui.root, "applicationMenuButton");
+        auto *menu = ui.window->findChild<QObject *>("applicationMenu");
+        auto *toast = named(ui.root, "noticeToast");
+        QVERIFY(button && menu && toast && !toast->isVisible());
+        button->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QTRY_VERIFY(named(ui.root, "contextMenuItem_appPreferences")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Down);
+        auto *entry = named(ui.root, "contextMenuItem_appConnectAgents");
+        QVERIFY(entry);
+        QTRY_VERIFY(entry->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!menu->property("opened").toBool());
+        QTRY_VERIFY(button->hasActiveFocus()); // no dialog: focus comes straight back
+        QTRY_VERIFY_WITH_TIMEOUT(toast->isVisible(), 60000);
+        QVERIFY(findItem(toast, [](QQuickItem *item) {
+            return item->property("text").toString()
+                == "Chitra is connected to Claude Code and Codex. Start a new agent session to use it.";
+        }));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // Every mouse way of dismissing the menu: none may leave the button focused (its ring would
     // linger and the next click would count as a keyboard open) or take the keys from the grid.
     void applicationMenuMouseDismissalLeavesNoFocus() {
         UiHarness ui;
-        // A Media Types row sits below the open menu, which covers the rows above it.
+        // A Media Types row sits below the open menu, which covers the rows above it: the third
+        // one, so that a menu a row taller or a wider font still leaves it clear.
         QVERIFY(ui.init("app-menu-mouse-dismiss", "en", false, [](const QString &dataDir, const QString &rootDir) {
             return seedMultiYearCatalog(dataDir, rootDir)
                 && execCatalog(dataDir, "UPDATE assets SET media_kinds = "
-                                            + QByteArray::number(chitra::MediaPanorama)
+                                            + QByteArray::number(chitra::MediaLive | chitra::MediaPortrait
+                                                                 | chitra::MediaPanorama)
                                             + " WHERE asset_id IN ('2019-03-0', '2019-03-1');");
         }));
         auto *button = named(ui.root, "applicationMenuButton");

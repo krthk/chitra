@@ -830,5 +830,11 @@
   "Slideshow: Esc ends, ← → step, Space pauses": "عرض الشرائح: Esc للإنهاء، ← → للتنقل، Space للإيقاف المؤقت",
   "Time per photo": "مدة كل صورة",
   "How long each photo stays on screen in a slideshow (Shift+S).": "المدة التي تبقى فيها كل صورة على الشاشة في عرض الشرائح (Shift+S).",
-  "seconds": "ثانية"
+  "seconds": "ثانية",
+  "Connect AI agents": "ربط وكلاء الذكاء الاصطناعي",
+  "Chitra is connected to %1. Start a new agent session to use it.": "تم ربط Chitra بـ %1. ابدأ جلسة وكيل جديدة لاستخدامه.",
+  "Chitra is connected to %1 and %2. Start a new agent session to use it.": "تم ربط Chitra بـ %1 و%2. ابدأ جلسة وكيل جديدة لاستخدامه.",
+  "No AI agent found. Install Claude Code or Codex, then try again.": "لم يُعثر على أي وكيل ذكاء اصطناعي. ثبّت Claude Code أو Codex ثم حاول مرة أخرى.",
+  "Couldn't connect Chitra to %1.": "تعذّر ربط Chitra بـ %1.",
+  "Couldn't connect Chitra to %1 or %2.": "تعذّر ربط Chitra بـ %1 أو %2."
 }

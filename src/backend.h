@@ -341,6 +341,8 @@ public:
     QString errorMessage() const { return m_errorMessage; }
     QString noticeMessage() const { return m_noticeMessage; }
     QStringList debugLogs() const { return m_debugLogs; }
+    // The application menu's `chitra mcp --setup`: off the GUI thread, the outcome in a notice.
+    Q_INVOKABLE void connectAgents();
     int cacheLimitGb() const;
     void setCacheLimitGb(int gb);
     QVariantList settings() const;
@@ -867,6 +869,7 @@ private:
     bool m_errorFromICloud = false;
     bool m_reformattingDates = false;
     QString m_noticeMessage;
+    bool m_connectingAgents = false;
     QStringList m_debugLogs;
 
     PickerPurpose m_pickerPurpose = PickerPurpose::None;

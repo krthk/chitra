@@ -646,5 +646,11 @@
   "Slideshow: Esc ends, ← → step, Space pauses": "Diashow: Esc beendet, ← → blättern, Leertaste pausiert",
   "Time per photo": "Zeit pro Foto",
   "How long each photo stays on screen in a slideshow (Shift+S).": "Wie lange jedes Foto in einer Diashow angezeigt wird (Shift+S).",
-  "seconds": "Sekunden"
+  "seconds": "Sekunden",
+  "Connect AI agents": "KI-Agenten verbinden",
+  "Chitra is connected to %1. Start a new agent session to use it.": "Chitra ist mit %1 verbunden. Starte eine neue Agentensitzung, um es zu nutzen.",
+  "Chitra is connected to %1 and %2. Start a new agent session to use it.": "Chitra ist mit %1 und %2 verbunden. Starte eine neue Agentensitzung, um es zu nutzen.",
+  "No AI agent found. Install Claude Code or Codex, then try again.": "Kein KI-Agent gefunden. Installiere Claude Code oder Codex und versuche es erneut.",
+  "Couldn't connect Chitra to %1.": "Chitra konnte nicht mit %1 verbunden werden.",
+  "Couldn't connect Chitra to %1 or %2.": "Chitra konnte weder mit %1 noch mit %2 verbunden werden."
 }

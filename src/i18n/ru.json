@@ -548,5 +548,11 @@
   "Slideshow: Esc ends, ← → step, Space pauses": "Слайд-шоу: Esc — выход, ← → — листать, Пробел — пауза",
   "Time per photo": "Время на фото",
   "How long each photo stays on screen in a slideshow (Shift+S).": "Сколько времени каждое фото остаётся на экране в слайд-шоу (Shift+S).",
-  "seconds": "секунд"
+  "seconds": "секунд",
+  "Connect AI agents": "Подключить ИИ-агентов",
+  "Chitra is connected to %1. Start a new agent session to use it.": "Chitra подключена к %1. Начните новый сеанс агента, чтобы использовать её.",
+  "Chitra is connected to %1 and %2. Start a new agent session to use it.": "Chitra подключена к %1 и %2. Начните новый сеанс агента, чтобы использовать её.",
+  "No AI agent found. Install Claude Code or Codex, then try again.": "ИИ-агенты не найдены. Установите Claude Code или Codex и повторите попытку.",
+  "Couldn't connect Chitra to %1.": "Не удалось подключить Chitra к %1.",
+  "Couldn't connect Chitra to %1 or %2.": "Не удалось подключить Chitra к %1 или %2."
 }

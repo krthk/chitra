@@ -2506,22 +2506,66 @@ private slots:
         QCOMPARE(QFileInfo(dbPath + "-wal").size(), 0);
     }
 
+    // The application menu's `mcp --setup` (#464): same registration, outcome in a notice.
+    void connectAgentsFromTheApp() {
+        QTemporaryDir dir;
+        const QString bin = dir.filePath("bin"), log = dir.filePath("log");
+        QVERIFY(QDir().mkpath(bin));
+        const QByteArray oldPath = qgetenv("PATH"), oldHome = qgetenv("HOME");
+        const auto restore = qScopeGuard([&] {
+            qputenv("PATH", oldPath);
+            qputenv("HOME", oldHome);
+        });
+        qputenv("PATH", bin.toUtf8()); // never the real agents
+        qputenv("HOME", dir.path().toUtf8());
+        chitra::Backend backend(backendOptions(dir));
+        QSignalSpy notices(&backend, &chitra::Backend::noticeChanged);
+        const auto connectAgents = [&] {
+            backend.clearNotice();
+            notices.clear();
+            backend.connectAgents();
+            backend.connectAgents(); // already running: nothing more
+            return QTest::qWaitFor([&] { return !notices.isEmpty(); }, 60000);
+        };
+        const auto calls = [&] {
+            const QStringList lines = QString::fromUtf8(fixtures::readFile(log)).split('\n', Qt::SkipEmptyParts);
+            QFile::remove(log);
+            return lines;
+        };
+        const QString add = " chitra -- " + QCoreApplication::applicationFilePath() + " mcp";
+
+        QVERIFY(connectAgents());
+        QCOMPARE(backend.errorMessage(), "No AI agent found. Install Claude Code or Codex, then try again.");
+        QCOMPARE(calls(), QStringList());
+
+        QVERIFY(fixtures::fakeAgent(dir.path(), "codex"));
+        QVERIFY(connectAgents());
+        QCOMPARE(backend.noticeMessage(), "Chitra is connected to Codex. Start a new agent session to use it.");
+        QCOMPARE(calls(), (QStringList{"codex mcp get chitra", "codex mcp add" + add}));
+
+        QVERIFY(fixtures::fakeAgent(dir.path(), "claude"));
+        QVERIFY(connectAgents());
+        QCOMPARE(backend.noticeMessage(),
+                 "Chitra is connected to Claude Code and Codex. Start a new agent session to use it.");
+        QCOMPARE(calls(), (QStringList{"claude mcp remove --scope user chitra", "claude mcp add --scope user" + add,
+                                       "codex mcp get chitra", "codex mcp add" + add}));
+
+        const auto breakAgent = [&](const QString &name) {
+            QFile file(bin + '/' + name);
+            return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write("#!/bin/sh\nexit 1\n") > 0;
+        };
+        QVERIFY(breakAgent("claude"));
+        QVERIFY(connectAgents());
+        QCOMPARE(backend.errorMessage(), "Couldn't connect Chitra to Claude Code.");
+        QVERIFY(breakAgent("codex"));
+        QVERIFY(connectAgents());
+        QCOMPARE(backend.errorMessage(), "Couldn't connect Chitra to Claude Code or Codex.");
+    }
+
     void mcpSetupRegistersWithAgents() {
         QTemporaryDir home;
         const QString bin = home.filePath("bin"), log = home.filePath("log");
         QVERIFY(QDir().mkpath(bin));
-        // Fakes that record their arguments and, like the real ones, know whether they have the entry.
-        const auto fake = [&](const QString &name, const QByteArray &body) {
-            const QString path = bin + '/' + name;
-            return write(path, "#!/bin/sh\necho " + name.toUtf8() + " \"$@\" >> " + log.toUtf8() + "\nhave=" +
-                                   home.filePath(name + ".has").toUtf8() + "\n" + body)
-                && QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
-        };
-        const QByteArray claude = "case $2 in\n"
-                                  "add) [ -e $have ] && { echo already exists >&2; exit 1; }; : > $have ;;\n"
-                                  "remove) [ -e $have ] || exit 1; /usr/bin/rm $have ;;\nesac\n";
-        const QByteArray codex = "case $2 in\nadd) : > $have ;;\nget) [ -e $have ] || exit 1 ;;\n"
-                                 "remove) /usr/bin/rm -f $have ;;\nesac\n";
         QString out, err;
         const auto run = [&](const QStringList &args) {
             QProcess process;
@@ -2549,7 +2593,7 @@ private slots:
                      && out.contains("[mcp_servers.chitra]") && out.contains(binary), qPrintable(out + err));
         QVERIFY(err.contains("claude or codex"));
 
-        QVERIFY(fake("claude", claude) && fake("codex", codex));
+        QVERIFY(fixtures::fakeAgent(home.path(), "claude") && fixtures::fakeAgent(home.path(), "codex"));
         QCOMPARE(run({"--setup", "--print"}), 0);
         QVERIFY(out.contains("{\"mcpServers\":{\"chitra\":{\"command\":\"" + binary + "\",\"args\":[\"mcp\"]}}}"));
         QCOMPARE(calls(), QStringList());

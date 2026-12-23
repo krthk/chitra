@@ -453,8 +453,8 @@ $ chitra mcp --setup
 ```
 
 This registers Chitra with Claude Code and Codex, whichever you have installed
-(`chitra mcp --setup claude` or `codex` for one of them). Start a new agent session, then
-ask, for example:
+(`chitra mcp --setup claude` or `codex` for one of them). **Connect AI agents** in the Chitra
+menu does the same for both. Start a new agent session, then ask, for example:
 
 - "Find my photos from Japan in 2019 and export the best 20 thumbnails to ~/japan."
 - "Which camera did I use most last year?"
@@ -499,7 +499,8 @@ args = ["mcp"]
 ## Configuration
 
 Change settings in **Preferences** (`Ctrl+,`, or **Chitra ▾ → Preferences** in the
-sidebar). The Chitra menu also opens Keyboard Shortcuts, Diagnostics and About Chitra.
+sidebar). The Chitra menu also opens Keyboard Shortcuts, Diagnostics and About Chitra, and has
+[Connect AI agents](#use-chitra-from-your-agent).
 
 Settings live in `~/.config/chitra/config.toml` (or under `$XDG_CONFIG_HOME`), a TOML
 file you can also edit by hand and keep with your dotfiles:

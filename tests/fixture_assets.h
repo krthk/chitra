@@ -147,4 +147,22 @@ inline bool seedAssets(chitra::CatalogDb &db, const QString &sourceId, const QVe
     return ok;
 }
 
+// Stand-ins for `claude` and `codex` in <root>/bin, to be the whole PATH: they record their
+// arguments in <root>/log and, like the real ones, know whether they have the entry.
+inline bool fakeAgent(const QString &root, const QByteArray &name) {
+    const QByteArray claude = "case $2 in\n"
+                              "add) [ -e \"$have\" ] && { echo already exists >&2; exit 1; }; : > \"$have\" ;;\n"
+                              "remove) [ -e \"$have\" ] || exit 1; /usr/bin/rm \"$have\" ;;\nesac\n";
+    const QByteArray codex = "case $2 in\nadd) : > \"$have\" ;;\nget) [ -e \"$have\" ] || exit 1 ;;\n"
+                             "remove) /usr/bin/rm -f \"$have\" ;;\nesac\n";
+    const QString bin = root + QStringLiteral("/bin");
+    QFile file(bin + '/' + QString::fromLatin1(name));
+    if (!QDir().mkpath(bin) || !file.open(QIODevice::WriteOnly))
+        return false;
+    file.write("#!/bin/sh\necho " + name + " \"$@\" >> '" + QFile::encodeName(root) + "/log'\nhave='"
+               + QFile::encodeName(root) + "/" + name + ".has'\n" + (name == "claude" ? claude : codex));
+    file.close();
+    return file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+}
+
 } // namespace fixtures
