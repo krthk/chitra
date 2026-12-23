@@ -5,19 +5,23 @@
 #   "numpy==2.5.5",
 #   "onnxruntime==1.32.0",
 #   "pillow==13.0.0",
+#   "rapidocr==3.10.1",
 #   "sentencepiece==0.2.3",
 # ]
 # [tool.uv]
 # exclude-newer = "2026-12-23T00:00:00Z"
 # ///
-"""Chitra's local image index (#435): find photos by description or by likeness.
+"""Chitra's local image index (#435, #445): find photos by description, by likeness or by the
+text in them.
 
     uv run --script chitra_index.py build  [--json-progress] [--limit N] [--batch B] [--cpu]
     uv run --script chitra_index.py status [--json]
-    uv run --script chitra_index.py query  (--text TEXT | --like [SOURCE:]ID) [--top N] [--json]
+    uv run --script chitra_index.py query  [--text TEXT | --like [SOURCE:]ID] [--ocr WORDS] [--top N] [--json]
+    uv run --script chitra_index.py text   (ID... | --thumbnail-only) [--json]
 
 Nothing runs this unless the user asks. `build` embeds the thumbnails Chitra has already
-cached into <data>/index.db, a disposable file beside the catalog, which is only ever read.
+cached, then reads the text in photos likely to hold some, into <data>/index.db, a disposable
+file beside the catalog, which is only ever read.
 The command line, JSON and exit codes are a contract: docs/architecture.md, "Image index".
 
 Imports outside the standard library stay inside the functions that need them, so `status`
@@ -26,17 +30,21 @@ is quick and the tests run without the model or its runtime.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Iterator
+from collections import Counter, deque, namedtuple
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, suppress
 import ctypes
 from dataclasses import dataclass
 import fcntl
 import hashlib
 import heapq
+from functools import partial
+from itertools import batched, islice
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import sqlite3
@@ -48,11 +56,13 @@ import urllib.request
 
 FORMAT_VERSION = 1
 SOURCE = "icloud"
+SCREENSHOT = 1 << 7  # its bit in assets.media_kinds
 
-# The script's own dependencies are the CPU runtime (160 MB installed). With a usable NVIDIA
+# The script's own dependencies are the CPU runtime (380 MB installed). With a usable NVIDIA
 # GPU, `build` restarts itself on this set instead (2.4 GB, mostly CUDA libraries), so nobody
 # else downloads it. Keep the shared pins equal to the ones above (tests/test_index.py checks).
-GPU_DEPENDENCIES = ["numpy==2.5.5", "onnxruntime-gpu[cuda,cudnn]==1.32.0", "pillow==13.0.0", "sentencepiece==0.2.3"]
+GPU_DEPENDENCIES = ["numpy==2.5.5", "onnxruntime-gpu[cuda,cudnn]==1.32.0", "pillow==13.0.0",
+                    "rapidocr==3.10.1", "sentencepiece==0.2.3"]
 EXCLUDE_NEWER = "2026-12-23T00:00:00Z"
 MIN_CUDA_VERSION = 13000  # what onnxruntime-gpu 1.32 is built for: driver 580 or newer
 GPU_ENV_MARKER = "CHITRA_INDEX_GPU_RUNTIME"
@@ -67,6 +77,7 @@ EXIT = {
     "locked": 14,
     "catalog_unavailable": 15,
     "not_indexed": 16,
+    "ocr_missing": 17,
     "usage": 64,
     "internal": 70,
     "cancelled": 130,
@@ -77,6 +88,10 @@ class IndexFailure(Exception):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+
+
+class ReadFailed(Exception):
+    """One photo's text couldn't be read just now; the next photo's may be."""
 
 
 class Cancelled(BaseException):
@@ -110,6 +125,14 @@ class Siglip2:
                           "61a7b147390c64585d6c3543dd6fc636906c9af3865a5548f27f31aee1d4c8e2")
     files = (vision, text, tokenizer)
     text_tokens = 64
+    # Photos at least this similar to one of these are likely to hold text worth reading. Chosen
+    # on 151 pictures of documents, signs, labels and screenshots (all found when they hold ten
+    # words or more) and 1,100 ordinary photos (13% chosen, a third of those with any text).
+    text_prompts = ("a screenshot", "a document", "a page of text", "a receipt", "a sign with text",
+                    "a poster with text", "a whiteboard with writing", "a book page", "a menu",
+                    "a product label with text", "a presentation slide", "a ticket",
+                    "a photo with a lot of text", "a handwritten note")
+    text_threshold = 0.07
     gpu_runtime = True  # wants GPU_DEPENDENCIES when there is a GPU; the tests' stand-in doesn't
 
     def path(self, models: Path, file: ModelFile) -> Path:
@@ -154,23 +177,26 @@ class Siglip2:
     def image_embedder(self, models: Path, use_gpu: bool) -> SiglipImages:
         return SiglipImages(self.path(models, self.vision), use_gpu)
 
-    def embed_text(self, models: Path, text: str) -> bytes:
+    def embed_texts(self, models: Path, texts: Iterable[str]) -> list[bytes]:
         """Always on the CPU: one short text takes 40 ms there, and starting CUDA takes longer."""
         import numpy as np
         import onnxruntime as ort
         import sentencepiece
 
         tokenizer = sentencepiece.SentencePieceProcessor(model_file=str(self.path(models, self.tokenizer)))
-        # The model was trained on lowercase text, ending in <eos> (1) and padded with <pad> (0).
-        tokens = [*tokenizer.encode(text.lower())[:self.text_tokens - 1], 1]
-        ids = np.zeros((1, self.text_tokens), dtype=np.int64)
-        ids[0, :len(tokens)] = tokens
         options = ort.SessionOptions()
         options.log_severity_level = 3
         # Optimising the graph takes longer than it saves on a single run.
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
         session = ort.InferenceSession(self.path(models, self.text), options, providers=["CPUExecutionProvider"])
-        return pack(session.run(["pooler_output"], {"input_ids": ids})[0])[0]
+        vectors = []
+        for text in texts:
+            # The model was trained on lowercase text, ending in <eos> (1) and padded with <pad> (0).
+            tokens = [*tokenizer.encode(text.lower())[:self.text_tokens - 1], 1]
+            ids = np.zeros((1, self.text_tokens), dtype=np.int64)
+            ids[0, :len(tokens)] = tokens
+            vectors += pack(session.run(["pooler_output"], {"input_ids": ids})[0])
+        return vectors
 
 
 class SiglipImages:
@@ -182,7 +208,7 @@ class SiglipImages:
                     "gpu_mem_limit": GPU_MEMORY_LIMIT, "arena_extend_strategy": "kSameAsRequested"})
                 self.provider = "cuda"
             except Exception as error:  # onnxruntime raises its own types, all plain Exceptions
-                self.warning = f"CUDA didn't start, using the CPU: {error}"
+                self.warning = f"CUDA didn't start, using the CPU: {last_line(error)}"
         if self.provider == "cpu":
             self.session = self._open(model, "CPUExecutionProvider", {})
         self.batch = 16 if self.provider == "cuda" else 8  # the fastest sizes measured; bigger ones only use more memory
@@ -242,6 +268,116 @@ def similarities(query: bytes, vectors: list[bytes]) -> list[float]:
     return (matrix.astype(np.float32) @ np.frombuffer(query, dtype="<f2").astype(np.float32)).tolist()
 
 
+class PpOcr:
+    """PP-OCRv6 small (Apache 2.0) through RapidOCR, whose package brings the model files.
+
+    Reads Latin scripts, Chinese and Japanese. Its alphabet has no Cyrillic, Korean, Arabic or
+    Thai, among others."""
+
+    name = "pp-ocrv6-small"
+    files = {
+        "PP-OCRv6_det_small.onnx": "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f",
+        "PP-OCRv6_rec_small.onnx": "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884",
+        "ch_ppocr_mobile_v2.0_cls_mobile.onnx": "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c",
+    }
+
+    def reader(self, use_gpu: bool) -> TextReader:
+        return TextReader(self.files, use_gpu)
+
+
+class TextReader:
+    long_side = 2048  # of the medium size; RapidOCR shrinks anything larger than 2000 itself
+
+    def __init__(self, files: dict[str, str], use_gpu: bool):
+        import numpy as np
+        import onnxruntime as ort
+        import rapidocr
+
+        for name, sha256 in files.items():
+            if hashlib.sha256((Path(rapidocr.__file__).parent / "models" / name).read_bytes()).hexdigest() != sha256:
+                raise RuntimeError(f"{name} is not the expected model")
+        ort.set_default_logger_severity(3)
+        self.provider, self.warning = "cpu", ""
+        options = {"Global.log_level": "critical"}
+        if use_gpu:
+            ort.preload_dlls(directory="")
+            cuda = "EngineConfig.onnxruntime.cuda_ep_cfg"
+            try:
+                self.engine = rapidocr.RapidOCR(params=options | {
+                    "EngineConfig.onnxruntime.use_cuda": True,
+                    # The default times every algorithm for each new image size.
+                    f"{cuda}.cudnn_conv_algo_search": "HEURISTIC",
+                    f"{cuda}.arena_extend_strategy": "kSameAsRequested",
+                    f"{cuda}.gpu_mem_limit": GPU_MEMORY_LIMIT})
+                self.engine(np.zeros((64, 64, 3), np.uint8))
+                if self.engine.text_det.session.session.get_providers()[0] != "CUDAExecutionProvider":
+                    raise RuntimeError("onnxruntime couldn't load CUDAExecutionProvider")
+                self.provider = "cuda"
+            except Exception as error:
+                self.warning = f"CUDA didn't start, using the CPU: {last_line(error)}"
+        if self.provider == "cpu":
+            self.engine = rapidocr.RapidOCR(params=options)
+
+    @classmethod
+    def load(cls, path: str):
+        """The picture as RapidOCR takes it: blue, green, red. A cached medium can be a full-size original."""
+        import numpy as np
+        from PIL import Image, ImageOps
+
+        with Image.open(path) as image:
+            if (scale := cls.long_side / max(image.size)) < 1:
+                size = [max(1, round(side * scale)) for side in image.size]
+                image.draft(None, size)  # a JPEG is decoded at a fraction of its size
+                image.thumbnail(size)
+            return np.asarray(ImageOps.exif_transpose(image).convert("RGB"))[:, :, ::-1].copy()
+
+    @staticmethod
+    def size(image) -> tuple[int, int]:
+        return image.shape[1], image.shape[0]
+
+    def read(self, image) -> list[str]:
+        """The lines of text, top to bottom."""
+        from rapidocr.inference_engine.onnxruntime.main import ONNXRuntimeError
+
+        try:
+            return list(self.engine(image).txts or ())
+        except Exception as error:
+            if self.provider == "cuda" and isinstance(error, ONNXRuntimeError):
+                raise  # the CPU may manage
+            raise ReadFailed(str(error)) from error
+
+
+def last_line(error: Exception) -> str:
+    return (str(error).strip().splitlines() or [type(error).__name__])[-1]  # RapidOCR's hold a traceback
+
+
+class Session:
+    """A model that starts on the GPU when it may, and moves to the CPU for good if that fails."""
+
+    def __init__(self, start: Callable[[bool], object], use_gpu: bool, report: Callable[[dict], None]):
+        self.start, self.report = start, report
+        self.model = start(use_gpu)
+        if self.model.warning:
+            report({"event": "warning", "code": "gpu_runtime", "message": self.model.warning})
+
+    @property
+    def provider(self) -> str:
+        return self.model.provider
+
+    def run(self, method: str, *args):
+        try:
+            return getattr(self.model, method)(*args)
+        except ReadFailed:
+            raise
+        except Exception as error:  # e.g. other programs took the GPU's memory
+            if self.provider != "cuda":
+                raise
+            self.report({"event": "warning", "code": "gpu_runtime",
+                         "message": f"The GPU failed, using the CPU from here on: {last_line(error)}"})
+        self.model = self.start(False)
+        return getattr(self.model, method)(*args)
+
+
 # --- the GPU runtime -------------------------------------------------------------------------
 
 def gpu_problem() -> str | None:
@@ -285,14 +421,23 @@ class Photo:
     source_id: str
     asset_id: str
     image_key: int  # changes when iCloud has a new thumbnail, i.e. the photo was edited
-    cached: tuple[str, ...]  # where its thumbnail may be, best first, relative to the cache
+    screenshot: bool
+    # Where its images may be, best first, relative to the cache.
+    thumbs: tuple[str, ...]
+    previews: tuple[str, ...]
+    mediums: tuple[tuple[str, str], ...]  # with their cache keys
+    medium_keys: tuple[str, ...]  # the cache keys its medium size may have now
+
+    @property
+    def id(self) -> tuple[str, str]:
+        return self.source_id, self.asset_id
 
 
 def live_photos(catalog: Path) -> list[Photo]:
-    """Every photo and video the index may hold, newest first. Cache keys as in ThumbImageProvider::resolveDiskPath."""
+    """Every photo and video the index may hold, newest first. Cache keys as in CacheManager::lookupKeys."""
     sql = """
-        SELECT a.source_id, a.asset_id, a.key, t.rel_path, c.rel_path, p.rel_path
-        FROM (SELECT a.source_id, a.asset_id, a.capture_epoch_ms, a.source_id || '|' || a.asset_id AS composite,
+        SELECT a.source_id, a.asset_id, a.key, a.media_kinds, a.edited_checksum, a.composite, t.rel_path, c.rel_path, p.rel_path, d.rel_path, e.rel_path
+        FROM (SELECT a.source_id, a.asset_id, a.capture_epoch_ms, a.media_kinds, a.edited_checksum, a.source_id || '|' || a.asset_id AS composite,
                      COALESCE(NULLIF(m.thumb_checksum, ''), a.source_id || '|' || a.asset_id) AS key
               FROM assets a
               LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
@@ -300,27 +445,62 @@ def live_photos(catalog: Path) -> list[Photo]:
         LEFT JOIN cache_entries t ON t.cache_key = a.key AND t.tier = 'thumb'
         LEFT JOIN cache_entries c ON c.cache_key = a.composite AND c.tier = 'thumb'
         LEFT JOIN cache_entries p ON p.cache_key = a.key AND p.tier = 'preview'
+        LEFT JOIN cache_entries d ON d.cache_key = a.edited_checksum AND d.tier = 'display'
+        LEFT JOIN cache_entries e ON e.cache_key = a.composite AND e.tier = 'display'
         ORDER BY a.capture_epoch_ms DESC"""
     try:
         with closing(sqlite3.connect(f"{catalog.resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as db:
-            return [Photo(source, asset, key_hash(key), tuple(dict.fromkeys(filter(None, paths))))
-                    for source, asset, key, *paths in db.execute(sql, (SOURCE,))]
+            return [Photo(source, asset, key_hash(key), bool(kinds & SCREENSHOT),
+                          some(thumb, own_thumb), some(preview),
+                          tuple((k, rel) for k, rel in ((edited, medium), (composite, own_medium)) if rel),
+                          some(edited, composite))
+                    for source, asset, key, kinds, edited, composite, thumb, own_thumb, preview, medium, own_medium
+                    in db.execute(sql, (SOURCE,))]
     except sqlite3.Error as error:
         raise IndexFailure("catalog_unavailable", f"Can't read {catalog}: {error}") from error
+
+
+def some(*paths: str | None) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(filter(None, paths)))
 
 
 def key_hash(key: str) -> int:
     return int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big", signed=True)
 
 
-def cached_image(cache: Path, photo: Photo) -> str | None:
-    for rel in photo.cached:
+def cached_image(cache: Path, paths: tuple[str, ...]) -> str | None:
+    for rel in paths:
         if not os.path.isabs(rel) and ".." not in rel.split("/") and os.path.isfile(path := os.path.join(cache, rel)):
             return path
     return None
 
 
+class ImageFile(namedtuple("ImageFile", "rendition key path")):
+    """A cached image to read text from: rendition medium or thumb, and a medium's cache key."""
+
+    def fingerprint(self) -> str:
+        """Differs once the file is downloaded again."""
+        info = os.stat(self.path)
+        return f"{self.key}|{info.st_size}|{info.st_mtime_ns}"
+
+
+def cached_medium(cache: Path, photo: Photo) -> ImageFile | None:
+    for key, rel in photo.mediums:
+        if path := cached_image(cache, (rel,)):
+            return ImageFile("medium", key, path)
+    return None
+
+
 # --- the index -------------------------------------------------------------------------------
+
+# Text in photos (#445): what was decided for each photo, and what was read, by ocr.id.
+# state: read, skipped (unlikely to hold text), failed (no readable image) or waiting (to be read).
+# rendition: what it was read from, medium or thumb; medium_key is that medium's cache key.
+# bad_medium: the fingerprint of a medium that couldn't be decoded, so that it isn't tried again.
+OCR_TABLE = """CREATE TABLE ocr (id INTEGER PRIMARY KEY, source_id TEXT NOT NULL, asset_id TEXT NOT NULL,
+    state TEXT NOT NULL, image_key INTEGER NOT NULL, rule TEXT NOT NULL, model TEXT, rendition TEXT, medium_key TEXT,
+    width INTEGER, height INTEGER, bad_medium TEXT, UNIQUE (source_id, asset_id))"""
+
 
 class Index:
     """<data>/index.db: one row per photo and what built them. Safe to delete at any time."""
@@ -336,7 +516,7 @@ class Index:
             return "missing"
         try:
             with closing(self.open()) as db:
-                return "ok" if dict(db.execute("SELECT key, value FROM meta")) == self.meta else "mismatch"
+                return "ok" if self.meta.items() <= dict(db.execute("SELECT key, value FROM meta")).items() else "mismatch"
         except sqlite3.OperationalError as error:
             if "no such table" in str(error):  # killed before the first transaction, or not ours
                 return "mismatch"
@@ -359,6 +539,13 @@ class Index:
             db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS embeddings (source_id TEXT NOT NULL, asset_id TEXT NOT NULL, "
                        "image_key INTEGER NOT NULL, vector BLOB NOT NULL, PRIMARY KEY (source_id, asset_id))")
+            if db.execute("SELECT sql FROM sqlite_schema WHERE name = 'ocr'").fetchone() != (OCR_TABLE,):
+                db.execute("DROP TABLE IF EXISTS ocr")
+                db.execute("DROP TABLE IF EXISTS ocr_text")
+                db.execute("DELETE FROM meta WHERE key = 'ocr'")
+                db.execute(OCR_TABLE)
+                db.execute("CREATE VIRTUAL TABLE ocr_text USING "
+                           "fts5(text, tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3')")
             db.executemany("INSERT OR IGNORE INTO meta VALUES (?, ?)", self.meta.items())
         return db
 
@@ -372,9 +559,54 @@ def indexed_keys(db: sqlite3.Connection) -> dict[tuple[str, str], int]:
             db.execute("SELECT source_id, asset_id, image_key FROM embeddings")}
 
 
-def rank(db: sqlite3.Connection, query: bytes, top: int) -> list[dict]:
+OcrRow = namedtuple("OcrRow", "id state image_key rule model rendition medium_key bad_medium")
+
+
+def ocr_rows(db: sqlite3.Connection) -> dict[tuple[str, str], OcrRow]:
+    return {(source, asset): OcrRow(*row) for source, asset, *row in
+            db.execute("SELECT source_id, asset_id, id, state, image_key, rule, model, rendition, medium_key, bad_medium "
+                       "FROM ocr")}
+
+
+def outdated(row: OcrRow, photo: Photo) -> bool:
+    """The photo was edited since: what is known about its text is about another picture."""
+    return row.image_key != photo.image_key or bool(row.medium_key and row.medium_key not in photo.medium_keys)
+
+
+def undecided(row: OcrRow | None, photo: Photo, rule: str) -> bool:
+    """Whether to read it is still to be decided. iCloud's word that it is a screenshot can come later."""
+    return row is None or row.rule != rule or (row.state == "skipped" and photo.screenshot)
+
+
+def has_ocr(db: sqlite3.Connection) -> bool:
+    """False for an index from before #445, or whose build hasn't got to the text yet."""
+    return db.execute("SELECT 1 FROM meta WHERE key = 'ocr'").fetchone() is not None
+
+
+def fts_query(words: str) -> str | None:
+    """All words must appear, each at the start of a word; "quoted words" as they stand."""
+    terms = []
+    for phrase, word in re.findall(r'"([^"]*)"?|([^\s"]+)', words):
+        if any(c.isalnum() for c in phrase or word):
+            terms.append(f'"{phrase}"' if phrase else f'"{word}"*')
+    return " AND ".join(terms) or None
+
+
+OCR_MATCHES = "FROM ocr_text JOIN ocr o ON o.id = ocr_text.rowid"
+
+
+def ocr_matches(db: sqlite3.Connection, match: str) -> list[dict]:
+    """Every photo whose text matches, best match first, each with the text around it."""
+    return [{"source": source, "id": asset, "ocr": " ".join(snippet.split())} for source, asset, snippet in
+            db.execute(f"SELECT o.source_id, o.asset_id, snippet(ocr_text, 0, '', '', '…', 16) {OCR_MATCHES} "
+                       "WHERE ocr_text MATCH ? ORDER BY ocr_text.rank, o.id", (match,))]
+
+
+def rank(db: sqlite3.Connection, query: bytes, top: int, match: str | None = None) -> list[dict]:
     best: list[tuple[float, int]] = []
-    rows = db.execute("SELECT rowid, vector FROM embeddings")
+    rows = (db.execute("SELECT rowid, vector FROM embeddings") if match is None else
+            db.execute(f"SELECT e.rowid, e.vector {OCR_MATCHES} JOIN embeddings e ON e.source_id = o.source_id "
+                       "AND e.asset_id = o.asset_id WHERE ocr_text MATCH ?", (match,)))
     while chunk := rows.fetchmany(8192):
         scores = similarities(query, [vector for _, vector in chunk])
         best = heapq.nlargest(top, [*best, *zip(scores, (-rowid for rowid, _ in chunk))])
@@ -399,102 +631,226 @@ def take_lock(data: Path):
     return lock
 
 
-def build(args: argparse.Namespace, model, argv: list[str], report: Callable[[dict], None]) -> None:
+def build(args: argparse.Namespace, model, ocr, argv: list[str], report: Callable[[dict], None]) -> None:
     if not (args.data_dir / "catalog.db").is_file():
         raise IndexFailure("catalog_unavailable", f"No catalog in {args.data_dir}")
     if GPU_ENV_MARKER not in os.environ:  # a restart on the GPU runtime is already nice
         os.nice(10)  # the app comes first
     index, models = Index(args.data_dir / "index.db", model), args.data_dir / "models"
     with take_lock(args.data_dir), closing(index.open_for_build()) as db:
-        # Before anything that can fail or take long: hidden and deleted photos leave the index.
+        # Before anything that can fail or take long: hidden and deleted photos leave the index, and
+        # so does the text of edited ones.
         photos = live_photos(args.data_dir / "catalog.db")
         known = indexed_keys(db)
-        gone = known.keys() - {(p.source_id, p.asset_id) for p in photos}
+        texts = ocr_rows(db)
+        gone = (known.keys() | texts.keys()) - {p.id for p in photos}
+        edited = {p.id for p in photos if (row := texts.get(p.id)) and outdated(row, p)}
+        forget = [(row.id,) for photo_id, row in texts.items() if photo_id in gone or photo_id in edited]
         with db:
             db.executemany("DELETE FROM embeddings WHERE source_id = ? AND asset_id = ?", gone)
+            db.executemany("DELETE FROM ocr_text WHERE rowid = ?", forget)
+            db.executemany("DELETE FROM ocr WHERE id = ?", forget)
 
         todo, skipped = [], 0
         for photo in photos:
-            if known.get((photo.source_id, photo.asset_id)) != photo.image_key:
-                if path := cached_image(args.cache_dir, photo):
-                    todo.append((photo.source_id, photo.asset_id, photo.image_key, path))
+            if known.get(photo.id) != photo.image_key:
+                if path := cached_image(args.cache_dir, photo.thumbs + photo.previews):
+                    todo.append((photo, path))
                 else:
                     skipped += 1
-        del photos, known
-        waiting = len(todo)
-        if args.limit is not None:
-            del todo[args.limit:]
+        del known, texts
 
         if not model.downloaded(models):
             model.download(models, report)
-        counts = {"indexed": 0, "failed": 0}
-        provider, started = None, time.monotonic()
-        if todo:
-            use_gpu = not args.cpu and gpu_problem() is None
+        use_gpu = not args.cpu and gpu_problem() is None
+
+        def may_use_gpu() -> bool:
+            """Asked when there is work for it: this may restart the build on the GPU runtime."""
+            nonlocal use_gpu
             if use_gpu and model.gpu_runtime and GPU_ENV_MARKER not in os.environ:
                 restart_on_gpu_runtime(argv, report)
                 use_gpu = False
-            embedder = model.image_embedder(models, use_gpu)
+            return use_gpu
 
-            def embed(images: list) -> list[bytes]:
-                nonlocal embedder
-                try:
-                    return embedder.embed(images)
-                except Exception as error:  # e.g. other programs took the GPU's memory
-                    if embedder.provider != "cuda":
-                        raise
-                    report({"event": "warning", "code": "gpu_runtime",
-                            "message": f"The GPU failed, using the CPU from here on: {error}"})
-                embedder = model.image_embedder(models, False)
-                return embedder.embed(images)
-
-            if embedder.warning:
-                report({"event": "warning", "code": "gpu_runtime", "message": embedder.warning})
-            report({"event": "start", "total": len(todo), "provider": embedder.provider})
-            started = time.monotonic()
-            for rows, failed in embedded(embedder.load, embed, todo, args.batch or embedder.batch):
-                with db:
-                    db.executemany("INSERT OR REPLACE INTO embeddings VALUES (?, ?, ?, ?)", rows)
-                counts["indexed"] += len(rows)
-                counts["failed"] += failed
-                provider = embedder.provider
-                report({"event": "progress", "done": sum(counts.values()), "total": len(todo),
-                        "rate": round(sum(counts.values()) / (time.monotonic() - started), 1), "provider": provider})
-        report({"event": "done", **counts, "removed": len(gone), "skipped_no_image": skipped,
-                "pending": waiting - counts["indexed"], "provider": provider,
-                "seconds": round(time.monotonic() - started, 1)})
+        done = embed_photos(db, model, models, todo, args, may_use_gpu, report)
+        done |= {"removed": len(gone), "skipped_no_image": skipped, "pending": len(todo) - done["indexed"]}
+        done["text"] = read_text(db, model, models, ocr, photos, args, may_use_gpu, report)
+        report({"event": "done", **done})
 
 
-def embedded(load_image: Callable, embed: Callable, todo: list[tuple], batch: int) -> Iterator[tuple[list[tuple], int]]:
-    """Per batch: its rows for the index, and how many images couldn't be read.
+def embed_photos(db: sqlite3.Connection, model, models: Path, todo: list[tuple[Photo, str]], args: argparse.Namespace,
+                 may_use_gpu: Callable[[], bool], report: Callable[[dict], None]) -> dict:
+    todo = todo[:args.limit]
+    counts, provider, started = {"indexed": 0, "failed": 0}, None, time.monotonic()
+    if todo:
+        session = Session(lambda gpu: model.image_embedder(models, gpu), may_use_gpu(), report)
+        batch = args.batch or session.model.batch
+        report({"event": "start", "stage": "images", "total": len(todo), "provider": session.provider})
+        started = time.monotonic()
+        for items in batched(decoded(session.model.load, todo, 2 * batch), batch):
+            readable = [(photo, image) for (photo, _), image in items if image is not None]
+            vectors = session.run("embed", [image for _, image in readable]) if readable else []
+            with db:
+                db.executemany("INSERT OR REPLACE INTO embeddings VALUES (?, ?, ?, ?)",
+                               [(*photo.id, photo.image_key, vector) for (photo, _), vector in zip(readable, vectors)])
+            counts["indexed"] += len(readable)
+            counts["failed"] += len(items) - len(readable)
+            provider = session.provider
+            report(progress("images", sum(counts.values()), len(todo), started, provider))
+    return {**counts, "provider": provider, "seconds": round(time.monotonic() - started, 1)}
 
-    The next batch is decoded while this one is embedded; no more than that is in memory."""
-    def load(path: str):
+
+def progress(stage: str, done: int, total: int, started: float, provider: str) -> dict:
+    return {"event": "progress", "stage": stage, "done": done, "total": total,
+            "rate": round(done / (time.monotonic() - started), 1), "provider": provider}
+
+
+def decoded(load: Callable, items: Iterable[tuple], ahead: int) -> Iterator[tuple[tuple, object]]:
+    """Each item with what `load` makes of its last element, None when that fails.
+
+    `ahead` images are decoded while the caller works; no more than that are in memory."""
+    def attempt(source):
         try:
-            return load_image(path)
-        except Exception:  # Pillow raises many types for a damaged file; the next build retries it
+            return load(source)
+        except Exception:  # Pillow raises many types for a damaged file
             return None
 
     with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
-        batches = [todo[i:i + batch] for i in range(0, len(todo), batch)]
-        loading = [pool.submit(load, item[3]) for item in batches[0]]
-        for i, items in enumerate(batches):
-            images = [f.result() for f in loading]
-            loading = [pool.submit(load, item[3]) for item in batches[i + 1]] if i + 1 < len(batches) else []
-            readable = [(item, image) for item, image in zip(items, images) if image is not None]
-            vectors = embed([image for _, image in readable]) if readable else []
-            yield [(*item[:3], vector) for (item, _), vector in zip(readable, vectors)], len(items) - len(readable)
+        items = iter(items)
+        loading = deque((item, pool.submit(attempt, item[-1])) for item in islice(items, ahead))
+        while loading:
+            item, image = loading.popleft()
+            loading.extend((item, pool.submit(attempt, item[-1])) for item in islice(items, 1))
+            yield item, image.result()
 
 
-def status(args: argparse.Namespace, model) -> dict:
+def read_text(db: sqlite3.Connection, model, models: Path, ocr, photos: list[Photo], args: argparse.Namespace,
+              may_use_gpu: Callable[[], bool], report: Callable[[dict], None]) -> dict:
+    choose_for_text(db, model, models, photos)
+    todo, rows = [], ocr_rows(db)
+    for photo in photos:
+        row = rows.get(photo.id)
+        if row is None or row.state == "skipped":
+            continue
+        files = []
+        medium = cached_medium(args.cache_dir, photo)
+        again = row.state == "waiting" or (row.state == "read" and row.model != ocr.name)
+        # Not again when only the medium size it was read from has left the cache since.
+        if medium and (again or medium.key != row.medium_key) and medium.fingerprint() != row.bad_medium:
+            files.append(medium)
+        if again and (path := cached_image(args.cache_dir, photo.thumbs)):  # a preview is too small
+            files.append(ImageFile("thumb", None, path))
+        if files:
+            todo.append((row, files))
+    del rows
+    todo = todo[:args.limit]
+
+    counts, provider, started = Counter(), None, time.monotonic()
+    if todo:
+        session = Session(ocr.reader, may_use_gpu(), report)
+        report({"event": "start", "stage": "text", "total": len(todo), "provider": session.provider})
+        started = time.monotonic()
+        # Decoding is much quicker than reading, so two at hand are enough.
+        for (row, _), (file, image, bad_medium, damaged) in decoded(partial(first_readable, session.model.load), todo, 2):
+            lines = None
+            if file:
+                with suppress(ReadFailed):  # left as it is, for the next build
+                    lines = session.run("read", image)
+            with db:
+                if bad_medium:
+                    db.execute("UPDATE ocr SET bad_medium = ? WHERE id = ?", (bad_medium, row.id))
+                if lines is not None:
+                    db.execute("UPDATE ocr SET state = 'read', model = ?, rendition = ?, medium_key = ?, width = ?, "
+                               "height = ? WHERE id = ?",
+                               (ocr.name, file.rendition, file.key, *session.model.size(image), row.id))
+                    db.execute("DELETE FROM ocr_text WHERE rowid = ?", (row.id,))
+                    db.execute("INSERT INTO ocr_text (rowid, text) VALUES (?, ?)", (row.id, "\n".join(lines)))
+                elif damaged and row.state == "waiting":
+                    db.execute("UPDATE ocr SET state = 'failed' WHERE id = ?", (row.id,))
+            counts["failed" if lines is None else "read"] += 1
+            provider = session.provider
+            report(progress("text", counts.total(), len(todo), started, provider))
+    states = dict(db.execute("SELECT state, COUNT(*) FROM ocr GROUP BY state"))
+    return {"read": counts["read"], "failed": counts["failed"], "skipped": states.get("skipped", 0),
+            "waiting": states.get("waiting", 0), "provider": provider, "seconds": round(time.monotonic() - started, 1)}
+
+
+def first_readable(load: Callable, files: list[ImageFile]) -> tuple[ImageFile | None, object, str | None, bool]:
+    """The first file that can be decoded and its image, the fingerprint of a medium that can't,
+    and whether every file is damaged."""
+    bad_medium = None
+    for file in files:
+        try:
+            return file, load(file.path), bad_medium, False
+        except Exception as error:
+            if isinstance(error, MemoryError) or getattr(error, "errno", None):  # e.g. it left the cache just now
+                return None, None, bad_medium, False
+            if file.rendition == "medium":
+                with suppress(OSError):
+                    bad_medium = file.fingerprint()
+    return None, None, bad_medium, True
+
+
+def text_rule(model) -> str:
+    """Changes with anything that decides which photos are read, so that they are all looked at again."""
+    rule = json.dumps([model.name, model.text_prompts, model.text_threshold])
+    return hashlib.sha256(rule.encode()).hexdigest()[:12]
+
+
+def choose_for_text(db: sqlite3.Connection, model, models: Path, photos: list[Photo]) -> None:
+    """Decide for each new photo whether to read it: skipped, or waiting."""
+    rule, rows, prompts = text_rule(model), ocr_rows(db), None
+    new = [p for p in photos if undecided(rows.get(p.id), p, rule)]
+    for chunk in batched(new, 1000):
+        vectors = {}
+        for photo in chunk:
+            if row := db.execute("SELECT vector FROM embeddings WHERE source_id = ? AND asset_id = ? AND image_key = ?",
+                                 (*photo.id, photo.image_key)).fetchone():
+                vectors[photo.id] = row[0]
+        if vectors and prompts is None:
+            prompts = model.embed_texts(models, model.text_prompts)
+        scores = {}
+        if vectors:
+            scores = dict(zip(vectors, map(max, zip(*(similarities(p, [*vectors.values()]) for p in prompts)))))
+        with db:
+            for photo in chunk:
+                old = rows.get(photo.id)
+                if photo.screenshot or scores.get(photo.id, -1) >= model.text_threshold:
+                    state = old.state if old and old.state != "skipped" else "waiting"
+                elif photo.id in scores:
+                    state = "skipped"
+                    if old:
+                        db.execute("DELETE FROM ocr_text WHERE rowid = ?", (old.id,))
+                        db.execute("DELETE FROM ocr WHERE id = ?", (old.id,))
+                else:
+                    continue  # not indexed yet, so there is nothing to go by
+                db.execute("INSERT INTO ocr (source_id, asset_id, state, image_key, rule) VALUES (?, ?, ?, ?, ?) "
+                           "ON CONFLICT (source_id, asset_id) DO UPDATE SET state = excluded.state, "
+                           "rule = excluded.rule", (*photo.id, state, photo.image_key, rule))
+    with db:
+        db.execute("INSERT OR IGNORE INTO meta VALUES ('ocr', '1')")  # from here on, no match means no match
+
+
+def status(args: argparse.Namespace, model, ocr) -> dict:
     index = Index(args.data_dir / "index.db", model)
     photos = live_photos(args.data_dir / "catalog.db")
-    state, known = index.state(), {}
+    state, known, texts = index.state(), {}, {}
     if state == "ok":
         with closing(index.open()) as db:
             known = indexed_keys(db)
-    stale = [p for p in photos if known.get((p.source_id, p.asset_id)) != p.image_key]
-    pending = sum(cached_image(args.cache_dir, p) is not None for p in stale)
+            if has_ocr(db):
+                texts = ocr_rows(db)
+    stale = [p for p in photos if known.get(p.id) != p.image_key]
+    pending = sum(cached_image(args.cache_dir, p.thumbs + p.previews) is not None for p in stale)
+    text, rule = Counter(), text_rule(model)
+    for photo in photos:
+        row = texts.get(photo.id)
+        if not undecided(row, photo, rule) and not outdated(row, photo) and row.state != "waiting" \
+                and (row.state != "read" or row.model == ocr.name):
+            text[row.state] += 1
+            text["thumbnail_only"] += (row.state, row.rendition) == ("read", "thumb")
+        else:
+            text["waiting"] += 1
     problem = gpu_problem()
     return {
         "index": state,
@@ -507,25 +863,74 @@ def status(args: argparse.Namespace, model) -> dict:
         "model_downloaded": model.downloaded(args.data_dir / "models"),
         "provider": "cpu" if problem else "cuda",
         "provider_reason": problem or "NVIDIA GPU found",
+        "text": {key: text[key] for key in ("read", "skipped", "failed", "waiting", "thumbnail_only")},
+        "text_model": ocr.name,
     }
 
 
-def query(args: argparse.Namespace, model) -> list[dict]:
-    index, models = Index(args.data_dir / "index.db", model), args.data_dir / "models"
+def open_index(args: argparse.Namespace, model) -> sqlite3.Connection:
+    index = Index(args.data_dir / "index.db", model)
     state = index.state()
     if state == "missing":
         raise IndexFailure("index_missing", "There is no image index yet; build it first")
     if state == "mismatch":
         raise IndexFailure("index_mismatch", "The image index is from another version; build it again")
-    with closing(index.open()) as db:
+    return index.open()
+
+
+def need_ocr(db: sqlite3.Connection) -> None:
+    if not has_ocr(db):
+        raise IndexFailure("ocr_missing", "The text in photos hasn't been read yet; build the index again")
+
+
+def query(args: argparse.Namespace, model) -> list[dict]:
+    match = None
+    if args.ocr is not None and (match := fts_query(args.ocr)) is None:
+        raise IndexFailure("usage", "--ocr needs a word to look for")
+    if args.text is None and args.like is None and match is None:
+        raise IndexFailure("usage", "give --text, --like or --ocr")
+    models = args.data_dir / "models"
+    with closing(open_index(args, model)) as db:
         if args.text is not None:
             if not model.downloaded(models):
                 raise IndexFailure("model_missing", "The model isn't downloaded; build the index first")
-            wanted = model.embed_text(models, args.text)
+            wanted = model.embed_texts(models, [args.text])[0]
         db.execute("BEGIN")  # one snapshot: a build may replace or remove rows meanwhile
+        if match:
+            need_ocr(db)
+        if args.text is None and args.like is None:
+            return ocr_matches(db, match)[:args.top]
         if args.text is None:
             wanted = stored_vector(db, args.like)
-        return rank(db, wanted, args.top)
+        ranked = rank(db, wanted, args.top or 20, match)
+        if match:
+            snippets = {(m["source"], m["id"]): m["ocr"] for m in ocr_matches(db, match)}
+            for result in ranked:
+                result["ocr"] = snippets[result["source"], result["id"]]
+        return ranked
+
+
+def text(args: argparse.Namespace, model) -> list[dict]:
+    """What was read in these photos, or which photos were read from a thumbnail only."""
+    columns = "o.source_id, o.asset_id, o.state, o.rendition, o.width, o.height"
+    with closing(open_index(args, model)) as db:
+        db.execute("BEGIN")
+        need_ocr(db)
+        if args.thumbnail_only:
+            return [dict(zip(("source", "id", "width", "height"), row)) for row in
+                    db.execute("SELECT source_id, asset_id, width, height FROM ocr "
+                               "WHERE state = 'read' AND rendition = 'thumb' ORDER BY id")]
+        results = []
+        for wanted in args.ids:
+            source, _, asset = wanted.partition(":")
+            for key in ((SOURCE, wanted), (source, asset)):  # an ID may contain a colon itself
+                if row := db.execute(f"SELECT {columns}, t.text FROM ocr o LEFT JOIN ocr_text t ON t.rowid = o.id "
+                                     "WHERE o.source_id = ? AND o.asset_id = ?", key).fetchone():
+                    break
+            else:
+                row = (*((SOURCE, wanted) if source != SOURCE else (source, asset)), None, None, None, None, None)
+            results.append(dict(zip(("source", "id", "state", "rendition", "width", "height", "text"), row)))
+        return results
 
 
 def stored_vector(db: sqlite3.Connection, like: str) -> bytes:
@@ -557,11 +962,18 @@ def reporter(as_json: bool) -> Callable[[dict], None]:
             "download": "Downloading the model: {done_bytes:,} of {total_bytes:,} bytes",
             "gpu_runtime_download": "Installing the GPU runtime (about 2.4 GB, once)",
             "warning": "{message}",
-            "start": "Indexing {total} photos on {provider}",
+            "start": "Indexing {total} photos on {provider}" if event.get("stage") == "images"
+                     else "Reading the text in {total} photos on {provider}",
             "progress": "{done} of {total} ({rate} a second)",
-            "done": "Indexed {indexed}, removed {removed}, unreadable {failed}, no cached image {skipped_no_image}",
+            "done": "Indexed {indexed}, removed {removed}, unreadable {failed}, no cached image {skipped_no_image}; "
+                    "read the text in {text[read]}",
         }[kind].format(**event), flush=True)
     return report
+
+
+def printable(value) -> str:
+    """What is written in a photo must not control the terminal."""
+    return "".join(c if c.isprintable() else " " for c in str(value))
 
 
 def positive(value: str) -> int:
@@ -592,16 +1004,22 @@ def parse(argv: list[str]) -> argparse.Namespace:
     command = commands.add_parser("status", parents=[common], help="what is indexed")
     command.add_argument("--json", action="store_true")
     command = commands.add_parser("query", parents=[common], help="photos ranked by similarity")
-    what = command.add_mutually_exclusive_group(required=True)
+    what = command.add_mutually_exclusive_group()
     what.add_argument("--text")
     what.add_argument("--like", metavar="[SOURCE:]ID")
-    command.add_argument("--top", type=positive, default=20)
+    command.add_argument("--ocr", metavar="WORDS", help="only photos with these words in them")
+    command.add_argument("--top", type=positive, help="default: 20, or all with only --ocr")
+    command.add_argument("--json", action="store_true")
+    command = commands.add_parser("text", parents=[common], help="the text read in photos")
+    what = command.add_mutually_exclusive_group(required=True)
+    what.add_argument("ids", nargs="*", metavar="[SOURCE:]ID", default=[])
+    what.add_argument("--thumbnail-only", action="store_true", help="list photos that a larger image could improve")
     command.add_argument("--json", action="store_true")
     return parser.parse_args(argv)
 
 
-def main(argv: list[str], model=None) -> int:
-    model = model or Siglip2()
+def main(argv: list[str], model=None, ocr=None) -> int:
+    model, ocr = model or Siglip2(), ocr or PpOcr()
     as_json = "--json" in argv or "--json-progress" in argv
     os.umask(0o077)
 
@@ -613,14 +1031,14 @@ def main(argv: list[str], model=None) -> int:
     try:
         args = parse(argv)
         if args.command == "build":
-            build(args, model, argv, reporter(as_json))
+            build(args, model, ocr, argv, reporter(as_json))
         elif args.command == "status":
-            result = status(args, model)
+            result = status(args, model, ocr)
             print(json.dumps(result) if as_json else "\n".join(f"{k}: {v}" for k, v in result.items()))
         else:
-            result = query(args, model)
-            print(json.dumps(result) if as_json
-                  else "\n".join(f"{r['score']:.4f}  {r['source']}:{r['id']}" for r in result))
+            result = (query if args.command == "query" else text)(args, model)
+            print(json.dumps(result) if as_json else "\n".join(
+                "  ".join(printable(value) for value in row.values() if value is not None) for row in result))
         return 0
     except Cancelled:
         code, message = "cancelled", "Stopped; what was indexed is kept"

@@ -11,11 +11,13 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
+import types
 import unittest
 from unittest import mock
 
-from index_worker import WORKER, FakeImages, FakeModel, Library, chitra_index
+from index_worker import WORKER, FakeImages, FakeModel, FakeOcr, FakeReader, Library, chitra_index
 
 
 class IndexTest(unittest.TestCase):
@@ -28,7 +30,7 @@ class IndexTest(unittest.TestCase):
         self.nice = self.patch(os, "nice")
         self.patch(chitra_index, "gpu_problem", return_value="none in this test")
         self.library = Library(Path(folder.name))
-        self.model = FakeModel()
+        self.model, self.ocr = FakeModel(), FakeOcr()
 
     def patch(self, target, name: str, **options) -> mock.Mock:
         patcher = mock.patch.object(target, name, **options)
@@ -39,7 +41,7 @@ class IndexTest(unittest.TestCase):
         """The exit code and every JSON line."""
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = chitra_index.main([*argv, *self.library.args], self.model)
+            code = chitra_index.main([*argv, *self.library.args], self.model, self.ocr)
         return code, [json.loads(line) for line in out.getvalue().splitlines()]
 
     def build(self, *argv: str) -> dict:
@@ -87,7 +89,7 @@ class IndexTest(unittest.TestCase):
 
     def test_a_gpu_that_fails_midway_hands_over_to_the_cpu(self):
         for i in range(6):
-            self.library.add(f"p{i}", b"1 0 0 %d" % i)
+            self.library.add(f"p{i}", b"1 0 %d 0" % i)
         chitra_index.gpu_problem.return_value = None
         embed = FakeImages.embed
 
@@ -293,6 +295,329 @@ class IndexTest(unittest.TestCase):
                 self.assertEqual((self.status()["index"], self.status()["pending"]), ("mismatch", 1))
                 self.assertEqual(self.build()["indexed"], 1)
                 self.assertEqual(self.query("--like", "p"), ["p"])
+
+    def add_text(self, asset: str, text: str, **columns) -> None:
+        """A photo that looks like it holds text, and does."""
+        self.library.add(asset, b"0 0 0 1\n" + text.encode(), **columns)
+
+    def text(self, *ids: str) -> list[dict]:
+        code, lines = self.run_worker("text", "--json", *ids)
+        self.assertEqual(code, 0, lines)
+        return lines[0]
+
+    def test_text_is_read_where_some_is_likely(self):
+        self.add_text("receipt", "GREEN MARKET\nTotal 30.66")
+        self.library.add("beach", b"1 0 0 0\nhidden in the sand")
+        self.library.add("screenshot", b"1 0 0 0\nBoarding at gate B17", media_kinds=1 << 7)
+        self.add_text("hidden", "Total", is_hidden=1)
+        done = self.build()
+        self.assertEqual({k: done["text"][k] for k in ("read", "failed", "skipped", "waiting")},
+                         {"read": 2, "failed": 0, "skipped": 1, "waiting": 0})
+        self.assertEqual(self.query("--ocr", "total"), ["receipt"])
+        self.assertEqual(self.query("--ocr", "gate"), ["screenshot"])
+        self.assertEqual(self.query("--ocr", "sand"), [])
+        self.assertEqual(self.text("beach")[0]["state"], "skipped")
+        self.assertEqual(self.status()["text"],
+                         {"read": 2, "skipped": 1, "failed": 0, "waiting": 0, "thumbnail_only": 2})
+
+    def test_words_phrases_and_operators(self):
+        self.add_text("a", "Café invoices\nfor the\nGreen Market")
+        self.add_text("b", "green light at the market NEAR here")
+        self.build()
+        for words, found in {"cafe": ["a"], "CAFÉ invoice": ["a"], "green market": ["a", "b"], '"green market"': ["a"],
+                             '"green market': ["a"], '"the green"': ["a"], "voices": [], '"invoice"': [], "green cafe light": [],
+                             "NEAR": ["b"], "market - green*": ["a", "b"], "NOT light": [], "text:market": [],
+                             "it's \"; DROP": []}.items():
+            with self.subTest(words):
+                self.assertEqual(sorted(self.query("--ocr", words)), found)
+        for words in ("", " ", '"" - *'):
+            self.assertFails("usage", "query", "--json", "--ocr", words)
+
+    def test_a_snippet_and_the_whole_text(self):
+        text = "\n".join(f"line {i} of the letter" for i in range(20)) + "\nYours sincerely\nMarta"
+        self.add_text("letter", text)
+        self.build()
+        _, [[match]] = self.run_worker("query", "--json", "--ocr", "sincerely")
+        self.assertEqual(set(match), {"source", "id", "ocr"})
+        self.assertIn("letter Yours sincerely Marta", match["ocr"])
+        self.assertLess(len(match["ocr"]), 120)
+        self.assertEqual(self.text("icloud:letter", "letter", "unknown"), [
+            {"source": "icloud", "id": "letter", "state": "read", "rendition": "thumb", "width": len(text), "height": 1,
+             "text": text}] * 2 + [{"source": "icloud", "id": "unknown", "state": None, "rendition": None, "width": None,
+                                    "height": None, "text": None}])
+
+    def test_content_ranks_the_photos_whose_text_matches(self):
+        kinds = {"media_kinds": 1 << 7}
+        self.library.add("far", b"0 1 0 0\nmarket", **kinds)
+        self.library.add("near", b"1 0 0 0\nmarket", **kinds)
+        self.library.add("other", b"1 0 0 0\nharbour", **kinds)
+        self.build()
+        _, [results] = self.run_worker("query", "--json", "--text", "1 0.1 0 0", "--ocr", "market")
+        self.assertEqual([(r["id"], r["ocr"]) for r in results], [("near", "market"), ("far", "market")])
+        self.assertGreater(results[0]["score"], results[1]["score"])
+        self.assertEqual(self.query("--like", "other", "--ocr", "market", "--top", "1"), ["near"])
+
+    def test_only_new_and_edited_photos_are_read_again(self):
+        self.add_text("a", "first")
+        self.add_text("b", "second")
+        self.build()
+        self.add_text("c", "third")
+        self.library.sql("UPDATE masters SET thumb_checksum = 'ck-2' WHERE master_id = 'm-a'")
+        self.library.cache_image("ck-2", "thumb", b"0 0 0 1\nedited")
+        self.assertEqual(self.status()["text"]["waiting"], 2)
+        self.ocr.read.clear()
+        self.build()
+        self.assertEqual(sorted(self.ocr.read), ["edited", "third"])
+        self.assertEqual((self.query("--ocr", "first"), self.query("--ocr", "edited")), ([], ["a"]))
+        self.ocr.read.clear()
+        self.build()
+        self.assertEqual(self.ocr.read, [])
+
+    def test_an_edited_photo_is_not_judged_by_how_it_looked_before(self):
+        self.library.add("p", b"1 0 0 0")
+        self.build()
+        self.library.sql("UPDATE masters SET thumb_checksum = 'ck-2' WHERE master_id = 'm-p'")
+        self.build()  # its new image isn't cached yet, so only the old vector is there
+        self.library.cache_image("ck-2", "thumb", b"0 0 0 1\nnow a receipt")
+        self.build()
+        self.assertEqual(self.query("--ocr", "receipt"), ["p"])
+
+    def test_a_medium_size_is_preferred_and_replaces_a_thumbnail(self):
+        self.add_text("opened", "blurry")
+        self.library.cache_image("icloud|opened", "display", b"0 0 0 1\nsharp")
+        self.add_text("later", "blurry")
+        self.library.add("preview", b"0 0 0 1\ntiny", tier="preview")
+        self.assertEqual(self.build()["text"]["waiting"], 1)  # a preview is too small to read
+        self.assertEqual([t["rendition"] for t in self.text("opened", "later", "preview")], ["medium", "thumb", None])
+        code, [listed] = self.run_worker("text", "--thumbnail-only", "--json")
+        self.assertEqual((code, listed), (0, [{"source": "icloud", "id": "later", "width": 6, "height": 1}]))
+        self.library.sql("UPDATE assets SET edited_checksum = 'ed' WHERE asset_id = 'later'")
+        self.library.cache_image("ed", "display", b"0 0 0 1\nsharp too")
+        self.build()
+        self.assertEqual([t["text"] for t in self.text("opened", "later")], ["sharp", "sharp too"])
+        self.assertEqual(self.query("--ocr", "blurry"), [])
+        self.assertEqual(self.run_worker("text", "--thumbnail-only", "--json"), (0, [[]]))
+        # The medium size leaves the cache first: what was read from it stays.
+        self.library.sql("DELETE FROM cache_entries WHERE tier = 'display'")
+        self.ocr.read.clear()
+        self.build()
+        self.assertEqual(self.ocr.read, [])
+
+    def test_text_of_hidden_and_deleted_photos_leaves(self):
+        for name in ("kept", "hidden", "deleted"):
+            self.add_text(name, "secret")
+        self.build()
+        self.library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'hidden'")
+        self.library.sql("DELETE FROM assets WHERE asset_id = 'deleted'")
+        self.build()
+        self.assertEqual(self.query("--ocr", "secret"), ["kept"])
+        self.assertIsNone(self.text("hidden")[0]["text"])
+
+    def test_a_new_rule_or_model_looks_at_every_photo_again(self):
+        self.add_text("text", "words")
+        self.library.add("art", b"0 0 1 0\nsignature")
+        self.build()
+        self.model.text_prompts = ("0 0 1 0",)
+        self.assertEqual(self.status()["text"]["waiting"], 2)
+        self.model.embedded.clear()
+        self.build()
+        self.assertEqual((self.query("--ocr", "words"), self.query("--ocr", "signature")), ([], ["art"]))
+        self.ocr.name, self.ocr.read = "better-ocr", []
+        self.assertEqual(self.status()["text"]["waiting"], 1)
+        self.build()
+        self.assertEqual((self.ocr.read, self.model.embedded), (["signature"], []))
+
+    def test_an_index_without_text_still_answers_and_gets_it_without_embedding_again(self):
+        self.add_text("p", "words")
+        self.build()
+        with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db:
+            db.execute("DROP TABLE ocr")
+            db.execute("DROP TABLE ocr_text")
+            db.execute("DELETE FROM meta WHERE key = 'ocr'")
+            db.commit()
+        self.assertEqual((self.query("--like", "p"), self.query("--text", "0 0 0 1")), (["p"], ["p"]))
+        self.assertFails("ocr_missing", "query", "--json", "--ocr", "words")
+        self.assertFails("ocr_missing", "query", "--json", "--ocr", "words", "--text", "0 0 0 1")
+        self.assertFails("ocr_missing", "text", "--json", "p")
+        self.assertEqual((self.status()["index"], self.status()["text"]["waiting"]), ("ok", 1))
+        self.model.embedded.clear()
+        self.build()
+        self.assertEqual((self.query("--ocr", "words"), self.model.embedded), (["p"], []))
+
+    def test_a_damaged_image_is_tried_once(self):
+        self.add_text("damaged", "damaged")
+        self.add_text("fine", "fine")
+        text = self.build()["text"]
+        self.assertEqual((text["read"], text["failed"]), (1, 1))
+        self.assertEqual(self.text("damaged")[0]["state"], "failed")
+        self.assertEqual(self.build()["text"]["failed"], 0)
+
+    def test_no_text_anywhere_is_an_answer(self):
+        self.build()
+        self.assertEqual((self.query("--ocr", "words"), self.text("p")[0]["state"]), ([], None))
+        self.library.add("art", b"1 0 0 0")
+        self.build()
+        self.assertEqual(self.query("--ocr", "words"), [])
+
+    def test_text_tables_of_another_shape_are_replaced(self):
+        self.add_text("p", "words")
+        self.build()
+        with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db:
+            db.execute("ALTER TABLE ocr DROP COLUMN bad_medium")
+        self.model.embedded.clear()
+        self.build()
+        self.assertEqual((self.query("--ocr", "words"), self.model.embedded), (["p"], []))
+
+    def test_a_photo_that_fails_while_reading_neither_stops_the_build_nor_counts_as_damaged(self):
+        """With the real reader, whose engine fails as onnxruntime does when memory runs out."""
+        for name in ("a", "unlucky", "z"):
+            self.add_text(name, name)
+        modules = types.ModuleType("rapidocr")
+        modules.ONNXRuntimeError = type("ONNXRuntimeError", (Exception,), {})
+        names = ["rapidocr", "rapidocr.inference_engine", "rapidocr.inference_engine.onnxruntime",
+                 "rapidocr.inference_engine.onnxruntime.main"]
+        failing = ["unlucky"]
+
+        def engine(image):
+            if image in failing:
+                raise modules.ONNXRuntimeError("Failed to allocate memory")
+            return mock.Mock(txts=(image,))
+
+        def reader(use_gpu):
+            real = object.__new__(chitra_index.TextReader)
+            real.provider, real.warning, real.engine = "cpu", "", engine
+            real.load, real.size = FakeReader(self.ocr, "").load, FakeReader(self.ocr, "").size
+            return real
+
+        self.ocr.reader = reader
+        with mock.patch.dict(sys.modules, dict.fromkeys(names, modules)):
+            text = self.build()["text"]
+            self.assertEqual((text["read"], text["failed"], text["waiting"]), (2, 1, 1))
+            self.assertEqual(self.text("unlucky")[0]["state"], "waiting")
+            failing.clear()
+            self.assertEqual(self.build()["text"]["read"], 1)
+        self.assertEqual(self.query("--ocr", "unlucky"), ["unlucky"])
+
+    def test_few_images_are_decoded_ahead(self):
+        for i in range(12):
+            self.add_text(f"p{i}", f"word{i}")
+        loaded, ahead, load, read = [], [], FakeReader.load, FakeReader.read
+
+        def slow(reader, image):  # long enough for every image that may be decoded ahead to be
+            time.sleep(0.05)
+            ahead.append(len(loaded) - len(reader.ocr.read))
+            return read(reader, image)
+
+        self.patch(FakeReader, "load", autospec=True, side_effect=lambda r, path: loaded.append(path) or load(r, path))
+        self.patch(FakeReader, "read", autospec=True, side_effect=slow)
+        self.build()
+        self.assertEqual(len(loaded), 12)
+        self.assertLessEqual(max(ahead), 3)  # with the one being read
+
+    def test_a_new_medium_size_replaces_the_text_of_the_old_one(self):
+        """An edit can leave the thumbnail's checksum as it was."""
+        self.add_text("p", "blurry", edited_checksum="ed-1")
+        self.library.cache_image("ed-1", "display", b"0 0 0 1\nbefore")
+        self.build()
+        self.library.sql("UPDATE assets SET edited_checksum = 'ed-2'")
+        self.assertEqual(self.status()["text"]["waiting"], 1)
+        self.library.cache_image("ed-2", "display", b"0 0 0 1\nafter")
+        self.build()
+        self.assertEqual((self.query("--ocr", "before"), self.query("--ocr", "after")), ([], ["p"]))
+        self.ocr.read.clear()
+        self.build()
+        self.assertEqual(self.ocr.read, [])
+
+    def test_a_medium_found_under_the_photos_own_key_gives_way_to_its_checksums(self):
+        self.add_text("p", "blurry")
+        self.library.cache_image("icloud|p", "display", b"0 0 0 1\nolder")
+        self.build()
+        self.library.sql("UPDATE assets SET edited_checksum = 'ed'")
+        self.build()
+        self.assertEqual(self.query("--ocr", "older"), ["p"])
+        self.library.cache_image("ed", "display", b"0 0 0 1\nnewer")
+        self.build()
+        self.assertEqual((self.query("--ocr", "older"), self.query("--ocr", "newer")), ([], ["p"]))
+
+    def test_a_damaged_medium_size_falls_back_to_the_thumbnail(self):
+        self.add_text("new", "from the thumbnail")
+        self.library.cache_image("icloud|new", "display", b"0 0 0 1\ndamaged")
+        self.add_text("upgraded", "read before")
+        self.build()
+        self.assertEqual([(t["text"], t["rendition"]) for t in self.text("new", "upgraded")],
+                         [("from the thumbnail", "thumb"), ("read before", "thumb")])
+        before = self.text("upgraded")
+        self.library.cache_image("icloud|upgraded", "display", b"0 0 0 1\ndamaged")
+        self.build()
+        self.assertEqual(self.text("upgraded"), before)
+        self.assertEqual(self.query("--ocr", "before"), ["upgraded"])
+        # Not tried again, until it is downloaded again.
+        code, lines = self.run_worker("build", "--json-progress")
+        self.assertEqual((code, [line["event"] for line in lines]), (0, ["done"]))
+        medium = self.library.cache / f"displays/{chitra_index.key_hash('icloud|upgraded')}.jpg"
+        medium.write_bytes(b"0 0 0 1\nsharp now")
+        self.build()
+        self.assertEqual(self.text("upgraded")[0]["text"], "sharp now")
+
+    def test_a_photo_found_to_be_a_screenshot_later_is_read(self):
+        self.library.add("p", b"1 0 0 0\nBoarding pass")
+        self.build()
+        self.assertEqual(self.text("p")[0]["state"], "skipped")
+        self.library.sql("UPDATE assets SET media_kinds = 128")
+        self.assertEqual(self.status()["text"]["waiting"], 1)
+        self.build()
+        self.assertEqual((self.query("--ocr", "boarding"), self.status()["text"]["read"]), (["p"], 1))
+
+    def test_the_text_of_an_edited_photo_leaves_at_once(self):
+        """Even when its new image isn't cached yet, or the build stops before it gets there."""
+        for name in ("uncached", "cached"):
+            self.add_text(name, "secret")
+        self.build()
+        for name in ("uncached", "cached"):
+            self.library.sql(f"UPDATE masters SET thumb_checksum = 'new-{name}' WHERE master_id = 'm-{name}'")
+        self.library.cache_image("new-cached", "thumb", b"0 0 0 1\nredacted")
+        self.patch(FakeImages, "embed", side_effect=chitra_index.Cancelled)
+        self.assertFails("cancelled", "build", "--json-progress")
+        self.assertEqual(self.query("--ocr", "secret"), [])
+        for read in self.text("uncached", "cached"):
+            self.assertEqual((read["text"], read["rendition"], read["width"]), (None, None, None))
+
+    def test_reading_stops_and_resumes(self):
+        for i in range(4):
+            self.add_text(f"p{i}", f"word{i}")
+        for read, signum in enumerate((signal.SIGKILL, signal.SIGTERM), start=1):
+            run = subprocess.run([sys.executable, Path(__file__).with_name("index_worker.py"), "build", *self.library.args],
+                                 capture_output=True, env={**os.environ, "KILL_AFTER_TEXTS": f"{int(signum)}:1"}, timeout=60)
+            self.assertEqual(run.returncode, 130 if signum == signal.SIGTERM else -signum)
+            self.assertEqual((self.status()["text"]["read"], self.status()["pending"]), (read, 0))
+        self.build("--limit", "1")
+        self.assertEqual(self.status()["text"]["waiting"], 1)
+        self.build()
+        self.assertEqual(len(self.query("--ocr", "word")), 4)
+
+    def test_reading_hands_over_to_the_cpu_when_the_gpu_fails(self):
+        for i in range(3):
+            self.add_text(f"p{i}", f"word{i}")
+        chitra_index.gpu_problem.return_value = None
+        read = FakeReader.read
+
+        def fail(reader, image):
+            if reader.provider == "cuda" and reader.ocr.read:
+                raise RuntimeError("out of memory")
+            return read(reader, image)
+
+        self.patch(FakeReader, "read", autospec=True, side_effect=fail)
+        code, lines = self.run_worker("build", "--json-progress")
+        self.assertEqual((code, [e["code"] for e in lines if e["event"] == "warning"]), (0, ["gpu_runtime"]))
+        self.assertEqual((lines[-1]["text"]["provider"], lines[-1]["text"]["read"]), ("fake", 3))
+
+    def test_text_from_a_photo_cannot_control_a_terminal(self):
+        self.add_text("p", "word \x1b[2J\u202e end")
+        self.build()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            chitra_index.main(["query", "--ocr", "word", *self.library.args], self.model, self.ocr)
+        self.assertEqual(out.getvalue(), "icloud  p  word  [2J  end\n")
 
     def test_the_catalog_is_never_written(self):
         self.library.add("p", b"1 0 0 0")

@@ -5,8 +5,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 #include "backend.h"
 #include "catalogquery.h"
@@ -94,6 +96,8 @@ QString assetLine(const QJsonObject &a) {
     };
     if (a.contains(QStringLiteral("score")))
         cells.insert(1, QString::number(a.value(QStringLiteral("score")).toDouble(), 'f', 4));
+    if (a.contains(QStringLiteral("ocr")))
+        cells << QLatin1Char('"') + a.value(QStringLiteral("ocr")).toString() + QLatin1Char('"');
     if (a.contains(QStringLiteral("latitude")))
         cells << QStringLiteral("%1,%2")
                      .arg(a.value(QStringLiteral("latitude")).toDouble(), 0, 'f', 6)
@@ -131,9 +135,37 @@ void printInfo(const QJsonObject &result) {
     }
 }
 
+// Adds what the image index read in each photo that was found.
+void addText(QJsonObject *result, QString *error) {
+    QJsonArray assets = result->value(QStringLiteral("assets")).toArray();
+    QStringList ask{QStringLiteral("text")};
+    for (const QJsonValue &asset : std::as_const(assets)) {
+        if (asset[QStringLiteral("found")].toBool())
+            ask << asset[QStringLiteral("source")].toString() + QLatin1Char(':') + asset[QStringLiteral("id")].toString();
+    }
+    if (ask.size() == 1)
+        return;
+    const QJsonArray texts = QJsonDocument::fromJson(askIndex(ask, error)).array();
+    if (!error->isEmpty())
+        return;
+    int next = 0;
+    for (QJsonValueRef value : assets) {
+        QJsonObject asset = value.toObject();
+        if (!asset.value(QStringLiteral("found")).toBool())
+            continue;
+        const QJsonObject text = texts.at(next++).toObject();
+        asset.insert(QStringLiteral("ocr"), text.value(QStringLiteral("text")));
+        asset.insert(QStringLiteral("ocr_state"), text.value(QStringLiteral("state")));
+        asset.insert(QStringLiteral("ocr_read_from"), text.value(QStringLiteral("rendition")));
+        value = asset;
+    }
+    result->insert(QStringLiteral("assets"), assets);
+}
+
 void printHelp(const QString &command) {
     if (command == QLatin1String("info")) {
-        out(QStringLiteral("Usage: chitra info <id>... [--with-gps] [--json]"));
+        out(QStringLiteral("Usage: chitra info <id>... [--with-gps] [--ocr] [--json]\n"
+                           "  --ocr  Also the text `chitra index` read in the photo"));
         return;
     }
     if (command == QLatin1String("albums")) {
@@ -142,15 +174,19 @@ void printHelp(const QString &command) {
     }
     out(command == QLatin1String("stats")
             ? QStringLiteral("Usage: chitra stats --by camera|lens|year|kind|country [filters] [--json]\n")
-            : QStringLiteral("Usage: chitra search [--text <description> | --like <id>] [filters]\n"
-                             "                     [--limit N] [--offset N] [--with-gps] [--json]\n"));
+            : QStringLiteral("Usage: chitra search [--text <description> | --like <id>] [--ocr <words>]\n"
+                             "                     [filters] [--limit N] [--offset N] [--with-gps] [--json]\n"));
     if (command == QLatin1String("search"))
         out(QStringLiteral(
             "By content, best match first (run `chitra index` once before; filters apply too):\n"
             "  --text <description>                What the photo shows, like \"a dog on a beach\"\n"
             "  --like <id>                         Photos that look like this one\n"
             "  --min-score <number>                Leave out weaker matches (no default; good --text matches\n"
-            "                                      score around 0.1, --like ones far higher)\n"));
+            "                                      score around 0.1, --like ones far higher)\n"
+            "\n"
+            "By the text in photos, newest first (or with --text or --like, best match first):\n"
+            "  --ocr <words>                       All of them, each at the start of a word, any case.\n"
+            "                                      '\"green market\"' finds those words together\n"));
     out(QStringLiteral(
             "Filters (all must match):\n"
             "  --from YYYY-MM-DD, --to YYYY-MM-DD  Capture day, local to the photo\n"
@@ -208,6 +244,10 @@ int runCatalogCommand(const QStringList &args) {
         option("limit");
         option("offset");
     }
+    if (isSearch)
+        option("ocr");
+    if (isInfo)
+        flag("ocr");
     if (isSearch || isInfo)
         flag("with-gps");
     if (isStats)
@@ -231,6 +271,7 @@ int runCatalogCommand(const QStringList &args) {
     query::Page page;
     query::StatsBy by = query::StatsBy::Kind;
     const bool byContent = isSearch && (parser.isSet(QStringLiteral("text")) || parser.isSet(QStringLiteral("like")));
+    const bool byText = isSearch && parser.isSet(QStringLiteral("ocr"));
     query::Ranking ranking;
     page.withGps = (isSearch || isInfo) && parser.isSet(QStringLiteral("with-gps"));
 
@@ -292,6 +333,10 @@ int runCatalogCommand(const QStringList &args) {
                 if (given(name) && value(name).trimmed().isEmpty())
                     return usageError(command, QStringLiteral("--%1 needs a value").arg(QLatin1String(name)));
             }
+            const QString words = value("ocr");
+            const auto inWord = [](QChar c) { return c.isLetterOrNumber() || c.isSurrogate(); };
+            if (byText && std::none_of(words.cbegin(), words.cend(), inWord))
+                return usageError(command, QStringLiteral("--ocr needs a word to look for"));
             if (given("text") && given("like"))
                 return usageError(command, QStringLiteral("use --text or --like, not both"));
             if (given("min-score")) {
@@ -336,8 +381,10 @@ int runCatalogCommand(const QStringList &args) {
     const bool json = parser.isSet(QStringLiteral("json"));
     QJsonObject result;
     QJsonArray list;
-    if (byContent) {
-        QString what = QStringLiteral("--text=") + parser.value(QStringLiteral("text"));
+    if (byContent || byText) {
+        QStringList ask{QStringLiteral("query")};
+        if (parser.isSet(QStringLiteral("text")))
+            ask << QStringLiteral("--text=") + parser.value(QStringLiteral("text"));
         if (parser.isSet(QStringLiteral("like"))) {
             const QString id = parser.value(QStringLiteral("like"));
             // The index may still hold a photo hidden since: that one isn't to be found.
@@ -346,7 +393,7 @@ int runCatalogCommand(const QStringList &args) {
                 return runtimeError(error);
             if (photo.source.isEmpty())
                 return runtimeError(QStringLiteral("no photo with id %1").arg(id));
-            what = QStringLiteral("--like=%1:%2").arg(photo.source, id);
+            ask << QStringLiteral("--like=%1:%2").arg(photo.source, id);
             ranking.withoutId = id;
         }
         bool filtered = false;
@@ -354,7 +401,14 @@ int runCatalogCommand(const QStringList &args) {
             filtered = filtered || parser.isSet(QLatin1String(name));
         filtered = filtered || filters.library != chitra::Library::Both;
         ranking.asked = filtered ? kRankedToFilter : kRanked;
-        ranking.json = queryIndex(what, int(ranking.asked), &error);
+        ranking.byDate = !byContent;
+        if (byText)
+            ask << QStringLiteral("--ocr=") + parser.value(QStringLiteral("ocr"));
+        if (byContent)
+            ask << QStringLiteral("--top") << QString::number(ranking.asked);
+        else // then the index returns every match
+            ranking.asked = std::numeric_limits<qint64>::max();
+        ranking.json = askIndex(ask, &error);
         if (!error.isEmpty())
             return runtimeError(error);
         result = catalog.search(filters, page, ranking, &error);
@@ -365,10 +419,13 @@ int runCatalogCommand(const QStringList &args) {
         result = catalog.search(filters, page, &error);
     else if (isStats)
         result = catalog.stats(by, filters, &error);
-    else if (isInfo)
+    else if (isInfo) {
         result = catalog.info(ids, page.withGps, &error);
-    else
+        if (error.isEmpty() && parser.isSet(QStringLiteral("ocr")))
+            addText(&result, &error);
+    } else {
         list = catalog.albums(&error);
+    }
     if (!error.isEmpty())
         return runtimeError(error);
 
