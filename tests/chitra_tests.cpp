@@ -4434,6 +4434,101 @@ private slots:
         QVERIFY(again.isOpen()); // remembered across launches
     }
 
+    // #455: a photo opened from the grid shows the wall clock where it was taken, the same as
+    // `chitra show`, never UTC or this machine's zone.
+    void gridPhotosKeepTheirCaptureTimeZone() {
+        chitra::LightAsset there;
+        there.tzOffsetSec = -(9 * 3600 + 1800);
+        const chitra::GridAsset packed = chitra::GridAsset::fromLightAsset(there);
+        QCOMPARE(packed.toLightAsset().tzOffsetSec, there.tzOffsetSec);
+        there.tzOffsetSec = 0; // a zone corrected in iCloud alone must still refresh the grid
+        QVERIFY(packed != chitra::GridAsset::fromLightAsset(there));
+
+        struct Shot { int offsetSec; QDateTime utc; QDateTime local; QString offset; };
+        auto at = [](int day, int h, int m) { return QDateTime(QDate(2025, 3, day), QTime(h, m), QTimeZone::UTC); };
+        const QVector<Shot> shots{
+            {9 * 3600, at(20, 1, 15), at(20, 10, 15), "GMT+9"},
+            {-8 * 3600, at(18, 20, 40), at(18, 12, 40), QString::fromUtf8("GMT\u22128")},
+            {5 * 3600 + 1800, at(16, 6, 0), at(16, 11, 30), "GMT+5:30"},
+            {9 * 3600, at(14, 20, 30), at(15, 5, 30), "GMT+9"},                          // next day here
+            {-8 * 3600, at(12, 2, 0), at(11, 18, 0), QString::fromUtf8("GMT\u22128")},   // previous day
+        };
+
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("tz", QDate(2025, 3, 20), 1, shots.size());
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        for (int i = 0; i < shots.size(); ++i) {
+            const int localDay = dayNumber(shots[i].local.date());
+            QVERIFY(execSql(dbPath, QStringLiteral("UPDATE assets SET capture_epoch_ms = %1, tz_offset_sec = %2, "
+                                                   "local_day = %3 WHERE asset_id = '%4';")
+                                        .arg(shots[i].utc.toMSecsSinceEpoch())
+                                        .arg(shots[i].offsetSec)
+                                        .arg(localDay)
+                                        .arg(rows[i].id)
+                                        .toUtf8()));
+        }
+
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.totalCount(), int(shots.size()));
+        chitra::InfoPanel *info = backend.info();
+        info->toggle();
+        const QLocale loc;
+        auto text = [&] {
+            const QVariantMap d = info->details();
+            return QStringList{d.value("dateText").toString(), d.value("timeText").toString(),
+                               d.value("offsetText").toString(),
+                               backend.viewerAsset().value("dateText").toString()};
+        };
+        for (int i = 0; i < shots.size(); ++i) {
+            const Shot &shot = shots[i];
+            const QString key = "icloud|" + rows[i].id;
+            const int index = backend.rowModel()->indexForKey(key);
+            QVERIFY(index >= 0);
+            const QStringList expected{loc.toString(shot.local.date(), QLocale::LongFormat),
+                                       loc.toString(shot.local.time(), QLocale::ShortFormat), shot.offset};
+            const QString shortText = loc.toString(shot.local, QLocale::ShortFormat);
+
+            // The drawer beside the grid, then the viewer opened from it.
+            backend.setFocusedIndex(index);
+            QCOMPARE(info->details().value("key").toString(), key);
+            QCOMPARE(text().mid(0, 3), expected);
+            QCOMPARE(backend.rowModel()->assetAt(index).value("dateText").toString(), shortText);
+            backend.openViewer(index);
+            QCOMPARE(info->details().value("key").toString(), key);
+            const QStringList fromGrid = text();
+            QCOMPARE(fromGrid, expected + QStringList{shortText});
+            backend.closeViewer();
+
+            // `chitra show` reads the photo from the catalog instead of the grid.
+            backend.openUris({chitra::showUri(key)});
+            QVERIFY(backend.viewerOpen());
+            QCOMPARE(info->details().value("key").toString(), key);
+            QCOMPARE(text(), fromGrid);
+            backend.closeViewer();
+        }
+
+        // A summary of several photos spans the days they were taken on, not this machine's.
+        backend.selectAll();
+        QTRY_COMPARE(info->details().value("dateRange").toString(),
+                     QString::fromUtf8("%1 \u2013 %2").arg(loc.toString(shots.last().local.date(), QLocale::ShortFormat),
+                                                            loc.toString(shots.first().local.date(), QLocale::ShortFormat)));
+        backend.clearSelection();
+
+        // An album has its own query into the grid.
+        QByteArray album = "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'al', 'album', 'A');";
+        album += "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'al', '"
+            + rows[3].id.toUtf8() + "');";
+        QVERIFY(execSql(dbPath, album));
+        backend.openAlbum("icloud", "al");
+        QTRY_COMPARE(backend.totalCount(), 1);
+        backend.openViewer(0);
+        QCOMPARE(text().mid(1, 2), (QStringList{loc.toString(QTime(5, 30), QLocale::ShortFormat), "GMT+9"}));
+    }
+
     void infoPanelFormatsCoordinatesAndOffsets() {
         QCOMPARE(chitra::InfoPanel::gpsText(-33.8568, 151.2153), QString("33.8568° S, 151.2153° E"));
         QCOMPARE(chitra::InfoPanel::offsetText(3600), QString("GMT+1"));

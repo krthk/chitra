@@ -120,8 +120,8 @@ private:
     QVariantMap m_details;
     QString m_subjectKey;             // single photo shown, or empty
     size_t m_selectionHash = 0;       // keys of the selection summarised, or 0
-    qint64 m_selectionFirstMs = 0;    // earliest capture in the multi-selection
-    qint64 m_selectionLastMs = 0;     // latest capture in the multi-selection
+    int m_selectionFirstDay = 0;      // earliest local_day in the multi-selection, or 0
+    int m_selectionLastDay = 0;       // latest local_day in the multi-selection
     std::atomic<quint64> m_selectionGeneration{0}; // drops stale results (read by the worker)
     QHash<QString, Fetched> m_fetched; // LRU by m_fetchOrder
     QStringList m_fetchOrder;

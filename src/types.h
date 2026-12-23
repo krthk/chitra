@@ -2,7 +2,9 @@
 
 #pragma once
 
+#include <QDateTime>
 #include <QString>
+#include <QTimeZone>
 #include <QtGlobal>
 
 #include <cstdint>
@@ -29,6 +31,11 @@ enum class CacheTier {
     Original,
     Video,
 };
+
+// The wall clock where a photo was taken, which is how its capture time is always shown.
+inline QDateTime captureTime(qint64 epochMs, int tzOffsetSec) {
+    return QDateTime::fromMSecsSinceEpoch(epochMs, QTimeZone::fromSecondsAheadOfUtc(tzOffsetSec));
+}
 
 inline QString cacheTierName(CacheTier tier) {
     switch (tier) {

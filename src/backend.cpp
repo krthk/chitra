@@ -1697,7 +1697,7 @@ QVariantMap Backend::lightAssetToViewerMap(const LightAsset &a) {
     const QString key = a.compositeKey();
     const QString thumbUrl = viewerImageUrl(a, QStringLiteral("thumb"));
     const QString displayUrl = viewerImageUrl(a, QStringLiteral("display"));
-    const QDateTime dt = QDateTime::fromMSecsSinceEpoch(a.captureEpochMs);
+    const QDateTime dt = captureTime(a.captureEpochMs, a.tzOffsetSec);
     return QVariantMap{
         {QStringLiteral("flatIndex"), -1},
         {QStringLiteral("sourceId"), a.sourceId},

@@ -1059,7 +1059,7 @@ QVariantMap PhotoRowModel::lightAssetToMap(const CatalogSnapshot &snap, int flat
         {QStringLiteral("displayUrl"), displayUrl},
     };
     if (includeDateText) {
-        const QDateTime dt = QDateTime::fromMSecsSinceEpoch(a.captureEpochMs);
+        const QDateTime dt = captureTime(a.captureEpochMs, a.tzOffsetSec());
         map.insert(QStringLiteral("dateText"), QLocale().toString(dt, QLocale::ShortFormat));
     }
     return map;
