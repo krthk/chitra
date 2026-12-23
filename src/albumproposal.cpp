@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "config.h"
 #include "syncbridge.h"
 
 namespace chitra {
@@ -93,16 +94,11 @@ void AlbumProposal::propose(const QString &title, const QStringList &assetIds, c
         refuse(QStringLiteral("invalid"), QStringLiteral("give 1 to %1 photos").arg(kMaxPhotos));
         return;
     }
-    if (!m_hooks.canAlbums()) {
-        if (!m_hooks.writesEnabled()) {
-            refuse(QStringLiteral("writes_off"), QStringLiteral("iCloud writes are turned off in config.toml"));
-            return;
-        }
-        // Right after starting, it is worth showing the sheet: Create turns on once connected.
-        if (unreachable()) {
-            refuse(QStringLiteral("not_connected"), kNotConnected);
-            return;
-        }
+    // Right after starting, it is worth showing the sheet: Create turns on once connected. With
+    // writes off, checked() refuses, once it can also say which photos it doesn't know.
+    if (m_hooks.writesEnabled() && unreachable()) {
+        refuse(QStringLiteral("not_connected"), kNotConnected);
+        return;
     }
 
     m_state = State::Checking;
@@ -129,6 +125,13 @@ void AlbumProposal::checked(const QVector<CatalogDb::AlbumCandidate> &candidates
                                 {QStringLiteral("filename"), photo.filename}};
     }
     m_leftOut = int(m_skipped.size());
+    if (!m_hooks.canAlbums() && !m_hooks.writesEnabled()) {
+        const bool byEnvironment = config::setByEnvironment(*config::find(QStringLiteral("icloud.writes")));
+        finish(QStringLiteral("unavailable"), QStringLiteral("writes_off"),
+               byEnvironment ? QStringLiteral("iCloud writes are turned off")
+                             : QStringLiteral("iCloud writes are turned off in config.toml"));
+        return;
+    }
     if (m_ids.isEmpty()) {
         finish(QStringLiteral("unavailable"), QStringLiteral("no_photos"),
                QStringLiteral("none of these photos can be added to an album"));

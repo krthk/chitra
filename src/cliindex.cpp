@@ -89,8 +89,6 @@ QString errorText(const QJsonObject &error) {
         return QStringLiteral("the faces in your photos haven't been looked for yet: run `chitra index` first");
     if (code == QLatin1String("unknown_person"))
         return message + QStringLiteral(": `chitra people` lists the names");
-    if (code == QLatin1String("no_face_crops"))
-        return message + QStringLiteral(": Chitra downloads those iCloud has when it syncs");
     if (code == QLatin1String("index_mismatch"))
         return QStringLiteral("the image index is from another version of Chitra: run `chitra index` to rebuild it");
     if (code == QLatin1String("not_indexed"))
@@ -295,12 +293,12 @@ void printStatus(const QJsonObject &s) {
     out(QStringLiteral("To index:  %1").arg(number(s, "pending")));
     out(QStringLiteral("No image:  %1 (no thumbnail or preview of them is on this computer)").arg(number(s, "no_image")));
     const QJsonObject text = s.value(QStringLiteral("text")).toObject();
-    out(QStringLiteral("Text:      read in %1 (%2 from a thumbnail only), %3 waiting (%4 of them for a larger image), "
+    out(QStringLiteral("Text:      read in %1 (%2 from a thumbnail only), %3 waiting to be read (%4 of them for a larger image), "
                        "%5 without an image, %6 unlikely to hold any, %7 unreadable")
             .arg(number(text, "read"), number(text, "thumbnail_only"), number(text, "waiting"), number(text, "needs_larger"),
                  number(text, "no_image"), number(text, "skipped"), number(text, "failed")));
     const QJsonObject faces = s.value(QStringLiteral("faces")).toObject();
-    out(QStringLiteral("Faces:     %1 in %2 photos, %3 waiting (%4 of them for a larger image), %5 without an image, "
+    out(QStringLiteral("Faces:     %1 in %2 photos, %3 left to look at (%4 of them for a larger image), %5 without an image, "
                        "%6 unreadable")
             .arg(number(faces, "found"), number(faces, "read"), number(faces, "waiting"), number(faces, "needs_larger"),
                  number(faces, "no_image"), number(faces, "failed")));
@@ -530,7 +528,8 @@ int runIndex(const QStringList &args) {
             "  --fetch             Screen-size images of photos that seem to hold text: first those with\n"
             "                      only a preview, which can't be read, then those read from a thumbnail,\n"
             "                      for small print. A few MB each\n"
-            "  --fetch-thumbnails  Thumbnails of photos with only a preview, to find faces in. Tens of kB each\n"
+            "  --fetch-thumbnails  Thumbnails of photos with only a preview, to find faces in. About 100 kB each,\n"
+            "                      so 10,000 are about 1 GB\n"
             "  --fetch-limit       Download at most this many of each in one run, newest first (default 500,\n"
             "                      up to 5000; thumbnails alone 5000, up to 100000)"));
         return 0;

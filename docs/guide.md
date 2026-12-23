@@ -198,7 +198,7 @@ to include them.
 | `chitra search [filters]` | Photos and videos, newest first: 50 at a time (`--limit`, up to 500; `--offset`), and how many match. `--text` and `--like` [search by what a photo shows](#search-by-what-a-photo-shows), `--ocr` [by the text in it](#search-by-the-text-in-photos), `--person` [by who is in it](#search-by-who-is-in-photos) |
 | `chitra info <id>...` | Everything known about each photo: albums, camera and exposure, keywords, view and share counts, `burst_flags` (iCloud's own burst bits), and the files cached on this computer (`preview`, the grid's 192-pixel image; `thumb`, `medium`, `original` and `video`). `--ocr` adds [the text in it](#search-by-the-text-in-photos) |
 | `chitra albums` | Albums, folders and Shared Albums, with their ids and counts (`--json`: `{"albums": [...]}`) |
-| `chitra people` | The people you named in iCloud Photos, with the number of reference face pictures iCloud keeps of each (`crops`) and how many are on this computer (`cached_crops`). Someone merged into another person counts as that person. `--all` adds the people without a name, `--photos` how many photos [`search --person`](#search-by-who-is-in-photos) finds of each |
+| `chitra people` | The people you named in iCloud Photos, with the number of reference face pictures iCloud keeps of each (`crops`) and how many are on this computer (`cached_crops`). Someone merged into another person counts as that person. `--all` adds the people without a name, `--photos` how many photos [`search --person`](#search-by-who-is-in-photos) finds of each. Pets are marked `(pet)` (`pet` in the JSON) |
 | `chitra stats --by camera\|lens\|year\|kind\|country [filters]` | How many match per group, and how many of those are favorites |
 
 Filters all have to match:
@@ -258,7 +258,7 @@ this computer**, and Chitra never starts indexing by itself.
 |---|---|
 | `chitra index` | Indexes the photos that aren't yet, newest first, drops hidden and deleted ones, then [reads text](#search-by-the-text-in-photos) and [finds faces](#search-by-who-is-in-photos). Run it again after new photos arrive. `--limit <n>` stops each of the three after that many, `--cpu` leaves the GPU alone |
 | `chitra index --fetch` | The same, then has the running Chitra app download [screen-size images of photos with text](#search-by-the-text-in-photos), a few MB each, at most 500 in one run (`--fetch-limit <n>`, up to 5,000) |
-| `chitra index --fetch-thumbnails` | The same, then has the app download [thumbnails to find faces in](#search-by-who-is-in-photos), tens of kB each, at most 5,000 in one run (`--fetch-limit <n>`, up to 100,000) |
+| `chitra index --fetch-thumbnails` | The same, then has the app download [thumbnails to find faces in](#search-by-who-is-in-photos), about 100 kB each (10,000 are about 1 GB), at most 5,000 in one run (`--fetch-limit <n>`, up to 100,000) |
 | `chitra index status` | Shows how many are indexed and left, how many had their text read, how many faces were found, how many wait for a larger image and which command gets it, and whether it would use the GPU or the CPU |
 
 Chitra keeps a small preview of every photo on this computer, but a thumbnail only of those you
@@ -341,10 +341,14 @@ $ chitra people --photos
 - **Surest first**, or in the order of `--text` or `--like`. All filters and `--ocr` work too. `person`
   in the JSON says how alike the face is, up to 1.
 - **It is a guess.** Chitra compares faces with the few reference pictures iCloud keeps, so this isn't the
-  list Apple Photos shows, and among the last results there can be someone else, a relative above all.
+  list Apple Photos shows. At the usual setting, on a family library, expect a few in a hundred matches to be
+  someone who looks alike, relatives especially, and more to be faces too small to tell who it is.
+  `--min-score 0.55` gives a shorter, surer list. When even someone's best match is doubtful, the search says so
+  (`person_weak` in the JSON).
+- **Pets** that iCloud Photos knows are listed by `chitra people` but can't be searched for.
 - **A face counts for one person only**: whoever's reference pictures it is most like, among everyone you have
-  named. So naming the people who look alike makes both easier to tell apart. `--min-score 0.5` leaves out
-  more mistakes, and a number below the usual 0.42 finds more photos, but never a face that is more like someone else.
+  named. So naming the people who look alike makes both easier to tell apart. A `--min-score` below the usual
+  0.46 finds more photos, but never a face that is more like someone else.
 - **Some photos are missed**: faces turned away, someone much younger than in the reference pictures
   (children change fast), and faces smaller than about a twenty-fifth of the picture's longer side
   when only the thumbnail is on this computer. After you open more photos, `chitra index` looks at

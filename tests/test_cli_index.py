@@ -308,11 +308,52 @@ class CliIndexTest(unittest.TestCase):
         line = self.run_cli("search", *ana, "--text", "1 0 0 0").stdout.splitlines()[0].split("  ")
         self.assertEqual((line[0], float(line[1]) > 0.99, float(line[2]) > 0.97), ("likely", True, True))
 
+    def test_help_says_what_a_thumbnail_costs(self):
+        self.assertIn("About 100 kB each", self.run_cli("index", "--help").stdout)
+
+    def test_help_states_the_usual_person_score(self):
+        self.assertIn("0.46 unless given", self.run_cli("search", "--help").stdout)
+
+    def test_doubtful_matches_say_so(self):
+        self.add_people()
+        note = "These matches are unsure: iCloud has few or unclear reference pictures of Cy."
+        self.library.add_person("cy2", "Cy", b"1 1 1 1\nface 0 0 1 0")
+        self.library.add("cy", b"1 0 0 0\nface 0 0 48 88", local_day=20240101)  # 0.48
+        self.build()
+        lower = ("--person", "Cy", "--min-score", "0.4")
+        self.assertIs(self.search(*lower)["person_weak"], True)
+        self.assertEqual(self.run_cli("search", *lower).stdout.splitlines()[1:], ["1 of 1", note])
+        for args in ((*lower, "--from", "2025-01-01"), ("--person", "Bo", "--min-score", "0.4")):
+            self.assertNotIn("person_weak", self.search(*args))
+            self.assertNotIn("unsure", self.run_cli("search", *args).stdout)
+
+    def test_a_pet_is_listed_but_cannot_be_searched(self):
+        self.add_people()
+        self.library.sql("UPDATE people SET detection_type = 3 WHERE person_id = 'bo'")
+        run = self.run_cli("search", "--person", "Bo")
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertIn("Bo is a pet, and Chitra can't find pets by their faces", run.stderr)
+        for args in (("--json",), ("--json", "--photos")):
+            listed = json.loads(self.run_cli("people", *args).stdout)["people"]
+            self.assertEqual([p.get("pet") for p in listed], [None, True, None])
+        self.assertIsNone(listed[1]["photos"])
+        lines = self.run_cli("people").stdout.splitlines()
+        self.assertEqual([line.endswith("  (pet)") for line in lines[1:]], [False, True, False])
+
+    def test_a_person_without_a_face_in_their_pictures_says_so(self):
+        self.build()
+        self.library.add_person("di", "Di", b"1 1 1 1")
+        run = self.run_cli("search", "--person", "Di")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("None of iCloud's reference pictures of Di shows a face Chitra can use", run.stderr)
+        self.assertNotIn("when it syncs", run.stderr)
+
     def test_a_person_who_cannot_be_searched_says_why(self):
         self.build()
         self.library.add_person("cy", "Cy", None)
         for name, message in (("Nobody", "no person named Nobody: `chitra people` lists the names"),
-                              ("Cy", "no usable reference picture of Cy on this computer yet")):
+                              ("Cy", "no usable reference picture of Cy on this computer yet: "
+                                     "Chitra downloads those iCloud has when it syncs")):
             run = self.run_cli("search", "--person", name)
             self.assertEqual((run.returncode, run.stdout), (1, ""))
             self.assertIn(message, run.stderr)
@@ -348,7 +389,7 @@ class CliIndexTest(unittest.TestCase):
         run = self.run_cli("index")
         self.assertIn("Looking for faces in 1 photos on the GPU", run.stdout)
         self.assertIn("Found 1 faces in 1 photos", run.stdout)
-        self.assertRegex(self.run_cli("index", "status").stdout, r"Faces:     5 in \d+ photos, 0 waiting \(0 of them for a larger image\), 0 without an image, 0 unreadable")
+        self.assertRegex(self.run_cli("index", "status").stdout, r"Faces:     5 in \d+ photos, 0 left to look at \(0 of them for a larger image\), 0 without an image, 0 unreadable")
 
     def test_a_photo_with_only_a_preview_is_reported_as_waiting_for_a_larger_image(self):
         self.library.add("small", b"1 0 0 0\nface 1 0 0 0", tier="preview")
@@ -356,7 +397,7 @@ class CliIndexTest(unittest.TestCase):
         self.assertIn("1 have only a preview too small to find faces in: `chitra index --fetch-thumbnails`", run.stdout)
         self.assertNotIn("left to look at for faces", run.stdout)
         status = self.run_cli("index", "status").stdout
-        self.assertIn("1 waiting (1 of them for a larger image)", status)
+        self.assertIn("1 left to look at (1 of them for a larger image)", status)
         self.assertIn("`chitra index --fetch-thumbnails`", status)
         self.assertNotIn("`chitra index --fetch`", status)  # it holds no text
 
@@ -367,7 +408,7 @@ class CliIndexTest(unittest.TestCase):
         status = self.run_cli("index", "status").stdout
         self.assertIn("No image:  1", status)
         for text in (run.stdout, status):
-            self.assertNotRegex(text, r"--fetch|are left|once|yet|[1-9]\d* waiting")
+            self.assertNotRegex(text, r"--fetch|are left|once|yet|[1-9]\d* (waiting|left to look)")
 
     def test_photos_a_stage_has_no_image_for_are_named_for_that_stage(self):
         # Indexed from a preview that has since left the cache: the first count is 0, the stages' aren't.
@@ -415,7 +456,7 @@ class CliIndexTest(unittest.TestCase):
         run = self.run_cli("index")
         self.assertIn("Reading the text in 1 photos on the GPU", run.stdout)
         self.assertIn("Read the text in 1 photos", run.stdout)
-        self.assertIn("Text:      read in 1 (1 from a thumbnail only), 0 waiting (0 of them for a larger image), 0 without an image, 7 unlikely to hold any",
+        self.assertIn("Text:      read in 1 (1 from a thumbnail only), 0 waiting to be read (0 of them for a larger image), 0 without an image, 7 unlikely to hold any",
                       self.run_cli("index", "status").stdout)
 
     def test_fetch_is_offered_only_when_it_could_help(self):

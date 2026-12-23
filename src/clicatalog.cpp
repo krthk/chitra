@@ -218,7 +218,7 @@ void printHelp(const QString &command) {
             "                                      Found by their face, so expect a few others among the last.\n"
             "                                      A face counts only for whom, of all with a name, it is most like.\n"
             "                                      Without --text and --like, --min-score is about the face:\n"
-            "                                      0.42 unless given, higher for fewer mistakes.\n"
+            "                                      0.46 unless given, higher for fewer mistakes.\n"
             "                                      Give it again for photos with all of them in\n"
             "\n"
             "By the text in photos, newest first (or with --text or --like, best match first):\n"
@@ -433,6 +433,7 @@ int runCatalogCommand(const QStringList &args) {
 
     const bool json = parser.isSet(QStringLiteral("json"));
     QJsonObject result;
+    QStringList weakPeople;
     QJsonArray list;
     if (byContent || byText || byPerson) {
         QStringList ask{QStringLiteral("query")};
@@ -478,6 +479,13 @@ int runCatalogCommand(const QStringList &args) {
         if (!error.isEmpty())
             return runtimeError(error);
         result = catalog.search(filters, page, ranking, &error);
+        // The index marks every match when someone's are all doubtful.
+        if (byPerson) {
+            const QJsonArray matches = QJsonDocument::fromJson(ranking.json).array();
+            weakPeople = matches.first().toObject().value(QStringLiteral("person_weak")).toVariant().toStringList();
+            if (!weakPeople.isEmpty() && !result.value(QStringLiteral("assets")).toArray().isEmpty())
+                result.insert(QStringLiteral("person_weak"), true);
+        }
         if (result.value(QStringLiteral("total_capped")).toBool() && filtered)
             note(QStringLiteral("the filters were applied to the %1 best matches in the library, not to all of it")
                      .arg(ranking.asked));
@@ -524,6 +532,9 @@ int runCatalogCommand(const QStringList &args) {
         out((result.value(QStringLiteral("total_capped")).toBool() ? QStringLiteral("%1 of at least %2")
                                                                    : QStringLiteral("%1 of %2"))
                 .arg(assets.size()).arg(result.value(QStringLiteral("total")).toInteger()));
+        if (result.contains(QStringLiteral("person_weak")))
+            out(clean(QStringLiteral("These matches are unsure: iCloud has few or unclear reference pictures of %1.")
+                          .arg(weakPeople.join(QStringLiteral(" and ")))));
     } else if (isStats) {
         out(QStringLiteral("count  favorites  %1").arg(result.value(QStringLiteral("by")).toString()));
         for (const QJsonValue &value : result.value(QStringLiteral("groups")).toArray()) {
@@ -549,7 +560,8 @@ int runCatalogCommand(const QStringList &args) {
                           .arg(person.value(QStringLiteral("crops")).toInteger(), 5)
                           .arg(person.value(QStringLiteral("cached_crops")).toInteger(), 6)
                       + person.value(QStringLiteral("id")).toString() + QStringLiteral("  ")
-                      + person.value(QStringLiteral("name")).toString(QStringLiteral("(no name)"))));
+                      + person.value(QStringLiteral("name")).toString(QStringLiteral("(no name)"))
+                      + (person.value(QStringLiteral("pet")).toBool() ? QStringLiteral("  (pet)") : QString())));
         }
     } else {
         for (const QJsonValue &value : std::as_const(list)) {
