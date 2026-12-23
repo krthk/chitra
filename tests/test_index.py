@@ -1,0 +1,249 @@
+"""The image index worker (#435) with a stand-in model: no download, no onnxruntime, no GPU.
+tests/test_index_model.py runs the real model."""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+
+from index_worker import WORKER, FakeModel, Library, chitra_index
+
+
+class IndexTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for signum in (signal.SIGINT, signal.SIGTERM):  # main() installs its own
+            self.addCleanup(signal.signal, signum, signal.getsignal(signum))
+        self.addCleanup(os.umask, os.umask(0o077))
+        self.addCleanup(setattr, os, "nice", os.nice)
+        os.nice = lambda _: 0
+        self.library = Library(Path(folder.name))
+        self.model = FakeModel()
+
+    def run_worker(self, *argv: str) -> tuple[int, list]:
+        """The exit code and every JSON line."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = chitra_index.main([*argv, *self.library.args], self.model)
+        return code, [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def build(self, *argv: str) -> dict:
+        code, lines = self.run_worker("build", "--json-progress", *argv)
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(lines[-1]["event"], "done")
+        return lines[-1]
+
+    def status(self) -> dict:
+        code, lines = self.run_worker("status", "--json")
+        self.assertEqual(code, 0, lines)
+        return lines[0]
+
+    def query(self, *argv: str) -> list[str]:
+        code, lines = self.run_worker("query", "--json", *argv)
+        self.assertEqual(code, 0, lines)
+        return [r["id"] for r in lines[0]]
+
+    def assertFails(self, code: str, *argv: str):
+        exit_code, lines = self.run_worker(*argv)
+        self.assertEqual((exit_code, lines[-1]["error"]["code"]), (chitra_index.EXIT[code], code))
+
+    def test_build_adds_only_photos_not_yet_indexed(self):
+        for i in range(5):
+            self.library.add(f"p{i}", b"1 0 0 %d" % i)
+        self.assertEqual(self.build()["indexed"], 5)
+        self.library.add("new", b"0 1 0 0")
+        self.model.embedded.clear()
+        done = self.build()
+        self.assertEqual((done["indexed"], len(self.model.embedded)), (1, 1))
+        self.assertEqual(self.library.indexed(), {"p0", "p1", "p2", "p3", "p4", "new"})
+
+    def test_limit_takes_the_newest_and_reports_the_rest(self):
+        for i in range(4):
+            self.library.add(f"p{i}", b"1 0 0 0", capture_epoch_ms=i)
+        self.assertEqual(self.build("--limit", "3")["pending"], 1)
+        self.assertEqual(self.library.indexed(), {"p1", "p2", "p3"})
+
+    def test_hidden_deleted_and_other_sources_never_enter(self):
+        self.library.add("live", b"1 0 0 0")
+        self.library.add("video", b"1 0 0 0", media_kinds=1)
+        self.library.add("hidden", b"1 0 0 0", is_hidden=1)
+        self.library.add("deleted", b"1 0 0 0", is_deleted=1)
+        self.library.add("shared-album", b"1 0 0 0", source="icloud_shared")
+        self.library.add("u1", b"1 0 0 0", source="upload")
+        self.build()
+        self.assertEqual(self.library.indexed(), {"live", "video"})
+
+    def test_photos_hidden_or_deleted_later_leave_even_when_the_build_then_fails(self):
+        for name in ("kept", "hidden", "deleted", "expunged"):
+            self.library.add(name, b"1 0 0 0")
+        self.build()
+        self.library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'hidden'")
+        self.library.sql("UPDATE assets SET is_deleted = 1 WHERE asset_id = 'deleted'")
+        self.library.sql("DELETE FROM assets WHERE asset_id = 'expunged'")
+        (self.library.data / "models/fake").unlink()
+        self.model.fail_download = True
+        self.assertFails("download_failed", "build", "--json-progress")
+        self.assertEqual(self.library.indexed(), {"kept"})
+        self.assertEqual(self.query("--like", "kept"), ["kept"])
+
+    def test_cached_image_lookup_matches_the_app(self):
+        add = self.library.add
+        add("by-asset-key", b"1 0 0 0", checksum="")
+        add("fallback-key", b"1 0 0 0", key="icloud|fallback-key")
+        add("preview-only", b"1 0 0 0", tier="preview")
+        add("display-only", b"1 0 0 0", tier="display")
+        add("nothing", None)
+        add("both", b"0 1 0 0")
+        self.library.cache_image("ck-both", "preview", b"1 0 0 0")
+        add("file-gone", b"1 0 0 0")
+        for path in self.library.cache.glob(f"thumbs/{chitra_index.key_hash('ck-file-gone')}*"):
+            path.unlink()
+        add("outside", None)
+        outside = self.library.cache.parent / "outside.jpg"
+        outside.write_text("1 0 0 0")
+        self.library.sql("INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('ck-outside', 'thumb', '../outside.jpg')")
+        self.assertEqual(self.build()["skipped_no_image"], 4)
+        self.assertEqual(self.library.indexed(), {"by-asset-key", "fallback-key", "preview-only", "both"})
+        self.assertEqual(self.query("--text", "0 1 0 0", "--top", "1"), ["both"])  # its thumbnail, not its preview
+
+    def test_a_photo_without_an_image_is_picked_up_later(self):
+        self.library.add("late", None)
+        self.assertEqual(self.build()["skipped_no_image"], 1)
+        self.library.cache_image("ck-late", "thumb", b"1 0 0 0")
+        self.assertEqual(self.build()["indexed"], 1)
+
+    def test_an_edited_photo_is_embedded_again(self):
+        self.library.add("edited", b"1 0 0 0")
+        self.library.add("other", b"1 1 0 0")
+        self.build()
+        self.library.sql("UPDATE masters SET thumb_checksum = 'ck-2' WHERE master_id = 'm-edited'")
+        self.library.cache_image("ck-2", "thumb", b"0 0 1 0")
+        self.assertEqual(self.status()["pending"], 1)
+        self.assertEqual(self.build()["indexed"], 1)
+        self.assertEqual(self.query("--text", "0 0 1 0", "--top", "1"), ["edited"])
+
+    def test_a_damaged_image_is_counted_and_the_rest_indexed(self):
+        self.library.add("damaged", b"not a picture")
+        self.library.add("fine", b"1 0 0 0")
+        done = self.build()
+        self.assertEqual((done["indexed"], done["failed"], done["pending"]), (1, 1, 1))
+
+    def test_killed_or_stopped_build_keeps_its_batches_and_resumes(self):
+        for i in range(8):
+            self.library.add(f"p{i}", b"1 0 0 %d" % i)
+        expected = {signal.SIGKILL: -signal.SIGKILL, signal.SIGTERM: 130, signal.SIGINT: 130}
+        for kept, (signum, code) in enumerate(expected.items(), start=1):
+            with self.subTest(signal=signum.name):
+                run = subprocess.run([sys.executable, Path(__file__).with_name("index_worker.py"), "build",
+                                      "--json-progress", *self.library.args], capture_output=True, text=True,
+                                     env={**os.environ, "KILL_AFTER": f"{int(signum)}:1"}, timeout=60)
+                self.assertEqual(run.returncode, code, run.stderr)
+                if signum != signal.SIGKILL:
+                    self.assertEqual(json.loads(run.stdout.splitlines()[-1])["error"]["code"], "cancelled")
+                self.assertEqual(len(self.library.indexed()), 2 * kept)
+                self.assertEqual(self.status()["pending"], 8 - 2 * kept)
+        self.assertEqual(self.build()["indexed"], 2)
+        self.assertEqual(self.library.indexed(), {f"p{i}" for i in range(8)})
+
+    def test_second_build_says_so_and_changes_nothing(self):
+        self.library.add("p", b"1 0 0 0")
+        with chitra_index.take_lock(self.library.data):
+            self.assertFails("locked", "build", "--json-progress")
+            self.assertFalse((self.library.data / "index.db").exists())
+        self.build()
+
+    def test_status_counts(self):
+        self.library.add("a", b"1 0 0 0", capture_epoch_ms=2)
+        self.library.add("b", b"1 0 0 0", capture_epoch_ms=1)
+        self.library.add("c", None)
+        before = self.status()
+        self.assertEqual({k: before[k] for k in ("index", "indexed", "pending", "no_image", "index_bytes", "model_downloaded")},
+                         {"index": "missing", "indexed": 0, "pending": 2, "no_image": 1, "index_bytes": 0, "model_downloaded": False})
+        self.assertFalse((self.library.data / "index.db").exists())
+        self.build("--limit", "1")
+        after = self.status()
+        self.assertEqual((after["index"], after["indexed"], after["pending"], after["no_image"], after["model_downloaded"]),
+                         ("ok", 1, 1, 1, True))
+        self.assertGreater(after["index_bytes"], 0)
+
+    def test_query_ranks_by_similarity(self):
+        for name, image in {"east": b"1 0 0 0", "northeast": b"1 1 0 0", "north": b"0 1 0 0", "west": b"-1 0 0 0"}.items():
+            self.library.add(name, image)
+        self.build()
+        self.assertEqual(self.query("--text", "1 0.1 0 0"), ["east", "northeast", "north", "west"])
+        self.assertEqual(self.query("--like", "north", "--top", "2"), ["north", "northeast"])
+        self.assertEqual(self.query("--like", "icloud:west", "--top", "1"), ["west"])
+        _, [results] = self.run_worker("query", "--like", "east", "--json", "--top", "2")
+        self.assertEqual(results[0], {"source": "icloud", "id": "east", "score": 1.0})
+        self.assertAlmostEqual(results[1]["score"], 0.7071, places=3)
+
+    def test_an_id_with_a_colon_is_found_whole(self):
+        self.library.add("a:b", b"1 0 0 0")
+        self.build()
+        self.assertEqual(self.query("--like", "a:b"), ["a:b"])
+
+    def test_errors_have_their_own_codes(self):
+        self.library.add("p", b"1 0 0 0")
+        self.assertFails("index_missing", "query", "--json", "--text", "1 0 0 0")
+        self.build()
+        self.assertFails("not_indexed", "query", "--json", "--like", "unknown")
+        self.assertFails("usage", "query", "--json")
+        self.assertFails("usage", "build", "--json-progress", "--limit", "0")
+        (self.library.data / "models/fake").unlink()
+        self.assertFails("model_missing", "query", "--json", "--text", "1 0 0 0")
+        self.assertEqual(self.query("--like", "p"), ["p"])  # needs no model
+        self.library.catalog.rename(self.library.data / "elsewhere.db")
+        self.assertFails("catalog_unavailable", "build", "--json-progress")
+        self.assertFails("catalog_unavailable", "status", "--json")
+        self.assertFalse(self.library.catalog.exists())
+        self.assertEqual(len(set(chitra_index.EXIT.values())), len(chitra_index.EXIT))
+
+    def test_an_index_of_another_model_or_not_an_index_is_rebuilt(self):
+        self.library.add("p", b"1 0 0 0")
+        self.build()
+        for spoil in ("another model", "not a database"):
+            with self.subTest(spoil):
+                if spoil == "another model":
+                    self.model.revision = "2"
+                else:
+                    (self.library.data / "index.db").write_bytes(b"garbage" * 1000)
+                self.assertFails("index_mismatch", "query", "--json", "--like", "p")
+                self.assertEqual((self.status()["index"], self.status()["pending"]), ("mismatch", 1))
+                self.assertEqual(self.build()["indexed"], 1)
+                self.assertEqual(self.query("--like", "p"), ["p"])
+
+    def test_the_catalog_is_never_written(self):
+        self.library.add("p", b"1 0 0 0")
+        before = self.library.catalog.read_bytes()
+        self.build()
+        self.status()
+        self.assertEqual(self.library.catalog.read_bytes(), before)
+
+    def test_queries_work_during_a_build(self):
+        self.library.add("p", b"1 0 0 0")
+        self.build()
+        writer = sqlite3.connect(self.library.data / "index.db", isolation_level=None)
+        self.addCleanup(writer.close)
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("DELETE FROM embeddings")
+        self.assertEqual(self.query("--like", "p"), ["p"])
+
+    def test_gpu_runtime_pins_match_the_scripts_own(self):
+        block = re.search(r"^# /// script\n(.*?)^# ///$", WORKER.read_text(), re.M | re.S).group(1)
+        script = tomllib.loads(re.sub(r"^# ?", "", block, flags=re.M))
+        gpu = [dep.replace("-gpu[cuda,cudnn]", "") for dep in chitra_index.GPU_DEPENDENCIES]
+        self.assertEqual(gpu, script["dependencies"])
+        self.assertEqual(chitra_index.EXCLUDE_NEWER, script["tool"]["uv"]["exclude-newer"])
+
+
+if __name__ == "__main__":
+    unittest.main()

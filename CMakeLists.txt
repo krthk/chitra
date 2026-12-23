@@ -243,6 +243,10 @@ add_test(NAME chitra_demo_tests
   COMMAND ${chitra_demo_bus} "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_demo.py" -v)
 set_tests_properties(chitra_demo_tests PROPERTIES ENVIRONMENT "CHITRA_BINARY=$<TARGET_FILE:chitra>")
 
+# The image index worker with a stand-in model; tests/test_index_model.py needs the real one.
+add_test(NAME chitra_index_tests
+  COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_index.py" -v)
+
 add_test(NAME chitra_installer_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" "${CMAKE_SOURCE_DIR}/tests/test_install.py" -v)
 
@@ -264,3 +268,4 @@ install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION ${CMAKE_INSTALL_DATADIR
 install(FILES LICENSES/LGPL-3.0-only.txt LICENSES/GPL-3.0-only.txt
   DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/chitra)
 install(DIRECTORY "${CHITRA_DEMO_DIR}/" DESTINATION ${CMAKE_INSTALL_DATADIR}/chitra/demo)
+install(PROGRAMS share/index/chitra_index.py DESTINATION ${CMAKE_INSTALL_DATADIR}/chitra/index)
