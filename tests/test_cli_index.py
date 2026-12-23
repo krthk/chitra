@@ -347,7 +347,7 @@ class CliIndexTest(unittest.TestCase):
         run = self.run_cli("index")
         self.assertIn("Looking for faces in 1 photos on the GPU", run.stdout)
         self.assertIn("Found 1 faces in 1 photos", run.stdout)
-        self.assertRegex(self.run_cli("index", "status").stdout, r"Faces:     5 in \d+ photos, 0 waiting \(0 of them for a larger image\), 0 unreadable")
+        self.assertRegex(self.run_cli("index", "status").stdout, r"Faces:     5 in \d+ photos, 0 waiting \(0 of them for a larger image\), 0 without an image, 0 unreadable")
 
     def test_a_photo_with_only_a_preview_is_reported_as_waiting_for_a_larger_image(self):
         self.library.add("small", b"1 0 0 0\nface 1 0 0 0", tier="preview")
@@ -362,11 +362,24 @@ class CliIndexTest(unittest.TestCase):
     def test_nothing_is_promised_for_a_photo_without_any_image(self):
         self.library.add("nothing", None, media_kinds=1 << 7)  # a screenshot
         run = self.run_cli("index")
-        self.assertIn("1 have no image of any size on this computer", run.stdout)
+        self.assertIn("1 have no thumbnail or preview on this computer", run.stdout)
         status = self.run_cli("index", "status").stdout
         self.assertIn("No image:  1", status)
         for text in (run.stdout, status):
             self.assertNotRegex(text, r"--fetch|are left|once|yet|[1-9]\d* waiting")
+
+    def test_photos_a_stage_has_no_image_for_are_named_for_that_stage(self):
+        # Indexed from a preview that has since left the cache: the first count is 0, the stages' aren't.
+        stages = {"text": {"provider": None, "waiting": 0, "no_image": 2}, "faces": {"provider": None, "waiting": 0, "no_image": 3}}
+        done = {"event": "done", "indexed": 0, "removed": 0, "seconds": 1, "skipped_no_image": 0} | stages
+        run = self.run_cli("index", CHITRA_INDEX_WORKER=self.fake_worker(json.dumps(done), 0))
+        self.assertIn("2 that seem to hold text have no image on this computer to read", run.stdout)
+        self.assertIn("3 have no image on this computer to find faces in", run.stdout)
+        self.assertNotIn("no thumbnail or preview", run.stdout)
+        status = {"index": "ok", "indexed": 5, "pending": 0, "no_image": 0, "model": "m", "model_downloaded": True} | stages
+        text = self.run_cli("index", "status", CHITRA_INDEX_WORKER=self.fake_worker(json.dumps(status), 0)).stdout
+        self.assertRegex(text, r"Text: .* 2 without an image")
+        self.assertRegex(text, r"Faces: .* 3 without an image")
 
     def test_a_catalog_to_upgrade_is_refused_before_any_work(self):
         self.library.sql("PRAGMA user_version = 18")
@@ -401,7 +414,7 @@ class CliIndexTest(unittest.TestCase):
         run = self.run_cli("index")
         self.assertIn("Reading the text in 1 photos on the GPU", run.stdout)
         self.assertIn("Read the text in 1 photos", run.stdout)
-        self.assertIn("Text:      read in 1 (1 from a thumbnail only), 0 waiting (0 of them for a larger image), 7 unlikely to hold any",
+        self.assertIn("Text:      read in 1 (1 from a thumbnail only), 0 waiting (0 of them for a larger image), 0 without an image, 7 unlikely to hold any",
                       self.run_cli("index", "status").stdout)
 
     def test_fetch_is_offered_only_when_it_could_help(self):

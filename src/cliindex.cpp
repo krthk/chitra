@@ -205,7 +205,7 @@ public:
             if (e.value(QStringLiteral("failed")).toInteger() > 0)
                 line(QStringLiteral("%1 could not be read").arg(number(e, "failed")));
             if (e.value(QStringLiteral("skipped_no_image")).toInteger() > 0)
-                line(QStringLiteral("%1 have no image of any size on this computer, so there is nothing to look at")
+                line(QStringLiteral("%1 have no thumbnail or preview on this computer, so they can't be indexed")
                          .arg(number(e, "skipped_no_image")));
             if (e.value(QStringLiteral("pending")).toInteger() > 0)
                 line(QStringLiteral("%1 are left to index").arg(number(e, "pending")));
@@ -218,6 +218,9 @@ public:
                 line(QStringLiteral("The text in %1 could not be read").arg(number(text, "failed")));
             if (const qint64 left = readable(text); left > 0)
                 line(QStringLiteral("%1 are waiting to be read").arg(QLocale(QLocale::English).toString(left)));
+            if (text.value(QStringLiteral("no_image")).toInteger() > 0)
+                line(QStringLiteral("%1 that seem to hold text have no image on this computer to read")
+                         .arg(number(text, "no_image")));
             const QJsonObject faces = e.value(QStringLiteral("faces")).toObject();
             if (!faces.value(QStringLiteral("provider")).isNull() && !faces.isEmpty())
                 line(QStringLiteral("Found %1 faces in %2 photos in %3 s")
@@ -227,6 +230,8 @@ public:
                 line(QStringLiteral("%1 could not be looked at for faces").arg(number(faces, "failed")));
             if (const qint64 left = readable(faces); left > 0)
                 line(QStringLiteral("%1 are left to look at for faces").arg(QLocale(QLocale::English).toString(left)));
+            if (faces.value(QStringLiteral("no_image")).toInteger() > 0)
+                line(QStringLiteral("%1 have no image on this computer to find faces in").arg(number(faces, "no_image")));
         }
         std::fflush(stdout);
     }
@@ -318,16 +323,17 @@ void printStatus(const QJsonObject &s) {
                  QLocale(QLocale::English).formattedDataSize(s.value(QStringLiteral("index_bytes")).toInteger(), 0,
                                                             QLocale::DataSizeSIFormat)));
     out(QStringLiteral("To index:  %1").arg(number(s, "pending")));
-    out(QStringLiteral("No image:  %1 (nothing of them is on this computer to look at)").arg(number(s, "no_image")));
+    out(QStringLiteral("No image:  %1 (no thumbnail or preview of them is on this computer)").arg(number(s, "no_image")));
     const QJsonObject text = s.value(QStringLiteral("text")).toObject();
     out(QStringLiteral("Text:      read in %1 (%2 from a thumbnail only), %3 waiting (%4 of them for a larger image), "
-                       "%5 unlikely to hold any, %6 unreadable")
+                       "%5 without an image, %6 unlikely to hold any, %7 unreadable")
             .arg(number(text, "read"), number(text, "thumbnail_only"), number(text, "waiting"), number(text, "needs_larger"),
-                 number(text, "skipped"), number(text, "failed")));
+                 number(text, "no_image"), number(text, "skipped"), number(text, "failed")));
     const QJsonObject faces = s.value(QStringLiteral("faces")).toObject();
-    out(QStringLiteral("Faces:     %1 in %2 photos, %3 waiting (%4 of them for a larger image), %5 unreadable")
+    out(QStringLiteral("Faces:     %1 in %2 photos, %3 waiting (%4 of them for a larger image), %5 without an image, "
+                       "%6 unreadable")
             .arg(number(faces, "found"), number(faces, "read"), number(faces, "waiting"), number(faces, "needs_larger"),
-                 number(faces, "failed")));
+                 number(faces, "no_image"), number(faces, "failed")));
     out(QStringLiteral("Model:     %1, %2").arg(clean(s.value(QStringLiteral("model")).toString()),
             s.value(QStringLiteral("model_downloaded")).toBool() ? QStringLiteral("downloaded")
                                                                  : QStringLiteral("not downloaded (755 MB)")));
