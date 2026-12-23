@@ -1265,7 +1265,11 @@ class SyncDatabase:
                         for m in rows
                     ],
                 )
-            cur.execute("UPDATE albums SET members_pending = 0 WHERE source_id = ? AND album_id = ?",
+            # A photo Chitra added that this listing left out keeps the album marked, so the next
+            # pass reads it again and the listing can catch up.
+            cur.execute("UPDATE albums SET members_pending = EXISTS (SELECT 1 FROM album_assets aa"
+                        " WHERE aa.source_id = albums.source_id AND aa.album_id = albums.album_id"
+                        " AND aa.awaiting_listing = 1) WHERE source_id = ? AND album_id = ?",
                         (source_id, album_id))
             resolved_cover = self._refresh_one_album_summary_locked(
                 cur,
@@ -1332,10 +1336,11 @@ class SyncDatabase:
         return changed, covers
 
     def refresh_album_summaries(
-        self, source_id: str, album_ids: Iterable[str] | None = None
+        self, source_id: str, album_ids: Iterable[str] | None = None,
+        stopping: Callable[[], bool] | None = None,
     ) -> tuple[int, dict[str, str]]:
         """Recompute item_count and cover_asset_id for active non-folder albums, each in its own
-        short transaction. Returns how many changed, and every cover."""
+        short transaction, until ``stopping()``. Returns how many changed, and every cover."""
         covers: dict[str, str] = {}
         changed = 0
         if album_ids is None:
@@ -1348,6 +1353,8 @@ class SyncDatabase:
         else:
             targets = list(dict.fromkeys(a for a in album_ids if a))
         for alb_id in targets:
+            if stopping is not None and stopping():
+                break
             with self._write() as cur:
                 before = self._conn.total_changes
                 cov = self._refresh_one_album_summary_locked(cur, source_id, alb_id)

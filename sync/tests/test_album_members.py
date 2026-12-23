@@ -234,6 +234,34 @@ class AlbumMembersTests(unittest.TestCase):
             plan = [row[3] for row in db._conn.execute("EXPLAIN QUERY PLAN " + join)]
             self.assertTrue(any("SEARCH a " in step and "asset_id=?" in step for step in plan), plan)
 
+    def test_refreshing_albums_stops_between_albums(self) -> None:
+        self.sync()
+        self.srv.shutdown()
+        self.srv = None
+        db = SyncDatabase(self.tmp / "catalog.db")
+        self.addCleanup(db.close)
+        asked: list[int] = []
+        db.reset_txn_stats()
+        db.refresh_album_summaries("icloud", ALBUMS, lambda: asked.append(1) is None and len(asked) > 2)
+        self.assertEqual(db.txn_stats()["count"], 2)
+
+    def test_an_album_whose_listing_lacks_an_added_photo_is_read_again(self) -> None:
+        self.sync()
+        added = self.zone.asset_name(25)
+        self.srv.db.add_album_member("AL1", added)  # as an upload into the album does
+        with patch.object(S, "_records_gone", side_effect=lambda _lib, _zone, names: dict.fromkeys(names, False)):
+            self.zone.add_to_album("AL1", [22])
+            self.assertEqual(self.sync(), ["AL1"])
+            self.assertIn(added, self.stored()["AL1"])
+            # The listing still lacks it: an unrelated change brings AL1 back too.
+            self.zone.add_to_album("AL3", [23])
+            self.assertEqual(self.sync(), ["AL1", "AL3"])
+            self.zone.add_to_album("AL1", [25])  # now the listing has it
+            self.assertEqual(self.sync(), ["AL1"])
+            self.zone.add_to_album("AL3", [24])
+            self.assertEqual(self.sync(), ["AL3"])
+        self.assertEqual(self.stored(), self.remote())
+
     def test_a_stale_token_reads_every_album_again(self) -> None:
         self.sync()
         self.zone.remove_from_album("AL1", [0])  # no delta will report it

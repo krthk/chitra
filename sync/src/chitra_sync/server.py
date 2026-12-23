@@ -3529,7 +3529,7 @@ class SyncServer:
             self._emit_sync_progress(zone_name, idx + 1, len(albums_to_populate), "albums")
 
         if unchanged and not self._sync_stopping():  # a cover may have been deleted since
-            changed += self.db.refresh_album_summaries("icloud", unchanged)[0]
+            changed += self.db.refresh_album_summaries("icloud", unchanged, self._sync_stopping)[0]
         if changed > 0:
             self._emit({"event": "albums_updated"})
         if cover_ids:
