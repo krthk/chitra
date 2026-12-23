@@ -337,6 +337,7 @@ $ chitra people --photos
 - **The name is one `chitra people` lists**, whole, in any case. Name someone in Apple Photos on your
   phone or Mac, let Chitra sync, and they can be searched for at once. If two people have the same
   name, you get both.
+- **Photos with several people together**: give `--person` once for each.
 - **Surest first**, or in the order of `--text` or `--like`. All filters and `--ocr` work too. `person`
   in the JSON says how alike the face is, up to 1.
 - **It is a guess.** Chitra compares faces with the few reference pictures iCloud keeps, so this isn't the

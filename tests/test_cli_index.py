@@ -282,6 +282,7 @@ class CliIndexTest(unittest.TestCase):
         self.assertAlmostEqual(result["assets"][0]["person"], 1, places=3)
         self.assertNotIn("score", result["assets"][0])
         self.assertEqual(self.ids("--person", "Bo"), ["sure"])
+        self.assertEqual(self.ids("--person", "Bo", "--person", "Ana D\u00edaz"), ["sure"])  # both of them
         self.assertEqual(self.ids("--person", "Ana D\u00edaz", "--favorite"), ["sure"])
         self.assertEqual(self.ids("--person", "Ana D\u00edaz", "--from", "2024-01-01"), ["likely"])
         self.assertEqual(self.ids("--person", "Ana D\u00edaz", "--limit", "1", "--offset", "1"), ["likely"])
@@ -476,6 +477,10 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual(capped(5000), (1, True, False))
         self.assertEqual(capped(5000, "--favorite"), (1, False, False))  # filters ask for more
         self.assertEqual(capped(50000, "--favorite"), (1, True, True))
+        # The worker itself keeps to the days: nothing was left out by filtering its list.
+        self.assertEqual(capped(50000, "--from", "2020-01-01", "--to", "2024-12-31"), (1, True, False))
+        self.assertEqual((self.root / "argv").read_text().split("\n")[:4],
+                         ["query", "--text=x", "--from=2020-01-01", "--to=2024-12-31"])
         self.assertEqual(capped(5000, "--min-score", "0.25"), (1, True, False))
         # Nothing below the list could still reach the score.
         run = self.fake_worker(json.dumps([{"source": "icloud", "id": "best", "score": 0.5}]
@@ -573,7 +578,7 @@ class CliIndexTest(unittest.TestCase):
     def test_mistakes(self):
         for args in (["index", "stray"], ["index", "status", "--cpu"], ["index", "--limit", "0"], ["index", "build", "x"],
                      ["search", "--text", " "], ["search", "--like", ""], ["search", "--text", "a", "--like", "best"],
-                     ["search", "--person", " "], ["stats", "--by", "kind", "--person", "Ana"], ["people", "--person", "Ana"],
+                     ["search", "--person", " "], ["search", "--person", "", "--person", "Ana"], ["stats", "--by", "kind", "--person", "Ana"], ["people", "--person", "Ana"],
                      ["search", "--min-score", "0.1"], ["search", "--ocr", "x", "--min-score", "0.1"], ["search", "--ocr", '"- *'],
                      ["search", "--ocr", ""], ["stats", "--by", "kind", "--ocr", "a"], ["search", "--text", "a", "--min-score", "nan"],
                      ["stats", "--by", "kind", "--text", "a"]):

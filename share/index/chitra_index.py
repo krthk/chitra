@@ -40,11 +40,12 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, suppress
 import ctypes
 from dataclasses import dataclass
+from datetime import date
 import fcntl
 import hashlib
 import heapq
 from functools import partial
-from itertools import batched, islice
+from itertools import batched, chain, islice
 import json
 import os
 from pathlib import Path
@@ -667,6 +668,21 @@ def live_photos(catalog: Path) -> list[Photo]:
     try:
         with closing(sqlite3.connect(f"{catalog.resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as db:
             return [photo(*row) for row in db.execute(sql, (SOURCE,))]
+    except sqlite3.Error as error:
+        raise IndexFailure("catalog_unavailable", f"Can't read {catalog}: {error}") from error
+
+
+def photos_between(catalog: Path, first: int | None, last: int | None) -> set[tuple[str, str]]:
+    """The visible photos taken from the first to the last of these local days (yyyymmdd; None: open-ended)."""
+    where, values = "", [SOURCE]
+    if first is not None:
+        where, values = where + " AND local_day >= ?", [*values, first]
+    if last is not None:
+        where, values = where + " AND local_day > 0 AND local_day <= ?", [*values, last]  # 0: no date
+    try:
+        with closing(sqlite3.connect(f"{catalog.resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as db:
+            return {*db.execute("SELECT source_id, asset_id FROM assets "
+                                f"WHERE source_id = ? AND is_deleted = 0 AND is_hidden = 0{where}", values)}
     except sqlite3.Error as error:
         raise IndexFailure("catalog_unavailable", f"Can't read {catalog}: {error}") from error
 
@@ -1406,22 +1422,37 @@ def query(args: argparse.Namespace, model, faces) -> list[dict]:
             wanted = model.embed_texts(models, [args.text])[0]
         if args.person is not None:
             named = {person: who for person, who in stored_people(args.data_dir / "catalog.db").items() if who[0]}
-            wanted_people = [person for person, (name, _) in named.items() if same_name(name) == same_name(args.person)]
-            if not wanted_people:
-                raise IndexFailure("unknown_person", f"iCloud Photos has no person named {args.person}")
+            # Per --person, everyone who goes by one of its names.
+            wanted_people = [[person for person, (name, _) in named.items() if same_name(name) in {*map(same_name, names)}]
+                             for names in args.person]
+            for names, people_of_name in zip(args.person, wanted_people):
+                if not people_of_name:
+                    raise IndexFailure("unknown_person", f"iCloud Photos has no person named {' or '.join(names)}")
+        between = None
+        if args.first is not None or args.last is not None:
+            between = photos_between(args.data_dir / "catalog.db", args.first, args.last)
         db.execute("BEGIN")  # one snapshot: a build may replace or remove rows meanwhile
         found: dict[tuple[str, str], dict] | None = None  # the photos that may be returned; None: any
         if args.person is not None:
             least = faces.threshold if args.min_person is None else args.min_person
-            theirs = photos_of_people(db, args, faces, named, wanted_people, least).values()  # more than one of a name
-            if not theirs:
-                raise IndexFailure("no_face_crops", f"There is no usable reference picture of {args.person} on this computer yet")
-            scores = {photo: max(own.get(photo, -2) for own in theirs) for photo in set().union(*theirs)}
+            photos = photos_of_people(db, args, faces, named, {*chain(*wanted_people)}, least)
+            groups = []
+            for names, people_of_name in zip(args.person, wanted_people):
+                theirs = [photos[person] for person in people_of_name if person in photos]
+                if not theirs:
+                    raise IndexFailure("no_face_crops", f"There is no usable reference picture of {' or '.join(names)} "
+                                                        "on this computer yet")
+                groups.append({photo: max(own.get(photo, -2) for own in theirs) for photo in set().union(*theirs)})
+            # All of them are in it: as sure as the least sure one.
+            scores = {photo: min(group[photo] for group in groups) for photo in set.intersection(*map(set, groups))}
             found = {photo: {"person": round(scores[photo], 6)} for photo in sorted(scores, key=lambda p: (-scores[p], p))}
         if match:
             need_ocr(db)
             texts = ocr_matches(db, match)
             found = texts if found is None else {photo: more | texts[photo] for photo, more in found.items() if photo in texts}
+        if between is not None:
+            found = {photo: {} for photo in between} if found is None else {
+                photo: more for photo, more in found.items() if photo in between}
         if args.text is None and args.like is None:
             return [{"source": source, "id": asset, **more} for (source, asset), more in found.items()][:args.top]
         if args.text is None:
@@ -1534,6 +1565,16 @@ def positive(value: str) -> int:
     return number
 
 
+def local_day(value: str) -> int:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise argparse.ArgumentTypeError(f"{value} is not a date like 2024-06-30")
+    try:
+        date.fromisoformat(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"{value}: {error}") from error
+    return int(value.replace("-", ""))
+
+
 def parse(argv: list[str]) -> argparse.Namespace:
     class Parser(argparse.ArgumentParser):
         def error(self, message: str):
@@ -1563,7 +1604,11 @@ def parse(argv: list[str]) -> argparse.Namespace:
     what.add_argument("--text")
     what.add_argument("--like", metavar="[SOURCE:]ID")
     command.add_argument("--ocr", metavar="WORDS", help="only photos with these words in them")
-    command.add_argument("--person", metavar="NAME", help="only photos of the people iCloud Photos has under this name")
+    command.add_argument("--person", action="append", nargs="+", metavar="NAME",
+                         help="only photos of the people iCloud Photos has under this name, or under any of these "
+                              "(repeated: only photos that all of them are in)")
+    command.add_argument("--from", dest="first", type=local_day, metavar="YYYY-MM-DD", help="only photos taken on this day or later")
+    command.add_argument("--to", dest="last", type=local_day, metavar="YYYY-MM-DD", help="only photos taken on this day or earlier")
     command.add_argument("--min-person", type=float, metavar="SCORE",
                          help="how alike a face must be, besides being most like theirs (default: 0.42)")
     command.add_argument("--top", type=positive, help="default: 20, or all without --text or --like")

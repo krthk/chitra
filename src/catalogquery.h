@@ -66,6 +66,22 @@ struct Ranking {
     QString withoutId; // the photo others were compared with; empty: none
 };
 
+// The photos in a ranking that the filters allow, in the ranking's order (or by date).
+struct Matches {
+    struct Match {
+        qint64 rowid = 0; // in assets, only for as long as the read it came from
+        QString source;
+        QString id;
+        std::optional<double> score;
+        std::optional<QString> ocr;
+        std::optional<double> person;
+    };
+    QVector<Match> photos; // all of them, or the page that was asked for
+    qsizetype total = 0;   // how many matched
+    bool capped = false;   // photos ranked below the list could match too
+    QJsonObject area;    // what place or near turned out to mean
+};
+
 enum class StatsBy { Camera, Lens, Year, Kind, Country };
 
 // "photo", or a media kind by its singular name or its view key ("panorama"/"panoramas").
@@ -98,6 +114,8 @@ public:
     QJsonObject search(const Filters &filters, const Page &page, QString *error);
     // Among the photos in the ranking, with their "score", "ocr" and "person".
     QJsonObject search(const Filters &filters, const Page &page, const Ranking &ranking, QString *error);
+    // All of them, without reading more about each photo.
+    Matches match(const Filters &filters, const Ranking &ranking, QString *error);
     QJsonObject stats(StatsBy by, const Filters &filters, QString *error);
     QJsonArray albums(QString *error);
     // {"people": [...]}: the people iCloud names, or with `unnamed` everyone, by name. One
@@ -113,6 +131,8 @@ private:
     struct Scope;
     // ranked: over the CTE `ranked` (source_id, asset_id) instead of the whole library.
     bool resolve(const Filters &filters, Scope *scope, QString *error, bool ranked = false);
+    // With a page, only its photos are kept; the others are counted.
+    Matches matchInRead(const Filters &filters, const Ranking &ranking, QString *error, const Page *page = nullptr);
     bool listAlbums(QVector<AlbumInfo> *albums, QString *error);
     bool resolvePlace(const QString &name, std::optional<LatLon> *center, int *region, QJsonObject *area);
     Basemap &basemap();
