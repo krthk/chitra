@@ -16,6 +16,10 @@
 
 namespace chitra {
 
+// What the app answers to a download request that can't arrive now, or no longer can.
+inline constexpr QLatin1StringView kOfflineAnswer{"Chitra is offline or signed out of iCloud"};
+inline constexpr QLatin1StringView kWentOfflineAnswer{"Chitra went offline or signed out of iCloud"};
+
 class SingleInstance : public QObject {
     Q_OBJECT
 public:
@@ -44,7 +48,8 @@ public:
     // Whether an instance for this catalog holds the name. Never starts one.
     static bool isRunning();
 
-    // Asks the running instance to download one photo into the cache, for `chitra export`.
+    // Asks the running instance to download one photo into the cache, for `chitra export`
+    // and `chitra index --fetch`.
     // The reply comes when that has ended: an empty string, or why it failed. Never starts
     // an instance.
     static QDBusPendingCall requestDownload(const QString &sourceId, const QString &assetId, const QString &tier);

@@ -14,7 +14,7 @@
 """Chitra's local image index (#435, #445): find photos by description, by likeness or by the
 text in them.
 
-    uv run --script chitra_index.py build  [--json-progress] [--limit N] [--batch B] [--cpu]
+    uv run --script chitra_index.py build  [--json-progress] [--limit N] [--batch B] [--cpu] [--larger-only]
     uv run --script chitra_index.py status [--json]
     uv run --script chitra_index.py query  [--text TEXT | --like [SOURCE:]ID] [--ocr WORDS] [--top N] [--json]
     uv run --script chitra_index.py text   (ID... | --thumbnail-only) [--json]
@@ -57,6 +57,8 @@ import urllib.request
 FORMAT_VERSION = 1
 SOURCE = "icloud"
 SCREENSHOT = 1 << 7  # its bit in assets.media_kinds
+# Originals to read text from. Not HEIC, which Pillow can't open, nor RAW: of a DNG it opens a tiny preview.
+READABLE_ORIGINALS = (".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".gif", ".bmp")
 
 # The script's own dependencies are the CPU runtime (380 MB installed). With a usable NVIDIA
 # GPU, `build` restarts itself on this set instead (2.4 GB, mostly CUDA libraries), so nobody
@@ -416,6 +418,19 @@ def restart_on_gpu_runtime(argv: list[str], report: Callable[[dict], None]) -> N
 
 # --- the catalog (read only) -----------------------------------------------------------------
 
+class ImageFile(namedtuple("ImageFile", "rendition key path")):
+    """An image to read text from. rendition: medium, original or thumb. key: what the first two are
+    cached under, to tell when the photo has another one."""
+
+    def fingerprint(self) -> str | None:
+        """Differs once the file is downloaded again. None when it has left the cache."""
+        try:
+            info = os.stat(self.path)
+        except OSError:
+            return None
+        return f"{self.key}|{info.st_size}|{info.st_mtime_ns}"
+
+
 @dataclass(frozen=True, slots=True)
 class Photo:
     source_id: str
@@ -425,8 +440,8 @@ class Photo:
     # Where its images may be, best first, relative to the cache.
     thumbs: tuple[str, ...]
     previews: tuple[str, ...]
-    mediums: tuple[tuple[str, str], ...]  # with their cache keys
-    medium_keys: tuple[str, ...]  # the cache keys its medium size may have now
+    larger: tuple[ImageFile, ...]
+    larger_keys: tuple[str, ...]  # the keys those may have now, cached or not
 
     @property
     def id(self) -> tuple[str, str]:
@@ -436,9 +451,14 @@ class Photo:
 def live_photos(catalog: Path) -> list[Photo]:
     """Every photo and video the index may hold, newest first. Cache keys as in CacheManager::lookupKeys."""
     sql = """
-        SELECT a.source_id, a.asset_id, a.key, a.media_kinds, a.edited_checksum, a.composite, t.rel_path, c.rel_path, p.rel_path, d.rel_path, e.rel_path
-        FROM (SELECT a.source_id, a.asset_id, a.capture_epoch_ms, a.media_kinds, a.edited_checksum, a.source_id || '|' || a.asset_id AS composite,
-                     COALESCE(NULLIF(m.thumb_checksum, ''), a.source_id || '|' || a.asset_id) AS key
+        SELECT a.source_id, a.asset_id, a.key, a.media_kinds, a.edited_checksum, a.composite, a.original,
+               t.rel_path, c.rel_path, p.rel_path, d.rel_path, e.rel_path, o.rel_path, q.rel_path
+        FROM (SELECT a.source_id, a.asset_id, a.capture_epoch_ms, a.media_kinds, a.edited_checksum,
+                     a.source_id || '|' || a.asset_id AS composite,
+                     COALESCE(NULLIF(m.thumb_checksum, ''), a.source_id || '|' || a.asset_id) AS key,
+                     -- The app, too, shows a cached original when there is no medium. NULL: not this photo's.
+                     CASE WHEN a.has_adjustments = 0 AND COALESCE(m.item_type, 'image') != 'video'
+                          THEN COALESCE(m.original_checksum, '') END AS original
               FROM assets a
               LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
               WHERE a.source_id = ? AND a.is_deleted = 0 AND a.is_hidden = 0) a
@@ -447,15 +467,22 @@ def live_photos(catalog: Path) -> list[Photo]:
         LEFT JOIN cache_entries p ON p.cache_key = a.key AND p.tier = 'preview'
         LEFT JOIN cache_entries d ON d.cache_key = a.edited_checksum AND d.tier = 'display'
         LEFT JOIN cache_entries e ON e.cache_key = a.composite AND e.tier = 'display'
+        LEFT JOIN cache_entries o ON o.cache_key = a.original AND o.tier = 'original'
+        LEFT JOIN cache_entries q ON q.cache_key = a.composite AND q.tier = 'original' AND a.original IS NOT NULL
         ORDER BY a.capture_epoch_ms DESC"""
+
+    def photo(source, asset, key, kinds, edited, composite, original, thumb, own_thumb, preview,
+              medium, own_medium, original_file, own_original) -> Photo:
+        larger = [("medium", edited, medium), ("medium", composite, own_medium)]
+        if original is not None:
+            larger += [("original", original and f"original:{original}", original_file),
+                       ("original", f"original:{composite}", own_original)]
+        return Photo(source, asset, key_hash(key), bool(kinds & SCREENSHOT), some(thumb, own_thumb), some(preview),
+                     tuple(ImageFile(*file) for file in larger if file[2]), some(*(key for _, key, _ in larger)))
+
     try:
         with closing(sqlite3.connect(f"{catalog.resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as db:
-            return [Photo(source, asset, key_hash(key), bool(kinds & SCREENSHOT),
-                          some(thumb, own_thumb), some(preview),
-                          tuple((k, rel) for k, rel in ((edited, medium), (composite, own_medium)) if rel),
-                          some(edited, composite))
-                    for source, asset, key, kinds, edited, composite, thumb, own_thumb, preview, medium, own_medium
-                    in db.execute(sql, (SOURCE,))]
+            return [photo(*row) for row in db.execute(sql, (SOURCE,))]
     except sqlite3.Error as error:
         raise IndexFailure("catalog_unavailable", f"Can't read {catalog}: {error}") from error
 
@@ -475,28 +502,24 @@ def cached_image(cache: Path, paths: tuple[str, ...]) -> str | None:
     return None
 
 
-class ImageFile(namedtuple("ImageFile", "rendition key path")):
-    """A cached image to read text from: rendition medium or thumb, and a medium's cache key."""
-
-    def fingerprint(self) -> str:
-        """Differs once the file is downloaded again."""
-        info = os.stat(self.path)
-        return f"{self.key}|{info.st_size}|{info.st_mtime_ns}"
-
-
-def cached_medium(cache: Path, photo: Photo) -> ImageFile | None:
-    for key, rel in photo.mediums:
-        if path := cached_image(cache, (rel,)):
-            return ImageFile("medium", key, path)
-    return None
+def larger_images(cache: Path, photo: Photo) -> list[ImageFile]:
+    """What is cached of its medium size and, unless it was edited, its original; best first."""
+    files = []
+    for file in photo.larger:
+        if file.rendition == "original" and not file.path.lower().endswith(READABLE_ORIGINALS):
+            continue
+        if path := cached_image(cache, (file.path,)):
+            files.append(file._replace(path=path))
+    return files
 
 
 # --- the index -------------------------------------------------------------------------------
 
 # Text in photos (#445): what was decided for each photo, and what was read, by ocr.id.
 # state: read, skipped (unlikely to hold text), failed (no readable image) or waiting (to be read).
-# rendition: what it was read from, medium or thumb; medium_key is that medium's cache key.
-# bad_medium: the fingerprint of a medium that couldn't be decoded, so that it isn't tried again.
+# rendition: what it was read from: medium, original or thumb. medium_key is the ImageFile.key of the first two.
+# bad_medium: the fingerprints, one a line, of those (originals too) that couldn't be decoded, so that they
+# aren't tried again.
 OCR_TABLE = """CREATE TABLE ocr (id INTEGER PRIMARY KEY, source_id TEXT NOT NULL, asset_id TEXT NOT NULL,
     state TEXT NOT NULL, image_key INTEGER NOT NULL, rule TEXT NOT NULL, model TEXT, rendition TEXT, medium_key TEXT,
     width INTEGER, height INTEGER, bad_medium TEXT, UNIQUE (source_id, asset_id))"""
@@ -570,12 +593,19 @@ def ocr_rows(db: sqlite3.Connection) -> dict[tuple[str, str], OcrRow]:
 
 def outdated(row: OcrRow, photo: Photo) -> bool:
     """The photo was edited since: what is known about its text is about another picture."""
-    return row.image_key != photo.image_key or bool(row.medium_key and row.medium_key not in photo.medium_keys)
+    return row.image_key != photo.image_key or bool(row.medium_key and row.medium_key not in photo.larger_keys)
 
 
 def undecided(row: OcrRow | None, photo: Photo, rule: str) -> bool:
     """Whether to read it is still to be decided. iCloud's word that it is a screenshot can come later."""
     return row is None or row.rule != rule or (row.state == "skipped" and photo.screenshot)
+
+
+def improvable(row: OcrRow) -> bool:
+    """Read from a thumbnail only, and a medium size may do better: none was tried in vain. (An
+    original may have been: that says nothing about the medium.)"""
+    return row.state == "read" and row.rendition == "thumb" \
+        and all(bad.startswith("original:") for bad in (row.bad_medium or "").splitlines())
 
 
 def has_ocr(db: sqlite3.Connection) -> bool:
@@ -652,7 +682,7 @@ def build(args: argparse.Namespace, model, ocr, argv: list[str], report: Callabl
             db.executemany("DELETE FROM ocr WHERE id = ?", forget)
 
         todo, skipped = [], 0
-        for photo in photos:
+        for photo in () if args.larger_only else photos:
             if known.get(photo.id) != photo.image_key:
                 if path := cached_image(args.cache_dir, photo.thumbs + photo.previews):
                     todo.append((photo, path))
@@ -660,7 +690,7 @@ def build(args: argparse.Namespace, model, ocr, argv: list[str], report: Callabl
                     skipped += 1
         del known, texts
 
-        if not model.downloaded(models):
+        if not args.larger_only and not model.downloaded(models):
             model.download(models, report)
         use_gpu = not args.cpu and gpu_problem() is None
 
@@ -726,18 +756,25 @@ def decoded(load: Callable, items: Iterable[tuple], ahead: int) -> Iterator[tupl
 
 def read_text(db: sqlite3.Connection, model, models: Path, ocr, photos: list[Photo], args: argparse.Namespace,
               may_use_gpu: Callable[[], bool], report: Callable[[dict], None]) -> dict:
-    choose_for_text(db, model, models, photos)
+    if not args.larger_only:
+        choose_for_text(db, model, models, photos)
     todo, rows = [], ocr_rows(db)
     for photo in photos:
         row = rows.get(photo.id)
         if row is None or row.state == "skipped":
             continue
-        files = []
-        medium = cached_medium(args.cache_dir, photo)
+        if args.larger_only and row.rendition != "thumb":
+            continue
         again = row.state == "waiting" or (row.state == "read" and row.model != ocr.name)
-        # Not again when only the medium size it was read from has left the cache since.
-        if medium and (again or medium.key != row.medium_key) and medium.fingerprint() != row.bad_medium:
-            files.append(medium)
+        bad = (row.bad_medium or "").split("\n")
+        # Of the kind it was read from, only a file that comes before that one is better, also when that one has
+        # left the cache since. An original is as good as a medium.
+        better = photo.larger_keys
+        if not again and row.medium_key in better:
+            better = better[:better.index(row.medium_key)]
+        files = [file for file in larger_images(args.cache_dir, photo)
+                 if (again or row.rendition in (None, "thumb") or (row.rendition == file.rendition and file.key in better))
+                 and (fingerprint := file.fingerprint()) and fingerprint not in bad]
         if again and (path := cached_image(args.cache_dir, photo.thumbs)):  # a preview is too small
             files.append(ImageFile("thumb", None, path))
         if files:
@@ -751,14 +788,14 @@ def read_text(db: sqlite3.Connection, model, models: Path, ocr, photos: list[Pho
         report({"event": "start", "stage": "text", "total": len(todo), "provider": session.provider})
         started = time.monotonic()
         # Decoding is much quicker than reading, so two at hand are enough.
-        for (row, _), (file, image, bad_medium, damaged) in decoded(partial(first_readable, session.model.load), todo, 2):
+        for (row, _), (file, image, bad, damaged) in decoded(partial(first_readable, session.model.load), todo, 2):
             lines = None
             if file:
                 with suppress(ReadFailed):  # left as it is, for the next build
                     lines = session.run("read", image)
             with db:
-                if bad_medium:
-                    db.execute("UPDATE ocr SET bad_medium = ? WHERE id = ?", (bad_medium, row.id))
+                if bad:
+                    db.execute("UPDATE ocr SET bad_medium = ? WHERE id = ?", ("\n".join(filter(None, [row.bad_medium, *bad])), row.id))
                 if lines is not None:
                     db.execute("UPDATE ocr SET state = 'read', model = ?, rendition = ?, medium_key = ?, width = ?, "
                                "height = ? WHERE id = ?",
@@ -770,25 +807,27 @@ def read_text(db: sqlite3.Connection, model, models: Path, ocr, photos: list[Pho
             counts["failed" if lines is None else "read"] += 1
             provider = session.provider
             report(progress("text", counts.total(), len(todo), started, provider))
-    states = dict(db.execute("SELECT state, COUNT(*) FROM ocr GROUP BY state"))
-    return {"read": counts["read"], "failed": counts["failed"], "skipped": states.get("skipped", 0),
-            "waiting": states.get("waiting", 0), "provider": provider, "seconds": round(time.monotonic() - started, 1)}
+    rows = ocr_rows(db).values()
+    states = Counter(row.state for row in rows)
+    return {"read": counts["read"], "failed": counts["failed"], "skipped": states["skipped"],
+            "waiting": states["waiting"], "thumbnail_only": sum(map(improvable, rows)), "provider": provider, "seconds": round(time.monotonic() - started, 1)}
 
 
-def first_readable(load: Callable, files: list[ImageFile]) -> tuple[ImageFile | None, object, str | None, bool]:
-    """The first file that can be decoded and its image, the fingerprint of a medium that can't,
+def first_readable(load: Callable, files: list[ImageFile]) -> tuple[ImageFile | None, object, list[str], bool]:
+    """The first file that can be decoded and its image, the fingerprints of larger ones that can't,
     and whether every file is damaged."""
-    bad_medium = None
+    bad, damaged = [], True
     for file in files:
         try:
-            return file, load(file.path), bad_medium, False
+            return file, load(file.path), bad, False
+        except FileNotFoundError:  # it left the cache just now: as if it had never been there
+            damaged = False
         except Exception as error:
-            if isinstance(error, MemoryError) or getattr(error, "errno", None):  # e.g. it left the cache just now
-                return None, None, bad_medium, False
-            if file.rendition == "medium":
-                with suppress(OSError):
-                    bad_medium = file.fingerprint()
-    return None, None, bad_medium, True
+            if isinstance(error, MemoryError) or getattr(error, "errno", None):
+                return None, None, bad, False
+            if file.rendition != "thumb" and (fingerprint := file.fingerprint()):
+                bad.append(fingerprint)
+    return None, None, bad, damaged
 
 
 def text_rule(model) -> str:
@@ -848,7 +887,7 @@ def status(args: argparse.Namespace, model, ocr) -> dict:
         if not undecided(row, photo, rule) and not outdated(row, photo) and row.state != "waiting" \
                 and (row.state != "read" or row.model == ocr.name):
             text[row.state] += 1
-            text["thumbnail_only"] += (row.state, row.rendition) == ("read", "thumb")
+            text["thumbnail_only"] += improvable(row)
         else:
             text["waiting"] += 1
     problem = gpu_problem()
@@ -917,9 +956,11 @@ def text(args: argparse.Namespace, model) -> list[dict]:
         db.execute("BEGIN")
         need_ocr(db)
         if args.thumbnail_only:
-            return [dict(zip(("source", "id", "width", "height"), row)) for row in
-                    db.execute("SELECT source_id, asset_id, width, height FROM ocr "
-                               "WHERE state = 'read' AND rendition = 'thumb' ORDER BY id")]
+            sizes = {row_id: size for row_id, *size in db.execute("SELECT id, width, height FROM ocr")}
+            rows = ocr_rows(db)
+            return [dict(zip(("source", "id", "width", "height"), (*photo.id, *sizes[row.id])))
+                    for photo in live_photos(args.data_dir / "catalog.db")
+                    if (row := rows.get(photo.id)) and improvable(row) and not outdated(row, photo)]
         results = []
         for wanted in args.ids:
             source, _, asset = wanted.partition(":")
@@ -999,6 +1040,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
     command = commands.add_parser("build", parents=[common], help="index photos that aren't yet")
     command.add_argument("--limit", type=positive, help="index at most this many, newest first")
     command.add_argument("--batch", type=positive, help="photos per batch (default: 16 on a GPU, 8 on the CPU)")
+    command.add_argument("--larger-only", action="store_true",
+                         help="only read text again where a larger image is cached now, and index nothing new")
     command.add_argument("--cpu", action="store_true", help="don't use the GPU")
     command.add_argument("--json-progress", dest="json", action="store_true")
     command = commands.add_parser("status", parents=[common], help="what is indexed")
@@ -1013,7 +1056,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     command = commands.add_parser("text", parents=[common], help="the text read in photos")
     what = command.add_mutually_exclusive_group(required=True)
     what.add_argument("ids", nargs="*", metavar="[SOURCE:]ID", default=[])
-    what.add_argument("--thumbnail-only", action="store_true", help="list photos that a larger image could improve")
+    what.add_argument("--thumbnail-only", action="store_true", help="list photos that a larger image could improve, newest first")
     command.add_argument("--json", action="store_true")
     return parser.parse_args(argv)
 

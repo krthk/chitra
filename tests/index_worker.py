@@ -142,8 +142,8 @@ class Library:
         if image is not None:
             self.cache_image(key or checksum or f"{source}|{asset}", tier, image)
 
-    def cache_image(self, key: str, tier: str, image: bytes) -> None:
-        rel = f"{tier}s/{chitra_index.key_hash(key)}.jpg"
+    def cache_image(self, key: str, tier: str, image: bytes, suffix=".jpg") -> None:
+        rel = f"{tier}s/{chitra_index.key_hash(key)}{suffix}"
         path = self.cache / rel
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(image)

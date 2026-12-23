@@ -7,6 +7,10 @@
 #include <QByteArray>
 #include <QStringList>
 
+#include <functional>
+
+#include "catalogquery.h"
+
 namespace cli {
 
 bool isCatalogCommand(const QString &command);
@@ -21,6 +25,15 @@ int runIndex(const QStringList &args); // returns the worker's exit code when it
 // What the image index answers, as JSON: the worker's `query` or `text` command with its
 // arguments. Empty when it can't answer, with the reason in *error.
 QByteArray askIndex(const QStringList &arguments, QString *error);
+
+// Has the running app download `wanted` into its cache, a few at a time, and calls `ended` as each
+// one ends: with an empty error, or why it failed. Do what needs the file there and then, before
+// the cache limit can remove it. Gives up when nothing has ended for `timeoutSec`, or when
+// `ended` returns false or `stopFd` (if any) becomes readable; then `ended` isn't called again.
+enum class Downloads { Ended, TimedOut, Stopped };
+Downloads downloadFiles(const QVector<chitra::query::CachedFile> &wanted, chitra::CacheTier tier, int timeoutSec,
+                        const std::function<bool(const chitra::query::CachedFile &, const QString &error)> &ended,
+                        int stopFd = -1);
 
 // runCatalogCommand() with what it printed and said collected instead, for `chitra mcp`.
 struct Captured {

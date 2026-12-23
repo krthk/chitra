@@ -257,6 +257,7 @@ this computer**, and Chitra never starts indexing by itself.
 | Command | What it does |
 |---|---|
 | `chitra index` | Indexes the photos that aren't yet, newest first, drops hidden and deleted ones, then [reads text](#search-by-the-text-in-photos). Run it again after new photos arrive. `--limit <n>` stops each of the two after that many, `--cpu` leaves the GPU alone |
+| `chitra index --fetch` | The same, then has the running Chitra app download [larger images for small print](#search-by-the-text-in-photos), at most 500 in one run (`--fetch-limit <n>`, up to 5,000) |
 | `chitra index status` | Shows how many are indexed and left, how many had their text read, and whether it would use the GPU or the CPU |
 
 It works from the thumbnails Chitra has already downloaded, and a video counts as its still
@@ -277,7 +278,7 @@ takes about 1.7 kB per photo.
 
 With `--json`, `search` adds `"order": "content"`, `total_capped` and each photo's `score`;
 `chitra index --json` prints one JSON object per line as it goes. `chitra index` exits with
-0 when done, 1 when it can't start, 130 when stopped, and otherwise with
+0 when done (also when `--fetch` could download nothing), 1 when it can't start, 130 when stopped, and otherwise with
 [the worker's code](architecture.md#image-index-435-445).
 
 ### Search by the text in photos
@@ -301,8 +302,13 @@ $ chitra info AbC123 --ocr
 - **Not every photo is read**: only screenshots and photos that look like they hold text. A few
   words in the background of an ordinary photo are often missed.
 - **Small print needs the medium size.** Chitra reads the medium-sized image if you have opened
-  the photo, and its thumbnail otherwise, where letters lower than about a hundredth of the
-  picture blur. After you open more photos, `chitra index` reads those again.
+  the photo (or a cached original), and its thumbnail otherwise, where letters lower than about
+  a hundredth of the picture blur. After you open more photos, `chitra index` reads those again.
+- **`chitra index --fetch` gets the medium sizes for you**, newest first, only for photos that
+  hold text and were read from a thumbnail. The Chitra app downloads them, so it must be running
+  and signed in; if it isn't, the index is still built. They go into Chitra's cache like photos
+  you open, so when the cache is full they push out the ones you opened longest ago. Run it
+  again for the next 500. Ctrl+C keeps what was downloaded and read.
 - It reads Latin alphabets, Chinese and Japanese, but not Cyrillic, Korean, Arabic or Thai. In
   Chinese and Japanese, only the beginning of a run of text can be searched for.
 
