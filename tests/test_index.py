@@ -669,6 +669,14 @@ class IndexTest(WorkerTest):
         self.assertEqual((done["read"], done["waiting"], done["needs_larger"]), (1, 1, 1))
         self.assertEqual((self.query("--ocr", "sharp"), self.larger("medium")), (["old"], ["new", "thumb"]))
 
+    def test_status_and_a_build_count_the_same_photos_without_an_image(self):
+        self.library.add("nothing", None)  # no build can tell whether it holds text
+        self.library.add("screenshot", None, media_kinds=1 << 7)
+        self.assertEqual(self.status()["text"]["no_image"], 1)  # before a build too
+        self.assertEqual(self.build()["text"]["no_image"], 1)
+        status = self.status()
+        self.assertEqual((status["text"]["no_image"], status["no_image"]), (1, 2))
+
     def test_a_build_of_some_photos_reads_what_was_fetched_and_indexes_nothing_new(self):
         self.add_text("fetched", "blurry")
         self.add_text("not", "blurry")

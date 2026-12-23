@@ -27,6 +27,8 @@ using chitra::AlbumProposal;
 using chitra::SingleInstance;
 
 constexpr int kStartTimeoutMs = 30000;
+// A refusal comes back well within this; only then is there a question to wait for.
+constexpr int kAskingAfterMs = 1000;
 
 // Starts the app and waits until it can be asked.
 bool startAndWait() {
@@ -59,26 +61,27 @@ QJsonObject propose(const QString &title, const QStringList &ids, int timeoutSec
     // answers no_library when it can't.
     if (!SingleInstance::isRunning() && !startAndWait())
         return unanswered(unavailable, noApp, QStringLiteral("could not start Chitra"));
-    note(QStringLiteral("waiting for your answer in the Chitra window"));
     QDBusPendingReply<QString> reply =
         SingleInstance::requestAlbum(title, ids, qEnvironmentVariable("XDG_ACTIVATION_TOKEN"));
-    if (timeoutSec > 0) {
-        QDBusPendingCallWatcher answered(reply);
-        QEventLoop loop;
-        QObject::connect(&answered, &QDBusPendingCallWatcher::finished, &loop, &QEventLoop::quit);
+    QDBusPendingCallWatcher answered(reply);
+    QEventLoop loop;
+    QObject::connect(&answered, &QDBusPendingCallWatcher::finished, &loop, &QEventLoop::quit);
+    QTimer asking;
+    asking.setSingleShot(true);
+    QObject::connect(&asking, &QTimer::timeout, &loop,
+                     [] { note(QStringLiteral("waiting for your answer in the Chitra window")); });
+    asking.start(kAskingAfterMs);
+    if (timeoutSec > 0)
         QTimer::singleShot(std::chrono::seconds(timeoutSec), &loop, &QEventLoop::quit);
-        if (!answered.isFinished())
-            loop.exec();
-        if (!reply.isFinished())
-            return unanswered(QStringLiteral("unanswered"), {},
-                              QStringLiteral("no outcome within %1 seconds. If the user hasn't answered, the question is still "
-                                             "open in the Chitra window and they can still create or cancel the album; if they "
-                                             "pressed Create, it is being created. Don't propose it again: `chitra albums` "
-                                             "lists it once it exists")
-                                  .arg(timeoutSec));
-    } else {
-        reply.waitForFinished();
-    }
+    if (!answered.isFinished())
+        loop.exec();
+    if (!reply.isFinished())
+        return unanswered(QStringLiteral("unanswered"), {},
+                          QStringLiteral("no outcome within %1 seconds. If the user hasn't answered, the question is still "
+                                         "open in the Chitra window and they can still create or cancel the album; if they "
+                                         "pressed Create, it is being created. Don't propose it again: `chitra albums` "
+                                         "lists it once it exists")
+                              .arg(timeoutSec));
     if (reply.isError()) {
         if (reply.error().type() == QDBusError::UnknownMethod)
             return unanswered(unavailable, noApp, QStringLiteral("the running Chitra is an older version: restart it"));

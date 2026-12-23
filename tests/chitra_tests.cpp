@@ -11796,18 +11796,42 @@ private slots:
             QCOMPARE(chitra::AlbumProposal::titleProblem(QString::fromUtf16(title)), QString());
     }
 
+    // With writes off the refusal still names the photos it doesn't know, and config.toml only
+    // when that is where they were turned off.
     void albumProposalWithWritesOffIsRefused() {
-        QTemporaryDir dir;
-        auto opts = backendOptions(dir);
-        QVERIFY(writeConfig(opts, "[icloud]\nwrites = false\n"));
-        chitra::Backend backend(opts, new FakeFilePicker);
-        QJsonObject result;
-        backend.albumProposal()->propose("Trip", {"P1"}, {}, [&](const QString &json) {
-            result = QJsonDocument::fromJson(json.toUtf8()).object();
+        const QByteArray saved = qgetenv("CHITRA_ICLOUD_WRITES");
+        const auto restore = qScopeGuard([&] {
+            saved.isNull() ? qunsetenv("CHITRA_ICLOUD_WRITES") : qputenv("CHITRA_ICLOUD_WRITES", saved);
         });
-        QCOMPARE(result.value("outcome").toString(), QString("unavailable"));
-        QCOMPARE(result.value("reason").toString(), QString("writes_off"));
-        QVERIFY(!backend.albumProposal()->asking());
+        for (const bool byEnvironment : {false, true}) {
+            byEnvironment ? qputenv("CHITRA_ICLOUD_WRITES", "0") : qunsetenv("CHITRA_ICLOUD_WRITES");
+            QTemporaryDir dir;
+            auto opts = backendOptions(dir);
+            QVERIFY(QDir().mkpath(opts.dataDir));
+            const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+            {
+                chitra::CatalogDb db(dbPath);
+                QVERIFY(db.open());
+            }
+            QVERIFY(execSql(dbPath,
+                            "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos');"
+                            "INSERT INTO assets (source_id, asset_id, master_id, zone_name, capture_epoch_ms, local_day)"
+                            " VALUES ('icloud', 'P1', 'P1', 'PrimarySync', 1757678400000, 20250912);"));
+            QVERIFY(writeConfig(opts, byEnvironment ? "" : "[icloud]\nwrites = false\n"));
+            chitra::Backend backend(opts, new FakeFilePicker);
+            QJsonObject answer;
+            backend.albumProposal()->propose("Trip", {"P1", "nope"}, {}, [&answer](const QString &json) {
+                answer = QJsonDocument::fromJson(json.toUtf8()).object();
+            });
+            QTRY_COMPARE(answer.value("reason").toString(), QString("writes_off"));
+            QCOMPARE(answer.value("outcome").toString(), QString("unavailable"));
+            QVERIFY(!backend.albumProposal()->asking());
+            QCOMPARE(answer.value("skipped").toArray(),
+                     (QJsonArray{QJsonObject{{"id", "nope"}, {"reason", "no photo with this id"}}}));
+            QCOMPARE(answer.value("message").toString(),
+                     byEnvironment ? QString("iCloud writes are turned off")
+                                   : QString("iCloud writes are turned off in config.toml"));
+        }
     }
 
     // iCloud; shared albums and folders say why they can't take photos, and nothing is sent.

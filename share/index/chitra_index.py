@@ -1142,10 +1142,14 @@ def text_known(rows: dict[tuple[str, str], ReadRow], ocr, photos: list[Photo], c
     counts = Counter()
     for photo in photos:
         row = rows.get(photo.id)
-        if rule and undecided(row, photo, rule):  # it may hold none, so nothing larger is needed yet
-            counts["waiting" if cached_image(cache, photo.thumbs + photo.previews) or larger_images(cache, photo)
-                   else "no_image"] += 1
-        elif outdated(row, photo) or unread(row, ocr):
+        if rule and undecided(row, photo, rule):
+            if cached_image(cache, photo.thumbs + photo.previews) or larger_images(cache, photo):
+                counts["waiting"] += 1  # it may hold none, so nothing larger is needed yet
+                continue
+            if row is None:  # with no image to go by, a build chooses only a screenshot
+                counts["no_image"] += photo.screenshot
+                continue
+        if outdated(row, photo) or unread(row, ocr):
             count_waiting(counts, cache, photo, row)
         else:
             counts[row.state] += 1

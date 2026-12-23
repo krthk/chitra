@@ -258,7 +258,7 @@ this computer**, and Chitra never starts indexing by itself.
 |---|---|
 | `chitra index` | Indexes the photos that aren't yet, newest first, drops hidden and deleted ones, then [reads text](#search-by-the-text-in-photos) and [finds faces](#search-by-who-is-in-photos). Run it again after new photos arrive. `--limit <n>` stops each of the three after that many, `--cpu` leaves the GPU alone |
 | `chitra index --fetch` | The same, then has the running Chitra app download [screen-size images of photos with text](#search-by-the-text-in-photos), a few MB each, at most 500 in one run (`--fetch-limit <n>`, up to 5,000) |
-| `chitra index --fetch-thumbnails` | The same, then has the app download [thumbnails to find faces in](#search-by-who-is-in-photos), tens of kB each, at most 5,000 in one run (`--fetch-limit <n>`, up to 100,000) |
+| `chitra index --fetch-thumbnails` | The same, then has the app download [thumbnails to find faces in](#search-by-who-is-in-photos), about 100 kB each (10,000 are about 1 GB), at most 5,000 in one run (`--fetch-limit <n>`, up to 100,000) |
 | `chitra index status` | Shows how many are indexed and left, how many had their text read, how many faces were found, how many wait for a larger image and which command gets it, and whether it would use the GPU or the CPU |
 
 Chitra keeps a small preview of every photo on this computer, but a thumbnail only of those you

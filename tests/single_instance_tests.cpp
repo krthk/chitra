@@ -825,10 +825,18 @@ private slots:
         // Cancel.
         process = chitraCli({"propose", "album", "Alps", "ok"});
         QTRY_VERIFY_WITH_TIMEOUT(proposal->asking(), 15000);
+        QByteArray said; // that it waits, once a refusal would have come
+        QTRY_VERIFY_WITH_TIMEOUT((said += process->readAllStandardError()).contains("waiting for your answer"), 15000);
         proposal->cancel();
         QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 15000);
         QCOMPARE(process->exitCode(), 3);
         QVERIFY(process->readAllStandardError().contains("cancelled"));
+
+        // A refusal says so. (That it comes before the note is a matter of a second, so it isn't asserted.)
+        process = chitraCli({"propose", "album", "Alps", "missing"});
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 15000);
+        const QByteArray refused = process->readAllStandardError();
+        QVERIFY2(refused.contains("unavailable"), refused.constData());
 
         // No answer in time: the command ends, the question stays, and the user can still say yes.
         process = chitraCli({"propose", "album", "Later", "ok", "--timeout", "1", "--json"});
