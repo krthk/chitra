@@ -375,12 +375,15 @@ class AccountMismatchTests(AccountTestCase):
         backup = schema.backup_dir_for(self.root / "catalog.db") / "catalog-20260101-000000-000-v7.db"
         backup.parent.mkdir(exist_ok=True)
         backup.write_bytes(b"alice-A0000007")
+        index = [self.root / f"index.db{suffix}" for suffix in ("", "-wal", "-shm")]
+        for path in index:
+            path.write_bytes(b"alice-A0000007")
         self.send("clear_library")
         self.wait(lambda: self.auth_states()[-1] == "authenticated", "the library to be cleared")
         self.assertEqual(self.auth_states()[-3:], ["account_mismatch", "clearing_library", "authenticated"])
         self.assertEqual(len(self.events("library_cleared")), 1)
         self.assertEqual(self.cached_files(), {thumb, tile})
-        self.assertFalse(backup.exists())
+        self.assertFalse(any(path.exists() for path in (backup, *index)))
         self.assertNotIn(b"alice-A0000007", b"".join(p.read_bytes() for p in self.root.glob("catalog.db*")))
         self.assertEqual(self.stored(), {"scan"})
         for name in ("sync_zones", "albums", "album_assets", "asset_details"):
@@ -494,9 +497,10 @@ class RemoveLibraryTests(AccountTestCase):
         # A thumbnail is a temp file until it is complete: a file must not change its name
         # between two looks at the cache.
         self.wait(lambda: self.srv.fetches_pending() == 0, "the downloads to finish")
-        # What else holds parts of the library: upgrade backups, pasted images, staged copies.
+        # What else holds parts of the library: upgrade backups, pasted images, staged copies, the image index.
         backup = schema.backup_dir_for(self.root / "catalog.db") / "catalog-20260101-000000-000-v7.db"
-        self.leftovers = [backup, self.root / "pasted/Pasted image.png", self.root / "cache/drag/1/copy.jpg"]
+        self.leftovers = [backup, self.root / "pasted/Pasted image.png", self.root / "cache/drag/1/copy.jpg",
+                          *(self.root / f"index.db{suffix}" for suffix in ("", "-wal", "-shm"))]
         for path in self.leftovers:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"alice-A0000007")

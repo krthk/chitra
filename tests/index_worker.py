@@ -49,14 +49,14 @@ class FakeModel:
         return vector(text)
 
     def image_embedder(self, models: Path, use_gpu: bool):
-        return FakeImages(self)
+        return FakeImages(self, "cuda" if use_gpu else "fake")
 
 
 class FakeImages:
-    provider, warning, batch = "fake", "", 2
+    warning, batch = "", 2
 
-    def __init__(self, model: FakeModel):
-        self.model, self.batches = model, 0
+    def __init__(self, model: FakeModel, provider: str):
+        self.model, self.provider, self.batches = model, provider, 0
 
     def load(self, path: str) -> bytes:
         return vector(Path(path).read_text())

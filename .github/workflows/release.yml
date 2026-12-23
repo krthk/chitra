@@ -116,6 +116,7 @@ jobs:
           rm -rf "$PREFIX/share/chitra/demo"
           mkdir -p "$PREFIX/share/chitra"
           cp -r "$SCRIPT_DIR/share/chitra/demo" "$PREFIX/share/chitra/demo"
+          install -Dm755 "$SCRIPT_DIR/share/chitra/index/chitra_index.py" "$PREFIX/share/chitra/index/chitra_index.py"
 
           SYNC_DEST="$PREFIX/lib/chitra/sync"
           # A source install links chitra-sync to its checkout; don't write through that link.
@@ -153,6 +154,7 @@ jobs:
           su builder -c "'$tar_test/prefix/bin/chitra-sync' --version" | grep -qF "chitra-sync ${VERSION}"
           su builder -c "'$tar_test/prefix/bin/chitra' probe --help >/dev/null"
           test -f "$tar_test/prefix/share/chitra/demo/catalog.db"
+          test -x "$tar_test/prefix/share/chitra/index/chitra_index.py"
           rm -rf "$tar_test"
 
           # Create source tarball + stamped Arch PKGBUILD for AUR / omarchy-pkgs.

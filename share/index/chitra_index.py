@@ -289,18 +289,18 @@ class Photo:
 
 
 def live_photos(catalog: Path) -> list[Photo]:
-    """Every photo and video the index may hold. Cache keys as in ThumbImageProvider::resolveDiskPath."""
+    """Every photo and video the index may hold, newest first. Cache keys as in ThumbImageProvider::resolveDiskPath."""
     sql = """
         SELECT a.source_id, a.asset_id, a.key, t.rel_path, c.rel_path, p.rel_path
-        FROM (SELECT a.source_id, a.asset_id, a.source_id || '|' || a.asset_id AS composite,
+        FROM (SELECT a.source_id, a.asset_id, a.capture_epoch_ms, a.source_id || '|' || a.asset_id AS composite,
                      COALESCE(NULLIF(m.thumb_checksum, ''), a.source_id || '|' || a.asset_id) AS key
               FROM assets a
               LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
-              WHERE a.source_id = ? AND a.is_deleted = 0 AND a.is_hidden = 0
-              ORDER BY a.capture_epoch_ms DESC) a
+              WHERE a.source_id = ? AND a.is_deleted = 0 AND a.is_hidden = 0) a
         LEFT JOIN cache_entries t ON t.cache_key = a.key AND t.tier = 'thumb'
         LEFT JOIN cache_entries c ON c.cache_key = a.composite AND c.tier = 'thumb'
-        LEFT JOIN cache_entries p ON p.cache_key = a.key AND p.tier = 'preview'"""
+        LEFT JOIN cache_entries p ON p.cache_key = a.key AND p.tier = 'preview'
+        ORDER BY a.capture_epoch_ms DESC"""
     try:
         with closing(sqlite3.connect(f"{catalog.resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as db:
             return [Photo(source, asset, key_hash(key), tuple(dict.fromkeys(filter(None, paths))))
@@ -402,7 +402,8 @@ def take_lock(data: Path):
 def build(args: argparse.Namespace, model, argv: list[str], report: Callable[[dict], None]) -> None:
     if not (args.data_dir / "catalog.db").is_file():
         raise IndexFailure("catalog_unavailable", f"No catalog in {args.data_dir}")
-    os.nice(10)  # the app comes first
+    if GPU_ENV_MARKER not in os.environ:  # a restart on the GPU runtime is already nice
+        os.nice(10)  # the app comes first
     index, models = Index(args.data_dir / "index.db", model), args.data_dir / "models"
     with take_lock(args.data_dir), closing(index.open_for_build()) as db:
         # Before anything that can fail or take long: hidden and deleted photos leave the index.
@@ -434,16 +435,29 @@ def build(args: argparse.Namespace, model, argv: list[str], report: Callable[[di
                 restart_on_gpu_runtime(argv, report)
                 use_gpu = False
             embedder = model.image_embedder(models, use_gpu)
-            provider = embedder.provider
+
+            def embed(images: list) -> list[bytes]:
+                nonlocal embedder
+                try:
+                    return embedder.embed(images)
+                except Exception as error:  # e.g. other programs took the GPU's memory
+                    if embedder.provider != "cuda":
+                        raise
+                    report({"event": "warning", "code": "gpu_runtime",
+                            "message": f"The GPU failed, using the CPU from here on: {error}"})
+                embedder = model.image_embedder(models, False)
+                return embedder.embed(images)
+
             if embedder.warning:
                 report({"event": "warning", "code": "gpu_runtime", "message": embedder.warning})
-            report({"event": "start", "total": len(todo), "provider": provider})
+            report({"event": "start", "total": len(todo), "provider": embedder.provider})
             started = time.monotonic()
-            for rows, failed in embedded(embedder, todo, args.batch or embedder.batch):
+            for rows, failed in embedded(embedder.load, embed, todo, args.batch or embedder.batch):
                 with db:
                     db.executemany("INSERT OR REPLACE INTO embeddings VALUES (?, ?, ?, ?)", rows)
                 counts["indexed"] += len(rows)
                 counts["failed"] += failed
+                provider = embedder.provider
                 report({"event": "progress", "done": sum(counts.values()), "total": len(todo),
                         "rate": round(sum(counts.values()) / (time.monotonic() - started), 1), "provider": provider})
         report({"event": "done", **counts, "removed": len(gone), "skipped_no_image": skipped,
@@ -451,13 +465,13 @@ def build(args: argparse.Namespace, model, argv: list[str], report: Callable[[di
                 "seconds": round(time.monotonic() - started, 1)})
 
 
-def embedded(embedder, todo: list[tuple], batch: int) -> Iterator[tuple[list[tuple], int]]:
+def embedded(load_image: Callable, embed: Callable, todo: list[tuple], batch: int) -> Iterator[tuple[list[tuple], int]]:
     """Per batch: its rows for the index, and how many images couldn't be read.
 
     The next batch is decoded while this one is embedded; no more than that is in memory."""
     def load(path: str):
         try:
-            return embedder.load(path)
+            return load_image(path)
         except Exception:  # Pillow raises many types for a damaged file; the next build retries it
             return None
 
@@ -468,7 +482,7 @@ def embedded(embedder, todo: list[tuple], batch: int) -> Iterator[tuple[list[tup
             images = [f.result() for f in loading]
             loading = [pool.submit(load, item[3]) for item in batches[i + 1]] if i + 1 < len(batches) else []
             readable = [(item, image) for item, image in zip(items, images) if image is not None]
-            vectors = embedder.embed([image for _, image in readable]) if readable else []
+            vectors = embed([image for _, image in readable]) if readable else []
             yield [(*item[:3], vector) for (item, _), vector in zip(readable, vectors)], len(items) - len(readable)
 
 
@@ -504,20 +518,22 @@ def query(args: argparse.Namespace, model) -> list[dict]:
     if state == "mismatch":
         raise IndexFailure("index_mismatch", "The image index is from another version; build it again")
     with closing(index.open()) as db:
+        if args.text is not None:
+            if not model.downloaded(models):
+                raise IndexFailure("model_missing", "The model isn't downloaded; build the index first")
+            wanted = model.embed_text(models, args.text)
+        db.execute("BEGIN")  # one snapshot: a build may replace or remove rows meanwhile
         if args.text is None:
-            return rank(db, stored_vector(db, args.like), args.top)
-        if not model.downloaded(models):
-            raise IndexFailure("model_missing", "The model isn't downloaded; build the index first")
-        return rank(db, model.embed_text(models, args.text), args.top)
+            wanted = stored_vector(db, args.like)
+        return rank(db, wanted, args.top)
 
 
 def stored_vector(db: sqlite3.Connection, like: str) -> bytes:
     source, _, asset = like.partition(":")
-    row = db.execute("SELECT vector FROM embeddings WHERE (source_id = ? AND asset_id = ?) OR asset_id = ? LIMIT 1",
-                     (source, asset, like)).fetchone()
-    if row is None:
-        raise IndexFailure("not_indexed", f"{like} is not in the image index")
-    return row[0]
+    for key in ((SOURCE, like), (source, asset)):  # an ID may contain a colon itself
+        if row := db.execute("SELECT vector FROM embeddings WHERE source_id = ? AND asset_id = ?", key).fetchone():
+            return row[0]
+    raise IndexFailure("not_indexed", f"{like} is not in the image index")
 
 
 # --- command line ----------------------------------------------------------------------------

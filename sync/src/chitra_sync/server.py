@@ -1744,7 +1744,11 @@ class SyncServer:
             self._emit_auth_state({"event": "auth_state", "state": "account_mismatch", "apple_id": self._apple_id, "hint": ""})
 
     def _delete_cached_files(self) -> None:
-        """Delete every cached photo and video that the catalog no longer lists."""
+        """Delete every cached photo and video that the catalog no longer lists, and the image index."""
+        # Made from those photos by share/index/chitra_index.py. A build still running loses the
+        # file it writes to, and the next one reads the catalog afresh.
+        for suffix in ("", "-wal", "-shm"):
+            self.db.db_path.with_name(f"index.db{suffix}").unlink(missing_ok=True)
         self.db.drop_unused_cache_entries()  # again: the UI may have been saving a preview
         keep = self.db.cached_rel_paths()
         # A tier's files are spread evenly over its folders, so folders done is the progress.

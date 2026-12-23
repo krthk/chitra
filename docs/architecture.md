@@ -534,8 +534,8 @@ installs the dependencies named in the script on first use and starts them offli
 - **GPU:** `build` runs on an NVIDIA GPU with driver 580 or newer, and otherwise on the CPU;
   other vendors' GPUs are not supported. The script declares the CPU runtime (160 MB). When
   there is a usable GPU, `build` restarts itself on a second dependency set with CUDA
-  (2.4 GB), so machines without one never download it. If that can't be installed or CUDA
-  doesn't start, it says so and carries on with the CPU. `query` always uses the CPU, where
+  (2.4 GB), so machines without one never download it. If that can't be installed, or CUDA
+  doesn't start or fails midway, a `warning` says so and the CPU does the rest. `query` always uses the CPU, where
   a single text is quicker than starting CUDA.
 - **`index.db`:** `embeddings(source_id, asset_id, image_key, vector)`, one row per photo
   (1.7 kB each, about 510 MB at 300k), and `meta(key, value)`: format version, model,
@@ -547,6 +547,8 @@ installs the dependencies named in the script on first use and starts them offli
   cached thumbnail or preview. Each `build` first removes those that no longer qualify. Results
   can still include a photo hidden or deleted since the last build, so callers filter them
   against the catalog.
+- **Removal:** removing the library, or replacing it with another account's, deletes `index.db`
+  with the cached photos. Signing out alone keeps both.
 - **Interruption:** each batch is one transaction, so a build can be killed at any moment and
   the next continues. Stop it with SIGINT or SIGTERM; uv passes both on, but SIGKILL to uv
   leaves the worker running.
