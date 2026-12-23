@@ -146,6 +146,7 @@ Backend::~Backend() {
     m_reloadCoalesceTimer.stop();
     m_loader.reset(); // stops and joins the catalog reader before anything it reports to goes
     m_mapController.reset();
+    m_search.reset(); // stops its worker and joins its catalog read
     m_info.reset(); // joins its worker before m_db and m_cache go
     m_previews.reset(); // joins preview reads/decodes before storage or the sidecar goes
     m_budgetTimer.stop();
@@ -1086,14 +1087,29 @@ CatalogFilter Backend::currentFilter() const {
         f.albumSourceId = m_activeAlbumSourceId;
         f.albumId = m_activeAlbumId;
     }
+    applySearchFilter(&f, m_activeSearch);
     return f;
+}
+
+void Backend::applySearchFilter(CatalogFilter *filter, const SearchResultPtr &search) const {
+    if (!search)
+        return;
+    filter->hits = search->hits;
+    if (const SearchChip *date = search->query.date()) {
+        filter->firstDay = date->firstDay;
+        filter->lastDay = date->lastDay;
+    }
 }
 
 void Backend::reloadCatalog(ReloadKind kind) {
     if (!m_loader || kind == ReloadKind::None)
         return;
+    if (m_parked.snapshot)
+        m_parked.missed = std::max({m_parked.missed, m_pendingReload, std::min(kind, ReloadKind::Verify)});
     if (kind == ReloadKind::Full) {
         // A new generation: anything still running for the old view stops and is ignored.
+        if (std::exchange(m_pendingSearch, nullptr))
+            m_search->show(m_activeSearch);
         ++m_loadGeneration;
         m_loader->cancelBefore(m_loadGeneration);
         m_pendingReload = ReloadKind::None;
@@ -1153,8 +1169,10 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         return;
     switch (msg.kind) {
     case CatalogLoader::Message::Kind::FirstPart: {
+        if (m_pendingSearch)
+            commitSearch();
         m_snapshotComplete = msg.snapshot && msg.snapshot->fullyLoaded();
-        m_rowModel.resetSnapshot(std::move(msg.snapshot));
+        replaceSnapshot(std::move(msg.snapshot));
         applyCounts(msg.counts, true);
         reconcileFavoriteWrite();
         rebuildSummariesIfActive();
@@ -1208,6 +1226,10 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         break;
     case CatalogLoader::Message::Kind::Failed:
         m_loadInFlight = false;
+        if (std::exchange(m_pendingSearch, nullptr)) {
+            cancelSearch();
+            reloadCatalog(ReloadKind::Full); // its read stopped the one of the grid that is still there
+        }
         if (std::exchange(m_awaitingFirstPart, false))
             emit viewLoadingChanged();
         appendDebugLog(QStringLiteral("Catalog read failed: %1").arg(msg.error));
@@ -2062,16 +2084,20 @@ void Backend::setView(const QString &view) {
     const QString sourceId = isLibraryWideView(normalized) ? QString() : m_activeSourceId;
     if (normalized == QLatin1String("recent"))
         updateRecentCutoff();
-    if (m_activeView == normalized && m_activeAlbumId.isEmpty() && m_activeSourceId == sourceId)
+    if (m_activeView == normalized && m_activeAlbumId.isEmpty() && m_activeSourceId == sourceId) {
+        cancelSearch(); // staying is a choice too
         return;
+    }
     const NavEntry leaving = captureNav();
     applyGridView(normalized, sourceId, {}, {}, {});
     commitNavigation(leaving);
 }
 
 void Backend::showSource(const QString &sourceId) {
-    if (m_activeView == QLatin1String("all") && m_activeSourceId == sourceId)
+    if (m_activeView == QLatin1String("all") && m_activeSourceId == sourceId) {
+        cancelSearch(); // staying is a choice too
         return;
+    }
     const NavEntry leaving = captureNav();
     applyGridView(QStringLiteral("all"), sourceId, {}, {}, {});
     commitNavigation(leaving);
@@ -2096,7 +2122,7 @@ void Backend::setLibrary(const QString &key) {
     const bool inMap = m_activeView == QLatin1String("map");
     const NavEntry here = captureNav();
     // Someone looking at the newest photos keeps looking at the newest ones.
-    const bool rows = m_gridGranularity == QLatin1String("days") || m_gridGranularity == QLatin1String("all");
+    const bool rows = gridGranularity() == QLatin1String("days") || gridGranularity() == QLatin1String("all");
     const bool atNewest = rows && !m_navPending.active && m_viewportTopRow <= 0 && m_focusedIndex <= 0 && !m_viewerOpen;
     saveLibrary(library);
     if (m_loader)
@@ -2109,6 +2135,14 @@ void Backend::setLibrary(const QString &key) {
             m_mapController->loadFromCatalog(false, m_library);
         }
         reloadCatalog(ReloadKind::Full); // the sidebar's counts
+        return;
+    }
+    if (m_search)
+        m_search->setLibrary(m_library);
+    if (m_activeView == QLatin1String("search")) {
+        m_parked = {};
+        closeViewer();
+        search()->rerun(); // which photos are the best depends on the library
         return;
     }
     applyGridView(m_activeView, m_activeSourceId, m_activeAlbumSourceId, m_activeAlbumId, m_activeAlbumTitle);
@@ -2136,8 +2170,10 @@ void Backend::openAlbum(const QString &sourceId, const QString &albumId) {
     if (albumId.isEmpty())
         return;
     const QString src = sourceId.isEmpty() ? QStringLiteral("icloud") : sourceId;
-    if (m_activeView == QLatin1String("album") && m_activeAlbumSourceId == src && m_activeAlbumId == albumId)
+    if (m_activeView == QLatin1String("album") && m_activeAlbumSourceId == src && m_activeAlbumId == albumId) {
+        cancelSearch(); // staying is a choice too
         return;
+    }
     QString title = albumId;
     for (const AlbumInfo &a : std::as_const(m_albums)) {
         if (a.sourceId == src && a.albumId == albumId) {
@@ -2155,7 +2191,15 @@ void Backend::openAlbum(const QString &sourceId, const QString &albumId) {
 }
 
 void Backend::applyGridView(const QString &view, const QString &sourceId, const QString &albumSourceId,
-                            const QString &albumId, const QString &albumTitle) {
+                            const QString &albumId, const QString &albumTitle, SearchResultPtr search) {
+    switchGridView(view, sourceId, albumSourceId, albumId, albumTitle, std::move(search));
+    if (!restoreParkedGrid())
+        reloadCatalog(ReloadKind::Full);
+    emit viewChanged();
+}
+
+void Backend::switchGridView(const QString &view, const QString &sourceId, const QString &albumSourceId,
+                             const QString &albumId, const QString &albumTitle, SearchResultPtr search) {
     retireSeenPhotos();
     const bool leavingMap = (m_activeView == QLatin1String("map"));
     m_activeView = view;
@@ -2163,6 +2207,8 @@ void Backend::applyGridView(const QString &view, const QString &sourceId, const 
     m_activeAlbumSourceId = albumSourceId;
     m_activeAlbumId = albumId;
     m_activeAlbumTitle = albumTitle;
+    m_activeSearch = std::move(search);
+    cancelSearch();
     if (leavingMap && m_mapController)
         m_mapController->clear();
     m_navPending = {};
@@ -2172,8 +2218,132 @@ void Backend::applyGridView(const QString &view, const QString &sourceId, const 
     closeViewer();
     m_focusedIndex = -1;
     m_focused = {};
-    reloadCatalog(ReloadKind::Full);
-    emit viewChanged();
+}
+
+SearchController *Backend::search() {
+    if (!m_search) {
+        m_search = std::make_unique<SearchController>(SearchController::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo});
+        m_search->setLibrary(m_library);
+        connect(m_search.get(), &SearchController::found, this, &Backend::showSearch);
+        connect(m_search.get(), &SearchController::emptied, this, &Backend::leaveSearch);
+        connect(m_search.get(), &SearchController::logged, this, &Backend::appendDebugLog);
+        QQmlEngine::setObjectOwnership(m_search.get(), QQmlEngine::CppOwnership);
+    }
+    return m_search.get();
+}
+
+QObject *Backend::searchObject() {
+    return search();
+}
+
+void Backend::showSearch(SearchResultPtr result) {
+    if (!m_loader)
+        return;
+    CatalogFilter filter;
+    filter.library = m_library;
+    applySearchFilter(&filter, result);
+    // The grid on screen stays as it is, and so does everything about the view, until these
+    // photos arrive. A read for it is stopped: remember that it still needs one.
+    if (m_loadInFlight || m_pendingReload != ReloadKind::None)
+        m_parked.missed = ReloadKind::Verify;
+    ++m_loadGeneration;
+    m_loader->cancelBefore(m_loadGeneration);
+    m_pendingReload = ReloadKind::None;
+    m_loadInFlight = true;
+    m_pendingSearch = std::move(result);
+    m_loader->startFullLoad(m_loadGeneration, filter, m_rowModel.newCutoffEpochMs(), m_recentSinceMs);
+}
+
+void Backend::commitSearch() {
+    const SearchResultPtr result = std::exchange(m_pendingSearch, nullptr);
+    const bool dated = !result->hits || !result->hits->ranked;
+    // Days of a few photos each: the years and months the user may have been in say little.
+    const bool toDays = dated && (m_gridGranularity == QLatin1String("years") || m_gridGranularity == QLatin1String("months"));
+    if (m_activeView == QLatin1String("search")) { // a search changed is still one step of history
+        switchGridView(m_activeView, {}, {}, {}, {}, result);
+        emit viewChanged();
+    } else {
+        const NavEntry leaving = captureNav();
+        const CatalogFilter filter = currentFilter();
+        // Recently Deleted needs more than its photos (deletedDaysLeft), and Places has no grid.
+        if (m_snapshotComplete && !filter.deletedOnly && !filter.heldDeletionsOnly && m_activeView != QLatin1String("map")) {
+            m_parked.snapshot = m_rowModel.snapshot();
+            m_parked.filter = filter;
+            m_parked.missed = std::max(m_parked.missed, m_pendingReload);
+        }
+        switchGridView(QStringLiteral("search"), {}, {}, {}, {}, result);
+        emit viewChanged();
+        commitNavigation(leaving);
+    }
+    if (toDays)
+        applyGridGranularity(QStringLiteral("days"));
+}
+
+void Backend::cancelSearch() {
+    if (std::exchange(m_pendingSearch, nullptr)) {
+        // Its photos won't be shown: let the grid catch up on what it missed.
+        ++m_loadGeneration;
+        if (m_loader)
+            m_loader->cancelBefore(m_loadGeneration);
+        m_loadInFlight = false;
+        const ReloadKind missed = std::exchange(m_parked.missed, ReloadKind::None);
+        if (!m_snapshotComplete)
+            reloadCatalog(ReloadKind::Full);
+        else
+            reloadCatalog(missed);
+    }
+    if (m_search)
+        m_search->show(m_activeSearch);
+}
+
+void Backend::leaveSearch() {
+    if (m_activeView != QLatin1String("search")) {
+        cancelSearch();
+        return;
+    }
+    // Past other places in the same search (a photo opened from it).
+    const NavEntry leaving = captureNav();
+    std::optional<NavEntry> target = m_nav.back(leaving);
+    while (target && (target->view == QLatin1String("search") || !navEntryReachable(*target)))
+        target = m_nav.back(*target);
+    if (target) {
+        restoreNav(*target, leaving);
+        emit navigationChanged();
+        return;
+    }
+    applyGridView(QStringLiteral("all"), {}, {}, {}, {});
+    commitNavigation(leaving);
+}
+
+bool Backend::restoreParkedGrid() {
+    if (m_activeView == QLatin1String("search"))
+        return false; // still in the search, or back in it
+    ParkedGrid parked = std::exchange(m_parked, {});
+    parked.missed = std::max(parked.missed, m_pendingReload);
+    if (!parked.snapshot || !m_loader || !(parked.filter == currentFilter()))
+        return false;
+    ++m_loadGeneration;
+    m_loader->cancelBefore(m_loadGeneration);
+    m_loadInFlight = false;
+    m_snapshotComplete = true;
+    m_pendingReload = ReloadKind::None;
+    if (std::exchange(m_awaitingFirstPart, false))
+        emit viewLoadingChanged();
+    replaceSnapshot(parked.snapshot);
+    remapKeysAfterReload(true);
+    rebuildSummariesIfActive();
+    emit catalogUpdated();
+    emit focusChanged();
+    emit scrollToRowRequested(0);
+    reloadCatalog(parked.missed);
+    return true;
+}
+
+void Backend::replaceSnapshot(SnapshotPtr snapshot) {
+    const QString before = gridGranularity();
+    m_rowModel.resetSnapshot(std::move(snapshot));
+    if (gridGranularity() != before)
+        emit gridGranularityChanged();
 }
 
 void Backend::toggleAlbumFolder(const QString &albumId) {
@@ -2213,7 +2383,10 @@ void Backend::copyInfoCoordinates() {
 void Backend::openMapView(bool autoFit) {
     retireSeenPhotos();
     m_navPending = {};
+    m_parked = {};
     m_activeView = QStringLiteral("map");
+    m_activeSearch.reset();
+    cancelSearch();
     m_activeSourceId.clear();
     m_activeAlbumSourceId.clear();
     m_activeAlbumId.clear();
@@ -2236,6 +2409,7 @@ void Backend::openViewer(int flatIndex) {
 }
 
 void Backend::openViewerAt(int flatIndex) {
+    cancelSearch(); // it would close the photo when it is done
     m_mapViewerAssets.clear();
     m_viewerDetached = false;
     cancelActiveViewportThumbs();
@@ -2327,6 +2501,7 @@ void Backend::openUris(const QStringList &uris) {
 void Backend::showViewerAssets(QVector<LightAsset> assets, int index, bool detached) {
     if (assets.isEmpty())
         return;
+    cancelSearch();
     m_mapViewerAssets = std::move(assets);
     m_viewerDetached = detached;
     m_viewerOpen = true;
@@ -3096,7 +3271,7 @@ bool Backend::goToDate(const QString &text) {
     }
     recordNavigation();
     // Years and Months have no single photo to focus: open the day, as a month card does.
-    if (m_gridGranularity == QLatin1String("years") || m_gridGranularity == QLatin1String("months"))
+    if (gridGranularity() == QLatin1String("years") || gridGranularity() == QLatin1String("months"))
         setGridGranularity(QStringLiteral("days"));
     setFocusedIndex(index);
     int row = m_rowModel.rowForAssetIndex(index);
@@ -3116,6 +3291,11 @@ bool Backend::goToDate(const QString &text) {
 }
 
 void Backend::setGridGranularity(const QString &granularity) {
+    if (!m_rowModel.ranked())
+        applyGridGranularity(granularity);
+}
+
+void Backend::applyGridGranularity(const QString &granularity) {
     const QString norm = (granularity == QLatin1String("years")
                           || granularity == QLatin1String("months")
                           || granularity == QLatin1String("all"))
@@ -3124,6 +3304,7 @@ void Backend::setGridGranularity(const QString &granularity) {
     if (m_gridGranularity == norm)
         return;
     m_gridGranularity = norm;
+    // (also while a search's photos are on screen, which it doesn't change)
     m_rowModel.setDenseMode(norm == QLatin1String("all"));
     if (norm == QLatin1String("years") || norm == QLatin1String("months"))
         cancelActiveViewportThumbs(); // the grid is hidden: a lookup in flight is for nobody
@@ -3231,11 +3412,11 @@ void Backend::setHeatmapPinned(bool pinned) {
 }
 
 void Backend::rebuildSummariesIfActive() {
-    if (m_gridGranularity == QLatin1String("years")) {
+    if (gridGranularity() == QLatin1String("years")) {
         m_yearSummaries = m_rowModel.buildYearSummaries();
         m_monthSummaries.clear();
         emit summariesChanged();
-    } else if (m_gridGranularity == QLatin1String("months")) {
+    } else if (gridGranularity() == QLatin1String("months")) {
         m_monthSummaries = m_rowModel.buildMonthSummaries();
         m_yearSummaries.clear();
         emit summariesChanged();
@@ -4406,6 +4587,7 @@ void Backend::onLibraryCleared() {
     ++m_libraryRemovals; // also one resumed at startup, or a copy begun since signOut()
     setHeldDeletions(0, false);
     // Nothing of the old library may stay reachable: views, history, details or pixels.
+    m_parked = {};
     if (m_favoriteAsset.isValid())
         clearFavoriteWrite();
     if (!m_deleteKey.isEmpty()) {
@@ -4771,6 +4953,7 @@ NavEntry Backend::captureNav() const {
     e.albumSourceId = m_activeAlbumSourceId;
     e.albumId = m_activeAlbumId;
     e.albumTitle = m_activeAlbumTitle;
+    e.search = m_activeSearch;
     e.granularity = m_gridGranularity;
     if (m_activeView == QLatin1String("map")) {
         if (m_mapController) {
@@ -4884,7 +5067,7 @@ void Backend::restoreNav(const NavEntry &target, const NavEntry &leaving) {
     }
 
     if (target.granularity != m_gridGranularity)
-        setGridGranularity(target.granularity);
+        applyGridGranularity(target.granularity);
     NavPending p;
     p.active = true;
     p.top = target.top;
@@ -4895,13 +5078,15 @@ void Backend::restoreNav(const NavEntry &target, const NavEntry &leaving) {
         p.viewer = target.viewer;
 
     if (!target.sameView(leaving)) {
-        applyGridView(target.view, target.sourceId, target.albumSourceId, target.albumId, target.albumTitle);
+        applyGridView(target.view, target.sourceId, target.albumSourceId, target.albumId, target.albumTitle, target.search);
         m_navPending = p;
         // The photo shows at once; it joins its grid (←/→) when that grid has loaded.
         if (p.viewer.isValid())
             showViewerAssets({target.viewerAssets.at(target.viewerIndex)}, 0, true);
         else if (target.viewerOpen()) // a list of its own, as `chitra show` opens
             showViewerAssets(target.viewerAssets, target.viewerIndex, false);
+        if (m_snapshotComplete) // the grid from before a search is back already
+            resolveNavPending(true);
         return;
     }
     if (leaving.viewerInGrid && leaving.viewerOpen() && !target.viewerOpen()) {
@@ -4930,7 +5115,7 @@ void Backend::resolveNavPending(bool loadDone) {
     }
 
     if (!p.scrolled) {
-        const bool compressed = m_gridGranularity == QLatin1String("years") || m_gridGranularity == QLatin1String("months");
+        const bool compressed = gridGranularity() == QLatin1String("years") || gridGranularity() == QLatin1String("months");
         if (compressed) {
             // Years/Months summarise the whole snapshot: wait for all of it.
             if (loadDone) {

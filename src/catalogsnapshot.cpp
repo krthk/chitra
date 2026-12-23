@@ -113,6 +113,11 @@ bool gridOrderBefore(const GridAsset &a, const GridAsset &b) {
 void CatalogSnapshot::rebuildDays() {
     days.clear();
     const int n = int(items.size());
+    if (ranked) {
+        if (n > 0)
+            days = {DayGroup{0, 0, n}};
+        return;
+    }
     for (int i = 0; i < n;) {
         int end = i + 1;
         while (end < n && items[end].localDay == items[i].localDay)

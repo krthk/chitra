@@ -120,6 +120,13 @@ inline qint64 recentlyAddedSinceMs(const QDate &today) {
     return today.addDays(-30).startOfDay().toMSecsSinceEpoch();
 }
 
+// The photos a search found (#465), as the grid is to show them.
+struct SearchHits {
+    QByteArray keys = "[]"; // JSON: [["source_id", "asset_id"], ...], best first
+    bool ranked = false;    // in that order and without days, not by date
+};
+using SearchHitsPtr = std::shared_ptr<const SearchHits>;
+
 // The UI read filter (All/Favorites/media type/Recently Added/Edited/Recently Deleted/held
 // deletions/Album, and source), within the library the user chose.
 struct CatalogFilter {
@@ -134,6 +141,10 @@ struct CatalogFilter {
     bool deletedOnly = false;
     QString albumSourceId;
     QString albumId;
+    // A search: only these photos, and only those taken on these days (local_day, 0: open-ended).
+    SearchHitsPtr hits;
+    int firstDay = 0;
+    int lastDay = 0;
 
     bool isAlbum() const { return !albumId.isEmpty(); }
     // The library this view's photos are held to. Shared Albums belong to neither one, so
@@ -151,7 +162,8 @@ struct CatalogFilter {
             && mediaKinds == o.mediaKinds && addedSinceMs == o.addedSinceMs
             && editedOnly == o.editedOnly && heldDeletionsOnly == o.heldDeletionsOnly
             && deletedOnly == o.deletedOnly
-            && albumSourceId == o.albumSourceId && albumId == o.albumId;
+            && albumSourceId == o.albumSourceId && albumId == o.albumId
+            && hits == o.hits && firstDay == o.firstDay && lastDay == o.lastDay;
     }
 };
 
@@ -178,14 +190,15 @@ struct CatalogCounts {
 
 struct CatalogSnapshot {
     QVector<GridAsset> items; // size == total photos; entries at >= loaded are placeholders
-    QVector<DayGroup> days;   // strictly decreasing localDay
+    QVector<DayGroup> days;   // strictly decreasing localDay; a ranked snapshot is one group, of day 0
+    bool ranked = false;      // items are in a search's order (complete from the start), not by date
     int loaded = 0;           // items[0, loaded) carry data (startup fills the rest in chunks)
     qint64 maxRowid = 0;      // assets.rowid high-water mark this snapshot was read at
 
     int size() const { return int(items.size()); }
     bool fullyLoaded() const { return loaded >= items.size(); }
 
-    // Rebuilds days from items' localDay (items must already be grouped by day).
+    // Rebuilds days from items' localDay (items must already be grouped by day, unless ranked).
     void rebuildDays();
     // Days from (localDay, count) pairs in grid order; items are sized to the total.
     void setSkeleton(const QVector<QPair<int, int>> &dayCounts);

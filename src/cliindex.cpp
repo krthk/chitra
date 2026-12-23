@@ -1,7 +1,7 @@
 // `chitra index`, and the image index's side of `chitra search --text`, `--like`, `--ocr` and
 // `--person`, of `chitra info --ocr` and of `chitra people --photos` (#435, #445, #446).
 // The work is done by share/index/chitra_index.py, one process per command; its contract is
-// in docs/architecture.md, "Image index". Nothing else in Chitra starts it. `--fetch` and
+// in docs/architecture.md, "Image index". (The search field asks it too: SearchController.) `--fetch` and
 // `--fetch-thumbnails` have the running app download images large enough to read.
 
 #include "clicatalog.h"

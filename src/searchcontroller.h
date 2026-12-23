@@ -1,0 +1,104 @@
+// The search field's other half (#465): reads what was typed, asks the image index worker, and
+// hands Backend the photos to show. Everything slow is off the GUI thread: the catalog on a
+// thread of its own, the model in the worker process. Created when the field is first used.
+//
+// One search runs at a time. A newer one, or anything that makes its answer unwanted, stops it,
+// and what still arrives from it is dropped.
+
+#pragma once
+
+#include <QObject>
+#include <QStringList>
+#include <QThreadPool>
+#include <QVariantList>
+
+#include <functional>
+
+#include "indexworker.h"
+#include "searchquery.h"
+#include "types.h"
+
+class QProcess;
+
+namespace chitra {
+
+class SearchController : public QObject {
+    Q_OBJECT
+    // What is searched for: [{"kind": "person"|"date"|"words", "label"}], and the description.
+    Q_PROPERTY(QVariantList chips READ chips NOTIFY queryChanged)
+    Q_PROPERTY(QString text READ text NOTIFY queryChanged)
+    Q_PROPERTY(bool running READ isRunning NOTIFY runningChanged)
+    // About the photos on screen: ranked, capped, and why there are none ("" when none match).
+    Q_PROPERTY(bool ranked READ isRanked NOTIFY resultChanged)
+    Q_PROPERTY(bool capped READ isCapped NOTIFY resultChanged)
+    Q_PROPERTY(QString problem READ problem NOTIFY resultChanged)
+    Q_PROPERTY(QString problemPerson READ problemPerson NOTIFY resultChanged)
+
+public:
+    // How many ranked photos are shown: every indexed photo has a score, and further down they
+    // have little to do with the description.
+    static constexpr int kMaxRanked = 200;
+
+    struct Paths {
+        QString dataDir;
+        QString cacheDir;
+        bool sampleLibrary = false; // `chitra index` would index the user's own library
+    };
+    SearchController(const Paths &paths, QObject *parent = nullptr);
+    ~SearchController() override;
+
+    void setLibrary(Library library) { m_library = library; }
+
+    QVariantList chips() const;
+    QString text() const { return m_query.text; }
+    bool isRunning() const { return m_running; }
+    bool isRanked() const { return m_shown && m_shown->hits && m_shown->hits->ranked; }
+    bool isCapped() const { return m_shown && m_shown->capped; }
+    QString problem() const;
+    QString problemPerson() const { return m_shown ? m_shown->person : QString(); }
+
+    // Enter: what is typed, with the chips there are. Nothing at all leaves the search.
+    Q_INVOKABLE void run(const QString &text);
+    Q_INVOKABLE void removeChip(int index, const QString &text); // and searches for the rest
+    // Backspace before the text: the last chip as the words it came from. They stay words, not
+    // a chip again, for as long as they stand in the text.
+    Q_INVOKABLE QString takeLastChipAsText();
+
+    // The same search again: the library it is held to changed.
+    void rerun();
+    // The grid shows this now (null: no search), so the field does too. Stops what is running.
+    void show(SearchResultPtr result);
+    // Stops a running search, and the field goes back to what the grid shows.
+    void cancel();
+
+signals:
+    void queryChanged();
+    void runningChanged();
+    void resultChanged();
+    // Still running until show() says the grid has it.
+    void found(const chitra::SearchResultPtr &result);
+    void emptied(); // Enter with nothing to search for
+    void logged(const QString &line);
+
+private:
+    void start(const QString &text, const QVector<SearchChip> &chips);
+    void stop();
+    void setQuery(const SearchQuery &query);
+    void setRunning(bool running);
+    void ask(int generation, const indexworker::Command &command);
+    void answered(int generation, QProcess *worker);
+    void end(SearchProblem problem, const QString &detail = {});
+    void endWith(SearchResult result);
+
+    const Paths m_paths;
+    Library m_library = Library::Both;
+    SearchQuery m_query;   // in the field
+    QStringList m_plain;   // words turned back into text
+    SearchResultPtr m_shown;
+    bool m_running = false;
+    int m_generation = 0;
+    QProcess *m_worker = nullptr; // owned; let go of when it is told to stop
+    QThreadPool m_pool;           // one thread
+};
+
+} // namespace chitra

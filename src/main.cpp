@@ -194,6 +194,9 @@ int main(int argc, char *argv[]) {
         // bin/qa shot: a sidebar view that no key opens (Recently Deleted, Edited, a media type).
         if (const QString view = qEnvironmentVariable("CHITRA_LOOK_VIEW"); !view.isEmpty())
             backend.setView(view);
+        // A search, as if typed and entered.
+        if (const QString search = qEnvironmentVariable("CHITRA_LOOK_SEARCH"); !search.isEmpty())
+            backend.search()->run(search);
         // And a popup or dialog that no key opens (the iCloud menu, Sign Out), by objectName.
         if (const QString popup = qEnvironmentVariable("CHITRA_LOOK_OPEN"); !popup.isEmpty()) {
             QTimer::singleShot(800, &app, [&engine, popup] {

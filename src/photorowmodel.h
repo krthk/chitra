@@ -97,10 +97,12 @@ public:
     QAbstractItemModel *tileSlots() { return &m_tileSlots; }
     Q_INVOKABLE void trimTileSlots() { m_tileSlots.setCount(m_columns); }
 
-    bool denseMode() const { return m_denseMode; }
+    bool denseMode() const { return dense(); }
     void setDenseMode(bool dense);
 
     int totalAssets() const { return m_snap ? m_snap->size() : 0; }
+    // The photos are in a search's order: dense rows, whatever setDenseMode() says, and no dates.
+    bool ranked() const { return m_snap && m_snap->ranked; }
     QVariantList dateBuckets() const { return m_dateBuckets; }
     QVariantList yearBuckets() const { return m_yearBuckets; }
     int monthBucketCount() const { return int(m_dateBuckets.size()); }
@@ -207,6 +209,7 @@ private:
         int oldDay = 0;
     };
 
+    bool dense() const { return m_denseMode || ranked(); }
     QVector<int> computeFirstRows(const CatalogSnapshot &snap, int cols) const;
     Located locate(int row) const;
     static Located locateIn(const Layout &layout, int row);

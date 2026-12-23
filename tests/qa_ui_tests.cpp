@@ -66,6 +66,7 @@
 #include "translator.h"
 
 #include "fixture_assets.h"
+#include "search_worker.h"
 
 namespace {
 
@@ -16086,6 +16087,267 @@ for line in sys.stdin:
         QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
         QTRY_VERIFY(gridList->isVisible());
         QTRY_VERIFY(qAbs(gridArea->property("visualScale").toReal() - 1.0) < 0.01);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #465: "/" and Enter search; the grid stays until the photos are here, then shows them best
+    // first, and Escape goes back to the place the search began at.
+    void searchShowsRankedPhotosAndEscapeReturns() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-ranked", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({"2019-03-2", "2026-12-0", "2018-01-5"});
+        worker.hold(true);
+        auto *grid = named(ui.root, "gridList");
+        auto *count = named(ui.root, "photoCountLabel");
+        auto *rail = named(ui.root, "scrubberRail");
+        QTRY_VERIFY(rail->isVisible());
+        auto *loader = named(ui.root, "searchFieldLoader");
+        QVERIFY(!loader->property("active").toBool()); // nothing of it is loaded until it's used
+
+        ui.backend->setFocusedIndex(300);
+        QVERIFY(QMetaObject::invokeMethod(grid, "positionViewAtIndex", Q_ARG(int, ui.backend->rowModel()->rowForAssetIndex(300)), Q_ARG(int, 0)));
+        QTRY_VERIFY(grid->property("contentY").toReal() > 1000);
+        QTest::qWait(200); // the grid has told where it is (viewportPrioTimer)
+        settle(ui.window);
+        const qreal before = grid->property("contentY").toReal();
+        const auto topRow = [&] {
+            int row = -1;
+            QMetaObject::invokeMethod(grid, "indexAt", Q_RETURN_ARG(int, row), Q_ARG(qreal, 5.0),
+                                      Q_ARG(qreal, grid->property("contentY").toReal() + 1));
+            return row;
+        };
+        const int top = topRow();
+        QVERIFY(top > 0);
+
+        pressChar(ui.window, '/');
+        auto *input = named(ui.root, "searchInput");
+        QVERIFY(input && input->hasActiveFocus());
+        typeText(ui.window, "quiet dogs"); // Q and D are shortcuts elsewhere
+        QCOMPARE(input->property("text").toString(), QString("quiet dogs"));
+        QCOMPARE(worker.asked().size(), 0); // not while typing
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(worker.asked().size(), 1);
+        QVERIFY(named(ui.root, "searchIcon")->property("running").toBool());
+        QCOMPARE(grid->property("contentY").toReal(), before);
+        QCOMPARE(ui.backend->totalCount(), 648);
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+
+        const auto edges = [&] { // where the photos start, and the field ends
+            auto *box = named(ui.root, "searchBox");
+            return QPointF(box->mapToScene(QPointF(box->width(), 0)).x(), named(ui.root, "gridArea")->mapToScene(QPointF()).y());
+        };
+        const QPointF edgesBefore = edges();
+        worker.hold(false);
+        QTRY_COMPARE(ui.backend->activeView(), QString("search"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-2"));
+        settle(ui.window);
+        const QStringList order{"icloud|2019-03-2", "icloud|2026-12-0", "icloud|2018-01-5"};
+        qreal x = -1;
+        for (const QString &key : order) { // left to right, in one row without day headers
+            auto *tile = ui.visibleTile(key);
+            QVERIFY2(tile, qPrintable(key));
+            QVERIFY(tile->mapToScene(QPointF()).x() > x);
+            QCOMPARE(tile->mapToScene(QPointF()).y(), ui.visibleTile(order.first())->mapToScene(QPointF()).y());
+            x = tile->mapToScene(QPointF()).x();
+        }
+        QVERIFY(!rail->isVisible());
+        QCOMPARE(count->property("text").toString(), QString("3 photos"));
+        QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Search"));
+        // Nothing to switch between, and nothing moves for it.
+        auto *switcher = named(ui.root, "granularitySwitcher");
+        QVERIFY(switcher && !switcher->isEnabled());
+        QCOMPARE(edges(), edgesBefore);
+        QVERIFY(!input->hasActiveFocus()); // the keys are the grid's now
+        ui.snapshot("results");
+        pressChar(ui.window, '1');
+        QCOMPARE(ui.backend->gridGranularity(), QString("all"));
+
+        // The viewer steps in the order shown, and its Escape comes back to the results.
+        click(ui.window, ui.visibleTile(order.first()));
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        pressChar(ui.window, '/'); // not here
+        QVERIFY(!input->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), order[1]);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->activeView(), QString("search"));
+
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QCOMPARE(ui.backend->totalCount(), 648);
+        QCOMPARE(ui.backend->focusedIndex(), 300);
+        QVERIFY(input->property("text").toString().isEmpty());
+        QTest::qWait(200);
+        QVERIFY2(top - topRow() == 0 || top - topRow() == 1, // the day's heading shows with its first row
+                 qPrintable(QStringLiteral("%1, was %2").arg(topRow()).arg(top)));
+        QTRY_VERIFY(rail->isVisible());
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void searchChipsByKeyboardAndMouse() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-chips", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        const auto chips = [&] { return named(ui.root, "searchChips")->property("count").toInt(); };
+        const auto text = [&] { return named(ui.root, "searchInput")->property("text").toString(); };
+
+        // A date alone: its days, with the timeline.
+        pressKey(ui.window, Qt::Key_F, Qt::ControlModifier);
+        typeText(ui.window, "march 2019");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->totalCount(), 6);
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0"));
+        QCOMPARE(ui.backend->gridGranularity(), QString("days"));
+        QTRY_COMPARE(chips(), 1);
+        QVERIFY(text().isEmpty());
+        auto *chip = named(ui.root, "searchChip0");
+        QCOMPARE(QAccessible::queryAccessibleInterface(chip)->text(QAccessible::Name), QString("Date: March 2019"));
+
+        // Text in photos as well.
+        worker.find({"2019-03-1", "2019-04-1"});
+        pressChar(ui.window, '/');
+        typeText(ui.window, "\"exit\"");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QTRY_COMPARE(chips(), 2);
+        ui.snapshot("chips");
+
+        // By mouse: the date goes, and what is left is searched for.
+        click(ui.window, named(ui.root, "searchChipRemove0"));
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        QTRY_COMPARE(chips(), 1);
+
+        // Backspace: back to its words, to edit; then to nothing, which ends the search.
+        pressChar(ui.window, '/');
+        pressKey(ui.window, Qt::Key_Backspace);
+        QTRY_COMPARE(chips(), 0);
+        QCOMPARE(text(), QString("\"exit\""));
+        pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+        pressKey(ui.window, Qt::Key_Backspace);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        QCOMPARE(ui.backend->totalCount(), 648);
+
+        // By keyboard: Shift+Tab to a chip's button.
+        pressChar(ui.window, '/');
+        typeText(ui.window, "2019");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->totalCount(), 72);
+        pressChar(ui.window, '/');
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTRY_VERIFY(named(ui.root, "searchChipRemove0")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+
+        // In Places both keys go to its own field.
+        pressChar(ui.window, 'P');
+        QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+        QQuickItem *places = nullptr;
+        QTRY_VERIFY((places = named(ui.root, "mapSearchInput")) && places->isVisible());
+        pressChar(ui.window, '/');
+        QTRY_VERIFY(places->hasActiveFocus());
+        QVERIFY(places->property("text").toString().isEmpty());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void searchSaysWhyThereAreNoPhotos_data() {
+        QTest::addColumn<QString>("code");
+        QTest::addColumn<QString>("heading");
+        QTest::addColumn<bool>("command");
+        QTest::newRow("no index") << "index_missing" << "Search isn\u2019t set up yet" << true;
+        QTest::newRow("faces not looked for") << "faces_missing" << "Your photos haven\u2019t been checked for faces yet" << true;
+        QTest::newRow("nothing found") << "" << "No photos match" << false;
+        QTest::newRow("failed") << "internal" << "The search didn\u2019t work" << false;
+    }
+    void searchSaysWhyThereAreNoPhotos() {
+        QFETCH(QString, code);
+        QFETCH(QString, heading);
+        QFETCH(bool, command);
+        UiHarness ui;
+        QVERIFY(ui.init("search-state", "en", true, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        if (code.isEmpty())
+            worker.find({});
+        else
+            worker.fail(code, 70);
+        pressChar(ui.window, '/');
+        typeText(ui.window, "dogs");
+        pressKey(ui.window, Qt::Key_Return);
+        QQuickItem *title = nullptr;
+        QTRY_VERIFY((title = named(ui.root, "searchStateTitle")) && title->isVisible());
+        QCOMPARE(title->property("text").toString(), heading);
+        QVERIFY(!named(ui.root, "emptyState")->isVisible());
+        QCOMPARE(named(ui.root, "photoCountLabel")->isVisible(), code.isEmpty());
+        settle(ui.window);
+        ui.snapshot("state-" + (code.isEmpty() ? QString("none") : code));
+        auto *copy = named(ui.root, "searchStateCopy");
+        QCOMPARE(copy && copy->isVisible(), command);
+        if (command) {
+            click(ui.window, copy);
+            QCOMPARE(QGuiApplication::clipboard()->text(), QString("chitra index"));
+        }
+        // The field keeps the keyboard, to change the search or leave it.
+        QVERIFY(named(ui.root, "searchInput")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QCOMPARE(ui.backend->totalCount(), 648);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The field fits beside the bar's other controls at any width and in either direction.
+    void searchFieldFitsTheToolbar_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<int>("width");
+        for (const char *language : {"en", "ar", "de"}) {
+            for (const int width : {1500, 1000, 640})
+                QTest::addRow("%s-%d", language, width) << QString(language) << width;
+        }
+    }
+    void searchFieldFitsTheToolbar() {
+        QFETCH(QString, language);
+        QFETCH(int, width);
+        UiHarness ui;
+        QVERIFY(ui.init(QStringLiteral("search-fit-%1-%2").arg(language).arg(width), language, false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        if (width < 700)
+            ui.window->setProperty("sidebarOpen", false);
+        ui.window->resize(width, 700);
+        QTRY_COMPARE(ui.root->width(), qreal(width));
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({"2019-03-2"});
+        const auto rect = [&](const char *name) {
+            auto *item = named(ui.root, name);
+            return item && item->isVisible() ? item->mapRectToScene(QRectF(0, 0, item->width(), item->height())) : QRectF();
+        };
+        const auto fits = [&](const QStringList &others) {
+            settle(ui.window);
+            const QRectF box = rect("searchBox");
+            QVERIFY(box.width() >= 34);
+            QVERIFY(box.left() >= 0 && box.right() <= width);
+            for (const QString &other : others)
+                QVERIFY2(!rect(qPrintable(other)).intersects(box), qPrintable(other));
+        };
+        const QStringList buttons{"gridInfoButton", "exportButton", "refreshButton"};
+        const QStringList all = QStringList{"viewHeading", "photoCountLabel", "granularitySwitcher"} + buttons;
+        fits(all);
+        const qreal resting = rect("searchBox").width();
+        pressChar(ui.window, '/');
+        QTRY_VERIFY(rect("searchBox").width() >= qMax(resting, 200.0));
+        fits(buttons); // to type in, it may cover the rest
+        ui.snapshot("focused");
+        typeText(ui.window, "dogs 2019");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QTRY_VERIFY(!named(ui.root, "searchInput")->hasActiveFocus());
+        fits(QStringList{"viewHeading", "photoCountLabel"} + buttons);
+        ui.snapshot("results");
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

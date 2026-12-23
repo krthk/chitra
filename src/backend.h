@@ -43,6 +43,7 @@
 #include "photorowmodel.h"
 #include "portalrequest.h"
 #include "previewpreparation.h"
+#include "searchcontroller.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
 #include "thumbnailcap.h"
@@ -56,6 +57,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QObject *rowModel READ rowModelObject CONSTANT)
     Q_PROPERTY(QObject *mapController READ mapControllerObject CONSTANT)
     Q_PROPERTY(QObject *info READ infoObject CONSTANT)
+    // The search field's state (SearchController). Reading it creates it, so start-up doesn't.
+    Q_PROPERTY(QObject *search READ searchObject CONSTANT)
     // Adding photos to iCloud (F3.7): drop, Import, paste, Undo, and the upload queue's state.
     Q_PROPERTY(QObject *uploads READ uploadsObject CONSTANT)
     Q_PROPERTY(QObject *albumProposal READ albumProposalObject CONSTANT)
@@ -240,6 +243,8 @@ public:
     QObject *mapControllerObject() { return m_mapController.get(); }
     InfoPanel *info() { return m_info.get(); }
     QObject *infoObject() { return m_info.get(); }
+    SearchController *search();
+    QObject *searchObject();
     UploadController *uploads() { return m_uploads.get(); }
     QObject *uploadsObject() { return m_uploads.get(); }
     AlbumProposal *albumProposal() { return m_albumProposal.get(); }
@@ -361,7 +366,9 @@ public:
     double thumbnailProjectedMb() const;
     QDate thumbnailsKeptSince() const;
     QString activeMonthLabel() const { return m_activeMonthLabel; }
-    QString gridGranularity() const { return m_gridGranularity; }
+    // A search by description has no dates to go by: its photos are laid out as in All Photos,
+    // and the user's choice waits for the next view.
+    QString gridGranularity() const { return m_rowModel.ranked() ? QStringLiteral("all") : m_gridGranularity; }
     void setGridGranularity(const QString &granularity);
     double daysTileZoom() const { return m_daysTileZoom; }
     void setDaysTileZoom(double zoom);
@@ -399,6 +406,8 @@ public:
     // date there), so the place can be saved when the user leaves it.
     Q_INVOKABLE void noteViewportTop(int row, int year, int month);
     Q_INVOKABLE void openAlbum(const QString &sourceId, const QString &albumId);
+    // Escape: stops a search, and goes back to where the user was before it.
+    Q_INVOKABLE void leaveSearch();
     Q_INVOKABLE void toggleAlbumFolder(const QString &albumId);
     Q_INVOKABLE void openMap();
     // Places centred on one spot (the info panel's map thumbnail), from the grid or viewer.
@@ -627,7 +636,19 @@ private:
     void openMapView(bool autoFit);
     // Switches the grid to a view and filter without touching history.
     void applyGridView(const QString &view, const QString &sourceId, const QString &albumSourceId,
-                       const QString &albumId, const QString &albumTitle);
+                       const QString &albumId, const QString &albumTitle, SearchResultPtr search = {});
+    // applyGridView() but for the photos themselves.
+    void switchGridView(const QString &view, const QString &sourceId, const QString &albumSourceId,
+                        const QString &albumId, const QString &albumTitle, SearchResultPtr search);
+    // Reads a search's photos; the view changes only once they are here (commitSearch).
+    void showSearch(SearchResultPtr result);
+    void commitSearch();
+    void cancelSearch(); // the user went somewhere else meanwhile
+    void applySearchFilter(CatalogFilter *filter, const SearchResultPtr &search) const;
+    bool restoreParkedGrid();
+    // Another view's photos in the grid; the layout may follow (gridGranularity).
+    void replaceSnapshot(SnapshotPtr snapshot);
+    void applyGridGranularity(const QString &granularity);
     void openViewerAt(int flatIndex);
     // Opens the viewer on a list of photos (Places), or detached on one grid photo while the
     // grid it belongs to is still loading after Back/Forward.
@@ -749,6 +770,7 @@ private:
     MapTileProvider *m_mapTileProvider = nullptr;  // non-owning; owned by QQmlEngine
     std::unique_ptr<MapController> m_mapController;
     std::unique_ptr<InfoPanel> m_info;
+    std::unique_ptr<SearchController> m_search; // null until the field is used
     std::unique_ptr<UploadController> m_uploads;
     std::unique_ptr<AlbumProposal> m_albumProposal;
     bool m_infoUpdatePending = false;
@@ -763,6 +785,16 @@ private:
     QString m_activeAlbumSourceId;
     QString m_activeAlbumId;
     QString m_activeAlbumTitle;
+    SearchResultPtr m_activeSearch;  // of the search view
+    SearchResultPtr m_pendingSearch; // its photos are being read
+    // The grid a search was started from, kept while it is on screen: going back is then at once,
+    // to the very row, which reading a large library again can't do (resolveNavPending).
+    struct ParkedGrid {
+        SnapshotPtr snapshot;
+        CatalogFilter filter;
+        ReloadKind missed = ReloadKind::None; // what the catalog reported meanwhile
+    };
+    ParkedGrid m_parked;
     QVariantList m_sourcesList;
     QVector<AlbumInfo> m_albums; // last CatalogLoader::startAlbumsRead result
     bool m_albumsRead = false;

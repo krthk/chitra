@@ -1,5 +1,5 @@
 // How the image index worker (share/index/chitra_index.py) is started, for the command line
-// (cliindex.cpp). Its contract is in docs/architecture.md, "Image index".
+// (cliindex.cpp) and the search field (SearchController). Its contract is in docs/architecture.md, "Image index".
 
 #pragma once
 

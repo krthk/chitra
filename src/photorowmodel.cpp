@@ -50,7 +50,7 @@ QVector<int> PhotoRowModel::computeFirstRows(const CatalogSnapshot &snap, int co
 }
 
 int PhotoRowModel::structuralRowCount() const {
-    if (m_denseMode)
+    if (dense())
         return (m_snap && !m_snap->items.isEmpty()) ? (m_snap->size() + m_columns - 1) / m_columns : 0;
     if (!m_transition.active)
         return m_firstRow.last();
@@ -82,7 +82,7 @@ PhotoRowModel::Located PhotoRowModel::locate(int row) const {
 
 PhotoRowModel::GridRow PhotoRowModel::rowAt(int row) const {
     GridRow out;
-    if (m_denseMode) {
+    if (dense()) {
         if (!m_snap || row < 0 || row >= structuralRowCount())
             return out;
         const int start = row * m_columns;
@@ -118,7 +118,7 @@ int PhotoRowModel::rowCount(const QModelIndex &parent) const {
 QVariant PhotoRowModel::data(const QModelIndex &index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= structuralRowCount())
         return {};
-    if (m_denseMode) {
+    if (dense()) {
         if (!m_snap)
             return {};
         const GridRow r = rowAt(index.row());
@@ -209,7 +209,7 @@ void PhotoRowModel::setColumns(int cols) {
         return;
     }
 
-    if (m_denseMode) {
+    if (dense()) {
         const int oldCount = structuralRowCount();
         const int newCount = (m_snap->size() + clamped - 1) / clamped;
         QVector<int> next = computeFirstRows(*m_snap, clamped);
@@ -266,6 +266,10 @@ void PhotoRowModel::setColumns(int cols) {
 void PhotoRowModel::setDenseMode(bool dense) {
     if (m_denseMode == dense)
         return;
+    if (ranked()) { // laid out dense either way: this is for the photos that come after
+        m_denseMode = dense;
+        return;
+    }
     beginResetModel();
     m_transition = Transition();
     m_denseMode = dense;
@@ -286,12 +290,15 @@ void PhotoRowModel::setNewCutoffEpochMs(qint64 epochMs) {
 }
 
 void PhotoRowModel::resetSnapshot(SnapshotPtr snap) {
+    const bool wasDense = dense();
     beginResetModel();
     m_transition = Transition();
     m_snap = std::move(snap);
     m_firstRow = m_snap ? computeFirstRows(*m_snap, m_columns) : kNoRows;
     endResetModel();
     rebuildBuckets();
+    if (dense() != wasDense)
+        emit denseModeChanged();
     notifyAssetsChanged();
 }
 
@@ -319,7 +326,7 @@ void PhotoRowModel::applyUpdate(SnapshotPtr next, const QVector<DayRun> &runs, b
         return;
     }
 
-    if (m_denseMode) {
+    if (dense()) {
         applyDenseUpdate(std::move(next), runs.first().newBegin);
         return;
     }
@@ -511,8 +518,8 @@ int PhotoRowModel::findAsset(const AssetLocator &locator) const {
     const auto begin = items.cbegin();
     const auto end = items.cbegin() + m_snap->loaded;
     // Grid order is (localDay DESC, captureEpochMs DESC, ...): find the first photo at the
-    // locator's position, then check the few that share it.
-    auto it = std::lower_bound(begin, end, locator, [](const GridAsset &a, const AssetLocator &l) {
+    // locator's position, then check the few that share it. A search's order has no such place.
+    auto it = m_snap->ranked ? end : std::lower_bound(begin, end, locator, [](const GridAsset &a, const AssetLocator &l) {
         if (a.localDay != l.localDay)
             return a.localDay > l.localDay;
         return a.captureEpochMs > l.captureEpochMs;
@@ -601,7 +608,7 @@ QVariantMap PhotoRowModel::assetAt(int flatIndex) const {
 int PhotoRowModel::rowForAssetIndex(int flatIndex) const {
     if (!m_snap || flatIndex < 0 || flatIndex >= m_snap->size())
         return -1;
-    if (m_denseMode)
+    if (dense())
         return flatIndex / m_columns;
     const int d = m_snap->dayOfAsset(flatIndex);
     if (d < 0)
@@ -661,7 +668,7 @@ int PhotoRowModel::dayForYear(int year) const {
 int PhotoRowModel::firstRowOfDay(int d) const {
     if (d < 0)
         return 0;
-    return m_denseMode ? (m_snap->days[d].first / m_columns) : m_firstRow[d];
+    return dense() ? (m_snap->days[d].first / m_columns) : m_firstRow[d];
 }
 
 int PhotoRowModel::firstRowForYearMonth(int year, int month) const {
@@ -788,7 +795,7 @@ void PhotoRowModel::rebuildBuckets() {
             const int year = day.localDay / 10000;
             const int month = (day.localDay / 100) % 100;
             const int ym = year * 100 + month;
-            const int rowForDay = m_denseMode ? (day.first / m_columns) : m_firstRow[d];
+            const int rowForDay = dense() ? (day.first / m_columns) : m_firstRow[d];
 
             if (ym != currentYm) {
                 if (currentYm != -1)

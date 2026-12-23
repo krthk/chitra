@@ -81,6 +81,12 @@ VIEW_PRESETS: dict[str, dict] = {
     # Popups no key opens: "open" is the objectName.
     "icloud-menu": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "syncDetailsPopup"},
     "sign-out": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "signOutDialog"},
+    # Searches: "found" is what the stand-in index worker answers with (tests/search_worker.py),
+    # by number in the manifest; without it there is no index yet.
+    "search": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "sunset by the sea",
+               "found": (74, 65, 71, 73, 76, 5, 98, 1, 91, 18, 75, 72, 8, 100, 35)},
+    "search-person": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "Anna", "found": (32, 83, 4, 97, 96)},
+    "search-no-index": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "sunset by the sea"},
     # The sheet `chitra propose album` opens, for this many of the newest photos.
     "proposal": {"keys": "", "delay_ms": 2000, "info_open": False, "proposal": 28},
 }
@@ -734,6 +740,21 @@ def showcase_environment(session: Path, inherited: dict[str, str], *, auth: str 
     return env
 
 
+def stage_search(root: Path, session: Path, found: tuple[int, ...] | None) -> dict[str, str]:
+    """Give the showcase library someone named Anna and, unless ``found`` is None, an image index
+    that answers with those photos. Returns the environment that makes Chitra ask it."""
+    data = session / "data/chitra"
+    with closing(sqlite3.connect(data / "catalog.db")) as db, db:
+        db.execute("INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p-anna', 'Anna')")
+    if found is None:
+        return {}
+    (data / "index.db").touch()
+    worker = session / "index-worker"
+    worker.mkdir()
+    (worker / "answer.json").write_text(json.dumps({"ids": [f"cc0-{number:03d}" for number in found]}))
+    return {"CHITRA_INDEX_WORKER": f'"{sys.executable}" "{root / "tests/search_worker.py"}" "{worker}"'}
+
+
 def overlay_cc0_pool(root: Path, cache_dir: Path) -> int:
     """Replace geometric bench-fixture pool JPEGs in a private preview cache with real CC0 photos.
 
@@ -843,6 +864,9 @@ def capture_shot(
             env["CHITRA_LOOK_VIEW"] = preset["view"]
         if preset.get("open"):
             env["CHITRA_LOOK_OPEN"] = preset["open"]
+        if preset.get("search"):
+            env["CHITRA_LOOK_SEARCH"] = preset["search"]
+            env.update(stage_search(root, session, preset.get("found")))
         proposal = preset.get("proposal", 0)
         proc = subprocess.run(launch_command(root, binary, session, proposal=proposal),
                               env=env, capture_output=True, text=True, timeout=45)

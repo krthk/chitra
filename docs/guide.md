@@ -41,6 +41,19 @@ opens Chitra's sign-in.
 
 ## Find photos
 
+- **Search** with `/` or `Ctrl+F`: type what you are looking for and press `Enter`.
+  - Plain words describe the picture: `beach sunset` shows the best 200 matches, best first.
+  - The name of someone you named in iCloud Photos finds photos of them. A first name is
+    enough; if several people share it, photos of any of them count.
+  - A year, a month and year or a full date keeps to those days: `2019`, `June 2021`.
+  - `"Quoted words"` find text in photos, such as signs and receipts.
+
+  Names, dates and quoted words become chips, and everything has to match: `Anna 2019 snow`.
+  Remove one with its `×`, or press `Backspace` before the text to turn the last one back
+  into words; a name or date turned back this way counts as a plain word from then on.
+  `Esc` ends the search and goes back to where you were. Everything but dates needs
+  [`chitra index`](#search-by-what-a-photo-shows) first, which looks at your photos on this
+  computer; nothing you search for leaves it.
 - **Go to a date** with `Ctrl+G`: type a year, a month or a day and land on the first
   photo from then.
 - **Media Types** in the sidebar: Videos, Live Photos, Portraits, Panoramas, Time-lapse,
@@ -155,6 +168,7 @@ between fit and full detail.
 | `Ctrl`+wheel / trackpad pinch | Resize gallery tiles continuously (zooming out past the densest tiles steps into Months and Years) |
 | `+` / `-` / `0` / `1` | Zoom gallery tiles, a photo, or the map: in, out, auto/fit, or 100% (`Ctrl++` / `Ctrl+=` / `Ctrl+-` / `Ctrl+0` also work in the gallery) |
 | `1` / `2` / `3` / `4` | Switch Years / Months / Days / All Photos views (in grid) |
+| `/` or `Ctrl+F` | [Search](#find-photos) your photos, or places when in Places |
 | `Ctrl+G` | Go to a date: type `2019`, `2019-07`, `Jul 2019`, `2019-07-14` or `14 July 2019` |
 | `T` | Switch timeline rail style |
 | `Enter` / `Space` | Open or close viewer; play/pause video |
@@ -182,7 +196,7 @@ between fit and full detail.
 | `Shift+S` | Slideshow from the current photo, in the view's order (`Esc` ends, `←` `→` step, `Space` pauses) |
 | `D` | Diagnostics and cache usage |
 | `Ctrl+,` | Preferences |
-| `Esc` | Fit a zoomed photo, then close the viewer, or clear selection |
+| `Esc` | Fit a zoomed photo, then close the viewer, clear selection, or end a search |
 | `?` | Show or hide shortcuts overlay |
 | `Q` | Quit |
 

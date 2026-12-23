@@ -31,6 +31,10 @@ QString viewFilterSql(const CatalogFilter &filter, QLatin1String prefix) {
         sql += QStringLiteral(" AND %1added_epoch_ms >= %2").arg(prefix).arg(filter.addedSinceMs);
     if (filter.editedOnly)
         sql += QStringLiteral(" AND %1has_adjustments != 0").arg(prefix);
+    if (filter.firstDay > 0)
+        sql += QStringLiteral(" AND %1local_day >= %2").arg(prefix).arg(filter.firstDay);
+    if (filter.lastDay > 0)
+        sql += QStringLiteral(" AND %1local_day > 0 AND %1local_day <= %2").arg(prefix).arg(filter.lastDay); // 0: no date
     if (filter.heldDeletionsOnly)
         sql += QStringLiteral(" AND (%1source_id, %1asset_id) IN "
                               "(SELECT source_id, asset_id FROM pending_deletions WHERE held = 1)").arg(prefix);
@@ -512,7 +516,13 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
             "       a.duration_ms, a.tz_offset_sec "
         "FROM assets a "
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id ");
-    if (filter.isAlbum()) {
+    if (filter.hits) {
+        // Each photo found by primary key, as query::Catalog::match does.
+        sql.replace(QLatin1String("FROM assets a "),
+                    QLatin1String("FROM json_each(?5) r CROSS JOIN assets a ON a.source_id = json_extract(r.value, '$[0]') "
+                                  "AND a.asset_id = json_extract(r.value, '$[1]') "));
+        sql += QStringLiteral("WHERE a.is_deleted = 0 AND a.is_hidden = 0") + viewFilterSql(filter, QLatin1String("a."));
+    } else if (filter.isAlbum()) {
         // Files waiting to upload into the album are members too, as 'upload' placeholders.
         // An album reads its memberships first and each asset by primary key; CROSS JOIN
         // keeps SQLite from walking the whole library index instead (see listAlbums).
@@ -549,12 +559,16 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         sql += viewFilterSql(filter, QLatin1String("a."));
     }
     sql += librarySql(library, QLatin1String("a."));
-    sql += QStringLiteral(" ORDER BY a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC;");
+    sql += filter.hits && filter.hits->ranked
+        ? QStringLiteral(" ORDER BY r.key;")
+        : QStringLiteral(" ORDER BY a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC;");
 
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK)
         return false;
+    if (filter.hits)
+        sqlite3_bind_text(stmt, 5, filter.hits->keys.constData(), int(filter.hits->keys.size()), SQLITE_TRANSIENT);
     const QByteArray srcUtf8 = filter.sourceId.toUtf8();
     const QByteArray albSrcUtf8 = filter.albumSourceId.toUtf8();
     const QByteArray albIdUtf8 = filter.albumId.toUtf8();

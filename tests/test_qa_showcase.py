@@ -4,6 +4,7 @@ import importlib.util
 from contextlib import closing
 import json
 from pathlib import Path
+import shlex
 import sqlite3
 import struct
 import subprocess
@@ -320,6 +321,25 @@ class ShowcaseTests(unittest.TestCase):
             self.assertEqual(desk["QT_SCALE_FACTOR"], "2")
             self.assertEqual(desk["WAYLAND_DISPLAY"], "wayland-0")
             self.assertNotIn("QT_QPA_PLATFORM", desk)
+
+    def test_search_presets_answer_with_photos_of_the_library(self):
+        showcase = load_showcase()
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("search", "search-person", "search-no-index"):
+                session = Path(tmp) / name
+                showcase.build_showcase_profile(ROOT, session)
+                found = showcase.VIEW_PRESETS[name].get("found")
+                env = showcase.stage_search(ROOT, session, found)
+                self.assertEqual((session / "data/chitra/index.db").exists(), found is not None)
+                if found is None:
+                    self.assertEqual(env, {})
+                    continue
+                run = subprocess.run(shlex.split(env["CHITRA_INDEX_WORKER"]) + ["query"], capture_output=True, text=True, timeout=30)
+                ids = [hit["id"] for hit in json.loads(run.stdout)]
+                self.assertEqual(len(ids), len(found))
+                with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as db:
+                    known = {row[0] for row in db.execute("SELECT asset_id FROM assets WHERE is_deleted = 0 AND is_hidden = 0")}
+                self.assertLessEqual(set(ids), known)
 
     def test_capture_shot_does_not_reuse_stale_output_png(self):
         showcase = load_showcase()

@@ -32,6 +32,11 @@ Item {
     property int searchIndex: 0 // the result Enter opens
     readonly property bool searchInputFocused: placeSearchInput.activeFocus
 
+    function focusSearch() {
+        placeSearchInput.forceActiveFocus(Qt.ShortcutFocusReason)
+        placeSearchInput.selectAll()
+    }
+
     function dismissSearch() {
         root.searchPopupOpen = false
         placeSearchInput.focus = false
