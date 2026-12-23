@@ -1115,6 +1115,7 @@ void Backend::reloadCatalog(ReloadKind kind) {
         m_pendingReload = ReloadKind::None;
         m_loadInFlight = true;
         m_snapshotComplete = false;
+        m_keepPlace = false;
         if (!std::exchange(m_awaitingFirstPart, true))
             emit viewLoadingChanged();
         m_loader->startFullLoad(m_loadGeneration, currentFilter(), m_rowModel.newCutoffEpochMs(), m_recentSinceMs);
@@ -1171,6 +1172,14 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
     case CatalogLoader::Message::Kind::FirstPart: {
         if (m_pendingSearch)
             commitSearch();
+        if (std::exchange(m_keepPlace, false) && !m_navPending.active) {
+            const NavEntry here = captureNav();
+            m_navPending.active = true;
+            m_navPending.top = here.top;
+            m_navPending.focus = here.focus;
+            m_navPending.topYear = here.topYear;
+            m_navPending.topMonth = here.topMonth;
+        }
         m_snapshotComplete = msg.snapshot && msg.snapshot->fullyLoaded();
         replaceSnapshot(std::move(msg.snapshot));
         applyCounts(msg.counts, true);
@@ -1229,6 +1238,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         if (std::exchange(m_pendingSearch, nullptr)) {
             cancelSearch();
             reloadCatalog(ReloadKind::Full); // its read stopped the one of the grid that is still there
+            m_keepPlace = true;
         }
         if (std::exchange(m_awaitingFirstPart, false))
             emit viewLoadingChanged();
@@ -1240,6 +1250,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
 }
 
 void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
+    m_counts = counts;
     const bool countsChanged = (counts.all != m_allCount) || (counts.wholeLibrary != m_wholeLibraryCount)
         || (counts.favorites != m_favoritesCount)
         || (counts.geo != m_geoCount)
@@ -2111,6 +2122,7 @@ void Backend::saveLibrary(Library library) {
     m_library = library;
     if (m_search)
         m_search->setLibrary(library);
+    endRunningSearch();
     QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
     settings.setValue(QStringLiteral("ui/library"), libraryKey(library));
     emit libraryChanged();
@@ -2270,6 +2282,7 @@ void Backend::commitSearch() {
         if (m_snapshotComplete && !filter.deletedOnly && !filter.heldDeletionsOnly && m_activeView != QLatin1String("map")) {
             m_parked.snapshot = m_rowModel.snapshot();
             m_parked.filter = filter;
+            m_parked.counts = m_counts;
             m_parked.missed = std::max(m_parked.missed, m_pendingReload);
         }
         switchGridView(QStringLiteral("search"), {}, {}, {}, {}, result);
@@ -2286,6 +2299,11 @@ void Backend::cancelSearch() {
         m_search->show(m_activeSearch);
 }
 
+void Backend::endRunningSearch() {
+    if (m_pendingSearch || (m_search && m_search->isRunning()))
+        cancelSearch();
+}
+
 void Backend::dropPendingSearch() {
     if (std::exchange(m_pendingSearch, nullptr)) {
         // Its photos won't be shown: let the grid catch up on what it missed.
@@ -2294,10 +2312,12 @@ void Backend::dropPendingSearch() {
             m_loader->cancelBefore(m_loadGeneration);
         m_loadInFlight = false;
         const ReloadKind missed = std::exchange(m_parked.missed, ReloadKind::None);
-        if (!m_snapshotComplete)
+        if (!m_snapshotComplete) {
             reloadCatalog(ReloadKind::Full);
-        else
+            m_keepPlace = true;
+        } else {
             reloadCatalog(missed);
+        }
     }
 }
 
@@ -2335,9 +2355,17 @@ bool Backend::restoreParkedGrid() {
     if (std::exchange(m_awaitingFirstPart, false))
         emit viewLoadingChanged();
     replaceSnapshot(parked.snapshot);
-    remapKeysAfterReload(true);
+    // Those read for the search are newer, but a source has its own of these.
+    CatalogCounts counts = m_counts;
+    if (!parked.filter.sourceId.isEmpty()) {
+        counts.all = parked.counts.all;
+        counts.wholeLibrary = parked.counts.wholeLibrary;
+        counts.favorites = parked.counts.favorites;
+        counts.newSince = parked.counts.newSince;
+        counts.newestAddedMs = parked.counts.newestAddedMs;
+    }
+    applyCounts(counts, true);
     rebuildSummariesIfActive();
-    emit catalogUpdated();
     emit focusChanged();
     emit scrollToRowRequested(0);
     reloadCatalog(parked.missed);
@@ -3223,6 +3251,7 @@ int Backend::jumpToYearMonth(int year, int month) {
     const int rowCount = m_rowModel.rowCount();
     if (rowCount == 0)
         return -1;
+    endRunningSearch();
     const int row = qBound(0, m_rowModel.firstRowForYearMonth(year, month), rowCount - 1);
     // The month's first photo, not its first row's: in All, a row can start in the month before.
     const int first = m_rowModel.firstIndexForYearMonth(year, month);
@@ -3235,6 +3264,7 @@ int Backend::jumpToYear(int year) {
     const int rowCount = m_rowModel.rowCount();
     if (rowCount == 0)
         return -1;
+    endRunningSearch();
     const int row = qBound(0, m_rowModel.firstRowForYear(year), rowCount - 1);
     // The year's first photo, as for a month.
     const int first = m_rowModel.firstIndexForYear(year);
@@ -3282,6 +3312,7 @@ bool Backend::goToDate(const QString &text) {
     int row = m_rowModel.rowForAssetIndex(index);
     if (row > 0 && m_rowModel.rowAt(row - 1).isHeader)
         --row; // the day's heading at the top
+    m_viewportTopRow = row;
     // The grid prioritises the thumbnails it then shows (viewportPrioTimer), as after any jump.
     emit navigationPositionRequested(row, 0, 0, true);
 
@@ -5001,6 +5032,7 @@ NavEntry Backend::captureNav() const {
 }
 
 void Backend::commitNavigation(const NavEntry &leaving, bool jump) {
+    endRunningSearch();
     NavEntry arriving = captureNav();
     arriving.jump = jump;
     m_nav.navigate(leaving, std::move(arriving));
@@ -5008,6 +5040,7 @@ void Backend::commitNavigation(const NavEntry &leaving, bool jump) {
 }
 
 void Backend::recordNavigation() {
+    endRunningSearch();
     m_navPending = {};
     const NavEntry here = captureNav();
     m_nav.navigate(here, here);
@@ -5062,6 +5095,7 @@ void Backend::stepHistory(int delta) {
 }
 
 void Backend::restoreNav(const NavEntry &target, const NavEntry &leaving) {
+    endRunningSearch();
     m_navPending = {};
     if (target.view == QLatin1String("map")) {
         if (m_activeView != QLatin1String("map"))

@@ -16375,6 +16375,19 @@ for line in sys.stdin:
         const QStringList buttons{"gridInfoButton", "exportButton", "refreshButton"};
         const QStringList all = QStringList{"viewHeading", "photoCountLabel", "granularitySwitcher"} + buttons;
         fits(all);
+        // Where the field has no room, the magnifying glass is a button, also once it was used.
+        const auto button = [&]() -> QAccessibleInterface * {
+            QList<QAccessibleInterface *> open{QAccessible::queryAccessibleInterface(ui.window)};
+            while (!open.isEmpty()) {
+                QAccessibleInterface *item = open.takeFirst();
+                if (item && item->object() && item->object()->objectName() == "searchBox")
+                    return item;
+                for (int i = 0; item && i < item->childCount(); ++i)
+                    open << item->child(i);
+            }
+            return nullptr;
+        };
+        QVERIFY(button());
         const qreal resting = rect("searchBox").width();
         pressChar(ui.window, '/');
         QTRY_VERIFY(rect("searchBox").width() >= qMax(resting, 200.0));
@@ -16386,6 +16399,19 @@ for line in sys.stdin:
         QTRY_VERIFY(!named(ui.root, "searchInput")->hasActiveFocus());
         fits(QStringList{"viewHeading", "photoCountLabel"} + buttons);
         ui.snapshot("results");
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        settle(ui.window);
+        const bool room = named(ui.root, "searchFieldLoader")->isVisible();
+        QCOMPARE(room, resting >= 90);
+        if (language == "de" && width == 640)
+            QVERIFY(!room);
+        QCOMPARE(button() == nullptr, room);
+        if (!room) {
+            button()->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+            QTRY_VERIFY(named(ui.root, "searchInput")->hasActiveFocus());
+            QVERIFY(!button());
+        }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

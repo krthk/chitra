@@ -2549,7 +2549,8 @@ ApplicationWindow {
                                         clip: true
                                         Accessible.role: Accessible.Button
                                         Accessible.name: qsTr("Search photos")
-                                        Accessible.ignored: Boolean(win.searchField)
+                                        // The field speaks for itself where there is room for it.
+                                        Accessible.ignored: Boolean(win.searchField) && searchFieldLoader.visible
                                         Accessible.onPressAction: win.focusSearch()
 
                                         MouseArea {

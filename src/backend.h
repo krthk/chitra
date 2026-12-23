@@ -645,6 +645,9 @@ private:
     void commitSearch();
     void cancelSearch(); // the user went somewhere else meanwhile
     void dropPendingSearch();
+    // Every step of the history, every jump and every change of library passes here: a search still
+    // running then would later replace what the user went to. (Views and the viewer: cancelSearch.)
+    void endRunningSearch();
     void applySearchFilter(CatalogFilter *filter, const SearchResultPtr &search) const;
     bool restoreParkedGrid();
     // Another view's photos in the grid; the layout may follow (gridGranularity).
@@ -793,9 +796,11 @@ private:
     struct ParkedGrid {
         SnapshotPtr snapshot;
         CatalogFilter filter;
+        CatalogCounts counts;
         ReloadKind missed = ReloadKind::None; // what the catalog reported meanwhile
     };
     ParkedGrid m_parked;
+    bool m_keepPlace = false; // the photos on their way are those of the grid on screen, read again
     QVariantList m_sourcesList;
     QVector<AlbumInfo> m_albums; // last CatalogLoader::startAlbumsRead result
     bool m_albumsRead = false;
@@ -806,6 +811,7 @@ private:
     Library m_library = Library::Both; // the user's choice, kept while there is no Shared Library
     bool m_hasSharedLibrary = false;
     void saveLibrary(Library library);
+    CatalogCounts m_counts; // as last read, for ParkedGrid
     int m_allCount = 0;
     int m_wholeLibraryCount = 0;
     int m_favoritesCount = 0;

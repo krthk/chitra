@@ -5422,6 +5422,161 @@ private slots:
         QTRY_VERIFY(!backend.viewLoading());
     }
 
+    // Whatever takes the user somewhere else ends a search: while the worker looks, and while the
+    // photos it found are being read.
+    void backendSearchEndsWhereverTheUserGoes() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 6, 2);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id LIKE '%-001';"
+                                "INSERT INTO sources (source_id, kind, label) VALUES ('icloud_shared', 'icloud_shared', 'Shared');"
+                                "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'trip', 'album', 'Trip');"
+                                "INSERT INTO album_assets (source_id, album_id, asset_id) SELECT 'icloud', 'trip', asset_id FROM assets;"));
+        SearchWorker worker(opts.dataDir);
+        worker.find({rows[1].id});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 12);
+        QTRY_VERIFY(backend.hasSharedLibrary());
+        chitra::SearchController *search = backend.search();
+        struct Step {
+            const char *name;
+            std::function<void()> from; // where the search is started
+            std::function<void()> go;
+        };
+        const auto all = [&] { backend.setLibrary("both"); backend.setView("all"); backend.showSource(""); backend.closeViewer(); };
+        const auto map = [&] { all(); backend.setView("map"); };
+        const auto jumped = [&] { all(); backend.goToDate("2024-12-31"); };
+        const Step steps[] = {
+            {"view", all, [&] { backend.setView("favorites"); }},
+            {"same view", all, [&] { backend.setView("all"); }},
+            {"recently added", all, [&] { backend.setView("recent"); }},
+            {"recently deleted", all, [&] { backend.setView("deleted"); }},
+            {"review", all, [&] { backend.setView("deletions"); }},
+            {"source", all, [&] { backend.showSource("icloud_shared"); }},
+            {"album", all, [&] { backend.openAlbum("icloud", "trip"); }},
+            {"places", all, [&] { backend.setView("map"); }},
+            {"place of a photo", all, [&] { backend.showOnMap(1, 2); }},
+            {"another place", map, [&] { backend.showOnMap(3, 4); }},
+            {"back in places", [&] { map(); backend.showOnMap(3, 4); }, [&] { backend.goBack(); }},
+            {"photo", all, [&] { backend.openViewer(2); }},
+            {"photo from outside", all, [&] { backend.openViewerForKeys({"icloud|" + rows[2].id}); }},
+            {"slideshow", all, [&] { backend.startSlideshow(); }},
+            {"date", all, [&] { QVERIFY(backend.goToDate("2025-01-01")); }},
+            {"year on the timeline", all, [&] { QVERIFY(backend.jumpToYear(2024) >= 0); }},
+            {"month on the timeline", all, [&] { QVERIFY(backend.jumpToYearMonth(2024, 12) >= 0); }},
+            {"year or month card", all, [&] { backend.recordNavigation(); }},
+            {"back in a view", jumped, [&] { backend.goBack(); }},
+            {"forward in a view", [&] { jumped(); backend.goBack(); }, [&] { backend.goForward(); }},
+            {"back to a view", [&] { all(); backend.setView("favorites"); }, [&] { backend.goBack(); }},
+            {"library", all, [&] { backend.setLibrary("personal"); }},
+            {"library in places", map, [&] { backend.setLibrary("personal"); }},
+            {"escape", all, [&] { backend.leaveSearch(); }},
+        };
+        QStringList survived;
+        for (const bool reading : {false, true}) {
+            for (const Step &step : steps) {
+                const QByteArray where = QByteArray(step.name) + (reading ? ", photos being read" : ", worker running");
+                step.from();
+                QTRY_VERIFY2(!backend.viewLoading(), where);
+                QSignalSpy found(search, &chitra::SearchController::found);
+                const qsizetype asked = worker.asked().size();
+                worker.hold(!reading);
+                if (reading) // Backend was connected first: its read has begun
+                    connect(search, &chitra::SearchController::found, &backend, step.go, Qt::SingleShotConnection);
+                search->run("dogs");
+                QTRY_COMPARE(worker.asked().size(), asked + 1);
+                if (reading)
+                    QTRY_COMPARE(found.count(), 1);
+                else
+                    step.go();
+                if (search->isRunning()) {
+                    survived << where;
+                    search->cancel();
+                }
+                worker.hold(false);
+                QTest::qWait(30);
+                QTRY_VERIFY2(!backend.viewLoading(), where);
+                if (backend.activeView() == "search" && !survived.contains(where))
+                    survived << where;
+            }
+        }
+        QVERIFY2(survived.isEmpty(), qPrintable(survived.join("; ")));
+    }
+
+    // A search may be found while a large library still loads. Ended then, the library is read
+    // again, and the user stays where they went meanwhile.
+    void backendSearchEndedWhileTheLibraryLoadsKeepsThePlace() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), syncRows("s", QDate(2025, 1, 3), 500, 5)));
+        chitra::Backend backend(opts, nullptr);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QCOMPARE(model->loadedCount(), 2000); // the first part; the rest arrives with the event loop
+        auto result = std::make_shared<chitra::SearchResult>();
+        result->query = chitra::parseSearch("2024", {}, {}, QLocale(QLocale::English), 2026);
+        emit backend.search()->found(result);
+        QSignalSpy top(&backend, &chitra::Backend::scrollToRowRequested);
+        QSignalSpy position(&backend, &chitra::Backend::navigationPositionRequested);
+        QVERIFY(backend.goToDate("2023-10-01"));
+        QCOMPARE(position.count(), 1);
+        const int row = position.first().first().toInt(), focused = backend.focusedIndex();
+        QVERIFY(row > 0 && focused > 0);
+        QTRY_COMPARE(model->loadedCount(), 2500);
+        QTRY_VERIFY(!backend.viewLoading());
+        QCOMPARE(backend.activeView(), QString("all"));
+        QCOMPARE(top.count(), 0);
+        QCOMPARE(position.last().first().toInt(), row);
+        QCOMPARE(backend.focusedIndex(), focused);
+    }
+
+    // A source has its own numbers in the sidebar, also after a search of everything.
+    void backendSearchGivesASourceItsCountsBack() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 6, 2);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0}));
+            QVector<chitra::LightAsset> shared(3);
+            for (int i = 0; i < shared.size(); ++i) {
+                shared[i].sourceId = "icloud_shared";
+                shared[i].assetId = QStringLiteral("sh-%1").arg(i);
+                shared[i].localDay = 20240601 + i;
+                shared[i].captureEpochMs = 1717200000000LL + i * 86400000LL;
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud_shared", shared));
+        }
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_favorite = asset_id IN ('sh-1', '" + rows[0].id.toUtf8() + "', '"
+                                + rows[1].id.toUtf8() + "');"));
+        SearchWorker worker(opts.dataDir);
+        worker.find({rows[1].id});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE(backend.totalCount(), 12);
+        backend.showSource("icloud_shared");
+        QTRY_COMPARE(backend.totalCount(), 3);
+        QTRY_VERIFY(!backend.viewLoading());
+        QCOMPARE(backend.allCount(), 3);
+        QCOMPARE(backend.favoritesCount(), 1);
+        backend.search()->run("dogs");
+        QTRY_COMPARE(backend.activeView(), QString("search"));
+        QTRY_COMPARE(backend.totalCount(), 1);
+        QCOMPARE(backend.allCount(), 12);
+        QCOMPARE(backend.favoritesCount(), 2);
+        backend.leaveSearch();
+        QCOMPARE(backend.activeSourceId(), QString("icloud_shared"));
+        QCOMPARE(backend.totalCount(), 3); // at once, and so are they
+        QCOMPARE(backend.allCount(), 3);
+        QCOMPARE(backend.favoritesCount(), 1);
+    }
+
     // A newer search while the photos of an older one are being read: they are not shown, and the
     // newer one goes on. The same when only the query is edited.
     void backendSearchReplacedWhileItsPhotosAreRead() {
@@ -5552,9 +5707,15 @@ private slots:
         QTRY_COMPARE(backend.totalCount(), 3);
         QCOMPARE(worker.asked().size(), asked + 1);
 
-        backend.signOut(true); // back to both
+        worker.hold(true);
+        search->run("cats");
+        QTRY_COMPARE(worker.asked().size(), asked + 2);
+        backend.signOut(true); // back to both, and nothing of the old library arrives later
         QTRY_COMPARE(backend.authState(), QString("needs_login"));
         QTRY_COMPARE(backend.totalCount(), 5);
+        QCOMPARE(backend.activeView(), QString("all"));
+        QVERIFY(!search->isRunning());
+        worker.hold(false);
         QCOMPARE(count("dogs"), 5);
         QVERIFY(worker.asked().last().contains("--top 1000 "));
     }
