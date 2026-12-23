@@ -35,7 +35,8 @@ bool startWorker(QProcess &worker, const QStringList &arguments, QString *error)
     if (command.isEmpty()) {
         QString script;
         for (const char *path : {"../share/chitra/index/chitra_index.py", "../stage/share/chitra/index/chitra_index.py",
-                                 "../share/index/chitra_index.py", "/usr/share/chitra/index/chitra_index.py"}) {
+                                 "../share/index/chitra_index.py", "../../share/index/chitra_index.py",
+                                 "/usr/share/chitra/index/chitra_index.py"}) {
             const QFileInfo file(QDir(QCoreApplication::applicationDirPath()), QLatin1String(path));
             if (file.isFile()) {
                 script = QDir::cleanPath(file.absoluteFilePath());
@@ -61,11 +62,14 @@ bool startWorker(QProcess &worker, const QStringList &arguments, QString *error)
     worker.setArguments(command);
     worker.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     worker.setStandardInputFile(QProcess::nullDevice());
-    worker.setChildProcessModifier([] {
+    worker.setChildProcessModifier([parent = getpid()] {
         // Ctrl+C reaches only this command, which passes it on once: a second signal could
-        // interrupt the worker while it stops. If this command is killed, the worker stops too.
+        // interrupt the worker while it stops. If this command is killed, the worker stops too,
+        // also when that happened before the request for the signal was in place.
         setsid();
         prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() != parent)
+            _exit(kCancelled);
     });
     worker.start();
     if (worker.waitForStarted())
