@@ -1,0 +1,63 @@
+// One question to the image index worker, asked by the window without waiting for it: the search
+// field's (SearchController) and how many photos everyone is in (PeopleController).
+
+#pragma once
+
+#include <QObject>
+#include <QString>
+#include <QStringList>
+
+#include "indexworker.h"
+
+class QProcess;
+
+namespace chitra {
+
+// Why the index has no answer.
+enum class IndexProblem {
+    None,
+    NoIndex,      // `chitra index` has not run
+    OtherVersion, // the index is from another version
+    NoText,       // no photo's text has been read yet
+    NoFaces,      // nor looked at for faces
+    NoPicture,    // no reference picture of the person here
+    NoUv,         // uv isn't installed
+    NoRuntime,    // uv no longer has what the worker needs
+    SampleLibrary,
+    Failed,
+};
+QString indexProblemKey(IndexProblem problem); // for QML: "no-index"; "" for None
+
+class IndexQuestion : public QObject {
+    Q_OBJECT
+public:
+    struct Paths {
+        QString dataDir;
+        QString cacheDir;
+        bool sampleLibrary = false; // `chitra index` would index the user's own library
+    };
+    struct Prepared {
+        IndexProblem problem = IndexProblem::None; // set: there is no point in asking
+        QString error;
+        indexworker::Command command;
+    };
+    // Looks for the index and the worker on disk: not for the GUI thread.
+    static Prepared prepare(const QStringList &arguments, const Paths &paths);
+
+    explicit IndexQuestion(QObject *parent = nullptr) : QObject(parent) {}
+    ~IndexQuestion() override { stop(); }
+
+    void ask(const indexworker::Command &command); // stops the one before
+    void stop();                                   // no answer will come from it
+
+signals:
+    void answered(const QByteArray &json);
+    void failed(chitra::IndexProblem problem, const QString &detail);
+
+private:
+    void finished();
+
+    QProcess *m_worker = nullptr; // let go of when it is told to stop
+};
+
+} // namespace chitra

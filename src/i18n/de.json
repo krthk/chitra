@@ -684,5 +684,12 @@
   "Search": "Suche",
   "Search photos, or places in Places": "Fotos suchen, oder Orte in „Orte“",
   "Fit photo, close viewer, clear selection, or end the search": "Foto einpassen, Ansicht schließen, Auswahl aufheben oder Suche beenden",
-  "Best %Ln matches": { "one": "Bester Treffer", "other": "Die besten %Ln Treffer" }
+  "Best %Ln matches": { "one": "Bester Treffer", "other": "Die besten %Ln Treffer" },
+  "People": "Personen",
+  "Faces checked in %1 of %2 photos so far": "Gesichter bisher in %1 von %2 Fotos gesucht",
+  "Couldn’t count the photos": "Die Fotos konnten nicht gezählt werden",
+  "Nobody is named yet": "Noch niemand hat einen Namen",
+  "Name people in Photos on your iPhone or Mac, and they appear here.": "Benenne Personen in „Fotos“ auf deinem iPhone oder Mac, dann erscheinen sie hier.",
+  "Found by likeness to the pictures iCloud keeps, so a few may be someone else.": "Nach Ähnlichkeit mit den Bildern gefunden, die iCloud aufbewahrt. Ein paar können jemand anderen zeigen.",
+  "Chitra isn’t sure about any of these: no face is much like the pictures iCloud keeps.": "Chitra ist sich bei keinem dieser Fotos sicher: Kein Gesicht ähnelt den Bildern in iCloud besonders."
 }

@@ -9,7 +9,6 @@ ColumnLayout {
     id: root
     objectName: "searchState"
 
-    readonly property string indexCommand: "chitra index"
     property string problem: ""
     property string person: ""
     property var themeObj: null
@@ -18,7 +17,6 @@ ColumnLayout {
 
     readonly property color fg: themeObj ? themeObj.foreground : "white"
     readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
-    readonly property color line: themeObj ? themeObj.colors.selection : "#333"
     readonly property bool showsCommand: ["no-index", "other-version", "no-text", "no-faces", "no-runtime"].includes(problem)
     readonly property string heading: {
         const _lang = root.languageKey
@@ -75,59 +73,11 @@ ColumnLayout {
         color: root.muted
     }
 
-    Rectangle {
+    CommandBox {
         visible: root.showsCommand
         Layout.alignment: Qt.AlignHCenter
-        implicitWidth: commandRow.implicitWidth + 20
-        implicitHeight: 36
-        radius: Math.min(6, root.themeObj ? root.themeObj.radius : 6)
-        color: root.themeObj ? (root.themeObj.colors.lighter_background || root.themeObj.background) : "black"
-        border.width: 1
-        border.color: root.line
-
-        RowLayout {
-            id: commandRow
-            anchors.centerIn: parent
-            spacing: 12
-            LayoutMirroring.enabled: false // a command reads left to right
-            LayoutMirroring.childrenInherit: true
-
-            TextEdit {
-                id: command
-                objectName: "searchStateCommand"
-                readOnly: true
-                activeFocusOnPress: false // the keyboard stays with the search
-                text: root.indexCommand
-                font.family: "monospace"
-                font.pixelSize: 13
-                color: root.fg
-                Accessible.role: Accessible.StaticText
-                Accessible.name: text
-            }
-            AbstractButton {
-                id: copyButton
-                objectName: "searchStateCopy"
-                property bool copied: false
-                focusPolicy: Qt.TabFocus
-                text: copied ? qsTr("Copied") : qsTr("Copy")
-                Accessible.role: Accessible.Button
-                Accessible.name: text
-                Keys.onReturnPressed: clicked()
-                Keys.onEnterPressed: clicked()
-                onClicked: {
-                    command.selectAll()
-                    command.copy()
-                    command.deselect()
-                    copied = true
-                }
-                contentItem: Label {
-                    text: copyButton.text
-                    font.pixelSize: 13
-                    font.underline: copyButton.hovered || copyButton.activeFocus
-                    color: root.themeObj ? root.themeObj.accent : "white"
-                }
-            }
-        }
+        namePrefix: "searchState"
+        themeObj: root.themeObj
     }
 
     // A button: the keyboard is in the search field, where D is a letter.

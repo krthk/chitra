@@ -1445,11 +1445,12 @@ def query(args: argparse.Namespace, model, faces) -> list[dict]:
             wanted = model.embed_texts(models, [args.text])[0]
         if args.person is not None:
             named = {person: who for person, who in stored_people(args.data_dir / "catalog.db").items() if who.name}
-            # Per --person, everyone who goes by one of its names. A name a pet shares with a person means the person.
+            # Per --person, everyone who goes by one of its names, or whose id it is. A name a pet shares with a person
+            # means the person.
             wanted_people = []
             for names in args.person:
                 asked = {*map(same_name, names)}
-                called = [person for person, who in named.items() if same_name(who.name) in asked]
+                called = [person for person, who in named.items() if same_name(who.name) in asked or person in names]
                 if not called:
                     raise IndexFailure("unknown_person", f"iCloud Photos has no person named {' or '.join(names)}")
                 wanted_people.append([person for person in called if not named[person].pet])
@@ -1499,16 +1500,35 @@ def query(args: argparse.Namespace, model, faces) -> list[dict]:
         return ranked if found is None else [result | found[result["source"], result["id"]] for result in ranked]
 
 
-def people(args: argparse.Namespace, model, faces) -> list[dict]:
-    """How many photos each person with a name is in, as `query --person` finds them."""
+def shared_photos(catalog: Path) -> set[tuple[str, str]]:
+    """Those in the Shared Library, by CatalogFilter.library's rule."""
+    try:
+        with closing(sqlite3.connect(f"{catalog.resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as db:
+            return set(db.execute("SELECT source_id, asset_id FROM assets WHERE source_id = ? AND zone_name >= 'SharedSync' "
+                                  "AND zone_name < 'SharedSynd' AND is_deleted = 0 AND is_hidden = 0", (SOURCE,)))
+    except sqlite3.Error as error:
+        raise IndexFailure("catalog_unavailable", f"Can't read {catalog}: {error}") from error
+
+
+def people(args: argparse.Namespace, model, faces) -> dict:
+    """How many photos each person with a name is in, as `query --person` finds them, and in how many of all
+    photos faces have been looked for."""
     catalog = args.data_dir / "catalog.db"
     with closing(open_index(args, model)) as db:
         named = {person: who for person, who in stored_people(catalog).items() if who.name}
-        visible = {photo.id for photo in live_photos(catalog)}
+        shown = live_photos(catalog)
+        if args.library:
+            shared = shared_photos(catalog)
+            shown = [photo for photo in shown if (photo.id in shared) == (args.library == "shared")]
+        visible = {photo.id for photo in shown}
         db.execute("BEGIN")
         photos, _ = photos_of_people(db, args, faces, named, named, faces.threshold)
+        rows, pictures = face_rows(db), [photo for photo in shown if not photo.video]
+        looked = sum(current(row := rows.get(photo.id), faces, photo) and row.state in ("read", "failed") for photo in pictures)
         # null: there is nothing to go by, which isn't the same as no photos.
-        return [{"id": person, "photos": len(photos[person].keys() & visible) if person in photos else None} for person in named]
+        return {"people": [{"id": person, "photos": len(photos[person].keys() & visible) if person in photos else None}
+                           for person in named],
+                "looked_at": looked, "of": len(pictures)}
 
 
 def larger(args: argparse.Namespace, model, ocr, faces) -> list[dict]:
@@ -1658,6 +1678,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     command.add_argument("size", choices=("medium", "thumb"), help="medium: to read text; thumb: to find faces")
     command.add_argument("--json", action="store_true")
     command = commands.add_parser("people", parents=[common], help="how many photos each named person is in")
+    command.add_argument("--library", choices=("personal", "shared"), help="count only the photos in this one")
     command.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "build":
@@ -1686,8 +1707,9 @@ def main(argv: list[str], model=None, ocr=None, faces=None) -> int:
             result = text(args, model) if args.command == "text" \
                 else larger(args, model, ocr, faces) if args.command == "larger" \
                 else (query if args.command == "query" else people)(args, model, faces)
+            rows = result["people"] if args.command == "people" else result
             print(json.dumps(result) if as_json else "\n".join(
-                "  ".join(printable(value) for value in row.values() if value is not None) for row in result))
+                "  ".join(printable(value) for value in row.values() if value is not None) for row in rows))
         return 0
     except Cancelled:
         code, message = "cancelled", "Stopped; what was indexed is kept"

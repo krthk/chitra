@@ -5371,6 +5371,287 @@ private slots:
         QTRY_COMPARE(model->totalAssets(), 12);
     }
 
+    void namedPeopleFollowMergesAndHaveAPicture() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, {}));
+        QVERIFY(execSql(dbPath,
+            "INSERT INTO people (source_id, person_id, full_name, display_name, merge_target, detection_type) VALUES "
+            "('icloud', 'b', '', 'Bo', '', 1), ('icloud', 'a', 'anna', 'A', '', 1), ('icloud', 'rex', 'Rex', '', '', 3), "
+            "('icloud', 'old', 'Annie', '', 'older', 1), ('icloud', 'older', '', '', 'a', 1), ('icloud', 'nobody', '', '', '', 1), "
+            "('icloud', 'r1', 'Round', '', 'r2', 1), ('icloud', 'r2', '', '', 'r1', 1), ('icloud', 'z', 'Zoe', '', 'gone', NULL);"
+            "INSERT INTO face_crops (source_id, crop_id, person_id, checksum, cached) VALUES "
+            "('icloud', 'c1', 'b', 'v1', 0), ('icloud', 'c2', 'b', 'v2', 1), ('icloud', 'c3', 'b', 'v3', 1), " // the first here
+            "('icloud', 'c0', 'old', 'v4', 1), ('icloud', 'c9', 'nobody', 'v5', 1), ('icloud', 'c8', 'z', 'v6', 0);"));
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        const QVector<chitra::NamedPerson> people = db.loadNamedPeople();
+        QCOMPARE(people, (QVector<chitra::NamedPerson>{{"a", "anna", "c0", "v4", false}, {"b", "Bo", "c2", "v2", false},
+                                                        {"rex", "Rex", "", "", true}, {"r1", "Round", "", "", false},
+                                                        {"z", "Zoe", "", "", false}}));
+        QStringList listed; // by the command line, too
+        QString error;
+        chitra::query::Catalog catalog(dir.path(), dir.path());
+        QVERIFY(catalog.open(&error));
+        for (const QJsonValue &person : catalog.people(false, &error).value("people").toArray())
+            listed << person["id"].toString();
+        QCOMPARE(listed, QStringList({"a", "b", "rex", "r1", "z"}));
+    }
+
+    void faceImageIsCutToACircle() {
+        QTemporaryDir dir;
+        const QByteArray hash = QCryptographicHash::hash("icloud|A/b c?", QCryptographicHash::Sha256).toHex();
+        const QString path = dir.filePath("faces/" + hash.mid(0, 2) + "/" + hash.mid(2, 2) + "/" + hash + ".jpg");
+        QVERIFY(QDir().mkpath(QFileInfo(path).path()));
+        QImage crop(300, 200, QImage::Format_RGB32); // cut from the middle: no black
+        crop.fill(Qt::black);
+        for (int x = 50; x < 250; ++x) {
+            for (int y = 0; y < 200; ++y)
+                crop.setPixelColor(x, y, y < 100 ? Qt::red : Qt::blue);
+        }
+        QVERIFY(crop.save(path, "JPG", 95));
+
+        chitra::FaceImageProvider provider(dir.path());
+        QVERIFY(provider.flags() & QQmlImageProviderBase::ForceAsynchronousImageLoading); // never on the GUI thread
+        const QString url = chitra::FaceImageProvider::urlFor({"p", "P", "A/b c?", "v+1", false});
+        QVERIFY(url.startsWith("image://face/"));
+        const QImage face = provider.requestImage(url.mid(13), nullptr, QSize(120, 120));
+        QCOMPARE(face.size(), QSize(120, 120));
+        for (const QPoint corner : {QPoint(0, 0), QPoint(119, 0), QPoint(0, 119), QPoint(119, 119), QPoint(10, 10)})
+            QCOMPARE(face.pixelColor(corner).alpha(), 0);
+        QVERIFY(face.pixelColor(60, 20).red() > 200 && face.pixelColor(4, 50).red() > 200);
+        QVERIFY(face.pixelColor(60, 100).blue() > 200 && face.pixelColor(115, 70).blue() > 200);
+        QCOMPARE(face.pixelColor(60, 20).alpha(), 255);
+        QVERIFY(provider.requestImage("missing?v", nullptr, QSize(120, 120)).isNull());
+        QVERIFY(chitra::FaceImageProvider::urlFor({"p", "P", "", "", false}).isEmpty());
+    }
+
+    void backendPeopleOpensWithItsNumbers() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 6, 2);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name, detection_type) VALUES "
+                                "('icloud', 'p1', 'Anna', 1), ('icloud', 'p2', 'Anna', 1), ('icloud', 'p3', 'Ben', 1), "
+                                "('icloud', 'p4', 'Cy', 1), ('icloud', 'rex', 'Rex', 3), ('icloud', 'u', '', 1);"));
+        SearchWorker worker(opts.dataDir);
+        chitra::Backend backend(opts, nullptr);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_COMPARE(model->loadedCount(), 12);
+        QCOMPARE(backend.peopleCount(), 4); // no pets
+        const auto listed = [&] {
+            QStringList out;
+            for (const QVariant &person : backend.people()->people())
+                out << person.toMap()["id"].toString() + ':' + person.toMap()["photos"].toString();
+            return out.join(' ');
+        };
+
+        // The photos stay until the numbers are there.
+        backend.setFocusedIndex(7);
+        worker.people({{"p1", 2}, {"p2", 3}, {"p3", 3}, {"p4", -1}, {"rex", -1}}, 5, 12);
+        worker.hold(true);
+        backend.setView("people");
+        QTRY_COMPARE(worker.asked().size(), 1);
+        QVERIFY(worker.asked().first().startsWith("people --json --data-dir"));
+        QCOMPARE(backend.activeView(), QString("all"));
+        QCOMPARE(model->totalAssets(), 12);
+        // Escape, going somewhere else and searching each stop it.
+        for (const std::function<void()> &elsewhere : {std::function<void()>([&] { backend.leaveSearch(); }),
+                                                       std::function<void()>([&] { backend.setView("all"); }),
+                                                       std::function<void()>([&] { backend.goToDate("2025-01-01"); backend.setFocusedIndex(7); }),
+                                                       std::function<void()>([&] { backend.goBack(); backend.setFocusedIndex(7); }),
+                                                       std::function<void()>([&] { backend.search()->run("2025"); })}) {
+            backend.setView("people");
+            QTRY_VERIFY(!worker.asked().isEmpty() && worker.asked().last() != "stopped");
+            QVERIFY(backend.isPeopleOpening());
+            elsewhere();
+            QVERIFY(!backend.isPeopleOpening());
+            QTRY_COMPARE(worker.asked().last(), QString("stopped"));
+        }
+        QTRY_COMPARE(backend.activeView(), QString("search"));
+        backend.leaveSearch();
+        QCOMPARE(backend.activeView(), QString("all"));
+        QCOMPARE(backend.focusedIndex(), 7);
+
+        worker.hold(false);
+        backend.setView("people");
+        QTRY_COMPARE(backend.activeView(), QString("people"));
+        QCOMPARE(listed(), QString("p2:3 p3:3 p1:2 p4:-1")); // most photos first, then by name
+        QCOMPARE(backend.people()->problem(), QString());
+        QCOMPARE(backend.people()->lookedAt(), 5);
+        QCOMPARE(backend.people()->lookedAtOf(), 12);
+        QCOMPARE(model->totalAssets(), 0); // so no shortcut acts on a photo
+        QCOMPARE(backend.allCount(), 12);
+
+        // One Anna of the two: asked for by id, one step of history, and back.
+        worker.answer({{"ids", QJsonArray{rows[9].id, rows[2].id}}, {"weak", true}});
+        backend.openPerson("p2", "Anna");
+        QTRY_COMPARE(backend.activeView(), QString("search"));
+        QCOMPARE(model->totalAssets(), 2);
+        QCOMPARE(model->compositeKeyAt(0), "icloud|" + rows[2].id); // by date
+        QVERIFY(model->rowAt(0).isHeader);
+        QVERIFY2(worker.asked().last().startsWith("query --json --person=p2 --data-dir"), qPrintable(worker.asked().last()));
+        QCOMPARE(backend.search()->chips().first().toMap()["label"].toString(), QString("Anna"));
+        QCOMPARE(backend.search()->byFace(), QString("unsure"));
+        // Typing narrows it to photos of the same one.
+        worker.find({rows[9].id});
+        backend.search()->run("\"exit\"");
+        QTRY_COMPARE(model->totalAssets(), 1);
+        QVERIFY(worker.asked().last().startsWith("query --json --person=p2 --ocr="));
+        QCOMPARE(backend.search()->byFace(), QString("likely"));
+        const qsizetype asked = worker.asked().size();
+        backend.leaveSearch();
+        QCOMPARE(backend.activeView(), QString("people"));
+        QCOMPARE(model->totalAssets(), 0);
+        backend.goForward();
+        QTRY_COMPARE(model->totalAssets(), 1);
+        backend.goBack();
+        QCOMPARE(backend.activeView(), QString("people"));
+        QCOMPARE(worker.asked().size(), asked); // neither way asks again
+
+        // Out of People, past who was looked at, to the photo from before.
+        backend.leaveSearch();
+        QCOMPARE(backend.activeView(), QString("all"));
+        QCOMPARE(model->totalAssets(), 12);
+        QCOMPARE(backend.focusedIndex(), 7);
+
+        // Again: at once, with the numbers of last time, which change when the new ones differ.
+        QSignalSpy changed(backend.people(), &chitra::PeopleController::peopleChanged);
+        worker.hold(true);
+        backend.setView("people");
+        QCOMPARE(backend.activeView(), QString("people"));
+        QCOMPARE(listed(), QString("p2:3 p3:3 p1:2 p4:-1"));
+        worker.hold(false);
+        QTRY_COMPARE(worker.asked().size(), asked + 1);
+        QTest::qWait(100);
+        QCOMPARE(changed.count(), 0);
+        worker.people({{"p1", 9}, {"p2", 3}, {"p3", 3}, {"p4", -1}}, 12, 12);
+        backend.setView("people"); // picked again while open
+        QTRY_COMPARE(listed(), QString("p1:9 p2:3 p3:3 p4:-1"));
+        // Something going wrong now doesn't take the numbers away.
+        worker.failPeople("internal", 70);
+        backend.setView("people");
+        QTRY_VERIFY(backend.debugLogs().join(' ').contains("Counting the photos of people failed"));
+        QCOMPARE(listed(), QString("p1:9 p2:3 p3:3 p4:-1"));
+        QCOMPARE(backend.people()->problem(), QString());
+    }
+
+    void backendPeopleWithoutAnIndexHasNames() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("s", QDate(2025, 1, 3), 2, 2)));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES "
+                                "('icloud', 'p1', 'Ben'), ('icloud', 'p2', 'anna');"
+                                "INSERT INTO face_crops (source_id, crop_id, person_id, checksum, cached) VALUES ('icloud', 'c1', 'p1', 'v', 1);"));
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 4);
+        backend.setView("people");
+        QTRY_COMPARE(backend.activeView(), QString("people"));
+        QCOMPARE(backend.people()->problem(), QString("no-index"));
+        const QVariantList people = backend.people()->people();
+        QCOMPARE(people.size(), 2);
+        QCOMPARE(people[0].toMap(), (QVariantMap{{"id", "p2"}, {"name", "anna"}, {"face", ""}, {"photos", -1}}));
+        QCOMPARE(people[1].toMap()["face"].toString(), QString("image://face/c1?v"));
+
+        // `chitra index` ran in a terminal; the window is used again.
+        SearchWorker worker(opts.dataDir);
+        worker.people({{"p1", 1}, {"p2", 0}}, 4, 4);
+        backend.onWindowActivated();
+        QTRY_COMPARE(backend.people()->problem(), QString());
+        QCOMPARE(backend.people()->people()[0].toMap()["name"].toString(), QString("Ben"));
+        const qsizetype asked = worker.asked().size();
+        backend.onWindowActivated(); // and not at every use
+        QTest::qWait(50);
+        QCOMPARE(worker.asked().size(), asked);
+    }
+
+    void backendPeopleFollowsTheCatalog() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("s", QDate(2025, 1, 3), 2, 2)));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Ben');"));
+        opts.syncExecutable = writeBatchSidecar(dir, dbPath);
+        opts.autoStartICloud = true;
+        QVERIFY(!opts.syncExecutable.isEmpty());
+        SearchWorker worker(opts.dataDir);
+        worker.people({{"p1", 1}});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 4);
+        backend.setView("people");
+        QTRY_COMPARE(backend.activeView(), QString("people"));
+        const auto names = [&] {
+            QStringList out;
+            for (const QVariant &person : backend.people()->people())
+                out << person.toMap()["name"].toString();
+            return out;
+        };
+        QCOMPARE(names(), QStringList{"Ben"});
+        const auto sync = [&](int batch, const char *sql) {
+            if (!write(dir.filePath(QStringLiteral("batch-%1.sql").arg(batch)), sql))
+                return false;
+            backend.refreshNow();
+            return true;
+        };
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        // Named on the phone, and counted without being asked to.
+        worker.people({{"p1", 1}, {"p2", 5}});
+        QVERIFY(sync(1, "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p2', 'Cy');"));
+        QTRY_COMPARE(names(), QStringList({"Cy", "Ben"}));
+        QCOMPARE(backend.peopleCount(), 2);
+        // Renamed, with the same numbers.
+        QVERIFY(sync(2, "UPDATE people SET full_name = 'Bea' WHERE person_id = 'p1';"));
+        QTRY_COMPARE(names(), QStringList({"Cy", "Bea"}));
+        // And no longer: the view is still there, with nobody in it.
+        worker.people({});
+        QVERIFY(sync(3, "UPDATE people SET full_name = '';"));
+        QTRY_COMPARE(names(), QStringList());
+        QCOMPARE(backend.peopleCount(), 0);
+        QCOMPARE(backend.activeView(), QString("people"));
+        backend.leaveSearch();
+        QCOMPARE(backend.activeView(), QString("all"));
+        backend.goForward(); // there is nobody to go forward to
+        QCOMPARE(backend.activeView(), QString("all"));
+    }
+
+    // Photos are counted in the library that is chosen, wherever it was chosen.
+    void backendPeopleCountsTheChosenLibrary() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("p", QDate(2026, 11, 30), 3, 1) + syncRows("s", QDate(2026, 11, 29), 2, 1)));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id LIKE 's-%';"
+                                "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Ben');"));
+        SearchWorker worker(opts.dataDir);
+        worker.people({{"p1", 5}});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE(backend.totalCount(), 5);
+        const auto photos = [&] {
+            const QVariantList people = backend.people()->people();
+            return people.isEmpty() ? -2 : people.first().toMap()["photos"].toInt();
+        };
+        backend.setView("people");
+        QTRY_COMPARE(photos(), 5);
+        QVERIFY(!worker.asked().last().contains("--library"));
+        worker.people({{"p1", 3}}); // chosen while they are on screen
+        backend.setLibrary("personal");
+        QCOMPARE(backend.activeView(), QString("people"));
+        QTRY_COMPARE(photos(), 3);
+        QVERIFY(worker.asked().last().contains("--library personal") || worker.asked().last().contains("--library=personal"));
+        backend.setView("map"); // and elsewhere
+        worker.people({{"p1", 2}});
+        backend.setLibrary("shared");
+        backend.setView("people");
+        QTRY_COMPARE(backend.activeView(), QString("people"));
+        QCOMPARE(photos(), 2); // never the other library's number first
+    }
+
     void backendSearchDropsWhatIsNoLongerWanted() {
         QTemporaryDir dir;
         const auto opts = backendOptions(dir);
@@ -5556,8 +5837,10 @@ private slots:
         }
         QVERIFY(execSql(dbPath, "UPDATE assets SET is_favorite = asset_id IN ('sh-1', '" + rows[0].id.toUtf8() + "', '"
                                 + rows[1].id.toUtf8() + "');"));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Anna');"));
         SearchWorker worker(opts.dataDir);
         worker.find({rows[1].id});
+        worker.people({{"p1", 1}});
         chitra::Backend backend(opts, nullptr);
         QTRY_COMPARE(backend.totalCount(), 12);
         backend.showSource("icloud_shared");
@@ -5573,6 +5856,14 @@ private slots:
         backend.leaveSearch();
         QCOMPARE(backend.activeSourceId(), QString("icloud_shared"));
         QCOMPARE(backend.totalCount(), 3); // at once, and so are they
+        QCOMPARE(backend.allCount(), 3);
+        QCOMPARE(backend.favoritesCount(), 1);
+        // The same for People, which is about everything too.
+        backend.setView("people");
+        QTRY_COMPARE(backend.activeView(), QString("people"));
+        QTRY_COMPARE(backend.allCount(), 12);
+        backend.leaveSearch();
+        QCOMPARE(backend.activeSourceId(), QString("icloud_shared"));
         QCOMPARE(backend.allCount(), 3);
         QCOMPARE(backend.favoritesCount(), 1);
     }

@@ -43,6 +43,7 @@
 #include "photorowmodel.h"
 #include "portalrequest.h"
 #include "previewpreparation.h"
+#include "peoplecontroller.h"
 #include "searchcontroller.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
@@ -59,6 +60,10 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QObject *info READ infoObject CONSTANT)
     // The search field's state (SearchController). Reading it creates it, so start-up doesn't.
     Q_PROPERTY(QObject *search READ searchObject CONSTANT)
+    // Who is named in iCloud Photos (PeopleController). Created when People is first opened.
+    Q_PROPERTY(QObject *people READ peopleObject CONSTANT)
+    Q_PROPERTY(int peopleCount READ peopleCount NOTIFY catalogUpdated) // pets aside
+    Q_PROPERTY(bool peopleOpening READ isPeopleOpening NOTIFY peopleOpeningChanged)
     // Adding photos to iCloud (F3.7): drop, Import, paste, Undo, and the upload queue's state.
     Q_PROPERTY(QObject *uploads READ uploadsObject CONSTANT)
     Q_PROPERTY(QObject *albumProposal READ albumProposalObject CONSTANT)
@@ -235,6 +240,7 @@ public:
     void detachImageProvider() { m_imageProvider = nullptr; }
     MapTileProvider *createMapTileProvider();
     void detachMapTileProvider();
+    FaceImageProvider *createFaceImageProvider() const { return new FaceImageProvider(m_opts.cacheDir); }
     qint64 decodedImageCacheBytes() const { return m_imageProvider ? m_imageProvider->memoryCacheBytes() : 0; }
 
     PhotoRowModel *rowModel() { return &m_rowModel; }
@@ -245,6 +251,10 @@ public:
     QObject *infoObject() { return m_info.get(); }
     SearchController *search();
     QObject *searchObject();
+    PeopleController *people();
+    QObject *peopleObject();
+    int peopleCount() const;
+    bool isPeopleOpening() const;
     UploadController *uploads() { return m_uploads.get(); }
     QObject *uploadsObject() { return m_uploads.get(); }
     AlbumProposal *albumProposal() { return m_albumProposal.get(); }
@@ -406,8 +416,12 @@ public:
     // date there), so the place can be saved when the user leaves it.
     Q_INVOKABLE void noteViewportTop(int row, int year, int month);
     Q_INVOKABLE void openAlbum(const QString &sourceId, const QString &albumId);
-    // Escape: stops a search, and goes back to where the user was before it.
+    // Escape: stops a search, and goes back to where the user was before it. From People, to
+    // where the user was before People.
     Q_INVOKABLE void leaveSearch();
+    Q_INVOKABLE void endSearch(); // the field was emptied; stays in any other view
+    // The photos someone in People is in: a search for that person.
+    Q_INVOKABLE void openPerson(const QString &personId, const QString &name);
     Q_INVOKABLE void toggleAlbumFolder(const QString &albumId);
     Q_INVOKABLE void openMap();
     // Places centred on one spot (the info panel's map thumbnail), from the grid or viewer.
@@ -545,6 +559,7 @@ signals:
     void albumsChanged();
     void albumSortOrderChanged();
     void catalogUpdated();
+    void peopleOpeningChanged();
     void newPhotosChanged();
     void viewerChanged();
     void viewerMediaChanged();
@@ -643,11 +658,15 @@ private:
     // Reads a search's photos; the view changes only once they are here (commitSearch).
     void showSearch(SearchResultPtr result);
     void commitSearch();
-    void cancelSearch(); // the user went somewhere else meanwhile
+    void cancelSearch(); // the user went somewhere else meanwhile; also stops People from opening
     void dropPendingSearch();
     // Every step of the history, every jump and every change of library passes here: a search still
-    // running then would later replace what the user went to. (Views and the viewer: cancelSearch.)
+    // running then, or People still opening, would later replace what the user went to. (Views and the viewer: cancelSearch.)
     void endRunningSearch();
+    void showPeople();
+    void parkGrid();
+    ReloadKind missedByGrid() const; // what the photos on screen would still have read
+    void showSnapshot(SnapshotPtr snapshot, const CatalogCounts &counts, ReloadKind missed);
     void applySearchFilter(CatalogFilter *filter, const SearchResultPtr &search) const;
     bool restoreParkedGrid();
     // Another view's photos in the grid; the layout may follow (gridGranularity).
@@ -775,6 +794,8 @@ private:
     std::unique_ptr<MapController> m_mapController;
     std::unique_ptr<InfoPanel> m_info;
     std::unique_ptr<SearchController> m_search; // null until the field is used
+    std::unique_ptr<PeopleController> m_people; // null until People is opened
+    QVector<NamedPerson> m_namedPeople;
     std::unique_ptr<UploadController> m_uploads;
     std::unique_ptr<AlbumProposal> m_albumProposal;
     bool m_infoUpdatePending = false;
@@ -791,7 +812,7 @@ private:
     QString m_activeAlbumTitle;
     SearchResultPtr m_activeSearch;  // of the search view
     SearchResultPtr m_pendingSearch; // its photos are being read
-    // The grid a search was started from, kept while it is on screen: going back is then at once,
+    // The grid a search or People was opened from, kept while that is on screen: going back is then at once,
     // to the very row, which reading a large library again can't do (resolveNavPending).
     struct ParkedGrid {
         SnapshotPtr snapshot;

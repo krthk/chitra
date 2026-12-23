@@ -49,6 +49,18 @@ inline QString cacheTierName(CacheTier tier) {
     return QStringLiteral("thumb");
 }
 
+// Someone named in iCloud Photos (019), with one of iCloud's pictures of their face.
+struct NamedPerson {
+    QString id;
+    QString name;
+    QString crop;        // face_crops.crop_id of a picture in the cache; empty: none
+    QString cropVersion; // its checksum
+    bool pet = false;    // never matched by face
+    bool operator==(const NamedPerson &o) const {
+        return id == o.id && name == o.name && crop == o.crop && cropVersion == o.cropVersion && pet == o.pet;
+    }
+};
+
 // Compact in-memory representation held by PhotoRowModel (~50k items fit in a few MB).
 struct LightAsset {
     QString sourceId;

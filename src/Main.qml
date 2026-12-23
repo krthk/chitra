@@ -66,6 +66,7 @@ ApplicationWindow {
     readonly property var activeVideoPlayer: videoPlayerLoader.item
     readonly property var activeMapView: mapViewLoader.item
     readonly property var activeCompressedView: compressedViewsLoader.item
+    readonly property var activePeopleView: peopleLoader.item
     readonly property var preferencesSheet: preferencesLoader.item
     readonly property var goToDateSheet: goToDateLoader.item
     readonly property var signOutSheet: signOutLoader.item
@@ -82,6 +83,10 @@ ApplicationWindow {
                                                  || activeFocusItem instanceof SidebarCombo
                                                  || scrubberRail.activeFocus
     function focusVisibleContent() {
+        if (win.inPeople && win.activePeopleView) {
+            win.activePeopleView.takeFocus()
+            return
+        }
         const target = gridArea && gridArea.visible && !backend.viewerOpen && !win.inMap
                      ? gridArea : win.contentItem
         if (target)
@@ -104,6 +109,10 @@ ApplicationWindow {
 
     // Searching the library (#465): a view like the others, whose photos the search field finds.
     readonly property bool inSearch: backend.activeView === "search"
+    // People (#466): a view without photos of its own. Opening someone is a search for them.
+    readonly property bool inPeople: backend.activeView === "people" && !win.removingLibrary
+    // The keyboard follows, unless the user is typing.
+    onInPeopleChanged: Qt.callLater(() => { if (!win.typing && !backend.viewerOpen) win.focusVisibleContent() })
     // Its photos are in order of how well they match a description, so nothing goes by date.
     readonly property bool rankedSearch: inSearch && backend.search.ranked
     readonly property var searchField: searchFieldLoader.item
@@ -239,6 +248,8 @@ ApplicationWindow {
             return qsTr("Recently Deleted")
         if (view === "search")
             return qsTr("Search")
+        if (view === "people")
+            return qsTr("People")
         const t = mediaTypes.find(m => m.view === view)
         return t ? t.label : ""
     }
@@ -344,6 +355,7 @@ ApplicationWindow {
         required property string label
         property string glyph: ""
         property int count: 0
+        property bool opening: false // it takes a moment, and the search icon may not be in sight
         readonly property bool isActive: backend.activeView === view
         Layout.fillWidth: true
         Layout.preferredHeight: 34
@@ -395,7 +407,7 @@ ApplicationWindow {
                     return viewRow.count.toLocaleString(Qt.locale(), 'f', 0)
                 }
                 font.pixelSize: 12
-                color: viewRow.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
+                color: viewRow.opening ? theme.accent : viewRow.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
             }
         }
         MouseArea {
@@ -783,7 +795,7 @@ ApplicationWindow {
         }
     }
     // Tap I to show or hide photo info; hold it to peek (InfoPanel sees the release).
-    Shortcut { sequence: "I"; autoRepeat: false; enabled: !win.typing && !win.inMap; onActivated: backend.info.keyPressed() }
+    Shortcut { sequence: "I"; autoRepeat: false; enabled: !win.typing && !win.inMap && !win.inPeople; onActivated: backend.info.keyPressed() }
     Shortcut {
         sequence: "F"
         autoRepeat: false
@@ -898,7 +910,7 @@ ApplicationWindow {
                 backend.leaveSearch() // before its photos take the place of these
             else if (backend.selectedCount > 0)
                 backend.clearSelection()
-            else if (win.inSearch)
+            else if (win.inSearch || win.inPeople || backend.peopleOpening)
                 backend.leaveSearch()
             else if (backend.errorMessage !== "" || backend.noticeMessage !== "")
                 backend.clearNotice()
@@ -1810,6 +1822,16 @@ ApplicationWindow {
                                 count: backend.recentCount
                             }
 
+                            // Stays while it is open, so the last person leaving doesn't take the row away.
+                            SidebarViewRow {
+                                objectName: "navPeople"
+                                view: "people"
+                                label: qsTr("People")
+                                count: backend.peopleCount
+                                opening: backend.peopleOpening
+                                visible: count > 0 || isActive
+                            }
+
                             // Places (Map) item
                             Rectangle {
                                 id: navMapItem
@@ -2309,7 +2331,7 @@ ApplicationWindow {
                     readonly property bool wideToolbar: width >= 760
                     // In a search it keeps its place where it has nothing to offer, so that
                     // nothing moves from one search to the next.
-                    readonly property bool showsGranularity: backend.totalCount > 0 || win.inSearch
+                    readonly property bool showsGranularity: backend.totalCount > 0 || win.inSearch || win.inPeople
                     readonly property bool offersGranularity: backend.totalCount > 0 && !win.rankedSearch
 
                     Component {
@@ -2428,7 +2450,7 @@ ApplicationWindow {
                                 Label {
                                     id: photoCountLabel
                                     objectName: "photoCountLabel"
-                                    visible: !win.inSearch || (backend.search.problem === "" && !backend.search.outdated)
+                                    visible: !win.inPeople && (!win.inSearch || (backend.search.problem === "" && !backend.search.outdated))
                                     text: {
                                         const _lang = translator.language
                                         // Every photo matches a description somewhat: say that these are the best.
@@ -2566,7 +2588,7 @@ ApplicationWindow {
                                         Item {
                                             id: searchIcon
                                             objectName: "searchIcon"
-                                            readonly property bool running: Boolean(win.searchField && win.searchField.search.running)
+                                            readonly property bool running: backend.peopleOpening || Boolean(win.searchField && win.searchField.search.running)
                                             readonly property color tint: running ? theme.accent : (theme.colors.muted || theme.foreground)
                                             width: 14
                                             height: 14
@@ -2619,7 +2641,7 @@ ApplicationWindow {
                                             id: searchFieldLoader
                                             objectName: "searchFieldLoader"
                                             property bool used: false
-                                            active: used || win.inSearch
+                                            active: used || win.inSearch || win.inPeople
                                             visible: !searchSlot.compact || win.searchFocused
                                             anchors.fill: parent
                                             anchors.leftMargin: 32
@@ -2645,7 +2667,7 @@ ApplicationWindow {
 
                                 SecondaryButton {
                                     objectName: "gridInfoButton"
-                                    visible: backend.totalCount > 0 || win.inSearch
+                                    visible: backend.totalCount > 0 || win.inSearch || win.inPeople
                                     enabled: backend.totalCount > 0
                                     opacity: enabled ? 1 : 0.5
                                     text: qsTr("Info")
@@ -2657,7 +2679,7 @@ ApplicationWindow {
                                 SecondaryButton {
                                     id: exportBtn
                                     objectName: "exportButton"
-                                    visible: backend.totalCount > 0 || win.inSearch
+                                    visible: backend.totalCount > 0 || win.inSearch || win.inPeople
                                     enabled: backend.totalCount > 0
                                     opacity: enabled ? 1 : 0.5
                                     text: backend.selectedCount > 1 ? qsTr("Export Selected") : qsTr("Export")
@@ -2842,6 +2864,25 @@ ApplicationWindow {
                                         onClicked: backend.ignoreHeldDeletions()
                                     }
                                 }
+                            }
+                        }
+
+                        // Nobody told Chitra who is in a photo: it goes by likeness.
+                        Label {
+                            objectName: "byFaceNote"
+                            visible: win.inSearch && backend.search.byFace !== "" && !backend.search.outdated && backend.totalCount > 0 && !win.removingLibrary
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 16
+                            Layout.rightMargin: 16
+                            Layout.bottomMargin: 6
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 12
+                            color: theme.colors.muted || theme.foreground
+                            text: {
+                                const _lang = translator.language
+                                return backend.search.byFace === "unsure"
+                                    ? qsTr("Chitra isn’t sure about any of these: no face is much like the pictures iCloud keeps.")
+                                    : qsTr("Found by likeness to the pictures iCloud keeps, so a few may be someone else.")
                             }
                         }
 
@@ -4558,10 +4599,36 @@ ApplicationWindow {
                                 }
                             }
 
+                            // Kept while someone opened from it is on screen: going back is at once.
+                            Loader {
+                                id: peopleLoader
+                                objectName: "peopleLoader"
+                                active: false
+                                visible: win.inPeople
+                                anchors.fill: parent
+                                source: "qrc:/PeopleView.qml"
+                                Connections {
+                                    target: backend
+                                    function onViewChanged() {
+                                        if (backend.activeView === "people")
+                                            peopleLoader.active = true
+                                        else if (backend.activeView !== "search")
+                                            peopleLoader.active = false
+                                    }
+                                }
+                                onLoaded: {
+                                    const view = win.activePeopleView
+                                    view.themeObj = Qt.binding(() => theme)
+                                    view.languageKey = Qt.binding(() => translator.language)
+                                    view.people = backend.people
+                                    view.personOpened.connect((id, name) => backend.openPerson(id, name))
+                                }
+                            }
+
                             // Empty state: never a blank pane.
                             ColumnLayout {
                                 objectName: "emptyState"
-                                visible: backend.totalCount === 0 && !win.removingLibrary && !win.inSearch
+                                visible: backend.totalCount === 0 && !win.removingLibrary && !win.inSearch && !win.inPeople
                                 anchors.centerIn: parent
                                 spacing: 14
                                 width: Math.min(400, parent.width - 48)
@@ -5786,7 +5853,7 @@ ApplicationWindow {
             Loader {
                 id: infoDrawer
                 objectName: "infoDrawerLoader"
-                active: backend.info.open && !win.inMap
+                active: backend.info.open && !win.inMap && !win.inPeople
                 visible: active
                 Layout.fillHeight: true
                 Layout.preferredWidth: Math.round(Math.max(240, Math.min(300, win.width * 0.24)))

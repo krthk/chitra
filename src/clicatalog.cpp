@@ -167,7 +167,7 @@ void addText(QJsonObject *result, QString *error) {
 // Adds how many photos each person is in, where the image index can tell. Without it the list still stands.
 void addPhotoCounts(QJsonObject *result) {
     QString error;
-    const QJsonArray counts = QJsonDocument::fromJson(askIndex({QStringLiteral("people")}, &error)).array();
+    const QJsonArray counts = QJsonDocument::fromJson(askIndex({QStringLiteral("people")}, &error))[QStringLiteral("people")].toArray();
     if (!error.isEmpty()) {
         note(QStringLiteral("can't count photos: %1").arg(error));
         return;

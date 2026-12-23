@@ -127,6 +127,19 @@ class PeopleTests(unittest.TestCase):
         self.assertEqual(self.files(), {face_crop_rel_path(c): self.zone.crop_file(c) for c in crops})
         self.assertEqual(self.state()[0], 1)
 
+    def test_the_app_is_told_when_people_changed(self) -> None:
+        self.sync()
+        told = len(self.sink.batches)
+        self.sync()
+        self.assertEqual(len(self.sink.batches), told)
+        for change in (lambda: self.zone.set_person("P3", "Ana"), lambda: self.zone.set_crop("C3", "P3", rev=2)):
+            change()
+            self.sync()
+            self.assertGreater(len(self.sink.batches), told)
+            told = len(self.sink.batches)
+            # The app reads at a batch, and once more when the sync ends.
+            self.assertEqual(self.sink.order[-1][1].get("phase"), "idle")
+
     def test_a_new_library_reads_its_people_once_over_several_pages(self) -> None:
         phases = []
         asked = self.sync(lambda kind: phases.append(self.sink.progress[-1]["phase"])

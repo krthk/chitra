@@ -564,5 +564,12 @@
   "Search": "Search",
   "Search photos, or places in Places": "Search photos, or places in Places",
   "Fit photo, close viewer, clear selection, or end the search": "Fit photo, close viewer, clear selection, or end the search",
-  "Best %Ln matches": { "one": "Best match", "other": "Best %Ln matches" }
+  "Best %Ln matches": { "one": "Best match", "other": "Best %Ln matches" },
+  "People": "People",
+  "Faces checked in %1 of %2 photos so far": "Faces checked in %1 of %2 photos so far",
+  "Couldn’t count the photos": "Couldn’t count the photos",
+  "Nobody is named yet": "Nobody is named yet",
+  "Name people in Photos on your iPhone or Mac, and they appear here.": "Name people in Photos on your iPhone or Mac, and they appear here.",
+  "Found by likeness to the pictures iCloud keeps, so a few may be someone else.": "Found by likeness to the pictures iCloud keeps, so a few may be someone else.",
+  "Chitra isn’t sure about any of these: no face is much like the pictures iCloud keeps.": "Chitra isn’t sure about any of these: no face is much like the pictures iCloud keeps."
 }

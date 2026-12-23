@@ -186,6 +186,7 @@ struct CatalogCounts {
     // for the photos that have one. The grid's LightAsset doesn't carry it.
     QHash<QString, qint64> deletedExpiry;
     QVector<SourceInfo> sources; // sidebar sources with live item counts
+    QVector<NamedPerson> people; // everyone with a name, pets too; the same in every library
 };
 
 struct CatalogSnapshot {

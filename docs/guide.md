@@ -54,6 +54,14 @@ opens Chitra's sign-in.
   `Esc` ends the search and goes back to where you were. Everything but dates needs
   [`chitra index`](#search-by-what-a-photo-shows) first, which looks at your photos on this
   computer; nothing you search for leaves it.
+- **People** in the sidebar: everyone you named in iCloud Photos, with their picture and in how
+  many photos Chitra finds them, most first. Move with the arrow keys; `Enter` or a click shows
+  someone's photos, and `Esc` comes back to the same place.
+  - The photos are [found by likeness](#search-by-who-is-in-photos), so a few may be someone else,
+    and the numbers differ from Apple Photos. They need `chitra index` first; until then People
+    shows names and pictures only.
+  - The row appears once someone has a name. Name, merge or rename people in Apple Photos on
+    your phone or Mac: Chitra changes nothing here. Pets are left out.
 - **Go to a date** with `Ctrl+G`: type a year, a month or a day and land on the first
   photo from then.
 - **Media Types** in the sidebar: Videos, Live Photos, Portraits, Panoramas, Time-lapse,
@@ -196,7 +204,7 @@ between fit and full detail.
 | `Shift+S` | Slideshow from the current photo, in the view's order (`Esc` ends, `←` `→` step, `Space` pauses) |
 | `D` | Diagnostics and cache usage |
 | `Ctrl+,` | Preferences |
-| `Esc` | Fit a zoomed photo, then close the viewer, clear selection, or end a search |
+| `Esc` | Fit a zoomed photo, then close the viewer, clear selection, or end a search or leave People |
 | `?` | Show or hide shortcuts overlay |
 | `Q` | Quit |
 

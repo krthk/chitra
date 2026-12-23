@@ -4343,6 +4343,8 @@ class SyncServer:
             if people or crops:
                 self.db.store_people(people, crops)
             self._delete_people(gone)
+            # The app shows them (#466). What this page only repeats is told again, which costs a read.
+            self._note_catalog_change(0, len(people) + len(crops) + len(gone))
             missing = self.db.people_page_stored(zone_name, page.syncToken, urls)
             self.db.pace_bulk_write()
             read, more = True, bool(page.moreComing)
@@ -4403,6 +4405,7 @@ class SyncServer:
                     continue
                 if written:
                     self.db.face_crop_cached(crop_id)
+                    self._note_catalog_change(0, 1)
                     failed.discard(crop_id)
                     self._failed_face_crops.discard(crop_id)
                 elif not self._stop_event.is_set():

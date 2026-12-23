@@ -562,5 +562,12 @@
   "Search": "검색",
   "Search photos, or places in Places": "사진 검색, 장소에서는 장소 검색",
   "Fit photo, close viewer, clear selection, or end the search": "사진 맞추기, 뷰어 닫기, 선택 해제 또는 검색 종료",
-  "Best %Ln matches": { "other": "상위 %Ln개 결과" }
+  "Best %Ln matches": { "other": "상위 %Ln개 결과" },
+  "People": "사람들",
+  "Faces checked in %1 of %2 photos so far": "지금까지 사진 %2장 중 %1장에서 얼굴을 확인했습니다",
+  "Couldn’t count the photos": "사진 수를 셀 수 없습니다",
+  "Nobody is named yet": "아직 이름이 지정된 사람이 없습니다",
+  "Name people in Photos on your iPhone or Mac, and they appear here.": "iPhone이나 Mac의 사진 앱에서 사람에게 이름을 지정하면 여기에 나타납니다.",
+  "Found by likeness to the pictures iCloud keeps, so a few may be someone else.": "iCloud에 보관된 이미지와 닮은 얼굴을 찾은 결과이므로 몇 장은 다른 사람일 수 있습니다.",
+  "Chitra isn’t sure about any of these: no face is much like the pictures iCloud keeps.": "어느 사진도 확실하지 않습니다. iCloud에 보관된 이미지와 많이 닮은 얼굴이 없습니다."
 }

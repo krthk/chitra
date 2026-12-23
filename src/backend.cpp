@@ -146,6 +146,7 @@ Backend::~Backend() {
     m_reloadCoalesceTimer.stop();
     m_loader.reset(); // stops and joins the catalog reader before anything it reports to goes
     m_mapController.reset();
+    m_people.reset();
     m_search.reset(); // stops its worker and joins its catalog read
     m_info.reset(); // joins its worker before m_db and m_cache go
     m_previews.reset(); // joins preview reads/decodes before storage or the sidecar goes
@@ -1080,6 +1081,10 @@ CatalogFilter Backend::currentFilter() const {
     f.mediaKinds = mediaKindForView(m_activeView);
     if (m_activeView == QLatin1String("recent"))
         f.addedSinceMs = m_recentSinceMs;
+    if (m_activeView == QLatin1String("people")) { // no photos
+        static const auto kNone = std::make_shared<const SearchHits>();
+        f.hits = kNone;
+    }
     f.editedOnly = (m_activeView == QLatin1String("edited"));
     f.heldDeletionsOnly = (m_activeView == QLatin1String("deletions"));
     f.deletedOnly = (m_activeView == QLatin1String("deleted"));
@@ -1256,6 +1261,7 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
         || (counts.geo != m_geoCount)
         || (counts.mediaKinds != m_mediaKindCounts)
         || (counts.recent != m_recentCount) || (counts.edited != m_editedCount)
+        || (counts.people != m_namedPeople)
         || (counts.deleted != m_deletedCount) || (counts.deletedExpiry != m_deletedExpiry);
     m_allCount = counts.all;
     m_wholeLibraryCount = counts.wholeLibrary;
@@ -1268,6 +1274,14 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     m_editedCount = counts.edited;
     m_deletedCount = counts.deleted;
     m_deletedExpiry = counts.deletedExpiry;
+    if (counts.people != m_namedPeople) {
+        m_namedPeople = counts.people;
+        if (m_people) {
+            m_people->setNamed(m_namedPeople);
+            if (m_activeView == QLatin1String("people"))
+                m_people->refresh();
+        }
+    }
     // A read started before the cutoff moved still counts photos that were seen since.
     const int newPhotos = counts.newestAddedMs > m_rowModel.newCutoffEpochMs() ? counts.newSince : 0;
     if (newPhotos != m_newPhotoCount || counts.newestAddedMs != m_newestAddedMs) {
@@ -2086,6 +2100,14 @@ void Backend::setView(const QString &view) {
         openMap();
         return;
     }
+    if (view == QLatin1String("people")) {
+        cancelSearch();
+        if (m_activeView == view)
+            people()->refresh();
+        else
+            people()->open(); // showPeople() when it is ready
+        return;
+    }
     const bool known = view == QLatin1String("favorites") || view == QLatin1String("recent")
         || view == QLatin1String("edited") || view == QLatin1String("deletions") || view == QLatin1String("deleted")
         || mediaKindForView(view) != 0;
@@ -2122,6 +2144,8 @@ void Backend::saveLibrary(Library library) {
     m_library = library;
     if (m_search)
         m_search->setLibrary(library);
+    if (m_people)
+        m_people->setLibrary(library);
     endRunningSearch();
     QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
     settings.setValue(QStringLiteral("ui/library"), libraryKey(library));
@@ -2149,6 +2173,13 @@ void Backend::setLibrary(const QString &key) {
             m_mapController->loadFromCatalog(false, m_library);
         }
         reloadCatalog(ReloadKind::Full); // the sidebar's counts
+        return;
+    }
+    if (m_activeView == QLatin1String("people")) {
+        m_parked = {};
+        cancelSearch();
+        people()->refresh();
+        reloadCatalog(ReloadKind::Verify); // the sidebar's counts
         return;
     }
     if (m_activeView == QLatin1String("search")) {
@@ -2204,8 +2235,12 @@ void Backend::openAlbum(const QString &sourceId, const QString &albumId) {
 
 void Backend::applyGridView(const QString &view, const QString &sourceId, const QString &albumSourceId,
                             const QString &albumId, const QString &albumTitle, SearchResultPtr search) {
+    const bool ofSource = !m_activeSourceId.isEmpty(); // the sidebar has its numbers
     switchGridView(view, sourceId, albumSourceId, albumId, albumTitle, std::move(search));
-    if (!restoreParkedGrid())
+    if (view == QLatin1String("people"))
+        showSnapshot(std::make_shared<CatalogSnapshot>(), m_counts,
+                     std::max(missedByGrid(), ofSource ? ReloadKind::Delta : ReloadKind::None)); // there are no photos to read
+    else if (!restoreParkedGrid())
         reloadCatalog(ReloadKind::Full);
     emit viewChanged();
 }
@@ -2234,15 +2269,55 @@ void Backend::switchGridView(const QString &view, const QString &sourceId, const
 
 SearchController *Backend::search() {
     if (!m_search) {
-        m_search = std::make_unique<SearchController>(SearchController::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo});
+        m_search = std::make_unique<SearchController>(IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo});
         m_search->setLibrary(m_library);
-        connect(m_search.get(), &SearchController::superseded, this, &Backend::dropPendingSearch);
+        connect(m_search.get(), &SearchController::superseded, this, [this] {
+            if (m_people)
+                m_people->cancelOpening(); // the last thing asked for counts
+            dropPendingSearch();
+        });
         connect(m_search.get(), &SearchController::found, this, &Backend::showSearch);
-        connect(m_search.get(), &SearchController::emptied, this, &Backend::leaveSearch);
+        connect(m_search.get(), &SearchController::emptied, this, &Backend::endSearch);
         connect(m_search.get(), &SearchController::logged, this, &Backend::appendDebugLog);
         QQmlEngine::setObjectOwnership(m_search.get(), QQmlEngine::CppOwnership);
     }
     return m_search.get();
+}
+
+PeopleController *Backend::people() {
+    if (!m_people) {
+        m_people = std::make_unique<PeopleController>(IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo});
+        m_people->setLibrary(m_library);
+        m_people->setNamed(m_namedPeople);
+        connect(m_people.get(), &PeopleController::ready, this, &Backend::showPeople);
+        connect(m_people.get(), &PeopleController::openingChanged, this, &Backend::peopleOpeningChanged);
+        connect(m_people.get(), &PeopleController::logged, this, &Backend::appendDebugLog);
+        QQmlEngine::setObjectOwnership(m_people.get(), QQmlEngine::CppOwnership);
+    }
+    return m_people.get();
+}
+
+QObject *Backend::peopleObject() {
+    return people();
+}
+
+int Backend::peopleCount() const {
+    return int(std::count_if(m_namedPeople.begin(), m_namedPeople.end(), [](const NamedPerson &person) { return !person.pet; }));
+}
+
+bool Backend::isPeopleOpening() const {
+    return m_people && m_people->isOpening();
+}
+
+void Backend::showPeople() {
+    const NavEntry leaving = captureNav();
+    parkGrid();
+    applyGridView(QStringLiteral("people"), {}, {}, {}, {});
+    commitNavigation(leaving);
+}
+
+void Backend::openPerson(const QString &personId, const QString &name) {
+    search()->openPerson(personId, name);
 }
 
 QObject *Backend::searchObject() {
@@ -2277,14 +2352,7 @@ void Backend::commitSearch() {
         emit viewChanged();
     } else {
         const NavEntry leaving = captureNav();
-        const CatalogFilter filter = currentFilter();
-        // Recently Deleted needs more than its photos (deletedDaysLeft), and Places has no grid.
-        if (m_snapshotComplete && !filter.deletedOnly && !filter.heldDeletionsOnly && m_activeView != QLatin1String("map")) {
-            m_parked.snapshot = m_rowModel.snapshot();
-            m_parked.filter = filter;
-            m_parked.counts = m_counts;
-            m_parked.missed = std::max(m_parked.missed, m_pendingReload);
-        }
+        parkGrid();
         switchGridView(QStringLiteral("search"), {}, {}, {}, {}, result);
         emit viewChanged();
         commitNavigation(leaving);
@@ -2293,14 +2361,33 @@ void Backend::commitSearch() {
         applyGridGranularity(QStringLiteral("days"));
 }
 
+void Backend::parkGrid() {
+    if (m_activeView == QLatin1String("search") || m_activeView == QLatin1String("people"))
+        return; // the grid from before them stays parked
+    const CatalogFilter filter = currentFilter();
+    // Recently Deleted needs more than its photos (deletedDaysLeft), and Places has no grid.
+    if (!m_snapshotComplete || filter.deletedOnly || filter.heldDeletionsOnly || m_activeView == QLatin1String("map"))
+        return;
+    m_parked.snapshot = m_rowModel.snapshot();
+    m_parked.filter = filter;
+    m_parked.counts = m_counts;
+    m_parked.missed = std::max(m_parked.missed, m_pendingReload);
+}
+
+Backend::ReloadKind Backend::missedByGrid() const {
+    return m_loadInFlight ? ReloadKind::Verify : m_pendingReload;
+}
+
 void Backend::cancelSearch() {
+    if (m_people)
+        m_people->cancelOpening();
     dropPendingSearch();
     if (m_search)
         m_search->show(m_activeSearch);
 }
 
 void Backend::endRunningSearch() {
-    if (m_pendingSearch || (m_search && m_search->isRunning()))
+    if (m_pendingSearch || (m_search && m_search->isRunning()) || (m_people && m_people->isOpening()))
         cancelSearch();
 }
 
@@ -2321,15 +2408,27 @@ void Backend::dropPendingSearch() {
     }
 }
 
+void Backend::endSearch() {
+    if (m_activeView == QLatin1String("search"))
+        leaveSearch();
+    else
+        cancelSearch();
+}
+
 void Backend::leaveSearch() {
-    if (m_activeView != QLatin1String("search")) {
+    const bool inPeople = m_activeView == QLatin1String("people");
+    if ((!inPeople && m_activeView != QLatin1String("search")) || (inPeople && m_search && m_search->isRunning())) {
         cancelSearch();
         return;
     }
-    // Past other places in the same search (a photo opened from it).
+    // Past other places in the same search (a photo opened from it), and out of People past
+    // those who were looked at from there.
+    const auto passes = [&](const NavEntry &e) {
+        return e.view == QLatin1String("search") || (inPeople && e.view == QLatin1String("people")) || !navEntryReachable(e);
+    };
     const NavEntry leaving = captureNav();
     std::optional<NavEntry> target = m_nav.back(leaving);
-    while (target && (target->view == QLatin1String("search") || !navEntryReachable(*target)))
+    while (target && passes(*target))
         target = m_nav.back(*target);
     if (target) {
         restoreNav(*target, leaving);
@@ -2341,20 +2440,12 @@ void Backend::leaveSearch() {
 }
 
 bool Backend::restoreParkedGrid() {
-    if (m_activeView == QLatin1String("search"))
+    if (m_activeView == QLatin1String("search") || m_activeView == QLatin1String("people"))
         return false; // still in the search, or back in it
     ParkedGrid parked = std::exchange(m_parked, {});
     parked.missed = std::max(parked.missed, m_pendingReload);
     if (!parked.snapshot || !m_loader || !(parked.filter == currentFilter()))
         return false;
-    ++m_loadGeneration;
-    m_loader->cancelBefore(m_loadGeneration);
-    m_loadInFlight = false;
-    m_snapshotComplete = true;
-    m_pendingReload = ReloadKind::None;
-    if (std::exchange(m_awaitingFirstPart, false))
-        emit viewLoadingChanged();
-    replaceSnapshot(parked.snapshot);
     // Those read for the search are newer, but a source has its own of these.
     CatalogCounts counts = m_counts;
     if (!parked.filter.sourceId.isEmpty()) {
@@ -2364,12 +2455,25 @@ bool Backend::restoreParkedGrid() {
         counts.newSince = parked.counts.newSince;
         counts.newestAddedMs = parked.counts.newestAddedMs;
     }
+    showSnapshot(parked.snapshot, counts, parked.missed);
+    return true;
+}
+
+void Backend::showSnapshot(SnapshotPtr snapshot, const CatalogCounts &counts, ReloadKind missed) {
+    ++m_loadGeneration;
+    if (m_loader)
+        m_loader->cancelBefore(m_loadGeneration);
+    m_loadInFlight = false;
+    m_snapshotComplete = true;
+    m_pendingReload = ReloadKind::None;
+    if (std::exchange(m_awaitingFirstPart, false))
+        emit viewLoadingChanged();
+    replaceSnapshot(std::move(snapshot));
     applyCounts(counts, true);
     rebuildSummariesIfActive();
     emit focusChanged();
     emit scrollToRowRequested(0);
-    reloadCatalog(parked.missed);
-    return true;
+    reloadCatalog(missed);
 }
 
 void Backend::replaceSnapshot(SnapshotPtr snapshot) {
@@ -4508,6 +4612,9 @@ void Backend::onWindowActivated() {
     m_previewWindowHidden = false;
     if (m_previews)
         m_previews->setEnabled(!m_syncPaused && m_previewStorageAvailable && m_authState == QLatin1String("authenticated"));
+    // `chitra index` may have run in the meantime.
+    if (m_activeView == QLatin1String("people") && !m_people->problem().isEmpty())
+        m_people->refresh();
     if (m_lastFocusRefresh.isValid() && m_lastFocusRefresh.elapsed() < 20000)
         return;
     m_lastFocusRefresh.start();
@@ -4624,6 +4731,9 @@ void Backend::onLibraryCleared() {
     setHeldDeletions(0, false);
     // Nothing of the old library may stay reachable: views, history, details or pixels.
     m_parked = {};
+    m_namedPeople.clear();
+    if (m_people)
+        m_people->clear();
     if (m_favoriteAsset.isValid())
         clearFavoriteWrite();
     if (!m_deleteKey.isEmpty()) {
@@ -5067,6 +5177,8 @@ void Backend::goForward() {
 bool Backend::navEntryReachable(const NavEntry &e) const {
     if (e.view == QLatin1String("deletions"))
         return heldDeletions() > 0; // a decided review has nothing to show
+    if (e.view == QLatin1String("people"))
+        return peopleCount() > 0;
     if (e.view != QLatin1String("album") || !m_albumsRead)
         return true;
     for (const AlbumInfo &a : m_albums) {
