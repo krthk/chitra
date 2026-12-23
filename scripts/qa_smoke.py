@@ -147,6 +147,11 @@ def main() -> int:
         write_solid_png(fixture_dir / "smoke-red.png", 160, 120, (0xD0, 0x20, 0x40))
         seed_catalog(fixture_dir / "data", fixture_dir / "cache", fixture_dir / "smoke-red.png")
         base_env = dict(os.environ, OMARCHY_LOOK_SIZE="960x640", OMARCHY_LOOK_DELAY_MS="1200")
+        if "wayland" in os.environ.get("QT_QPA_PLATFORM", "").lower():
+            # Qt registers the app ID with the desktop portal here, but not offscreen. This theme
+            # ships with Qt and calls the portal while the app is constructed, as some desktops'
+            # themes do. Qt's warnings go to the journal unless forced to stderr.
+            base_env.update(QT_QPA_PLATFORMTHEME="xdgdesktopportal", QT_FORCE_STDERR_LOGGING="1")
 
         def launch(screenshot: Path, extra_env: dict[str, str]) -> subprocess.CompletedProcess:
             env = dict(base_env, OMARCHY_LOOK_SCREENSHOT=str(screenshot), **extra_env)
@@ -160,6 +165,8 @@ def main() -> int:
             for bad in ("qrc:/Main.qml:", "TypeError:", "ReferenceError:"):
                 if bad in proc.stderr:
                     raise SystemExit(f"Unexpected QML error in staged smoke stderr: {bad}")
+            if "Failed to register with host portal" in proc.stderr:
+                raise SystemExit("The desktop portal refused the app ID (see stderr above)")
             if not screenshot.is_file():
                 raise SystemExit(f"Staged smoke screenshot was not created: {screenshot.name}")
             return proc
