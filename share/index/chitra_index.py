@@ -281,28 +281,30 @@ def pack(vectors) -> list[bytes]:
 
 
 def similarities(query: bytes, vectors: list[bytes]) -> list[float]:
-    return [score for _, score in matching([[query]], vectors)[0]]
+    return [score for _, _, score in closest([[query]], vectors)]
 
 
-def matching(groups: list[list[bytes]], vectors: list[bytes], least: float = -2) -> list[list[tuple[int, float]]]:
-    """For each group: which vectors are at least this similar to one of its own, and how similar."""
+def closest(groups: list[list[bytes]], vectors: list[bytes], least: float = -2,
+            wanted: Iterable[int] | None = None) -> list[tuple[int, int, float]]:
+    """For each vector that is at least this similar to one in a group: its position, the group with the
+    most similar one, and how similar that is. Only where that group is one of the wanted."""
+    wanted = {*range(len(groups))} if wanted is None else {*wanted}
     try:
         import numpy as np
     except ImportError:  # the test runner's Python; far too slow for a real library
         unpack = struct.Struct(f"<{len(vectors[0]) // 2}e").unpack
-        rows = [unpack(v) for v in vectors]
-        scores = [[max(sum(a * b for a, b in zip(unpack(q), row)) for q in group) for row in rows] for group in groups]
-        return [[(i, score) for i, score in enumerate(of_group) if score >= least] for of_group in scores]
+        own = [(g, unpack(vector)) for g, group in enumerate(groups) for vector in group]
+        best = [max((sum(a * b for a, b in zip(row, vector)), -g) for g, vector in own) for row in map(unpack, vectors)]
+        return [(i, -g, score) for i, (score, g) in enumerate(best) if score >= least and -g in wanted]
 
     def matrix(rows: list[bytes]):
         return np.frombuffer(b"".join(rows), dtype="<f2").reshape(len(rows), -1).astype(np.float32)
 
-    these, found = matrix(vectors), []
-    for group in groups:
-        scores = (these @ matrix(group).T).max(axis=1)
-        close = np.flatnonzero(scores >= least)
-        found.append([*zip(close.tolist(), scores[close].tolist())])
-    return found
+    scores = matrix(vectors) @ matrix([vector for group in groups for vector in group]).T
+    nearest, best = scores.argmax(axis=1), scores.max(axis=1)
+    owner = np.repeat(np.arange(len(groups)), [len(group) for group in groups])[nearest]
+    close = np.flatnonzero((best >= least) & np.isin(owner, [*wanted]))
+    return [*zip(close.tolist(), owner[close].tolist(), best[close].tolist())]
 
 
 class PpOcr:
@@ -409,9 +411,10 @@ class Faces:
 
     name = "yunet-sface-1"  # change it with anything that changes which faces are found or their vectors
     parts = (YuNet(), SFace())
-    # Two faces at least this similar are taken for one person. SFace's authors use 0.363, for pairs. In
-    # a library each person is compared with every face: against 13,000 of other people (LFW) one
-    # reference picture matched 16 at 0.363 and 2 at this, and still 97% of the person's own instead of 99%.
+    # A face at least this similar to a reference picture, and to nobody else's more, is taken for that person.
+    # SFace's authors use 0.363, for pairs. With 60 people named among 13,000 press photos (LFW), one picture of
+    # each, that gave each 99% of their photos and 18 of strangers; this gives 98% and 5. Requiring a distance
+    # to the second-best person as well changed little up to 0.05; 0.1 gave 3.6 of strangers but lost more of their own.
     threshold = 0.42
 
     def downloaded(self, models: Path) -> bool:
@@ -699,6 +702,8 @@ def stored_people(catalog: Path) -> dict[str, tuple[str, list[str]]]:
     try:
         with closing(sqlite3.connect(f"{catalog.resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as db:
             db.execute("BEGIN")
+            if not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'people'").fetchone():
+                return {}  # a catalog that Chitra hasn't upgraded yet
             people = {person: (name, target) for person, name, target in db.execute(
                 "SELECT person_id, CASE WHEN full_name <> '' THEN full_name ELSE display_name END, merge_target "
                 "FROM people WHERE source_id = ?", (SOURCE,))}
@@ -882,33 +887,32 @@ def ocr_matches(db: sqlite3.Connection, match: str) -> dict[tuple[str, str], dic
                        "WHERE ocr_text MATCH ? ORDER BY ocr_text.rank, o.id", (match,))}
 
 
-def face_matches(db: sqlite3.Connection, faces, groups: list[list[bytes]], least: float) -> list[dict[tuple[str, str], float]]:
-    """For each group of a person's reference vectors: the photos with a face like one of them, best
-    first, and how alike the best one is."""
-    best: list[dict[int, float]] = [{} for _ in groups]
+def face_matches(db: sqlite3.Connection, faces, people: dict[str, list[bytes]], wanted: Iterable[str],
+                 least: float) -> dict[str, dict[tuple[str, str], float]]:
+    """For each person wanted, given everyone's reference vectors: the photos with a face more like theirs
+    than anybody else's, best first, and how alike it is."""
+    names, groups = [*people], [*people.values()]
+    best: dict[int, dict[int, float]] = {names.index(person): {} for person in wanted if person in people}
     rows = db.execute("SELECT photo, vector FROM faces")
-    while chunk := rows.fetchmany(8192):
-        for scores, found in zip(best, matching(groups, [vector for _, vector in chunk], least)):
-            for i, score in found:
-                photo = chunk[i][0]
-                scores[photo] = max(score, scores.get(photo, -2))
-    ids = {}
-    for photo in set().union(*best):
-        if row := db.execute("SELECT source_id, asset_id FROM face_photos WHERE id = ? AND model = ?",
-                             (photo, faces.name)).fetchone():  # another model's vectors mean nothing here
-            ids[photo] = row
-    return [{ids[photo]: scores[photo] for photo in sorted(scores, key=lambda p: (-scores[p], p)) if photo in ids}
-            for scores in best]
+    while best and (chunk := rows.fetchmany(8192)):
+        for i, person, score in closest(groups, [vector for _, vector in chunk], least, best):
+            photo = chunk[i][0]
+            best[person][photo] = max(score, best[person].get(photo, -2))
+    ids = {photo: (source, asset) for photo, source, asset in db.execute(
+        "SELECT id, source_id, asset_id FROM face_photos WHERE model = ? AND id IN (SELECT value FROM json_each(?))",
+        (faces.name, json.dumps([*set().union(*best.values())])))}  # another model's vectors mean nothing here
+    return {names[person]: {ids[photo]: scores[photo] for photo in sorted(scores, key=lambda p: (-scores[p], p)) if photo in ids}
+            for person, scores in best.items()}
 
 
 def rank(db: sqlite3.Connection, query: bytes, top: int, only: Iterable[tuple[str, str]] | None = None) -> list[dict]:
     best: list[tuple[float, int]] = []
     if only is None:
         rows = db.execute("SELECT rowid, vector FROM embeddings")
-    else:
-        rows = (row for photo in only for row in
-                db.execute("SELECT rowid, vector FROM embeddings WHERE source_id = ? AND asset_id = ?", photo))
-    while chunk := [*islice(rows, 8192)]:
+    else:  # in one statement: a word or a person can be in half the library
+        rows = db.execute("SELECT e.rowid, e.vector FROM json_each(?) j CROSS JOIN embeddings e "
+                          "ON e.source_id = j.value ->> 0 AND e.asset_id = j.value ->> 1", (json.dumps([*only]),))
+    while chunk := rows.fetchmany(8192):
         scores = similarities(query, [vector for _, vector in chunk])
         best = heapq.nlargest(top, [*best, *zip(scores, (-rowid for rowid, _ in chunk))])
     results = []
@@ -1097,6 +1101,11 @@ def files_to_read(cache: Path, photo: Photo, row: ReadRow | None, again: bool) -
     return files
 
 
+def passing(error: Exception) -> bool:
+    """Whether reading the same file may work another time: it isn't the file that is damaged."""
+    return isinstance(error, (ReadFailed, MemoryError)) or bool(getattr(error, "errno", None))
+
+
 def first_readable(load: Callable, files: list[ImageFile]) -> tuple[ImageFile | None, object, list[str], bool]:
     """The first file that can be decoded and its image, the fingerprints of larger ones that can't,
     and whether every file is damaged."""
@@ -1107,7 +1116,7 @@ def first_readable(load: Callable, files: list[ImageFile]) -> tuple[ImageFile | 
         except FileNotFoundError:  # it left the cache just now: as if it had never been there
             damaged = False
         except Exception as error:
-            if isinstance(error, MemoryError) or getattr(error, "errno", None):
+            if passing(error):
                 return None, None, bad, False
             if file.rendition != "thumb" and (fingerprint := file.fingerprint()):
                 bad.append(fingerprint)
@@ -1210,10 +1219,31 @@ def read_faces(db: sqlite3.Connection, faces, models: Path, photos: list[Photo],
             counts["found"] += len(found or ())
             provider = session.provider
             report(progress("faces", counts["read"] + counts["failed"], len(todo), started, provider))
-    rows = face_rows(db)
+    left = faces_known(face_rows(db), faces, photos, args.cache_dir)
     return {"read": counts["read"], "failed": counts["failed"], "found": counts["found"],
-            "waiting": sum(photo.id not in rows for photo in photos), "provider": provider,
+            "waiting": left["waiting"], "needs_larger": left["needs_larger"], "provider": provider,
             "seconds": round(time.monotonic() - started, 1)}
+
+
+def current(row: ReadRow | None, faces, photo: Photo) -> bool:
+    """What is known about its faces is about the photo as it is, and from this model."""
+    return row is not None and row.model == faces.name and not outdated(row, photo)
+
+
+def faces_known(rows: dict[tuple[str, str], ReadRow], faces, photos: list[Photo], cache: Path) -> Counter:
+    """How many photos are read, failed or waiting; needs_larger are those waiting that have no image in
+    the cache large enough to look for faces in."""
+    counts = Counter()
+    for photo in photos:
+        if photo.video:
+            continue
+        row = rows.get(photo.id)
+        if current(row, faces, photo):
+            counts[row.state] += 1
+        else:
+            counts["waiting"] += 1
+            counts["needs_larger"] += not files_to_read(cache, photo, row, True)
+    return counts
 
 
 def crop_vectors(db: sqlite3.Connection, faces, cache: Path, crops: list[str]) -> dict[str, bytes | None]:
@@ -1227,14 +1257,17 @@ def crop_vectors(db: sqlite3.Connection, faces, cache: Path, crops: list[str]) -
 
 
 def embed_crops(session: Session, cache: Path, crops: list[str]) -> Iterator[tuple[str, str, bytes | None]]:
-    """Each crop with its file's fingerprint and the vector of its largest face, None without one."""
+    """Each crop with its file's fingerprint and the vector of its largest face, None without one. Leaves out
+    those that can't be read just now."""
     for crop in crops:
         file = crop_file(cache, crop)
         if not (fingerprint := file.fingerprint()):
             continue
         try:
             found = session.run("read", session.model.load(file.path))
-        except (ReadFailed, OSError, ValueError):
+        except Exception as error:
+            if passing(error):
+                continue
             found = []
         yield crop, fingerprint, found[0].vector if found else None
 
@@ -1242,7 +1275,7 @@ def embed_crops(session: Session, cache: Path, crops: list[str]) -> Iterator[tup
 def status(args: argparse.Namespace, model, ocr, faces) -> dict:
     index = Index(args.data_dir / "index.db", model)
     photos = live_photos(args.data_dir / "catalog.db")
-    state, known, texts, seen, faces_found = index.state(), {}, {}, {}, 0
+    state, known, texts, seen, found = index.state(), {}, {}, {}, {}
     if state == "ok":
         with closing(index.open()) as db:
             known = indexed_keys(db)
@@ -1250,7 +1283,7 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
                 texts = ocr_rows(db)
             if has_faces(db):
                 seen = face_rows(db)
-                [faces_found] = db.execute("SELECT COUNT(*) FROM faces").fetchone()
+                found = dict(db.execute("SELECT photo, COUNT(*) FROM faces GROUP BY photo"))
     stale = [p for p in photos if known.get(p.id) != p.image_key]
     pending = sum(cached_image(args.cache_dir, p.thumbs + p.previews) is not None for p in stale)
     text, rule = Counter(), text_rule(model)
@@ -1262,11 +1295,7 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
             text["thumbnail_only"] += improvable(row)
         else:
             text["waiting"] += 1
-    looked_at = Counter()
-    for photo in photos:
-        if not photo.video:
-            row = seen.get(photo.id)
-            looked_at["waiting" if row is None or row.model != faces.name or outdated(row, photo) else row.state] += 1
+    looked_at = faces_known(seen, faces, photos, args.cache_dir)
     problem = gpu_problem()
     return {
         "index": state,
@@ -1281,7 +1310,8 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
         "provider_reason": problem or "NVIDIA GPU found",
         "text": {key: text[key] for key in ("read", "skipped", "failed", "waiting", "thumbnail_only")},
         "text_model": ocr.name,
-        "faces": {"found": faces_found, **{key: looked_at[key] for key in ("read", "failed", "waiting")}},
+        "faces": {"found": sum(found.get(row.id, 0) for p in photos if current(row := seen.get(p.id), faces, p)),
+                  **{key: looked_at[key] for key in ("read", "failed", "waiting", "needs_larger")}},
         "face_model": faces.name,
     }
 
@@ -1310,16 +1340,10 @@ def same_name(name: str) -> str:
     return unicodedata.normalize("NFC", " ".join(name.split())).casefold()
 
 
-def crops_of(catalog: Path, name: str) -> list[str]:
-    """The reference pictures of everyone with this name."""
-    named = [crops for other, crops in stored_people(catalog).values() if other and same_name(other) == same_name(name)]
-    if not named:
-        raise IndexFailure("unknown_person", f"iCloud Photos has no person named {name}")
-    return [crop for crops in named for crop in crops]
-
-
-def reference_vectors(db: sqlite3.Connection, args: argparse.Namespace, faces, crops: list[str]) -> dict[str, bytes]:
-    """From the index, and for people named or pictures replaced since the last build from the cache."""
+def reference_vectors(db: sqlite3.Connection, args: argparse.Namespace, faces, named: dict[str, tuple[str, list[str]]]) -> dict[str, list[bytes]]:
+    """Of each of these people with a usable reference picture. From the index, and for people named or
+    pictures replaced since the last build from the cache."""
+    crops = [crop for _, own in named.values() for crop in own]
     vectors = crop_vectors(db, faces, args.cache_dir, crops)
     new = [crop for crop in crops if crop not in vectors and crop_file(args.cache_dir, crop).fingerprint()]
     if new:
@@ -1328,7 +1352,16 @@ def reference_vectors(db: sqlite3.Connection, args: argparse.Namespace, faces, c
             raise IndexFailure("model_missing", "The face models aren't downloaded; build the index first")
         session = Session(partial(faces.reader, models), False, lambda event: None)  # quicker than starting CUDA
         vectors |= {crop: vector for crop, _, vector in embed_crops(session, args.cache_dir, new)}
-    return {crop: vector for crop, vector in vectors.items() if vector}
+    known = {person: [vectors[crop] for crop in own if vectors.get(crop)] for person, (_, own) in named.items()}
+    return {person: own for person, own in known.items() if own}
+
+
+def photos_of_people(db: sqlite3.Connection, args: argparse.Namespace, faces, named: dict[str, tuple[str, list[str]]],
+                     wanted: Iterable[str], least: float) -> dict[str, dict[tuple[str, str], float]]:
+    """The photos of those wanted who have a usable reference picture. It takes the pictures of everyone
+    with a name: a face belongs to whom it is most like."""
+    need_faces(db)
+    return face_matches(db, faces, reference_vectors(db, args, faces, named), wanted, least)
 
 
 def query(args: argparse.Namespace, model, faces) -> list[dict]:
@@ -1343,17 +1376,20 @@ def query(args: argparse.Namespace, model, faces) -> list[dict]:
             if not model.downloaded(models):
                 raise IndexFailure("model_missing", "The model isn't downloaded; build the index first")
             wanted = model.embed_texts(models, [args.text])[0]
-        crops = [] if args.person is None else crops_of(args.data_dir / "catalog.db", args.person)
+        if args.person is not None:
+            named = {person: who for person, who in stored_people(args.data_dir / "catalog.db").items() if who[0]}
+            wanted_people = [person for person, (name, _) in named.items() if same_name(name) == same_name(args.person)]
+            if not wanted_people:
+                raise IndexFailure("unknown_person", f"iCloud Photos has no person named {args.person}")
         db.execute("BEGIN")  # one snapshot: a build may replace or remove rows meanwhile
         found: dict[tuple[str, str], dict] | None = None  # the photos that may be returned; None: any
         if args.person is not None:
-            need_faces(db)
-            references = reference_vectors(db, args, faces, crops)
-            if not references:
-                raise IndexFailure("no_face_crops", f"There is no usable reference picture of {args.person} on this computer yet")
             least = faces.threshold if args.min_person is None else args.min_person
-            [people] = face_matches(db, faces, [[*references.values()]], least)
-            found = {photo: {"person": round(score, 6)} for photo, score in people.items()}
+            theirs = photos_of_people(db, args, faces, named, wanted_people, least).values()  # more than one of a name
+            if not theirs:
+                raise IndexFailure("no_face_crops", f"There is no usable reference picture of {args.person} on this computer yet")
+            scores = {photo: max(own.get(photo, -2) for own in theirs) for photo in set().union(*theirs)}
+            found = {photo: {"person": round(scores[photo], 6)} for photo in sorted(scores, key=lambda p: (-scores[p], p))}
         if match:
             need_ocr(db)
             texts = ocr_matches(db, match)
@@ -1370,13 +1406,10 @@ def people(args: argparse.Namespace, model, faces) -> list[dict]:
     """How many photos each person with a name is in, as `query --person` finds them."""
     catalog = args.data_dir / "catalog.db"
     with closing(open_index(args, model)) as db:
-        named = {person: crops for person, (name, crops) in stored_people(catalog).items() if name}
+        named = {person: who for person, who in stored_people(catalog).items() if who[0]}
         visible = {photo.id for photo in live_photos(catalog)}
         db.execute("BEGIN")
-        need_faces(db)
-        vectors = reference_vectors(db, args, faces, [crop for crops in named.values() for crop in crops])
-        groups = {person: own for person, crops in named.items() if (own := [vectors[c] for c in crops if c in vectors])}
-        photos = dict(zip(groups, face_matches(db, faces, [*groups.values()], faces.threshold)))
+        photos = photos_of_people(db, args, faces, named, named, faces.threshold)
         # null: there is nothing to go by, which isn't the same as no photos.
         return [{"id": person, "photos": len(photos[person].keys() & visible) if person in photos else None} for person in named]
 
@@ -1484,7 +1517,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
     what.add_argument("--like", metavar="[SOURCE:]ID")
     command.add_argument("--ocr", metavar="WORDS", help="only photos with these words in them")
     command.add_argument("--person", metavar="NAME", help="only photos of the people iCloud Photos has under this name")
-    command.add_argument("--min-person", type=float, metavar="SCORE", help="how alike a face must be (default: 0.42)")
+    command.add_argument("--min-person", type=float, metavar="SCORE",
+                         help="how alike a face must be, besides being most like theirs (default: 0.42)")
     command.add_argument("--top", type=positive, help="default: 20, or all without --text or --like")
     command.add_argument("--json", action="store_true")
     command = commands.add_parser("text", parents=[common], help="the text read in photos")

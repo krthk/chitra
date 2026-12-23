@@ -288,6 +288,8 @@ class CliIndexTest(unittest.TestCase):
         # Lower than what counts as a match otherwise, and higher.
         self.assertEqual(self.ids("--person", "Ana D\u00edaz", "--min-score", "0.5"), ["sure", "likely", "maybe"])
         self.assertEqual(self.ids("--person", "Ana D\u00edaz", "--min-score", "0.99"), ["sure"])
+        # "maybe" is a little like Bo too, but more like Ana: no score makes it Bo's.
+        self.assertEqual(self.ids("--person", "Bo", "--min-score", "0.1"), ["sure"])
         self.assertNotIn("person", self.search("--favorite")["assets"][0])
         line = self.run_cli("search", "--person", "Bo").stdout.splitlines()[0]
         self.assertEqual(line.split("  ")[:2], ["sure", "1.0000"])
@@ -345,7 +347,23 @@ class CliIndexTest(unittest.TestCase):
         run = self.run_cli("index")
         self.assertIn("Looking for faces in 1 photos on the GPU", run.stdout)
         self.assertIn("Found 1 faces in 1 photos", run.stdout)
-        self.assertRegex(self.run_cli("index", "status").stdout, r"Faces:     5 in \d+ photos, 0 waiting, 0 unreadable")
+        self.assertRegex(self.run_cli("index", "status").stdout, r"Faces:     5 in \d+ photos, 0 waiting \(0 of them for a larger image\), 0 unreadable")
+
+    def test_a_photo_with_only_a_preview_is_reported_as_waiting_for_a_larger_image(self):
+        self.library.add("small", b"1 0 0 0\nface 1 0 0 0", tier="preview")
+        run = self.run_cli("index")
+        self.assertIn("1 can't be looked at for faces until a larger image is on this computer", run.stdout)
+        self.assertNotIn("left to look at for faces", run.stdout)
+        self.assertIn("1 waiting (1 of them for a larger image)", self.run_cli("index", "status").stdout)
+
+    def test_a_catalog_to_upgrade_is_refused_before_any_work(self):
+        self.library.sql("PRAGMA user_version = 18")
+        worker = self.fake_worker("{}", 0)
+        for args in (("index",), ("index", "--json"), ("index", "status")):
+            run = self.run_cli(*args, CHITRA_INDEX_WORKER=worker)
+            self.assertEqual((run.returncode, run.stdout), (1, ""))
+            self.assertIn("Open the Chitra window once to upgrade it", run.stderr)
+        self.assertFalse((self.root / "argv").exists())
 
     def test_info_shows_the_whole_text_on_request(self):
         self.add_receipts()

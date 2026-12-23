@@ -115,11 +115,12 @@ constexpr Param kSearch[] = {
      "Only photos with this person's face: a name from the people tool, whole, any case. Alone (or with "
      "ocr) the surest come first; with text or like, their order stands. Each result carries \"person\", how "
      "alike the face is to the reference pictures iCloud keeps: above 0.6 is nearly always right, below "
-     "0.5 may be someone else, a relative above all. Small, turned and much younger faces are missed."},
+     "0.5 may be someone else, a relative above all. A face counts only for the named person it is most like. Small, turned and much younger faces are missed."},
     {"min_score", Type::Number,
      "Leave out results scoring below this. With text or like it is about \"score\": text scores are low in "
      "absolute terms (a good match is around 0.1 to 0.15), so look at a first page before using it. With "
-     "only person it is about \"person\", and 0.42 unless given."},
+     "only person it is about \"person\", and 0.42 unless given; lower finds more, but never a face more like "
+     "someone else with a name."},
     {"limit", Type::Integer, "Results per page, default 50.", nullptr, 1, kMaxSearch},
     {"offset", Type::Integer, "Results to skip, to page through total."},
     kWithGps,

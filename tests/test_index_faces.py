@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 from index_worker import FakeFaceReader, WorkerTest, chitra_index
 
@@ -41,9 +42,103 @@ class FacesTest(WorkerTest):
         self.assertAlmostEqual(results[1]["person"], 9 / 82 ** 0.5, places=2)
         self.assertEqual(self.person("Ana Di\u0301az"), ["both", "alone"])  # as macOS may write it
         self.assertEqual(self.person("Bo"), ["both"])
-        self.assertEqual(self.person("Bo", "--min-person", "0.1"), ["both", "alone"])
+        self.assertEqual(self.person("Bo", "--min-person", "0.1"), ["both"])  # "alone" is a little like Bo, but more like Ana
         self.assertEqual(self.person("Ana Díaz", "--min-person", "0.999"), ["both"])
         self.assertEqual(self.person("Ana Díaz", "--top", "1"), ["both"])
+
+    def test_a_face_belongs_only_to_whom_it_is_most_like(self):
+        self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA)
+        self.library.add_person("b", "Bea", b"1 1 1 1\nface 9 3 0 0")  # a sister: 0.95 alike
+        self.library.add_person("b2", "bea", b"1 1 1 1\nface 9 4 0 0")  # and another Bea, even more alike the first
+        self.library.add_person("u", "", b"1 1 1 1\nface 9 2 0 0")  # who has no name takes nothing from the others
+        self.add_photo("ana", b"face 9 1 0 0")
+        self.add_photo("bea", b"face 8 3 0 0")
+        self.add_photo("together", b"face 9 0 0 0", b"face 8 3 0 0")
+        self.build()
+        self.assertEqual(sorted(self.person("Ana")), ["ana", "together"])
+        self.assertEqual(sorted(self.person("Bea")), ["bea", "together"])
+        self.assertEqual(sorted(self.person("Ana", "--min-person", "0.1")), ["ana", "together"])
+        self.assertEqual(sorted(self.person("Bea", "--min-person", "0.1")), ["bea", "together"])
+        _, [counts] = self.run_worker("people", "--json")
+        self.assertEqual({p["id"]: p["photos"] for p in counts}, {"a": 2, "b": 2, "b2": 0})  # each face once
+        # Someone named since the build counts at once, for the others too.
+        self.library.sql("UPDATE people SET full_name = 'Uma' WHERE person_id = 'u'")
+        self.assertEqual(self.person("Uma"), ["ana"])
+        self.assertEqual(self.person("Ana"), ["together"])
+
+    def test_a_search_asks_the_index_as_often_for_many_photos_as_for_few(self):
+        for i in range(20):
+            self.add_photo(f"p{i}", ANA)
+        self.build()
+        ana = [bytes.fromhex("003c000000000000")]
+        with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db:
+            def statements(call) -> int:
+                asked = []
+                db.set_trace_callback(asked.append)
+                call()
+                db.set_trace_callback(None)
+                return len(asked)
+
+            photos = [("icloud", f"p{i}") for i in range(20)]
+            self.assertEqual(len(chitra_index.rank(db, ana[0], 50, photos)), 20)
+            self.assertEqual(statements(lambda: chitra_index.rank(db, ana[0], 1, photos)),
+                             statements(lambda: chitra_index.rank(db, ana[0], 1, photos[:2])))
+            self.assertEqual(len(chitra_index.face_matches(db, self.faces, {"a": ana}, ["a"], 0.9)["a"]), 20)
+            self.assertLess(statements(lambda: chitra_index.face_matches(db, self.faces, {"a": ana}, ["a"], 0.9)), 10)
+
+    def test_a_reference_picture_that_fails_just_now_is_tried_again(self):
+        self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA)
+        self.add_photo("p", ANA)
+        load, read = FakeFaceReader.load, FakeFaceReader.read
+
+        def load_fails(reader, path):
+            if "faces" in Path(path).parts:
+                raise OSError(5, "Input/output error")
+            return load(reader, path)
+
+        def read_fails(reader, image):
+            if image.startswith("1 1 1 1"):
+                raise chitra_index.ReadFailed("out of memory")
+            return read(reader, image)
+
+        for name, failing in (("load", load_fails), ("read", read_fails)):
+            with self.subTest(failing=name):
+                with mock.patch.object(FakeFaceReader, name, failing):
+                    self.build()
+                    self.assertFails("no_face_crops", "query", "--person", "Ana", "--json")
+                self.build()
+                self.faces.looked_at.clear()
+                self.assertEqual((self.person("Ana"), self.faces.looked_at), (["p"], []))  # from the index
+                self.library.write_crop("a-0", b"1 1 1 1 \n" + ANA)  # another version, for the next round
+
+    def test_a_catalog_from_before_people_has_none(self):
+        self.add_photo("p", ANA)
+        self.library.sql("DROP TABLE people")
+        self.library.sql("DROP TABLE face_crops")
+        self.assertEqual(self.build()["faces"]["found"], 1)
+        self.assertFails("unknown_person", "query", "--person", "Ana", "--json")
+        self.assertEqual(self.run_worker("people", "--json"), (0, [[]]))
+
+    def test_what_is_left_counts_photos_of_an_older_model_and_those_with_only_a_preview(self):
+        for i in range(3):
+            self.add_photo(f"p{i}", ANA)
+        self.library.add("small", b"1 0 0 0\n" + ANA, tier="preview")
+        self.library.add("none", None)
+        self.build()
+        self.assertEqual(self.status()["faces"], {"found": 3, "read": 3, "failed": 0, "waiting": 2, "needs_larger": 2})
+        self.faces.name = "fake-faces-2"
+        done = self.build("--limit", "1")["faces"]
+        self.assertEqual((done["read"], done["waiting"], done["needs_larger"]), (1, 4, 2))
+        self.assertEqual(self.status()["faces"], {"found": 1, "read": 1, "failed": 0, "waiting": 4, "needs_larger": 2})
+
+    def test_status_counts_the_faces_of_the_photos_it_counts(self):
+        for asset in ("kept", "hidden", "deleted", "edited"):
+            self.add_photo(asset, ANA, BO)
+        self.build()
+        self.library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'hidden'")
+        self.library.sql("UPDATE assets SET is_deleted = 1 WHERE asset_id = 'deleted'")
+        self.library.sql("UPDATE masters SET thumb_checksum = 'new' WHERE master_id = 'm-edited'")
+        self.assertEqual(self.status()["faces"], {"found": 2, "read": 1, "failed": 0, "waiting": 1, "needs_larger": 1})
 
     def test_the_best_of_several_reference_pictures_counts(self):
         self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA, b"1 1 1 1\n" + EVA, b"1 1 1 1", None)
@@ -138,7 +233,7 @@ class FacesTest(WorkerTest):
         self.add_photo("hidden", ANA, is_hidden=1)
         self.build()
         self.assertEqual(self.index("SELECT asset_id FROM face_photos"), [("p",)])
-        self.assertEqual(self.status()["faces"], {"found": 1, "read": 1, "failed": 0, "waiting": 0})
+        self.assertEqual(self.status()["faces"], {"found": 1, "read": 1, "failed": 0, "waiting": 0, "needs_larger": 0})
 
     def test_faces_of_hidden_deleted_and_edited_photos_leave_even_when_the_build_then_fails(self):
         self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA)
@@ -186,7 +281,7 @@ class FacesTest(WorkerTest):
         FakeFaceReader.read.side_effect = lambda image: []
         done = self.build()["faces"]
         self.assertEqual((done["read"], done["failed"], done["waiting"]), (1, 0, 0))
-        self.assertEqual(self.status()["faces"], {"found": 0, "read": 1, "failed": 1, "waiting": 0})
+        self.assertEqual(self.status()["faces"], {"found": 0, "read": 1, "failed": 1, "waiting": 0, "needs_larger": 0})
 
     def test_looking_stops_and_resumes(self):
         self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA)

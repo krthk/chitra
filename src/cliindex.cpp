@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include "backend.h"
+#include "catalogdb.h"
 #include "singleinstance.h"
 
 namespace cli {
@@ -211,8 +212,13 @@ public:
                          .arg(faces.value(QStringLiteral("seconds")).toDouble(), 0, 'f', 0));
             if (faces.value(QStringLiteral("failed")).toInteger() > 0)
                 line(QStringLiteral("%1 could not be looked at for faces").arg(number(faces, "failed")));
-            if (faces.value(QStringLiteral("waiting")).toInteger() > 0)
-                line(QStringLiteral("%1 are left to look at for faces").arg(number(faces, "waiting")));
+            const qint64 needLarger = faces.value(QStringLiteral("needs_larger")).toInteger();
+            const qint64 left = faces.value(QStringLiteral("waiting")).toInteger() - needLarger;
+            if (left > 0)
+                line(QStringLiteral("%1 are left to look at for faces").arg(QLocale(QLocale::English).toString(left)));
+            if (needLarger > 0)
+                line(QStringLiteral("%1 can't be looked at for faces until a larger image is on this computer")
+                         .arg(number(faces, "needs_larger")));
         }
         std::fflush(stdout);
     }
@@ -290,8 +296,9 @@ void printStatus(const QJsonObject &s) {
             .arg(number(text, "read"), number(text, "thumbnail_only"), number(text, "waiting"), number(text, "skipped"),
                  number(text, "failed")));
     const QJsonObject faces = s.value(QStringLiteral("faces")).toObject();
-    out(QStringLiteral("Faces:     %1 in %2 photos, %3 waiting, %4 unreadable")
-            .arg(number(faces, "found"), number(faces, "read"), number(faces, "waiting"), number(faces, "failed")));
+    out(QStringLiteral("Faces:     %1 in %2 photos, %3 waiting (%4 of them for a larger image), %5 unreadable")
+            .arg(number(faces, "found"), number(faces, "read"), number(faces, "waiting"), number(faces, "needs_larger"),
+                 number(faces, "failed")));
     out(QStringLiteral("Model:     %1, %2").arg(clean(s.value(QStringLiteral("model")).toString()),
             s.value(QStringLiteral("model_downloaded")).toBool() ? QStringLiteral("downloaded")
                                                                  : QStringLiteral("not downloaded (755 MB)")));
@@ -523,6 +530,10 @@ int runIndex(const QStringList &args) {
             return usageError(command, QStringLiteral("--limit is 1 or more"));
         arguments << QStringLiteral("--limit") << QString::number(limit);
     }
+
+    QString outdated;
+    if (!chitra::CatalogDb(QDir(chitra::Backend::defaultOptions().dataDir).filePath(QStringLiteral("catalog.db"))).openReadOnly(&outdated))
+        return runtimeError(outdated); // before hours of work that a later stage couldn't finish
 
     if (pipe2(g_stopPipe, O_CLOEXEC | O_NONBLOCK) != 0)
         return runtimeError(qt_error_string());

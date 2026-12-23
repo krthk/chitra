@@ -216,6 +216,7 @@ void printHelp(const QString &command) {
             "By who is in photos, surest first (or with --text or --like, in their order):\n"
             "  --person <name>                     Someone `chitra people` lists, by the full name, any case.\n"
             "                                      Found by their face, so expect a few others among the last.\n"
+            "                                      A face counts only for whom, of all with a name, it is most like.\n"
             "                                      Without --text and --like, --min-score is about the face:\n"
             "                                      0.42 unless given, higher for fewer mistakes\n"
             "\n"

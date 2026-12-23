@@ -333,12 +333,15 @@ $ chitra people --photos
 - **Surest first**, or in the order of `--text` or `--like`. All filters and `--ocr` work too. `person`
   in the JSON says how alike the face is, up to 1.
 - **It is a guess.** Chitra compares faces with the few reference pictures iCloud keeps, so this isn't the
-  list Apple Photos shows, and among the last results there can be someone else, a relative above all. `--min-score 0.5` leaves out more of those, and
-  a number below the usual 0.42 finds more photos.
+  list Apple Photos shows, and among the last results there can be someone else, a relative above all.
+- **A face counts for one person only**: whoever's reference pictures it is most like, among everyone you have
+  named. So naming the people who look alike makes both easier to tell apart. `--min-score 0.5` leaves out
+  more mistakes, and a number below the usual 0.42 finds more photos, but never a face that is more like someone else.
 - **Some photos are missed**: faces turned away, someone much younger than in the reference pictures
   (children change fast), and faces smaller than about a twenty-fifth of the picture's longer side
   when only the thumbnail is on this computer. After you open more photos, `chitra index` looks at
-  those again. Videos aren't looked at.
+  those again. Photos with only a small preview on this computer aren't looked at until a larger image is;
+  `chitra index status` says how many. Videos aren't looked at.
 - **Faces stay on this computer**, in the index. Chitra doesn't group or name the faces of anyone else.
 
 An RTX 4060 Ti looks at 230 to 300 thumbnails a second and about 50 medium-sized images, a processor
