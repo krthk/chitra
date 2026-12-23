@@ -208,6 +208,28 @@ class FacesTest(WorkerTest):
         self.assertEqual({p["photos"] for p in counts}, {None})
         self.assertFails("unknown_person", "query", "--person", "", "--json")  # not those without a name
 
+    def test_several_people_are_all_in_the_photo_or_any_of_them(self):
+        for person, name, face in (("a", "Ana D\u00edaz", ANA), ("b", "Bo", BO), ("e", "Ana Eva", EVA)):
+            self.library.add_person(person, name, b"1 1 1 1\n" + face)
+        self.library.add_person("n", "Ana Nadie", None)
+        self.add_photo("ana", ANA, local_day=20230101)
+        self.add_photo("both", ANA, b"face 1 5 0 0", local_day=20240101)
+        self.add_photo("eva-bo", EVA, BO, local_day=20250101)
+        self.add_photo("bo", BO)
+        self.build()
+        self.assertEqual(self.person("Bo", "--person", "Ana D\u00edaz"), ["both"])
+        code, [results] = self.run_worker("query", "--person", "Ana D\u00edaz", "--person", "Bo", "--json")
+        self.assertAlmostEqual(results[0]["person"], 5 / 26 ** 0.5, places=2)  # the less sure of the two
+        self.assertEqual(self.person("Ana D\u00edaz", "--person", "Bo", "--person", "Ana Eva"), [])
+        # Someone called Ana, whichever: one without a picture doesn't stand in the way.
+        anas = ("Ana D\u00edaz", "Ana Eva", "Ana Nadie")
+        self.assertCountEqual(self.query("--person", *anas), ["ana", "both", "eva-bo"])
+        self.assertCountEqual(self.query("--person", *anas, "--person", "Bo"), ["both", "eva-bo"])
+        self.assertEqual(self.query("--person", *anas, "--from", "2024-06-01"), ["eva-bo"])
+        self.assertEqual(self.query("--person", *anas, "--text", "1 0 0 0", "--to", "2023-12-31"), ["ana"])
+        self.assertFails("unknown_person", "query", "--person", "Bo", "--person", "Nobody", "--json")
+        self.assertFails("no_face_crops", "query", "--person", "Bo", "--person", "Ana Nadie", "--json")
+
     def test_person_combines_with_text_likeness_and_words(self):
         self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA)
         for asset, image in (("near", b"9 1 0 0\nface 1 0 0 0"), ("far", b"1 9 0 0\nword\nface 1 0 0 0"),

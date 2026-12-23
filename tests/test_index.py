@@ -184,6 +184,22 @@ class IndexTest(WorkerTest):
         self.assertEqual(results[0], {"source": "icloud", "id": "east", "score": 1.0})
         self.assertAlmostEqual(results[1]["score"], 0.7071, places=3)
 
+    def test_query_by_day_ranks_only_photos_of_those_days(self):
+        for name, day, image in (("other", 20230630, b"1 0 0 0"), ("first", 20230701, b"1 2 0 0"),
+                                 ("last", 20230731, b"1 1 0 0"), ("undated", 0, b"1 0 0 0")):
+            self.library.add(name, image, local_day=day)
+        self.build()
+        july = ("--from", "2023-07-01", "--to", "2023-07-31")
+        self.assertEqual(self.query("--text", "1 0 0 0", *july), ["last", "first"])
+        # The best photo is another month's: it takes no place in a short list.
+        self.assertEqual(self.query("--text", "1 0 0 0", *july, "--top", "1"), ["last"])
+        self.assertEqual(self.query("--like", "other", "--from", "2023-07-31"), ["last"])
+        self.assertEqual(self.query("--like", "other", "--to", "2023-07-01"), ["other", "first"])  # not the undated one
+        self.assertEqual(self.query("--text", "1 0 0 0", "--from", "2024-01-01"), [])
+        self.assertFails("usage", "query", *july, "--json")
+        for day in ("2023-7-1", "20230701", "2023-02-30"):
+            self.assertFails("usage", "query", "--text", "1 0 0 0", "--from", day, "--json")
+
     def test_an_id_with_a_colon_is_found_whole(self):
         self.library.add("a:b", b"1 0 0 0")
         self.build()

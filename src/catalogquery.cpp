@@ -506,8 +506,12 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, QString *e
     return out;
 }
 
-QJsonObject Catalog::search(const Filters &filters, const Page &page, const Ranking &ranking, QString *error) {
+Matches Catalog::match(const Filters &filters, const Ranking &ranking, QString *error) {
     const ReadTransaction transaction(*m_db);
+    return matchInRead(filters, ranking, error);
+}
+
+Matches Catalog::matchInRead(const Filters &filters, const Ranking &ranking, QString *error) {
     Scope scope;
     if (!resolve(filters, &scope, error, true))
         return {};
@@ -523,48 +527,40 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, const Rank
         where += QStringLiteral(" AND a.asset_id != ?");
         values << ranking.withoutId;
     }
-    Statement matches(m_db->handle(),
-                      QStringLiteral("WITH ranked AS MATERIALIZED (SELECT key AS rank, "
-                                     "json_extract(value, '$.source') AS source_id, json_extract(value, '$.id') AS asset_id, "
-                                     "json_extract(value, '$.score') AS score, json_extract(value, '$.ocr') AS ocr, "
-                                     "json_extract(value, '$.person') AS person "
-                                     "FROM json_each(?)) "
-                                     "SELECT a.rowid, r.score, r.ocr, r.person FROM %1 WHERE %2 ORDER BY %3")
-                          .arg(scope.from, where,
-                               ranking.byDate ? QStringLiteral("a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC")
-                                              : QStringLiteral("r.rank")),
-                      values);
-    qint64 total = 0;
-    QJsonArray assets;
-    for (; matches.next(); ++total) {
-        if (total < page.offset || total - page.offset >= page.limit)
-            continue;
-        Statement row(m_db->handle(),
-                      QStringLiteral("SELECT %1 FROM assets a%2 WHERE a.rowid = ?").arg(kAssetColumns, kMastersJoin),
-                      {matches.integer(0)});
-        if (!row.next()) {
-            row.check(error);
-            return {};
-        }
-        QJsonObject asset = assetJson(row, basemap(), *m_regions, page.withGps);
-        if (!matches.isNull(1))
-            asset.insert(QStringLiteral("score"), matches.real(1));
-        if (!matches.isNull(2))
-            asset.insert(QStringLiteral("ocr"), matches.text(2));
-        if (!matches.isNull(3))
-            asset.insert(QStringLiteral("person"), matches.real(3));
-        assets << asset;
+    Matches out;
+    out.area = scope.area;
+    Statement rows(m_db->handle(),
+                   QStringLiteral("WITH ranked AS MATERIALIZED (SELECT key AS rank, "
+                                  "json_extract(value, '$.source') AS source_id, json_extract(value, '$.id') AS asset_id, "
+                                  "json_extract(value, '$.score') AS score, json_extract(value, '$.ocr') AS ocr, "
+                                  "json_extract(value, '$.person') AS person "
+                                  "FROM json_each(?)) "
+                                  "SELECT a.rowid, a.source_id, a.asset_id, r.score, r.ocr, r.person "
+                                  "FROM %1 WHERE %2 ORDER BY %3")
+                       .arg(scope.from, where,
+                            ranking.byDate ? QStringLiteral("a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC")
+                                           : QStringLiteral("r.rank")),
+                   values);
+    while (rows.next()) {
+        Matches::Match photo{rows.integer(0), rows.text(1), rows.text(2), {}, {}, {}};
+        if (!rows.isNull(3))
+            photo.score = rows.real(3);
+        if (!rows.isNull(4))
+            photo.ocr = rows.text(4);
+        if (!rows.isNull(5))
+            photo.person = rows.real(5);
+        out.photos << photo;
     }
-    if (!matches.check(error))
+    if (!rows.check(error))
         return {};
 
     // Photos ranked too low to be in the list could match too, unless their scores can't.
     Statement end(m_db->handle(), QStringLiteral("SELECT json_array_length(?1), json_extract(?1, '$[#-1].score')"),
                   {QString::fromUtf8(ranking.json)});
-    bool capped = end.next() && end.integer(0) >= ranking.asked
+    out.capped = end.next() && end.integer(0) >= ranking.asked
         && (!ranking.minScore || end.real(1) >= *ranking.minScore);
     // Nor can any be left out when every photo the filters allow is here already.
-    if (capped) {
+    if (out.capped) {
         Scope all;
         if (!resolve(filters, &all, error))
             return {};
@@ -574,22 +570,49 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, const Rank
         }
         Statement allowed(m_db->handle(),
                           QStringLiteral("SELECT COUNT(*) FROM %1 WHERE %2").arg(all.from, all.where), all.values);
-        capped = !allowed.next() || total < allowed.integer(0);
+        out.capped = !allowed.next() || out.photos.size() < allowed.integer(0);
         allowed.next();
         if (!allowed.check(error))
             return {};
     }
+    return out;
+}
+
+QJsonObject Catalog::search(const Filters &filters, const Page &page, const Ranking &ranking, QString *error) {
+    const ReadTransaction transaction(*m_db);
+    const Matches matches = matchInRead(filters, ranking, error);
+    if (!error->isEmpty())
+        return {};
+
+    QJsonArray assets;
+    for (const Matches::Match &match : matches.photos.mid(std::min<qsizetype>(page.offset, matches.photos.size()), page.limit)) {
+        Statement row(m_db->handle(),
+                      QStringLiteral("SELECT %1 FROM assets a%2 WHERE a.rowid = ?").arg(kAssetColumns, kMastersJoin),
+                      {match.rowid});
+        if (!row.next()) {
+            row.check(error);
+            return {};
+        }
+        QJsonObject asset = assetJson(row, basemap(), *m_regions, page.withGps);
+        if (match.score)
+            asset.insert(QStringLiteral("score"), *match.score);
+        if (match.ocr)
+            asset.insert(QStringLiteral("ocr"), *match.ocr);
+        if (match.person)
+            asset.insert(QStringLiteral("person"), *match.person);
+        assets << asset;
+    }
 
     QJsonObject out{
         {QStringLiteral("order"), ranking.byDate ? QStringLiteral("date") : QStringLiteral("content")},
-        {QStringLiteral("total"), total},
-        {QStringLiteral("total_capped"), capped},
+        {QStringLiteral("total"), matches.photos.size()},
+        {QStringLiteral("total_capped"), matches.capped},
         {QStringLiteral("limit"), page.limit},
         {QStringLiteral("offset"), page.offset},
         {QStringLiteral("assets"), assets},
     };
-    if (!scope.area.isEmpty())
-        out.insert(QStringLiteral("area"), scope.area);
+    if (!matches.area.isEmpty())
+        out.insert(QStringLiteral("area"), matches.area);
     return out;
 }
 

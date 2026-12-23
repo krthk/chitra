@@ -218,7 +218,8 @@ void printHelp(const QString &command) {
             "                                      Found by their face, so expect a few others among the last.\n"
             "                                      A face counts only for whom, of all with a name, it is most like.\n"
             "                                      Without --text and --like, --min-score is about the face:\n"
-            "                                      0.42 unless given, higher for fewer mistakes\n"
+            "                                      0.42 unless given, higher for fewer mistakes.\n"
+            "                                      Give it again for photos with all of them in\n"
             "\n"
             "By the text in photos, newest first (or with --text or --like, best match first):\n"
             "  --ocr <words>                       All of them, each at the start of a word, any case.\n"
@@ -380,8 +381,10 @@ int runCatalogCommand(const QStringList &args) {
         if (isSearch) {
             bool ok = false;
             for (const char *name : {"text", "like", "person"}) {
-                if (given(name) && value(name).trimmed().isEmpty())
-                    return usageError(command, QStringLiteral("--%1 needs a value").arg(QLatin1String(name)));
+                for (const QString &each : parser.values(QLatin1String(name))) {
+                    if (each.trimmed().isEmpty())
+                        return usageError(command, QStringLiteral("--%1 needs a value").arg(QLatin1String(name)));
+                }
             }
             const QString words = value("ocr");
             const auto inWord = [](QChar c) { return c.isLetterOrNumber() || c.isSurrogate(); };
@@ -446,16 +449,23 @@ int runCatalogCommand(const QStringList &args) {
             ask << QStringLiteral("--like=%1:%2").arg(photo.source, id);
             ranking.withoutId = id;
         }
+        // The index knows the days too, so a photo of another day takes no place in its list.
+        for (const char *name : {"from", "to"}) {
+            if (parser.isSet(QLatin1String(name)))
+                ask << QStringLiteral("--%1=%2").arg(QLatin1String(name), parser.value(QLatin1String(name)));
+        }
+        const bool byDay = filters.from.isValid() || filters.to.isValid();
         bool filtered = false;
-        for (const char *name : {"from", "to", "album", "kind", "favorite", "camera", "lens", "place", "near"})
+        for (const char *name : {"album", "kind", "favorite", "camera", "lens", "place", "near"})
             filtered = filtered || parser.isSet(QLatin1String(name));
         filtered = filtered || filters.library != chitra::Library::Both;
-        ranking.asked = filtered ? kRankedToFilter : kRanked;
+        ranking.asked = filtered || byDay ? kRankedToFilter : kRanked;
         ranking.byDate = !byContent && !byPerson;
         if (byText)
             ask << QStringLiteral("--ocr=") + parser.value(QStringLiteral("ocr"));
         if (byPerson)
-            ask << QStringLiteral("--person=") + parser.value(QStringLiteral("person"));
+            for (const QString &name : parser.values(QStringLiteral("person")))
+                ask << QStringLiteral("--person=") + name;
         if (byPerson && !byContent && ranking.minScore) { // it may be lower than what the index would return
             ask << QStringLiteral("--min-person=%1").arg(*ranking.minScore);
             ranking.minScore.reset();

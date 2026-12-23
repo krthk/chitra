@@ -15,7 +15,6 @@
 #include <QJsonObject>
 #include <QLocale>
 #include <QProcess>
-#include <QStandardPaths>
 
 #include <algorithm>
 #include <cerrno>
@@ -24,11 +23,11 @@
 #include <functional>
 
 #include <fcntl.h>
-#include <sys/prctl.h>
 #include <unistd.h>
 
 #include "backend.h"
 #include "catalogdb.h"
+#include "indexworker.h"
 #include "singleinstance.h"
 
 namespace cli {
@@ -58,49 +57,20 @@ constexpr int kFetchTimeoutSec = 300; // as for `chitra export`
 
 // Starts the worker; its stderr is this command's. False when it can't, with the reason.
 bool startWorker(QProcess &worker, const QStringList &arguments, QString *error, bool offline = false) {
-    // The whole command, for tests: they have no uv, and use a stand-in for the model.
-    QStringList command = QProcess::splitCommand(qEnvironmentVariable("CHITRA_INDEX_WORKER"));
-    if (command.isEmpty()) {
-        QString script;
-        for (const char *path : {"../share/chitra/index/chitra_index.py", "../stage/share/chitra/index/chitra_index.py",
-                                 "../share/index/chitra_index.py", "../../share/index/chitra_index.py",
-                                 "/usr/share/chitra/index/chitra_index.py"}) {
-            const QFileInfo file(QDir(QCoreApplication::applicationDirPath()), QLatin1String(path));
-            if (file.isFile()) {
-                script = QDir::cleanPath(file.absoluteFilePath());
-                break;
-            }
-        }
-        if (script.isEmpty()) {
-            *error = QStringLiteral("could not find chitra_index.py, which should be installed with Chitra; reinstall it");
-            return false;
-        }
-        const QString uv = QStandardPaths::findExecutable(QStringLiteral("uv"));
-        if (uv.isEmpty()) {
-            *error = QStringLiteral("the image index needs uv, which isn't installed or not on PATH. "
-                                    "On Arch: sudo pacman -S uv. Elsewhere: https://docs.astral.sh/uv/");
-            return false;
-        }
-        command = {uv, QStringLiteral("run"), QStringLiteral("--script"), script};
-        if (offline) // uv would otherwise fetch a runtime that was cleaned from its cache
-            command.insert(2, QStringLiteral("--offline"));
-    }
-
+    using chitra::indexworker::Command;
     const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
-    command << arguments << QStringLiteral("--data-dir") << paths.dataDir << QStringLiteral("--cache-dir") << paths.cacheDir;
-    worker.setProgram(command.takeFirst());
-    worker.setArguments(command);
+    const Command command = chitra::indexworker::command(arguments, paths.dataDir, paths.cacheDir, offline);
+    if (command.problem == Command::Problem::NoScript) {
+        *error = QStringLiteral("could not find chitra_index.py, which should be installed with Chitra; reinstall it");
+        return false;
+    }
+    if (command.problem == Command::Problem::NoUv) {
+        *error = QStringLiteral("the image index needs uv, which isn't installed or not on PATH. "
+                                "On Arch: sudo pacman -S uv. Elsewhere: https://docs.astral.sh/uv/");
+        return false;
+    }
+    chitra::indexworker::prepare(worker, command);
     worker.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-    worker.setStandardInputFile(QProcess::nullDevice());
-    worker.setChildProcessModifier([parent = getpid()] {
-        // Ctrl+C reaches only this command, which passes it on once: a second signal could
-        // interrupt the worker while it stops. If this command is killed, the worker stops too,
-        // also when that happened before the request for the signal was in place.
-        setsid();
-        prctl(PR_SET_PDEATHSIG, SIGTERM);
-        if (getppid() != parent)
-            _exit(kCancelled);
-    });
     worker.start();
     if (worker.waitForStarted())
         return true;
@@ -637,7 +607,7 @@ int runIndex(const QStringList &args) {
 QByteArray askIndex(const QStringList &arguments, QString *error) {
     // Nothing to ask without an index, and starting the worker could make uv fetch its
     // runtime: a search, an agent's included, never downloads anything.
-    if (!QFileInfo::exists(QDir(chitra::Backend::defaultOptions().dataDir).filePath(QStringLiteral("index.db")))) {
+    if (!chitra::indexworker::hasIndex(chitra::Backend::defaultOptions().dataDir)) {
         *error = errorText({{QStringLiteral("code"), QStringLiteral("index_missing")}});
         return {};
     }
