@@ -2691,7 +2691,8 @@ class SyncPauseTests(unittest.TestCase):
         assert state is not None
         self.assertTrue(state.initial_crawl_done)
         self.assertEqual(self.srv.db.count_zone_assets("PrimarySync"), 10)
-        self.assertEqual(self._idle_count(), 2)
+        # One for each run, and one before the new library's people are read.
+        self.assertEqual(self._idle_count(), 3)
 
     def test_stop_drops_a_start_queued_behind_an_earlier_stop(self) -> None:
         def pause_resume_pause() -> None:

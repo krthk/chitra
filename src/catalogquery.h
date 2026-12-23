@@ -1,4 +1,4 @@
-// Read-only catalog queries for the command line (#18): search, info, albums and stats,
+// Read-only catalog queries for the command line (#18): search, info, albums, people and stats,
 // each returned as JSON. Hidden and deleted photos are never returned. Nothing here
 // writes, and nothing runs in the GUI process.
 
@@ -99,6 +99,9 @@ public:
     QJsonObject search(const Filters &filters, const Page &page, const Ranking &ranking, QString *error);
     QJsonObject stats(StatsBy by, const Filters &filters, QString *error);
     QJsonArray albums(QString *error);
+    // {"people": [...]}: the people iCloud names, or with `unnamed` everyone, by name. One
+    // merged into another isn't listed; their face crops count for the other.
+    QJsonObject people(bool unnamed, QString *error);
     // {"assets": [...]} in the order asked; an unknown id (also: hidden or deleted) is
     // {"id", "found": false}.
     QJsonObject info(const QStringList &ids, bool withGps, QString *error);

@@ -1,0 +1,1 @@
+../../../../share/migrations/019_people.sql

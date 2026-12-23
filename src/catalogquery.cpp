@@ -681,6 +681,71 @@ QJsonArray Catalog::albums(QString *error) {
     return out;
 }
 
+QJsonObject Catalog::people(bool unnamed, QString *error) {
+    const ReadTransaction transaction(*m_db);
+    struct Person {
+        QString name, mergedInto;
+        qint64 crops = 0, cached = 0;
+    };
+    QHash<QString, Person> all;
+    Statement rows(m_db->handle(),
+                   QStringLiteral("SELECT person_id, CASE WHEN full_name <> '' THEN full_name ELSE display_name END, "
+                                  "merge_target FROM people WHERE source_id = 'icloud'"));
+    while (rows.next())
+        all.insert(rows.text(0), {rows.text(1), rows.text(2)});
+    if (!rows.check(error))
+        return {};
+
+    // A merge can lead to a person merged since. It ends early at one iCloud didn't send, and
+    // a circle (which would hide everyone in it) counts as no merge.
+    const auto resolved = [&all](const QString &id) {
+        QString at = id;
+        for (qsizetype steps = 0; steps <= all.size(); ++steps) {
+            const auto person = all.constFind(at);
+            if (person == all.constEnd() || !all.contains(person->mergedInto))
+                return at;
+            at = person->mergedInto;
+        }
+        return id;
+    };
+    Statement crops(m_db->handle(),
+                    QStringLiteral("SELECT person_id, COUNT(*), SUM(cached) FROM face_crops "
+                                   "WHERE source_id = 'icloud' GROUP BY person_id"));
+    while (crops.next()) {
+        const auto person = all.find(resolved(crops.text(0)));
+        if (person == all.end())
+            continue; // a crop whose person iCloud hasn't sent
+        person->crops += crops.integer(1);
+        person->cached += crops.integer(2);
+    }
+    if (!crops.check(error))
+        return {};
+
+    QStringList ids;
+    for (auto it = all.cbegin(); it != all.cend(); ++it) {
+        if ((unnamed || !it->name.isEmpty()) && resolved(it.key()) == it.key())
+            ids << it.key();
+    }
+    std::sort(ids.begin(), ids.end(), [&all](const QString &a, const QString &b) {
+        const Person &left = all[a], &right = all[b];
+        if (left.name.isEmpty() != right.name.isEmpty())
+            return right.name.isEmpty();
+        const int order = left.name.compare(right.name, Qt::CaseInsensitive);
+        return order != 0 ? order < 0 : a < b;
+    });
+    QJsonArray list;
+    for (const QString &id : std::as_const(ids)) {
+        const Person &person = all[id];
+        list << QJsonObject{
+            {QStringLiteral("id"), id},
+            {QStringLiteral("name"), person.name.isEmpty() ? QJsonValue() : QJsonValue(person.name)},
+            {QStringLiteral("crops"), person.crops},
+            {QStringLiteral("cached_crops"), person.cached},
+        };
+    }
+    return {{QStringLiteral("people"), list}};
+}
+
 QString Catalog::cachedPath(const LightAsset &asset, CacheTier tier, QString *error) const {
     for (const QString &key : CacheManager::lookupKeys(asset, tier)) {
         const QString path = CacheManager::findPath(*m_db, m_cacheDir, key, tier, error);

@@ -1545,7 +1545,7 @@ private slots:
         char *signInArgs[] = {prog, signIn};
         QVERIFY(!cli::isCliInvocation(2, signInArgs));
 
-        for (const char *name : {"search", "info", "albums", "stats", "index", "export", "show"}) {
+        for (const char *name : {"search", "info", "albums", "people", "stats", "index", "export", "show"}) {
             QByteArray command(name);
             char *args[] = {prog, command.data()};
             QVERIFY2(cli::isCliInvocation(2, args), name);
@@ -2084,6 +2084,47 @@ private slots:
         QVERIFY2(error.isEmpty(), qPrintable(error));
     }
 
+    void cliPeopleResolvesMerges() {
+        QTemporaryDir dir;
+        QVERIFY(writeCliCatalog(dir.path()));
+        const QString dbPath = dir.filePath("catalog.db");
+        cliq::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        const auto list = [&](bool unnamed) {
+            QStringList lines;
+            error.clear();
+            for (const QJsonValue &value : catalog.people(unnamed, &error).value("people").toArray()) {
+                const QJsonObject p = value.toObject();
+                lines << QStringLiteral("%1:%2:%3:%4").arg(p.value("id").toString(), p.value("name").toString("-"))
+                             .arg(p.value("crops").toInt(-1)).arg(p.value("cached_crops").toInt(-1));
+            }
+            return lines;
+        };
+        QCOMPARE(list(true), QStringList());
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+
+        QVERIFY(execSql(dbPath,
+            "INSERT INTO people (source_id, person_id, full_name, display_name, merge_target) VALUES "
+            "('icloud','p1','bea','',''), ('icloud','p2','Ana Full','Ana',''), ('icloud','p3','','Cy',''), "
+            "('icloud','p4','','',''), "
+            "('icloud','m1','Old name','','m2'), ('icloud','m2','','','p2'), " // merged twice over
+            "('icloud','lost','Kept','','unknown'), "                         // into someone iCloud didn't send
+            "('icloud','x','X','','y'), ('icloud','y','Y','','x'), ('icloud','z','Z','','z');" // circles
+            "INSERT INTO face_crops (source_id, crop_id, person_id, cached) VALUES "
+            "('icloud','c1','p1',1), ('icloud','c2','p2',1), ('icloud','c3','m1',0), ('icloud','c4','m2',1), "
+            "('icloud','c5','p4',0), ('icloud','c6','nobody',1), ('icloud','c7','x',1);"));
+        const QStringList named{"p2:Ana Full:3:2", "p1:bea:1:1", "p3:Cy:0:0", "lost:Kept:0:0", "x:X:1:1", "y:Y:0:0",
+                                "z:Z:0:0"};
+        QCOMPARE(list(false), named);
+        QCOMPARE(list(true), named + QStringList{"p4:-:1:0"});
+        QVERIFY(catalog.people(true, &error).value("people").toArray().last().toObject().value("name").isNull());
+
+        QVERIFY(execSql(dbPath, "DROP TABLE face_crops;"));
+        QCOMPARE(list(true), QStringList());
+        QVERIFY(!error.isEmpty());
+    }
+
     // The real binary: JSON and exit codes, and a catalog it never writes to.
     void cliBinaryReadsWithoutWriting() {
         QTemporaryDir home;
@@ -2129,6 +2170,10 @@ private slots:
 
         QVERIFY(QDir().mkpath(dataDir));
         QVERIFY(writeCliCatalog(dataDir));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES "
+                                "('icloud','p1','Ana' || char(27) || '[31m'), ('icloud','p2','');"
+                                "INSERT INTO face_crops (source_id, crop_id, person_id, cached) VALUES "
+                                "('icloud','c1','p1',1), ('icloud','c2','p1',0);"));
         const QByteArray before = snapshot();
         QVERIFY(!before.isEmpty());
 
@@ -2136,6 +2181,11 @@ private slots:
         QCOMPARE(cliIds(json().object()), (QStringList{"a1", "a3"}));
         QCOMPARE(run({"albums", "--json"}), 0);
         QCOMPARE(json().array().size(), 5);
+        QCOMPARE(run({"people", "--json"}), 0);
+        QCOMPARE(json().object(), (QJsonObject{{"people", QJsonArray{QJsonObject{
+            {"id", "p1"}, {"name", "Ana\x1b[31m"}, {"crops", 2}, {"cached_crops", 1}}}}}));
+        QCOMPARE(run({"people", "--all"}), 0);
+        QCOMPARE(out, QByteArray("crops  cached  id  name\n    2       1  p1  Ana [31m\n    0       0  p2  (no name)\n"));
         QCOMPARE(run({"stats", "--by=year", "--json"}), 0);
         QCOMPARE(json().object().value("total").toInt(), 6);
         QCOMPARE(run({"search", "--near", "-17,180"}), 0);
@@ -2159,7 +2209,8 @@ private slots:
                                          QStringList{"search", "--from", "2024-13-01"}, QStringList{"search", "stray"},
                                          QStringList{"search", "--radius", "5"}, QStringList{"search", "--near", "91,0"},
                                          QStringList{"search", "--kind", "gif"}, QStringList{"stats"},
-                                         QStringList{"albums", "--favorite"}, QStringList{"info"}}) {
+                                         QStringList{"albums", "--favorite"}, QStringList{"info"},
+                                         QStringList{"people", "--favorite"}, QStringList{"people", "Ana"}}) {
             QCOMPARE(run(usage), 2);
             QVERIFY2(out.isEmpty() && !err.isEmpty(), qPrintable(usage.join(' ')));
         }

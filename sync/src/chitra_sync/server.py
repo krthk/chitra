@@ -27,7 +27,7 @@ from urllib.parse import urlencode, urljoin, urlparse
 import requests
 from pyicloud import PyiCloudService
 from pyicloud.common.cloudkit.errors import status_of
-from pyicloud.common.cloudkit.models import CKZoneIDReq
+from pyicloud.common.cloudkit.models import CKZoneChangesZoneReq, CKZoneID, CKZoneIDReq
 from pyicloud.exceptions import (
     PyiCloud2FARequiredException,
     PyiCloudAccountLockedException,
@@ -54,9 +54,12 @@ from .db import (
     AlbumRow,
     AssetDetails,
     AssetRow,
+    FaceCropRow,
+    PersonRow,
     SyncDatabase,
     ZoneState,
     compute_local_day,
+    face_crop_rel_path,
     sharded_rel_path,
 )
 from .probe import (
@@ -157,6 +160,14 @@ class _VideoInImageTierError(RuntimeError):
 
 class _ExpiredAssetUrlError(RuntimeError):
     """Raised when an asset CDN URL returns 401/403/410 (signed URL expired, retry via lookup)."""
+
+
+class _AssetHttpError(RuntimeError):
+    """Any other HTTP error to an asset GET."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"HTTP {status} on asset GET")
+        self.http_status = status  # not `status`, which callers read as a CloudKit request's
 
 
 _ALLOWED_ASSET_HOST_SUFFIXES = (
@@ -657,6 +668,54 @@ def _asset_details(asset_rec: Any, master_rec: Any) -> AssetDetails:
         last_shared_epoch_ms=_detail_int(_coerce_epoch_ms(_field_val(asset_rec, "lastSharedDate"))),
         burst_flags=_detail_int(_field_val(asset_rec, "burstFlags")),
         keywords=json.dumps(keywords, ensure_ascii=False) if keywords else "",
+    )
+
+
+# People (019). They exist only in the Personal Library's zone, and no index lists them.
+PEOPLE_RECORD_TYPES = ("CPLPerson", "CPLFaceCrop")
+FACE_CROP_FILE_KEY = "resFaceCropRes"
+# The fields the two functions below read; the backfill asks for no others, as MEDIA_KIND_KEYS.
+PEOPLE_KEYS = ["personFullNameEnc", "displayName", "personType", "verifiedType", "detectionTypeEnc",
+               "mergeTargetRef", "manualSortOrder", "personRef", "type", FACE_CROP_FILE_KEY,
+               "resFaceCropFileSize", "resFaceCropFingerprint", "recordModificationDate"]
+# A people pass that fails to download this many crops stops there; a later sync goes on.
+FACE_CROP_MAX_FAILURES = 3
+
+
+def _name_field(record: Any, name: str) -> str:
+    """A name in an ENCRYPTED_BYTES field, which pyicloud hands over decoded from base64."""
+    raw = _field_val(record, name, None)
+    return _detail_text(raw.decode("utf-8", "replace")).strip() if isinstance(raw, bytes) else ""
+
+
+def _reference_name(record: Any, name: str) -> str:
+    return str(getattr(_field_val(record, name, None), "recordName", "") or "")
+
+
+def _person_row(rec: Any) -> PersonRow:
+    detection = _plist_field(rec, "detectionTypeEnc")
+    return PersonRow(
+        person_id=rec.recordName,
+        full_name=_name_field(rec, "personFullNameEnc"),
+        display_name=_name_field(rec, "displayName"),
+        person_type=_int_field(rec, "personType"),
+        verified_type=_int_field(rec, "verifiedType"),
+        detection_type=detection if type(detection) is int else None,
+        merge_target=_reference_name(rec, "mergeTargetRef"),
+        manual_sort_order=_int_field(rec, "manualSortOrder"),
+        modified_epoch_ms=_coerce_epoch_ms(_field_val(rec, "recordModificationDate")),
+    )
+
+
+def _face_crop_row(rec: Any) -> FaceCropRow:
+    file = _field_val(rec, FACE_CROP_FILE_KEY, None)
+    return FaceCropRow(
+        crop_id=rec.recordName,
+        person_id=_reference_name(rec, "personRef"),
+        crop_type=_int_field(rec, "type"),
+        checksum=str(getattr(file, "fileChecksum", None) or _field_val(rec, "resFaceCropFingerprint", "")),
+        size_bytes=_int_field(rec, "resFaceCropFileSize") or getattr(file, "size", None) or 0,
+        modified_epoch_ms=_coerce_epoch_ms(_field_val(rec, "recordModificationDate")),
     )
 
 
@@ -2611,6 +2670,7 @@ class SyncServer:
                     initial_crawl_done=False,
                 )
                 self._recently_deleted_stale(zone_name)
+                self.db.owe_people(zone_name)  # a crawl doesn't see what changed since the last token
                 self._crawl_zone_newest_first(zone_name, lib, mode=mode, existing_state=state)
                 refreshed = self.db.get_zone_state(zone_name)
                 if refreshed and refreshed.initial_crawl_done:
@@ -2668,9 +2728,12 @@ class SyncServer:
 
             # Media types, then details, for zones crawled before they were stored
             # (migrations 008 and 017). Media types first: the sidebar counts them.
+            # Last the people (019), for a new library and whenever some changed.
             owe_kinds = [zone for zone in crawled_zones if not zone[2].media_kinds_backfilled]
             owe_details = [zone for zone in crawled_zones if not zone[2].details_backfilled]
-            if (owe_kinds or owe_details) and not self._sync_stopping():
+            owe_people = [zone for zone in crawled_zones if zone[0] == PERSONAL_ZONE
+                          and (self._face_crops_lost() or not zone[2].people_backfilled)]
+            if (owe_kinds or owe_details or owe_people) and not self._sync_stopping():
                 with self._state_lock:
                     self._sync_backfilling = True
                 # The library is up to date: the UI must not show it syncing for this.
@@ -2681,6 +2744,8 @@ class SyncServer:
                 self._flush_catalog_batch()  # the details pass reports nothing and can take hours
                 for zname, zlib, zstate in owe_details:
                     self._backfill_zone_details(zname, zlib, zstate)
+                for zname, zlib, zstate in owe_people:
+                    self._backfill_people(zname, zlib, zstate)
         finally:
             with self._favorite_lock:
                 self._favorite_sync_active = False
@@ -2798,9 +2863,13 @@ class SyncServer:
         # Albums whose members to read again. Stored with each flush, so before the token
         # moves past the changes that named them. None: every album.
         reread: set[str] | None = set()
+        people_changed = False
 
         def _flush() -> None:
-            nonlocal reread
+            nonlocal reread, people_changed
+            if people_changed:  # stored before the token moves past them; read after the sync
+                self.db.owe_people(zone_name)
+                people_changed = False
             if reread is None or reread:
                 self.db.mark_album_members_pending(reread)
                 reread = set()
@@ -2843,6 +2912,8 @@ class SyncServer:
             if dead_assets or dead_masters:
                 # After the upserts: a record changed and then deleted in one delta ends deleted.
                 self.db.record_deletions(dead_assets, dead_masters)
+                if zone_name == PERSONAL_ZONE:
+                    self._delete_people(dead_assets)  # a deletion doesn't say what it was
                 stats["applied"] += len(dead_assets) + len(dead_masters)
                 dead_assets.clear()
                 dead_masters.clear()
@@ -2901,6 +2972,8 @@ class SyncServer:
                         dead_assets.append(rec_name)
                 elif rec_type in ("CPLAsset", ""):
                     changed[rec_name] = None
+                elif rec_type in PEOPLE_RECORD_TYPES:
+                    people_changed = True
                 if len(changed) >= CHANGES_APPLY_CHUNK or len(dead_assets) + len(dead_masters) >= TOMBSTONE_APPLY_CHUNK:
                     # Flushes always run before the current record joins a new page,
                     # but the records collected so far may span the page boundary, so
@@ -4119,6 +4192,154 @@ class SyncServer:
             self._log(f"Backfilled details of {stored} item(s) in {zone_name}")
 
     # ------------------------------------------------------------------
+    # People and their face crops (019, #446)
+    # ------------------------------------------------------------------
+    def _backfill_people(self, zone_name: str, lib: Any, state: ZoneState) -> None:
+        """Read the zone's people and face crops from the stored position to the end, then
+        download the crops that aren't on disk.
+
+        Both the first reading and every later change come this way: a delta names the
+        records that changed but not their fields, so it only marks the zone. Each page is
+        stored with its position. Resumes and gives way like the passes above.
+
+        Crops are downloaded here, one at a time, rather than through the download queue:
+        they are tiny, and nothing waits for them.
+        """
+        client = getattr(_all_photos(lib), "_client", None)
+        if not callable(getattr(client, "iter_changes", None)):
+            self.db.people_done(zone_name)
+            return
+        token = state.people_sync_token
+        pages = client.iter_changes(zone_req=CKZoneChangesZoneReq(
+            zoneID=CKZoneID(**lib.zone_id), syncToken=token,
+            desiredRecordTypes=list(PEOPLE_RECORD_TYPES), desiredKeys=PEOPLE_KEYS))
+        failed: set[str] = set()  # crops to try again at a later sync
+        more, read = True, False
+        while more:
+            if self._people_interrupted(failed):
+                return
+            try:
+                page = next(pages, None)
+            except Exception as exc:
+                if not self._sync_lost_session(exc):
+                    self._log(f"Reading people failed in {zone_name}: {exc}")
+                    if token and not read and not _is_transient_error(exc):
+                        # Maybe the position is too old. Reading again from the start updates
+                        # and adds, and deletes nobody.
+                        self.db.owe_people(zone_name, from_start=True)
+                return
+            if page is None:  # an answer without the zone
+                return
+            people, crops, gone = [], [], []
+            urls: dict[str, str | None] = {}
+            for rec in page.records:
+                rtype = getattr(rec, "recordType", None)
+                if getattr(rec, "serverErrorCode", None) in RETRYABLE_RECORD_ERRORS:
+                    self._log(f"Reading people paused in {zone_name}: {rec.serverErrorCode}")
+                    return
+                if getattr(rec, "deleted", None):
+                    gone.append(rec.recordName)
+                elif rtype == "CPLPerson":
+                    people.append(_person_row(rec))
+                elif rtype == "CPLFaceCrop":
+                    crops.append(_face_crop_row(rec))
+                    urls[rec.recordName] = _extract_record_download_url(rec, FACE_CROP_FILE_KEY)
+            self._delete_people(gone)  # first: a failure here must leave the position behind it
+            missing = self.db.store_people(zone_name, people, crops, page.syncToken)
+            self.db.pace_bulk_write()
+            read, more = True, bool(page.moreComing)
+            self._download_face_crops(lib, zone_name, {c: urls[c] for c in missing}, failed)
+
+        # What an earlier pass stored but didn't get to download.
+        after = ""
+        while not self._people_interrupted(failed):
+            batch = self.db.uncached_face_crops(after, LOOKUP_BATCH_ASSETS)
+            if not batch:
+                if not failed:
+                    self.db.people_done(zone_name)
+                return
+            after = batch[-1]
+            self._download_face_crops(lib, zone_name, dict.fromkeys(batch), failed)
+
+    def _people_interrupted(self, failed: set[str]) -> bool:
+        return self._sync_stopping() or self._sync_next_mode is not None or len(failed) >= FACE_CROP_MAX_FAILURES
+
+    def _download_face_crops(self, lib: Any, zone_name: str, urls: dict[str, str | None], failed: set[str]) -> None:
+        """Download each crop from its URL, or from a fresh one if it has none or it expired.
+
+        A crop iCloud has no file for is passed over: asking at every sync wouldn't help. One
+        that may work later joins ``failed``.
+        """
+        expired: list[str] = []
+        for fresh in (False, True):
+            if fresh:
+                if not expired or self._people_interrupted(failed):
+                    return
+                urls = self._fresh_face_crop_urls(lib, zone_name, expired, failed)
+            for crop_id, url in urls.items():
+                if self._people_interrupted(failed):
+                    return
+                if not url:
+                    expired.append(crop_id)
+                    continue
+                try:
+                    resp = self._open_url_download_service(getattr(lib, "service", None), url)
+                    written = self._stream_response_to_file(
+                        resp, target=self.cache_dir / face_crop_rel_path(crop_id), asset_id=crop_id, tier="face", gen=0)
+                except _ExpiredAssetUrlError:
+                    expired.append(crop_id)
+                    continue
+                except Exception as exc:
+                    self._log(f"Face crop download failed ({crop_id}): {exc}")
+                    if not (isinstance(exc, _AssetHttpError) and exc.http_status < 500):
+                        failed.add(crop_id)
+                    continue
+                if written:
+                    self.db.face_crop_cached(crop_id)
+                    failed.discard(crop_id)
+                elif not self._stop_event.is_set():
+                    failed.add(crop_id)
+
+    def _fresh_face_crop_urls(self, lib: Any, zone_name: str, crop_ids: list[str], failed: set[str]) -> dict[str, str]:
+        """New download URLs, by crop; without the crops that have none."""
+        client = _all_photos(lib)._client
+        zone_id = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
+        urls: dict[str, str] = {}
+        per_request = 2 * LOOKUP_BATCH_ASSETS  # as many names as an asset lookup sends
+        for start in range(0, len(crop_ids), per_request):
+            names = crop_ids[start : start + per_request]
+            try:
+                resp = client.lookup(record_names=names, zone_id=zone_id, desired_keys=[FACE_CROP_FILE_KEY])
+            except Exception as exc:
+                if not self._sync_lost_session(exc):
+                    self._log(f"Face crop lookup failed in {zone_name}: {exc}")
+                failed.update(names)
+                break
+            for rec in getattr(resp, "records", None) or ():
+                if getattr(rec, "serverErrorCode", None) in RETRYABLE_RECORD_ERRORS:
+                    failed.add(str(rec.recordName))
+                elif url := _extract_record_download_url(rec, FACE_CROP_FILE_KEY):
+                    urls[rec.recordName] = url
+        return urls
+
+    def _delete_people(self, record_names: list[str]) -> None:
+        """iCloud deleted these records: drop the people and face crops among them, a person's
+        crops included. The files go first, so an interruption leaves none without its row."""
+        people, crops = self.db.people_named(record_names) if record_names else ([], [])
+        if not people and not crops:
+            return
+        for crop_id in crops:
+            try:
+                (self.cache_dir / face_crop_rel_path(crop_id)).unlink(missing_ok=True)
+            except OSError as exc:  # it must not hold up the sync; removing the library takes it
+                self._log(f"Could not delete a face crop's file: {exc.strerror}")
+        self.db.delete_people(people, crops)
+
+    def _face_crops_lost(self) -> bool:
+        """Whether the user emptied the cache, so that the crops must be downloaded again."""
+        return not (self.cache_dir / CACHE_TIER_DIRS["face"]).is_dir() and self.db.face_crops_lost()
+
+    # ------------------------------------------------------------------
     # Download queue
     # ------------------------------------------------------------------
     def _heap_for_tier(self, tier: str) -> list[tuple[int, int, int, str, str, int]]:
@@ -4787,7 +5008,7 @@ class SyncServer:
                 close_fn = getattr(resp, "close", None)
                 if callable(close_fn):
                     close_fn()
-                raise RuntimeError(f"HTTP {status} on asset GET")
+                raise _AssetHttpError(status)
             return resp
         return None
 

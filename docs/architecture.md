@@ -241,6 +241,7 @@ erDiagram
     MASTERS ||--o{ ASSETS : "referenced by"
     ASSETS ||--o{ CACHE_ENTRIES : "cached as"
     ASSETS ||--o| ASSET_DETAILS : "described by"
+    PEOPLE ||--o{ FACE_CROPS : "shown in"
 
     SOURCES {
         text source_id PK "icloud, icloud_shared or upload"
@@ -309,6 +310,22 @@ erDiagram
     ASSET_DETAILS {
         text source_id PK
         text asset_id PK "Camera, keywords and usage columns: Asset details, below (017)"
+    }
+
+    PEOPLE {
+        text source_id PK
+        text person_id PK "CloudKit CPLPerson recordName: People, below (019)"
+        text full_name "Empty for most people"
+        text display_name
+        text merge_target "The person this one was merged into, or empty"
+    }
+
+    FACE_CROPS {
+        text source_id PK
+        text crop_id PK "CloudKit CPLFaceCrop recordName (019)"
+        text person_id "May arrive before the person does"
+        text checksum
+        int cached "1 while the file is in faces/"
     }
 
     PENDING_DELETIONS {
@@ -407,6 +424,36 @@ and the new-photos count, read partial indexes from migration 009 with `INDEXED 
 because SQLite's planner otherwise picks the `is_deleted`/`is_hidden` sort index and
 scans every row.
 
+### People and face crops (migration 019)
+
+`people` and `face_crops` hold the people iCloud Photos knows and the reference picture(s) it
+keeps of each: a 256x256 JPEG, at most 64 KB. Most people have no name. iCloud doesn't say
+which photos a person is in. Both record types (`CPLPerson`, `CPLFaceCrop`) exist only in the
+Personal Library's zone, and no index lists them: they come from `changes/zone`, which can be
+asked for them alone (`desiredRecordTypes`). Nothing loads them into RAM. A merge is stored as
+sent (`merge_target`) and resolved by the reader, so a split in iCloud undoes it.
+
+**Reading.** One pass does the first reading and every later update. It runs last in a sync,
+after `idle`, stores each page with the position after it (`sync_zones.people_sync_token`, apart
+from the photos' own token), and gives way like the passes above. `people_backfilled` is 0 while
+there is something to read or download. The photo delta receives these records too, but
+pyicloud passes on only their names, so the delta sets the flag back to 0 before its token
+moves past them. A crawl does the same, because it sees no changes. A sync in which no person
+changed sends nothing extra.
+
+**Files.** Each crop is downloaded in the same pass, one at a time, from the URL in its record,
+or after a `records/lookup` if that expired. The file's name comes from the crop's id, so a new
+version replaces the old one. Crops have no `cache_entries` row: they don't count toward the
+cache limit and are never evicted, since they are small and matching needs all of them. If the
+user deletes the `faces/` folder, the next sync downloads them again. A crop iCloud has no file for
+(HTTP 4xx) is passed over until something about people changes. After three other failures the
+pass stops until the next sync.
+
+**Deleting.** A crop goes, file first, when iCloud reports it or its person deleted, or when the
+library is removed or replaced. Nothing else deletes people: not a failed or refused request,
+signing out, an answer without them, or a position iCloud no longer accepts (the pass then reads
+from the start and only adds and updates, so a deletion missed meanwhile stays).
+
 ### Library switcher (Both, Personal, Shared)
 
 `CatalogFilter.library` narrows any grid view to one of the account's two libraries, so a
@@ -431,7 +478,7 @@ on the whole library (`CatalogCounts.wholeLibrary`), because that is what gets c
 
 ### Command-line reads (#18)
 
-`chitra search|info|albums|stats` run in the `chitra` binary before any GUI object exists
+`chitra search|info|albums|people|stats` run in the `chitra` binary before any GUI object exists
 (`cli::isCliInvocation`): no window, sidecar or network. `query::Catalog`
 (`src/catalogquery.*`) returns JSON and `src/clicatalog.cpp` parses and prints. The
 catalog is opened with `CatalogDb::openReadOnly`, which never creates or migrates it and
@@ -556,6 +603,7 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 │   └── 8c/11/8c11...jpg        # Shares Tier 2 LRU budget (the cache limit minus thumbnails)
 ├── videos/                     # Tier 2b: Playable video & Live Photo clips (lazy QtMultimedia)
 │   └── 5f/2a/5f2a...mp4        # Shares Tier 2 LRU budget; atomic write via temp + rename
+├── faces/                      # Reference face crops (019); outside the cache limit, never evicted
 └── originals/                  # Tier 2c: Untouched HEIC/JPEG/MOV originals for Export Original
     └── 3e/7b/3e7b...heic       # Shares Tier 2 LRU budget; atomic write via temp + rename
 ```

@@ -82,8 +82,8 @@ computer:
 
 - **Keep it** (the default): you can go on browsing it offline, and so can anyone else who
   uses this computer account. Waiting uploads continue when you sign in again.
-- **Remove it**: deletes the downloaded photos and videos, thumbnails, the catalog and its
-  backups, and cancels waiting uploads. Photos in iCloud, photos you exported, the original
+- **Remove it**: deletes the downloaded photos and videos, thumbnails, face pictures, the
+  catalog and its backups, and cancels waiting uploads. Photos in iCloud, photos you exported, the original
   files you picked for upload and your settings are not touched. Signing in again downloads
   the library.
 
@@ -198,6 +198,7 @@ to include them.
 | `chitra search [filters]` | Photos and videos, newest first: 50 at a time (`--limit`, up to 500; `--offset`), and how many match. `--text` and `--like` [search by what a photo shows](#search-by-what-a-photo-shows), `--ocr` [by the text in it](#search-by-the-text-in-photos) |
 | `chitra info <id>...` | Everything known about each photo: albums, camera and exposure, keywords, view and share counts, `burst_flags` (iCloud's own burst bits), and the files cached on this computer (`preview`, the grid's 192-pixel image; `thumb`, `medium`, `original` and `video`). `--ocr` adds [the text in it](#search-by-the-text-in-photos) |
 | `chitra albums` | Albums, folders and Shared Albums, with their ids and counts |
+| `chitra people` | The people you named in iCloud Photos, with the number of reference face pictures iCloud keeps of each (`crops`) and how many are on this computer (`cached_crops`). Someone merged into another person counts as that person. `--all` adds the people without a name. iCloud doesn't share which photos a person is in |
 | `chitra stats --by camera\|lens\|year\|kind\|country [filters]` | How many match per group, and how many of those are favorites |
 
 Filters all have to match:
@@ -461,7 +462,8 @@ without notice, so keep an independent backup of your photos.
 - Session cookies live in `~/.local/share/chitra/icloud-session`. Treat this directory
   like a password. Chitra restricts its permissions to your user. Your Apple ID is
   saved there too.
-- Photos and metadata are stored **unencrypted** in `~/.cache/chitra` and
+- Photos and metadata, including the names of people and the small face pictures iCloud keeps
+  of them, are stored **unencrypted** in `~/.cache/chitra` and
   `~/.local/share/chitra`.
 - Signing out removes the local session and saved Apple ID. It keeps the library for
   offline browsing unless you choose [Remove it](#syncing-with-icloud).
