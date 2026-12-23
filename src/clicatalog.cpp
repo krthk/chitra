@@ -216,7 +216,9 @@ bool parseDate(const QString &text, QDate *date) {
 bool isCatalogCommand(const QString &command) {
     return command == QLatin1String("search") || command == QLatin1String("info")
         || command == QLatin1String("albums") || command == QLatin1String("stats")
-        || command == QLatin1String("people") || command == QLatin1String("index") || command == QLatin1String("export") || command == QLatin1String("show");
+        || command == QLatin1String("people") || command == QLatin1String("index")
+        || command == QLatin1String("export") || command == QLatin1String("show")
+        || command == QLatin1String("propose");
 }
 
 int runCatalogCommand(const QStringList &args) {
@@ -227,6 +229,8 @@ int runCatalogCommand(const QStringList &args) {
         return runShow(args);
     if (command == QLatin1String("index"))
         return runIndex(args);
+    if (command == QLatin1String("propose"))
+        return runPropose(args);
     const bool isSearch = command == QLatin1String("search");
     const bool isStats = command == QLatin1String("stats");
     const bool isInfo = command == QLatin1String("info");

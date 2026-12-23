@@ -60,9 +60,17 @@ public:
     // Asset queries (indexed, ordered capture_epoch_ms DESC).
     QVector<LightAsset> loadLightAssets(const QString &sourceFilter = QString(), bool favoritesOnly = false) const;
     std::optional<LightAsset> getAsset(const QString &sourceId, const QString &assetId) const;
-    // Whether another program may have this photo (`chitra show` and `export`): not one that is
+    // Whether another program may have this photo (`chitra show`, `export` and `propose`): not one that is
     // unknown, hidden, deleted, or whose deletion iCloud reported and sync hasn't applied yet.
     bool mayLeaveApp(const QString &sourceId, const QString &assetId) const;
+    // Why each photo can't go into a user album ("" for one that can), in English, with its
+    // filename; in the order asked. For AlbumProposal.
+    struct AlbumCandidate {
+        QString assetId;
+        QString filename;
+        QString problem;
+    };
+    QVector<AlbumCandidate> albumCandidates(const QStringList &assetIds) const;
     // The file an upload placeholder (source 'upload', asset id 'u<upload_id>') stands for;
     // empty once the upload has landed or was discarded.
     QString uploadPath(const QString &placeholderId) const;

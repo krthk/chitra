@@ -155,6 +155,15 @@ int ICloudSource::createAlbum(const QString &title) {
     return id;
 }
 
+int ICloudSource::addToAlbum(const QString &albumId, const QStringList &assetIds) {
+    if (!m_icloudWrites || !m_capabilities.albums || !isRunning() || albumId.isEmpty() || assetIds.isEmpty())
+        return 0;
+    const int id = m_nextId;
+    sendCommand(QStringLiteral("album_add"), {{QStringLiteral("album_id"), albumId},
+                                              {QStringLiteral("asset_ids"), QJsonArray::fromStringList(assetIds)}});
+    return id;
+}
+
 void ICloudSource::sendUploadIds(const QString &cmd, const QList<qint64> &uploadIds) {
     if (uploadIds.isEmpty() || !isRunning())
         return;
@@ -472,6 +481,18 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
     if (event == QLatin1String("album_created")) {
         emit albumCreated(obj.value(QStringLiteral("id")).toInt(), obj.value(QStringLiteral("ok")).toBool(false),
                           obj.value(QStringLiteral("album_id")).toString(), obj.value(QStringLiteral("code")).toString());
+        return;
+    }
+
+    if (event == QLatin1String("album_added")) {
+        QStringList added;
+        for (const QJsonValue &id : obj.value(QStringLiteral("added")).toArray())
+            added << id.toString();
+        QMap<QString, QString> failed;
+        for (const QJsonValue &value : obj.value(QStringLiteral("failed")).toArray())
+            failed.insert(value.toObject().value(QStringLiteral("asset_id")).toString(),
+                          value.toObject().value(QStringLiteral("code")).toString());
+        emit albumAdded(obj.value(QStringLiteral("id")).toInt(), added, failed);
         return;
     }
 

@@ -432,6 +432,27 @@
   "Couldn’t create “%1” in iCloud. Nothing was added.": "Impossibile creare “%1” su iCloud. Nulla è stato aggiunto.",
   "Drop to add %Ln items to a new album": { "one": "Rilascia per aggiungere %Ln elemento a un nuovo album", "many": "Rilascia per aggiungere %Ln elementi a un nuovo album", "other": "Rilascia per aggiungere %Ln elementi a un nuovo album" },
   "Album name": "Nome album",
+  "Another program asks to create this album in iCloud with %Ln items.": {
+    "one": "Un altro programma chiede di creare questo album su iCloud con %Ln elemento.",
+    "many": "Un altro programma chiede di creare questo album su iCloud con %Ln elementi.",
+    "other": "Un altro programma chiede di creare questo album su iCloud con %Ln elementi."
+  },
+  "%Ln proposed items can’t be added and are left out.": {
+    "one": "%Ln elemento proposto non può essere aggiunto e viene escluso.",
+    "many": "%Ln elementi proposti non possono essere aggiunti e vengono esclusi.",
+    "other": "%Ln elementi proposti non possono essere aggiunti e vengono esclusi."
+  },
+  "Create Album": "Crea album",
+  "Created “%1”, but %Ln items couldn’t be added.": {
+    "one": "“%1” è stato creato, ma non è stato possibile aggiungere %Ln elemento.",
+    "many": "“%1” è stato creato, ma non è stato possibile aggiungere %Ln elementi.",
+    "other": "“%1” è stato creato, ma non è stato possibile aggiungere %Ln elementi."
+  },
+  "Created “%1” with %Ln items.": {
+    "one": "“%1” è stato creato con %Ln elemento.",
+    "many": "“%1” è stato creato con %Ln elementi.",
+    "other": "“%1” è stato creato con %Ln elementi."
+  },
   "New Album": "Nuovo album",
   "Sample library": "Libreria di esempio",
   "Closes the sample library and opens Chitra to sign in": "Chiude la libreria di esempio e apre Chitra per accedere",

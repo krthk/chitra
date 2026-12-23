@@ -139,6 +139,8 @@ Backend::Backend(const Options &opts, FilePicker *filePicker, QObject *parent)
 Backend::~Backend() {
     QAccessible::removeActivationObserver(this);
     m_stopping.store(true);
+    if (m_albumProposal) // none when the catalog couldn't be opened
+        m_albumProposal->close(); // whoever waits for the user's answer gets one
     m_reloadCoalesceTimer.stop();
     m_loader.reset(); // stops and joins the catalog reader before anything it reports to goes
     m_mapController.reset();
@@ -398,6 +400,18 @@ void Backend::initialize(bool autoStartICloud) {
             [this] { return m_hasSharedLibrary && m_library == Library::Shared; },
         });
     m_uploads->setSource(m_icloudSource.get());
+    m_albumProposal = std::make_unique<AlbumProposal>(
+        &m_ioPool, &m_db, m_icloudSource.get(),
+        AlbumProposal::Hooks{
+            [this] { return canAlbums(); },
+            [this] { return m_icloudWrites; },
+            // Under way, or signed in with the libraries still opening: canAlbums may turn on by itself.
+            [this] { return canDownload(); },
+            [this](const QString &msg) { setNotice(msg); },
+            [this](const QString &msg) { setError(msg); },
+        });
+    connect(this, &Backend::authChanged, m_albumProposal.get(), &AlbumProposal::blockedChanged);
+    connect(this, &Backend::capabilitiesChanged, m_albumProposal.get(), &AlbumProposal::blockedChanged);
     // What the catalog says is waiting, for badges and the status popup before (or without) a sidecar.
     m_ioPool.start([db = &m_db, uploads = QPointer<UploadController>(m_uploads.get())] {
         QVector<UploadController::PendingUpload> rows;
@@ -2273,6 +2287,25 @@ void Backend::serve(SingleInstance *instance) {
     connect(instance, &SingleInstance::callerGone, this, [this](const QString &caller) {
         m_waitingDownloads.removeIf([&](const WaitingDownload &waiting) { return waiting.caller == caller; });
     });
+    if (!m_albumProposal) { // the catalog couldn't be opened: whoever asks still gets an answer
+        connect(instance, &SingleInstance::albumProposed, this,
+                [](const QString &title, const QStringList &ids, const QString &, const SingleInstance::ProposalAnswer &answer) {
+                    answer(QString::fromUtf8(
+                        QJsonDocument(QJsonObject{{QStringLiteral("outcome"), QStringLiteral("unavailable")},
+                                                  {QStringLiteral("reason"), QStringLiteral("no_library")},
+                                                  {QStringLiteral("title"), title},
+                                                  {QStringLiteral("requested"), ids.size()},
+                                                  {QStringLiteral("added"), 0},
+                                                  {QStringLiteral("skipped"), QJsonArray()},
+                                                  {QStringLiteral("message"),
+                                                   QStringLiteral("Chitra could not open the photo library")}})
+                            .toJson(QJsonDocument::Compact)));
+                });
+        return;
+    }
+    connect(instance, &SingleInstance::albumProposed, m_albumProposal.get(), &AlbumProposal::propose);
+    // The window comes forward for a question, not for a proposal that was refused.
+    connect(m_albumProposal.get(), &AlbumProposal::asked, instance, &SingleInstance::activateRequested);
 }
 
 void Backend::openUris(const QStringList &uris) {

@@ -432,6 +432,27 @@
   "Couldn’t create “%1” in iCloud. Nothing was added.": "Impossible de créer « %1 » dans iCloud. Rien n’a été ajouté.",
   "Drop to add %Ln items to a new album": { "one": "Déposez pour ajouter %Ln élément à un nouvel album", "many": "Déposez pour ajouter %Ln d’éléments à un nouvel album", "other": "Déposez pour ajouter %Ln éléments à un nouvel album" },
   "Album name": "Nom de l’album",
+  "Another program asks to create this album in iCloud with %Ln items.": {
+    "one": "Un autre programme demande à créer cet album dans iCloud avec %Ln élément.",
+    "many": "Un autre programme demande à créer cet album dans iCloud avec %Ln d’éléments.",
+    "other": "Un autre programme demande à créer cet album dans iCloud avec %Ln éléments."
+  },
+  "%Ln proposed items can’t be added and are left out.": {
+    "one": "%Ln élément proposé ne peut pas être ajouté et est ignoré.",
+    "many": "%Ln d’éléments proposés ne peuvent pas être ajoutés et sont ignorés.",
+    "other": "%Ln éléments proposés ne peuvent pas être ajoutés et sont ignorés."
+  },
+  "Create Album": "Créer l’album",
+  "Created “%1”, but %Ln items couldn’t be added.": {
+    "one": "« %1 » a été créé, mais %Ln élément n’a pas pu être ajouté.",
+    "many": "« %1 » a été créé, mais %Ln d’éléments n’ont pas pu être ajoutés.",
+    "other": "« %1 » a été créé, mais %Ln éléments n’ont pas pu être ajoutés."
+  },
+  "Created “%1” with %Ln items.": {
+    "one": "« %1 » a été créé avec %Ln élément.",
+    "many": "« %1 » a été créé avec %Ln d’éléments.",
+    "other": "« %1 » a été créé avec %Ln éléments."
+  },
   "New Album": "Nouvel album",
   "Sample library": "Photothèque d’exemple",
   "Closes the sample library and opens Chitra to sign in": "Ferme la photothèque d’exemple et ouvre Chitra pour vous connecter",

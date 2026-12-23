@@ -584,6 +584,27 @@
     "other": "Solte para adicionar %Ln itens a um novo álbum"
   },
   "Album name": "Nome do álbum",
+  "Another program asks to create this album in iCloud with %Ln items.": {
+    "one": "Outro programa pede para criar este álbum no iCloud com %Ln item.",
+    "many": "Outro programa pede para criar este álbum no iCloud com %Ln itens.",
+    "other": "Outro programa pede para criar este álbum no iCloud com %Ln itens."
+  },
+  "%Ln proposed items can’t be added and are left out.": {
+    "one": "%Ln item proposto não pode ser adicionado e fica de fora.",
+    "many": "%Ln itens propostos não podem ser adicionados e ficam de fora.",
+    "other": "%Ln itens propostos não podem ser adicionados e ficam de fora."
+  },
+  "Create Album": "Criar Álbum",
+  "Created “%1”, but %Ln items couldn’t be added.": {
+    "one": "“%1” foi criado, mas não foi possível adicionar %Ln item.",
+    "many": "“%1” foi criado, mas não foi possível adicionar %Ln itens.",
+    "other": "“%1” foi criado, mas não foi possível adicionar %Ln itens."
+  },
+  "Created “%1” with %Ln items.": {
+    "one": "“%1” foi criado com %Ln item.",
+    "many": "“%1” foi criado com %Ln itens.",
+    "other": "“%1” foi criado com %Ln itens."
+  },
   "New Album": "Novo Álbum",
   "Sample library": "Fototeca de exemplo",
   "Closes the sample library and opens Chitra to sign in": "Fecha a fototeca de exemplo e abre o Chitra para iniciar sessão",

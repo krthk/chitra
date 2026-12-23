@@ -39,7 +39,7 @@ file(GLOB chitra_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
 list(REMOVE_ITEM chitra_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_library(chitra_core STATIC ${chitra_sources})
 # The command line runs once per call: small code matters there, speed doesn't.
-set_source_files_properties(src/cli.cpp src/clicatalog.cpp src/cliexport.cpp src/cliindex.cpp src/climcp.cpp
+set_source_files_properties(src/cli.cpp src/clicatalog.cpp src/cliexport.cpp src/cliindex.cpp src/climcp.cpp src/clipropose.cpp
                             PROPERTIES COMPILE_OPTIONS -Os)
 target_include_directories(chitra_core PUBLIC src)
 target_link_libraries(chitra_core PUBLIC
@@ -194,7 +194,7 @@ set_tests_properties(chitra_ui_tests_hidpi PROPERTIES ENVIRONMENT "QT_QPA_PLATFO
 add_executable(chitra_single_instance_tests tests/single_instance_tests.cpp)
 target_link_libraries(chitra_single_instance_tests PRIVATE chitra_core Qt6::Test)
 target_compile_definitions(chitra_single_instance_tests PRIVATE CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-add_dependencies(chitra_single_instance_tests chitra) # `chitra export`, `show` and `index --fetch` against a running app
+add_dependencies(chitra_single_instance_tests chitra) # `chitra export`, `show`, `propose` and `index --fetch` against a running app
 find_program(DBUS_RUN_SESSION dbus-run-session)
 if(DBUS_RUN_SESSION)
   add_test(NAME chitra_single_instance_tests

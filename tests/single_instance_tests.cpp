@@ -96,6 +96,14 @@ class SingleInstanceTests : public QObject {
                              "        emit(event='hello', id=msg.get('id'), ok=True)\n"
                              "    elif cmd == 'auth_resume':\n"
                              "        emit(event='auth_state', state='authenticated', apple_id='test@example.com', hint='')\n"
+                             "        emit(event='capabilities', canAlbums=True)\n"
+                             "    elif cmd in ('album_create', 'album_add'):\n"
+                             "        with open(os.path.join(os.environ['XDG_DATA_HOME'], 'album-commands'), 'a') as f:\n"
+                             "            f.write(' '.join([cmd, msg.get('title') or ' '.join(msg['asset_ids'])]) + '\\n')\n"
+                             "        if cmd == 'album_create':\n"
+                             "            emit(event='album_created', id=msg['id'], ok=True, album_id='ALBUM')\n"
+                             "        else:\n"
+                             "            emit(event='album_added', id=msg['id'], ok=True, added=msg['asset_ids'], failed=[])\n"
                              "    elif cmd == 'fetch_assets' and msg['tier'] == 'original':\n"
                              "        for aid in msg['asset_ids']:\n"
                              "            asset = dict(source_id='icloud', asset_id=aid, tier='original')\n"
@@ -592,6 +600,201 @@ private slots:
         const QColor middle = window.pixelColor(window.width() / 2, window.height() / 2);
         QVERIFY2(std::abs(middle.red() - 20) < 12 && std::abs(middle.green() - 200) < 12 && std::abs(middle.blue() - 40) < 12,
                  qPrintable(middle.name()));
+        QTRY_VERIFY_WITH_TIMEOUT(!SingleInstance::isRunning(), 15000);
+    }
+
+    // The built `chitra propose album` against a running app (#436): it waits for the user.
+    void proposeAlbumWaitsForTheUsersAnswer() {
+        QVERIFY(QFile::exists(sidecarPath()) || makeLibrary());
+        QFile::remove(m_dataHome.filePath("album-commands"));
+        SingleInstance running;
+        QVERIFY(running.claim());
+        chitra::Backend::Options options = chitra::Backend::defaultOptions();
+        QVERIFY(options.dataDir.startsWith(m_dataHome.path()) && options.cacheDir.startsWith(m_dataHome.path()));
+        options.sessionDir = m_dataHome.filePath("session");
+        options.syncExecutable = sidecarPath();
+        options.autoStartICloud = true;
+        auto backend = std::make_unique<chitra::Backend>(options);
+        backend->serve(&running);
+        QTRY_VERIFY_WITH_TIMEOUT(backend->canAlbums(), 15000);
+        auto *proposal = backend->albumProposal();
+        QSignalSpy activated(&running, &SingleInstance::activateRequested);
+        const auto written = [&] { return fixtures::readFile(m_dataHome.filePath("album-commands")).trimmed().split('\n'); };
+        const auto json = [](QProcess &process) {
+            return QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+        };
+
+        // Create, with ids from standard input too.
+        auto process = chitraCli({"propose", "album", "Alps & <b>", "ok", "-", "--json"});
+        process->write("a/b+c=%|d\nmissing\n");
+        process->closeWriteChannel();
+        QTRY_VERIFY_WITH_TIMEOUT(proposal->asking(), 15000);
+        QCOMPARE(activated.size(), 1); // the window comes forward
+        QCOMPARE(proposal->photos().size(), 2);
+        QCOMPARE(process->state(), QProcess::Running);
+
+        // Another one meanwhile: refused at once, and the window isn't raised for it.
+        auto second = chitraCli({"propose", "album", "Other", "bad", "--json"});
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*second), 15000);
+        QCOMPARE(second->exitCode(), 1);
+        QJsonObject result = json(*second);
+        QCOMPARE(result.value("outcome").toString(), QString("unavailable"));
+        QCOMPARE(result.value("reason").toString(), QString("busy"));
+        QCOMPARE(activated.size(), 1);
+
+        proposal->create();
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 15000);
+        QCOMPARE(process->exitCode(), 0);
+        result = json(*process);
+        QCOMPARE(result.value("outcome").toString(), QString("created"));
+        QCOMPARE(result.value("album_id").toString(), QString("ALBUM"));
+        QCOMPARE(result.value("title").toString(), QString("Alps & <b>"));
+        QCOMPARE(result.value("requested").toInt(), 3);
+        QCOMPARE(result.value("added").toInt(), 2);
+        QCOMPARE(result.value("skipped").toArray(),
+                 (QJsonArray{QJsonObject{{"id", "missing"}, {"reason", "no photo with this id"}}}));
+        QCOMPARE(written(), (QList<QByteArray>{"album_create Alps & <b>", "album_add ok a/b+c=%|d"}));
+
+        // Cancel.
+        process = chitraCli({"propose", "album", "Alps", "ok"});
+        QTRY_VERIFY_WITH_TIMEOUT(proposal->asking(), 15000);
+        proposal->cancel();
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 15000);
+        QCOMPARE(process->exitCode(), 3);
+        QVERIFY(process->readAllStandardError().contains("cancelled"));
+
+        // No answer in time: the command ends, the question stays, and the user can still say yes.
+        process = chitraCli({"propose", "album", "Later", "ok", "--timeout", "1", "--json"});
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 15000);
+        QCOMPARE(process->exitCode(), 4);
+        result = json(*process);
+        QCOMPARE(result.value("outcome").toString(), QString("unanswered"));
+        QVERIFY(result.value("message").toString().contains("still create or cancel"));
+        QTRY_VERIFY(proposal->asking());
+        QCOMPARE(proposal->title(), QString("Later"));
+        QCOMPARE(written().size(), 2);
+        proposal->create();
+        QTRY_COMPARE(written().size(), 4);
+        QTRY_COMPARE(backend->noticeMessage(), QString("Created “Later” with 1 items."));
+
+        // The same through `chitra mcp`: the time runs out, then an answer; both in one session,
+        // so the first question's late answer must not be taken for the second's.
+        QProcess server;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY"})
+            env.remove(QLatin1String(name));
+        env.insert("QT_QPA_PLATFORM", "offscreen");
+        env.insert("XDG_RUNTIME_DIR", m_dataHome.path());
+        server.setProcessEnvironment(env);
+        server.start(QCoreApplication::applicationDirPath() + "/chitra", {"mcp"});
+        const auto call = [&](const QJsonObject &arguments) {
+            server.write(QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/call"},
+                                                   {"params", QJsonObject{{"name", "propose_album"}, {"arguments", arguments}}}})
+                             .toJson(QJsonDocument::Compact) + '\n');
+        };
+        const auto answer = [&] {
+            const QJsonObject reply = QJsonDocument::fromJson(server.readLine()).object().value("result").toObject();
+            return reply.value("isError").toBool() ? QJsonObject() : reply.value("structuredContent").toObject();
+        };
+        server.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\"}}\n");
+        QTRY_VERIFY_WITH_TIMEOUT(server.canReadLine(), 15000);
+        server.readLine();
+        call({{"title", "Agent 1"}, {"ids", QJsonArray{"ok"}}, {"timeout", 1}});
+        QTRY_VERIFY_WITH_TIMEOUT(server.canReadLine(), 15000);
+        QCOMPARE(answer().value("outcome").toString(), QString("unanswered"));
+        QTRY_VERIFY(proposal->asking());
+        proposal->cancel();
+        call({{"title", "Agent 2"}, {"ids", QJsonArray{"ok", "missing"}}}); // waits 240 s by default
+        QTRY_VERIFY_WITH_TIMEOUT(proposal->asking(), 15000);
+        QCOMPARE(proposal->title(), QString("Agent 2"));
+        QTest::qWait(1200); // longer than the first one waited
+        QVERIFY(!server.canReadLine());
+        proposal->create();
+        QTRY_VERIFY_WITH_TIMEOUT(server.canReadLine(), 15000);
+        result = answer();
+        QCOMPARE(result.value("outcome").toString(), QString("created"));
+        QCOMPARE(result.value("added").toInt(), 1);
+        QCOMPARE(result.value("skipped").toArray().size(), 1);
+        QCOMPARE(written().size(), 6);
+        server.closeWriteChannel();
+        QTRY_VERIFY_WITH_TIMEOUT(ended(server), 15000);
+
+        // Nothing to add, and mistakes in the arguments.
+        for (const auto &[args, code] : QList<std::pair<QStringList, int>>{
+                 {{"propose", "album", "Alps", "missing"}, 1},
+                 {{"propose", "album", " ", "ok"}, 2},
+                 {{"propose", "album", "Alps"}, 2},
+                 {{"propose", "album", "Alps", "ok", "--timeout", "0"}, 2},
+                 {{"propose", "favorite", "ok"}, 2},
+                 {{"propose"}, 2}}) {
+            process = chitraCli(args);
+            QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 15000);
+            QVERIFY2(process->exitCode() == code, qPrintable(args.join(' ')));
+        }
+
+        // Quitting with the question open.
+        process = chitraCli({"propose", "album", "Alps", "ok", "--json"});
+        QTRY_VERIFY_WITH_TIMEOUT(proposal->asking(), 15000);
+        backend.reset();
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 15000);
+        QCOMPARE(process->exitCode(), 3);
+        result = json(*process);
+        QCOMPARE(result.value("outcome").toString(), QString("cancelled"));
+        QCOMPARE(result.value("reason").toString(), QString("closed"));
+        QCOMPARE(written().size(), 6);
+    }
+
+    // An app that couldn't open its catalog has nothing to propose to, but it must answer (and
+    // start and quit without crashing).
+    void proposeToAnAppWithoutALibraryIsAnswered() {
+        QTemporaryDir dir;
+        chitra::Backend::Options options = chitra::Backend::defaultOptions();
+        options.dataDir = dir.filePath("data");
+        options.cacheDir = dir.filePath("cache");
+        options.sessionDir = dir.filePath("session");
+        options.autoStartICloud = false;
+        QVERIFY(QDir().mkpath(options.dataDir));
+        const QString path = QDir(options.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(path); // made by a newer Chitra
+            QVERIFY(db.open());
+            QCOMPARE(sqlite3_exec(db.handle(), "PRAGMA user_version = 9999;", nullptr, nullptr, nullptr), SQLITE_OK);
+        }
+        SingleInstance running;
+        QVERIFY(running.claim());
+        chitra::Backend backend(options);
+        backend.serve(&running);
+        auto process = chitraCli({"propose", "album", "Alps", "ok", "--json"});
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 15000);
+        QCOMPARE(process->exitCode(), 1);
+        const QJsonObject result = QJsonDocument::fromJson(process->readAllStandardOutput()).object();
+        QCOMPARE(result.value("reason").toString(), QString("no_library"));
+    }
+
+    // With no app running, `propose` starts one. It asks, and quits here without an answer (the
+    // picture it saves of its window shows the question): nothing is written.
+    void proposeStartsTheAppAndHearsItQuit() {
+        QVERIFY(QFile::exists(sidecarPath()) || makeLibrary());
+        QFile::remove(m_dataHome.filePath("album-commands"));
+        QVERIFY(!SingleInstance::isRunning());
+        const QString shot = m_dataHome.filePath("proposal.png");
+        qputenv("OMARCHY_LOOK_SCREENSHOT", shot.toUtf8());
+        qputenv("CHITRA_SYNC_BIN", sidecarPath().toUtf8());
+        const QByteArray savedOffline = qgetenv("CHITRA_OFFLINE"); // bin/test and the QA runner set it
+        qputenv("CHITRA_OFFLINE", "0");
+        auto process = chitraCli({"propose", "album", "Alps", "a/b+c=%|d", "--json"});
+        const bool finished = process->waitForFinished(45000);
+        savedOffline.isNull() ? qunsetenv("CHITRA_OFFLINE") : qputenv("CHITRA_OFFLINE", savedOffline);
+        qunsetenv("OMARCHY_LOOK_SCREENSHOT");
+        qunsetenv("CHITRA_SYNC_BIN");
+        QVERIFY(finished);
+        const QByteArray output = process->readAllStandardOutput();
+        QVERIFY2(process->exitCode() == 3, output);
+        const QJsonObject result = QJsonDocument::fromJson(output).object();
+        QCOMPARE(result.value("outcome").toString(), QString("cancelled"));
+        QCOMPARE(result.value("reason").toString(), QString("closed"));
+        QVERIFY(!QImage(shot).isNull());
+        QVERIFY(!QFile::exists(m_dataHome.filePath("album-commands")));
         QTRY_VERIFY_WITH_TIMEOUT(!SingleInstance::isRunning(), 15000);
     }
 

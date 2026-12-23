@@ -650,6 +650,41 @@ bool CatalogDb::mayLeaveApp(const QString &sourceId, const QString &assetId) con
     return allowed;
 }
 
+QVector<CatalogDb::AlbumCandidate> CatalogDb::albumCandidates(const QStringList &assetIds) const {
+    QVector<AlbumCandidate> found;
+    found.reserve(assetIds.size());
+    for (const QString &assetId : assetIds) {
+        // Hidden and deleted photos look like unknown ones, as everywhere on the command line.
+        AlbumCandidate candidate{assetId, {}, QStringLiteral("no photo with this id")};
+        if (mayLeaveApp(QStringLiteral("icloud"), assetId)) {
+            QMutexLocker locker(&m_mutex);
+            sqlite3_stmt *stmt = nullptr;
+            if (m_db && sqlite3_prepare_v2(m_db,
+                                           "SELECT a.zone_name, m.filename FROM assets a LEFT JOIN masters m "
+                                           "ON m.source_id = a.source_id AND m.master_id = a.master_id "
+                                           "WHERE a.source_id = 'icloud' AND a.asset_id = ?1;",
+                                           -1, &stmt, nullptr) == SQLITE_OK) {
+                const QByteArray id = assetId.toUtf8();
+                sqlite3_bind_text(stmt, 1, id.constData(), id.size(), SQLITE_TRANSIENT);
+                if (sqlite3_step(stmt) == SQLITE_ROW) {
+                    const auto text = [stmt](int column) {
+                        return QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(stmt, column)));
+                    };
+                    candidate.filename = text(1);
+                    candidate.problem = text(0) == QLatin1String("PrimarySync")
+                        ? QString()
+                        : QStringLiteral("in the Shared Library: only photos of the Personal Library can be added");
+                }
+            }
+            sqlite3_finalize(stmt);
+        } else if (mayLeaveApp(QStringLiteral("icloud_shared"), assetId)) {
+            candidate.problem = QStringLiteral("in a Shared Album: only photos of the Personal Library can be added");
+        }
+        found.push_back(candidate);
+    }
+    return found;
+}
+
 QString CatalogDb::uploadPath(const QString &placeholderId) const {
     QMutexLocker locker(&m_mutex);
     bool ok = false;

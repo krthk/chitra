@@ -3,7 +3,7 @@
 //
 // The service speaks the freedesktop.org Application interface (Activate / Open),
 // so file managers and launchers can call it directly (the file-manager entry is #238),
-// and one interface of its own for `chitra export` (#18).
+// and one interface of its own for `chitra export` (#18) and `chitra propose` (#436).
 
 #pragma once
 
@@ -25,6 +25,8 @@ class SingleInstance : public QObject {
 public:
     // Ends one download request: empty, or why it failed. Call it exactly once.
     using DownloadAnswer = std::function<void(const QString &)>;
+    // Ends one album proposal with its outcome as JSON (see AlbumProposal). Call it exactly once.
+    using ProposalAnswer = std::function<void(const QString &)>;
 
     // The account's own catalog (~/.local/share/chitra of the login's home) gets the
     // plain name org.chitra.Chitra, so a file manager can activate Chitra by name
@@ -54,6 +56,11 @@ public:
     // an instance.
     static QDBusPendingCall requestDownload(const QString &sourceId, const QString &assetId, const QString &tier);
 
+    // Asks the running instance to propose an album to the user, for `chitra propose album`.
+    // The reply comes when the user has answered and iCloud has too: the outcome as JSON.
+    // Never starts an instance.
+    static QDBusPendingCall requestAlbum(const QString &title, const QStringList &assetIds, const QString &token);
+
     // Called by the bus adaptors.
     void handleActivate(const QVariantMap &platformData);
     void handleOpen(const QStringList &uris, const QVariantMap &platformData);
@@ -70,6 +77,8 @@ signals:
     void downloadRequested(const QString &sourceId, const QString &assetId, const QString &tier,
                            const QString &caller, const chitra::SingleInstance::DownloadAnswer &answer);
     void callerGone(const QString &caller);
+    void albumProposed(const QString &title, const QStringList &assetIds, const QString &activationToken,
+                       const chitra::SingleInstance::ProposalAnswer &answer);
 };
 
 // The positional arguments of a launch as URIs: existing paths become file:// URLs

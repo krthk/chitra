@@ -49,7 +49,8 @@ private:
     SingleInstance *m_owner;
 };
 
-// What the freedesktop interface has no call for: `chitra export` waiting for a download.
+// What the freedesktop interface has no call for: `chitra export` waiting for a download, and
+// `chitra propose` waiting for the user.
 class LibraryAdaptor : public QDBusAbstractAdaptor {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.chitra.Library")
@@ -72,6 +73,15 @@ public slots:
             QDBusConnection::sessionBus().send(message.createReply(error));
         });
         return {}; // not sent: the reply is the one above
+    }
+
+    QString ProposeAlbum(const QString &title, const QStringList &ids, const QVariantMap &platformData,
+                         const QDBusMessage &message) {
+        message.setDelayedReply(true);
+        emit m_owner->albumProposed(title, ids, activationTokenFrom(platformData), [message](const QString &outcome) {
+            QDBusConnection::sessionBus().send(message.createReply(outcome));
+        });
+        return {};
     }
 
 private:
@@ -178,6 +188,20 @@ QDBusPendingCall SingleInstance::requestDownload(const QString &sourceId, const 
     msg.setAutoStartService(false);
     msg << sourceId << assetId << tier;
     // A big video takes minutes: the caller decides how long to wait.
+    return QDBusConnection::sessionBus().asyncCall(msg, std::numeric_limits<int>::max());
+}
+
+QDBusPendingCall SingleInstance::requestAlbum(const QString &title, const QStringList &assetIds,
+                                              const QString &token) {
+    QVariantMap platformData;
+    if (!token.isEmpty())
+        platformData.insert(QStringLiteral("activation-token"), token);
+    QDBusMessage msg = QDBusMessage::createMethodCall(serviceName(), objectPath(),
+                                                      QString::fromLatin1(kLibraryInterface),
+                                                      QStringLiteral("ProposeAlbum"));
+    msg.setAutoStartService(false);
+    msg << title << assetIds << platformData;
+    // The user answers when they like.
     return QDBusConnection::sessionBus().asyncCall(msg, std::numeric_limits<int>::max());
 }
 

@@ -362,6 +362,45 @@ can't be created) and 2 for a mistake in the arguments.
 if it isn't running. `Esc` goes back to where you were. An unknown or hidden id is an
 error (exit code 1).
 
+### Propose an album
+
+`chitra propose album "<title>" <id>...` suggests a new album, for example from a script or
+an AI agent. Chitra comes forward (it starts if it isn't running) and shows the title and the
+photos; **nothing is written to iCloud until you press Create Album**. Cancel, `Esc` or
+closing Chitra writes nothing. The command waits for your answer:
+
+```console
+$ chitra search --place Norway --json | jq -r '.assets[].id' | chitra propose album "Norway" - --json
+{"added":42,"album_id":"…","outcome":"created","requested":42,"skipped":[],"title":"Norway"}
+```
+
+The sheet opens on the photos: the arrow keys and the wheel look through them, and `Tab`
+reaches the buttons. A new album is the only thing that can be proposed; there is no command
+that adds to an existing album, or that favorites, hides or deletes photos.
+
+- At most 500 photos and a title of at most 255 characters. `-` reads ids from standard input.
+- Only photos of your Personal Library can be added. Photos in the Shared Library or a Shared
+  Album and unknown, hidden or deleted ids are left out and reported.
+  If none is left, nothing is shown.
+- It needs iCloud writes turned on and a signed-in, online Chitra.
+- One proposal at a time: a second one is refused while the first is open.
+- `--timeout <seconds>` stops waiting after that long. That, or stopping the command
+  (`Ctrl+C`), doesn't close the sheet; you can still answer it.
+
+`--json` prints `{"outcome", "title", "requested", "added", "skipped": [{"id", "reason"}]}`,
+with `album_id` once the album exists, and `reason` (a code) and `message` when there is more
+to say:
+
+| `outcome` | Exit code | `reason` |
+|---|---|---|
+| `created` | 0 | `incomplete` when iCloud didn't take every photo; `skipped` lists them |
+| `cancelled` | 3 | `closed` when Chitra quit before an answer |
+| `unanswered` | 4 | — (`--timeout` ran out; the sheet is still open, and `skipped` isn't known yet) |
+| `failed` | 1 | why iCloud didn't create it, or `interrupted` when Chitra ended while creating it: check whether the album exists |
+| `unavailable` | 1 | `busy`, `writes_off`, `not_connected`, `no_photos`, `invalid`, `no_app`, `no_library` |
+
+A mistake in the arguments exits with 2 and prints no JSON.
+
 ## Use Chitra from your agent
 
 ```console
@@ -376,9 +415,12 @@ ask, for example:
 - "Which camera did I use most last year?"
 - "How many videos are in my Trip album, and when were they taken?"
 - "Show me my latest favorite from Paris."
+- "Make an album of the best photos from our Norway trip."
 
 The agent can search and count photos, list albums, read a photo's details, export files
-to a folder and open a photo in Chitra. It can't edit, delete, hide or upload anything.
+to a folder and open a photo in Chitra. It can also [propose an album](#propose-an-album):
+Chitra shows you the title and the photos, and creates nothing unless you confirm. It can't
+edit, delete, hide or upload anything.
 
 - Searching and details only read the catalog on this computer. What the agent reads
   (file names, dates, albums, place names; coordinates if it asks) goes wherever the agent
@@ -387,8 +429,8 @@ to a folder and open a photo in Chitra. It can't edit, delete, hide or upload an
   by the running Chitra app, as with `chitra export`.
 - Hidden and deleted photos are never listed or exported.
 - The server itself uploads nothing and opens no network connection. `export` can make the
-  running app download files from iCloud, and `show` starts or raises the app, which syncs
-  as it always does.
+  running app download files from iCloud, and `show` and `propose_album` start or raise the
+  app, which syncs as it always does.
 
 `--setup` runs `claude mcp add` (for every project) or `codex mcp add`, and replaces an
 existing `chitra` entry, so run it again if you move Chitra. `chitra mcp --setup --print`

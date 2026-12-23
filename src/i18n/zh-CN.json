@@ -502,6 +502,19 @@
     "other": "松开以将 %Ln 个项目添加到新相簿"
   },
   "Album name": "相簿名称",
+  "Another program asks to create this album in iCloud with %Ln items.": {
+    "other": "另一个程序请求在 iCloud 中创建此相簿，包含 %Ln 个项目。"
+  },
+  "%Ln proposed items can’t be added and are left out.": {
+    "other": "%Ln 个建议的项目无法添加，已排除。"
+  },
+  "Create Album": "创建相簿",
+  "Created “%1”, but %Ln items couldn’t be added.": {
+    "other": "已创建“%1”，但有 %Ln 个项目无法添加。"
+  },
+  "Created “%1” with %Ln items.": {
+    "other": "已创建“%1”，包含 %Ln 个项目。"
+  },
   "New Album": "新建相簿",
   "Sample library": "示例图库",
   "Closes the sample library and opens Chitra to sign in": "关闭示例图库并打开 Chitra 登录界面",

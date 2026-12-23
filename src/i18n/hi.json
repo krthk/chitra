@@ -543,6 +543,23 @@
     "other": "नए ऐल्बम में %Ln आइटम जोड़ने के लिए छोड़ें"
   },
   "Album name": "ऐल्बम का नाम",
+  "Another program asks to create this album in iCloud with %Ln items.": {
+    "one": "कोई दूसरा प्रोग्राम iCloud में %Ln आइटम के साथ यह ऐल्बम बनाना चाहता है।",
+    "other": "कोई दूसरा प्रोग्राम iCloud में %Ln आइटम के साथ यह ऐल्बम बनाना चाहता है।"
+  },
+  "%Ln proposed items can’t be added and are left out.": {
+    "one": "सुझाया गया %Ln आइटम जोड़ा नहीं जा सकता और छोड़ दिया गया है।",
+    "other": "सुझाए गए %Ln आइटम जोड़े नहीं जा सकते और छोड़ दिए गए हैं।"
+  },
+  "Create Album": "ऐल्बम बनाएँ",
+  "Created “%1”, but %Ln items couldn’t be added.": {
+    "one": "“%1” बन गया, लेकिन %Ln आइटम नहीं जोड़ा जा सका।",
+    "other": "“%1” बन गया, लेकिन %Ln आइटम नहीं जोड़े जा सके।"
+  },
+  "Created “%1” with %Ln items.": {
+    "one": "“%1” %Ln आइटम के साथ बन गया।",
+    "other": "“%1” %Ln आइटम के साथ बन गया।"
+  },
   "New Album": "नया ऐल्बम",
   "Sample library": "नमूना लाइब्रेरी",
   "Closes the sample library and opens Chitra to sign in": "नमूना लाइब्रेरी बंद करता है और साइन इन के लिए Chitra खोलता है",

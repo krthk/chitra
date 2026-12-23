@@ -25,6 +25,7 @@ RETRYABLE_RECORD_ERRORS = frozenset({"THROTTLED", "TRY_AGAIN_LATER", "ZONE_BUSY"
 # nothing was written and nothing names a cause. Straight after an upload, a lone relation got
 # this where an earlier run got the busy 409 above (#274), so it is sent again the same way.
 ATOMIC_ERROR = "ATOMIC_ERROR"
+ALBUM_ADD_BATCH = 100  # photos per add_batch_to_album request; CloudKit takes at most 200 records
 BUSY_BACKOFF_S = (0.5, 1.0, 2.0)  # the waits between tries; the last try's failure stands
 
 _T = TypeVar("_T")
@@ -250,6 +251,59 @@ def add_to_album(library: Any, asset_id: str, album_id: str, *, authorize: Calla
             raise ValueError("iCloud did not acknowledge the album change")
         return False
     return _while_busy(write, on_busy)
+
+
+def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_added: Callable[[list[str]], None],
+                       authorize: Callable[[], bool] = lambda: True,
+                       on_busy: Callable[[str], None] = lambda code: None) -> dict[str, str]:
+    """``add_to_album`` for up to ``ALBUM_ADD_BATCH`` photos in one request; returns the error
+    code of each photo iCloud refused.
+
+    The same record per photo, in a batch that isn't atomic, so one refused photo doesn't
+    keep the others out. ``on_added`` hears the photos iCloud confirmed after every request:
+    what is known survives a later one that raises. Only photos turned down as busy are sent
+    again. Any other failure of the whole request raises and is never sent again: iCloud may
+    have taken it.
+    """
+    zone = CKZoneIDReq(**library.zone_id)
+    pending = {f"{asset_id}-IN-{album_id}": asset_id for asset_id in asset_ids}
+    refused: dict[str, str] = {}
+    for delay in (*BUSY_BACKOFF_S, None):
+        if not authorize():
+            raise ValueError("iCloud writes unavailable")
+        operations = [album_relation(library, asset_id, album_id) for asset_id in pending.values()]
+        busy = ""
+        try:
+            response = library._client.modify(operations=operations, zone_id=zone, atomic=False)
+            answers = {str(getattr(r, "recordName", None)): "" for r in response.records}
+        except PhotosApiError as exc:
+            # pyicloud raises if any record failed; the payload still has every record's answer.
+            payload = exc.payload if isinstance(exc.payload, dict) else {}
+            answers = {str(r.get("recordName")): str(r.get("serverErrorCode") or "")
+                       for r in payload.get("records") or [] if isinstance(r, dict)}
+            if not answers:
+                code = busy_code(exc)
+                if code is None or delay is None:
+                    raise
+                busy = code
+        added, again = [], {}
+        for name, asset_id in pending.items():
+            code = answers.get(name, busy or "NOT_ACKNOWLEDGED")
+            if code in ("", "CONFLICT", "SERVER_RECORD_CHANGED"):  # a conflict: it was in the album
+                added.append(asset_id)
+            elif delay is not None and (code in RETRYABLE_RECORD_ERRORS or code == ATOMIC_ERROR):
+                again[name] = asset_id
+                busy = code
+            else:
+                refused[asset_id] = code
+        if added:
+            on_added(added)
+        pending = again
+        if not pending or delay is None:
+            break
+        on_busy(busy)
+        time.sleep(delay)
+    return refused
 
 
 def set_favorite(library: Any, asset_id: str, favorite: bool,

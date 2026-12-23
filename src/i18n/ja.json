@@ -426,6 +426,19 @@
   "Couldn’t create “%1” in iCloud. Nothing was added.": "iCloudに「%1」を作成できませんでした。何も追加されていません。",
   "Drop to add %Ln items to a new album": { "other": "ドロップして %Ln 項目を新しいアルバムに追加" },
   "Album name": "アルバム名",
+  "Another program asks to create this album in iCloud with %Ln items.": {
+    "other": "別のプログラムが、%Ln 項目を含むこのアルバムをiCloudに作成しようとしています。"
+  },
+  "%Ln proposed items can’t be added and are left out.": {
+    "other": "提案された %Ln 項目は追加できないため除外されます。"
+  },
+  "Create Album": "アルバムを作成",
+  "Created “%1”, but %Ln items couldn’t be added.": {
+    "other": "「%1」を作成しましたが、%Ln 項目を追加できませんでした。"
+  },
+  "Created “%1” with %Ln items.": {
+    "other": "「%1」を %Ln 項目で作成しました。"
+  },
   "New Album": "新規アルバム",
   "Sample library": "サンプルライブラリ",
   "Closes the sample library and opens Chitra to sign in": "サンプルライブラリを閉じて、サインイン画面を開きます",

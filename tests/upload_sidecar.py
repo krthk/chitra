@@ -67,7 +67,13 @@ for line in sys.stdin:
         emit({"event": "hello", "id": message["id"], "protocol": 8, "ok": True})
     elif command == "auth_resume":
         emit({"event": "auth_state", "state": "authenticated"})
-        emit({"event": "capabilities", "canUpload": enabled, "canAlbums": enabled})
+        # As right after signing in, before the libraries are open: "no_albums" stays there.
+        mode_file = script.with_suffix(".mode")
+        albums = enabled and not (mode_file.exists() and mode_file.read_text().strip() == "no_albums")
+        emit({"event": "capabilities", "canUpload": enabled, "canAlbums": albums})
+    elif command == "sign_out":
+        emit({"event": "auth_state", "state": "needs_login"})
+        emit({"event": "capabilities"})
     elif command == "upload":
         log(message)
         # As uploads._files() marks them: a video by its extension.
@@ -94,6 +100,21 @@ for line in sys.stdin:
         emit({"event": "albums_updated"})
         emit({"event": "album_created", "id": message["id"], "title": message["title"], "ok": True,
               "album_id": album_id})
+    elif command == "album_add":
+        # "add_partly" leaves the last photo out; "add_exits" crashes before the answer.
+        log(message)
+        mode_file = script.with_suffix(".mode")
+        mode = mode_file.read_text().strip() if mode_file.exists() else ""
+        if mode == "add_exits":
+            mode_file.unlink()
+            sys.exit(3)
+        ids = message["asset_ids"]
+        added = ids[:-1] if mode == "add_partly" else ids
+        db.add_album_members(message["album_id"], added)
+        db.refresh_album_summaries("icloud", [message["album_id"]])
+        emit({"event": "albums_updated"})
+        emit({"event": "album_added", "id": message["id"], "album_id": message["album_id"], "ok": added == ids,
+              "added": added, "failed": [{"asset_id": i, "code": "refused"} for i in ids[len(added):]]})
     elif command in ("upload_release", "upload_retry"):
         log(message)
         for row in db.requeue_uploads(message["upload_ids"],

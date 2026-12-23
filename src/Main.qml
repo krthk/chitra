@@ -69,11 +69,12 @@ ApplicationWindow {
     readonly property var preferencesSheet: preferencesLoader.item
     readonly property var goToDateSheet: goToDateLoader.item
     readonly property var signOutSheet: signOutLoader.item
+    readonly property var albumProposalSheet: albumProposalLoader.item
     readonly property var activeSlideshow: slideshowLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
                                          || preferencesDialog.opened || aboutDialog.visible || goToDateDialog.opened
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
-                                         || signOutDialog.opened
+                                         || signOutDialog.opened || albumProposalDialog.opened
     // Return and Space press the focused header control, sidebar row, or timeline rail control instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
                                                  || demoSignInBtn.activeFocus || deletionsBanner.controlFocused
@@ -6612,6 +6613,55 @@ ApplicationWindow {
                 sheet.closeRequested.connect(signOutDialog.close)
                 if (signOutDialog.opened)
                     sheet.reset()
+            }
+        }
+    }
+
+    // An album another program proposes (#436): the sheet exists only while it is asked about.
+    Dialog {
+        id: albumProposalDialog
+        objectName: "albumProposalDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        enter: null
+        exit: null
+        title: qsTr("New Album")
+        width: Math.min(580, win.width - 48)
+        height: Math.min(implicitHeight, win.height - 48)
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        Connections {
+            target: backend.albumProposal
+            function onChanged() {
+                if (backend.albumProposal.asking)
+                    albumProposalDialog.open()
+                else
+                    albumProposalDialog.close()
+            }
+        }
+        onOpened: if (win.albumProposalSheet) win.albumProposalSheet.focusPhotos()
+        // Escape, or anything else that closes it; does nothing once it was answered.
+        onClosed: backend.albumProposal.cancel()
+
+        contentItem: Loader {
+            id: albumProposalLoader
+            objectName: "albumProposalLoader"
+            active: albumProposalDialog.visible
+            source: "qrc:/AlbumProposalSheet.qml"
+            onLoaded: {
+                const sheet = win.albumProposalSheet
+                sheet.backendRef = backend
+                sheet.themeObj = Qt.binding(() => theme)
+                sheet.languageKey = Qt.binding(() => translator.language)
+                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
+                sheet.proposal = backend.albumProposal
+                if (albumProposalDialog.opened)
+                    sheet.focusPhotos()
             }
         }
     }

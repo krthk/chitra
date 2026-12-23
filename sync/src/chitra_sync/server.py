@@ -74,7 +74,10 @@ from .probe import (
 from .redact import redact_email, redact_text
 from .sessionguard import SessionGuard
 from .uploads import PERSONAL_ZONE, Uploader
-from .writes import RETRYABLE_RECORD_ERRORS, album_title_ok, busy_code, create_album, delete_asset, set_favorite
+from .writes import (
+    ALBUM_ADD_BATCH, RETRYABLE_RECORD_ERRORS, add_batch_to_album, album_title_ok, busy_code, create_album,
+    delete_asset, set_favorite,
+)
 
 # Immediately prefetch thumbnails for the newest items as the first crawl page arrives
 # so the initial viewport fills right away while older years backfill in the background.
@@ -102,8 +105,9 @@ SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 12
+PROTOCOL_VERSION = 13
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
+ALBUM_ADD_MAX = 500  # photos one album_add takes; the UI never proposes more
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
 # for a write it can actually perform (favorite #23, single-asset delete #24, upload #236,
@@ -1077,6 +1081,7 @@ class SyncServer:
         self._held_announced = previous._held_announced if previous else (0, 0)  # what the UI knows of
         self._delta_read_to_end = False
         self._album_create_busy = False  # under _favorite_lock, like the other writes
+        self._album_add_busy = False
         self._delete_busy = False
         self._uploader = Uploader(self)
         # Confirmed writes during this sync override records fetched before the write.
@@ -1422,6 +1427,9 @@ class SyncServer:
             return
         if cmd == "album_create":
             self._start_album_create(msg)
+            return
+        if cmd == "album_add":
+            self._start_album_add(msg)
             return
         if cmd == "upload":
             self._uploader.queue(msg)
@@ -2528,6 +2536,81 @@ class SyncServer:
             with self._favorite_lock:
                 self._album_create_busy = False
             self._emit(result)
+
+    def _start_album_add(self, msg: dict[str, Any]) -> None:
+        reply = {"event": "album_added", "id": msg.get("id"), "album_id": msg.get("album_id")}
+        album_id, ids = msg.get("album_id"), msg.get("asset_ids")
+        code = ""
+        if (not isinstance(album_id, str) or not album_id or not isinstance(ids, list)
+                or not 0 < len(ids) <= ALBUM_ADD_MAX or not all(isinstance(i, str) and i for i in ids)):
+            code = "invalid_request"
+        elif not self.capabilities()["canAlbums"]:
+            code = "writes_unavailable"
+        elif not self.db.upload_album(album_id):
+            code = "album_unavailable"
+        else:
+            with self._favorite_lock:
+                if self._album_add_busy or self._stop_event.is_set():
+                    code = "write_busy"
+                else:
+                    self._album_add_busy = True
+        if code:
+            self._emit({**reply, "ok": False, "code": code, "added": [], "failed": []})
+            return
+        threading.Thread(target=self._write_album_add, args=(reply, list(dict.fromkeys(ids))), daemon=True,
+                         name="chitra-album-add").start()
+
+    def _write_album_add(self, reply: dict[str, Any], ids: list[str]) -> None:
+        """Put photos of the Personal library in one of its albums, a batch at a time.
+
+        Every photo ends in ``added`` (iCloud confirmed it, and it is in the catalog) or in
+        ``failed``. The first request that fails as a whole ends the run: nothing that iCloud
+        may have taken is sent again, and the rest is left out.
+        """
+        album_id = reply["album_id"]
+        added: list[str] = []
+        failed: dict[str, str] = {}
+        session = self._current_session()  # before any request
+        api = session[0]
+
+        def record(confirmed: list[str]) -> None:
+            added.extend(confirmed)
+            if not self._retired:  # signed out meanwhile: this catalog is someone else's now
+                self.db.add_album_members(album_id, confirmed)
+
+        try:
+            mine = self.db.personal_assets(ids)
+            failed = {i: "not_addable" for i in ids if i not in mine}
+            wanted = [i for i in ids if i in mine]
+            lib = self._uploader._personal_library() if wanted else None
+            if wanted and lib is None:
+                raise ValueError("iCloud library unavailable")
+            for start in range(0, len(wanted), ALBUM_ADD_BATCH):
+                refused = add_batch_to_album(
+                    lib, wanted[start:start + ALBUM_ADD_BATCH], album_id, on_added=record,
+                    authorize=lambda: self._api is api and self.capabilities()["canAlbums"]
+                    and not self._stop_event.is_set(),
+                    on_busy=lambda code: self._log(f"Album add: iCloud was busy ({code}); sending again shortly"))
+                if refused:
+                    self._log(f"Album add: iCloud refused {len(refused)} photos: {', '.join(sorted(set(refused.values())))}")
+                failed.update(dict.fromkeys(refused, "refused"))
+        except Exception as exc:
+            self._report_refused(session, exc)
+            self._log(f"Album add stopped: {exc}")
+        finally:
+            for asset_id in ids:
+                if asset_id not in failed and asset_id not in added:
+                    failed[asset_id] = "not_confirmed"
+            with self._favorite_lock:
+                self._album_add_busy = False
+            try:
+                if added and not self._retired:
+                    self.db.refresh_album_summaries("icloud", [album_id])
+                    self._emit({"event": "albums_updated"})
+            except Exception as exc:  # the photos are in the album either way: still answer
+                self._log(f"Album add: could not refresh the album: {exc}")
+            self._emit({**reply, "ok": not failed, **({"code": "album_add_failed"} if failed else {}),
+                        "added": added, "failed": [{"asset_id": i, "code": c} for i, c in failed.items()]})
 
     def _start_delete(self, msg: dict[str, Any]) -> None:
         reply = {"event": "delete_result", "id": msg.get("id"),
