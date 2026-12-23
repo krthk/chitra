@@ -41,6 +41,11 @@ int main(int argc, char *argv[]) {
     // Qt consumes the compositor's activation token while starting up; keep it to hand on.
     const QString activationToken = qEnvironmentVariable("XDG_ACTIVATION_TOKEN");
 
+    // Matches the window to chitra.desktop, so the compositor (Wayland app_id), the
+    // launcher and the desktop portal know the app. Set before the app exists: a platform
+    // theme can call the portal while it is constructed, and the portal refuses an app ID
+    // after a connection's first call.
+    QGuiApplication::setDesktopFileName("chitra");
     chitra::GuiApplication app(argc, argv);
     app.setApplicationName("chitra");
     app.setApplicationVersion(QStringLiteral(CHITRA_VERSION));
@@ -73,10 +78,7 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    // Matches the window to chitra.desktop, so the compositor (Wayland app_id)
-    // and the launcher pick up the installed icon. The compiled-in copy covers
-    // a run from build/, and needs qt6-svg's icon engine.
-    app.setDesktopFileName("chitra");
+    // The compiled-in copy covers a run from build/, and needs qt6-svg's icon engine.
     app.setWindowIcon(QIcon::fromTheme("chitra", QIcon(":/chitra.svg")));
 
     // Leaving or entering the demo starts the next Chitra once this one has stopped. Declared
