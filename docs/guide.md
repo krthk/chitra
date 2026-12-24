@@ -144,8 +144,9 @@ are signed out. If Chitra closes before a removal is done, it finishes the next 
 starts.
 
 Chitra caches thumbnails and downloads full-size media on demand. Automatic cache
-limits adapt to disk space; adjust them in Preferences (`Ctrl+,`). Cached photos stay
-available offline.
+limits adapt to disk space; adjust them in Preferences (`Ctrl+,`). When the cache is
+full, the files unused for longest are removed; iCloud keeps every original. Cached photos
+stay available offline.
 
 Photos you delete in iCloud go from Chitra too. If one sync reports an unusually large
 number (more than 500 photos and more than 5% of the library), Chitra keeps them and
@@ -655,6 +656,11 @@ sidebar). The Chitra menu holds, in order: Preferences, Keyboard Shortcuts,
 [Connect AI agents](#use-chitra-from-your-agent), Diagnostics, About Chitra (with the
 version beside it) and Quit.
 
+Preferences is one page under three headings: **Library** (the cache limit, preview
+preparation and changes to iCloud), **Viewing** (the view Chitra opens in, muted videos,
+the slideshow and dragging photos out) and **Search** (how search gets ready). The list on
+the left jumps to a heading and follows as you scroll.
+
 Settings live in `~/.config/chitra/config.toml` (or under `$XDG_CONFIG_HOME`), a TOML
 file you can also edit by hand and keep with your dotfiles:
 
@@ -672,9 +678,9 @@ limit_gb = 20
   in force stay. iCloud writes fail safe: if Chitra can't read the file, or can't use
   its `writes` line, it reads writes as off.
 - **Editing in Preferences** saves to the same file, changing only the line of the
-  setting you changed and keeping your comments. **Reset** next to a setting, or
-  **Reset all** for a section, removes its line from the file so the default applies
-  again. **Open config file** opens the file in your text editor, first creating it from
+  setting you changed and keeping your comments. The arrow beside a setting you have
+  changed (**Reset**) removes its line from the file so the default applies again.
+  **Open config file** opens the file in your text editor, first creating it from
   `chitra config --print-defaults` if you don't have one yet; an existing file is never
   replaced.
 - **Older versions:** settings from `settings.ini` move to `config.toml` on the first
@@ -693,7 +699,7 @@ and uncomment only what you change: the rest keeps following Chitra's defaults.
 | `[icloud]` `writes = false` | `CHITRA_ICLOUD_WRITES=0` | Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos. On by default; `false` makes Chitra read-only |
 | `[viewer]` `videos_start_muted = true` | `CHITRA_VIDEOS_START_MUTED=1` | Start videos and Live Photos muted. If you mute or unmute in the viewer (`M`), that choice lasts until you quit |
 | `[grid]` `default_view = "months"` | `CHITRA_GRID_VIEW=months` | The grid view Chitra opens in: `years`, `months`, `days` (default) or `all`. Keys `1`-`4` switch views afterwards without changing it. Applies at the next start |
-| `[drag]` `format = "jpeg"` | `CHITRA_DRAG_FORMAT=jpeg` | The file other apps get when you drag a photo out: `auto` (default: the original when browsers and chat apps accept it, else a JPEG), `jpeg` (always iCloud's JPEG rendition, with edits) or `original` (always the original file, without edits). Videos always go out as they are |
+| `[drag]` `format = "jpeg"` | `CHITRA_DRAG_FORMAT=jpeg` | The file other apps get when you drag a photo out: `auto` (default: the original when browsers and chat apps accept it, that is JPEG, PNG, GIF or WebP, else a JPEG), `jpeg` (always iCloud's JPEG rendition, with edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name) or `original` (always the original file, without edits). Videos always go out as they are |
 | `[search]` `index = "manual"` | `CHITRA_SEARCH_INDEX=manual` | How [search gets ready](#getting-search-ready): `auto` (default: by itself while Chitra is open, downloading the photos it needs for it from iCloud), `local` (by itself, without downloading photos) or `manual` (only when you start it) |
 | | `CHITRA_MCP_MAX_READ_MB=7` | The largest file, in MiB, that `chitra mcp` sends an agent through its connection: 50 by default, from 1 to 50. `chitra mcp --max-read-mb 7` sets it for one server and wins. See [An agent on another computer](#an-agent-on-another-computer) |
 | | `CHITRA_OFFLINE=1` | Start offline without launching `chitra-sync` |

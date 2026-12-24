@@ -81,6 +81,7 @@ VIEW_PRESETS: dict[str, dict] = {
     # Popups no key opens: "open" is the objectName.
     "icloud-menu": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "syncDetailsPopup"},
     "app-menu": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "applicationMenu"},
+    "preferences": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "preferencesDialog"},
     "sign-out": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "signOutDialog"},
     # Searches: "found" is what the stand-in index worker answers with (tests/search_worker.py),
     # by number in the manifest; without it there is no index yet.

@@ -305,6 +305,7 @@ ApplicationWindow {
     readonly property string glyphMore: "\ue014"
     readonly property string glyphSearch: "\ue015"
     readonly property string glyphTrash: "\ue016"
+    readonly property string glyphReset: "\ue01c"
     // The Chitra menu's.
     readonly property string glyphPreferences: "\ue017"
     readonly property string glyphKeyboard: "\ue018"
@@ -6786,11 +6787,11 @@ ApplicationWindow {
         modal: true
         title: qsTr("Preferences")
         width: Math.min(720, win.width - 48)
-        height: Math.min(500, win.height - 48)
+        height: Math.min(640, win.height - 48) // tall enough to show most of the one page
         property bool everOpened: false
         function openSection(id) {
             everOpened = true // loads the sheet
-            win.preferencesSheet.sectionIndex = win.preferencesSheet.sections.findIndex(section => section.id === id)
+            win.preferencesSheet.jumpTo(id)
             open()
         }
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
@@ -6810,6 +6811,8 @@ ApplicationWindow {
             source: "qrc:/PreferencesSheet.qml"
             onLoaded: {
                 const sheet = win.preferencesSheet
+                sheet.glyphFont = Qt.binding(() => mediaGlyphFont.name)
+                sheet.glyphReset = win.glyphReset
                 sheet.backendRef = backend
                 sheet.themeObj = Qt.binding(() => theme)
                 sheet.languageKey = Qt.binding(() => translator.language)

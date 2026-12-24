@@ -854,7 +854,7 @@ private slots:
         QVERIFY(!loader->property("item").value<QObject *>());
         QVERIFY(!named(ui.root, "preferencesSheet"));
 
-        // Ctrl+, opens it with the sections focused, on Storage.
+        // Ctrl+, opens it with the sections focused, on Library.
         pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
         QTRY_VERIFY(dialog->property("opened").toBool());
         auto *sheet = named(ui.root, "preferencesSheet");
@@ -867,20 +867,28 @@ private slots:
         auto *settings = named(ui.root, "preferencesSettings");
         QCOMPARE(sections->mapToScene(QPointF()).x() > settings->mapToScene(QPointF()).x(), rtl);
 
-        // Every setting in the schema has a row in exactly one section.
-        const QVariant sectionList = sheet->property("sections");
-        const int sectionCount = int((sectionList.canConvert<QJSValue>() ? sectionList.value<QJSValue>().toVariant()
-                                                                         : sectionList).toList().size());
-        QVERIFY(sectionCount >= 2);
+        // Every setting in the schema is on the one page, under its heading, in this order.
+        const QList<std::pair<QString, QStringList>> page = {
+            {"library", {"cache.limit_gb", "cache.prepare_previews", "icloud.writes"}},
+            {"viewing", {"grid.default_view", "viewer.videos_start_muted", "slideshow.interval_s", "drag.format"}},
+            {"search", {"search.index"}},
+        };
         QStringList shown;
-        for (int i = 0; i < sectionCount; ++i) {
-            QVERIFY(sheet->setProperty("sectionIndex", i));
-            settle(ui.window);
-            for (const auto &setting : chitra::config::schema()) {
-                auto *row = named(ui.root, "setting_" + setting.id);
-                QVERIFY2(row, qPrintable(setting.id));
-                if (row->isVisible())
-                    shown << setting.id;
+        qreal below = -1;
+        for (const auto &[section, ids] : page) {
+            auto *heading = named(ui.root, "preferencesHeading_" + section);
+            QVERIFY2(heading && heading->isVisible(), qPrintable(section));
+            QVERIFY2(heading->mapToItem(settings, QPointF()).y() > below, qPrintable(section));
+            below = heading->mapToItem(settings, QPointF()).y();
+            auto *headingIface = QAccessible::queryAccessibleInterface(heading);
+            QVERIFY(headingIface);
+            QCOMPARE(headingIface->role(), QAccessible::Heading);
+            for (const QString &id : ids) {
+                auto *row = named(ui.root, "setting_" + id);
+                QVERIFY2(row && row->isVisible(), qPrintable(id));
+                QVERIFY2(row->mapToItem(settings, QPointF()).y() > below, qPrintable(id));
+                below = row->mapToItem(settings, QPointF()).y();
+                shown << id;
             }
         }
         shown.sort();
@@ -889,41 +897,37 @@ private slots:
             schemaIds << setting.id;
         schemaIds.sort();
         QCOMPARE(shown, schemaIds);
-        QVERIFY(sheet->setProperty("sectionIndex", 0));
-        QVERIFY(ui.snapshot("preferences-storage"));
-        QVERIFY(sheet->setProperty("sectionIndex", 3));
-        settle(ui.window);
-        QVERIFY(named(ui.root, "settingToggle_viewer.videos_start_muted")->isVisible());
-        QVERIFY(ui.snapshot("preferences-viewer"));
-        QVERIFY(sheet->setProperty("sectionIndex", 0));
-        settle(ui.window);
+        QVERIFY(ui.snapshot("preferences-default"));
 
         // Slideshow (F1.18): the interval, 5 s by default, applies at once and saves.
-        QVERIFY(sheet->setProperty("sectionIndex", sectionCount - 1));
-        settle(ui.window);
         auto *interval = named(ui.root, "settingNumber_slideshow.interval_s");
         QVERIFY(interval && interval->isVisible());
         QVERIFY(!named(ui.root, "settingRestartNote_slideshow.interval_s")->isVisible());
         QCOMPARE(interval->property("value").toInt(), 5);
         QCOMPARE(ui.backend->slideshowIntervalMs(), 5000);
-        QVERIFY(ui.snapshot("preferences-slideshow"));
         QVERIFY(interval->setProperty("value", 8));
         QMetaObject::invokeMethod(interval, "valueModified");
         QTRY_COMPARE(ui.backend->slideshowIntervalMs(), 8000);
         QTRY_VERIFY(saved().contains("[slideshow]\ninterval_s = 8"));
-        QVERIFY(sheet->setProperty("sectionIndex", 0));
-        settle(ui.window);
 
-        // Down moves to iCloud; the arrow toward the settings enters them.
+        // Down moves to Viewing; the arrow toward the settings enters it.
         pressKey(ui.window, Qt::Key_Down);
         QTRY_COMPARE(sheet->property("sectionIndex").toInt(), 1);
-        settle(ui.window);
-        QVERIFY(named(ui.root, "setting_icloud.writes")->isVisible());
-        QVERIFY(!named(ui.root, "setting_cache.limit_gb")->isVisible());
-        QVERIFY(named(ui.root, "settingRestartNote_icloud.writes")->isVisible());
         pressKey(ui.window, rtl ? Qt::Key_Left : Qt::Key_Right);
+        QTRY_VERIFY(named(ui.root, "settingChoice_grid.default_view_days")->hasActiveFocus());
+        QVERIFY(ui.snapshot("preferences-viewing"));
+        // Up and in again, then Tab to the iCloud switch (the number is off while Auto is on).
+        sections->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Up);
+        QTRY_COMPARE(sheet->property("sectionIndex").toInt(), 0);
+        pressKey(ui.window, Qt::Key_Tab);
+        QTRY_VERIFY(named(ui.root, "settingAuto_cache.limit_gb")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Tab);
+        QTRY_VERIFY(named(ui.root, "settingToggle_cache.prepare_previews")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Tab);
         auto *writes = named(ui.root, "settingToggle_icloud.writes");
         QTRY_VERIFY(writes->hasActiveFocus());
+        QVERIFY(named(ui.root, "settingRestartNote_icloud.writes")->isVisible());
         // Space turns it off and saves it; again turns it on, which is the default, so the
         // line goes. The bare shortcuts stay off while the sheet is open (S would hide the sidebar).
         QVERIFY(writes->property("on").toBool());
@@ -938,17 +942,22 @@ private slots:
         QCOMPARE(settingValue("icloud.writes"), QVariant(true));
         QVERIFY(writes->hasActiveFocus()); // a change keeps the row and its focus
 
-        // Storage, by mouse: prepare_previews applies at the next start and says so; the
+        // Library, by mouse: prepare_previews applies at the next start and says so; the
         // cache limit applies at once.
         // A screen reader's press action selects a section, like a click.
-        auto *storageTab = QAccessible::queryAccessibleInterface(named(ui.root, "preferencesSection_storage"));
-        QVERIFY(storageTab && storageTab->actionInterface());
-        QCOMPARE(storageTab->role(), QAccessible::PageTab);
-        storageTab->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
-        QTRY_COMPARE(sheet->property("sectionIndex").toInt(), 0);
+        auto *list = QAccessible::queryAccessibleInterface(sections);
+        QVERIFY(list);
+        QCOMPARE(list->role(), QAccessible::List);
+        auto *viewingEntry = named(ui.root, "preferencesSection_viewing");
+        auto *viewingIface = QAccessible::queryAccessibleInterface(viewingEntry);
+        QVERIFY(viewingIface && viewingIface->actionInterface());
+        QCOMPARE(viewingIface->role(), QAccessible::ListItem);
+        QVERIFY(!viewingIface->state().selected);
+        viewingIface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+        QTRY_COMPARE(sheet->property("sectionIndex").toInt(), 1);
+        QVERIFY(viewingIface->state().selected);
         QVERIFY(sections->hasActiveFocus());
-        QVERIFY(sheet->setProperty("sectionIndex", 1));
-        click(ui.window, named(ui.root, "preferencesSection_storage"));
+        click(ui.window, named(ui.root, "preferencesSection_library"));
         QTRY_COMPARE(sheet->property("sectionIndex").toInt(), 0);
         QVERIFY(named(ui.root, "settingRestartNote_cache.prepare_previews")->isVisible());
         QVERIFY(!named(ui.root, "settingRestartNote_cache.limit_gb")->isVisible());
@@ -1048,6 +1057,221 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Q51: one scrolling page; the list jumps to a heading, follows the user's scrolling and
+    // the keyboard's focus, and keeps a chosen entry the page can't bring to the top.
+    void preferencesJumpList_data() {
+        preferencesSheet_data();
+    }
+
+    void preferencesJumpList() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()), language, light, seedMultiYearCatalog));
+        useDefaultWindowSize(ui.window);
+
+        // Opened at a section before the sheet was ever loaded, as the search notice does.
+        auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+        QVERIFY(dialog && QMetaObject::invokeMethod(dialog, "openSection", Q_ARG(QVariant, QStringLiteral("search"))));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        settle(ui.window);
+        auto *sheet = named(ui.root, "preferencesSheet");
+        auto *sections = named(ui.root, "preferencesSections");
+        auto *page = named(ui.root, "preferencesSettings");
+        QVERIFY(sheet && sections && page);
+        const auto marked = [&] { return sheet->property("sectionIndex").toInt(); };
+        const auto offset = [&] { return page->property("contentY").toReal(); };
+        const auto maximum = [&] { return page->property("contentHeight").toReal() - page->height(); };
+        const auto headingY = [&](const char *id) {
+            auto *heading = named(ui.root, QString("preferencesHeading_") + id);
+            return heading->mapToItem(page, QPointF()).y() + offset();
+        };
+        const auto control = [&](const char *name) { return named(ui.root, name); };
+        QVERIFY(maximum() > 0);
+        QTRY_COMPARE(marked(), 2);
+        QTRY_VERIFY(inViewport(control("preferencesHeading_search"), page));
+        QVERIFY(inViewport(control("settingChoice_search.index_auto"), page));
+
+        // The last section can't reach the top: Search stays marked though Viewing is there.
+        QTRY_COMPARE(offset(), maximum());
+        QVERIFY(headingY("search") - offset() > 40);
+
+        // A click brings a heading to the top.
+        click(ui.window, control("preferencesSection_library"));
+        QTRY_COMPARE(offset(), headingY("library"));
+        QCOMPARE(marked(), 0);
+        click(ui.window, control("preferencesSection_viewing"));
+        QTRY_COMPARE(offset(), headingY("viewing"));
+        QCOMPARE(marked(), 1);
+        click(ui.window, control("preferencesSection_search"));
+        QTRY_COMPARE(offset(), maximum());
+        QCOMPARE(marked(), 2);
+        // Using a setting with the mouse neither moves the page nor the mark.
+        auto *jpeg = control("settingChoice_drag.format_jpeg");
+        QVERIFY(inViewport(jpeg, page));
+        click(ui.window, jpeg);
+        QTRY_VERIFY(jpeg->property("chosen").toBool());
+        settle(ui.window);
+        QCOMPARE(offset(), maximum());
+        QCOMPARE(marked(), 2);
+        QVERIFY(ui.snapshot("preferences-end"));
+
+        // The list follows the wheel, to the top and to the end.
+        const auto spin = [&](int delta) {
+            for (int i = 0; i < 12; ++i)
+                wheel(ui.window, page, delta);
+        };
+        spin(120);
+        QTRY_COMPARE(offset(), 0.0);
+        QTRY_COMPARE(marked(), 0);
+        spin(-120);
+        QTRY_COMPARE(offset(), maximum());
+        QTRY_COMPARE(marked(), 2);
+        spin(120);
+        QTRY_COMPARE(marked(), 0);
+        QTRY_COMPARE(offset(), 0.0);
+
+        // And the scroll bar, dragged until Viewing is at the top: after a jump too.
+        click(ui.window, control("preferencesSection_library"));
+        QTRY_COMPARE(marked(), 0);
+        auto *bar = control("preferencesScrollBar");
+        QVERIFY(bar && bar->isVisible());
+        const qreal travel = (headingY("viewing") + 4) * bar->height() / page->property("contentHeight").toReal();
+        const QPoint from = bar->mapToScene(QPointF(bar->width() / 2, 20)).toPoint();
+        const QPoint to = from + QPoint(0, qCeil(travel));
+        QTest::mouseMove(ui.window, from);
+        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, from);
+        QTest::mouseMove(ui.window, to);
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, to);
+        QTRY_VERIFY(qAbs(offset() - headingY("viewing")) < 12);
+        QCOMPARE(marked(), 1);
+
+        // Up and Down in the list move the mark and the page.
+        click(ui.window, control("preferencesSection_library"));
+        QVERIFY(sections->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Down);
+        QTRY_COMPARE(offset(), headingY("viewing"));
+        QCOMPARE(marked(), 1);
+        pressKey(ui.window, Qt::Key_Down);
+        QTRY_COMPARE(offset(), maximum());
+        QCOMPARE(marked(), 2);
+        pressKey(ui.window, Qt::Key_Down); // the end: stays
+        QCOMPARE(marked(), 2);
+        pressKey(ui.window, Qt::Key_Up);
+        pressKey(ui.window, Qt::Key_Up);
+        QTRY_COMPARE(offset(), headingY("library"));
+        QCOMPARE(marked(), 0);
+
+        // Tab from one section's last setting into the next marks it and brings it into view.
+        auto *writes = control("settingToggle_icloud.writes");
+        writes->forceActiveFocus(Qt::TabFocusReason);
+        QCOMPARE(marked(), 0);
+        pressKey(ui.window, Qt::Key_Tab);
+        auto *years = control("settingChoice_grid.default_view_years");
+        QTRY_VERIFY(years->hasActiveFocus());
+        QCOMPARE(marked(), 1);
+        QVERIFY(inViewport(years, page));
+        auto *search = control("settingChoice_search.index_auto");
+        for (int i = 0; i < 20 && !search->hasActiveFocus(); ++i)
+            pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(search->hasActiveFocus());
+        QCOMPARE(marked(), 2);
+        QVERIFY(inViewport(search, page));
+        // With the page at its end and another section marked from the keyboard, a wheel turn that
+        // can't move the page still hands the mark back to what the page shows.
+        QCOMPARE(offset(), maximum());
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTRY_COMPARE(marked(), 1);
+        QCOMPARE(offset(), maximum());
+        wheel(ui.window, page, -120);
+        QTRY_COMPARE(marked(), 2);
+        // And back up with Shift+Tab: a section's first setting brings its heading along.
+        auto *autoBox = control("settingAuto_cache.limit_gb");
+        for (int i = 0; i < 20 && !autoBox->hasActiveFocus(); ++i)
+            pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QVERIFY(autoBox->hasActiveFocus());
+        QCOMPARE(marked(), 0);
+        QTRY_VERIFY(inViewport(control("preferencesHeading_library"), page));
+
+        // The smallest window: a chosen heading stays in place through the new layout.
+        click(ui.window, control("preferencesSection_viewing"));
+        ui.window->resize(720, 480);
+        QTRY_COMPARE(ui.window->contentItem()->size(), QSizeF(720, 480));
+        QTRY_COMPARE(offset(), headingY("viewing"));
+        QCOMPARE(marked(), 1);
+        QVERIFY(ui.snapshot("preferences-smallest"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Q51: a changed setting offers an arrow beside its title that puts the default back.
+    void preferencesResetArrow_data() {
+        preferencesSheet_data();
+    }
+
+    void preferencesResetArrow() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        const bool rtl = language == "ar";
+        const QByteArray savedEnv = qgetenv("CHITRA_VIDEOS_START_MUTED");
+        qunsetenv("CHITRA_VIDEOS_START_MUTED");
+        const auto restoreEnv = qScopeGuard([&] {
+            if (!savedEnv.isNull())
+                qputenv("CHITRA_VIDEOS_START_MUTED", savedEnv);
+        });
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()), language, light, seedMultiYearCatalog));
+        pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+        auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+        QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+        click(ui.window, named(ui.root, "preferencesSection_viewing"));
+        settle(ui.window);
+        auto *row = named(ui.root, "setting_viewer.videos_start_muted");
+        auto *toggle = named(ui.root, "settingToggle_viewer.videos_start_muted");
+        auto *arrow = named(ui.root, "settingReset_viewer.videos_start_muted");
+        QVERIFY(row && toggle && arrow);
+        const QString title = QCoreApplication::translate("PreferencesSheet", "Start videos muted");
+        auto *label = findItem(row, [&](QQuickItem *item) { return item->property("text").toString() == title; });
+        QVERIFY(label);
+        QVERIFY(!arrow->isVisible());
+        const QPointF place = toggle->mapToScene({});
+
+        click(ui.window, toggle);
+        QTRY_VERIFY(toggle->property("on").toBool());
+        QTRY_VERIFY(arrow->isVisible());
+        settle(ui.window);
+        QCOMPARE(toggle->mapToScene({}), place);
+        // Right after the title, before the control; mirrored in RTL.
+        const QRectF titleRect = label->mapRectToScene(label->boundingRect());
+        const QRectF arrowRect = arrow->mapRectToScene(arrow->boundingRect());
+        const qreal gap = rtl ? titleRect.left() - arrowRect.right() : arrowRect.left() - titleRect.right();
+        QVERIFY2(gap >= 0 && gap <= 8, qPrintable(QString::number(gap)));
+        QCOMPARE(arrowRect.center().x() < toggle->mapToScene({}).x(), !rtl);
+        QVERIFY(ui.snapshot("preferences-arrow"));
+
+        click(ui.window, arrow);
+        QTRY_VERIFY(!toggle->property("on").toBool());
+        QTRY_VERIFY(!arrow->isVisible());
+        for (const auto key : {Qt::Key_Return, Qt::Key_Space}) {
+            click(ui.window, toggle);
+            QTRY_VERIFY(arrow->isVisible());
+            arrow->forceActiveFocus(Qt::TabFocusReason);
+            pressKey(ui.window, key);
+            QTRY_VERIFY(!toggle->property("on").toBool());
+            QTRY_VERIFY(!arrow->isVisible());
+            QVERIFY(toggle->hasActiveFocus());
+        }
+        QVERIFY(dialog->property("opened").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // #283: a choice setting is a group of options: the one in force is marked, Left and Right
     // (mirrored in RTL) move the choice and the focus, Reset puts the default back, and the
     // environment locks it.
@@ -1085,14 +1309,15 @@ private slots:
         QTRY_VERIFY(dialog && dialog->property("opened").toBool());
         auto *sheet = named(ui.root, "preferencesSheet");
         QVERIFY(sheet);
-        QVERIFY(sheet->setProperty("sectionIndex", 2)); // Sharing
+        click(ui.window, named(ui.root, "preferencesSection_viewing"));
         settle(ui.window);
         auto *autoOption = named(ui.root, "settingChoice_drag.format_auto");
         auto *jpegOption = named(ui.root, "settingChoice_drag.format_jpeg");
         auto *originalOption = named(ui.root, "settingChoice_drag.format_original");
         auto *reset = named(ui.root, "settingReset_drag.format");
         QVERIFY(autoOption && jpegOption && originalOption && reset);
-        QVERIFY(autoOption->isVisible() && jpegOption->isVisible() && originalOption->isVisible());
+        auto *page = named(ui.root, "preferencesSettings");
+        QVERIFY(inViewport(autoOption, page) && inViewport(jpegOption, page) && inViewport(originalOption, page));
         QVERIFY(autoOption->property("chosen").toBool());
         QVERIFY(!reset->isVisible());
         QVERIFY(!named(ui.root, "settingRestartNote_drag.format")->isVisible()); // applies at once
@@ -1153,7 +1378,8 @@ private slots:
         auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
         QTRY_VERIFY(dialog && dialog->property("opened").toBool());
         auto *sheet = named(ui.root, "preferencesSheet");
-        QVERIFY(sheet && sheet->setProperty("sectionIndex", 2));
+        QVERIFY(sheet);
+        click(ui.window, named(ui.root, "preferencesSection_viewing"));
         settle(ui.window);
         auto *jpegOption = named(ui.root, "settingChoice_drag.format_jpeg");
         auto *originalOption = named(ui.root, "settingChoice_drag.format_original");
@@ -1196,7 +1422,8 @@ private slots:
         auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
         QTRY_VERIFY(dialog && dialog->property("opened").toBool());
         auto *sheet = named(ui.root, "preferencesSheet");
-        QVERIFY(sheet && sheet->setProperty("sectionIndex", 4)); // View
+        QVERIFY(sheet);
+        click(ui.window, named(ui.root, "preferencesSection_viewing"));
         settle(ui.window);
         auto *years = named(ui.root, "settingChoice_grid.default_view_years");
         auto *days = named(ui.root, "settingChoice_grid.default_view_days");
@@ -1217,7 +1444,7 @@ private slots:
         click(ui.window, years);
         QTRY_COMPARE(saved(), QByteArray("[grid]\ndefault_view = \"years\"\n"));
         settle(ui.window);
-        QVERIFY(reset->isVisible() && named(ui.root, "preferencesResetSection")->isVisible());
+        QVERIFY(reset->isVisible());
         QCOMPARE(years->mapToScene({}), place); // the next click finds it where it was
         QVERIFY(years->property("chosen").toBool());
         QCOMPARE(ui.backend->gridGranularity(), QString("days")); // applies at the next start
@@ -1227,8 +1454,7 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // #279: a reset for each setting away from its default and for its section, by keyboard
-    // and mouse, removing the lines and keeping the rest of config.toml; none for a setting
+    // #279: a reset for each setting away from its default, by keyboard and mouse, removing the lines and keeping the rest of config.toml; none for a setting
     // the environment sets. "Open config file" creates a missing file from defaultsText()
     // and hands it to the opener (a stub here), and says so when that fails.
     void preferencesResetAndOpenConfig_data() {
@@ -1272,13 +1498,11 @@ private slots:
         settle(ui.window);
         auto *resetLimit = named(ui.root, "settingReset_cache.limit_gb");
         auto *resetPreviews = named(ui.root, "settingReset_cache.prepare_previews");
-        auto *resetSection = named(ui.root, "preferencesResetSection");
         auto *previews = named(ui.root, "settingToggle_cache.prepare_previews");
         auto *autoBox = named(ui.root, "settingAuto_cache.limit_gb");
-        QVERIFY(resetLimit && resetPreviews && resetSection && previews && autoBox);
+        QVERIFY(resetLimit && resetPreviews && previews && autoBox);
         QTRY_VERIFY(resetLimit->isVisible());
         QVERIFY(resetPreviews->isVisible());
-        QVERIFY(resetSection->isVisible());
         // Between the title and the control, mirrored in RTL.
         QCOMPARE(resetPreviews->mapToScene(QPointF()).x() < previews->mapToScene(QPointF()).x(), !rtl);
         auto *resetIface = QAccessible::queryAccessibleInterface(resetPreviews);
@@ -1307,32 +1531,26 @@ private slots:
         QTRY_VERIFY(autoBox->property("on").toBool());
         QTRY_COMPARE(saved(), QByteArray("# mine\n[cache]\n\n# writes\n[icloud]\nwrites = false\n"));
         QVERIFY(!resetLimit->isVisible());
-        QVERIFY(!resetSection->isVisible()); // nothing left to reset here
 
-        // The section's reset, by keyboard: first after the sections, Return resets them all
-        // and the focus goes to the first setting.
+        // Again by keyboard, with Return: the focus goes to the setting's control.
         click(ui.window, previews);
         click(ui.window, autoBox);
         QTRY_VERIFY(saved().contains("prepare_previews = false"));
         QTRY_VERIFY(saved().contains("limit_gb = "));
-        QTRY_VERIFY(resetSection->isVisible());
-        sections->forceActiveFocus(Qt::TabFocusReason);
-        pressKey(ui.window, Qt::Key_Tab);
-        QTRY_VERIFY(resetSection->hasActiveFocus());
+        QTRY_VERIFY(resetLimit->isVisible());
+        resetLimit->forceActiveFocus(Qt::TabFocusReason);
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_COMPARE(saved(), QByteArray("# mine\n[cache]\n\n# writes\n[icloud]\nwrites = false\n"));
         QTRY_COMPARE(ui.backend->cacheLimitGb(), 0);
-        QVERIFY(!resetSection->isVisible());
         QTRY_VERIFY(autoBox->hasActiveFocus());
+        resetPreviews->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Enter);
+        QTRY_VERIFY(previews->hasActiveFocus());
+        QTRY_COMPARE(saved(), QByteArray("# mine\n[cache]\n\n# writes\n[icloud]\nwrites = false\n"));
         QVERIFY(dialog->property("opened").toBool()); // Return didn't close the sheet
 
-        // iCloud: the environment sets writes, so neither it nor the section offers a reset.
-        click(ui.window, named(ui.root, "preferencesSection_icloud"));
-        QTRY_COMPARE(sheet->property("sectionIndex").toInt(), 1);
-        settle(ui.window);
+        // iCloud: the environment sets writes, so it offers no reset.
         QVERIFY(named(ui.root, "settingLockedNote_icloud.writes")->isVisible());
         QVERIFY(!named(ui.root, "settingReset_icloud.writes")->isVisible());
-        QVERIFY(!resetSection->isVisible());
 
         // Open config file, with none there: created from defaultsText(), then opened.
         QVERIFY(QFile::remove(configPath));

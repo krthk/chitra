@@ -1,9 +1,10 @@
 // Preferences (F0.4, owner decision Q31): the content of an in-window sheet, loaded by
 // Main.qml on first open, so it costs nothing until then. One control per setting in
-// config::schema() (backend.settings), grouped into sections; each change saves to
-// config.toml at once. A setting away from its default, and a section with one, offer a
-// reset, which removes the lines from config.toml (#279). Labels live here because qsTr
-// needs literal strings.
+// config::schema() (backend.settings), all on one scrolling page under a heading per
+// section, with a list that jumps to them and follows the scrolling (Q51). Each change
+// saves to config.toml at once. A setting away from its default offers a reset, which
+// removes its line from config.toml (#279). Labels live here because qsTr needs literal
+// strings.
 
 pragma ComponentBehavior: Bound
 
@@ -19,6 +20,8 @@ Item {
     property var themeObj: null
     property string languageKey: "en"
     property bool rightToLeft: false
+    property string glyphFont: ""
+    property string glyphReset: ""
 
     signal closeRequested()
 
@@ -28,15 +31,15 @@ Item {
     readonly property color accent: themeObj ? themeObj.accent : "#4DA3FF"
     readonly property int cornerRadius: themeObj ? themeObj.radius : 8
 
-    // How each setting is shown. A setting the schema gains needs an entry here; a test
-    // checks every one has its control.
+    // How each setting is shown, in page order. A setting the schema gains needs an entry
+    // here; a test checks every one has its control.
     readonly property var presentation: {
         const _lang = root.languageKey
         return {
             "cache.limit_gb": {
-                section: "storage",
+                section: "library",
                 title: qsTr("Cache limit"),
-                help: qsTr("Photos, videos and thumbnails kept on this computer. When the cache is full, the ones unused for longest are removed; iCloud keeps every original."),
+                help: qsTr("Photos kept here so they open fast. iCloud keeps every original."),
                 autoHint: qsTr("Auto keeps it to a tenth of the disk, less when the disk is nearly full."),
                 unit: qsTr("GB"),
                 from: 1,
@@ -45,24 +48,19 @@ Item {
                 startValue: () => Math.max(1, Math.round(root.backendRef ? root.backendRef.cacheLimitInForceGb : 1))
             },
             "cache.prepare_previews": {
-                section: "storage",
+                section: "library",
                 title: qsTr("Prepare previews in the background"),
-                help: qsTr("Downloads small previews of photos not on this computer yet, so they show sooner.")
+                help: qsTr("Small previews download ahead, so photos show sooner.")
             },
             "icloud.writes": {
-                section: "icloud",
+                section: "library",
                 title: qsTr("Allow changes to iCloud"),
-                help: qsTr("Favorite photos, move them to Recently Deleted and add new ones.")
-            },
-            "viewer.videos_start_muted": {
-                section: "viewer",
-                title: qsTr("Start videos muted"),
-                help: qsTr("Videos and Live Photos open without sound. If you mute or unmute in the viewer, that choice lasts until you quit.")
+                help: qsTr("Favorite, delete and add photos from Chitra.")
             },
             "grid.default_view": {
-                section: "view",
-                title: qsTr("Grid view at startup"),
-                help: qsTr("The view Chitra opens in. Keys 1-4 switch views afterwards without changing this."),
+                section: "viewing",
+                title: qsTr("Open in"),
+                help: qsTr("The view Chitra starts in."),
                 choiceLabels: {
                     "years": qsTr("Years"),
                     "months": qsTr("Months"),
@@ -70,52 +68,56 @@ Item {
                     "all": qsTr("All Photos")
                 }
             },
-            "search.index": {
-                section: "search",
-                title: qsTr("Getting search ready"),
-                help: qsTr("So that you can find photos by what is in them, Chitra looks at each one once, on this computer. Nothing leaves it. Automatic does that by itself while Chitra is open. First it downloads the software, about %1, and with an NVIDIA graphics card up to %2 more. Then it downloads photos from iCloud that aren’t here: small copies to find faces in, about %3 each, and larger ones to read text in, a few MB each.")
-                    .arg(sized(1.2e9)).arg(sized(2.4e9)).arg(sized(1e5)), // indexworker.h has the sizes
-                choiceLabels: {
-                    "auto": qsTr("Automatic"),
-                    "local": qsTr("Automatic, without downloading photos"),
-                    "manual": qsTr("Only when I start it")
-                }
+            "viewer.videos_start_muted": {
+                section: "viewing",
+                title: qsTr("Start videos muted"),
+                help: qsTr("Videos and Live Photos open without sound.")
             },
             "slideshow.interval_s": {
-                section: "slideshow",
-                title: qsTr("Time per photo"),
-                help: qsTr("How long each photo stays on screen in a slideshow (Shift+S)."),
+                section: "viewing",
+                title: qsTr("Slideshow"),
+                help: qsTr("How long each photo stays on screen."),
                 unit: qsTr("seconds")
             },
             "drag.format": {
-                section: "sharing",
-                title: qsTr("File handed over when dragging a photo out"),
-                help: qsTr("Automatic gives other apps the original when browsers and chat apps accept it (JPEG, PNG, GIF, WebP), else iCloud's JPEG version. JPEG always hands over iCloud's JPEG version, with your edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name. Original always hands over the original file, without edits. Videos are always handed over as they are."),
+                section: "viewing",
+                title: qsTr("Dragging a photo out hands over"),
+                help: qsTr("Automatic picks what the other app accepts."),
                 choiceLabels: {
                     "auto": qsTr("Automatic"),
                     "jpeg": qsTr("JPEG"),
                     "original": qsTr("Original")
                 }
+            },
+            "search.index": {
+                section: "search",
+                title: qsTr("Get search ready"),
+                help: qsTr("Chitra looks at each photo once, on this computer. Nothing leaves it."),
+                choiceLabels: {
+                    "auto": qsTr("Automatic"),
+                    "local": qsTr("Automatic, without downloading photos"),
+                    "manual": qsTr("Only when I start it")
+                }
             }
         }
     }
-    function sized(bytes: real): string {
-        return Qt.locale().formattedDataSize(bytes, bytes < 1e9 ? 0 : 1, Locale.DataSizeSIFormat)
-    }
+    // The list's entries and the page's headings.
     readonly property var sections: {
         const _lang = root.languageKey
         return [
-            { id: "storage", title: qsTr("Storage") },
-            { id: "icloud", title: qsTr("iCloud") },
-            { id: "sharing", title: qsTr("Sharing") },
-            { id: "viewer", title: qsTr("Viewer") },
-            { id: "view", title: qsTr("View") },
-            { id: "search", title: qsTr("Search") },
-            { id: "slideshow", title: qsTr("Slideshow") }
+            { id: "library", title: qsTr("Library"), heading: qsTr("Library on this computer") },
+            { id: "viewing", title: qsTr("Viewing"), heading: qsTr("Viewing") },
+            { id: "search", title: qsTr("Search"), heading: qsTr("Search") }
         ]
     }
+    readonly property var sectionIds: ["library", "viewing", "search"]
+    // The list's marked entry.
     property int sectionIndex: 0
-    readonly property string currentSection: sections[sectionIndex].id
+    // The entry chosen in the list, whose heading stays at the top through layout changes
+    // until the user scrolls or moves to a setting; -1 then.
+    property int jumpTarget: -1
+    // Whether the marked entry follows the page: from the user's scroll until a jump.
+    property bool following: false
 
     // The schema's ids never change while the app runs, so the rows are made once and keep
     // their focus when a value changes; values come from `current`.
@@ -126,7 +128,14 @@ Item {
             map[setting.id] = setting
         return map
     }
-    onBackendRefChanged: schemaIds = (backendRef ? backendRef.settings : []).map(setting => setting.id)
+    property var rowIds: ({}) // section id -> its settings, in page order
+    onBackendRefChanged: {
+        const known = (backendRef ? backendRef.settings : []).map(setting => setting.id)
+        const rows = {}
+        for (const section of sectionIds)
+            rows[section] = Object.keys(presentation).filter(id => presentation[id].section === section && known.includes(id))
+        rowIds = rows
+    }
 
     // Whether a setting is at its default. Without a default (Auto), unset or not a positive
     // number is Auto.
@@ -135,18 +144,80 @@ Item {
             return !(setting.value > 0)
         return setting.value === setting.defaultValue
     }
-    // Settings of the shown section that a reset can change: not set by the environment.
-    readonly property var sectionResettable: schemaIds.filter(id => {
-        const setting = current[id]
-        return (presentation[id] || {}).section === currentSection && !!setting && !setting.lockedBy
-    })
-    readonly property bool sectionAtDefault: sectionResettable.every(id => atDefault(current[id]))
 
-    function resetSection() {
-        const ids = root.sectionResettable
-        root.focusFirstSetting() // the button goes once nothing is left to reset
-        for (const id of ids)
-            root.backendRef.setSetting(id, null) // also removes lines that hold the default
+    // Where a section starts on the page: its heading, under the hairline above it.
+    function headingY(index: int): real {
+        const section = sectionRepeater.itemAt(index) as SectionColumn
+        return section ? section.y + section.headingOffset : 0
+    }
+    function maximumY(): real {
+        return Math.max(0, settingsScroll.contentHeight - settingsScroll.height)
+    }
+    function scrollPage(y: real) {
+        pageWheel.stop()
+        settingsScroll.cancelFlick()
+        settingsScroll.contentY = Math.max(0, Math.min(maximumY(), y))
+    }
+    function chooseSection(index: int) {
+        following = false
+        jumpTarget = index
+        sectionIndex = index
+        scrollPage(headingY(index))
+    }
+    function jumpTo(id: string) {
+        chooseSection(sectionIds.indexOf(id))
+    }
+    function userScrolled() {
+        jumpTarget = -1
+        following = true
+        follow() // now, too: at the page's end a wheel turn moves nothing
+    }
+    // Marks the section at the top of the viewport, and the last one at the page's end.
+    function follow() {
+        const max = maximumY()
+        if (max <= 0)
+            return
+        let index = 0
+        for (let i = 1; i < sections.length; ++i) {
+            if (settingsScroll.contentY >= max - 1 || headingY(i) <= settingsScroll.contentY + settingsCol.spacing)
+                index = i
+        }
+        sectionIndex = index
+    }
+    function relayout() {
+        if (jumpTarget >= 0)
+            scrollPage(headingY(jumpTarget))
+        else if (following)
+            follow()
+    }
+
+    // Focus that moves into a setting marks its section and brings it into view. Not for a
+    // click: the page must not move under a pressed mouse button.
+    readonly property var focusedItem: Window.activeFocusItem
+    onFocusedItemChanged: {
+        let control = null
+        for (let item = focusedItem; item; item = item.parent) {
+            if (!control && item.focusReason !== undefined)
+                control = item
+            if (item.isSettingRow === true) {
+                revealRow(item, !!control && control.focusReason === Qt.MouseFocusReason)
+                return
+            }
+        }
+    }
+    function revealRow(row: var, byMouse: bool) {
+        jumpTarget = -1
+        if (byMouse)
+            return
+        following = false
+        sectionIndex = sectionIds.indexOf(row.sectionId)
+        // A section's first setting brings its heading along.
+        const top = row.first ? headingY(sectionIndex) : row.mapToItem(settingsCol, 0, 0).y
+        const bottom = row.mapToItem(settingsCol, 0, row.height).y
+        if (top < settingsScroll.contentY)
+            scrollPage(top)
+        else if (bottom > settingsScroll.contentY + settingsScroll.height)
+            scrollPage(bottom - settingsScroll.height)
     }
 
     // Why "Open config file" failed, until it is tried again or the sheet closes.
@@ -266,6 +337,42 @@ Item {
         }
     }
 
+    // Puts a changed setting back to its default.
+    component ResetArrow: AbstractButton {
+        id: arrow
+        focusPolicy: Qt.StrongFocus
+        hoverEnabled: true
+        implicitWidth: 22
+        implicitHeight: 22
+        Accessible.role: Accessible.Button
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
+        ToolTip.visible: hovered
+        ToolTip.delay: 400
+        ToolTip.text: qsTr("Reset")
+        background: Rectangle {
+            radius: Math.min(6, root.cornerRadius)
+            color: arrow.down || arrow.hovered ? root.line : "transparent"
+            border.width: arrow.activeFocus ? 1 : 0
+            border.color: root.accent
+        }
+        contentItem: Text {
+            text: root.glyphReset
+            font.family: root.glyphFont
+            font.pixelSize: 13
+            color: arrow.hovered || arrow.activeFocus ? root.fg : root.muted
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            Accessible.ignored: true
+        }
+    }
+
+    // One section of the page, as the jumps and focusFirstSetting() see it.
+    component SectionColumn: ColumnLayout {
+        property real headingOffset: 0
+        property Repeater rows: null
+    }
+
     component Hint: Label {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
@@ -290,16 +397,18 @@ Item {
                 Layout.fillHeight: true
                 model: root.sections
                 currentIndex: root.sectionIndex
-                keyNavigationEnabled: true
+                keyNavigationEnabled: false
                 interactive: false
                 spacing: 2
                 focus: true
                 activeFocusOnTab: true
-                Accessible.role: Accessible.PageTabList
+                Accessible.role: Accessible.List
                 Accessible.name: qsTr("Sections")
-                onCurrentIndexChanged: root.sectionIndex = currentIndex
-                Keys.onRightPressed: event => { if (root.rightToLeft) event.accepted = false; else root.focusFirstSetting() }
-                Keys.onLeftPressed: event => { if (!root.rightToLeft) event.accepted = false; else root.focusFirstSetting() }
+                Keys.onUpPressed: root.chooseSection(Math.max(0, root.sectionIndex - 1))
+                Keys.onDownPressed: root.chooseSection(Math.min(count - 1, root.sectionIndex + 1))
+                Keys.onTabPressed: event => event.accepted = root.focusFirstSetting(Qt.TabFocusReason)
+                Keys.onRightPressed: event => { if (root.rightToLeft) event.accepted = false; else root.focusFirstSetting(Qt.TabFocusReason) }
+                Keys.onLeftPressed: event => { if (!root.rightToLeft) event.accepted = false; else root.focusFirstSetting(Qt.TabFocusReason) }
 
                 delegate: Rectangle {
                     id: sectionRow
@@ -313,14 +422,15 @@ Item {
                     color: isCurrent ? root.line : "transparent"
                     border.width: isCurrent && sectionList.activeFocus ? 1 : 0
                     border.color: root.accent
-                    Accessible.role: Accessible.PageTab
+                    Accessible.role: Accessible.ListItem
                     Accessible.name: modelData.title
+                    Accessible.selectable: true
                     Accessible.selected: isCurrent
                     Accessible.onPressAction: select()
 
                     function select() {
-                        root.sectionIndex = sectionRow.index
                         sectionList.forceActiveFocus()
+                        root.chooseSection(sectionRow.index)
                     }
 
                     Label {
@@ -350,243 +460,298 @@ Item {
             Flickable {
                 id: settingsScroll
                 objectName: "preferencesSettings"
+                // Room for the scroll bar beside the controls.
+                readonly property int gutter: 24
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 contentWidth: width
                 contentHeight: settingsCol.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
+                onContentHeightChanged: root.relayout()
+                onHeightChanged: root.relayout()
+                onContentYChanged: if (root.following) root.follow()
+                onDragStarted: root.userScrolled()
+                ScrollBar.vertical: ScrollBar {
+                    objectName: "preferencesScrollBar"
+                    policy: settingsScroll.contentHeight > settingsScroll.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                    onPressedChanged: if (pressed) root.userScrolled()
+                }
 
                 WheelScroller {
+                    id: pageWheel
                     objectName: "preferencesWheelScroller"
                     flickable: settingsScroll
+                    onUserScroll: root.userScrolled()
                 }
 
                 ColumnLayout {
                     id: settingsCol
-                    width: settingsScroll.width
+                    x: root.rightToLeft ? settingsScroll.gutter : 0
+                    width: settingsScroll.width - settingsScroll.gutter
                     spacing: 18
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Layout.minimumHeight: 26 // the button's: it comes and goes
-                        spacing: 10
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: root.sections[root.sectionIndex].title
-                            font.pixelSize: 16
-                            font.bold: true
-                            color: root.fg
-                        }
-                        SheetButton {
-                            objectName: "preferencesResetSection"
-                            visible: !root.sectionAtDefault
-                            implicitHeight: 26
-                            font.pixelSize: 12
-                            text: qsTr("Reset all")
-                            Accessible.name: qsTr("Reset all %1 settings to their defaults").arg(root.sections[root.sectionIndex].title)
-                            onClicked: root.resetSection()
-                        }
-                    }
-
                     Repeater {
-                        id: settingRows
-                        model: root.schemaIds
+                        id: sectionRepeater
+                        model: root.sectionIds
 
-                        delegate: ColumnLayout {
-                            id: row
+                        delegate: SectionColumn {
+                            id: section
                             required property string modelData
-                            readonly property var shown: root.presentation[modelData] || ({ section: "", title: modelData, help: "" })
-                            readonly property var setting: root.current[modelData] || ({})
-                            readonly property bool locked: !!setting.lockedBy
-                            // Unset, or not a positive number (limit_gb = 0), means Auto.
-                            readonly property bool isAuto: setting.type === "number" && setting.defaultValue === undefined
-                                                           && !(setting.value > 0)
-                            objectName: "setting_" + modelData
-                            visible: shown.section === root.currentSection
+                            required property int index
+                            headingOffset: heading.y
+                            rows: settingRows
                             Layout.fillWidth: true
-                            spacing: 6
+                            spacing: 18
+                            onYChanged: root.relayout()
 
-                            function focusControl() {
-                                if (row.setting.type === "bool")
-                                    boolToggle.forceActiveFocus()
-                                else if (row.setting.type === "choice")
-                                    choiceRow.focusCurrent()
-                                else if (autoToggle.visible)
-                                    autoToggle.forceActiveFocus()
-                                else
-                                    numberBox.forceActiveFocus()
+                            Rectangle {
+                                visible: section.index > 0
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 1
+                                color: root.line
+                            }
+                            Label {
+                                id: heading
+                                objectName: "preferencesHeading_" + section.modelData
+                                Layout.fillWidth: true
+                                text: root.sections[section.index].heading
+                                font.pixelSize: 11
+                                font.bold: true
+                                font.capitalization: Font.AllUppercase
+                                color: root.muted
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                                Accessible.role: Accessible.Heading
+                                Accessible.name: text
                             }
 
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Layout.minimumHeight: 26 // as above
-                                spacing: 10
+                            Repeater {
+                                id: settingRows
+                                model: root.rowIds[section.modelData] || []
 
-                                Label {
+                                delegate: ColumnLayout {
+                                    id: row
+                                    required property string modelData
+                                    required property int index
+                                    readonly property bool isSettingRow: true
+                                    readonly property string sectionId: section.modelData
+                                    readonly property bool first: index === 0
+                                    readonly property var shown: root.presentation[modelData] || ({ section: "", title: modelData, help: "" })
+                                    readonly property var setting: root.current[modelData] || ({})
+                                    readonly property bool locked: !!setting.lockedBy
+                                    // Unset, or not a positive number (limit_gb = 0), means Auto.
+                                    readonly property bool isAuto: setting.type === "number" && setting.defaultValue === undefined
+                                                                   && !(setting.value > 0)
+                                    objectName: "setting_" + modelData
                                     Layout.fillWidth: true
-                                    text: row.shown.title
-                                    color: root.fg
-                                    font.pixelSize: 13
-                                    wrapMode: Text.Wrap
-                                    textFormat: Text.PlainText
-                                }
+                                    spacing: 6
 
-                                // Between the title and the control, so the control never moves.
-                                SheetButton {
-                                    objectName: "settingReset_" + row.modelData
-                                    visible: !row.locked && row.setting.id !== undefined && !root.atDefault(row.setting)
-                                    implicitHeight: 26
-                                    font.pixelSize: 12
-                                    text: qsTr("Reset")
-                                    Accessible.name: qsTr("Reset %1 to its default").arg(row.shown.title)
-                                    onClicked: {
-                                        // This button goes with the reset: the focus moves to the control, which
-                                        // for a choice is the option the reset will choose.
-                                        if (row.setting.type === "choice")
-                                            choiceRow.focusValue(row.setting.defaultValue)
+                                    function focusControl(reason: int) {
+                                        if (row.setting.type === "bool")
+                                            boolToggle.forceActiveFocus(reason)
+                                        else if (row.setting.type === "choice")
+                                            choiceRow.focusValue(row.setting.value, reason)
+                                        else if (autoToggle.visible)
+                                            autoToggle.forceActiveFocus(reason)
                                         else
-                                            row.focusControl()
-                                        root.backendRef.setSetting(row.modelData, null)
+                                            numberBox.forceActiveFocus(reason)
                                     }
-                                }
 
-                                Toggle {
-                                    id: boolToggle
-                                    objectName: "settingToggle_" + row.modelData
-                                    visible: row.setting.type === "bool"
-                                    enabled: !row.locked
-                                    on: row.setting.value === true
-                                    Accessible.name: row.shown.title
-                                    Accessible.description: row.shown.help
-                                    onClicked: root.backendRef.setSetting(row.modelData, !on)
-                                }
+                                    GridLayout {
+                                        Layout.fillWidth: true
+                                        // A choice sits beside its title when that leaves the text room.
+                                        columns: row.setting.type === "choice" && !choiceRow.beside ? 1 : 2
+                                        columnSpacing: 16
+                                        rowSpacing: 8
 
-                                // A number whose default is unset (Auto) gets an Auto switch.
-                                Label {
-                                    visible: autoToggle.visible
-                                    text: qsTr("Auto")
-                                    color: root.fg
-                                    font.pixelSize: 13
-                                }
-                                Toggle {
-                                    id: autoToggle
-                                    objectName: "settingAuto_" + row.modelData
-                                    visible: row.setting.type === "number" && row.setting.defaultValue === undefined
-                                    enabled: !row.locked
-                                    on: row.isAuto
-                                    Accessible.name: qsTr("Set %1 automatically").arg(row.shown.title)
-                                    onClicked: root.backendRef.setSetting(row.modelData, on ? row.shown.startValue() : null)
-                                }
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            Layout.preferredWidth: 0
+                                            spacing: 3
 
-                                SpinBox {
-                                    id: numberBox
-                                    objectName: "settingNumber_" + row.modelData
-                                    visible: row.setting.type === "number"
-                                    enabled: !row.locked && !row.isAuto
-                                    editable: true
-                                    from: row.shown.from !== undefined ? row.shown.from : Math.max(0, Math.ceil(row.setting.min || 0))
-                                    to: row.shown.to !== undefined ? row.shown.to : (row.setting.max || 100000)
-                                    Accessible.name: row.shown.unit ? qsTr("%1 in %2").arg(row.shown.title).arg(row.shown.unit) : row.shown.title
-                                    onValueModified: root.backendRef.setSetting(row.modelData, value)
-                                    // Follows the setting (an edit in config.toml, or Auto's own
-                                    // limit while Auto is on) without breaking under the user's edits.
-                                    function follow() {
-                                        const v = row.setting.value
-                                        const shownValue = (row.isAuto || v === undefined || v === null)
-                                                           ? (row.shown.startValue ? row.shown.startValue() : from) : Math.round(v)
-                                        if (value !== shownValue)
-                                            value = shownValue
-                                    }
-                                    Component.onCompleted: follow()
-                                    Connections {
-                                        target: root
-                                        function onCurrentChanged() { numberBox.follow() }
-                                    }
-                                    // Auto's limit in force is worked out after the setting
-                                    // changes, and arrives with cacheChanged.
-                                    Connections {
-                                        target: root.backendRef
-                                        enabled: row.isAuto
-                                        function onCacheChanged() { numberBox.follow() }
-                                    }
-                                }
-                                Label {
-                                    visible: numberBox.visible && !!row.shown.unit
-                                    text: row.shown.unit || ""
-                                    color: root.muted
-                                    font.pixelSize: 13
-                                }
-                            }
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Layout.minimumHeight: 22 // the arrow's: it comes and goes
+                                                spacing: 4
 
-                            // A choice's options in their own line, so long labels wrap, not clip.
-                            // Left and Right move through them in reading order (mirrored in RTL),
-                            // choosing as they go, like a radio group.
-                            Flow {
-                                id: choiceRow
-                                objectName: "settingChoice_" + row.modelData
-                                visible: row.setting.type === "choice"
-                                Layout.fillWidth: true
-                                spacing: 8
-                                Accessible.role: Accessible.Grouping
-                                Accessible.name: row.shown.title
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    Layout.maximumWidth: Math.ceil(implicitWidth)
+                                                    text: row.shown.title
+                                                    color: root.fg
+                                                    font.pixelSize: 13
+                                                    wrapMode: Text.Wrap
+                                                    textFormat: Text.PlainText
+                                                }
+                                                ResetArrow {
+                                                    objectName: "settingReset_" + row.modelData
+                                                    visible: !row.locked && row.setting.id !== undefined && !root.atDefault(row.setting)
+                                                    Accessible.name: qsTr("Reset %1 to its default").arg(row.shown.title)
+                                                    onClicked: {
+                                                        // This button goes with the reset: the focus moves to the control, which
+                                                        // for a choice is the option the reset will choose.
+                                                        if (row.setting.type === "choice")
+                                                            choiceRow.focusValue(row.setting.defaultValue, Qt.OtherFocusReason)
+                                                        else
+                                                            row.focusControl(Qt.OtherFocusReason)
+                                                        root.backendRef.setSetting(row.modelData, null)
+                                                    }
+                                                }
+                                                Item { Layout.fillWidth: true }
+                                            }
+                                            Hint {
+                                                text: row.shown.help
+                                                visible: text !== ""
+                                            }
+                                            Hint {
+                                                objectName: "settingAutoHint_" + row.modelData
+                                                visible: autoToggle.visible && row.isAuto && !!row.shown.autoHint
+                                                text: row.shown.autoHint || ""
+                                            }
+                                            Hint {
+                                                objectName: "settingRestartNote_" + row.modelData
+                                                visible: row.setting.live === false
+                                                text: qsTr("Takes effect the next time Chitra starts.")
+                                            }
+                                            Hint {
+                                                objectName: "settingLockedNote_" + row.modelData
+                                                visible: row.locked
+                                                text: qsTr("Set by %1 in the environment, so it can't be changed here.").arg(row.setting.lockedBy || "")
+                                            }
+                                        }
 
-                                // The option holding value, or the first.
-                                function focusValue(value: var) {
-                                    for (let i = 0; i < choiceOptions.count; ++i) {
-                                        if ((row.setting.choices || [])[i] === value) {
-                                            choiceOptions.itemAt(i).forceActiveFocus()
-                                            return
+                                        RowLayout {
+                                            visible: row.setting.type !== "choice"
+                                            spacing: 10
+
+                                            Toggle {
+                                                id: boolToggle
+                                                objectName: "settingToggle_" + row.modelData
+                                                visible: row.setting.type === "bool"
+                                                enabled: !row.locked
+                                                on: row.setting.value === true
+                                                Accessible.name: row.shown.title
+                                                Accessible.description: row.shown.help
+                                                onClicked: root.backendRef.setSetting(row.modelData, !on)
+                                            }
+
+                                            // A number whose default is unset (Auto) gets an Auto switch.
+                                            Label {
+                                                visible: autoToggle.visible
+                                                text: qsTr("Auto")
+                                                color: root.fg
+                                                font.pixelSize: 13
+                                            }
+                                            Toggle {
+                                                id: autoToggle
+                                                objectName: "settingAuto_" + row.modelData
+                                                visible: row.setting.type === "number" && row.setting.defaultValue === undefined
+                                                enabled: !row.locked
+                                                on: row.isAuto
+                                                Accessible.name: qsTr("Set %1 automatically").arg(row.shown.title)
+                                                onClicked: root.backendRef.setSetting(row.modelData, on ? row.shown.startValue() : null)
+                                            }
+
+                                            SpinBox {
+                                                id: numberBox
+                                                objectName: "settingNumber_" + row.modelData
+                                                visible: row.setting.type === "number"
+                                                enabled: !row.locked && !row.isAuto
+                                                editable: true
+                                                from: row.shown.from !== undefined ? row.shown.from : Math.max(0, Math.ceil(row.setting.min || 0))
+                                                to: row.shown.to !== undefined ? row.shown.to : (row.setting.max || 100000)
+                                                Accessible.name: row.shown.unit ? qsTr("%1 in %2").arg(row.shown.title).arg(row.shown.unit) : row.shown.title
+                                                onValueModified: root.backendRef.setSetting(row.modelData, value)
+                                                // Follows the setting (an edit in config.toml, or Auto's own
+                                                // limit while Auto is on) without breaking under the user's edits.
+                                                function follow() {
+                                                    const v = row.setting.value
+                                                    const shownValue = (row.isAuto || v === undefined || v === null)
+                                                                       ? (row.shown.startValue ? row.shown.startValue() : from) : Math.round(v)
+                                                    if (value !== shownValue)
+                                                        value = shownValue
+                                                }
+                                                Component.onCompleted: follow()
+                                                Connections {
+                                                    target: root
+                                                    function onCurrentChanged() { numberBox.follow() }
+                                                }
+                                                // Auto's limit in force is worked out after the setting
+                                                // changes, and arrives with cacheChanged.
+                                                Connections {
+                                                    target: root.backendRef
+                                                    enabled: row.isAuto
+                                                    function onCacheChanged() { numberBox.follow() }
+                                                }
+                                            }
+                                            Label {
+                                                visible: numberBox.visible && !!row.shown.unit
+                                                text: row.shown.unit || ""
+                                                color: root.muted
+                                                font.pixelSize: 13
+                                            }
+                                        }
+
+                                        // A choice's options in their own line, so long labels wrap, not clip.
+                                        // Left and Right move through them in reading order (mirrored in RTL),
+                                        // choosing as they go, like a radio group.
+                                        Flow {
+                                            id: choiceRow
+                                            objectName: "settingChoice_" + row.modelData
+                                            visible: row.setting.type === "choice"
+                                            readonly property real naturalWidth: {
+                                                let total = 0
+                                                for (let i = 0; i < choiceOptions.count; ++i) {
+                                                    const option = choiceOptions.itemAt(i)
+                                                    total += option ? Math.ceil(option.implicitWidth) + spacing : 0
+                                                }
+                                                return Math.max(0, total - spacing)
+                                            }
+                                            readonly property bool beside: row.width - naturalWidth >= 240
+                                            Layout.fillWidth: !beside
+                                            Layout.preferredWidth: naturalWidth
+                                            spacing: 8
+                                            Accessible.role: Accessible.Grouping
+                                            Accessible.name: row.shown.title
+
+                                            // The option holding value, or the first.
+                                            function focusValue(value: var, reason: int) {
+                                                for (let i = 0; i < choiceOptions.count; ++i) {
+                                                    if ((row.setting.choices || [])[i] === value) {
+                                                        choiceOptions.itemAt(i).forceActiveFocus(reason)
+                                                        return
+                                                    }
+                                                }
+                                                choiceOptions.itemAt(0).forceActiveFocus(reason)
+                                            }
+                                            function step(from: int, delta: int) {
+                                                const next = from + delta
+                                                if (next < 0 || next >= choiceOptions.count)
+                                                    return
+                                                const item = choiceOptions.itemAt(next) as ChoiceOption
+                                                item.forceActiveFocus()
+                                                item.clicked()
+                                            }
+
+                                            Repeater {
+                                                id: choiceOptions
+                                                model: row.setting.choices || []
+                                                delegate: ChoiceOption {
+                                                    required property string modelData
+                                                    required property int index
+                                                    objectName: "settingChoice_" + row.modelData + "_" + modelData
+                                                    text: (row.shown.choiceLabels || {})[modelData] || modelData
+                                                    chosen: row.setting.value === modelData
+                                                    enabled: !row.locked
+                                                    onClicked: root.backendRef.setSetting(row.modelData, modelData)
+                                                    Keys.onLeftPressed: choiceRow.step(index, root.rightToLeft ? 1 : -1)
+                                                    Keys.onRightPressed: choiceRow.step(index, root.rightToLeft ? -1 : 1)
+                                                }
+                                            }
                                         }
                                     }
-                                    choiceOptions.itemAt(0).forceActiveFocus()
                                 }
-                                function focusCurrent() { focusValue(row.setting.value) }
-                                function step(from: int, delta: int) {
-                                    const next = from + delta
-                                    if (next < 0 || next >= choiceOptions.count)
-                                        return
-                                    const item = choiceOptions.itemAt(next)
-                                    item.forceActiveFocus()
-                                    item.clicked()
-                                }
-
-                                Repeater {
-                                    id: choiceOptions
-                                    model: row.setting.choices || []
-                                    delegate: ChoiceOption {
-                                        required property string modelData
-                                        required property int index
-                                        objectName: "settingChoice_" + row.modelData + "_" + modelData
-                                        text: (row.shown.choiceLabels || {})[modelData] || modelData
-                                        chosen: row.setting.value === modelData
-                                        enabled: !row.locked
-                                        onClicked: root.backendRef.setSetting(row.modelData, modelData)
-                                        Keys.onLeftPressed: choiceRow.step(index, root.rightToLeft ? 1 : -1)
-                                        Keys.onRightPressed: choiceRow.step(index, root.rightToLeft ? -1 : 1)
-                                    }
-                                }
-                            }
-
-                            Hint {
-                                text: row.shown.help
-                                visible: text !== ""
-                            }
-                            Hint {
-                                objectName: "settingAutoHint_" + row.modelData
-                                visible: autoToggle.visible && row.isAuto && !!row.shown.autoHint
-                                text: row.shown.autoHint || ""
-                            }
-                            Hint {
-                                objectName: "settingRestartNote_" + row.modelData
-                                visible: row.setting.live === false
-                                text: qsTr("Takes effect the next time Chitra starts.")
-                            }
-                            Hint {
-                                objectName: "settingLockedNote_" + row.modelData
-                                visible: row.locked
-                                text: qsTr("Set by %1 in the environment, so it can't be changed here.").arg(row.setting.lockedBy || "")
                             }
                         }
                     }
@@ -622,17 +787,20 @@ Item {
         }
     }
 
-    function settingRow(i: int): var {
-        return settingRows.itemAt(i)
+    function settingRow(rows: Repeater, i: int): var {
+        return rows.itemAt(i)
     }
 
-    function focusFirstSetting() {
-        for (let i = 0; i < settingRows.count; ++i) {
-            const item = root.settingRow(i)
-            if (item && item.visible) {
-                item.focusControl()
-                return
+    // The marked section's first setting that can be changed.
+    function focusFirstSetting(reason: int): bool {
+        const section = sectionRepeater.itemAt(sectionIndex) as SectionColumn
+        for (let i = 0; section && i < section.rows.count; ++i) {
+            const row = root.settingRow(section.rows, i)
+            if (row && !row.locked) {
+                row.focusControl(reason)
+                return true
             }
         }
+        return false
     }
 }
