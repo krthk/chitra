@@ -6537,9 +6537,74 @@ private slots:
 
     // #467: the whole way, with the real `chitra index` in between: Stop reaches the worker, and so
     // does closing the app. Removing the library stops it too.
+    // What an index run that ends asks of a search meanwhile (runAgain) is about that search alone.
+    void backendSearchRunsAgainOnlyForItself() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 3, 2);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        SearchWorker worker(opts.dataDir);
+        worker.find({rows[1].id});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 6, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        const auto asked = [&](const char *text) {
+            const QString argument = QStringLiteral("--text=") + QLatin1String(text);
+            return int(worker.asked().filter(argument).size());
+        };
+        const auto again = [&] { connect(search, &chitra::SearchController::found, search, [&] { search->runAgain(); }, Qt::SingleShotConnection); };
+
+        // Found, and its photos being read: once more after that.
+        again();
+        search->run("first");
+        QTRY_COMPARE_WITH_TIMEOUT(asked("first"), 2, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!search->isRunning(), kWorkerMs);
+        QCOMPARE(backend.activeView(), QString("search"));
+
+        // Ended by the user: neither that one nor what was there before.
+        worker.hold(true);
+        search->run("second");
+        QTRY_COMPARE_WITH_TIMEOUT(asked("second"), 1, kWorkerMs);
+        search->runAgain();
+        search->cancel();
+        QCoreApplication::sendPostedEvents(search);
+        QVERIFY(!search->isRunning());
+        search->run("second");
+        QTRY_COMPARE_WITH_TIMEOUT(asked("second"), 2, kWorkerMs);
+        search->runAgain();
+        backend.setView("all");
+        QCoreApplication::sendPostedEvents(search);
+        QVERIFY(!search->isRunning());
+        QCOMPARE(asked("first"), 2);
+
+        // Shown, and before it runs again a newer one is started, or that is ended.
+        worker.hold(false);
+        chitra::SearchController alone({opts.dataDir, opts.cacheDir, false});
+        for (const bool ends : {false, true}) {
+            chitra::SearchResultPtr result;
+            connect(&alone, &chitra::SearchController::found, this, [&](const chitra::SearchResultPtr &found) { result = found; }, Qt::SingleShotConnection);
+            alone.run("third");
+            QTRY_VERIFY_WITH_TIMEOUT(result, kWorkerMs);
+            alone.runAgain();
+            alone.show(result);
+            worker.hold(true);
+            alone.run("newer");
+            if (ends)
+                alone.cancel();
+            QCoreApplication::sendPostedEvents(&alone);
+            QCOMPARE(alone.isRunning(), !ends);
+            if (!ends)
+                QTRY_COMPARE_WITH_TIMEOUT(asked("newer"), 1, kWorkerMs);
+            alone.cancel();
+            worker.hold(false);
+            QCOMPARE(asked("third"), ends ? 2 : 1);
+        }
+    }
+
     void indexJobStopsTheWorker_data() {
         QTest::addColumn<QString>("how");
-        for (const char *how : {"stop", "quit", "library removed"})
+        for (const char *how : {"stop", "quit", "quit, but it hangs", "library removed"})
             QTest::newRow(how) << how;
     }
 
@@ -6580,8 +6645,18 @@ private slots:
             QCOMPARE(job->statusText(), QString("Stopping…"));
             QTRY_VERIFY_WITH_TIMEOUT(!backend->isIndexRunning(), kWorkerMs);
             QCOMPARE(backend->noticeMessage(), QString("Stopped. What is done is kept."));
-        } else if (how == "quit") {
+        } else if (how.startsWith("quit")) {
+            const bool hangs = how != "quit";
+            worker.holdStop(hangs);
+            QFile pid(QDir(opts.dataDir).filePath("build-pid"));
+            QVERIFY(pid.open(QIODevice::ReadOnly));
+            QFile stat("/proc/" + QString::fromLatin1(pid.readAll()) + "/stat");
+            QVERIFY(stat.exists());
             backend.reset();
+            // Gone with the app, or on its way: a dead process waits for its parent to notice.
+            QVERIFY(!stat.open(QIODevice::ReadOnly) || stat.readAll().split(')').last().trimmed().startsWith('Z'));
+            QCOMPARE(worker.stopped(), hangs ? 0 : 1);
+            return;
         } else {
             backend->signOut(true);
             QTRY_VERIFY_WITH_TIMEOUT(!backend->isIndexRunning(), kWorkerMs);

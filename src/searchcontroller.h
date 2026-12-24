@@ -104,6 +104,7 @@ private:
     SearchResultPtr m_shown;
     bool m_running = false;
     bool m_again = false;
+    SearchResultPtr m_found; // told with found(), and not shown yet
     int m_generation = 0;
     IndexQuestion m_question;
     QThreadPool m_pool; // one thread

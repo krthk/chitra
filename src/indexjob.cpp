@@ -90,15 +90,16 @@ IndexJob::IndexJob(const IndexQuestion::Paths &paths, const QStringList &command
 
 IndexJob::~IndexJob() {
     m_pool.waitForDone();
-    const auto then = std::exchange(m_then, nullptr);
-    if (then && m_process) {
+    if (m_process) {
+        // Not left to itself: it could outlive the app, should it be stuck.
         m_process->disconnect(this);
+        if (!m_stopping)
+            m_process->terminate();
         if (!m_process->waitForFinished(kQuitMs))
             killAll(m_process);
         delete std::exchange(m_process, nullptr);
     }
-    abandon();
-    if (then)
+    if (const auto then = std::exchange(m_then, nullptr))
         then();
 }
 

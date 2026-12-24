@@ -850,7 +850,7 @@ the running app over D-Bus as a terminal would, and the app's sidecar downloads.
 2. Start, and nothing else, starts the child. Each of its lines moves the status text in the iCloud menu; there is no timer.
 3. Stop, quitting and removing the library send SIGTERM, which `chitra index` passes on. The worker keeps what it wrote.
    The sidecar is asked to remove the library only once the child is gone, and none starts before that is done: it would
-   make `index.db` anew. Quitting meanwhile waits for the child, 3 seconds at most, then kills it and its worker.
+   make `index.db` anew. Quitting, then or during any run, waits for the child, 3 seconds at most, then kills it and its worker; the window is gone by then.
 4. When it ends, a search that shows no photos runs again, one that is still running does once it has ended, and People on
    screen counts again.
 
