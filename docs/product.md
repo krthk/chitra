@@ -493,4 +493,49 @@ background daemon the non-goals rule out: nothing runs before someone asks for a
 they have it, nothing polls or syncs, and it only ever uses the sign-in the app saved. Signing
 in stays in the app.
 
+**Q45. What belongs in the grid's top bar (#494)?** ✅ **Decided (2026-12-23):** The
+"Quiet bar", chosen after a click-through web prototype of three bars (the others: one
+field that also runs commands, and no bar at all). At rest the bar holds the title,
+count and new-photos badge, the Years / Months / Days / All Photos control, a search
+field, and two icons: Info and Add (Q29's Import…).
+- **Refresh has no button.** Sync on window focus, `R` and *Check now* in the iCloud
+  menu remain.
+- **The search field takes the bar while it is in use.** Clicking it (or `/`) grows it
+  from the title to the icons, and the grouping control and new-photos badge step aside
+  until the search ends. This was the owner's own combination of the first two options.
+- **Actions on photos appear only while photos are selected.** A selection bar takes the
+  top bar's place, in the same row, so the photos don't move and nothing floats over
+  them. It offers what works on a selection today (Export, Info, clear); Favorite, Copy
+  and Delete join it when they work on more than one photo.
+
+**Q46. How does the sidebar make room for albums (#495)?** ✅ **Decided (2026-12-23):**
+"Tidy". Media Types and Utilities fold to one row each and open in place, and Chitra
+remembers which are open (app state, not library data). Album sorting moves onto the
+My Albums heading: the current order as text with a chevron, opening the same five
+choices as before. The Sources heading and its single row go while iCloud is the only
+source (local folders are parked). No row of Q28's set is removed. Not chosen: albums and
+media types as rows that open a grid of covers.
+
+**Q47. What do grid tiles show, and how does a mouse select (#496)?** ✅ **Decided
+(2026-12-23):**
+- **Badges only where they say something.** Duration on videos, LIVE on Live Photos,
+  the kind on the other special kinds, a small heart on favorites. A plain photo
+  carries nothing.
+- **A tick on hover, and Select day.** Hovering a tile shows a tick in its corner;
+  clicking it selects the photo without opening it. A day's heading offers to select
+  the day. While photos are selected, a plain click on another photo adds or removes it;
+  `Esc` or the selection bar's close button ends selecting. Keyboard selection is
+  unchanged.
+- **Day headings keep the item count.** The place in its stead waits for a cost check
+  at 300k photos.
+
+**Q48. What do the viewer's controls look like (#497)?** ✅ **Decided (2026-12-23):**
+Icons with tooltips and shortcuts: Back, then the place and date, then the heart, Copy,
+Export, Info and a More menu holding the rest of the photo's actions. The bar keeps its
+height and never covers the photo. Not chosen: dimming the bar while the pointer rests.
+
+**Q52. Does deleting ever skip the confirmation (#501)?** ✅ **Decided (2026-12-24):** Never.
+Every delete asks first, whether it is one photo in the viewer or a selection of any size.
+Not chosen: deleting up to 20 selected photos at once without asking.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

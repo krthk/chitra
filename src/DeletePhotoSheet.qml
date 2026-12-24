@@ -1,4 +1,4 @@
-// Confirms moving one photo or video to Recently Deleted, loaded by Main.qml on first open.
+// Confirms moving one photo or video, or a selection, to Recently Deleted, loaded by Main.qml on first open.
 
 pragma ComponentBehavior: Bound
 
@@ -13,6 +13,8 @@ ColumnLayout {
     property bool rightToLeft: false
     property string filename: ""
     property bool isVideo: false
+    property int count: 1 // more than one: a selection
+    readonly property bool several: count > 1
 
     signal confirmed()
     signal cancelled()
@@ -35,7 +37,9 @@ ColumnLayout {
         font.pixelSize: 13
         font.bold: true
         textFormat: Text.PlainText
-        text: root.filename !== ""
+        text: root.several
+              ? qsTr("Move %Ln photos to Recently Deleted?", "", root.count)
+              : root.filename !== ""
               ? qsTr("Move %1 to Recently Deleted?").arg(root.filename)
               : (root.isVideo
                  ? qsTr("Move this video to Recently Deleted?")
@@ -48,7 +52,9 @@ ColumnLayout {
         font.pixelSize: 13
         color: theme.colors.muted || theme.foreground
         textFormat: Text.PlainText
-        text: qsTr("This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.")
+        text: root.several
+              ? qsTr("This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.")
+              : qsTr("This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.")
     }
 
     RowLayout {
@@ -62,7 +68,7 @@ ColumnLayout {
             id: deleteConfirmButton
             objectName: "deleteConfirmButton"
             text: qsTr("Delete")
-            Accessible.description: qsTr("Moves this item to iCloud Recently Deleted")
+            Accessible.description: root.several ? "" : qsTr("Moves this item to iCloud Recently Deleted")
             focusPolicy: Qt.StrongFocus
             contentItem: Label {
                 textFormat: Text.PlainText
@@ -82,7 +88,7 @@ ColumnLayout {
             id: deleteCancelButton
             objectName: "deleteCancelButton"
             text: qsTr("Cancel")
-            Accessible.description: qsTr("Keeps this item in your library")
+            Accessible.description: root.several ? "" : qsTr("Keeps this item in your library")
             focusPolicy: Qt.StrongFocus
             Keys.onReturnPressed: clicked()
             Keys.onEnterPressed: clicked()

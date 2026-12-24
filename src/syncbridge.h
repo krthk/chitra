@@ -19,7 +19,9 @@
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 15;
+inline constexpr int kSyncProtocolVersion = 16;
+// Photos one setFavorite() or deleteAssets() takes (the sidecar refuses more).
+inline constexpr int kMaxAssetWrite = 500;
 
 // The iCloud writes the sidecar says the UI may offer right now (`capabilities` event).
 // Everything is off until a v2 sidecar says otherwise, and again whenever it stops.
@@ -106,8 +108,9 @@ public:
     // Has iCloud's own download link for the original looked up (v15). Returns the request id
     // its assetLink answer carries, or 0 when nothing was sent.
     int requestLink(const QString &assetId);
-    bool setFavorite(const QString &assetId, bool favorite);
-    bool deleteAsset(const QString &assetId);
+    // One of the two at a time; false when nothing was sent. favoriteFinished or deleteFinished answers.
+    bool setFavorite(const QStringList &assetIds, bool favorite);
+    bool deleteAssets(const QStringList &assetIds);
     // Uploads (v8, docs/sync-protocol.md#uploads-v8). upload() returns the request id that
     // its uploadQueued answer carries, or 0 when nothing was sent.
     // albumId: a user album to add the files to (needs canAlbums), else the Library.
@@ -144,8 +147,9 @@ signals:
     void deletionsHeld(int count, int revision, bool notify);
     void albumsChanged();
     void capabilitiesChanged();
-    void favoriteFinished(bool ok);
-    void deleteFinished(bool ok);
+    // done: the photos iCloud confirmed, of those asked for. The rest are unchanged, or not known to be.
+    void favoriteFinished(const QStringList &done);
+    void deleteFinished(const QStringList &done);
     // Empty URL requests the existing complete-download fallback.
     void uploadQueued(int requestId, bool ok, const QString &code, const QList<qint64> &uploadIds);
     void albumCreated(int requestId, bool ok, const QString &albumId, const QString &code);
@@ -169,8 +173,8 @@ private:
     void sendUploadIds(const QString &cmd, const QList<qint64> &uploadIds);
     void handleMessage(const QJsonObject &obj);
     void setCapabilities(const SyncCapabilities &caps);
-    void finishFavorite(bool ok);
-    void finishDelete(bool ok);
+    bool startAssetWrite(bool deletion, const QStringList &assetIds, QJsonObject args = {});
+    void finishAssetWrite(const QStringList &done = {});
 
     CatalogDb *m_db = nullptr;
     CacheManager *m_cache = nullptr;
@@ -184,13 +188,10 @@ private:
     // A display image is index-only only if no user request ever asked for it, before or after the index did.
     QSet<QString> m_askedByUser;
     QHash<QString, qint64> m_forIndex; // asset id -> when only the image index asked for it
-    int m_favoriteRequest = 0;
-    QString m_favoriteAsset;
-    bool m_favoriteValue = false;
-    QTimer m_favoriteTimer;
-    int m_deleteRequest = 0;
-    QString m_deleteAsset;
-    QTimer m_deleteTimer;
+    int m_assetWrite = 0; // the request id of the setFavorite or deleteAssets under way
+    bool m_assetWriteDeletes = false;
+    QStringList m_assetWriteIds;
+    QTimer m_assetWriteTimer;
     int m_videoStreamRequest = 0;
     bool m_videoStreaming = false;
     bool m_assetLinks = false;

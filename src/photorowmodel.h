@@ -13,6 +13,7 @@
 #include <QHash>
 #include <QVariantList>
 #include <QVariantMap>
+#include <QSet>
 #include <QVector>
 
 #include <optional>
@@ -161,20 +162,24 @@ public:
 
     GridPhoto assetRef(int flatIndex) const { return m_snap->photo(flatIndex); }
     LightAsset assetDetail(int flatIndex) const;
-    void setFavoriteOverride(const AssetLocator &asset, std::optional<bool> value);
+    // The photos (composite keys) that show this value until the catalog has it; empty for none.
+    void setFavoriteOverrides(const QSet<QString> &keys, bool value);
     bool favoriteValue(const QString &key, bool stored) const {
-        return !m_favoriteOverrideKey.isEmpty() && m_favoriteOverrideKey == key ? m_favoriteOverrideValue : stored;
+        return m_favoriteOverrides.contains(key) ? m_favoriteOverrideValue : stored;
     }
     QString compositeKeyAt(int flatIndex) const;
     AssetLocator locatorAt(int flatIndex) const;
     // Binary search by the locator's grid position, then a linear scan if the photo moved.
-    int findAsset(const AssetLocator &locator) const;
+    // moved = false leaves out that scan: for many photos that may be gone from a dated view.
+    int findAsset(const AssetLocator &locator, bool moved = true) const;
     // True once every photo at or before the locator's date has loaded, so findAsset's
     // answer is final (a startup or view switch fills the snapshot in chunks).
     bool isLoadedThrough(const AssetLocator &locator) const;
     // The photo at the locator's date or the next older one, using only the day skeleton
     // when that day hasn't loaded yet; -1 when the view is empty.
     int indexNear(const AssetLocator &locator) const;
+    // Where a day's photos sit in the view, loaded or not; count is 0 when it has none.
+    DayGroup dayGroup(int localDay) const;
     // The flat index of the nth photo of a day, loaded or not; -1 when the day has fewer.
     int indexInDay(int localDay, int n) const;
     // Go to date: the first photo in grid order of the oldest day on or after localDay
@@ -183,7 +188,7 @@ public:
     // skeleton, so it answers before a startup load has finished.
     int indexOnOrAfterDay(int localDay, bool *earlier = nullptr) const;
     // The local_day of a photo from the day skeleton, loaded or not; 0 when out of range.
-    int localDayAt(int flatIndex) const;
+    Q_INVOKABLE int localDayAt(int flatIndex) const;
     // Linear scan; prefer findAsset.
     Q_INVOKABLE int indexForKey(const QString &compositeKey) const;
     GridRow rowAt(int row) const;
@@ -273,7 +278,7 @@ private:
     bool m_denseMode = false;
     qint64 m_newCutoffEpochMs = 0;
     // Only one write can be in flight. Keep its override outside the immutable snapshot.
-    QString m_favoriteOverrideKey;
+    QSet<QString> m_favoriteOverrides;
     bool m_favoriteOverrideValue = false;
 };
 

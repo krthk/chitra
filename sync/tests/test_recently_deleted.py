@@ -254,8 +254,8 @@ class RecentlyDeletedTests(unittest.TestCase):
         self.sync_once(zone)
         srv, _, _ = make_server(self.tmp, [zone])
         try:
-            self.assertEqual(srv.db.mark_asset_deleted(zone.asset_name(1)), 1)
-            self.assertEqual(srv.db.mark_asset_deleted(zone.asset_name(1)), 0)
+            self.assertEqual(srv.db.mark_assets_deleted([zone.asset_name(1)]), 1)
+            self.assertEqual(srv.db.mark_assets_deleted([zone.asset_name(1)]), 0)
         finally:
             srv.shutdown()
         self.assertEqual(self.rows()[zone.asset_name(1)], (1, 1, 0))
@@ -266,7 +266,7 @@ class RecentlyDeletedTests(unittest.TestCase):
         self.sync_once(zone)
         srv, _, _ = make_server(self.tmp, [zone])
         try:
-            srv.db.mark_asset_deleted(zone.asset_name(2))
+            srv.db.mark_assets_deleted([zone.asset_name(2)])
             changed = srv.db.apply_recently_deleted_listing(
                 zone.name, [], keep=[zone.asset_name(2)])
         finally:
@@ -280,7 +280,7 @@ class RecentlyDeletedTests(unittest.TestCase):
         name = zone.asset_name(2)
         srv, _, _ = make_server(self.tmp, [zone])
         try:
-            srv.db.mark_asset_deleted(name)
+            srv.db.mark_assets_deleted([name])
             srv._deleted_overrides.add((zone.name, name))
             stale = records_mod._asset_to_row(FakeAsset(zone, 2), zone.name)  # read before the delete
             self.assertFalse(stale.is_deleted)
@@ -479,7 +479,7 @@ class RecentlyDeletedBehindTheGuardTests(RecentlyDeletedTests):
         srv, _, _ = make_server(self.tmp, [zone])
         try:
             for key in range(10, 18):  # more than the limit
-                self.assertEqual(srv.db.mark_asset_deleted(zone.asset_name(key)), 1)
+                self.assertEqual(srv.db.mark_assets_deleted([zone.asset_name(key)]), 1)
             self.assertEqual(srv.db.settle_deletions(), (0, 0))
         finally:
             srv.shutdown()

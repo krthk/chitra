@@ -241,6 +241,146 @@ private slots:
         QCOMPARE(backend.selectedCount(), 0);
     }
 
+    // Select Day (#496) takes a whole day in or out in one change and touches no other day.
+    // Info is about the selection. With one photo selected that is the photo it describes, even
+    // when the focus is on another: Select Day on a day of one photo leaves the focus alone.
+    void infoDescribesTheOneSelectedPhoto() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVector<SyncRow> rows = syncRows("d", QDate(2025, 5, 10), 2, 3);
+        rows.push_back(syncRows("single", QDate(2024, 1, 2), 1, 1).first());
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 7);
+        auto *info = backend.info();
+        info->setOpen(true);
+        backend.setFocusedIndex(0);
+        const QString focused = backend.rowModel()->compositeKeyAt(0);
+        const QString single = backend.rowModel()->compositeKeyAt(6);
+        QCOMPARE(backend.rowModel()->localDayAt(6), 20240102);
+        QTRY_COMPARE(info->details().value("key").toString(), focused);
+
+        backend.toggleDaySelected(20240102);
+        QCOMPARE(backend.selectedCount(), 1);
+        QCOMPARE(backend.focusedIndex(), 0);
+        QTRY_COMPARE(info->details().value("key").toString(), single);
+
+        // Nothing selected: the focused photo again.
+        backend.clearSelection();
+        QTRY_COMPARE(info->details().value("key").toString(), focused);
+
+        // The same one photo, left over from Select All: the keys then name the photos taken out.
+        backend.selectAll();
+        backend.toggleDaySelected(20250510);
+        backend.toggleDaySelected(20250509);
+        QCOMPARE(backend.selectedCount(), 1);
+        QVERIFY(backend.isSelected(6));
+        QCOMPARE(backend.focusedIndex(), 0);
+        QTRY_COMPARE(info->details().value("key").toString(), single);
+        // Moving the focus among the photos taken out changes nothing.
+        backend.setFocusedIndex(2);
+        QTest::qWait(50);
+        QCOMPARE(info->details().value("key").toString(), single);
+    }
+
+    void toggleDaySelectsOneWholeDay() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        // 70 days over three months, newest first; then a day of one photo, and undated ones.
+        QVector<SyncRow> rows = syncRows("d", QDate(2025, 5, 10), 70, 3);
+        SyncRow single = syncRows("single", QDate(2024, 1, 2), 1, 1).first();
+        single.favorite = true;
+        rows.push_back(single);
+        for (SyncRow undated : syncRows("undated", QDate(2023, 1, 1), 1, 2)) {
+            undated.localDay = 0;
+            undated.captureMs = 0;
+            rows.push_back(undated);
+        }
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        const int total = 70 * 3 + 1 + 2;
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), total);
+        QSignalSpy changed(&backend, &chitra::Backend::selectionChanged);
+        // The selected photos, by the day the fixture gave them.
+        const auto selectedKeys = [&] {
+            QStringList keys;
+            for (int i = 0; i < backend.rowModel()->loadedCount(); ++i)
+                if (backend.isSelected(i))
+                    keys << backend.rowModel()->compositeKeyAt(i);
+            keys.sort();
+            return keys;
+        };
+        const auto keysOf = [&](const QList<int> &days) {
+            QStringList keys;
+            for (const SyncRow &r : rows)
+                if (days.contains(r.localDay))
+                    keys << "icloud|" + r.id;
+            keys.sort();
+            return keys;
+        };
+
+        const int middle = 20250410, first = 20250510, last = 20240102;
+        int changes = 0;
+        for (const int day : {middle, first, last}) {
+            QVERIFY(!backend.isDaySelected(day));
+            backend.toggleDaySelected(day);
+            QCOMPARE(changed.count(), ++changes);
+            QCOMPARE(selectedKeys(), keysOf({day}));
+            QCOMPARE(backend.selectedCount(), day == last ? 1 : 3);
+            QVERIFY(backend.isDaySelected(day));
+            backend.toggleDaySelected(day);
+            QCOMPARE(changed.count(), ++changes);
+            QCOMPARE(backend.selectedCount(), 0);
+        }
+
+        // Part of the day selected, and a photo of another day: the rest of the day joins them,
+        // and deselecting the day leaves the other one.
+        const int other = backend.rowModel()->indexInDay(20250509, 1);
+        const int part = backend.rowModel()->indexInDay(middle, 1);
+        const QString otherKey = backend.rowModel()->compositeKeyAt(other);
+        backend.toggleSelected(other);
+        backend.toggleSelected(part);
+        QVERIFY(!backend.isDaySelected(middle));
+        backend.toggleDaySelected(middle);
+        QCOMPARE(backend.selectedCount(), 4);
+        QVERIFY(backend.isDaySelected(middle) && backend.isSelected(other));
+        backend.toggleDaySelected(middle);
+        QCOMPARE(selectedKeys(), QStringList{otherKey});
+        backend.clearSelection();
+
+        // Against Select All, where the photos taken out are what is stored.
+        backend.selectAll();
+        QVERIFY(backend.isDaySelected(middle));
+        backend.toggleDaySelected(middle);
+        QCOMPARE(backend.selectedCount(), total - 3);
+        QVERIFY(!backend.isDaySelected(middle) && backend.isDaySelected(first));
+        backend.toggleSelected(part);
+        QVERIFY(!backend.isDaySelected(middle));
+        backend.toggleDaySelected(middle);
+        QCOMPARE(backend.selectedCount(), total);
+        backend.clearSelection();
+
+        // Undated photos are no day, and neither is a day the view doesn't have.
+        changed.clear();
+        backend.toggleDaySelected(0);
+        backend.toggleDaySelected(20200101);
+        QVERIFY(!backend.isDaySelected(0));
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(backend.selectedCount(), 0);
+        backend.setView("favorites");
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 1);
+        changed.clear();
+        backend.toggleDaySelected(middle); // a heading of the view before
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(backend.selectedCount(), 0);
+        backend.toggleDaySelected(last);
+        QCOMPARE(selectedKeys(), keysOf({last}));
+    }
+
     // Select All during a startup load counts, exports and drags the photos loaded so far, and
     // the rest join as they stream in. Taking every photo out again leaves no selection behind
     // to catch the photos that load later. The rest of each load is held back until the test

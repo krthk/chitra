@@ -844,21 +844,22 @@ class SyncDatabase:
             self._held_revision = next(_HELD_REVISIONS)
         return changed
 
-    def set_asset_favorite(self, asset_id: str, favorite: bool) -> None:
-        """Persist a confirmed CloudKit write without changing visibility or cached media."""
+    def set_assets_favorite(self, asset_ids: list[str], favorite: bool) -> None:
+        """Persist confirmed CloudKit writes without changing visibility or cached media."""
         with self._write() as cur:
-            cur.execute("UPDATE assets SET is_favorite = ? WHERE source_id = 'icloud' AND asset_id = ?",
-                        (int(favorite), asset_id))
+            cur.executemany("UPDATE assets SET is_favorite = ? WHERE source_id = 'icloud' AND asset_id = ?",
+                            [(int(favorite), asset_id) for asset_id in asset_ids])
 
-    def mark_asset_deleted(self, asset_id: str, source_id: str = "icloud") -> int:
-        """The user deleted this photo in Chitra and iCloud confirmed it; never counts as reported.
-        It is in Recently Deleted from now on (#24). Returns 1 if the photo was live."""
+    def mark_assets_deleted(self, asset_ids: list[str]) -> int:
+        """The user deleted these photos in Chitra and iCloud confirmed it; never counts as reported.
+        They are in Recently Deleted from now on (#24). Returns how many were live."""
         with self._write() as cur:
-            changed = self._mark_deleted(cur, source_id, [asset_id])
-            if changed:
-                cur.execute("UPDATE assets SET in_recently_deleted = 1 WHERE source_id = ? AND asset_id = ?",
-                            (source_id, asset_id))
-            return changed
+            live = [i for i in asset_ids if cur.execute(
+                "SELECT 1 FROM assets WHERE source_id = 'icloud' AND asset_id = ? AND is_deleted = 0", (i,)).fetchone()]
+            self._mark_deleted(cur, "icloud", asset_ids)
+            cur.executemany("UPDATE assets SET in_recently_deleted = 1 WHERE source_id = 'icloud' AND asset_id = ?",
+                            [(i,) for i in live])
+            return len(live)
 
     def apply_recently_deleted_listing(
         self,

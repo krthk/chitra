@@ -1114,6 +1114,46 @@ inline bool seedCachedICloudPhotos(const QString &dataDir, const QString &rootDi
     return fixtures::seedAssets(db, icloud.sourceId, cloud);
 }
 
+// iCloud photos "sel-000"… of one day, newest first, each with its own colour cached as thumbnail
+// and original; sel-001 is a favorite.
+inline bool seedSelectable(const QString &dataDir, const QString &rootDir, int count) {
+    chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+    chitra::SourceInfo icloud;
+    icloud.sourceId = "icloud";
+    icloud.kind = "icloud";
+    icloud.label = "iCloud Photos";
+    if (!db.open() || !db.upsertSource(icloud))
+        return false;
+    chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+    QVector<chitra::LightAsset> photos;
+    for (int i = 0; i < count; ++i) {
+        chitra::LightAsset a;
+        a.sourceId = icloud.sourceId;
+        a.assetId = QString("sel-%1").arg(i, 3, 10, QLatin1Char('0'));
+        a.filename = a.assetId + ".PNG";
+        a.localDay = 20261115;
+        a.captureEpochMs = QDateTime(QDate(2026, 11, 15), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
+        a.width = 96;
+        a.height = 72;
+        if (i == 1)
+            a.flags |= chitra::FlagFavorite;
+        photos.push_back(a);
+        if (i >= 40) // enough on screen; a large selection needs no pixels
+            continue;
+        QImage image(96, 72, QImage::Format_RGB32);
+        image.fill(QColor::fromHsv(i * 9, 200, 200));
+        QByteArray png;
+        QBuffer buffer(&png);
+        if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG"))
+            return false;
+        for (const chitra::CacheTier tier : {chitra::CacheTier::Thumb, chitra::CacheTier::Original}) {
+            if (cache.storeBytes(a.compositeKey(), tier, "png", png).isEmpty())
+                return false;
+        }
+    }
+    return fixtures::seedAssets(db, icloud.sourceId, photos);
+}
+
 // #49 fixture: five years of iCloud photos (40 a month, ids "yyyy-MM-i") with no thumbnail on
 // disk, like the years the eager prefetch hasn't reached.
 inline bool seedUncachedICloudYears(const QString &dataDir, const QString &) {
@@ -1606,6 +1646,13 @@ for line in sys.stdin:
     return file;
 }
 
+// Lets the removal the sign-out sidecar is in the middle of end, well or badly. The sidecar reads
+// the file the moment it is there, so it is put in place whole.
+inline bool finishSignOutRemoval(const QTemporaryDir &dir, const QByteArray &how = {}) {
+    const QString part = dir.filePath("finish.part");
+    return writeFile(part, how) && QFile::rename(part, dir.filePath("finish"));
+}
+
 inline int sentToSignOutSidecar(const QTemporaryDir &dir, const QByteArray &command) {
     QFile log(dir.filePath("sign-out.commands"));
     return log.open(QIODevice::ReadOnly) ? int(log.readAll().split('\n').count(command)) : 0;
@@ -1704,6 +1751,37 @@ using namespace chitra_test;
 // What every class of the suite inherits, so each is set up the same way.
 class UiTestBase : public QObject {
     Q_OBJECT
+
+protected:
+    static QRectF sceneRect(QQuickItem *item) { return item->mapRectToScene(QRectF(0, 0, item->width(), item->height())); }
+
+    // What the grid's bar shows is exactly `expected`, from its leading side to its trailing one,
+    // with nothing on top of anything else or past the bar's ends.
+    static void verifyBar(const UiHarness &ui, const QStringList &expected) {
+        settle(ui.window);
+        auto *bar = named(ui.root, "gridBar");
+        QVERIFY(bar && bar->isVisible());
+        const QRectF inside = sceneRect(bar);
+        const bool rtl = QGuiApplication::layoutDirection() == Qt::RightToLeft;
+        for (const char *name : {"selectionClearButton", "selectionCountLabel", "viewHeading", "photoCountLabel",
+                                 "viewLibraryLabel", "newPhotosBadge", "searchBox", "selectionFavoriteButton",
+                                 "selectionCopyButton", "exportButton", "selectionDeleteButton",
+                                 "gridInfoButton", "importButton"}) {
+            auto *item = named(ui.root, name);
+            QVERIFY2(item, name);
+            QVERIFY2(item->isVisible() == expected.contains(QLatin1String(name)), name);
+        }
+        qreal edge = 0; // how far the bar is taken, from its leading side
+        for (const QString &name : expected) {
+            auto *item = named(ui.root, name);
+            QVERIFY2(item && item->isVisible() && item->width() > 0, qPrintable(name));
+            const QRectF rect = sceneRect(item);
+            QVERIFY2(inside.contains(rect), qPrintable(name));
+            const qreal start = rtl ? inside.right() - rect.right() : rect.left() - inside.left();
+            QVERIFY2(start >= edge, qPrintable(QStringLiteral("%1 starts at %2, before %3").arg(name).arg(start).arg(edge)));
+            edge = start + rect.width();
+        }
+    }
 
 protected slots:
     // 1. Scrubber jump + reflow across window sizes (offscreen) or sidebar reflow (tiling Wayland),
