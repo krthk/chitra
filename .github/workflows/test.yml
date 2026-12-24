@@ -18,15 +18,14 @@ concurrency:
 jobs:
   validate:
     name: QA (${{ matrix.profile }}, Arch Linux)
-    # On PRs, all four gates run (skipping unchanged/already-green jobs). On pushes to master,
-    # only pr and sanitizer run: bench drift runs in nightly.yml against the perf anchor.
-    if: github.event_name == 'pull_request' || !startsWith(matrix.profile, 'bench')
     strategy:
       fail-fast: false
       matrix:
+        # On PRs, all four gates run (skipping unchanged/already-green jobs). On pushes to
+        # master, only pr and sanitizer run: bench drift runs in nightly.yml against the anchor.
         # bench-runtime and bench-static each build this commit and its base and run
         # both on one runner (bench/benchlib.py); separate jobs keep each under ~8 min.
-        profile: [pr, sanitizer, bench-runtime, bench-static]
+        profile: ${{ fromJSON(github.event_name == 'pull_request' && '["pr","sanitizer","bench-runtime","bench-static"]' || '["pr","sanitizer"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # ci/setup-arch.sh moves every package to the snapshot in ci/arch-snapshot, so the
