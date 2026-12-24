@@ -106,7 +106,11 @@ class SingleInstanceTests : public QObject {
                              "        with open(os.path.join(os.environ['XDG_DATA_HOME'], 'link-commands'), 'a') as f:\n"
                              "            f.write(aid + '\\n')\n"
                              "        link = {'huge': dict(size=6000000000, expires=1798062180), 'clip': dict(size=19),\n"
-                             "                'raw': dict(size=52428801)}.get(aid)\n"
+                             "                'raw': dict(size=52428801), 'big': dict(size=7000000000),\n"
+                             "                'late': dict(size=7000000000)}.get(aid)\n"
+                             "        while aid == 'late' and not os.path.exists(\n"
+                             "                os.path.join(os.environ['XDG_DATA_HOME'], 'link-release')):\n"
+                             "            time.sleep(0.02)\n"
                              "        answer = dict(event='asset_link', source_id='icloud', asset_id=aid, request_id=msg['request_id'])\n"
                              "        if link:\n"
                              "            emit(url='https://links.example/' + aid, **link, **answer)\n"
@@ -430,6 +434,7 @@ private slots:
     // Files too large for one MCP message (#490): `get` gives iCloud's own link to them.
     void largeOriginalsComeAsLinks() {
         QVERIFY(makeLibrary());
+        QFile::remove(m_dataHome.filePath("link-release"));
         chitra::Backend::Options options = chitra::Backend::defaultOptions();
         QVERIFY(options.dataDir.startsWith(m_dataHome.path()) && options.cacheDir.startsWith(m_dataHome.path()));
         {
@@ -447,7 +452,8 @@ private slots:
             };
             QVERIFY(add("huge", "IMG_2.MOV", chitra::MediaVideo) && add("clip", "IMG_3.MOV", chitra::MediaVideo)
                     && add("stuck", "IMG_4.MOV", chitra::MediaVideo) && add("raw", "IMG_5.DNG", 0)
-                    && add("hid", "IMG_6.MOV", chitra::MediaVideo, 1) && add("del", "IMG_7.MOV", chitra::MediaVideo, 0, 1));
+                    && add("hid", "IMG_6.MOV", chitra::MediaVideo, 1) && add("del", "IMG_7.MOV", chitra::MediaVideo, 0, 1)
+                    && add("big", "IMG_8.MOV", chitra::MediaVideo) && add("late", "IMG_9.MOV", chitra::MediaVideo));
         }
         SingleInstance running;
         QVERIFY(running.claim());
@@ -538,8 +544,34 @@ private slots:
         QCOMPARE(downloads, (QStringList{"clip", "raw"}));
         // "huge" was asked for again once the others were downloaded: its link is minutes old by then.
         QCOMPARE(asked(), (QStringList{"huge", "bad", "huge", "huge", "clip", "huge", "raw"}));
+
+        // Hidden while `get` asks for the next video's link: its own link, already in hand, is not sent.
+        chitra::CatalogDb db(options.dataDir + "/catalog.db");
+        QVERIFY(db.open());
+        const auto hidden = [&db](const char *id, int value) {
+            const QByteArray sql = QStringLiteral("UPDATE assets SET is_hidden = %1 WHERE asset_id = '%2'")
+                                       .arg(value).arg(QLatin1String(id)).toUtf8();
+            return sqlite3_exec(db.handle(), sql.constData(), nullptr, nullptr, nullptr) == SQLITE_OK;
+        };
+        const auto hide = connect(&running, &SingleInstance::linkRequested, this, [&](const QString &, const QString &photo) {
+            if (photo == QLatin1String("big"))
+                hidden("huge", 1);
+        });
+        result = get({"huge", "big"}).value("structuredContent").toObject();
+        QObject::disconnect(hide);
+        QCOMPARE(result.value("not_found").toArray(), QJsonArray{"huge"});
+        QCOMPARE(result.value("too_large").toArray().size(), 1);
+        QCOMPARE(result.value("too_large").toArray().at(0).toObject().value("id").toString(), QStringLiteral("big"));
+        QVERIFY(hidden("huge", 0));
         mcp->closeWriteChannel();
         QTRY_VERIFY_WITH_TIMEOUT(ended(*mcp), 15000);
+
+        // Hidden while iCloud is asked: the app keeps the link that comes back.
+        const QDBusPendingCall late = link("icloud", "late");
+        QTRY_COMPARE_WITH_TIMEOUT(asked().last(), QStringLiteral("late"), 15000);
+        QVERIFY(hidden("late", 1));
+        QVERIFY(QFile(m_dataHome.filePath("link-release")).open(QIODevice::WriteOnly));
+        QCOMPARE(answer(late), (QJsonObject{{"error", "no such photo"}}));
 
         // Signed out while a link is awaited, and after.
         const QDBusPendingCall waiting = link("icloud", "stuck");

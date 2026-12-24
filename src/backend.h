@@ -970,7 +970,11 @@ private:
     QVector<LightAsset> m_pendingExportAssets;
     QMultiHash<QString, WaitingExport> m_waitingExportFiles; // compositeKey -> originals being downloaded
     QList<WaitingDownload> m_waitingDownloads; // a few at a time per `chitra export`
-    QHash<int, LinkAnswer> m_waitingLinks;     // asset_link request id -> who asked
+    struct WaitingLink {
+        QString assetId;
+        LinkAnswer answer;
+    };
+    QHash<int, WaitingLink> m_waitingLinks; // by asset_link request id
     QSet<QString> m_exportDests;                             // destinations of unfinished exports
     QStringList m_exportFailures;                            // results still shown as an error
     QString m_waitingClipboardKey;

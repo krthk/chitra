@@ -385,16 +385,19 @@ QJsonObject getFiles(const QJsonObject &arguments) {
     }
     // Links come last, and again after downloads, which take minutes of the few a link has.
     for (Large &item : large) {
-        if (downloads && !item.link.isEmpty()) { // found before that wait: hidden or deleted since?
-            const chitra::query::CachedFile now = catalog.find(item.file.id, {*tier}, &error);
-            if (!error.isEmpty())
-                return toolError(error);
-            if (now.source.isEmpty()) {
-                notFound << item.file.id;
-                continue;
-            }
+        if (item.link.isEmpty() || downloads)
+            item.link = linkTo(item.file);
+    }
+    // Every wait is over. As above, nothing of a photo hidden or deleted meanwhile is sent.
+    for (Large &item : large) {
+        const chitra::query::CachedFile now = catalog.find(item.file.id, {*tier}, &error);
+        if (!error.isEmpty())
+            return toolError(error);
+        if (now.source.isEmpty()) {
+            notFound << item.file.id;
+            continue;
         }
-        addLink(&item.entry, item.link.isEmpty() || downloads ? linkTo(item.file) : item.link);
+        addLink(&item.entry, item.link);
         tooLarge << item.entry;
     }
 

@@ -584,7 +584,10 @@ lifetime is iCloud's (15 minutes observed, and refused with HTTP 410 once past);
 asked. So every link is looked up afresh, only when `get` is asked for that file, and is never
 logged or stored. Links are the last thing `get` fetches: one it already holds when the same
 call goes on to download other files is looked up again afterwards, because those downloads
-take minutes. An app that gives no answer is not asked for the rest. There is no `resource_link` for it, because a client would try to read that
+take minutes. An app that gives no answer is not asked for the rest. A photo hidden or deleted
+while any of that goes on gets no link: the app checks `mayLeaveApp` again when the sidecar's
+answer arrives, and `get` looks every such photo up once more before it replies. That closes
+the wait, not the link: one already handed out works until it expires. There is no `resource_link` for it, because a client would try to read that
 through the server. Files that fit in a message, the other sizes, Shared Albums, `export` and
 the command line get no links.
 

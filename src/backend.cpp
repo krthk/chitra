@@ -173,6 +173,11 @@ Backend::~Backend() {
     }
 }
 
+// Why a link request got none, as its JSON answer.
+static QString linkError(const QString &reason) {
+    return QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("error"), reason}}).toJson(QJsonDocument::Compact));
+}
+
 void Backend::initialize(bool autoStartICloud) {
     m_ioPool.setMaxThreadCount(2);
     if (m_opts.onIoPool)
@@ -571,8 +576,14 @@ void Backend::initialize(bool autoStartICloud) {
         failWaitingDownloads();
     });
     connect(m_icloudSource.get(), &ICloudSource::assetLink, this, [this](int request, const QJsonObject &link) {
-        if (const LinkAnswer answer = m_waitingLinks.take(request))
-            answer(QString::fromUtf8(QJsonDocument(link).toJson(QJsonDocument::Compact)));
+        const WaitingLink waiting = m_waitingLinks.take(request);
+        if (!waiting.answer)
+            return;
+        // Hidden or deleted while iCloud was asked: the link stays here.
+        if (m_db.mayLeaveApp(QStringLiteral("icloud"), waiting.assetId))
+            waiting.answer(QString::fromUtf8(QJsonDocument(link).toJson(QJsonDocument::Compact)));
+        else
+            waiting.answer(linkError(QStringLiteral("no such photo")));
     });
     connect(m_icloudSource.get(), &ICloudSource::libraryCleared, this, &Backend::onLibraryCleared);
     connect(m_icloudSource.get(), &ICloudSource::deletionsHeld, this, [this](int count, int revision, bool notify) {
@@ -4228,10 +4239,6 @@ void Backend::failWaitingExports() {
         finishExportFiles(item.run, {item.destPath}, 1, tr("iCloud is offline or signed out."));
 }
 
-static QString linkError(const QString &reason) {
-    return QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("error"), reason}}).toJson(QJsonDocument::Compact));
-}
-
 // The answers are for the command line, which is English only.
 void Backend::downloadForExport(const QString &sourceId, const QString &assetId, const QString &tierName,
                                 const QString &caller, const DownloadAnswer &answer) {
@@ -4269,8 +4276,8 @@ void Backend::failWaitingDownloads() {
     for (const WaitingDownload &download : waiting)
         download.answer(kWentOfflineAnswer);
     const auto links = std::exchange(m_waitingLinks, {});
-    for (const LinkAnswer &answer : links)
-        answer(linkError(kWentOfflineAnswer));
+    for (const WaitingLink &link : links)
+        link.answer(linkError(kWentOfflineAnswer));
 }
 
 // The one place an Apple link leaves the sidecar's boundary: never keep or log it.
@@ -4292,7 +4299,7 @@ void Backend::linkForAgent(const QString &sourceId, const QString &assetId, cons
         answer(linkError(QStringLiteral("chitra-sync can't make links")));
         return;
     }
-    m_waitingLinks.insert(request, answer);
+    m_waitingLinks.insert(request, {assetId, answer});
 }
 
 bool Backend::canDownload() const {
