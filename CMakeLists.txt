@@ -258,6 +258,11 @@ add_test(NAME chitra_demo_tests
   COMMAND ${chitra_demo_bus} "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_demo.py" -v)
 set_tests_properties(chitra_demo_tests PROPERTIES ENVIRONMENT "CHITRA_BINARY=$<TARGET_FILE:chitra>")
 
+# What the built binary writes to stderr while it plays a video.
+add_test(NAME chitra_video_output_tests
+  COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_video_quiet.py" -v)
+set_tests_properties(chitra_video_output_tests PROPERTIES ENVIRONMENT "CHITRA_BINARY=$<TARGET_FILE:chitra>")
+
 # The image index worker with a stand-in model; tests/test_index_model.py needs the real one.
 add_test(NAME chitra_index_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_index.py" -v)
