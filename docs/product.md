@@ -486,4 +486,11 @@ kept up to date by itself while the app is open, including the models and softwa
 thumbnails and larger images it needs from iCloud. `search.index` limits that (`local`) or turns
 it off (`manual`).
 
+**Q44. Downloads for agents and scripts while Chitra is closed (#500)?** ✅ **Decided
+(2026-12-24):** When the app isn't running, `chitra export` and the MCP server's `get` may get
+the download done themselves, with no window, for the length of the request. This is not the
+background daemon the non-goals rule out: nothing runs before someone asks for a photo or after
+they have it, nothing polls or syncs, and it only ever uses the sign-in the app saved. Signing
+in stays in the app.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

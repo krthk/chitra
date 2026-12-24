@@ -460,7 +460,7 @@ int fetchLarger(const Fetch &what, QJsonObject *done, int limit, bool cpu, bool 
             if (requested % kFetchProgressStep == 0 && requested < from + batch.size())
                 showProgress();
             return true;
-        }, g_stopPipe[0], makeWay);
+        }, g_stopPipe[0], makeWay ? appDownloadForIndex : appDownload);
         if (g_stopped)
             return cancelled();
         if (end == Downloads::TimedOut)

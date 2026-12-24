@@ -22,7 +22,6 @@
 #include <QSaveFile>
 #include <QScopedValueRollback>
 #include <QSettings>
-#include <QStorageInfo>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QUrl>
@@ -33,6 +32,7 @@
 #include <limits>
 
 #include "buildinfo.h"
+#include "cachepass.h"
 #include "cli.h"
 #include "climcp.h"
 #include "datequery.h"
@@ -1952,18 +1952,6 @@ double Backend::cacheLimitInForceGb() const {
     return double(m_cacheLimit.limitBytes) / double(cachelimit::kGiB);
 }
 
-namespace {
-// The limit for what the cache holds now, from the disk the cache lives on.
-CacheLimit cacheLimitFor(const std::optional<qint64> &fixedBytes, const QString &cacheRoot,
-                         const ThumbnailDiskUsage &usage) {
-    const QStorageInfo disk(cacheRoot);
-    const bool known = disk.isValid() && disk.isReady();
-    const qint64 free = known && cachelimit::diskGuardEnabled() ? disk.bytesAvailable() : -1;
-    return cachelimit::compute(fixedBytes, known ? disk.bytesTotal() : 0, free, usage.thumbBytes,
-                               usage.originalsBytes, usage.previewBytes);
-}
-} // namespace
-
 // While config.toml can't be read, the user's limit isn't known and Auto could be far
 // below it: only the low-disk guard evicts, under the largest limit there can be.
 std::optional<qint64> Backend::enforcedLimitBytes() const {
@@ -1975,9 +1963,6 @@ void Backend::scheduleCacheLimitEnforce() {
         m_budgetTimer.start();
 }
 
-// Measures the cache, works out the limit from the disk, and evicts Tier 2 (LRU)
-// and the oldest thumbnails only when they are over their share. Under the limit,
-// a pass is one read of cache_entries on its own connection and one statvfs.
 void Backend::runCacheLimitEnforce() {
     // The demo's media can't be fetched again: nothing of it is ever evicted.
     if (!m_db.isOpen() || m_opts.demo)
@@ -1991,32 +1976,17 @@ void Backend::runCacheLimitEnforce() {
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);
     const QString dbPath = m_db.dbPath();
-    const QString cacheRoot = m_cache.cacheRoot();
+    const QString dataDir = m_opts.dataDir;
     const std::optional<qint64> fixedLimit = enforcedLimitBytes();
-    const QString settingsPath = QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini"));
     const std::atomic<bool> *stopping = &m_stopping; // ~Backend waits for m_ioPool
-    m_ioPool.start([self, locker, dbPath, cacheRoot, settingsPath, fixedLimit, stopping] {
+    m_ioPool.start([self, locker, dbPath, dataDir, fixedLimit, stopping] {
         if (!self)
             return;
-        ThumbnailDiskUsage usage = ThumbnailCap::measure(dbPath);
-        const CacheLimit limit = cacheLimitFor(fixedLimit, cacheRoot, usage);
-        self->m_cache.setOriginalsBudgetBytes(limit.tier2BudgetBytes);
-        // The shared catalog connection (and its mutex) is only taken when Tier 2 is over.
-        int evicted = 0;
-        if (!usage.ok || usage.originalsBytes > limit.tier2BudgetBytes)
-            evicted = self->m_cache.enforceOriginalsBudget();
-        ThumbnailCapResult cap;
-        if (usage.ok && usage.thumbBytes > limit.thumbCapBytes)
-            cap = ThumbnailCap::enforce(dbPath, cacheRoot, limit.thumbCapBytes, stopping);
-        // Internal state for Diagnostics after a restart, written here rather than on the GUI thread.
-        if (cap.ran && cap.keptSinceDay > 0)
-            QSettings(settingsPath, QSettings::IniFormat)
-                .setValue(QStringLiteral("cache/thumbnails_kept_since_day"), cap.keptSinceDay);
-        if (!usage.ok || evicted > 0 || cap.evicted > 0)
-            usage = ThumbnailCap::measure(dbPath);
+        const auto [usage, limit, evicted, cap] =
+            enforceCacheLimit(self->m_cache, dbPath, dataDir, fixedLimit, stopping);
         QMetaObject::invokeMethod(
             self.data(),
-            [self, evicted, cap, usage, limit, locker] {
+            [self, evicted = evicted, cap = cap, usage = usage, limit = limit, locker] {
                 if (!self)
                     return;
                 self->m_budgetEnforceRunning = false;

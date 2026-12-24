@@ -277,11 +277,12 @@ class PlayFromDownloadTests(DownloadCase):
         self.assertTrue(self.completed_event.wait(GUARD))
 
     def test_far_seek_is_one_block_then_the_main_download_follows_a_used_up_block(self):
+        seek = 6 * MIB
         gate = self.cdn.gate(512 * 1024)
+        self.cdn.gate(seek + MIB + 256 * 1024)  # holds the moved main download, or it goes on to the holes
         download = self.download()
         total = download.wait_total()
         self.read_exact(download, 512 * 1024 - 1, 1)  # everything below the gate is on disk
-        seek = 6 * MIB
         self.assertEqual(self.rd(download, seek, 100), self.cdn.payload[seek:seek + 100])
         self.read_exact(download, seek + MIB - 1, 1)  # the whole block is on disk
         self.assertEqual(self.cdn.ranges, ["bytes=0-", f"bytes={seek}-{seek + MIB - 1}"])
@@ -325,7 +326,9 @@ class PlayFromDownloadTests(DownloadCase):
         download = self.download()
         total = download.wait_total()
         self.assertEqual(total, len(self.cdn.payload))
-        self.assertTrue(gate.reached.wait(GUARD))  # the main download is held at 1 MiB
+        # Held at 1 MiB with all of it on disk. Bytes only sent so far would be dropped when the
+        # main download moves, and the hole's request would start below the gate and stop at it.
+        self.read_exact(download, MIB - 1, 1)
         seek = 4 * MIB  # beyond what the held main download would reach on its own
         self.rd(download, seek, 10)
         self.read_exact(download, seek + MIB - 1, 1)

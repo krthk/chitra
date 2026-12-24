@@ -36,6 +36,7 @@
 #include "buildinfo.h"
 #include "catalogquery.h"
 #include "clicatalog.h"
+#include "clifetch.h"
 #include "dragout.h"
 
 namespace cli {
@@ -312,12 +313,14 @@ QJsonObject getFiles(const QJsonObject &arguments) {
         QJsonObject entry, link;
     };
     QList<Large> large;
-    QJsonObject silent; // the app's last answer when it gave none: it isn't asked again
-    const auto linkTo = [&silent](const chitra::query::CachedFile &file) {
+    const int timeoutSec = arguments.value(QStringLiteral("timeout")).toInt(kDefaultTimeoutSec);
+    Fetcher fetcher(paths);
+    QJsonObject silent; // why nobody can be asked for a link, once that is known
+    const auto linkTo = [&](const chitra::query::CachedFile &file) {
         if (!silent.isEmpty())
             return silent;
         bool answered = false;
-        const QJsonObject link = requestLink(file, &answered);
+        const QJsonObject link = fetcher.link(file, timeoutSec, &answered);
         if (!answered)
             silent = link;
         return link;
@@ -351,9 +354,11 @@ QJsonObject getFiles(const QJsonObject &arguments) {
         missing << QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("reason"), reason}};
     };
     QSet<QString> got; // listed only once the downloads are over: they take minutes
-    const int timeoutSec = arguments.value(QStringLiteral("timeout")).toInt(kDefaultTimeoutSec);
-    if (!fetchFiles(catalog, ids, {*tier}, timeoutSec,
-                    [&got](const chitra::query::CachedFile &file) { got.insert(file.id); }, miss, &notFound, &error))
+    if (!fetchFiles(fetcher, catalog, ids, {*tier}, timeoutSec,
+                    [&](const chitra::query::CachedFile &file) {
+                        got.insert(file.id);
+                        fetcher.keep(file.path); // read after this, through its link
+                    }, miss, &notFound, &error))
         return toolError(error);
     // In the order asked for, not cached ones first: the first 20 get the inline pictures.
     for (const QString &id : std::as_const(ids)) {
@@ -479,11 +484,11 @@ const Tool kTools[] = {
      "look at them at once. Sizes: preview "
      "(192 px), thumb (small), medium (screen size, with the user's edits), original (as taken, "
      "full size, without edits); a video is a still picture in every size but original. A file "
-     "that isn't cached is first downloaded by the Chitra app if it is running and signed in, "
-     "which can take minutes. A resource link can be read while the file is in "
-     "Chitra's cache; if a read says it isn't cached, call get again. A file over {max_read} can't be "
-     "sent: it is listed in \"too_large\" with its size in bytes and, when it is an original and "
-     "Chitra is running and signed in, a \"url\" to download it from directly with an ordinary HTTP "
+     "that isn't cached is first downloaded from iCloud, "
+     "which can take minutes; Chitra doesn't have to be open, but signed in. A resource link can "
+     "be read while the file is in Chitra's cache; if a read says it isn't cached, call get again. A file over {max_read} can't be "
+     "sent: it is listed in \"too_large\" with its size in bytes and, when it is an original "
+     "in iCloud, a \"url\" to download it from directly with an ordinary HTTP "
      "client (else \"no_link\" says why not; a smaller size can still be had). The url works "
      "until \"expires\", which is minutes away: download it at once, to a file named \"name\". It "
      "is a key to that one file for anyone who has it, so don't show it, store it or pass it on. "
@@ -498,8 +503,8 @@ const Tool kTools[] = {
      "preview (192 px), thumb (small), medium (screen size, with the user's edits), original "
      "(as taken, full size, without edits); a video is a still picture in every size but "
      "original. Without size you get the best of medium, thumb and preview already cached, "
-     "with no download; only a photo with nothing cached is then downloaded. Downloads are "
-     "done by the Chitra app if it is running and signed in, and can take minutes. The result "
+     "with no download; only a photo with nothing cached is then downloaded. Downloads "
+     "from iCloud can take minutes; Chitra doesn't have to be open, but signed in. The result "
      "lists \"exported\", \"missing\" (with the reason) and \"not_found\".",
      kExport, {}, true, true, /*readOnly=*/false, /*destructive=*/true},
     {"show",

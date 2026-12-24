@@ -1,5 +1,6 @@
 // `chitra export` and `chitra show` (#18). Neither talks to iCloud: a file that isn't cached
-// is downloaded by the running app, and `export` never starts one.
+// is downloaded by the running app or, without one, by a chitra-sync of the command's own
+// (clifetch.h).
 
 #include "clicatalog.h"
 
@@ -28,6 +29,7 @@
 
 #include "backend.h"
 #include "catalogquery.h"
+#include "clifetch.h"
 #include "dragout.h"
 #include "singleinstance.h"
 
@@ -130,14 +132,15 @@ private:
 };
 
 // Hands each file over as it arrives, before the cache limit can remove it.
-void download(chitra::query::Catalog &catalog, const QVector<CachedFile> &wanted, CacheTier tier, int timeoutSec,
+void download(Fetcher &fetcher, chitra::query::Catalog &catalog, const QVector<CachedFile> &wanted, CacheTier tier,
+              int timeoutSec,
               const std::function<void(const CachedFile &)> &found,
               const std::function<void(const QString &, const QString &)> &missing) {
-    note(QStringLiteral("asking Chitra to download %1 of size %2").arg(wanted.size()).arg(sizeName(tier)));
+    note(QStringLiteral("downloading %1 of size %2").arg(wanted.size()).arg(sizeName(tier)));
     QSet<QString> waiting;
     for (const CachedFile &file : wanted)
         waiting.insert(file.id);
-    downloadFiles(wanted, tier, timeoutSec, [&](const CachedFile &asked, QString error) {
+    const Downloads end = downloadFiles(wanted, tier, timeoutSec, [&](const CachedFile &asked, QString error) {
         if (error.isEmpty()) {
             const CachedFile file = catalog.find(asked.id, {tier}, &error);
             if (!file.path.isEmpty())
@@ -151,7 +154,11 @@ void download(chitra::query::Catalog &catalog, const QVector<CachedFile> &wanted
         note(QStringLiteral("%1 of %2%3").arg(wanted.size() - waiting.size()).arg(wanted.size())
                  .arg(error.isEmpty() ? QString() : QStringLiteral(" (failed: %1)").arg(error)));
         return true;
+    }, -1, [&fetcher](const CachedFile &file, CacheTier size, QObject *owner, const Fetcher::Answer &ended) {
+        fetcher.download(file, size, owner, ended);
     });
+    if (end != Downloads::Ended)
+        fetcher.forget();
     for (const CachedFile &file : wanted) {
         if (waiting.contains(file.id))
             missing(file.id, QStringLiteral("timed out waiting for the download"));
@@ -194,8 +201,8 @@ QString exportName(const CachedFile &file) {
     return chitra::sanitizeExportFilename(time + QLatin1Char('_') + name, file.id);
 }
 
-bool fetchFiles(chitra::query::Catalog &catalog, const QStringList &ids, const QVector<CacheTier> &tiers,
-                int timeoutSec, const std::function<void(const CachedFile &)> &found,
+bool fetchFiles(Fetcher &fetcher, chitra::query::Catalog &catalog, const QStringList &ids,
+                const QVector<CacheTier> &tiers, int timeoutSec, const std::function<void(const CachedFile &)> &found,
                 const std::function<void(const QString &, const QString &)> &missing, QJsonArray *notFound,
                 QString *error) {
     QVector<CachedFile> uncached;
@@ -221,25 +228,52 @@ bool fetchFiles(chitra::query::Catalog &catalog, const QStringList &ids, const Q
     }
     if (uncached.isEmpty())
         return true;
-    QString reason;
-    if (tier == CacheTier::Preview) {
-        // The app makes these from thumbnails; iCloud has none.
-        reason = QStringLiteral("no preview made yet; try --size thumb");
-    } else if (!SingleInstance::isRunning()) {
-        reason = QStringLiteral("not cached, and Chitra isn't running");
-        note(QStringLiteral("%1 not cached: open Chitra to download what is missing").arg(uncached.size()));
+    if (tier != CacheTier::Preview) {
+        download(fetcher, catalog, uncached, tier, timeoutSec, found, missing);
+        return true;
     }
-    if (reason.isEmpty()) {
-        download(catalog, uncached, tier, timeoutSec, found, missing);
-    } else {
-        for (const CachedFile &file : std::as_const(uncached))
-            missing(file.id, reason);
-    }
+    // The app makes these from thumbnails; iCloud has none.
+    for (const CachedFile &file : std::as_const(uncached))
+        missing(file.id, QStringLiteral("no preview made yet; try --size thumb"));
     return true;
 }
 
+static void askApp(const CachedFile &file, const QString &tierName, QObject *owner,
+                   const std::function<void(const QString &)> &ended) {
+    auto *watcher = new QDBusPendingCallWatcher(SingleInstance::requestDownload(file.source, file.id, tierName), owner);
+    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, watcher, [watcher, ended] {
+        watcher->deleteLater();
+        const QDBusPendingReply<QString> reply = *watcher;
+        ended(reply.isError() ? QStringLiteral("Chitra didn't answer: %1").arg(reply.error().message()) : reply.value());
+    });
+}
+
+void appDownload(const CachedFile &file, CacheTier tier, QObject *owner,
+                 const std::function<void(const QString &)> &ended) {
+    askApp(file, chitra::cacheTierName(tier), owner, ended);
+}
+
+void appDownloadForIndex(const CachedFile &file, CacheTier tier, QObject *owner,
+                         const std::function<void(const QString &)> &ended) {
+    askApp(file, tier == CacheTier::Display ? QString(chitra::kIndexTier) : chitra::cacheTierName(tier), owner, ended);
+}
+
+void requestLink(const CachedFile &file, QObject *owner, const std::function<void(const QJsonObject &)> &answer) {
+    auto *watcher = new QDBusPendingCallWatcher(SingleInstance::requestLink(file.source, file.id), owner); // has a timeout
+    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, watcher, [watcher, answer] {
+        watcher->deleteLater();
+        const QDBusPendingReply<QString> reply = *watcher;
+        if (reply.isError()) {
+            return answer({{QStringLiteral("error"), QStringLiteral("Chitra didn't answer: %1").arg(reply.error().message())},
+                           {QStringLiteral("silent"), true}});
+        }
+        answer(QJsonDocument::fromJson(reply.value().toUtf8()).object());
+    });
+}
+
 Downloads downloadFiles(const QVector<CachedFile> &wanted, CacheTier tier, int timeoutSec,
-                        const std::function<bool(const CachedFile &, const QString &error)> &ended, int stopFd, bool forIndex) {
+                        const std::function<bool(const CachedFile &, const QString &error)> &ended, int stopFd,
+                        const Download &download) {
     if (wanted.isEmpty())
         return Downloads::Ended;
     QEventLoop loop;
@@ -258,23 +292,16 @@ Downloads downloadFiles(const QVector<CachedFile> &wanted, CacheTier tier, int t
         QObject::connect(&*stop, &QSocketNotifier::activated, &loop, [&] { quit(Downloads::Stopped); });
     }
 
-    const QString tierName = forIndex && tier == CacheTier::Display ? QString(chitra::kIndexTier) : chitra::cacheTierName(tier);
     qsizetype next = 0, finished = 0;
-    QObject calls; // owns the watchers
+    QObject calls; // owns what waits for an answer: a stalled app can take days to give one
     std::function<void()> startNext = [&] {
         if (next >= wanted.size())
             return;
         const CachedFile &file = wanted.at(next++);
-        auto *watcher = new QDBusPendingCallWatcher(
-            SingleInstance::requestDownload(file.source, file.id, tierName), &calls);
-        QObject::connect(watcher, &QDBusPendingCallWatcher::finished, &calls, [&, watcher] {
-            watcher->deleteLater();
+        download(file, tier, &calls, [&](const QString &error) {
             if (result != Downloads::Ended) // given up, in the same turn of the loop
                 return;
-            const QDBusPendingReply<QString> reply = *watcher;
-            const bool goOn = ended(file, reply.isError()
-                                              ? QStringLiteral("Chitra didn't answer: %1").arg(reply.error().message())
-                                              : reply.value());
+            const bool goOn = ended(file, error);
             quiet.start();
             if (!goOn)
                 quit(Downloads::Stopped);
@@ -289,22 +316,6 @@ Downloads downloadFiles(const QVector<CachedFile> &wanted, CacheTier tier, int t
         startNext();
     loop.exec();
     return result;
-}
-
-QJsonObject requestLink(const CachedFile &file, bool *answered) {
-    *answered = false;
-    const auto failed = [](const QString &reason) { return QJsonObject{{QStringLiteral("error"), reason}}; };
-    if (!SingleInstance::isRunning())
-        return failed(QStringLiteral("Chitra isn't running"));
-    QEventLoop loop;
-    QDBusPendingCallWatcher watcher(SingleInstance::requestLink(file.source, file.id)); // has a timeout
-    QObject::connect(&watcher, &QDBusPendingCallWatcher::finished, &loop, &QEventLoop::quit);
-    loop.exec();
-    const QDBusPendingReply<QString> reply = watcher;
-    if (reply.isError())
-        return failed(QStringLiteral("Chitra didn't answer: %1").arg(reply.error().message()));
-    *answered = true;
-    return QJsonDocument::fromJson(reply.value().toUtf8()).object();
 }
 
 bool photoIds(const QStringList &arguments, QStringList *ids) {
@@ -361,8 +372,9 @@ int runExport(const QStringList &args) {
             "  --force      Replace files of the same name instead of adding _2, _3...\n"
             "  --timeout    Give up when no download has finished for this long (default 300)\n"
             "\n"
-            "What isn't cached is downloaded by the Chitra app if it is running. Exit code 3 means\n"
-            "some or all photos weren't exported."));
+            "What isn't cached is downloaded with the iCloud sign-in saved in Chitra: by the app if it\n"
+            "is running, else by this command, without a window. Exit code 3 means some or all photos\n"
+            "weren't exported."));
         return 0;
     }
 
@@ -407,7 +419,8 @@ int runExport(const QStringList &args) {
 
     Exporter exporter(dir, parser.isSet(QStringLiteral("force")));
     QJsonArray notFound;
-    if (!fetchFiles(catalog, ids, tiers, timeoutSec, [&](const CachedFile &file) { exporter.add(file); },
+    Fetcher fetcher(paths);
+    if (!fetchFiles(fetcher, catalog, ids, tiers, timeoutSec, [&](const CachedFile &file) { exporter.add(file); },
                     [&](const QString &id, const QString &reason) { exporter.miss(id, reason); }, &notFound, &error))
         return runtimeError(error);
 

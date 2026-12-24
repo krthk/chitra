@@ -16,6 +16,8 @@
 
 namespace cli {
 
+class Fetcher;
+
 bool isCatalogCommand(const QString &command);
 
 // args is the whole argument list (args[1] is the command). Returns the exit code:
@@ -30,21 +32,32 @@ int runIndex(const QStringList &args); // returns the worker's exit code when it
 // arguments. Empty when it can't answer, with the reason in *error.
 QByteArray askIndex(const QStringList &arguments, QString *error);
 
-// Has the running app download `wanted` into its cache, a few at a time, and calls `ended` as each
-// one ends: with an empty error, or why it failed. Do what needs the file there and then, before
-// the cache limit can remove it. Gives up when nothing has ended for `timeoutSec`, or when
-// `ended` returns false or `stopFd` (if any) becomes readable; then `ended` isn't called again.
-// forIndex: display images make way before what the user opened (chitra::kIndexTier).
-enum class Downloads { Ended, TimedOut, Stopped };
-Downloads downloadFiles(const QVector<chitra::query::CachedFile> &wanted, chitra::CacheTier tier, int timeoutSec,
-                        const std::function<bool(const chitra::query::CachedFile &, const QString &error)> &ended,
-                        int stopFd = -1, bool forIndex = false);
+// Has one photo downloaded into the cache and calls `ended` when that has ended: with an empty
+// error, or why it failed. Not once `owner` is gone.
+using Download = std::function<void(const chitra::query::CachedFile &file, chitra::CacheTier tier, QObject *owner,
+                                    const std::function<void(const QString &error)> &ended)>;
+
+// Has the running app do it. Never starts one.
+void appDownload(const chitra::query::CachedFile &file, chitra::CacheTier tier, QObject *owner,
+                 const std::function<void(const QString &error)> &ended);
+// The same for the image index: display images make way before what the user opened (chitra::kIndexTier).
+void appDownloadForIndex(const chitra::query::CachedFile &file, chitra::CacheTier tier, QObject *owner,
+                         const std::function<void(const QString &error)> &ended);
 
 // Asks the running app for iCloud's own download link to the photo's original: "url", "size"
 // and, when known, "expires" (Unix seconds), or "error" with the reason. The link is a key to
-// the file for whoever has it, for some minutes: never log it. *answered is false when the app
-// isn't there or kept silent, which takes a minute to find out and is no use asking again.
-QJsonObject requestLink(const chitra::query::CachedFile &file, bool *answered);
+// the file for whoever has it, for some minutes: never log it. "silent" is there when the app
+// isn't or gave no answer, which takes a minute to find out and is no use asking again.
+void requestLink(const chitra::query::CachedFile &file, QObject *owner,
+                 const std::function<void(const QJsonObject &link)> &answer);
+
+// Downloads `wanted` with `download`, a few at a time, and calls `ended` as each one ends. Do
+// what needs the file there and then, before the cache limit can remove it. Gives up when nothing has ended for `timeoutSec`, or when
+// `ended` returns false or `stopFd` (if any) becomes readable; then `ended` isn't called again.
+enum class Downloads { Ended, TimedOut, Stopped };
+Downloads downloadFiles(const QVector<chitra::query::CachedFile> &wanted, chitra::CacheTier tier, int timeoutSec,
+                        const std::function<bool(const chitra::query::CachedFile &, const QString &error)> &ended,
+                        int stopFd = -1, const Download &download = appDownload);
 
 // The sizes `export` and the MCP server's `get` are asked for by name: thumb, preview, medium, original.
 QString sizeName(chitra::CacheTier tier);
@@ -55,12 +68,12 @@ QString exportName(const chitra::query::CachedFile &file);
 constexpr int kDefaultTimeoutSec = 300; // of a download
 
 // What `export` and the MCP server's `get` do first: finds each photo's file in the cache, the
-// first of `tiers` that is there, and has the running app download the first tier for the rest.
+// first of `tiers` that is there, and has `fetcher` download the first tier for the rest.
 // `found` gets each file while it is in the cache (do what needs it there and then), `missing`
 // each photo it could not have, with the reason. Ids that are no photo that may leave the app
 // are added to *notFound. False, with *error, when the catalog could not be read.
-bool fetchFiles(chitra::query::Catalog &catalog, const QStringList &ids, const QVector<chitra::CacheTier> &tiers,
-                int timeoutSec, const std::function<void(const chitra::query::CachedFile &)> &found,
+bool fetchFiles(Fetcher &fetcher, chitra::query::Catalog &catalog, const QStringList &ids,
+                const QVector<chitra::CacheTier> &tiers, int timeoutSec, const std::function<void(const chitra::query::CachedFile &)> &found,
                 const std::function<void(const QString &id, const QString &reason)> &missing,
                 QJsonArray *notFound, QString *error);
 
