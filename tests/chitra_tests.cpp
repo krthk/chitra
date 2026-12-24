@@ -5219,7 +5219,7 @@ private slots:
         SearchWorker worker(opts.dataDir);
         chitra::Backend backend(opts, nullptr);
         chitra::PhotoRowModel *model = backend.rowModel();
-        QTRY_COMPARE(model->loadedCount(), 2500);
+        QTRY_COMPARE_WITH_TIMEOUT(model->loadedCount(), 2500, kWorkerMs);
         chitra::SearchController *search = backend.search();
         const auto shown = [&] {
             QStringList ids;
@@ -5240,13 +5240,13 @@ private slots:
         QSignalSpy viewChanged(&backend, &chitra::Backend::viewChanged);
         search->run("  dogs  playing ");
         QVERIFY(search->isRunning());
-        QTRY_COMPARE(worker.asked().size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
         QVERIFY2(worker.asked().first().startsWith("query --json --text=dogs playing --top 1000"), qPrintable(worker.asked().first()));
         QCOMPARE(viewChanged.count(), 0);
         QCOMPARE(model->snapshot(), library);
         QCOMPARE(backend.gridGranularity(), QString("days"));
         worker.hold(false);
-        QTRY_COMPARE(backend.activeView(), QString("search"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
         QCOMPARE(shown(), QStringList({rows[2000].id, rows[3].id, rows[900].id}));
         QVERIFY(!search->isRunning());
         QVERIFY(search->isRanked() && !search->isCapped());
@@ -5271,12 +5271,12 @@ private slots:
         QVERIFY(execSql(dbPath, "UPDATE assets SET is_deleted = 1 WHERE asset_id = '" + rows[3].id.toUtf8() + "';"));
         today = today.addDays(1); // the catalog is read again
         backend.refreshNow();
-        QTRY_COMPARE(shown(), QStringList({rows[2000].id, rows[900].id}));
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), QStringList({rows[2000].id, rows[900].id}), kWorkerMs);
         QCOMPARE(backend.gridGranularity(), QString("all"));
 
         worker.find({rows[42].id});
         search->run("cats");
-        QTRY_COMPARE(shown(), QStringList{rows[42].id});
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), QStringList{rows[42].id}, kWorkerMs);
 
         // Back at once, without reading the library again, to the same row and photo.
         QSignalSpy position(&backend, &chitra::Backend::navigationPositionRequested);
@@ -5289,13 +5289,13 @@ private slots:
         QCOMPARE(backend.gridGranularity(), QString("days"));
         QVERIFY(search->chips().isEmpty() && search->text().isEmpty());
         // It then catches up on what changed meanwhile.
-        QTRY_COMPARE(model->totalAssets(), 2499);
+        QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 2499, kWorkerMs);
         QVERIFY(!backend.canGoBack());
         backend.goForward();
-        QTRY_COMPARE(shown(), QStringList({rows[2000].id, rows[900].id})); // as it was when the photo was opened
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), QStringList({rows[2000].id, rows[900].id}), kWorkerMs); // as it was when the photo was opened
         QCOMPARE(search->text(), QString("dogs playing"));
         backend.goBack();
-        QTRY_COMPARE(model->totalAssets(), 2499);
+        QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 2499, kWorkerMs);
         QCOMPARE(backend.activeView(), QString("all"));
     }
 
@@ -5340,7 +5340,7 @@ private slots:
         SearchWorker worker(opts.dataDir);
         worker.find({rows[8].id, rows[6].id, rows[0].id});
         search->run("anna Ben \"happy new\"");
-        QTRY_COMPARE(model->totalAssets(), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 2, kWorkerMs);
         QCOMPARE(model->compositeKeyAt(0), "icloud|" + rows[6].id);
         QCOMPARE(model->rowCount(), 4); // two days
         QCOMPARE(labels(), QStringList({"2024", "Anna", "Ben", "happy new"}));
@@ -5350,25 +5350,25 @@ private slots:
 
         // Without the date, the third photo; without anything, back to the library in years.
         search->removeChip(0, QString());
-        QTRY_COMPARE(model->totalAssets(), 3);
+        QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 3, kWorkerMs);
         QCOMPARE(labels(), QStringList({"Anna", "Ben", "happy new"}));
         search->removeChip(2, QString());
-        QTRY_COMPARE(labels().size(), 2);
-        QTRY_VERIFY(!search->isRunning());
+        QTRY_COMPARE_WITH_TIMEOUT(labels().size(), 2, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!search->isRunning(), kWorkerMs);
         // Back to words, and they stay words.
         QCOMPARE(search->takeLastChipAsText(), QString("Ben"));
         QCOMPARE(labels(), QStringList{"Anna"});
         search->run("Ben");
-        QTRY_VERIFY(!search->isRunning());
+        QTRY_VERIFY_WITH_TIMEOUT(!search->isRunning(), kWorkerMs);
         QCOMPARE(labels(), QStringList{"Anna"});
         QCOMPARE(search->text(), QString("Ben"));
         QVERIFY(search->isRanked());
         QCOMPARE(search->takeLastChipAsText(), QString("anna"));
         search->run("");
-        QTRY_COMPARE(backend.activeView(), QString("all"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("all"), kWorkerMs);
         QCOMPARE(backend.gridGranularity(), QString("years"));
         QVERIFY(!backend.canGoBack()); // however often it changed, the search was one step
-        QTRY_COMPARE(model->totalAssets(), 12);
+        QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 12, kWorkerMs);
     }
 
     void namedPeopleFollowMergesAndHaveAPicture() {
@@ -5439,7 +5439,7 @@ private slots:
         SearchWorker worker(opts.dataDir);
         chitra::Backend backend(opts, nullptr);
         chitra::PhotoRowModel *model = backend.rowModel();
-        QTRY_COMPARE(model->loadedCount(), 12);
+        QTRY_COMPARE_WITH_TIMEOUT(model->loadedCount(), 12, kWorkerMs);
         QCOMPARE(backend.peopleCount(), 4); // no pets
         const auto listed = [&] {
             QStringList out;
@@ -5453,7 +5453,7 @@ private slots:
         worker.people({{"p1", 2}, {"p2", 3}, {"p3", 3}, {"p4", -1}, {"rex", -1}}, 5, 12);
         worker.hold(true);
         backend.setView("people");
-        QTRY_COMPARE(worker.asked().size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
         QVERIFY(worker.asked().first().startsWith("people --json --data-dir"));
         QCOMPARE(backend.activeView(), QString("all"));
         QCOMPARE(model->totalAssets(), 12);
@@ -5464,20 +5464,20 @@ private slots:
                                                        std::function<void()>([&] { backend.goBack(); backend.setFocusedIndex(7); }),
                                                        std::function<void()>([&] { backend.search()->run("2025"); })}) {
             backend.setView("people");
-            QTRY_VERIFY(!worker.asked().isEmpty() && worker.asked().last() != "stopped");
+            QTRY_VERIFY_WITH_TIMEOUT(!worker.asked().isEmpty() && worker.asked().last() != "stopped", kWorkerMs);
             QVERIFY(backend.isPeopleOpening());
             elsewhere();
             QVERIFY(!backend.isPeopleOpening());
-            QTRY_COMPARE(worker.asked().last(), QString("stopped"));
+            QTRY_COMPARE_WITH_TIMEOUT(worker.asked().last(), QString("stopped"), kWorkerMs);
         }
-        QTRY_COMPARE(backend.activeView(), QString("search"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
         backend.leaveSearch();
         QCOMPARE(backend.activeView(), QString("all"));
         QCOMPARE(backend.focusedIndex(), 7);
 
         worker.hold(false);
         backend.setView("people");
-        QTRY_COMPARE(backend.activeView(), QString("people"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("people"), kWorkerMs);
         QCOMPARE(listed(), QString("p2:3 p3:3 p1:2 p4:-1")); // most photos first, then by name
         QCOMPARE(backend.people()->problem(), QString());
         QCOMPARE(backend.people()->lookedAt(), 5);
@@ -5488,7 +5488,7 @@ private slots:
         // One Anna of the two: asked for by id, one step of history, and back.
         worker.answer({{"ids", QJsonArray{rows[9].id, rows[2].id}}, {"weak", true}});
         backend.openPerson("p2", "Anna");
-        QTRY_COMPARE(backend.activeView(), QString("search"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
         QCOMPARE(model->totalAssets(), 2);
         QCOMPARE(model->compositeKeyAt(0), "icloud|" + rows[2].id); // by date
         QVERIFY(model->rowAt(0).isHeader);
@@ -5498,7 +5498,7 @@ private slots:
         // Typing narrows it to photos of the same one.
         worker.find({rows[9].id});
         backend.search()->run("\"exit\"");
-        QTRY_COMPARE(model->totalAssets(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 1, kWorkerMs);
         QVERIFY(worker.asked().last().startsWith("query --json --person=p2 --ocr="));
         QCOMPARE(backend.search()->byFace(), QString("likely"));
         const qsizetype asked = worker.asked().size();
@@ -5506,7 +5506,7 @@ private slots:
         QCOMPARE(backend.activeView(), QString("people"));
         QCOMPARE(model->totalAssets(), 0);
         backend.goForward();
-        QTRY_COMPARE(model->totalAssets(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 1, kWorkerMs);
         backend.goBack();
         QCOMPARE(backend.activeView(), QString("people"));
         QCOMPARE(worker.asked().size(), asked); // neither way asks again
@@ -5524,16 +5524,16 @@ private slots:
         QCOMPARE(backend.activeView(), QString("people"));
         QCOMPARE(listed(), QString("p2:3 p3:3 p1:2 p4:-1"));
         worker.hold(false);
-        QTRY_COMPARE(worker.asked().size(), asked + 1);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), asked + 1, kWorkerMs);
         QTest::qWait(100);
         QCOMPARE(changed.count(), 0);
         worker.people({{"p1", 9}, {"p2", 3}, {"p3", 3}, {"p4", -1}}, 12, 12);
         backend.setView("people"); // picked again while open
-        QTRY_COMPARE(listed(), QString("p1:9 p2:3 p3:3 p4:-1"));
+        QTRY_COMPARE_WITH_TIMEOUT(listed(), QString("p1:9 p2:3 p3:3 p4:-1"), kWorkerMs);
         // Something going wrong now doesn't take the numbers away.
         worker.failPeople("internal", 70);
         backend.setView("people");
-        QTRY_VERIFY(backend.debugLogs().join(' ').contains("Counting the photos of people failed"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.debugLogs().join(' ').contains("Counting the photos of people failed"), kWorkerMs);
         QCOMPARE(listed(), QString("p1:9 p2:3 p3:3 p4:-1"));
         QCOMPARE(backend.people()->problem(), QString());
     }
@@ -5561,7 +5561,7 @@ private slots:
         SearchWorker worker(opts.dataDir);
         worker.people({{"p1", 1}, {"p2", 0}}, 4, 4);
         backend.onWindowActivated();
-        QTRY_COMPARE(backend.people()->problem(), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.people()->problem(), QString(), kWorkerMs);
         QCOMPARE(backend.people()->people()[0].toMap()["name"].toString(), QString("Ben"));
         const qsizetype asked = worker.asked().size();
         backend.onWindowActivated(); // and not at every use
@@ -5582,9 +5582,9 @@ private slots:
         SearchWorker worker(opts.dataDir);
         worker.people({{"p1", 1}});
         chitra::Backend backend(opts, nullptr);
-        QTRY_COMPARE(backend.rowModel()->loadedCount(), 4);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 4, kWorkerMs);
         backend.setView("people");
-        QTRY_COMPARE(backend.activeView(), QString("people"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("people"), kWorkerMs);
         const auto names = [&] {
             QStringList out;
             for (const QVariant &person : backend.people()->people())
@@ -5598,25 +5598,111 @@ private slots:
             backend.refreshNow();
             return true;
         };
-        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QString("authenticated"), kWorkerMs);
         // Named on the phone, and counted without being asked to.
         worker.people({{"p1", 1}, {"p2", 5}});
         QVERIFY(sync(1, "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p2', 'Cy');"));
-        QTRY_COMPARE(names(), QStringList({"Cy", "Ben"}));
+        QTRY_COMPARE_WITH_TIMEOUT(names(), QStringList({"Cy", "Ben"}), kWorkerMs);
         QCOMPARE(backend.peopleCount(), 2);
         // Renamed, with the same numbers.
         QVERIFY(sync(2, "UPDATE people SET full_name = 'Bea' WHERE person_id = 'p1';"));
-        QTRY_COMPARE(names(), QStringList({"Cy", "Bea"}));
+        QTRY_COMPARE_WITH_TIMEOUT(names(), QStringList({"Cy", "Bea"}), kWorkerMs);
         // And no longer: the view is still there, with nobody in it.
         worker.people({});
         QVERIFY(sync(3, "UPDATE people SET full_name = '';"));
-        QTRY_COMPARE(names(), QStringList());
+        QTRY_COMPARE_WITH_TIMEOUT(names(), QStringList(), kWorkerMs);
         QCOMPARE(backend.peopleCount(), 0);
         QCOMPARE(backend.activeView(), QString("people"));
         backend.leaveSearch();
         QCOMPARE(backend.activeView(), QString("all"));
         backend.goForward(); // there is nobody to go forward to
         QCOMPARE(backend.activeView(), QString("all"));
+    }
+
+    // Someone named while People is still opening is counted too, and so is someone named while
+    // one of the people is looked at.
+    void backendPeopleCountsWhoWasNamedMeanwhile() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 2, 2);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Ben');"));
+        opts.syncExecutable = writeBatchSidecar(dir, dbPath);
+        opts.autoStartICloud = true;
+        SearchWorker worker(opts.dataDir);
+        worker.people({{"p1", 1}});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 4, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QString("authenticated"), kWorkerMs);
+        const auto listed = [&] {
+            QStringList out;
+            for (const QVariant &person : backend.people()->people())
+                out << person.toMap()["name"].toString() + ':' + person.toMap()["photos"].toString();
+            return out.join(' ');
+        };
+        const auto name = [&](int batch, const char *id, const char *who) {
+            const QByteArray sql = QByteArray("INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', '") + id + "', '" + who + "');";
+            if (!write(dir.filePath(QStringLiteral("batch-%1.sql").arg(batch)), sql))
+                return false;
+            backend.refreshNow();
+            return true;
+        };
+        worker.hold(true);
+        backend.setView("people");
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs); // it answers for Ben alone
+        worker.people({{"p1", 1}, {"p2", 5}});
+        QVERIFY(name(1, "p2", "Cy"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.peopleCount(), 2, kWorkerMs);
+        QVERIFY(backend.isPeopleOpening());
+        QTRY_VERIFY_WITH_TIMEOUT(worker.asked().size() >= 3, kWorkerMs); // that one stopped, and another
+        worker.hold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("people"), kWorkerMs);
+        QCOMPARE(listed(), QString("Cy:5 Ben:1"));
+
+        worker.find({rows[0].id});
+        backend.openPerson("p1", "Ben");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
+        worker.people({{"p1", 1}, {"p2", 5}, {"p3", 3}});
+        QVERIFY(name(2, "p3", "Di"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.peopleCount(), 3, kWorkerMs);
+        backend.leaveSearch();
+        QCOMPARE(backend.activeView(), QString("people"));
+        QTRY_COMPARE_WITH_TIMEOUT(listed(), QString("Cy:5 Di:3 Ben:1"), kWorkerMs);
+    }
+
+    // Back from People is the search it was opened from; Escape is out of both.
+    void backendPeopleGoesBackToTheSearchBefore() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 2, 2);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Ben');"));
+        SearchWorker worker(opts.dataDir);
+        worker.people({{"p1", 1}});
+        worker.find({rows[1].id});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 4, kWorkerMs);
+        for (const bool back : {true, false}) {
+            backend.search()->run("beach");
+            QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 1, kWorkerMs);
+            backend.setView("people");
+            QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("people"), kWorkerMs);
+            if (back) {
+                backend.goBack();
+                QCOMPARE(backend.activeView(), QString("search"));
+                QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 1, kWorkerMs);
+                QCOMPARE(backend.rowModel()->compositeKeyAt(0), "icloud|" + rows[1].id);
+                backend.goBack();
+            } else {
+                backend.leaveSearch();
+            }
+            QCOMPARE(backend.activeView(), QString("all"));
+            QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 4, kWorkerMs);
+        }
     }
 
     // Photos are counted in the library that is chosen, wherever it was chosen.
@@ -5631,25 +5717,36 @@ private slots:
         SearchWorker worker(opts.dataDir);
         worker.people({{"p1", 5}});
         chitra::Backend backend(opts, nullptr);
-        QTRY_COMPARE(backend.totalCount(), 5);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 5, kWorkerMs);
         const auto photos = [&] {
             const QVariantList people = backend.people()->people();
             return people.isEmpty() ? -2 : people.first().toMap()["photos"].toInt();
         };
         backend.setView("people");
-        QTRY_COMPARE(photos(), 5);
+        QTRY_COMPARE_WITH_TIMEOUT(photos(), 5, kWorkerMs);
         QVERIFY(!worker.asked().last().contains("--library"));
         worker.people({{"p1", 3}}); // chosen while they are on screen
         backend.setLibrary("personal");
         QCOMPARE(backend.activeView(), QString("people"));
-        QTRY_COMPARE(photos(), 3);
+        QTRY_COMPARE_WITH_TIMEOUT(photos(), 3, kWorkerMs);
         QVERIFY(worker.asked().last().contains("--library personal") || worker.asked().last().contains("--library=personal"));
         backend.setView("map"); // and elsewhere
         worker.people({{"p1", 2}});
         backend.setLibrary("shared");
         backend.setView("people");
-        QTRY_COMPARE(backend.activeView(), QString("people"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("people"), kWorkerMs);
         QCOMPARE(photos(), 2); // never the other library's number first
+        // Chosen while one of them is looked at, and back by history.
+        worker.find({"s-0"});
+        backend.openPerson("p1", "Ben");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
+        worker.people({{"p1", 5}});
+        backend.setLibrary("both");
+        backend.leaveSearch();
+        QCOMPARE(backend.activeView(), QString("people"));
+        QCOMPARE(photos(), -1); // not known yet
+        QTRY_COMPARE_WITH_TIMEOUT(photos(), 5, kWorkerMs);
+        QVERIFY(!worker.asked().last().contains("--library"));
     }
 
     void backendSearchDropsWhatIsNoLongerWanted() {
@@ -5662,21 +5759,21 @@ private slots:
         SearchWorker worker(opts.dataDir);
         chitra::Backend backend(opts, nullptr);
         chitra::PhotoRowModel *model = backend.rowModel();
-        QTRY_COMPARE(model->loadedCount(), 12);
+        QTRY_COMPARE_WITH_TIMEOUT(model->loadedCount(), 12, kWorkerMs);
         chitra::SearchController *search = backend.search();
 
         // A newer search stops the older one.
         worker.find({rows[1].id});
         worker.hold(true);
         search->run("first");
-        QTRY_COMPARE(worker.asked().size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
         search->run("second");
-        QTRY_VERIFY(worker.asked().contains("stopped"));
-        QTRY_COMPARE(worker.asked().size(), 3);
+        QTRY_VERIFY_WITH_TIMEOUT(worker.asked().contains("stopped"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 3, kWorkerMs);
         // Escape stops it too, and what was there stays.
         backend.leaveSearch();
         QVERIFY(!search->isRunning());
-        QTRY_COMPARE(worker.asked().count("stopped"), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().count("stopped"), 2, kWorkerMs);
         QCOMPARE(backend.activeView(), QString("all"));
         // As do going somewhere else, staying and opening a photo.
         const QVector<std::function<void()>> elsewhere{[&] { backend.setView("favorites"); }, [&] { backend.setView("favorites"); },
@@ -5684,23 +5781,23 @@ private slots:
         for (const auto &go : elsewhere) {
             const qsizetype before = worker.asked().size();
             search->run("third");
-            QTRY_COMPARE(worker.asked().size(), before + 1);
+            QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), before + 1, kWorkerMs);
             go();
             QVERIFY(!search->isRunning());
             QVERIFY(search->text().isEmpty());
-            QTRY_COMPARE(worker.asked().size(), before + 2);
+            QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), before + 2, kWorkerMs);
         }
         worker.hold(false);
         // Its photos being read already: the last moment to change one's mind.
         backend.closeViewer();
         connect(search, &chitra::SearchController::found, &backend, [&] { backend.setView("all"); });
         search->run("fourth");
-        QTRY_COMPARE(worker.asked().last().section(' ', 2, 2), QString("--text=fourth"));
-        QTRY_VERIFY(!search->isRunning());
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().last().section(' ', 2, 2), QString("--text=fourth"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!search->isRunning(), kWorkerMs);
         QTest::qWait(50);
         QCOMPARE(backend.activeView(), QString("all"));
         QCOMPARE(model->totalAssets(), 12);
-        QTRY_VERIFY(!backend.viewLoading());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.viewLoading(), kWorkerMs);
     }
 
     // Whatever takes the user somewhere else ends a search: while the worker looks, and while the
@@ -5719,8 +5816,8 @@ private slots:
         SearchWorker worker(opts.dataDir);
         worker.find({rows[1].id});
         chitra::Backend backend(opts, nullptr);
-        QTRY_COMPARE(backend.rowModel()->loadedCount(), 12);
-        QTRY_VERIFY(backend.hasSharedLibrary());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 12, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.hasSharedLibrary(), kWorkerMs);
         chitra::SearchController *search = backend.search();
         struct Step {
             const char *name;
@@ -5761,16 +5858,16 @@ private slots:
             for (const Step &step : steps) {
                 const QByteArray where = QByteArray(step.name) + (reading ? ", photos being read" : ", worker running");
                 step.from();
-                QTRY_VERIFY2(!backend.viewLoading(), where);
+                QTRY_VERIFY2_WITH_TIMEOUT(!backend.viewLoading(), where, kWorkerMs);
                 QSignalSpy found(search, &chitra::SearchController::found);
                 const qsizetype asked = worker.asked().size();
                 worker.hold(!reading);
                 if (reading) // Backend was connected first: its read has begun
                     connect(search, &chitra::SearchController::found, &backend, step.go, Qt::SingleShotConnection);
                 search->run("dogs");
-                QTRY_COMPARE(worker.asked().size(), asked + 1);
+                QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), asked + 1, kWorkerMs);
                 if (reading)
-                    QTRY_COMPARE(found.count(), 1);
+                    QTRY_COMPARE_WITH_TIMEOUT(found.count(), 1, kWorkerMs);
                 else
                     step.go();
                 if (search->isRunning()) {
@@ -5779,7 +5876,7 @@ private slots:
                 }
                 worker.hold(false);
                 QTest::qWait(30);
-                QTRY_VERIFY2(!backend.viewLoading(), where);
+                QTRY_VERIFY2_WITH_TIMEOUT(!backend.viewLoading(), where, kWorkerMs);
                 if (backend.activeView() == "search" && !survived.contains(where))
                     survived << where;
             }
@@ -5842,15 +5939,15 @@ private slots:
         worker.find({rows[1].id});
         worker.people({{"p1", 1}});
         chitra::Backend backend(opts, nullptr);
-        QTRY_COMPARE(backend.totalCount(), 12);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 12, kWorkerMs);
         backend.showSource("icloud_shared");
-        QTRY_COMPARE(backend.totalCount(), 3);
-        QTRY_VERIFY(!backend.viewLoading());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 3, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.viewLoading(), kWorkerMs);
         QCOMPARE(backend.allCount(), 3);
         QCOMPARE(backend.favoritesCount(), 1);
         backend.search()->run("dogs");
-        QTRY_COMPARE(backend.activeView(), QString("search"));
-        QTRY_COMPARE(backend.totalCount(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 1, kWorkerMs);
         QCOMPARE(backend.allCount(), 12);
         QCOMPARE(backend.favoritesCount(), 2);
         backend.leaveSearch();
@@ -5860,8 +5957,8 @@ private slots:
         QCOMPARE(backend.favoritesCount(), 1);
         // The same for People, which is about everything too.
         backend.setView("people");
-        QTRY_COMPARE(backend.activeView(), QString("people"));
-        QTRY_COMPARE(backend.allCount(), 12);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("people"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.allCount(), 12, kWorkerMs);
         backend.leaveSearch();
         QCOMPARE(backend.activeSourceId(), QString("icloud_shared"));
         QCOMPARE(backend.allCount(), 3);
@@ -5880,7 +5977,7 @@ private slots:
         worker.find({rows[1].id});
         chitra::Backend backend(opts, nullptr);
         chitra::PhotoRowModel *model = backend.rowModel();
-        QTRY_COMPARE(model->loadedCount(), 12);
+        QTRY_COMPARE_WITH_TIMEOUT(model->loadedCount(), 12, kWorkerMs);
         chitra::SearchController *search = backend.search();
         QStringList next{"second", ""};
         // Connected after Backend, so its read has begun.
@@ -5897,7 +5994,7 @@ private slots:
         });
         QSignalSpy views(&backend, &chitra::Backend::viewChanged);
         search->run("first");
-        QTRY_COMPARE(worker.asked().size(), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 2, kWorkerMs);
         QTest::qWait(100); // time enough for the read
         QCOMPARE(views.count(), 0);
         QCOMPARE(model->totalAssets(), 12);
@@ -5907,15 +6004,15 @@ private slots:
         worker.find({rows[4].id, rows[5].id});
         // It read its answer before that: ask again.
         search->run("third");
-        QTRY_COMPARE(worker.asked().size(), 4);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 4, kWorkerMs);
         worker.hold(false);
-        QTRY_COMPARE(backend.activeView(), QString("search"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
         QCOMPARE(views.count(), 1);
         QCOMPARE(model->compositeKeyAt(0), "icloud|" + rows[4].id);
 
         next = QStringList{""};
         search->run("2025"); // a chip, which goes back to text as soon as its photos are found
-        QTRY_VERIFY(next.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(next.isEmpty(), kWorkerMs);
         QTest::qWait(100);
         QCOMPARE(views.count(), 1);
         QCOMPARE(search->chips().size(), 0);
@@ -5934,7 +6031,7 @@ private slots:
         worker.find({"s-0000-000"});
         chitra::Backend backend(opts, nullptr);
         backend.search()->run("Rex Anna");
-        QTRY_COMPARE(backend.activeView(), QString("search"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
         QCOMPARE(backend.search()->chips().size(), 1);
         QCOMPARE(backend.search()->text(), QString("Rex"));
         QVERIFY(worker.asked().last().startsWith("query --json --person=Anna --text=Rex "));
@@ -5966,8 +6063,8 @@ private slots:
         SearchWorker worker(opts.dataDir);
         worker.find({"p-0000-000", "p-0001-000", "p-0002-000", "s-0000-000", "s-0001-000"});
         chitra::Backend backend(opts, nullptr);
-        QTRY_COMPARE(backend.totalCount(), 5);
-        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 5, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QString("authenticated"), kWorkerMs);
         chitra::SearchController *search = backend.search(); // for both
         const auto count = [&](const QString &text) {
             search->run(text);
@@ -5977,33 +6074,33 @@ private slots:
         backend.setView("map"); // chosen there
         backend.setLibrary("shared");
         backend.setView("all");
-        QTRY_COMPARE(backend.totalCount(), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 2, kWorkerMs);
         QCOMPARE(count("dogs"), 2);
         QVERIFY(worker.asked().last().contains("--top 50000")); // the worker can't tell the libraries apart
 
         // Back to it from another library: its photos there, not what is left of the old ones.
         backend.setView("favorites");
-        QTRY_COMPARE(backend.totalCount(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 0, kWorkerMs);
         backend.setLibrary("personal");
-        QTRY_VERIFY(!backend.viewLoading());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.viewLoading(), kWorkerMs);
         const qsizetype asked = worker.asked().size();
         backend.goBack();
         QCOMPARE(backend.activeView(), QString("search"));
         QVERIFY(search->isOutdated()); // nothing is said about them until the others are here
-        QTRY_COMPARE(backend.totalCount(), 3);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 3, kWorkerMs);
         QVERIFY(!search->isOutdated());
         QCOMPARE(worker.asked().size(), asked + 1);
         backend.goBack();
         backend.goForward(); // the same library: as it was
-        QTRY_COMPARE(backend.totalCount(), 3);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 3, kWorkerMs);
         QCOMPARE(worker.asked().size(), asked + 1);
 
         worker.hold(true);
         search->run("cats");
-        QTRY_COMPARE(worker.asked().size(), asked + 2);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), asked + 2, kWorkerMs);
         backend.signOut(true); // back to both, and nothing of the old library arrives later
-        QTRY_COMPARE(backend.authState(), QString("needs_login"));
-        QTRY_COMPARE(backend.totalCount(), 5);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QString("needs_login"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 5, kWorkerMs);
         QCOMPARE(backend.activeView(), QString("all"));
         QVERIFY(!search->isRunning());
         worker.hold(false);
@@ -6039,9 +6136,9 @@ private slots:
         else
             worker.fail(code, exitCode);
         chitra::Backend backend(opts, nullptr);
-        QTRY_COMPARE(backend.rowModel()->loadedCount(), 4);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 4, kWorkerMs);
         backend.search()->run("dogs");
-        QTRY_COMPARE(backend.activeView(), QString("search"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
         QCOMPARE(backend.search()->problem(), problem);
         QCOMPARE(backend.totalCount(), 0);
         QVERIFY(!backend.search()->isRunning());
@@ -6076,14 +6173,14 @@ private slots:
             ids.prepend(row.id);
         worker.find(ids);
         chitra::Backend backend(opts, nullptr);
-        QTRY_COMPARE(backend.rowModel()->loadedCount(), 250);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 250, kWorkerMs);
         backend.search()->run("dogs");
-        QTRY_COMPARE(backend.totalCount(), 200);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 200, kWorkerMs);
         QVERIFY(backend.search()->isCapped());
         QCOMPARE(backend.rowModel()->compositeKeyAt(0), "icloud|" + ids.first());
         // Exact matches are all shown.
         backend.search()->run("\"dogs\"");
-        QTRY_COMPARE(backend.totalCount(), 250);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 250, kWorkerMs);
         QVERIFY(!backend.search()->isCapped());
     }
 

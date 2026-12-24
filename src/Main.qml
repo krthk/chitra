@@ -2880,7 +2880,7 @@ ApplicationWindow {
                             color: theme.colors.muted || theme.foreground
                             text: {
                                 const _lang = translator.language
-                                return backend.search.byFace === "unsure"
+                                return win.inSearch && backend.search.byFace === "unsure" // reading it creates it
                                     ? qsTr("Chitra isn’t sure about any of these: no face is much like the pictures iCloud keeps.")
                                     : qsTr("Found by likeness to the pictures iCloud keeps, so a few may be someone else.")
                             }

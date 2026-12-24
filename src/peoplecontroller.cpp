@@ -82,6 +82,7 @@ void PeopleController::refresh() {
 }
 
 void PeopleController::take(Answer answer) {
+    m_outdated = false;
     // Numbers from a moment ago say more than that something went wrong just now.
     const bool keeps = answer.problem == IndexProblem::Failed && m_answer && m_answer->problem == IndexProblem::None;
     if (!keeps && !(m_answer && *m_answer == answer)) {
@@ -99,13 +100,19 @@ void PeopleController::setNamed(const QVector<NamedPerson> &named) {
     if (m_named == named)
         return;
     m_named = named;
+    m_outdated = true;
     rebuild();
 }
 
-void PeopleController::setLibrary(Library library) {
+void PeopleController::setLibrary(Library library, bool shown) {
     if (std::exchange(m_library, library) == library)
         return;
     m_answer.reset(); // it counted other photos
+    m_outdated = true;
+    if (!shown) {
+        rebuild();
+        emit answerChanged();
+    }
     ++m_generation;
     m_question.stop();
     if (m_opening)
@@ -118,6 +125,7 @@ void PeopleController::clear() {
     m_question.stop();
     m_answer.reset();
     m_named.clear();
+    m_outdated = true;
     m_focused.clear();
     m_scroll = 0;
     rebuild();

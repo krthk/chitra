@@ -40,6 +40,7 @@ public:
     QString problem() const { return m_answer ? indexProblemKey(m_answer->problem) : QString(); }
     int lookedAt() const { return m_answer ? m_answer->lookedAt : 0; }
     int lookedAtOf() const { return m_answer ? m_answer->of : 0; }
+    bool isOutdated() const { return m_outdated; } // the people or the library changed since they were counted
     bool isOpening() const { return m_opening; } // asked for, and not on screen yet
 
     // ready() follows: at once if the numbers are known, and then they are asked for again.
@@ -48,7 +49,8 @@ public:
     // Counts again without a word, for People on screen.
     void refresh();
     void setNamed(const QVector<NamedPerson> &named); // those in the catalog now
-    void setLibrary(Library library);
+    // Shown: they stay as they are until the new numbers are there, rather than change twice.
+    void setLibrary(Library library, bool shown = false);
     void clear(); // the library is gone
 
 signals:
@@ -80,6 +82,7 @@ private:
     QString m_focused;
     double m_scroll = 0;
     bool m_opening = false;
+    bool m_outdated = true;
     int m_generation = 0;
     IndexQuestion m_question;
     QThreadPool m_pool; // one thread

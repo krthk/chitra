@@ -140,6 +140,41 @@ class PeopleTests(unittest.TestCase):
             # The app reads at a batch, and once more when the sync ends.
             self.assertEqual(self.sink.order[-1][1].get("phase"), "idle")
 
+    def test_people_without_a_name_are_not_told_of(self) -> None:
+        """A first sync has thousands of them, and each time the app is told it reads all its counts."""
+        for n in range(3000):
+            self.zone.set_person(f"U{n}")
+            self.zone.set_crop(f"UC{n}", f"U{n}")
+        self.zone.changes_page = 200
+        told = []
+        note = S.SyncServer._note_catalog_change
+
+        def noted(srv: Any, inserted: int, updated: int = 0, deleted: int = 0) -> None:
+            if inserted or updated or deleted:
+                told.append((inserted, updated, deleted))
+            note(srv, inserted, updated, deleted)
+        with patch.object(S.SyncServer, "_note_catalog_change", noted), \
+                patch.object(S, "CATALOG_BATCH_MIN_INTERVAL_SEC", 0.0):  # so that none are summed
+            self.restart()
+            self.sync()
+            self.assert_complete()
+            self.assertLessEqual(len(told), 5, told)
+            self.assertLessEqual(len(self.sink.batches), 5)
+            # Nor of later changes to them, but of everything that changes someone with a name:
+            for change, tells in (
+                    (lambda: self.zone.set_crop("UC1", "U1", rev=2), False),
+                    (lambda: self.zone.delete_people("UC2", "U3"), False),
+                    (lambda: self.zone.set_person("U5", merged_into="U4"), False),
+                    (lambda: self.zone.set_person("U4", merged_into="P1"), True),
+                    (lambda: self.zone.set_crop("UC5", "U5", rev=2), True),  # hers now, by two merges
+                    (lambda: self.zone.set_crop("C2", "U6"), True),  # was P2's
+                    (lambda: self.zone.set_person("P2", ""), True),
+                    (lambda: self.zone.delete_people("P1"), True)):
+                told.clear()
+                change()
+                self.sync()
+                self.assertEqual(bool(told), tells, told)
+
     def test_a_new_library_reads_its_people_once_over_several_pages(self) -> None:
         phases = []
         asked = self.sync(lambda kind: phases.append(self.sink.progress[-1]["phase"])

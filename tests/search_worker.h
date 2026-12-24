@@ -8,6 +8,9 @@
 #include <QMap>
 #include <QStringList>
 
+// For every wait on the worker: a Python process, which can take long to start while other tests run.
+inline constexpr int kWorkerMs = 30000;
+
 // The search field's and People's worker, answering as a test says (tests/search_worker.py).
 class SearchWorker {
 public:

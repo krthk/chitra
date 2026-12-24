@@ -1278,7 +1278,7 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
         m_namedPeople = counts.people;
         if (m_people) {
             m_people->setNamed(m_namedPeople);
-            if (m_activeView == QLatin1String("people"))
+            if (m_activeView == QLatin1String("people") || m_people->isOpening())
                 m_people->refresh();
         }
     }
@@ -2145,7 +2145,7 @@ void Backend::saveLibrary(Library library) {
     if (m_search)
         m_search->setLibrary(library);
     if (m_people)
-        m_people->setLibrary(library);
+        m_people->setLibrary(library, m_activeView == QLatin1String("people"));
     endRunningSearch();
     QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
     settings.setValue(QStringLiteral("ui/library"), libraryKey(library));
@@ -2269,7 +2269,7 @@ void Backend::switchGridView(const QString &view, const QString &sourceId, const
 
 SearchController *Backend::search() {
     if (!m_search) {
-        m_search = std::make_unique<SearchController>(IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo});
+        m_search = std::make_unique<SearchController>(IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo}, this);
         m_search->setLibrary(m_library);
         connect(m_search.get(), &SearchController::superseded, this, [this] {
             if (m_people)
@@ -2286,7 +2286,7 @@ SearchController *Backend::search() {
 
 PeopleController *Backend::people() {
     if (!m_people) {
-        m_people = std::make_unique<PeopleController>(IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo});
+        m_people = std::make_unique<PeopleController>(IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo}, this);
         m_people->setLibrary(m_library);
         m_people->setNamed(m_namedPeople);
         connect(m_people.get(), &PeopleController::ready, this, &Backend::showPeople);
@@ -5234,6 +5234,8 @@ void Backend::restoreNav(const NavEntry &target, const NavEntry &leaving) {
 
     if (!target.sameView(leaving)) {
         applyGridView(target.view, target.sourceId, target.albumSourceId, target.albumId, target.albumTitle, target.search);
+        if (target.view == QLatin1String("people") && people()->isOutdated())
+            people()->refresh();
         m_navPending = p;
         // The photo shows at once; it joins its grid (←/→) when that grid has loaded.
         if (p.viewer.isValid())

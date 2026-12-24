@@ -441,8 +441,9 @@ from the photos' own token), and gives way like the passes above. `people_backfi
 there is something to read or download. The photo delta receives these records too, but
 pyicloud passes on only their names, so the delta sets the flag back to 0 before its token
 moves past them, also for a deletion of someone or something stored here. A crawl does the same, because it sees no changes. A sync in which no person
-changed sends nothing extra; a page with changes and each new picture count as catalog changes
-(`catalog_batch`), so the app reads them again.
+changed sends nothing extra; a page that changes someone who has a name, or was merged
+into someone who has, counts as a catalog change (`catalog_batch`), and so do the new pictures of such people, once a page.
+Most people have no name and the app shows none of those, so it isn't told of them: it would read all its counts each time.
 
 **Files.** Each crop is downloaded in the same pass, one at a time, from the URL in its record,
 or after a `records/lookup` if that expired. The file's name comes from the crop's id, so a new
@@ -830,7 +831,8 @@ user leaves for anything but one of the people.
   leaves the names without numbers, in the order of the alphabet, and a line that says what to run.
 - **Opening someone** is a search with that person's chip, matched by id, so two people of one name
   stay apart. It says that the photos were found by likeness, or that the matches are unsure
-  (`person_weak`). `Esc` returns to People with the same person focused, from memory.
+  (`person_weak`). `Esc` returns to People with the same person focused, from memory, and counts again
+  if the library or the people changed meanwhile.
 
 Nothing about people is written: names, merges and pictures are changed in iCloud Photos.
 

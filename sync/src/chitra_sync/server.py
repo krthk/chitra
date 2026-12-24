@@ -4340,11 +4340,15 @@ class SyncServer:
                     urls[rec.recordName] = _extract_record_download_url(rec, FACE_CROP_FILE_KEY)
             # In this order: a deleted person takes the crops they still have, not one the page
             # gives to someone else, and an interruption before the last step repeats the page.
+            # The app is told of a page only if it shows someone in it (#466), before or after: each
+            # time it reads all its counts, and most people in a library have no name.
+            names = [p.person_id for p in people] + [c.crop_id for c in crops] + gone
+            shown = self.db.shows_people(names)
             if people or crops:
                 self.db.store_people(people, crops)
+                shown = shown or self.db.shows_people(names)
             self._delete_people(gone)
-            # The app shows them (#466). What this page only repeats is told again, which costs a read.
-            self._note_catalog_change(0, len(people) + len(crops) + len(gone))
+            self._note_catalog_change(0, len(names) if shown else 0)
             missing = self.db.people_page_stored(zone_name, page.syncToken, urls)
             self.db.pace_bulk_write()
             read, more = True, bool(page.moreComing)
@@ -4371,8 +4375,16 @@ class SyncServer:
         """Download each crop from its URL, or from a fresh one if it has none or it expired.
 
         A crop iCloud has no file for is passed over: asking at every sync wouldn't help. One
-        that may work later joins ``failed``.
+        that may work later joins ``failed``. The app is told once, of those of people it shows.
         """
+        cached: list[str] = []
+        try:
+            self._download_each_face_crop(lib, zone_name, urls, failed, cached)
+        finally:
+            self._note_catalog_change(0, len(cached) if cached and self.db.shows_people(cached) else 0)
+
+    def _download_each_face_crop(self, lib: Any, zone_name: str, urls: dict[str, str | None], failed: set[str],
+                                 cached: list[str]) -> None:
         def fail(*crop_ids: str) -> None:
             failed.update(crop_ids)
             self._failed_face_crops.update(crop_ids)
@@ -4405,7 +4417,7 @@ class SyncServer:
                     continue
                 if written:
                     self.db.face_crop_cached(crop_id)
-                    self._note_catalog_change(0, 1)
+                    cached.append(crop_id)
                     failed.discard(crop_id)
                     self._failed_face_crops.discard(crop_id)
                 elif not self._stop_event.is_set():
