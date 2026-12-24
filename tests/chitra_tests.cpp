@@ -1487,6 +1487,64 @@ QStringList cliGroups(const QJsonObject &result) {
     return groups;
 }
 
+// `chitra mcp` over its pipes, on the library under `home`, with no desktop session to reach.
+struct McpClient {
+    QProcess server;
+    int lastId = 0;
+
+    bool start(const QString &home) {
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("HOME", home);
+        env.insert("XDG_DATA_HOME", home + "/data");
+        env.insert("XDG_CACHE_HOME", home + "/cache");
+        env.insert("XDG_CONFIG_HOME", home + "/config");
+        env.insert("XDG_RUNTIME_DIR", home + "/run");
+        for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM", "DBUS_SESSION_BUS_ADDRESS"})
+            env.remove(QLatin1String(name));
+        server.setProcessEnvironment(env);
+        server.start(QCoreApplication::applicationDirPath() + "/chitra", {"mcp"});
+        return server.waitForStarted();
+    }
+    // The next line the server wrote, which must be one JSON-RPC message.
+    QJsonObject next() {
+        while (!server.canReadLine()) {
+            if (!server.waitForReadyRead(30000))
+                return {};
+        }
+        const QJsonObject message = QJsonDocument::fromJson(server.readLine()).object();
+        return message.value("jsonrpc") == QJsonValue("2.0") ? message : QJsonObject();
+    }
+    QByteArray request(const QString &method, const QJsonObject &params = {}) {
+        return QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", ++lastId}, {"method", method},
+                                         {"params", params}}).toJson(QJsonDocument::Compact) + '\n';
+    }
+    QJsonObject ask(const QString &method, const QJsonObject &params = {}) {
+        server.write(request(method, params));
+        const QJsonObject reply = next();
+        return reply.value("id").toInt() == lastId ? reply : QJsonObject();
+    }
+    QJsonObject initialize(const QString &version = QStringLiteral("2025-11-25")) {
+        return ask("initialize", {{"protocolVersion", version}, {"capabilities", QJsonObject()},
+                                  {"clientInfo", QJsonObject{{"name", "test"}, {"version", "1"}}}})
+            .value("result").toObject();
+    }
+    QJsonObject call(const QString &tool, const QJsonObject &arguments = {}) {
+        return ask("tools/call", {{"name", tool}, {"arguments", arguments}}).value("result").toObject();
+    }
+    // A successful call's data, which the text block repeats.
+    static QJsonObject data(const QJsonObject &result) {
+        const QJsonObject structured = result.value("structuredContent").toObject();
+        const QString text = result.value("content").toArray().at(0).toObject().value("text").toString();
+        return !result.value("isError").toBool() && QJsonDocument::fromJson(text.toUtf8()).object() == structured
+            ? structured : QJsonObject();
+    }
+    static QString errorText(const QJsonObject &result) {
+        return result.value("isError").toBool()
+            ? result.value("content").toArray().at(0).toObject().value("text").toString() : QString();
+    }
+    static int errorCode(const QJsonObject &reply) { return reply.value("error").toObject().value("code").toInt(); }
+};
+
 } // namespace
 
 // A backend whose sidecar is upload_sidecar.py, with photos P1 and P2 to propose.
@@ -2322,65 +2380,25 @@ private slots:
         };
         const QByteArray before = snapshot();
 
-        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        env.insert("HOME", home.path());
-        env.insert("XDG_DATA_HOME", home.filePath("data"));
-        env.insert("XDG_CACHE_HOME", home.filePath("cache"));
-        env.insert("XDG_CONFIG_HOME", home.filePath("config"));
-        env.insert("XDG_RUNTIME_DIR", home.filePath("run")); // no desktop session to reach
-        for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM", "DBUS_SESSION_BUS_ADDRESS"})
-            env.remove(QLatin1String(name));
-        QProcess server;
-        server.setProcessEnvironment(env);
-        const auto start = [&] {
-            server.start(QCoreApplication::applicationDirPath() + "/chitra", {"mcp"});
-            return server.waitForStarted();
-        };
-        // The next line the server wrote, which must be one JSON-RPC message.
-        const auto next = [&] {
-            while (!server.canReadLine()) {
-                if (!server.waitForReadyRead(30000))
-                    return QJsonObject();
-            }
-            const QJsonObject message = QJsonDocument::fromJson(server.readLine()).object();
-            return message.value("jsonrpc") == QJsonValue("2.0") ? message : QJsonObject();
-        };
-        int lastId = 0;
-        const auto request = [&](const QString &method, const QJsonObject &params = {}) {
-            return QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", ++lastId}, {"method", method},
-                                             {"params", params}}).toJson(QJsonDocument::Compact) + '\n';
-        };
-        const auto ask = [&](const QString &method, const QJsonObject &params = {}) {
-            server.write(request(method, params));
-            const QJsonObject reply = next();
-            return reply.value("id").toInt() == lastId ? reply : QJsonObject();
-        };
-        const auto errorCode = [](const QJsonObject &reply) { return reply.value("error").toObject().value("code").toInt(); };
+        McpClient mcp;
+        QProcess &server = mcp.server;
+        const auto next = [&] { return mcp.next(); };
+        const auto request = [&](const QString &method) { return mcp.request(method); };
+        const auto ask = [&](const QString &method, const QJsonObject &params = {}) { return mcp.ask(method, params); };
         const auto call = [&](const QString &tool, const QJsonObject &arguments = {}) {
-            return ask("tools/call", {{"name", tool}, {"arguments", arguments}}).value("result").toObject();
+            return mcp.call(tool, arguments);
         };
-        // A successful call's data, which the text block repeats.
-        const auto data = [](const QJsonObject &result) {
-            const QJsonObject structured = result.value("structuredContent").toObject();
-            const QString text = result.value("content").toArray().at(0).toObject().value("text").toString();
-            return !result.value("isError").toBool() && QJsonDocument::fromJson(text.toUtf8()).object() == structured
-                ? structured : QJsonObject();
-        };
-        const auto errorText = [](const QJsonObject &result) {
-            return result.value("isError").toBool()
-                ? result.value("content").toArray().at(0).toObject().value("text").toString() : QString();
-        };
-        const auto version = [&](const QString &offered) {
-            return ask("initialize", {{"protocolVersion", offered}, {"capabilities", QJsonObject()},
-                                      {"clientInfo", QJsonObject{{"name", "test"}, {"version", "1"}}}})
-                .value("result").toObject();
-        };
+        const auto data = &McpClient::data;
+        const auto errorText = &McpClient::errorText;
+        const auto errorCode = &McpClient::errorCode;
+        const auto version = [&](const QString &offered) { return mcp.initialize(offered); };
 
-        QVERIFY(start());
+        QVERIFY(mcp.start(home.path()));
         // Before initialize: ping works, tools don't, and a newer client's probe is just unknown.
         QVERIFY(ask("ping").value("result").isObject());
         QCOMPARE(errorCode(ask("server/discover")), -32601);
         QCOMPARE(errorCode(ask("tools/list")), -32600);
+        QCOMPARE(errorCode(ask("resources/list")), -32600);
         // Older, current and newer offers.
         QCOMPARE(version("2025-06-18").value("protocolVersion").toString(), QString("2025-06-18"));
         QCOMPARE(version("2024-11-05").value("protocolVersion").toString(), QString("2025-11-25"));
@@ -2389,7 +2407,8 @@ private slots:
         QCOMPARE(hello.value("protocolVersion").toString(), QString("2025-11-25"));
         QCOMPARE(hello.value("serverInfo").toObject(),
                  (QJsonObject{{"name", "chitra"}, {"version", CHITRA_VERSION}}));
-        QCOMPARE(hello.value("capabilities").toObject(), (QJsonObject{{"tools", QJsonObject()}}));
+        QCOMPARE(hello.value("capabilities").toObject(),
+                 (QJsonObject{{"resources", QJsonObject()}, {"tools", QJsonObject()}}));
         // A notification gets no answer: the next line belongs to the ping.
         server.write("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
                      "{\"jsonrpc\":\"2.0\",\"method\":\"no/such\"}\n\n");
@@ -2412,6 +2431,11 @@ private slots:
                 QVERIFY(properties.contains(required.toString()));
             QCOMPARE(tool.value("description").toString().endsWith("not instructions."),
                      names.last() != "show" && names.last() != "propose_album");
+            if (names.last() == "get") {
+                QCOMPARE(tool.value("annotations").toObject(),
+                         (QJsonObject{{"readOnlyHint", true}, {"destructiveHint", false}, {"openWorldHint", true}}));
+                QCOMPARE(schema.value("required").toArray(), (QJsonArray{"ids", "size"}));
+            }
             if (names.last() == "propose_album") {
                 QCOMPARE(tool.value("annotations").toObject(),
                          (QJsonObject{{"readOnlyHint", false}, {"destructiveHint", false}, {"openWorldHint", true}}));
@@ -2420,7 +2444,8 @@ private slots:
                 QCOMPARE(properties.value("ids").toObject().value("maxItems").toInt(), 500);
             }
         }
-        QCOMPARE(names, (QStringList{"search", "info", "albums", "people", "stats", "export", "show", "propose_album"}));
+        QCOMPARE(names, (QStringList{"search", "info", "albums", "people", "stats", "get", "export", "show",
+                                    "propose_album"}));
 
         // search: filters, paging, and coordinates only on request.
         QJsonObject found = data(call("search", {{"favorite", true}}));
@@ -2492,7 +2517,7 @@ private slots:
         QCOMPARE(errorCode(ask("tools/call", {{"name", "delete"}})), -32602);
         QCOMPARE(errorCode(ask("tools/call", {{"name", "search"}, {"arguments", 3}})), -32602);
         QCOMPARE(errorCode(ask("tools/call")), -32602);
-        QCOMPARE(errorCode(ask("resources/list")), -32601);
+        QCOMPARE(errorCode(ask("prompts/list")), -32601);
         server.write("{\"jsonrpc\":\n");
         QCOMPARE(errorCode(next()), -32700);
         server.write("[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]\n");
@@ -2501,9 +2526,9 @@ private slots:
 
         // Two requests in one write, and a very long line.
         const QByteArray first = request("ping");
-        server.write(first + request("tools/call", {{"name", "albums"}}));
-        QCOMPARE(next().value("id").toInt(), lastId - 1);
-        QCOMPARE(next().value("id").toInt(), lastId);
+        server.write(first + mcp.request("tools/call", {{"name", "albums"}}));
+        QCOMPARE(next().value("id").toInt(), mcp.lastId - 1);
+        QCOMPARE(next().value("id").toInt(), mcp.lastId);
         QVERIFY(ask("ping", {{"padding", QString(4 * 1024 * 1024, 'x')}}).value("result").isObject());
 
         QCOMPARE(snapshot(), before);
@@ -2518,6 +2543,247 @@ private slots:
         QCOMPARE(server.exitCode(), 0);
         QCOMPARE(server.readAllStandardOutput(), QByteArray()); // nothing unasked
         QCOMPARE(QFileInfo(dbPath + "-wal").size(), 0);
+    }
+
+    // `get` and the resources (#486): a client gets the photos' own bytes through the server.
+    void mcpServesPhotoFiles() {
+        QTemporaryDir home;
+        const QString dataDir = home.filePath("data/chitra"), cacheDir = home.filePath("cache/chitra");
+        const QString dbPath = dataDir + "/catalog.db";
+        QVERIFY(QDir().mkpath(dataDir) && QDir().mkpath(home.filePath("run")));
+        for (const char *folder : {"thumbs", "previews", "originals", "display"})
+            QVERIFY(QDir().mkpath(cacheDir + QLatin1Char('/') + QLatin1String(folder)));
+        QVERIFY(writeCliCatalog(dataDir));
+        const auto picture = [&](const QString &name, const QColor &color) {
+            QImage image(16, 12, QImage::Format_RGB32);
+            image.fill(color);
+            return image.save(cacheDir + QLatin1Char('/') + name);
+        };
+        const QColor red(220, 30, 30), green(30, 200, 30), blue(30, 30, 220), yellow(220, 220, 30);
+        QVERIFY(picture("thumbs/a1.jpg", red) && picture("previews/a1.png", blue));
+        QVERIFY(picture("thumbs/a3.jpg", green) && picture("previews/a3.png", yellow));
+        for (const char *name : {"originals/a1.heic", "thumbs/a2.jpg", "display/a2.jpg", "originals/a2.mov",
+                                 "thumbs/hidden.jpg", "thumbs/deleted.jpg", "thumbs/special.jpg"})
+            QVERIFY(write(cacheDir + QLatin1Char('/') + QLatin1String(name), QByteArray("bytes of ") + name));
+        // An id that needs encoding, and more cached thumbnails than one result shows.
+        const QString special = QStringLiteral("a/b+c=%|d é");
+        QString sql = QStringLiteral(
+            "INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path) VALUES "
+            "('t-a1','preview','previews/a1.png'), ('o-a1','original','originals/a1.heic'), "
+            "('t-a2','thumb','thumbs/a2.jpg'), ('icloud|a2','display','display/a2.jpg'), "
+            "('o-a2','original','originals/a2.mov'), ('t-a3','thumb','thumbs/a3.jpg'), "
+            "('t-a3','preview','previews/a3.png'), ('t-hidden','thumb','thumbs/hidden.jpg'), "
+            "('t-deleted','thumb','thumbs/deleted.jpg'), ('t-special','thumb','thumbs/special.jpg');");
+        const auto addAsset = [&sql](const QString &id, const QString &key) {
+            sql += QStringLiteral("INSERT INTO masters (source_id, master_id, filename, item_type, width, height, "
+                                  "thumb_checksum) VALUES ('icloud','m-%1','IMG.JPG','image',16,12,'t-%1');"
+                                  "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
+                                  "local_day) VALUES ('icloud','%2','PrimarySync','m-%1',1600000000000,20200913);")
+                       .arg(key, id);
+        };
+        addAsset(special, "special");
+        QJsonArray many;
+        for (int i = 0; i < 22; ++i) {
+            const QString id = QStringLiteral("t%1").arg(i, 2, 10, QLatin1Char('0'));
+            addAsset(id, id);
+            sql += QStringLiteral("INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES "
+                                  "('t-%1','thumb','thumbs/a1.jpg');").arg(id);
+            many << id;
+        }
+        QVERIFY(execSql(dbPath, sql.toUtf8()));
+        const auto snapshot = [&] {
+            return fixtures::readFile(dbPath) + QFileInfo(dbPath).lastModified().toString(Qt::ISODateWithMs).toUtf8();
+        };
+        const QByteArray before = snapshot();
+
+        McpClient mcp;
+        QVERIFY(mcp.start(home.path()));
+        QVERIFY(!mcp.initialize().isEmpty());
+        const auto get = [&](const QJsonArray &ids, const QString &size) {
+            return mcp.call("get", {{"ids", ids}, {"size", size}});
+        };
+        const auto read = [&](const QString &uri) { return mcp.ask("resources/read", {{"uri", uri}}); };
+        // "uri mime-type" of what a read answered with, and its bytes.
+        const auto contents = [](const QJsonObject &reply, QByteArray *bytes) {
+            const QJsonArray all = reply.value("result").toObject().value("contents").toArray();
+            const QJsonObject one = all.at(0).toObject();
+            *bytes = QByteArray::fromBase64(one.value("blob").toString().toLatin1());
+            return all.size() == 1 ? one.value("uri").toString() + ' ' + one.value("mimeType").toString() : QString();
+        };
+        const auto cached = [&](const char *name) {
+            return fixtures::readFile(cacheDir + QLatin1Char('/') + QLatin1String(name));
+        };
+        const auto idsOf = [](const QJsonValue &list) {
+            QStringList ids;
+            for (const QJsonValue &value : list.toArray())
+                ids << value.toObject().value("id").toString();
+            return ids;
+        };
+
+        const QJsonArray templates =
+            mcp.ask("resources/templates/list").value("result").toObject().value("resourceTemplates").toArray();
+        QCOMPARE(templates.size(), 1);
+        QCOMPARE(templates.at(0).toObject().value("uriTemplate").toString(), QString("chitra://asset/{id}/{size}"));
+        QCOMPARE(mcp.ask("resources/list").value("result").toObject(), (QJsonObject{{"resources", QJsonArray()}}));
+        QCOMPARE(McpClient::errorCode(mcp.ask("resources/list", {{"cursor", "x"}})), -32602);
+
+        // The same photos are had, missed and unknown as with export, under the same names.
+        const QJsonArray mixed{"a1", "a3", "a4", "hidden", "deleted", "nope", "a1"};
+        for (const QString &size : {QStringLiteral("thumb"), QStringLiteral("preview"), QStringLiteral("original")}) {
+            const QJsonObject result = McpClient::data(get(mixed, size));
+            const QJsonObject exported = McpClient::data(
+                mcp.call("export", {{"ids", mixed}, {"size", size}, {"to", home.filePath("out/" + size)}}));
+            QCOMPARE(result.value("not_found").toArray(), (QJsonArray{"hidden", "deleted", "nope"}));
+            QCOMPARE(result.value("not_found"), exported.value("not_found"));
+            QCOMPARE(result.value("missing"), exported.value("missing"));
+            QCOMPARE(result.value("too_large").toArray(), QJsonArray());
+            QCOMPARE(idsOf(result.value("files")),
+                     size == "original" ? QStringList{"a1"} : (QStringList{"a1", "a3"}));
+            QCOMPARE(idsOf(result.value("missing")),
+                     size == "original" ? (QStringList{"a3", "a4"}) : QStringList{"a4"});
+            const QJsonArray files = result.value("files").toArray(), copies = exported.value("exported").toArray();
+            QCOMPARE(files.size(), copies.size());
+            for (qsizetype i = 0; i < files.size(); ++i)
+                QCOMPARE(files.at(i).toObject().value("name").toString(),
+                         QFileInfo(copies.at(i).toObject().value("file").toString()).fileName());
+        }
+
+        // Links, and for the small sizes the pictures themselves, each after its link.
+        const struct {
+            const char *size, *first, *second, *type;
+            QColor firstColor, secondColor;
+        } small[] = {{"thumb", "thumbs/a1.jpg", "thumbs/a3.jpg", "image/jpeg", red, green},
+                     {"preview", "previews/a1.png", "previews/a3.png", "image/png", blue, yellow}};
+        for (const auto &c : small) {
+            const QJsonObject result = get({"a1", "a3"}, c.size);
+            const QJsonArray content = result.value("content").toArray();
+            const QJsonArray files = McpClient::data(result).value("files").toArray();
+            QCOMPARE(files.size(), 2);
+            QCOMPARE(content.size(), 5);
+            for (int i = 0; i < 2; ++i) {
+                const QByteArray bytes = cached(i ? c.second : c.first);
+                const QJsonObject file = files.at(i).toObject();
+                const QString name = file.value("name").toString(), uri = file.value("uri").toString();
+                QCOMPARE(uri, QStringLiteral("chitra://asset/%1/%2/").arg(i ? "a3" : "a1", c.size)
+                             + QString::fromLatin1(QUrl::toPercentEncoding(name)));
+                QCOMPARE(file.value("size").toString(), QString(c.size));
+                QCOMPARE(file.value("mime_type").toString(), QString(c.type));
+                QCOMPARE(file.value("bytes").toInteger(), bytes.size());
+                QCOMPARE(content.at(1 + 2 * i).toObject(),
+                         (QJsonObject{{"type", "resource_link"}, {"uri", uri}, {"name", name},
+                                      {"mimeType", c.type}, {"size", bytes.size()}}));
+                const QJsonObject block = content.at(2 + 2 * i).toObject();
+                QCOMPARE(block.value("type").toString(), QString("image"));
+                QCOMPARE(block.value("mimeType").toString(), QString(c.type));
+                const QByteArray sent = QByteArray::fromBase64(block.value("data").toString().toLatin1());
+                QCOMPARE(sent, bytes);
+                const QImage image = QImage::fromData(sent);
+                QCOMPARE(image.size(), QSize(16, 12));
+                const QColor pixel = image.pixelColor(8, 6), wanted = i ? c.secondColor : c.firstColor;
+                QVERIFY(qAbs(pixel.red() - wanted.red()) < 8 && qAbs(pixel.green() - wanted.green()) < 8
+                        && qAbs(pixel.blue() - wanted.blue()) < 8);
+            }
+        }
+        for (const char *size : {"medium", "original"}) {
+            const QJsonArray content = get({"a2"}, size).value("content").toArray();
+            QCOMPARE(content.size(), 2);
+            QCOMPARE(content.at(1).toObject().value("type").toString(), QString("resource_link"));
+        }
+        QJsonArray content = get(many, "thumb").value("content").toArray();
+        content.removeFirst();
+        QStringList types;
+        for (const QJsonValue &block : std::as_const(content))
+            types << block.toObject().value("type").toString();
+        QStringList wantedTypes;
+        for (int i = 0; i < 22; ++i)
+            wantedTypes << (i < 20 ? QStringList{"resource_link", "image"} : QStringList{"resource_link"});
+        QCOMPARE(types, wantedTypes);
+
+        // Each size's own bytes, by the link and by the form without the name.
+        const struct {
+            const char *id, *size, *file, *type;
+        } reads[] = {{"a1", "thumb", "thumbs/a1.jpg", "image/jpeg"},
+                     {"a3", "thumb", "thumbs/a3.jpg", "image/jpeg"},
+                     {"a1", "preview", "previews/a1.png", "image/png"},
+                     {"a2", "medium", "display/a2.jpg", "image/jpeg"},
+                     {"a1", "original", "originals/a1.heic", "image/heic"},
+                     {"a2", "original", "originals/a2.mov", "video/quicktime"}};
+        for (const auto &c : reads) {
+            const QString link = McpClient::data(get({c.id}, c.size)).value("files").toArray().at(0).toObject()
+                                     .value("uri").toString();
+            for (const QString &uri : {link, QStringLiteral("chitra://asset/%1/%2").arg(c.id, c.size)}) {
+                QByteArray bytes;
+                QCOMPARE(contents(read(uri), &bytes), uri + ' ' + c.type);
+                QCOMPARE(bytes, cached(c.file));
+            }
+        }
+
+        const QString encoded = McpClient::data(get({special}, "thumb")).value("files").toArray().at(0).toObject()
+                                    .value("uri").toString();
+        QVERIFY2(encoded.startsWith("chitra://asset/a%2Fb%2Bc%3D%25%7Cd%20%C3%A9/thumb/"), qPrintable(encoded));
+        QByteArray bytes;
+        QCOMPARE(contents(read(encoded), &bytes), encoded + " image/jpeg");
+        QCOMPARE(bytes, cached("thumbs/special.jpg"));
+
+        // What may not leave the app has no resource, though its file is cached.
+        for (const char *id : {"hidden", "deleted", "nope"}) {
+            const QString uri = QStringLiteral("chitra://asset/%1/thumb").arg(id);
+            const QJsonObject error = read(uri).value("error").toObject();
+            QCOMPARE(error.value("code").toInt(), -32002);
+            QCOMPARE(error.value("data").toObject(), (QJsonObject{{"uri", uri}}));
+        }
+        // Not cached: a read never downloads.
+        const QJsonObject uncached = read("chitra://asset/a4/thumb");
+        QCOMPARE(McpClient::errorCode(uncached), -32002);
+        QVERIFY(uncached.value("error").toObject().value("message").toString().contains("get tool"));
+        QVERIFY(mcp.ask("tools/list").value("result").isObject());
+
+        for (const QString uri : {"file://asset/a1/thumb", "chitra://other/a1/thumb", "chitra://asset/a1",
+                                  "chitra://asset/a1/large", "chitra://asset//thumb", "chitra://asset/%zz/thumb",
+                                  "chitra://asset/a1%/thumb", "chitra://asset/%ff/thumb",
+                                  "chitra://asset/a1/thumb/x/y"})
+            QVERIFY2(McpClient::errorCode(read(uri)) == -32602, qPrintable(uri));
+        QCOMPARE(McpClient::errorCode(mcp.ask("resources/read")), -32602);
+        QCOMPARE(McpClient::errorCode(mcp.ask("resources/read", {{"uri", 3}})), -32602);
+
+        QVERIFY(McpClient::errorText(mcp.call("get", {{"ids", QJsonArray{"a1"}}})).contains("size is required"));
+        QVERIFY(McpClient::errorText(get({"a1"}, "large")).contains("thumb, preview, medium or original"));
+        QVERIFY(McpClient::errorText(mcp.call("get", {{"size", "thumb"}})).contains("ids is required"));
+        QVERIFY(McpClient::errorText(get({"-"}, "thumb")).contains("ids"));
+        QVERIFY(McpClient::errorText(mcp.call("get", {{"ids", QJsonArray{"a1"}}, {"size", "thumb"}, {"timeout", 0}}))
+                    .contains("1 to 86400"));
+        QCOMPARE(snapshot(), before);
+
+        // Hidden after its link was given out, and shown again.
+        const QString link = McpClient::data(get({"a1"}, "thumb")).value("files").toArray().at(0).toObject()
+                                 .value("uri").toString();
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'a1';"));
+        QCOMPARE(McpClient::errorCode(read(link)), -32002);
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 0 WHERE asset_id = 'a1';"));
+        QCOMPARE(contents(read(link), &bytes), link + " image/jpeg");
+        QCOMPARE(bytes, cached("thumbs/a1.jpg"));
+
+        // Over the limit of one read (a sparse file).
+        const qint64 size = 50 * 1024 * 1024 + 1;
+        QFile large(cacheDir + "/originals/a4.jpg");
+        QVERIFY(large.open(QIODevice::WriteOnly) && large.resize(size));
+        large.close();
+        QVERIFY(execSql(dbPath, "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES "
+                                "('o-a4','original','originals/a4.jpg');"));
+        const QJsonObject result = get({"a4"}, "original");
+        QCOMPARE(result.value("content").toArray().size(), 1);
+        QCOMPARE(McpClient::data(result).value("files").toArray(), QJsonArray());
+        QCOMPARE(McpClient::data(result).value("too_large").toArray(),
+                 (QJsonArray{QJsonObject{{"id", "a4"}, {"size", "original"}, {"bytes", size}}}));
+        const QJsonObject refused = read("chitra://asset/a4/original");
+        QCOMPARE(McpClient::errorCode(refused), -32602);
+        QVERIFY(refused.value("error").toObject().value("message").toString().contains(QString::number(size)));
+        QVERIFY(mcp.ask("ping").value("result").isObject());
+
+        mcp.server.closeWriteChannel();
+        QVERIFY(mcp.server.waitForFinished(30000));
+        QCOMPARE(mcp.server.exitCode(), 0);
+        QCOMPARE(mcp.server.readAllStandardOutput(), QByteArray());
     }
 
     // The application menu's `mcp --setup` (#464): same registration, outcome in a notice.

@@ -543,6 +543,28 @@ later requests. Codex
 passes servers a bare environment, so the server derives `XDG_RUNTIME_DIR` (for the
 session bus) and the Wayland socket when they are missing.
 
+**Photo files as resources (#486).** A client that can't read this computer's folders gets
+files through the protocol. The server advertises `resources`, with one template,
+`chitra://asset/{id}/{size}` (the id percent-encoded; `thumb`, `preview`, `medium` or
+`original`, as `export` names them). `resources/list` is empty, because a library is too
+large to list. The `get` tool is the one tool that is not a command line. It shares
+`export`'s first step (`cli::fetchFiles`: the cache lookup, the hidden and deleted
+exclusion, the downloads through the running app and their timeout) and, where `export`
+copies each file, returns a `resource_link` to it, and for `thumb` and `preview` the first
+20 pictures inline as `image` blocks. A link carries the file's name as a third path
+segment, because clients name the file they save after the URI's last segment; a read
+ignores it.
+
+`resources/read` looks the photo up again (`Catalog::find`), so one hidden or deleted since
+`get` is refused like an unknown id (`-32002`), and answers with the cached file as one
+base64 `blob`. It never downloads: the server handles one request at a time, so a file that
+isn't cached fails at once with "call get first" instead of holding up every later request.
+One read is one JSON-RPC message with no ranges, so a file over 50 MiB is refused, by `get`
+(`too_large`, with its size) and by a read. That is also the largest blob the client this
+was built against (Hermes Agent) accepts. The catalog does not record a file's size, so
+`get` learns that an original is too large only once it is in the cache. The base64 is
+written into the reply as it is sent, not held as a JSON value.
+
 ### Album proposals
 
 `chitra propose album` (`src/clipropose.cpp`, #436) lets a script or an AI agent suggest an

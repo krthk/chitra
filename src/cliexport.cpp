@@ -39,7 +39,6 @@ using chitra::CacheTier;
 using chitra::SingleInstance;
 using chitra::query::CachedFile;
 
-constexpr int kDefaultTimeoutSec = 300;
 // Few at a time: stopping the command leaves little behind for the app to finish.
 constexpr int kDownloadsAtOnce = 8;
 
@@ -53,30 +52,6 @@ constexpr Size kSizes[] = {
     {"medium", CacheTier::Display},
     {"original", CacheTier::Original},
 };
-
-QString sizeName(CacheTier tier) {
-    for (const Size &size : kSizes) {
-        if (size.tier == tier)
-            return QLatin1String(size.name);
-    }
-    return {};
-}
-
-// "20240310-050000_IMG_0001.jpg": the time is the photo's own, so names sort by it. The
-// extension is the cached file's, as a HEIC's medium size is a JPEG.
-QString exportName(const CachedFile &file) {
-    QString name = chitra::sanitizeExportFilename(file.filename, file.id);
-    const QString suffix = QFileInfo(file.path).suffix();
-    if (QFileInfo(name).suffix().compare(suffix, Qt::CaseInsensitive) != 0)
-        name = QFileInfo(name).completeBaseName() + QLatin1Char('.') + suffix;
-    name = chitra::dragout::nameMatchingContent(name, file.path); // iCloud can serve a HEIC for that JPEG
-    const QString time = file.captureEpochMs > 0
-        ? QDateTime::fromMSecsSinceEpoch(file.captureEpochMs, QTimeZone::fromSecondsAheadOfUtc(file.tzOffsetSec))
-              .toString(QStringLiteral("yyyyMMdd-HHmmss"))
-        : QStringLiteral("undated");
-    // Again, for the length.
-    return chitra::sanitizeExportFilename(time + QLatin1Char('_') + name, file.id);
-}
 
 class Exporter {
 public:
@@ -154,9 +129,10 @@ private:
     QSet<QString> m_written;
 };
 
-// Copies each file as it arrives, before the cache limit can remove it.
+// Hands each file over as it arrives, before the cache limit can remove it.
 void download(chitra::query::Catalog &catalog, const QVector<CachedFile> &wanted, CacheTier tier, int timeoutSec,
-              Exporter *exporter) {
+              const std::function<void(const CachedFile &)> &found,
+              const std::function<void(const QString &, const QString &)> &missing) {
     note(QStringLiteral("asking Chitra to download %1 of size %2").arg(wanted.size()).arg(sizeName(tier)));
     QSet<QString> waiting;
     for (const CachedFile &file : wanted)
@@ -165,12 +141,12 @@ void download(chitra::query::Catalog &catalog, const QVector<CachedFile> &wanted
         if (error.isEmpty()) {
             const CachedFile file = catalog.find(asked.id, {tier}, &error);
             if (!file.path.isEmpty())
-                exporter->add(file);
+                found(file);
             else if (error.isEmpty())
                 error = QStringLiteral("no longer in the cache");
         }
         if (!error.isEmpty())
-            exporter->miss(asked.id, error);
+            missing(asked.id, error);
         waiting.remove(asked.id);
         note(QStringLiteral("%1 of %2%3").arg(wanted.size() - waiting.size()).arg(wanted.size())
                  .arg(error.isEmpty() ? QString() : QStringLiteral(" (failed: %1)").arg(error)));
@@ -178,11 +154,87 @@ void download(chitra::query::Catalog &catalog, const QVector<CachedFile> &wanted
     });
     for (const CachedFile &file : wanted) {
         if (waiting.contains(file.id))
-            exporter->miss(file.id, QStringLiteral("timed out waiting for the download"));
+            missing(file.id, QStringLiteral("timed out waiting for the download"));
     }
 }
 
 } // namespace
+
+QString sizeName(CacheTier tier) {
+    for (const Size &size : kSizes) {
+        if (size.tier == tier)
+            return QLatin1String(size.name);
+    }
+    return {};
+}
+
+std::optional<CacheTier> sizeTier(const QString &name) {
+    for (const Size &size : kSizes) {
+        if (name == QLatin1String(size.name))
+            return size.tier;
+    }
+    return std::nullopt;
+}
+
+// "20240310-050000_IMG_0001.jpg": the time is the photo's own, so names sort by it. The
+// extension is the cached file's, as a HEIC's medium size is a JPEG.
+QString exportName(const CachedFile &file) {
+    QString name = chitra::sanitizeExportFilename(file.filename, file.id);
+    const QString suffix = QFileInfo(file.path).suffix();
+    if (QFileInfo(name).suffix().compare(suffix, Qt::CaseInsensitive) != 0)
+        name = QFileInfo(name).completeBaseName() + QLatin1Char('.') + suffix;
+    name = chitra::dragout::nameMatchingContent(name, file.path); // iCloud can serve a HEIC for that JPEG
+    const QString time = file.captureEpochMs > 0
+        ? QDateTime::fromMSecsSinceEpoch(file.captureEpochMs, QTimeZone::fromSecondsAheadOfUtc(file.tzOffsetSec))
+              .toString(QStringLiteral("yyyyMMdd-HHmmss"))
+        : QStringLiteral("undated");
+    // Again, for the length.
+    return chitra::sanitizeExportFilename(time + QLatin1Char('_') + name, file.id);
+}
+
+bool fetchFiles(chitra::query::Catalog &catalog, const QStringList &ids, const QVector<CacheTier> &tiers,
+                int timeoutSec, const std::function<void(const CachedFile &)> &found,
+                const std::function<void(const QString &, const QString &)> &missing, QJsonArray *notFound,
+                QString *error) {
+    QVector<CachedFile> uncached;
+    for (const QString &id : ids) {
+        const CachedFile file = catalog.find(id, tiers, error);
+        if (!error->isEmpty())
+            return false;
+        if (file.source.isEmpty())
+            *notFound << id;
+        else if (file.path.isEmpty())
+            uncached << file;
+        else
+            found(file);
+    }
+
+    const CacheTier tier = tiers.first();
+    if (tier == CacheTier::Original) {
+        uncached.removeIf([&](const CachedFile &file) {
+            if (!file.hasOriginal)
+                missing(file.id, QStringLiteral("iCloud lists no original for it; try --size medium"));
+            return !file.hasOriginal;
+        });
+    }
+    if (uncached.isEmpty())
+        return true;
+    QString reason;
+    if (tier == CacheTier::Preview) {
+        // The app makes these from thumbnails; iCloud has none.
+        reason = QStringLiteral("no preview made yet; try --size thumb");
+    } else if (!SingleInstance::isRunning()) {
+        reason = QStringLiteral("not cached, and Chitra isn't running");
+        note(QStringLiteral("%1 not cached: open Chitra to download what is missing").arg(uncached.size()));
+    }
+    if (reason.isEmpty()) {
+        download(catalog, uncached, tier, timeoutSec, found, missing);
+    } else {
+        for (const CachedFile &file : std::as_const(uncached))
+            missing(file.id, reason);
+    }
+    return true;
+}
 
 Downloads downloadFiles(const QVector<CachedFile> &wanted, CacheTier tier, int timeoutSec,
                         const std::function<bool(const CachedFile &, const QString &error)> &ended, int stopFd) {
@@ -304,13 +356,10 @@ int runExport(const QStringList &args) {
         return usageError(command, QStringLiteral("--to needs a folder"));
     QVector<CacheTier> tiers{CacheTier::Display, CacheTier::Thumb, CacheTier::Preview};
     if (parser.isSet(QStringLiteral("size"))) {
-        tiers.clear();
-        for (const Size &size : kSizes) {
-            if (parser.value(QStringLiteral("size")) == QLatin1String(size.name))
-                tiers << size.tier;
-        }
-        if (tiers.isEmpty())
+        const std::optional<CacheTier> size = sizeTier(parser.value(QStringLiteral("size")));
+        if (!size)
             return usageError(command, QStringLiteral("--size is thumb, preview, medium or original"));
+        tiers = {*size};
     }
     int timeoutSec = kDefaultTimeoutSec;
     if (parser.isSet(QStringLiteral("timeout"))) {
@@ -338,44 +387,10 @@ int runExport(const QStringList &args) {
     });
 
     Exporter exporter(dir, parser.isSet(QStringLiteral("force")));
-    QVector<CachedFile> uncached;
     QJsonArray notFound;
-    for (const QString &id : std::as_const(ids)) {
-        const CachedFile file = catalog.find(id, tiers, &error);
-        if (!error.isEmpty())
-            return runtimeError(error);
-        if (file.source.isEmpty())
-            notFound << id;
-        else if (file.path.isEmpty())
-            uncached << file;
-        else
-            exporter.add(file);
-    }
-
-    if (tiers.first() == CacheTier::Original) {
-        uncached.removeIf([&](const CachedFile &file) {
-            if (!file.hasOriginal)
-                exporter.miss(file.id, QStringLiteral("iCloud lists no original for it; try --size medium"));
-            return !file.hasOriginal;
-        });
-    }
-    if (!uncached.isEmpty()) {
-        const CacheTier tier = tiers.first();
-        QString reason;
-        if (tier == CacheTier::Preview) {
-            // The app makes these from thumbnails; iCloud has none.
-            reason = QStringLiteral("no preview made yet; try --size thumb");
-        } else if (!SingleInstance::isRunning()) {
-            reason = QStringLiteral("not cached, and Chitra isn't running");
-            note(QStringLiteral("%1 not cached: open Chitra to download what is missing").arg(uncached.size()));
-        }
-        if (reason.isEmpty()) {
-            download(catalog, uncached, tier, timeoutSec, &exporter);
-        } else {
-            for (const CachedFile &file : std::as_const(uncached))
-                exporter.miss(file.id, reason);
-        }
-    }
+    if (!fetchFiles(catalog, ids, tiers, timeoutSec, [&](const CachedFile &file) { exporter.add(file); },
+                    [&](const QString &id, const QString &reason) { exporter.miss(id, reason); }, &notFound, &error))
+        return runtimeError(error);
 
     if (parser.isSet(QStringLiteral("json"))) {
         const QJsonObject result{{QStringLiteral("to"), dir.path()},

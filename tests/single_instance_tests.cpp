@@ -299,6 +299,41 @@ private slots:
         QCOMPARE(gone.at(0).at(0).toString(), requested.at(0).at(3).toString());
         QVERIFY(!gone.at(0).at(0).toString().isEmpty());
 
+        // `get` through `chitra mcp` has the app download the same way, and the file is read back.
+        // (The export's download is removed from the cache first.)
+        QVERIFY(QFile::remove(m_dataHome.filePath("cache/chitra/originals/ok.heic")));
+        {
+            auto mcp = chitraCli({"mcp"});
+            // The app is this process: waiting has to run its event loop.
+            const auto ask = [&](const QByteArray &request) {
+                mcp->write(request + '\n');
+                if (!QTest::qWaitFor([&] { return mcp->canReadLine(); }, 30000))
+                    return QJsonObject();
+                return QJsonDocument::fromJson(mcp->readLine()).object().value("result").toObject();
+            };
+            QVERIFY(!ask("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
+                         "\"params\":{\"protocolVersion\":\"2025-11-25\"}}").isEmpty());
+            QSignalSpy wanted(&running, &SingleInstance::downloadRequested);
+            const QJsonObject got =
+                ask("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"get\","
+                    "\"arguments\":{\"ids\":[\"ok\",\"bad\"],\"size\":\"original\"}}}")
+                    .value("structuredContent").toObject();
+            QCOMPARE(wanted.size(), 2);
+            QCOMPARE(missing(got), QStringList{"bad: record gone"});
+            const QJsonArray files = got.value("files").toArray();
+            QCOMPARE(files.size(), 1);
+            QCOMPARE(files.at(0).toObject().value("id").toString(), QStringLiteral("ok"));
+            const QString uri = files.at(0).toObject().value("uri").toString();
+            const QByteArray read = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", 3}, {"method", "resources/read"},
+                                                              {"params", QJsonObject{{"uri", uri}}}})
+                                        .toJson(QJsonDocument::Compact);
+            const QJsonObject contents = ask(read).value("contents").toArray().at(0).toObject();
+            QCOMPARE(QByteArray::fromBase64(contents.value("blob").toString().toLatin1()),
+                     QByteArray("downloaded original"));
+            mcp->closeWriteChannel();
+            QTRY_VERIFY_WITH_TIMEOUT(ended(*mcp), 15000);
+        }
+
         // Signed out while a download is awaited: it ends, with the reason.
         process = chitraCli({"export", "slow", "--to", to, "--size", "original", "--json"});
         QSignalSpy asked(&running, &SingleInstance::downloadRequested);
