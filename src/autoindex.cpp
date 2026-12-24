@@ -109,10 +109,14 @@ AutoIndex::Look AutoIndex::look(const IndexQuestion::Paths &paths, const QString
     const bool read = catalog.rows("SELECT MAX(rowid) FROM assets;", note)
         && catalog.rows("SELECT zone_name, sync_token, media_kinds_backfilled, media_kinds_backfill_rowid "
                         "FROM sync_zones ORDER BY source_id, zone_name;", note)
-        // New images. Larger ones the user opened are left out: they rarely matter, and every one would count.
         && catalog.rows("SELECT tier, COUNT(*), MAX(rowid) FROM cache_entries WHERE tier IN ('thumb', 'preview') "
                         "GROUP BY tier;", [&](sqlite3_stmt *row) { images = true; note(row); });
-    catalog.rows(QByteArray("SELECT SUM(size_bytes) FILTER (WHERE tier = 'thumb'), SUM(size_bytes) FILTER (WHERE tier = 'preview'), "
+    out.fingerprint = QCryptographicHash::hash(seen, QCryptographicHash::Sha1).toHex() + '/';
+    seen.clear();
+    // Larger ones, also those the user opened, apart: they only matter while photos wait for one.
+    catalog.rows("SELECT tier, COUNT(*), MAX(rowid) FROM cache_entries WHERE tier IN ('display', 'original') GROUP BY tier;", note);
+    out.fingerprint += QCryptographicHash::hash(seen, QCryptographicHash::Sha1).toHex();
+    catalog.rows(QByteArray("SELECT SUM(size_bytes) FILTER (WHERE tier = 'thumb'), SUM(size_bytes) FILTER (WHERE tier IN ('preview', 'preview_source')), "
                             "SUM(size_bytes) FILTER (WHERE tier IN ('display', 'original', 'video') AND last_access_epoch_ms > "
                             + QByteArray::number(kLongAgoMs) + ") FROM cache_entries;").constData(), [&](sqlite3_stmt *row) {
         out.thumbBytes = sqlite3_column_int64(row, 0);
@@ -122,11 +126,12 @@ AutoIndex::Look AutoIndex::look(const IndexQuestion::Paths &paths, const QString
     out.photos = read && images
         && catalog.rows("SELECT 1 FROM assets WHERE source_id = 'icloud' AND is_deleted = 0 AND is_hidden = 0 LIMIT 1;",
                         [&](sqlite3_stmt *) { images = false; }) && !images;
-    out.fingerprint = QCryptographicHash::hash(seen, QCryptographicHash::Sha1).toHex();
     const QSettings settings(settingsPath(paths.dataDir), QSettings::IniFormat);
-    out.settled = settings.value(kSettledKey).toByteArray();
     out.settledLevel = settings.value(kSettledLevelKey, -1).toInt();
     out.waitingFor = settings.value(kWaitingKey).toString();
+    const QByteArray settled = settings.value(kSettledKey).toByteArray();
+    const qsizetype compared = out.waitingFor.isEmpty() ? out.fingerprint.indexOf('/') : out.fingerprint.size();
+    out.settled = settled.left(compared) == out.fingerprint.left(compared);
     out.introduced = settings.value(kIntroducedKey).toBool();
     return out;
 }
@@ -237,13 +242,16 @@ void AutoIndex::cancel() {
 }
 
 void AutoIndex::resume() {
-    if (m_mode == QLatin1String("manual") || m_busy)
+    if (m_mode == QLatin1String("manual") || isWorking())
         return;
     m_wanted = m_recheck = true;
     m_localDone.clear();
     m_facesAgain = m_textAgain = QDeadlineTimer();
     m_waitingFor = QStringLiteral("checking");
     setState(QStringLiteral("idle"));
+    if (m_planning)
+        return; // it goes on as wanted
+    m_busy = false; // a look in flight doesn't know that yet: another one replaces it
     consider();
 }
 
@@ -282,7 +290,7 @@ void AutoIndex::looked(const Look &look) {
         return;
     }
     // Only before the first step: one can end without a trace in the fingerprint, and others remain.
-    if (!m_recheck && m_lastStep.isEmpty() && look.settled == look.fingerprint && look.settledLevel >= reach()) {
+    if (!m_recheck && m_lastStep.isEmpty() && look.settled && look.settledLevel >= reach()) {
         waitFor(waitingStill());
         return;
     }
@@ -300,7 +308,8 @@ void AutoIndex::looked(const Look &look) {
                 waitFor(QStringLiteral("checking"));
         });
     }
-    if (job->isRunning()) { // the user's, from before the setting changed
+    // The sheet's run, or its open plan: ended() or planned() goes on after it.
+    if (job->isRunning() || (!job->plan().isEmpty() && job->kind() != QLatin1String("all"))) {
         waitFor(QStringLiteral("checking"));
         return;
     }
@@ -309,13 +318,15 @@ void AutoIndex::looked(const Look &look) {
 }
 
 void AutoIndex::planned() {
-    if (!m_planning)
-        return;
     IndexJob *job = m_host.job();
     const QVariantMap plan = job->plan();
-    if (job->kind() != QLatin1String("all") || plan.isEmpty()) { // asked for something else since
-        m_planning = false;
-        waitFor({});
+    if (!m_planning) {
+        if (plan.isEmpty() && job->kind() != QLatin1String("all") && m_waitingFor == QLatin1String("checking"))
+            consider(); // the sheet closed
+        return;
+    }
+    if (job->kind() != QLatin1String("all") || plan.isEmpty()) { // the sheet opened, or the library goes
+        waitFor(QStringLiteral("checking"));
         return;
     }
     if (!plan.value(QStringLiteral("ready")).toBool())
@@ -334,10 +345,8 @@ void AutoIndex::planned() {
     const bool downloads = downloadsPhotos() && !m_noDownloads && m_host.canDownload();
     const int wantFaces = downloads && m_facesAgain.hasExpired() && faceRoom() > 0 ? faces : 0;
     const int wantText = downloads && m_textAgain.hasExpired() && textRoom() ? text : 0;
-    if (setup) {
-        m_softwareBytes = plan.value(QStringLiteral("download")).toLongLong();
-        m_gpuBytes = plan.value(QStringLiteral("gpuDownload")).toLongLong();
-    }
+    m_softwareBytes = setup ? plan.value(QStringLiteral("download")).toLongLong() : 0;
+    m_gpuBytes = setup ? plan.value(QStringLiteral("gpuDownload")).toLongLong() : 0;
     m_textKnown = !setup && !plan.value(QStringLiteral("local")).toBool();
     m_photoBytes = !plan.contains(QStringLiteral("faces")) ? -1
         : (faceRoom() > 0 ? double(faces) * indexworker::kThumbnailBytes : 0)
@@ -404,9 +413,14 @@ void AutoIndex::progressed() {
 }
 
 void AutoIndex::ended(const QString &message, bool failed) {
-    if (!std::exchange(m_stepping, false))
-        return;
     IndexJob *job = m_host.job();
+    if (!std::exchange(m_stepping, false)) { // the sheet's run
+        if (m_mode != QLatin1String("manual") && job->wasStopped() && m_state != QLatin1String("failed"))
+            rest(QStringLiteral("stopped"));
+        else
+            consider();
+        return;
+    }
     const bool unplugged = std::exchange(m_unplugged, false);
     if (std::exchange(m_restart, false)) {
         rest(m_mode == QLatin1String("manual") ? QStringLiteral("off") : QStringLiteral("idle"));

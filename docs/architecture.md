@@ -892,7 +892,8 @@ reached again, and once when the first thumbnail arrives on a computer without a
 
 - **Looking is cheap and off the GUI thread.** A hash of the app's version, whether `index.db` exists, the newest
   asset, each zone's sync token and the number of cached thumbnails and previews is compared with the one kept in
-  `settings.ini` (`index/settled`) when nothing was left: about 15 ms for 300k photos, at the lowest priority. The worker is asked for its
+  `settings.ini` (`index/settled`) when nothing was left. While a photo waits for a larger image, the number of those counts too: the
+  user may have opened it. That takes about 90 ms for 300k photos, at the lowest priority. The worker is asked for its
   `status` only when they differ, or when less was allowed then (`index/settled_level`: iCloud offline, no room for larger images).
   Search and People finding no usable index asks for one more look per start.
 - **Steps**: photos on this computer, then at most 5,000 thumbnails for faces, then at most 500 larger images for text,
@@ -904,14 +905,15 @@ reached again, and once when the first thumbnail arrives on a computer without a
   cache, downloads that didn't help, `chitra index` in a terminal), for Search, People and the iCloud menu. They offer
   what helps. It is kept with `index/settled` (`index/waiting`), so a start without iCloud needn't ask the worker for it.
 - **Progress counts the library**, not the run: `IndexJob` adds what `status` said was looked at before.
-- **It holds** after Stop and after a failure until the next start (or Continue / Try again), and on battery
+- **The sheet comes first.** While its plan is open or its run goes on, this waits, and looks again after either.
+- **It holds** after Stop (also of the sheet's run) and after a failure until the next start (or Continue / Try again), and on battery
   (`/sys/class/power_supply`, read as part of the look) until the next one. While a step runs, its progress has the
   power supply read again, at most every 30 seconds; unplugged, the step is stopped, unless the user chose Continue. An index
   found missing by a search overrides what was remembered, not the battery. A removal of the library cancels all of it. `IndexJob` runs it at nice 19 and
   idle I/O priority, which the worker inherits.
 - **The cache limit stays in charge.** With `--make-way`, an internal flag only these runs pass, `chitra index --fetch` asks for the
   larger images as tier `index`. Once here, also when the run was stopped meanwhile, each gets a last-access time long
-  past, so eviction takes them before anything the user opened; one the user asks for or opens is theirs. They are only
+  past, so eviction takes them before anything the user opened; one the user ever asked for, before or after, is theirs. They are only
   fetched while the cache has 250 MB for large images that the user's don't use: a batch has to stay until it was read.
   Thumbnails are fetched as far as they don't take that room from the user's images; once they fill their own share
   (`cachelimit.h`), new ones only replace those of the oldest photos.

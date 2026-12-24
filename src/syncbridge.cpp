@@ -348,9 +348,9 @@ void ICloudSource::requestAssets(const QStringList &assetIds, CacheTier tier, bo
     }
     if (ids.isEmpty())
         return;
-    if (tier == CacheTier::Display && !m_forIndex.isEmpty()) {
+    if (tier == CacheTier::Display) {
         for (const QString &id : assetIds)
-            m_forIndex.remove(id);
+            askedByUser(id);
     }
     sendCommand(QStringLiteral("fetch_assets"), {
         {QStringLiteral("tier"), cacheTierName(tier)},
@@ -359,11 +359,17 @@ void ICloudSource::requestAssets(const QStringList &assetIds, CacheTier tier, bo
     });
 }
 
+void ICloudSource::askedByUser(const QString &assetId) {
+    m_askedByUser.insert(assetId);
+    m_forIndex.remove(assetId);
+}
+
 void ICloudSource::requestForExport(const QString &assetId, CacheTier tier, bool forIndex) {
-    if (forIndex) // Qt rounds the time where the sidecar cuts it off, so its clock can be 1 ms behind
+    if (!forIndex && tier == CacheTier::Display)
+        askedByUser(assetId);
+    else if (forIndex && !m_askedByUser.contains(assetId))
+        // Qt rounds the time where the sidecar cuts it off, so its clock can be 1 ms behind
         m_forIndex.insert(assetId, QDateTime::currentMSecsSinceEpoch() - 1);
-    else if (tier == CacheTier::Display)
-        m_forIndex.remove(assetId);
     sendCommand(QStringLiteral("fetch_assets"), {
         {QStringLiteral("tier"), cacheTierName(tier)},
         {QStringLiteral("asset_ids"), QJsonArray{assetId}},

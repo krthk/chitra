@@ -17144,9 +17144,7 @@ for line in sys.stdin:
         }
         if (english) {
             QCOMPARE(textOf("indexNoticeText"),
-                     QString("Chitra is getting search ready, so that you can find photos by what is in them. This happens on this computer, "
-                             "and nothing leaves it. First it downloads what it needs for that, up to 1.1 GB. Then it downloads photos from "
-                             "iCloud that aren’t here: about 1.2 GB to find faces in, and larger copies to read text in, a few MB each. How many of those isn’t known yet."));
+                     QString("Getting search ready on this computer. Downloads up to 1.1 GB to start."));
         }
         ui.snapshot("notice");
         const auto focusOn = [&](const char *name) {
@@ -17161,6 +17159,8 @@ for line in sys.stdin:
         QTRY_VERIFY_WITH_TIMEOUT(preferences->property("opened").toBool(), kWorkerMs);
         QVERIFY(named(preferences->property("contentItem").value<QQuickItem *>(), "setting_search.index"));
         QVERIFY(named(preferences->property("contentItem").value<QQuickItem *>(), "setting_search.index")->isVisible());
+        settle(ui.window);
+        ui.snapshot("search-preferences");
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY_WITH_TIMEOUT(!preferences->property("visible").toBool(), kWorkerMs);
         QVERIFY(focusOn("indexNoticeDismiss"));
@@ -17227,14 +17227,15 @@ for line in sys.stdin:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // The notice says how much is downloaded: in all once that is known, and that it isn't before.
+    // The notice says how much is downloaded: in all once that is known.
     void searchNoticeAddsUpTheDownloads_data() {
         QTest::addColumn<QJsonArray>("statuses");
         QTest::addColumn<QString>("says");
         const QJsonObject missing{{"index", "missing"}, {"provider", "cpu"}}, ready{{"index", "ok"}, {"provider", "cpu"}, {"pending", 0},
             {"faces", QJsonObject{{"waiting", 12'000}, {"needs_larger", 12'000}}}, {"text", QJsonObject{{"waiting", 400}, {"needs_larger", 400}}}};
-        QTest::newRow("known") << QJsonArray{missing, ready} << "Then it downloads photos from iCloud that aren’t here, to find faces and read text: about 2.4 GB in all.";
-        QTest::newRow("not yet") << QJsonArray{missing} << "small copies to find faces in, about 100 kB each, and larger copies to read text in, a few MB each. How many isn’t known yet.";
+        QTest::newRow("known") << QJsonArray{missing, ready} << "Getting search ready on this computer. Downloads about 2.4 GB, once.";
+        QTest::newRow("known at once") << QJsonArray{ready} << "Getting search ready on this computer. Downloads about 2.4 GB, once.";
+        QTest::newRow("not yet") << QJsonArray{missing} << "Getting search ready on this computer.";
     }
     void searchNoticeAddsUpTheDownloads() {
         QFETCH(QJsonArray, statuses);
@@ -17257,8 +17258,23 @@ for line in sys.stdin:
             worker->holdBuild(false);
         }
         QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "indexNoticeText") && named(ui.root, "indexNoticeText")->isVisible(), kWorkerMs);
-        QTRY_VERIFY2_WITH_TIMEOUT(named(ui.root, "indexNoticeText") && named(ui.root, "indexNoticeText")->property("text").toString().endsWith(says),
+        QTRY_VERIFY2_WITH_TIMEOUT(named(ui.root, "indexNoticeText") && named(ui.root, "indexNoticeText")->property("text").toString() == says,
                                   qPrintable(ui.backend->autoIndex()->property("state").toString()), kWorkerMs);
+        // One line at the default window size, or two in a longer language.
+        ui.window->resize(1100, 700);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(1100, 700));
+        const QStringList catalogs = QDir(":/i18n").entryList({"*.json"});
+        QVERIFY(catalogs.size() > 10);
+        for (const QString &catalog : catalogs) {
+            if (statuses.size() > 1)
+                break; // the notice goes with the last run
+            const QString language = QFileInfo(catalog).completeBaseName();
+            QVERIFY(writeFile(ui.dir.filePath("language"), language.toUtf8()));
+            QTRY_COMPARE_WITH_TIMEOUT(ui.translator->language(), language, kWorkerMs);
+            settle(ui.window);
+            const int lines = named(ui.root, "indexNoticeText")->property("lineCount").toInt();
+            QVERIFY2(lines == 1 || (lines == 2 && language != "en"), qPrintable(QString("%1: %2 lines").arg(language).arg(lines)));
+        }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

@@ -269,7 +269,8 @@ catalog, open the Chitra window once before using these commands.
 While Chitra is open, it gets search ready by itself, and keeps it so as photos arrive: it looks at the photos
 on this computer first, then downloads what it still needs from iCloud: thumbnails to find faces in (about 100 kB
 each), then larger images to read text in (a few MB each). The first time, it also downloads the models and the
-software, about 1.2 GB and with an NVIDIA graphics card up to 2.4 GB more. A notice above your photos says so, once. It needs
+software, about 1.2 GB and with an NVIDIA graphics card up to 2.4 GB more. A notice above your photos says how
+much, once; the details are in **Preferences → Search**. It needs
 [uv](https://docs.astral.sh/uv/) (on Arch: `sudo pacman -S uv`). It does what
 [`chitra index`](#search-by-what-a-photo-shows) does in a terminal.
 

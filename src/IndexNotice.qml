@@ -1,5 +1,5 @@
 // Said once, above the photos, when Chitra gets search ready by itself for the first time (#481):
-// what it does, what it downloads, and how to stop it or turn it off. Loaded by Main.qml.
+// that it happens here, how much it downloads, and how to stop it or turn it off. Loaded by Main.qml.
 
 pragma ComponentBehavior: Bound
 
@@ -22,21 +22,14 @@ Rectangle {
         const _lang = root.languageKey
         if (!auto)
             return ""
-        const lines = [qsTr("Chitra is getting search ready, so that you can find photos by what is in them. This happens on this computer, and nothing leaves it.")]
-        if (auto.softwareBytes > 0)
-            lines.push(qsTr("First it downloads what it needs for that, up to %1.").arg(sized(auto.softwareBytes)))
-        if (auto.gpuBytes > 0)
-            lines.push(qsTr("With an NVIDIA graphics card, that is up to %1 more.").arg(sized(auto.gpuBytes)))
-        // indexworker.h has the sizes
-        if (auto.downloadsPhotos && auto.textKnown && auto.photoBytes >= 0) {
-            if (auto.photoBytes > 0)
-                lines.push(qsTr("Then it downloads photos from iCloud that aren’t here, to find faces and read text: about %1 in all.").arg(sized(auto.photoBytes)))
-        } else if (auto.downloadsPhotos && auto.photoBytes > 0) {
-            lines.push(qsTr("Then it downloads photos from iCloud that aren’t here: about %1 to find faces in, and larger copies to read text in, a few MB each. How many of those isn’t known yet.").arg(sized(auto.photoBytes)))
-        } else if (auto.downloadsPhotos) {
-            lines.push(qsTr("Then it downloads photos from iCloud that aren’t here: small copies to find faces in, about %1 each, and larger copies to read text in, a few MB each. How many isn’t known yet.").arg(sized(1e5)))
-        }
-        return lines.join(" ")
+        // One line; Preferences says what the downloads are for.
+        const software = auto.softwareBytes + auto.gpuBytes
+        if (software > 0)
+            return qsTr("Getting search ready on this computer. Downloads up to %1 to start.").arg(sized(software))
+        if (auto.downloadsPhotos && auto.photoBytes > 0)
+            return (auto.textKnown ? qsTr("Getting search ready on this computer. Downloads about %1, once.")
+                                   : qsTr("Getting search ready on this computer. Downloads about %1 to start.")).arg(sized(auto.photoBytes))
+        return qsTr("Getting search ready on this computer.")
     }
 
     function sized(bytes) {

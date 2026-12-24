@@ -63,7 +63,7 @@ public:
         bool battery = false;
         bool photos = false;     // some have an image here
         QByteArray fingerprint;  // of everything that can give the index new work
-        QByteArray settled;      // the fingerprint when there was none left…
+        bool settled = false;    // it is as when there was none left…
         int settledLevel = -1;   // …and how far that went (Level)
         QString waitingFor;      // …and what for, then
         bool introduced = false;

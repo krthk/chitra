@@ -211,7 +211,7 @@ void Backend::initialize(bool autoStartICloud) {
         [this] { return m_authState == QLatin1String("authenticated") && downloadCanArrive(CacheTier::Display); },
         [this] { return m_authState != QLatin1String("clearing_library"); },
         [this] { // until the cache was measured, the least there can be
-            return m_cacheLimit.limitBytes > 0 ? m_cacheLimit : cachelimit::compute(cachelimit::kFloorBytes, 0, -1, 0, 0);
+            return m_cacheLimit.limitBytes > 0 ? m_cacheLimit : cachelimit::least(m_cacheLimitFixedBytes);
         }, m_opts.powerSupplies, m_opts.indexDownloadsAgainMs});
     connect(m_autoIndex.get(), &AutoIndex::logged, this, &Backend::appendDebugLog);
     QQmlEngine::setObjectOwnership(m_autoIndex.get(), QQmlEngine::CppOwnership);
