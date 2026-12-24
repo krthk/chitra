@@ -181,8 +181,8 @@ class Downloader:
         if priority >= PRIO_EAGER_NEWEST and order_ms is None:
             infos = self._db.lookup_assets_zone_batch(ids)
             order_ms = {aid: int((infos.get(aid) or {}).get("capture_epoch_ms") or 0) for aid in ids}
-        target_heap = self._heap_for_tier(tier)
         with self._cond:
+            target_heap = self._heap_for_tier(tier)
             for aid in ids:
                 key = (aid, tier)
                 order = -int((order_ms or {}).get(aid, 0)) if priority >= PRIO_EAGER_NEWEST else 0
@@ -255,14 +255,14 @@ class Downloader:
     def _compact_heap_locked(self) -> None:
         if self._dl_stale < QUEUE_COMPACT_MIN_STALE or self._dl_stale < len(self._fetch_state):
             return
-        for attr in ("_dl_heap", "_viewer_heap"):
+        for heap in (self._dl_heap, self._viewer_heap):
             live = []
-            for entry in getattr(self, attr):
+            for entry in heap:
                 st = self._fetch_state.get((entry[3], entry[4]))
                 if st is not None and not st.active and st.gen == entry[5]:
                     live.append(entry)
             heapq.heapify(live)
-            setattr(self, attr, live)
+            heap[:] = live  # in place: a caller may still hold the list
         self._dl_stale = 0
 
     def _pop_fetch_locked(self, *, viewer_only: bool = False) -> tuple[str, str, int] | None:

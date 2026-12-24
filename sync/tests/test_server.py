@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import collections
 import heapq
+import itertools
 import inspect
 import io
 import json
@@ -454,6 +455,29 @@ class SyncServerTests(unittest.TestCase):
         self.assertIsNone(queue._pop_fetch_locked(viewer_only=True))  # the free worker waits for a step
         del queue._fetch_state[("N1", "display")]
         self.assertEqual(queue._pop_fetch_locked(viewer_only=True), ("N2", "display", 2))
+
+    def test_a_fetch_queued_while_the_heap_is_compacted_still_reaches_a_worker(self) -> None:
+        queue = Downloader.__new__(Downloader)
+        queue._lock = threading.Lock()
+        queue._cond = threading.Condition(queue._lock)
+        queue._dl_heap, queue._viewer_heap = [], []
+        queue._dl_seq, queue._dl_gen = itertools.count(), itertools.count(1)
+        queue._fetch_state = {}
+        queue._dl_active = collections.Counter()
+        queue._dl_stale = 0
+        queue._on_queue_moved = lambda: None
+        heap_for_tier = queue._heap_for_tier
+
+        def compacted_meanwhile(tier: str) -> list:
+            heap = heap_for_tier(tier)
+            # As when another thread's cancel compacts the heaps right after this lookup.
+            queue._dl_stale = downloader_mod.QUEUE_COMPACT_MIN_STALE
+            queue._compact_heap_locked()
+            return heap
+
+        queue._heap_for_tier = compacted_meanwhile
+        queue.queue_fetches(tier="thumb", asset_ids=["A"], priority=downloader_mod.PRIO_VIEWPORT_THUMB)
+        self.assertEqual(queue._pop_fetch_locked(), ("A", "thumb", 1))
 
     def test_preview_source_is_transient_and_never_downloads_an_original(self) -> None:
         stamp = dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc)
