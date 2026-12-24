@@ -107,9 +107,7 @@
   "Enter 2FA Code": "2FA-Code eingeben",
   "Enter Code": "Code eingeben",
   "Enter the 6-digit verification code sent to your trusted Apple device.": "Gib den 6-stelligen Bestätigungscode ein, der an dein vertrauenswürdiges Apple-Gerät gesendet wurde.",
-  "Export": "Exportieren",
   "Export Original": "Original exportieren",
-  "Export Selected": "Auswahl exportieren",
   "Export original photo(s)": "Originalfoto(s) exportieren",
   "Exported %1": "%1 exportiert",
   "Exported %1 of %Ln photos. %2": {
@@ -195,7 +193,6 @@
   "Playback error: %1": "Wiedergabefehler: %1",
   "Press Esc to close": "Esc zum Schließen drücken",
   "Quit": "Beenden",
-  "Refresh": "Aktualisieren",
   "Refresh library": "Mediathek aktualisieren",
   "Pause or resume library updates": "Mediathek-Updates pausieren oder fortsetzen",
   "Pause library updates": "Mediathek-Updates pausieren",

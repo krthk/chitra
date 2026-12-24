@@ -1930,10 +1930,9 @@ private slots:
         QVERIFY(QFileInfo::exists(newest.at(0).second));
         QCOMPARE(QDir(ui.dir.filePath("cache/demo")).entryList(QDir::Files).size(), 54);
 
-        // Nothing to refresh or pause: no Refresh button, R and Shift+R start nothing, and the
+        // Nothing to refresh or pause: R and Shift+R start nothing, and the
         // shortcuts overlay doesn't list them.
         settle(ui.window);
-        QVERIFY(!named(ui.root, "refreshButton")->isVisible());
         const QStringList logBefore = ui.backend->debugLogs();
         pressKey(ui.window, Qt::Key_R);
         pressKey(ui.window, Qt::Key_R, Qt::ShiftModifier);
@@ -3822,9 +3821,10 @@ private slots:
         auto *selLabel = named(ui.root, "selectionCountLabel");
         auto *exportBtn = named(ui.root, "exportButton");
         QVERIFY(selLabel && selLabel->isVisible());
-        QVERIFY(exportBtn && exportBtn->property("text").toString().contains("Selected"));
+        QVERIFY(exportBtn && exportBtn->isVisible());
+        QCOMPARE(exportBtn->property("text").toString(), QString("Export 2 Originals…"));
 
-        // Click Export Selected -> verify 2 actual PNG files written to disk with red pixels!
+        // Click it -> verify 2 actual PNG files written to disk with red pixels!
         const QString batchDir = ui.dir.filePath("exported-batch");
         QVERIFY(QDir().mkpath(batchDir));
         ui.picker.enqueueDirectory(batchDir);
@@ -16252,7 +16252,7 @@ for line in sys.stdin:
         QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Search"));
         // Nothing to switch between, and nothing moves for it.
         auto *switcher = named(ui.root, "granularitySwitcher");
-        QVERIFY(switcher && !switcher->isEnabled());
+        QVERIFY(switcher && !switcher->isVisible());
         QCOMPARE(edges(), edgesBefore);
         QVERIFY(!input->hasActiveFocus()); // the keys are the grid's now
         ui.snapshot("results");
@@ -17676,7 +17676,7 @@ for line in sys.stdin:
         if (language == "de" && width == 640) {
             settle(ui.window);
             while (named(ui.root, "searchBox")->width() >= 90) {
-                QVERIFY(width > 400);
+                QVERIFY(width > 300);
                 ui.window->resize(width -= 20, 700);
                 QTRY_COMPARE(ui.root->width(), qreal(width));
                 settle(ui.window);
@@ -17696,8 +17696,9 @@ for line in sys.stdin:
             for (const QString &other : others)
                 QVERIFY2(!rect(qPrintable(other)).intersects(box), qPrintable(other));
         };
-        const QStringList buttons{"gridInfoButton", "exportButton", "refreshButton"};
-        const QStringList all = QStringList{"viewHeading", "photoCountLabel", "granularitySwitcher"} + buttons;
+        const QStringList buttons{"gridInfoButton"};
+        const QStringList title{"viewHeading", "photoCountLabel"};
+        const QStringList all = QStringList{"granularitySwitcher"} + title + buttons;
         fits(all);
         // Where the field has no room, the magnifying glass is a button, also once it was used.
         const auto button = [&]() -> QAccessibleInterface * {
@@ -17715,13 +17716,13 @@ for line in sys.stdin:
         const qreal resting = rect("searchBox").width();
         pressChar(ui.window, '/');
         QTRY_VERIFY_WITH_TIMEOUT(rect("searchBox").width() >= qMax(resting, 200.0), kWorkerMs);
-        fits(buttons); // to type in, it may cover the rest
+        fits(title + buttons);
         ui.snapshot("focused");
         typeText(ui.window, "dogs 2019");
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 1, kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(!named(ui.root, "searchInput")->hasActiveFocus(), kWorkerMs);
-        fits(QStringList{"viewHeading", "photoCountLabel"} + buttons);
+        fits(title + buttons);
         ui.snapshot("results");
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
@@ -17736,6 +17737,313 @@ for line in sys.stdin:
             QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchInput")->hasActiveFocus(), kWorkerMs);
             QVERIFY(!button());
         }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    static QRectF sceneRect(QQuickItem *item) { return item->mapRectToScene(QRectF(0, 0, item->width(), item->height())); }
+
+    // What the grid's bar shows is exactly `expected`, from its leading side to its trailing one,
+    // with nothing on top of anything else or past the bar's ends.
+    static void verifyBar(const UiHarness &ui, const QStringList &expected) {
+        settle(ui.window);
+        auto *bar = named(ui.root, "gridBar");
+        QVERIFY(bar && bar->isVisible());
+        const QRectF inside = sceneRect(bar);
+        const bool rtl = QGuiApplication::layoutDirection() == Qt::RightToLeft;
+        for (const char *name : {"selectionClearButton", "selectionCountLabel", "viewHeading", "photoCountLabel",
+                                 "viewLibraryLabel", "newPhotosBadge", "searchBox", "exportButton",
+                                 "gridInfoButton", "importButton"}) {
+            auto *item = named(ui.root, name);
+            QVERIFY2(item, name);
+            QVERIFY2(item->isVisible() == expected.contains(QLatin1String(name)), name);
+        }
+        qreal edge = 0; // how far the bar is taken, from its leading side
+        for (const QString &name : expected) {
+            auto *item = named(ui.root, name);
+            QVERIFY2(item && item->isVisible() && item->width() > 0, qPrintable(name));
+            const QRectF rect = sceneRect(item);
+            QVERIFY2(inside.contains(rect), qPrintable(name));
+            const qreal start = rtl ? inside.right() - rect.right() : rect.left() - inside.left();
+            QVERIFY2(start >= edge, qPrintable(QStringLiteral("%1 starts at %2, before %3").arg(name).arg(start).arg(edge)));
+            edge = start + rect.width();
+        }
+    }
+
+    // #494: at rest the bar has the title, the views, the search field and two icons.
+    void quietTopBarAtRest_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<QSize>("size");
+        for (const char *language : {"en", "ar"}) {
+            QTest::addRow("%s-wide", language) << QString(language) << QSize(1500, 800);
+            QTest::addRow("%s-smallest", language) << QString(language) << QSize(720, 480);
+        }
+    }
+    void quietTopBarAtRest() {
+        QFETCH(QString, language);
+        QFETCH(QSize, size);
+        UiHarness ui;
+        const QString script = ui.dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        QVERIFY(ui.init(QStringLiteral("quiet-bar-%1-%2").arg(language).arg(size.width()), language, false,
+                        seedMultiYearCatalog, script, true));
+        QTRY_VERIFY(ui.backend->canUpload());
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        ui.window->resize(size);
+        QTRY_COMPARE(ui.root->size(), QSizeF(size));
+
+        const bool wide = size.width() > 1000;
+        verifyBar(ui, wide ? QStringList{"viewHeading", "photoCountLabel", "granularitySwitcher", "searchBox", "gridInfoButton", "importButton"}
+                           : QStringList{"viewHeading", "photoCountLabel", "searchBox", "gridInfoButton", "importButton"});
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(named(ui.root, "granularitySwitcher")->isVisible()); // below the bar where it is narrow
+        QVERIFY(!named(ui.root, "refreshButton"));
+        QVERIFY(ui.snapshot("rest"));
+
+        // Icons say what they do, and are really drawn.
+        const auto name = [&](const char *button) {
+            return QAccessible::queryAccessibleInterface(named(ui.root, button))->text(QAccessible::Name);
+        };
+        auto *info = named(ui.root, "gridInfoButton");
+        auto *add = named(ui.root, "importButton");
+        if (language == "en") {
+            QCOMPARE(name("gridInfoButton"), QString("Get Info"));
+            QCOMPARE(name("importButton"), QString("Import…"));
+        }
+        const auto ink = [&](QQuickItem *button) {
+            const QImage icon = cropScene(grabScene(ui.window), sceneRect(button).toAlignedRect().adjusted(6, 6, -6, -6));
+            int pixels = 0;
+            for (int y = 0; y < icon.height(); ++y)
+                for (int x = 0; x < icon.width(); ++x)
+                    pixels += qAbs(icon.pixelColor(x, y).lightness() - icon.pixelColor(0, 0).lightness()) > 60;
+            return pixels;
+        };
+        QTRY_VERIFY(ink(info) > 20);
+        QTRY_VERIFY(ink(add) > 20);
+
+        click(ui.window, info);
+        QTRY_VERIFY(ui.backend->info()->property("open").toBool());
+        QVERIFY(info->property("checked").toBool());
+        QVERIFY(!info->hasActiveFocus()); // the keys stay with the photos
+        const int focused = ui.backend->focusedIndex();
+        pressKey(ui.window, Qt::Key_Right);
+        QCOMPARE(ui.backend->focusedIndex(), focused + 1);
+        if (language == "en")
+            QCOMPARE(name("gridInfoButton"), QString("Hide Info"));
+        click(ui.window, info);
+        QTRY_VERIFY(!ui.backend->info()->property("open").toBool());
+
+        ui.picker.nextFiles = {QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg")};
+        click(ui.window, add);
+        QTRY_COMPARE(ui.backend->totalCount(), 649);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #494: the search field has the bar's room from the title to the icons while it is used.
+    void searchFieldFillsTheBarWhileInUse_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<int>("width");
+        QTest::newRow("en-wide") << QString("en") << 1500;
+        QTest::newRow("ar-wide") << QString("ar") << 1500;
+        QTest::newRow("en-smallest") << QString("en") << 720;
+    }
+    void searchFieldFillsTheBarWhileInUse() {
+        QFETCH(QString, language);
+        QFETCH(int, width);
+        UiHarness ui;
+        QVERIFY(ui.init(QStringLiteral("search-fills-%1-%2").arg(language).arg(width), language, false, seedOneNewPhoto));
+        QTRY_COMPARE(ui.backend->newPhotoCount(), 1);
+        const int total = ui.backend->totalCount();
+        ui.window->resize(width, 700);
+        QTRY_COMPARE(ui.root->width(), qreal(width));
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({"2019-03-2", "2018-01-5"});
+        const bool wide = width > 1000;
+        const bool rtl = language == "ar";
+        auto *box = named(ui.root, "searchBox");
+        auto *badge = named(ui.root, "newPhotosBadge");
+        auto *switcher = named(ui.root, "granularitySwitcher");
+        auto *area = named(ui.root, "gridArea");
+        auto *heading = named(ui.root, "viewHeading");
+
+        settle(ui.window);
+        const qreal resting = box->width();
+        if (wide)
+            QCOMPARE(resting, 240.0);
+        const QRectF title = sceneRect(heading);
+        const qreal photosAt = area->mapToScene(QPointF()).y();
+        const auto atRest = [&] {
+            settle(ui.window);
+            QCOMPARE(box->width(), resting);
+            QVERIFY(badge->isVisible());
+            QVERIFY(switcher->isVisible());
+            QCOMPARE(sceneRect(heading), title);
+        };
+        // From the last thing of the title to the first icon, but for the bar's own spacing.
+        const auto fills = [&] {
+            settle(ui.window);
+            QVERIFY(!badge->isVisible());
+            QVERIFY(!switcher->isVisible());
+            auto *count = named(ui.root, "photoCountLabel");
+            const QRectF before = sceneRect(count->isVisible() ? count : heading);
+            const QRectF field = sceneRect(box);
+            const QRectF icon = sceneRect(named(ui.root, "gridInfoButton"));
+            const qreal lead = rtl ? before.left() - field.right() : field.left() - before.right();
+            const qreal trail = rtl ? field.left() - icon.right() : icon.left() - field.right();
+            QVERIFY2(lead >= 0 && lead <= 12, qPrintable(QString::number(lead)));
+            QVERIFY2(trail >= 0 && trail <= 12, qPrintable(QString::number(trail)));
+            QVERIFY(field.width() > resting);
+            QCOMPARE(area->mapToScene(QPointF()).y(), photosAt); // the photos never move for it
+        };
+        atRest();
+        if (QTest::currentTestFailed())
+            return;
+
+        // A click to type in it, and one elsewhere with nothing typed.
+        click(ui.window, box);
+        auto *input = named(ui.root, "searchInput");
+        QTRY_VERIFY(input && input->hasActiveFocus());
+        fills();
+        if (QTest::currentTestFailed())
+            return;
+        QCOMPARE(sceneRect(heading), title);
+        QVERIFY(ui.snapshot("focused"));
+        click(ui.window, ui.visibleTile("icloud|2026-12-1"));
+        QVERIFY(!input->hasActiveFocus());
+        atRest();
+        if (QTest::currentTestFailed())
+            return;
+
+        // The badge had the keyboard when the search hid it: it does not keep it.
+        badge->forceActiveFocus(Qt::TabFocusReason);
+        pressChar(ui.window, '/');
+        QVERIFY(input->hasActiveFocus());
+        typeText(ui.window, "dogs");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 2, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.hasVisibleLibraryFocus(), kWorkerMs);
+        fills();
+        if (QTest::currentTestFailed())
+            return;
+        QCOMPARE(input->property("text").toString(), QString("dogs"));
+        click(ui.window, ui.visibleTile("icloud|2018-01-5"));
+        fills();
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(ui.snapshot("results"));
+
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QTRY_COMPARE(ui.backend->totalCount(), total);
+        atRest();
+        if (QTest::currentTestFailed())
+            return;
+        QTRY_VERIFY_WITH_TIMEOUT(ui.hasVisibleLibraryFocus(), kWorkerMs);
+        const int focused = ui.backend->focusedIndex();
+        pressKey(ui.window, Qt::Key_Right);
+        QCOMPARE(ui.backend->focusedIndex(), focused + 1);
+
+        // Its x clears it, and leaves the keyboard there for the next search.
+        pressChar(ui.window, '/');
+        typeText(ui.window, "cats");
+        click(ui.window, named(ui.root, "searchClearButton"));
+        QVERIFY(input->property("text").toString().isEmpty());
+        pressKey(ui.window, Qt::Key_Escape);
+        atRest();
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #494: selected photos turn the bar into one for them, in its place.
+    void selectionBarReplacesTheBar_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<int>("width");
+        QTest::newRow("en-dark-wide") << QString("en") << false << 1500;
+        QTest::newRow("ar-light-wide") << QString("ar") << true << 1500;
+        QTest::newRow("de-dark-smallest") << QString("de") << false << 720;
+    }
+    void selectionBarReplacesTheBar() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QFETCH(int, width);
+        UiHarness ui;
+        QVERIFY(ui.init(QStringLiteral("selection-bar-%1-%2").arg(language).arg(width), language, light, seedOneNewPhoto));
+        QTRY_COMPARE(ui.backend->newPhotoCount(), 1);
+        ui.window->resize(width, 700);
+        QTRY_COMPARE(ui.root->width(), qreal(width));
+        settle(ui.window);
+        const QStringList keys{"icloud|2026-12-0", "icloud|2026-12-1", "icloud|2026-12-2"};
+        const QStringList selection{"selectionClearButton", "selectionCountLabel", "exportButton", "gridInfoButton"};
+        const QStringList rest{"viewHeading", "photoCountLabel", "newPhotosBadge", "searchBox", "gridInfoButton"};
+        auto *switcher = named(ui.root, "granularitySwitcher");
+        auto *badge = named(ui.root, "newPhotosBadge");
+        const auto barColor = [&] {
+            const QRectF bar = sceneRect(named(ui.root, "gridBar"));
+            const QImage frame = grabScene(ui.window);
+            return frame.pixelColor((QPointF(bar.center().x(), bar.top() + 3) * frame.devicePixelRatio()).toPoint());
+        };
+        QTRY_VERIFY(ui.visibleTile(keys[0]) && ui.visibleTile(keys[2]));
+        verifyBar(ui, rest);
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(switcher->isVisible());
+        const QColor quiet = barColor();
+        const QRectF firstTile = sceneRect(ui.visibleTile(keys[0]));
+
+        for (int i = 0; i < keys.size(); ++i) {
+            click(ui.window, ui.visibleTile(keys[i]), Qt::ControlModifier);
+            QCOMPARE(ui.backend->selectedCount(), i + 1);
+        }
+        verifyBar(ui, selection);
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(!switcher->isVisible());
+        QCOMPARE(sceneRect(ui.visibleTile(keys[0])), firstTile);
+        QVERIFY2(barColor() != quiet, qPrintable(quiet.name()));
+        if (language != "ar")
+            QVERIFY(named(ui.root, "selectionCountLabel")->property("text").toString().startsWith("3 "));
+        QVERIFY(ui.snapshot("selected"));
+
+        // "/" takes the bar to search from, and leaving the field gives it back.
+        pressChar(ui.window, '/');
+        QVERIFY(named(ui.root, "searchInput")->hasActiveFocus());
+        verifyBar(ui, width > 1000 ? QStringList{"viewHeading", "photoCountLabel", "searchBox", "gridInfoButton"}
+                                   : QStringList{"viewHeading", "searchBox", "gridInfoButton"});
+        if (QTest::currentTestFailed())
+            return;
+        QCOMPARE(barColor(), quiet);
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->selectedCount(), 3);
+        verifyBar(ui, selection);
+        if (QTest::currentTestFailed())
+            return;
+
+        const QString out = ui.dir.filePath("exported");
+        QVERIFY(QDir().mkpath(out));
+        ui.picker.enqueueDirectory(out);
+        click(ui.window, named(ui.root, "exportButton"));
+        QTRY_COMPARE(QDir(out).entryList(QDir::Files, QDir::Name),
+                     QStringList({"2026-12-0.png", "2026-12-1.png", "2026-12-2.png"}));
+
+        click(ui.window, named(ui.root, "selectionClearButton"));
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        verifyBar(ui, rest);
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(switcher->isVisible());
+        QCOMPARE(sceneRect(ui.visibleTile(keys[0])), firstTile);
+
+        // Selecting by keyboard hides a badge that had it: the keys go to the photos.
+        badge->forceActiveFocus(Qt::TabFocusReason);
+        QVERIFY(badge->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+        QCOMPARE(ui.backend->selectedCount(), ui.backend->totalCount());
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        verifyBar(ui, rest);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

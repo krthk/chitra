@@ -120,6 +120,11 @@ ApplicationWindow {
     readonly property var searchField: searchFieldLoader.item
     readonly property bool searchFocused: Boolean(searchField && searchField.activeFocus)
 
+    // The search field takes the bar's room while it is typed in or its search is on.
+    readonly property bool searchInUse: searchFocused || inSearch || Boolean(searchField && searchField.search.running)
+    // Selected photos turn the grid's bar into a selection bar, unless the user is typing in it.
+    readonly property bool selecting: backend.selectedCount > 0 && !searchFocused
+
     readonly property string searchPlaceholder: {
         const _lang = translator.language
         return qsTr("Search: beach sunset, Anna 2019, \"invoice\"")
@@ -279,6 +284,18 @@ ApplicationWindow {
         objectName: "mediaGlyphFont"
         source: "qrc:/glyphs/media.ttf"
     }
+    // Its icons for buttons (IconButton.glyph), as tools/build_media_glyphs.py numbers them.
+    readonly property string glyphInfo: "\ue00b"
+    readonly property string glyphPlus: "\ue00c"
+    readonly property string glyphClose: "\ue00d"
+    readonly property string glyphCheck: "\ue00e"
+    readonly property string glyphChevronDown: "\ue00f"
+    readonly property string glyphChevronRight: "\ue010"
+    readonly property string glyphChevronLeft: "\ue011"
+    readonly property string glyphCopy: "\ue012"
+    readonly property string glyphExport: "\ue013"
+    readonly property string glyphMore: "\ue014"
+    readonly property string glyphSearch: "\ue015"
 
     // The grid tiles' top-left badges, shared so a tile holds one Loader for both (F0.8).
     Component {
@@ -559,6 +576,42 @@ ApplicationWindow {
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
+        }
+    }
+
+    // A button that is only an icon: `tip` says what it does, to the pointer and to a screen reader.
+    component IconButton: Button {
+        id: iconBtn
+        property string glyph: ""
+        property string tip: ""
+        property int glyphSize: 16
+        implicitWidth: 32
+        implicitHeight: 32
+        padding: 0
+        topInset: 0
+        bottomInset: 0
+        focusPolicy: Qt.NoFocus
+        opacity: enabled ? 1 : 0.5
+        Accessible.role: Accessible.Button
+        Accessible.name: tip
+        ToolTip.visible: hovered && tip !== ""
+        ToolTip.delay: 400
+        ToolTip.text: tip
+        background: Rectangle {
+            radius: Math.min(6, theme.radius)
+            readonly property color tint: iconBtn.checked ? theme.accent : theme.foreground
+            color: Qt.rgba(tint.r, tint.g, tint.b, (iconBtn.checked ? 0.16 : 0) + (iconBtn.down ? 0.2 : iconBtn.hovered ? 0.1 : 0))
+            border.width: iconBtn.activeFocus ? 1 : 0
+            border.color: theme.accent
+        }
+        contentItem: Text {
+            text: iconBtn.glyph
+            font.family: mediaGlyphFont.name
+            font.pixelSize: iconBtn.glyphSize
+            color: iconBtn.checked ? theme.accent : theme.foreground
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            Accessible.ignored: true
         }
     }
 
@@ -2340,10 +2393,10 @@ ApplicationWindow {
                 Item {
                     id: gridPage
                     readonly property bool wideToolbar: width >= 760
-                    // In a search it keeps its place where it has nothing to offer, so that
-                    // nothing moves from one search to the next.
+                    // It keeps its place where it has nothing to offer or makes way for the search
+                    // field or a selection, so that the photos never move for it.
                     readonly property bool showsGranularity: backend.totalCount > 0 || win.inSearch || win.inPeople
-                    readonly property bool offersGranularity: backend.totalCount > 0 && !win.rankedSearch
+                    readonly property bool offersGranularity: backend.totalCount > 0 && !win.searchInUse && !win.selecting
 
                     Component {
                         id: granularityControlComponent
@@ -2435,20 +2488,53 @@ ApplicationWindow {
                         anchors.fill: parent
                         spacing: 0
 
-                        // Top status / action bar
+                        // The bar: what is shown and how to look for more, or the selection and what to do with it.
                         Rectangle {
+                            objectName: "gridBar"
                             Layout.fillWidth: true
                             Layout.preferredHeight: 48
-                            color: theme.background
+                            // Of the accent, as a theme's selection color can be its background.
+                            color: win.selecting ? Qt.tint(theme.background, Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14))
+                                                 : theme.background
 
                             RowLayout {
+                                id: barRow
+                                // Where there is little room, what is typed needs it more than the count.
+                                readonly property bool typingInNarrow: win.searchFocused && !gridPage.wideToolbar
                                 anchors.fill: parent
                                 anchors.leftMargin: 16 + win.sidebarButtonInset
                                 anchors.rightMargin: 16
                                 spacing: 10
 
+                                IconButton {
+                                    objectName: "selectionClearButton"
+                                    visible: win.selecting
+                                    glyph: win.glyphClose
+                                    tip: qsTr("Clear Selection")
+                                    onClicked: backend.clearSelection()
+                                }
+
+                                Label {
+                                    objectName: "selectionCountLabel"
+                                    visible: win.selecting
+                                    Layout.fillWidth: true
+                                    horizontalAlignment: Text.AlignLeft
+                                    elide: Text.ElideRight
+                                    text: {
+                                        const _lang = translator.language
+                                        return qsTr("%Ln selected", "", backend.selectedCount)
+                                    }
+                                    color: theme.accent
+                                    font.bold: true
+                                }
+
+                                // A long album title gives way in a narrow window, and any title to typing in a tiny one.
                                 Label {
                                     objectName: "viewHeading"
+                                    visible: !win.selecting && !(win.searchFocused && gridPage.width < 480)
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: Math.min(160, Math.ceil(implicitWidth))
+                                    Layout.maximumWidth: Math.ceil(implicitWidth)
                                     textFormat: Text.PlainText
                                     text: backend.activeView === "album"
                                           ? backend.activeAlbumTitle
@@ -2461,7 +2547,8 @@ ApplicationWindow {
                                 Label {
                                     id: photoCountLabel
                                     objectName: "photoCountLabel"
-                                    visible: !win.inPeople && (!win.inSearch || (backend.search.problem === "" && !backend.search.outdated))
+                                    visible: !win.selecting && !barRow.typingInNarrow && !win.inPeople
+                                             && (!win.inSearch || (backend.search.problem === "" && !backend.search.outdated))
                                     text: {
                                         const _lang = translator.language
                                         // Every photo matches a description somewhat: say that these are the best.
@@ -2476,7 +2563,7 @@ ApplicationWindow {
                                 // Never let one library pass for all the photos there are.
                                 Label {
                                     objectName: "viewLibraryLabel"
-                                    visible: win.viewLibrary !== "both"
+                                    visible: !win.selecting && !barRow.typingInNarrow && win.viewLibrary !== "both"
                                     text: win.libraryName(win.viewLibrary)
                                     font.pixelSize: 13
                                     color: theme.colors.muted || theme.foreground
@@ -2485,7 +2572,9 @@ ApplicationWindow {
                                 Button {
                                     id: newPhotosBadge
                                     objectName: "newPhotosBadge"
-                                    visible: backend.newPhotoCount > 0
+                                    visible: backend.newPhotoCount > 0 && !win.selecting && !win.searchInUse
+                                    // Hidden items keep the focus, and with it Return and Space.
+                                    onVisibleChanged: if (!visible && activeFocus) win.focusVisibleContent()
                                     focusPolicy: Qt.TabFocus
                                     Layout.preferredHeight: 22
                                     Layout.preferredWidth: newBadgeLabel.implicitWidth + 14
@@ -2522,198 +2611,165 @@ ApplicationWindow {
                                     }
                                 }
 
-                                Item { id: toolbarSpacer; Layout.fillWidth: true }
+                                Item { visible: !win.selecting && !win.searchInUse; Layout.fillWidth: true }
 
                                 // Wide-layout Apple Photos-style granularity control (Years / Months / Days / All Photos)
                                 Loader {
                                     active: gridPage.wideToolbar && gridPage.showsGranularity
-                                    visible: active
-                                    opacity: gridPage.offersGranularity ? 1 : 0
-                                    enabled: gridPage.offersGranularity
+                                    visible: active && gridPage.offersGranularity
                                     sourceComponent: granularityControlComponent
                                 }
 
-                                Item { Layout.fillWidth: gridPage.wideToolbar && gridPage.showsGranularity }
-
-                                // Selection controls
-                                Label {
-                                    objectName: "selectionCountLabel"
-                                    visible: backend.selectedCount > 0
-                                    text: {
-                                        const _lang = translator.language
-                                        return qsTr("%Ln selected", "", backend.selectedCount)
-                                    }
-                                    color: theme.accent
-                                    font.bold: true
+                                Item {
+                                    visible: gridPage.wideToolbar && gridPage.offersGranularity
+                                    Layout.fillWidth: true
                                 }
 
-                                // The search field (#465). Its place in the bar shrinks with the window,
-                                // down to the icon; in use it grows over what is left of it.
-                                Item {
-                                    id: searchSlot
-                                    objectName: "searchSlot"
+                                // The search field (#465). At rest its place in the bar shrinks with the window,
+                                // down to the icon; in use it takes all the room between the title and the buttons.
+                                Rectangle {
+                                    id: searchBox
+                                    objectName: "searchBox"
+                                    readonly property bool compact: width < 90
+                                    visible: !win.selecting
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 34
-                                    Layout.preferredWidth: 260
-                                    Layout.maximumWidth: 260
+                                    Layout.preferredWidth: 240
+                                    Layout.maximumWidth: win.searchInUse ? Number.POSITIVE_INFINITY : 240
                                     Layout.preferredHeight: 34
-                                    z: 1
+                                    radius: Math.min(6, theme.radius)
+                                    color: theme.background
+                                    border.width: 1
+                                    border.color: win.searchFocused || (win.inSearch && searchBox.compact) ? theme.accent
+                                                  : searchArea.containsMouse ? (theme.colors.muted || theme.foreground)
+                                                                             : theme.colors.selection
+                                    clip: true
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("Search photos")
+                                    // The field speaks for itself where there is room for it.
+                                    Accessible.ignored: Boolean(win.searchField) && searchFieldLoader.visible
+                                    Accessible.onPressAction: win.focusSearch()
 
-                                    // Room up to the heading; more than that only to type in.
-                                    readonly property real room: LayoutMirroring.enabled
-                                        ? toolbarSpacer.x + toolbarSpacer.width - x : x + width - toolbarSpacer.x
-                                    readonly property bool compact: searchBox.width < 90
+                                    MouseArea {
+                                        id: searchArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.IBeamCursor
+                                        onClicked: win.focusSearch()
+                                        Accessible.ignored: true
+                                    }
 
-                                    Rectangle {
-                                        id: searchBox
-                                        objectName: "searchBox"
+                                    // A magnifying glass; it breathes while a search runs.
+                                    Item {
+                                        id: searchIcon
+                                        objectName: "searchIcon"
+                                        readonly property bool running: backend.peopleOpening || Boolean(win.searchField && win.searchField.search.running)
+                                        readonly property color tint: running ? theme.accent : (theme.colors.muted || theme.foreground)
+                                        width: 14
+                                        height: 14
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 10
+
+                                        Rectangle {
+                                            width: 10
+                                            height: 10
+                                            radius: 5
+                                            color: "transparent"
+                                            border.width: 1.5
+                                            border.color: searchIcon.tint
+                                        }
+                                        Rectangle {
+                                            x: 7.5
+                                            y: 10
+                                            width: 6
+                                            height: 1.5
+                                            radius: 0.75
+                                            rotation: 45
+                                            color: searchIcon.tint
+                                        }
+                                        SequentialAnimation on opacity {
+                                            running: searchIcon.running
+                                            loops: Animation.Infinite
+                                            onStopped: searchIcon.opacity = 1
+                                            NumberAnimation { to: 0.3; duration: 500; easing.type: Easing.InOutQuad }
+                                            NumberAnimation { to: 1; duration: 500; easing.type: Easing.InOutQuad }
+                                        }
+                                    }
+
+                                    Label {
+                                        objectName: "searchHint"
+                                        visible: !searchFieldLoader.active && !searchBox.compact
+                                        anchors.left: searchIcon.right
+                                        anchors.leftMargin: 8
                                         anchors.right: parent.right
-                                        height: parent.height
-                                        width: win.searchFocused
-                                               ? Math.max(searchSlot.width, Math.min(460, Math.max(searchSlot.room, 260)))
-                                               : win.inSearch && !(gridPage.wideToolbar && gridPage.offersGranularity)
-                                                 ? Math.max(searchSlot.width, Math.min(460, searchSlot.room)) : searchSlot.width
-                                        radius: Math.min(6, theme.radius)
-                                        color: theme.background
-                                        border.width: 1
-                                        border.color: win.searchFocused || (win.inSearch && searchSlot.compact) ? theme.accent
-                                                      : searchArea.containsMouse ? (theme.colors.muted || theme.foreground)
-                                                                                 : theme.colors.selection
-                                        clip: true
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: qsTr("Search photos")
-                                        // The field speaks for itself where there is room for it.
-                                        Accessible.ignored: Boolean(win.searchField) && searchFieldLoader.visible
-                                        Accessible.onPressAction: win.focusSearch()
+                                        anchors.rightMargin: 8
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: win.searchPlaceholder
+                                        font.pixelSize: 13
+                                        color: theme.colors.muted || theme.foreground
+                                        elide: Text.ElideRight
+                                        Accessible.ignored: true
+                                    }
 
-                                        MouseArea {
-                                            id: searchArea
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.IBeamCursor
-                                            onClicked: win.focusSearch()
-                                            Accessible.ignored: true
-                                        }
-
-                                        // A magnifying glass; it breathes while a search runs.
-                                        Item {
-                                            id: searchIcon
-                                            objectName: "searchIcon"
-                                            readonly property bool running: backend.peopleOpening || Boolean(win.searchField && win.searchField.search.running)
-                                            readonly property color tint: running ? theme.accent : (theme.colors.muted || theme.foreground)
-                                            width: 14
-                                            height: 14
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            anchors.left: parent.left
-                                            anchors.leftMargin: 10
-
-                                            Rectangle {
-                                                width: 10
-                                                height: 10
-                                                radius: 5
-                                                color: "transparent"
-                                                border.width: 1.5
-                                                border.color: searchIcon.tint
-                                            }
-                                            Rectangle {
-                                                x: 7.5
-                                                y: 10
-                                                width: 6
-                                                height: 1.5
-                                                radius: 0.75
-                                                rotation: 45
-                                                color: searchIcon.tint
-                                            }
-                                            SequentialAnimation on opacity {
-                                                running: searchIcon.running
-                                                loops: Animation.Infinite
-                                                onStopped: searchIcon.opacity = 1
-                                                NumberAnimation { to: 0.3; duration: 500; easing.type: Easing.InOutQuad }
-                                                NumberAnimation { to: 1; duration: 500; easing.type: Easing.InOutQuad }
-                                            }
-                                        }
-
-                                        Label {
-                                            objectName: "searchHint"
-                                            visible: !searchFieldLoader.active && !searchSlot.compact
-                                            anchors.left: searchIcon.right
-                                            anchors.leftMargin: 8
-                                            anchors.right: parent.right
-                                            anchors.rightMargin: 8
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: win.searchPlaceholder
-                                            font.pixelSize: 13
-                                            color: theme.colors.muted || theme.foreground
-                                            elide: Text.ElideRight
-                                            Accessible.ignored: true
-                                        }
-
-                                        Loader {
-                                            id: searchFieldLoader
-                                            objectName: "searchFieldLoader"
-                                            property bool used: false
-                                            active: used || win.inSearch || win.inPeople
-                                            visible: !searchSlot.compact || win.searchFocused
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 32
-                                            anchors.rightMargin: 8
-                                            sourceComponent: PhotoSearchField {
-                                                backendRef: backend
-                                                themeObj: theme
-                                                languageKey: translator.language
-                                                placeholder: win.searchPlaceholder
-                                                // The photos take the keyboard, unless there are none or
-                                                // the user is typing the next search already.
-                                                onDeparted: Qt.callLater(win.takeKeyboardFromSearch)
-                                                onAnswered: {
-                                                    if (backend.totalCount > 0 && activeFocus && !edited)
-                                                        win.focusVisibleContent()
-                                                    const state = searchStateLoader.item as SearchState
-                                                    searchBox.Accessible.announce(state ? state.heading : photoCountLabel.text,
-                                                                                  Accessible.Polite)
-                                                }
+                                    Loader {
+                                        id: searchFieldLoader
+                                        objectName: "searchFieldLoader"
+                                        property bool used: false
+                                        active: used || win.inSearch || win.inPeople
+                                        visible: !searchBox.compact || win.searchFocused
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 32
+                                        anchors.rightMargin: 8
+                                        sourceComponent: PhotoSearchField {
+                                            backendRef: backend
+                                            themeObj: theme
+                                            languageKey: translator.language
+                                            placeholder: win.searchPlaceholder
+                                            // The photos take the keyboard, unless there are none or
+                                            // the user is typing the next search already.
+                                            onDeparted: Qt.callLater(win.takeKeyboardFromSearch)
+                                            onAnswered: {
+                                                if (backend.totalCount > 0 && activeFocus && !edited)
+                                                    win.focusVisibleContent()
+                                                const state = searchStateLoader.item as SearchState
+                                                searchBox.Accessible.announce(state ? state.heading : photoCountLabel.text,
+                                                                              Accessible.Polite)
                                             }
                                         }
                                     }
                                 }
 
                                 SecondaryButton {
-                                    objectName: "gridInfoButton"
-                                    visible: backend.totalCount > 0 || win.inSearch || win.inPeople
-                                    enabled: backend.totalCount > 0
-                                    opacity: enabled ? 1 : 0.5
-                                    text: qsTr("Info")
-                                    checked: backend.info.open
-                                    Accessible.name: qsTr("Photo info")
-                                    onClicked: backend.info.toggle()
-                                }
-
-                                SecondaryButton {
-                                    id: exportBtn
                                     objectName: "exportButton"
-                                    visible: backend.totalCount > 0 || win.inSearch || win.inPeople
+                                    visible: win.selecting
                                     enabled: backend.totalCount > 0
                                     opacity: enabled ? 1 : 0.5
-                                    text: backend.selectedCount > 1 ? qsTr("Export Selected") : qsTr("Export")
+                                    text: {
+                                        const _lang = translator.language
+                                        return qsTr("Export %Ln Originals…", "", backend.selectedCount)
+                                    }
                                     onClicked: backend.exportCurrentOrSelected()
                                 }
 
-                                SecondaryButton {
-                                    objectName: "importButton"
-                                    visible: backend.canUpload
-                                    text: qsTr("Import…")
-                                    Accessible.description: qsTr("Add photos and videos from this computer to iCloud")
-                                    ToolTip.visible: hovered
-                                    ToolTip.delay: 400
-                                    ToolTip.text: qsTr("Add photos and videos to iCloud (Ctrl+Shift+I)")
-                                    onClicked: backend.uploads.importFiles(win.uploadAlbum())
+                                IconButton {
+                                    objectName: "gridInfoButton"
+                                    visible: backend.totalCount > 0 || win.inSearch || win.inPeople
+                                    enabled: backend.totalCount > 0
+                                    glyph: win.glyphInfo
+                                    tip: backend.info.open ? qsTr("Hide Info") : qsTr("Get Info")
+                                    checked: backend.info.open
+                                    onClicked: backend.info.toggle()
                                 }
 
-                                SecondaryButton {
-                                    objectName: "refreshButton"
-                                    visible: !backend.demoMode
-                                    text: qsTr("Refresh")
-                                    onClicked: backend.refreshNow()
+                                IconButton {
+                                    objectName: "importButton"
+                                    visible: backend.canUpload && !win.selecting
+                                    glyph: win.glyphPlus
+                                    tip: qsTr("Add photos and videos to iCloud (Ctrl+Shift+I)")
+                                    Accessible.name: qsTr("Import…")
+                                    Accessible.description: qsTr("Add photos and videos from this computer to iCloud")
+                                    onClicked: backend.uploads.importFiles(win.uploadAlbum())
                                 }
                             }
 
@@ -2749,9 +2805,7 @@ ApplicationWindow {
                             Loader {
                                 anchors.centerIn: parent
                                 active: !gridPage.wideToolbar && gridPage.showsGranularity
-                                visible: active
-                                opacity: gridPage.offersGranularity ? 1 : 0
-                                enabled: gridPage.offersGranularity
+                                visible: active && gridPage.offersGranularity
                                 sourceComponent: granularityControlComponent
                             }
                         }

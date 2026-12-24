@@ -107,9 +107,7 @@
   "Enter 2FA Code": "Voer 2FA-code in",
   "Enter Code": "Voer code in",
   "Enter the 6-digit verification code sent to your trusted Apple device.": "Voer de 6-cijferige verificatiecode in die naar je vertrouwde Apple apparaat is gestuurd.",
-  "Export": "Exporteer",
   "Export Original": "Exporteer origineel",
-  "Export Selected": "Exporteer selectie",
   "Export original photo(s)": "Originele foto('s) exporteren",
   "Exported %1": "%1 geëxporteerd",
   "Exported %1 of %Ln photos. %2": {
@@ -195,7 +193,6 @@
   "Playback error: %1": "Afspeelfout: %1",
   "Press Esc to close": "Druk op Esc om te sluiten",
   "Quit": "Afsluiten",
-  "Refresh": "Vernieuw",
   "Refresh library": "Bibliotheek vernieuwen",
   "Pause or resume library updates": "Bibliotheekupdates pauzeren of hervatten",
   "Pause library updates": "Bibliotheekupdates pauzeren",

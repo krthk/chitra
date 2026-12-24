@@ -36,12 +36,16 @@ opens Chitra's sign-in.
 - With an iCloud Shared Library, show both libraries, only the Personal Library or only
   the Shared Library (the Library heading in the sidebar, or `Shift+L`). Every view,
   album and count follows the choice, and Chitra remembers it.
+- The bar above the photos holds the view's title, the four views, the search field, and icons
+  for photo info and, with [changes to iCloud](#making-changes-in-icloud) on, for adding photos.
+  Select photos and it shows how many, with **Export** and a button that clears the selection.
 - The new-photos badge jumps to newly added photos. Seen markers clear when you leave
   the view or return to the window.
 
 ## Find photos
 
-- **Search** with `/` or `Ctrl+F`: type what you are looking for and press `Enter`.
+- **Search** with `/`, `Ctrl+F` or a click in the search field, which widens while you use it:
+  type what you are looking for and press `Enter`.
   - Plain words describe the picture: `beach sunset` shows the best 200 matches, best first.
   - The name of someone you named in iCloud Photos finds photos of them. A first name is
     enough; if several people share it, photos of any of them count.
@@ -77,7 +81,7 @@ opens Chitra's sign-in.
 - View HEIC images and zoom to full detail: mouse wheel or pinch to zoom, drag to pan,
   double-click to switch between fit and 100%.
 - Play videos and Live Photos.
-- Inspect camera, exposure, location and file information (`I`).
+- Inspect camera, exposure, location and file information (`I`, or the **i** above the photos).
 - Play a fullscreen slideshow of the view, album or Places photos you're in with
   `Shift+S`, crossfading from one photo to the next. Chitra asks the desktop portal to
   keep the screen awake while it runs.
@@ -85,6 +89,7 @@ opens Chitra's sign-in.
 ## Get photos out
 
 - Copy photos (`Ctrl+C`), drag them into other apps, or export originals (`Ctrl+S`).
+  With photos selected, **Export** in the bar above them does it, too.
 - **Open with…** (`Ctrl+O`) opens a photo or video in another app, downloading it first
   if needed. The app gets its own temporary copy of the original (as Export saves it,
   without edits made in Photos), so nothing it does changes your library. Chitra removes
@@ -139,7 +144,7 @@ effect at the next start. With writes on, you can:
   including in Shared Libraries.
 - **Delete**: move them to Recently Deleted (`Del`), after confirmation.
 - **Add photos and videos**: drop files or folders anywhere on the window, paste with
-  `Ctrl+V`, or choose **Import…** (`Ctrl+Shift+I`).
+  `Ctrl+V`, or use the **+** above the photos (`Ctrl+Shift+I`).
 
 New files go to the open album, otherwise the Library. To add them to a particular
 album, drop on it in the sidebar or use its right-click menu (**Add Photos…**,

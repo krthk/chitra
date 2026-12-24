@@ -96,9 +96,7 @@
   "Enter 2FA Code": "输入双重认证验证码",
   "Enter Code": "输入验证码",
   "Enter the 6-digit verification code sent to your trusted Apple device.": "输入发送到你受信任 Apple 设备的 6 位验证码。",
-  "Export": "导出",
   "Export Original": "导出原片",
-  "Export Selected": "导出所选项目",
   "Export original photo(s)": "导出原片",
   "Exported %1": "已导出 %1",
   "Exported %1 of %Ln photos. %2": {
@@ -180,7 +178,6 @@
   "Playback error: %1": "播放错误：%1",
   "Press Esc to close": "按 Esc 键关闭",
   "Quit": "退出",
-  "Refresh": "刷新",
   "Refresh library": "刷新图库",
   "Pause or resume library updates": "暂停或继续图库更新",
   "Pause library updates": "暂停图库更新",

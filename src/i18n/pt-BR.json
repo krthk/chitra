@@ -118,9 +118,7 @@
   "Enter 2FA Code": "Inserir Código 2FA",
   "Enter Code": "Inserir Código",
   "Enter the 6-digit verification code sent to your trusted Apple device.": "Digite o código de verificação de 6 dígitos enviado ao seu dispositivo Apple confiável.",
-  "Export": "Exportar",
   "Export Original": "Exportar Original",
-  "Export Selected": "Exportar Selecionados",
   "Export original photo(s)": "Exportar fotos originais",
   "Exported %1": "%1 exportado",
   "Exported %1 of %Ln photos. %2": {
@@ -210,7 +208,6 @@
   "Playback error: %1": "Erro de reprodução: %1",
   "Press Esc to close": "Pressione Esc para fechar",
   "Quit": "Sair",
-  "Refresh": "Atualizar",
   "Refresh library": "Atualizar fototeca",
   "Pause or resume library updates": "Pausar ou retomar atualizações da fototeca",
   "Pause library updates": "Pausar atualizações da fototeca",
