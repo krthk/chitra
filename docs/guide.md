@@ -48,7 +48,8 @@ opens Chitra's sign-in.
   - The name of someone you named in iCloud Photos finds photos of them. A first name is
     enough; if several people share it, photos of any of them count.
   - A year, a month and year or a full date keeps to those days: `2019`, `June 2021`.
-  - `"Quoted words"` find text in photos, such as signs and receipts.
+  - `"Quoted words"` find text in photos, such as signs and receipts. With plain words too,
+    none of those photos is left out for scoring low: the words only put them in order.
 
   Names, dates and quoted words become chips, and everything has to match: `Anna 2019 snow`.
   Remove one with its `×`, or press `Backspace` before the text to turn the last one back
@@ -338,7 +339,8 @@ takes about 1.7 kB per photo.
   scores only within one search: a good `--text` match is around 0.1 to 0.15, and photos
   that look alike score far higher with `--like`. `--min-score <number>` cuts the list; there is
   none unless you give it. For `--text`, below about 0.09 is mostly noise, and a score above it
-  is not proof of a match. Chitra's window shows only 0.09 and higher for a description.
+  is not proof of a match. Chitra's window shows only 0.09 and higher for a description, except
+  with quoted text: then every photo holding the text is ranked by the description, none hidden.
 - **`total` counts the photos ranked**, after the filters. A search ranks the best 5,000
   matches in the library, or the best 50,000 when there are filters, which then apply to
   those. In a bigger library `total_capped` is `true` when there could be more (in text:

@@ -6304,6 +6304,7 @@ private slots:
         QVERIFY(QDir().mkpath(opts.dataDir));
         const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 250, 1);
         QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Anna Berg');"));
         SearchWorker worker(opts.dataDir);
         chitra::Backend backend(opts, nullptr);
         chitra::PhotoRowModel *model = backend.rowModel();
@@ -6316,6 +6317,7 @@ private slots:
             return ids;
         };
         const auto run = [&](const QString &words) {
+            backend.leaveSearch(); // a new search: without the chips of the last one
             const qsizetype asked = worker.asked().size();
             search->run(words);
             return QTest::qWaitFor([&] { return worker.asked().size() > asked && !search->isRunning(); }, kWorkerMs);
@@ -6330,6 +6332,20 @@ private slots:
         // Text in photos is found by the words, whatever the score.
         QVERIFY(run("\"exit\""));
         QCOMPARE(model->totalAssets(), 5);
+
+        // With a description too, those are ordered by it and none is hidden (#552), person or not.
+        QVERIFY(run("\"exit\" dogs"));
+        QVERIFY2(worker.asked().last().contains("--ocr=\"exit\" --text=dogs"), qPrintable(worker.asked().last()));
+        QCOMPARE(shown(), found);
+        QVERIFY(!search->isCapped());
+        QVERIFY(run("Anna \"exit\" dogs"));
+        QVERIFY2(worker.asked().last().contains("--person=Anna Berg"), qPrintable(worker.asked().last()));
+        QCOMPARE(shown(), found);
+        // A person can be in thousands: the floor stays.
+        QVERIFY(run("Anna dogs"));
+        QVERIFY2(worker.asked().last().contains("--person=Anna Berg --text=dogs"), qPrintable(worker.asked().last()));
+        QVERIFY2(!worker.asked().last().contains("--ocr"), qPrintable(worker.asked().last()));
+        QCOMPARE(shown(), found.mid(0, 3));
 
         worker.find(found, {0.0899, 0.05, 0.04, 0.02, 0.01});
         QVERIFY(run("unicorns"));
@@ -6349,6 +6365,11 @@ private slots:
         QVERIFY(run("sea"));
         QCOMPARE(model->totalAssets(), 150);
         QVERIFY(!search->isCapped());
+        // More hold the text than are shown, all below the floor: the best of them.
+        worker.find(many, QList<double>(250, 0.05));
+        QVERIFY(run("\"exit\" sea"));
+        QCOMPARE(shown(), many.mid(0, 200));
+        QVERIFY(search->isCapped());
     }
 
     void backendSearchByChipsKeepsDays() {

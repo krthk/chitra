@@ -25,7 +25,8 @@ constexpr int kAskedForOneLibrary = 50000;
 // The least a photo must score for a description to show it here: a floor on the cosine similarity,
 // measured for the current model (SigLIP 2 base) in #475, and to be measured again if the model
 // changes. Below it is mostly noise; above it is no proof of a match. Not for scores of other things
-// (faces, text in photos), and `chitra search` has no floor unless asked.
+// (faces, text in photos), and `chitra search` has no floor unless asked. Nor is there one when quoted
+// text is searched for too: that has already narrowed the photos, so the description only orders them.
 constexpr double kMinDescriptionScore = 0.09;
 
 QDate dateOf(int localDay) {
@@ -228,7 +229,9 @@ void SearchController::answered(QByteArray output) {
     query::Ranking ranking;
     ranking.json = std::move(output);
     ranking.byDate = !ranked;
-    if (ranked)
+    const bool quoted = std::any_of(m_query.chips.begin(), m_query.chips.end(),
+                                    [](const SearchChip &chip) { return chip.kind == SearchChip::Words; });
+    if (ranked && !quoted)
         ranking.minScore = kMinDescriptionScore;
     ranking.asked = !ranked ? std::numeric_limits<qint64>::max() : m_library == Library::Both ? kAsked : kAskedForOneLibrary;
     m_pool.start([this, generation, ranked, filters, ranking, paths = m_paths] {
