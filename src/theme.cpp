@@ -179,8 +179,12 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
     });
     if (!events.isEmpty())
         m_events.connectToServer(events, QIODevice::ReadOnly);
-    if (auto *hints = QGuiApplication::styleHints())
+    if (auto *hints = QGuiApplication::styleHints()) {
         connect(hints, &QStyleHints::colorSchemeChanged, this, &Theme::reload);
+        // Controls take their hover default from the desktop's Qt theme, and a bare compositor
+        // has none: tooltips and hover highlights then never showed (#498).
+        hints->setUseHoverEffects(true);
+    }
     refreshHyprland();
     reload();
 }

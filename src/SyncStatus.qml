@@ -132,7 +132,6 @@ Item {
 
     component ActionButton: Button {
         id: control
-        hoverEnabled: true // for the tooltips: Qt's default is the desktop theme's, and many have none
         implicitHeight: 34
         leftPadding: 8
         rightPadding: 8
