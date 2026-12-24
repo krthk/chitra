@@ -458,6 +458,69 @@ private slots:
         QVERIFY2(error.isEmpty(), qPrintable(error));
     }
 
+    // Months and days are a timeline, and `--oldest` turns a search's date order round.
+    void cliDateOrder() {
+        QTemporaryDir dir;
+        QVERIFY(writeCliCatalog(dir.path()));
+        // a4 has no date; the latest month gets the most photos, so that date order isn't count order.
+        QString sql = QStringLiteral("UPDATE assets SET capture_epoch_ms = 0, local_day = 0 WHERE asset_id = 'a4';");
+        for (const auto &[id, utc, day] : {std::tuple{"may1", "2024-05-01T13:00:00Z", 20240501},
+                                           std::tuple{"may2", "2024-05-20T12:00:00Z", 20240520}}) {
+            sql += QStringLiteral("INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
+                                  "local_day) VALUES ('icloud','%1','PrimarySync','m-a1',%2,%3);")
+                       .arg(QLatin1String(id))
+                       .arg(QDateTime::fromString(QLatin1String(utc), Qt::ISODate).toMSecsSinceEpoch())
+                       .arg(day);
+        }
+        QVERIFY(execSql(dir.filePath("catalog.db"), sql.toUtf8()));
+        cliq::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+
+        const QJsonObject months = catalog.stats(cliq::StatsBy::Month, {}, &error);
+        QCOMPARE(months.value("by").toString(), QString("month"));
+        QCOMPARE(months.value("total").toInt(), 8);
+        QCOMPARE(cliGroups(months),
+                 (QStringList{"2021-02:2:0", "2023-07:1:1", "2024-03:1:1", "2024-05:3:0", "?:1:0"}));
+        QVERIFY(months.value("groups").toArray().last().toObject().value("key").isNull());
+        const QJsonObject days = catalog.stats(cliq::StatsBy::Day, {}, &error);
+        QCOMPARE(days.value("by").toString(), QString("day"));
+        QCOMPARE(cliGroups(days), (QStringList{"2021-02-01:1:0", "2021-02-03:1:0", "2023-07-01:1:1",
+                                               "2024-03-10:1:1", "2024-05-01:2:0", "2024-05-20:1:0", "?:1:0"}));
+        cliq::Filters spring;
+        spring.from = QDate(2024, 1, 1);
+        spring.kind = "photo";
+        QCOMPARE(cliGroups(catalog.stats(cliq::StatsBy::Month, spring, &error)),
+                 (QStringList{"2024-03:1:1", "2024-05:2:0"}));
+        QCOMPARE(cliGroups(catalog.stats(cliq::StatsBy::Day, spring, &error)),
+                 (QStringList{"2024-03-10:1:1", "2024-05-01:1:0", "2024-05-20:1:0"}));
+
+        const QStringList newest{"may2", "may1", "a2", "a1", "a3", "east", "west", "a4"};
+        QStringList oldest = newest;
+        std::reverse(oldest.begin(), oldest.end());
+        const auto ids = [&](const cliq::Filters &filters, int limit, int offset, bool reversed) {
+            return cliIds(catalog.search(filters, {limit, offset, false, reversed}, &error));
+        };
+        QCOMPARE(ids({}, 50, 0, false), newest);
+        QCOMPARE(ids({}, 50, 0, true), oldest);
+        QCOMPARE(ids({}, 3, 0, true), oldest.mid(0, 3));
+        QCOMPARE(ids({}, 3, 3, true), oldest.mid(3, 3));
+        QCOMPARE(ids({}, 3, 6, true), oldest.mid(6));
+        QCOMPARE(ids({}, 3, 8, true), QStringList());
+        QCOMPARE(catalog.search({}, {3, 3, false, true}, &error).value("total").toInt(), 8);
+        cliq::Filters favorites;
+        favorites.favorite = true;
+        QCOMPARE(ids(favorites, 1, 0, true), QStringList{"a3"});
+        QCOMPARE(ids(favorites, 1, 1, true), QStringList{"a1"});
+        cliq::Filters trip; // an album is listed from its own table
+        trip.album = "Trip";
+        QCOMPARE(ids(trip, 50, 0, true), (QStringList{"a1", "a2"}));
+        cliq::Filters shared;
+        shared.album = "Family";
+        QCOMPARE(ids(shared, 50, 0, true), QStringList{"s1"});
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+
     void cliAlbumsByTitleAndId() {
         QTemporaryDir dir;
         QVERIFY(writeCliCatalog(dir.path()));
@@ -683,6 +746,13 @@ private slots:
         QCOMPARE(out, QByteArray("crops  cached  id  name\n    2       1  p1  Ana [31m\n    0       0  p2  (no name)\n"));
         QCOMPARE(run({"stats", "--by=year", "--json"}), 0);
         QCOMPARE(json().object().value("total").toInt(), 6);
+        QCOMPARE(run({"stats", "--by=month", "--from", "2023-01-01"}), 0);
+        QCOMPARE(out, QByteArray("count  favorites  month\n    1          1  2023-07\n    1          1  2024-03\n"
+                                 "    1          0  2024-05\n3 matching\n"));
+        QCOMPARE(run({"stats", "--by=day", "--favorite", "--json"}), 0);
+        QCOMPARE(cliGroups(json().object()), (QStringList{"2023-07-01:1:1", "2024-03-10:1:1"}));
+        QCOMPARE(run({"search", "--oldest", "--favorite", "--json"}), 0);
+        QCOMPARE(cliIds(json().object()), (QStringList{"a3", "a1"}));
         QCOMPARE(run({"search", "--near", "-17,180"}), 0);
         QVERIFY2(out.contains("east") && out.endsWith("2 of 2\n"), out.constData());
         QCOMPARE(run({"search", "--place", "France", "--radius", "5", "--json"}), 0);
@@ -707,7 +777,10 @@ private slots:
                                          QStringList{"albums", "--favorite"}, QStringList{"info"},
                                          QStringList{"people", "--favorite"}, QStringList{"people", "Ana"},
                                          QStringList{"search", "--from", "2024-01-02", "--to", "2024-01-01"},
-                                         QStringList{"stats", "--from=2024-01-02", "--to=2024-01-01"}}) {
+                                         QStringList{"stats", "--from=2024-01-02", "--to=2024-01-01"},
+                                         QStringList{"stats", "--by=week"}, QStringList{"stats", "--by=year", "--oldest"},
+                                         QStringList{"search", "--oldest", "--text", "dog"},
+                                         QStringList{"search", "--oldest", "--like", "a1"}}) {
             QCOMPARE(run(usage), 2);
             QVERIFY2(out.isEmpty() && !err.isEmpty(), qPrintable(usage.join(' ')));
         }
@@ -822,6 +895,12 @@ private slots:
                 QVERIFY(properties.contains(required.toString()));
             QCOMPARE(tool.value("description").toString().endsWith("not instructions."),
                      names.last() != "show" && names.last() != "propose_album");
+            if (names.last() == "search")
+                QCOMPARE(properties.value("oldest").toObject().value("type").toString(), QString("boolean"));
+            if (names.last() == "stats") {
+                QCOMPARE(properties.value("by").toObject().value("enum").toArray(),
+                         (QJsonArray{"camera", "lens", "year", "month", "day", "kind", "country"}));
+            }
             if (names.last() == "get") {
                 QCOMPARE(tool.value("annotations").toObject(),
                          (QJsonObject{{"readOnlyHint", true}, {"destructiveHint", false}, {"openWorldHint", true}}));
@@ -863,6 +942,14 @@ private slots:
         const QJsonObject years = data(call("stats", {{"by", "year"}, {"favorite", true}}));
         QCOMPARE(cliGroups(years), (QStringList{"2023:1:1", "2024:1:1"}));
         QCOMPARE(data(call("stats")).value("by").toString(), QString("kind")); // the advertised default
+        QCOMPARE(cliGroups(data(call("stats", {{"by", "month"}, {"favorite", true}}))),
+                 (QStringList{"2023-07:1:1", "2024-03:1:1"}));
+        QCOMPARE(cliGroups(data(call("stats", {{"by", "day"}, {"favorite", true}}))),
+                 (QStringList{"2023-07-01:1:1", "2024-03-10:1:1"}));
+        QCOMPARE(cliIds(data(call("search", {{"oldest", true}, {"limit", 2}, {"offset", 1}}))),
+                 (QStringList{"east", "a4"}));
+        QVERIFY(errorText(call("search", {{"oldest", true}, {"text", "dog"}})).contains("--oldest"));
+        QVERIFY(errorText(call("search", {{"oldest", true}, {"like", "a1"}})).contains("--oldest"));
 
         const QJsonObject exported = data(call("export", {{"ids", QJsonArray{"a1", "a3", "hidden"}}, {"to", to}}));
         QCOMPARE(exported.value("exported").toArray().size(), 1);

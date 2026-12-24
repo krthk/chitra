@@ -200,9 +200,13 @@ void printHelp(const QString &command) {
         return;
     }
     out(command == QLatin1String("stats")
-            ? QStringLiteral("Usage: chitra stats --by camera|lens|year|kind|country [filters] [--json]\n")
+            ? QStringLiteral("Usage: chitra stats --by camera|lens|year|month|day|kind|country [filters] [--json]\n\n"
+                             "Groups come with the largest first; months and days in date order, oldest first.\n")
             : QStringLiteral("Usage: chitra search [--text <description> | --like <id>] [--ocr <words>]\n"
-                             "                     [--person <name>] [filters] [--limit N] [--offset N] [--with-gps] [--json]\n"));
+                             "                     [--person <name>] [filters] [--oldest] [--limit N] [--offset N] [--with-gps]\n"
+                             "                     [--json]\n\n"
+                             "Newest first, or with --oldest the other way round (photos without a date then come\n"
+                             "first). --oldest can't be used with --text or --like.\n"));
     if (command == QLatin1String("search"))
         out(QStringLiteral(
             "By content, best match first (run `chitra index` once before; filters apply too):\n"
@@ -284,6 +288,7 @@ int runCatalogCommand(const QStringList &args) {
             option(name);
         option("limit");
         option("offset");
+        flag("oldest");
     }
     if (isSearch) {
         option("ocr");
@@ -391,6 +396,10 @@ int runCatalogCommand(const QStringList &args) {
                 return usageError(command, QStringLiteral("--ocr needs a word to look for"));
             if (given("text") && given("like"))
                 return usageError(command, QStringLiteral("use --text or --like, not both"));
+            page.oldestFirst = given("oldest");
+            if (page.oldestFirst && byContent)
+                return usageError(command, QStringLiteral("--oldest can't be used with --text or --like: "
+                                                          "those are ranked by content"));
             if (given("min-score")) {
                 if (!byContent && !byPerson)
                     return usageError(command, QStringLiteral("--min-score needs --text, --like or --person"));
@@ -417,10 +426,14 @@ int runCatalogCommand(const QStringList &args) {
                 by = query::StatsBy::Lens;
             else if (name == QLatin1String("year"))
                 by = query::StatsBy::Year;
+            else if (name == QLatin1String("month"))
+                by = query::StatsBy::Month;
+            else if (name == QLatin1String("day"))
+                by = query::StatsBy::Day;
             else if (name == QLatin1String("country"))
                 by = query::StatsBy::Country;
             else if (name != QLatin1String("kind"))
-                return usageError(command, QStringLiteral("--by is camera, lens, year, kind or country"));
+                return usageError(command, QStringLiteral("--by is camera, lens, year, month, day, kind or country"));
         }
     }
 
@@ -452,7 +465,7 @@ int runCatalogCommand(const QStringList &args) {
             wanted.people << QStringList{name};
         if (!byContent)
             wanted.minPerson = minScore;
-        wanted.surestFirst = byPerson;
+        wanted.surestFirst = byPerson && !page.oldestFirst;
         QByteArray vector;
         if (described) {
             // Before the model is loaded for nothing.

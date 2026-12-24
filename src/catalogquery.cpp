@@ -161,7 +161,9 @@ constexpr QLatin1String kAssetColumns(
     "COALESCE(m.item_type, 'image'), COALESCE(m.width, 0), COALESCE(m.height, 0), a.duration_ms, "
     "COALESCE(m.filename, ''), a.latitude, a.longitude");
 constexpr int kAssetColumnCount = 13;
+// The order of the grid, or all of it reversed: the same index serves both.
 constexpr QLatin1String kNewestFirst("a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC");
+constexpr QLatin1String kOldestFirst("a.local_day ASC, a.capture_epoch_ms ASC, a.asset_id ASC");
 constexpr QLatin1String kMastersJoin(
     " LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id");
 
@@ -503,10 +505,10 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, QString *e
         values[values.size() - 2] = 0;
     Statement rows(m_db->handle(),
                    QStringLiteral("SELECT %1 FROM (SELECT a.rowid AS id FROM %2 WHERE %3 "
-                                  "ORDER BY a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC "
-                                  "LIMIT ? OFFSET ?) p CROSS JOIN assets a ON a.rowid = p.id%4 "
-                                  "ORDER BY a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC")
-                       .arg(kAssetColumns, scope.from, scope.where, kMastersJoin),
+                                  "ORDER BY %5 LIMIT ? OFFSET ?) p CROSS JOIN assets a ON a.rowid = p.id%4 "
+                                  "ORDER BY %5")
+                       .arg(kAssetColumns, scope.from, scope.where, kMastersJoin,
+                            page.oldestFirst ? kOldestFirst : kNewestFirst),
                    values);
     QJsonArray assets;
     while (rows.next())
@@ -592,7 +594,7 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
         values << wanted.withoutId;
     }
     if (byDate)
-        sql += QLatin1String(" ORDER BY ") + kNewestFirst;
+        sql += QLatin1String(" ORDER BY ") + (page.oldestFirst ? kOldestFirst : kNewestFirst);
 
     struct Row {
         qint64 rowid;
@@ -711,6 +713,14 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error) {
         byName = QStringLiteral("year");
         key = QStringLiteral("'', NULLIF(a.local_day / 10000, 0)");
         break;
+    case StatsBy::Month:
+        byName = QStringLiteral("month");
+        key = QStringLiteral("'', NULLIF(a.local_day / 100, 0)");
+        break;
+    case StatsBy::Day:
+        byName = QStringLiteral("day");
+        key = QStringLiteral("'', NULLIF(a.local_day, 0)");
+        break;
     case StatsBy::Kind:
         byName = QStringLiteral("kind");
         key = QStringLiteral("'', a.media_kinds");
@@ -753,6 +763,13 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error) {
         }
         const QString make = rows.text(0);
         QString name = rows.text(1);
+        if (by == StatsBy::Month && !name.isEmpty()) { // YYYYMM
+            const int month = int(rows.integer(1));
+            name = QString::asprintf("%04d-%02d", month / 100, month % 100);
+        } else if (by == StatsBy::Day && !name.isEmpty()) { // YYYYMMDD
+            const int day = int(rows.integer(1));
+            name = QString::asprintf("%04d-%02d-%02d", day / 10000, day / 100 % 100, day % 100);
+        }
         if (!make.isEmpty() && !name.startsWith(make, Qt::CaseInsensitive))
             name = name.isEmpty() ? make : make + QLatin1Char(' ') + name;
         add(name, count, favorites);
@@ -761,7 +778,11 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error) {
         return {};
 
     QStringList names = groups.keys();
-    std::sort(names.begin(), names.end(), [&groups](const QString &l, const QString &r) {
+    // Months and days are a timeline: in date order, those without a date last. Others by count.
+    const bool byDate = by == StatsBy::Month || by == StatsBy::Day;
+    std::sort(names.begin(), names.end(), [&groups, byDate](const QString &l, const QString &r) {
+        if (byDate)
+            return l.isEmpty() != r.isEmpty() ? r.isEmpty() : l < r;
         return groups[l].count != groups[r].count ? groups[l].count > groups[r].count : l < r;
     });
     QJsonArray out;
