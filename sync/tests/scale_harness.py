@@ -514,29 +514,20 @@ def scenario_backfill(args: argparse.Namespace, tmp: Path) -> dict[str, Any]:
 
 
 def _queue_len(srv: SyncServer) -> int:
-    heap = getattr(srv, "_dl_heap", None)
-    if heap is not None:
-        return len(heap)
-    return srv._dl_queue.qsize()  # pre-F0.8b sidecar
+    return len(srv._downloader._dl_heap)
 
 
 def _queue_state(srv: SyncServer) -> dict[str, int]:
     out: dict[str, int] = {"dl_queue": _queue_len(srv)}
-    for name in ("_key_gen", "_cancelled_gen", "_queued_or_active", "_requeue_after_active",
-                 "_resolving_assets", "_batch_resolved_miss", "_live_assets", "_fetch_state", "_awaiting"):
-        val = getattr(srv, name, None)
-        if val is not None:
-            out[name] = len(val)
+    for name in ("_resolving_assets", "_batch_resolved_miss", "_live_assets", "_awaiting"):
+        out[name] = len(getattr(srv, name))
+    out["_fetch_state"] = len(srv._downloader._fetch_state)
     return out
 
 
 def _wait_idle(srv: SyncServer, timeout: float) -> None:
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        busy = getattr(srv, "fetches_pending", None)
-        n = busy() if callable(busy) else len(srv._queued_or_active)
-        if n == 0 and (busy is not None or _queue_len(srv) == 0):
-            return
+    while time.monotonic() < deadline and srv._downloader.fetches_pending():
         time.sleep(0.02)
 
 

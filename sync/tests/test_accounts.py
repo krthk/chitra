@@ -184,7 +184,7 @@ class SignOutTests(AccountTestCase):
         self.send("fetch_assets", tier="original", asset_ids=["alice-A0000008"])
         self.wait(lambda: any(e["asset_id"] == "alice-A0000008" for e in self.events("asset_ready")), "a download")
         # The sync also fetches thumbnails for the photos it found; their events are this server's.
-        self.wait(lambda: not self.srv._fetch_state, "the new server's own downloads")
+        self.wait(lambda: not self.srv._downloader._fetch_state, "the new server's own downloads")
 
         output = self.out.getvalue()
         files = {name: (self.sessions / name).read_text() for name in self.session_files()}
@@ -504,7 +504,7 @@ class RemoveLibraryTests(AccountTestCase):
         self.wait(lambda: any(e["tier"] == "original" for e in self.events("asset_ready")), "a download")
         # A thumbnail is a temp file until it is complete: a file must not change its name
         # between two looks at the cache.
-        self.wait(lambda: self.srv.fetches_pending() == 0, "the downloads to finish")
+        self.wait(lambda: self.srv._downloader.fetches_pending() == 0, "the downloads to finish")
         # What else holds parts of the library: upgrade backups, pasted images, staged copies, the image index.
         backup = schema.backup_dir_for(self.root / "catalog.db") / "catalog-20260101-000000-000-v7.db"
         self.leftovers = [backup, self.root / "pasted/Pasted image.png", self.root / "cache/drag/1/copy.jpg",

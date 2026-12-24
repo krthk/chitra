@@ -1056,7 +1056,7 @@ parsing, validation and saving all read it. Precedence is **environment variable
 
 When launched in daemon mode (`chitra-sync serve --db <path> --cache-dir <path>`), `chitra-sync` reads one JSON object per line from `stdin` and writes one JSON event/response object per line to `stdout`. All stderr logs pass through `redact_text()`.
 
-In `sync/src/chitra_sync/`, `server.py` runs the protocol, sign-in and sync, and `records.py` turns CloudKit records into catalog rows and URLs without making a request.
+In `sync/src/chitra_sync/`, `server.py` runs the protocol, sign-in, sync and the resolver that looks assets up for downloads; `downloader.py` owns the download queue, its workers and cancellation, under its own lock; and `records.py` turns CloudKit records into catalog rows and URLs without making a request.
 
 The full contract, **Sync Protocol v15**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 

@@ -107,8 +107,8 @@ class ReplacedSessionTests(unittest.TestCase):
         self.srv.db.upsert_asset_batch([records_mod._asset_to_row(a, "PrimarySync") for a in self.assets])
 
     def _wait_for_fetches(self, done: Callable[[], bool]) -> None:
-        with self.srv._dl_cond:
-            self.assertTrue(self.srv._dl_cond.wait_for(done, timeout=HANG_GUARD_SEC))
+        with self.srv._downloader._cond:
+            self.assertTrue(self.srv._downloader._cond.wait_for(done, timeout=HANG_GUARD_SEC))
 
     # --- sync ------------------------------------------------------------------------
 
@@ -347,7 +347,7 @@ class ReplacedSessionTests(unittest.TestCase):
     def test_a_download_refused_under_a_replaced_session_downloads_under_the_new_one(self) -> None:
         self._refuse_lookups(self.old_lib, self._sign_in_again)
         self._fetch("a2")
-        self._wait_for_fetches(lambda: not self.srv._fetch_state)
+        self._wait_for_fetches(lambda: not self.srv._downloader._fetch_state)
         self._assert_new_session_signed_in()
         self.assertEqual(self._events("asset_failed"), [])
         self.assertEqual([(e["asset_id"], e["tier"]) for e in self._events("asset_ready")], [("a2", "display")])
@@ -359,13 +359,13 @@ class ReplacedSessionTests(unittest.TestCase):
         self._fetch("a2")
         self.assertTrue(refused.wait(HANG_GUARD_SEC))
         # Held, queued again, while the sign-in that claimed the session checks it.
-        self._wait_for_fetches(lambda: ("a2", "display") in self.srv._fetch_state
-                               and not self.srv._fetch_state[("a2", "display")].active)
+        self._wait_for_fetches(lambda: ("a2", "display") in self.srv._downloader._fetch_state
+                               and not self.srv._downloader._fetch_state[("a2", "display")].active)
         self.assertFalse(self.srv._auth_ready.is_set())
         self.assertEqual(self._events("asset_failed"), [])
         self.assertEqual(self._states(), ["authenticated"])
         self.srv._open_session(self.new, guard[0])
-        self._wait_for_fetches(lambda: not self.srv._fetch_state)
+        self._wait_for_fetches(lambda: not self.srv._downloader._fetch_state)
         self._assert_new_session_signed_in()
         self.assertEqual([e["asset_id"] for e in self._events("asset_ready")], ["a2"])
         self.assertEqual(self._events("asset_failed"), [])
@@ -373,7 +373,7 @@ class ReplacedSessionTests(unittest.TestCase):
     def test_a_download_refused_under_the_current_session_ends_it(self) -> None:
         self._refuse_lookups(self.old_lib)
         self._fetch("a2")
-        self._wait_for_fetches(lambda: not self.srv._fetch_state)
+        self._wait_for_fetches(lambda: not self.srv._downloader._fetch_state)
         self._assert_session_ended()
         self.assertEqual([e["asset_id"] for e in self._events("asset_failed")], ["a2"])
 

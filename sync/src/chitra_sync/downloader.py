@@ -1,0 +1,554 @@
+"""The sidecar's download queue: priorities, workers, cancellation and writing to the cache.
+
+``SyncServer`` queues and cancels fetches; how an asset is found and requested stays with it
+and reaches the workers through the callables given to ``Downloader``.
+"""
+
+from __future__ import annotations
+
+import collections
+import dataclasses
+import heapq
+import itertools
+import os
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from .db import SyncDatabase, sharded_rel_path
+from .records import _cache_plan_for_info
+from .redact import redact_text
+
+THUMB_DOWNLOAD_WORKERS = 6
+VIEWER_DOWNLOAD_WORKERS = 2
+DOWNLOAD_WORKERS = THUMB_DOWNLOAD_WORKERS + VIEWER_DOWNLOAD_WORKERS
+STREAM_CHUNK_BYTES = 262144
+ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
+
+# Rebuild the download heap once this many cancelled/superseded entries pile up.
+QUEUE_COMPACT_MIN_STALE = 1024
+
+# Priority tiers (lower integer = higher priority in PriorityQueue).
+PRIO_VIEWER_OR_EXPORT = 0
+PRIO_VIEWPORT_THUMB = 1
+PRIO_EAGER_NEWEST = 2
+PRIO_BACKGROUND = 3
+PRIO_EXPORT = 4  # `chitra export`: like the read-ahead, but behind it and never dropped
+# Tiers served by the viewer's own workers.
+VIEWER_TIERS = ("display", "original", "video")
+# Display downloads the viewer's read-ahead may have waiting or running at once. It never
+# cancels them, so stepping quickly past photos that aren't on disk can't pile up more.
+READ_AHEAD_DOWNLOADS = 2
+
+# Video container brands under ISO BMFF 'ftyp' box (excludes HEIC/HEIF: heic/mif1/heix/msf1).
+VIDEO_FTYP_BRANDS = (b"mp42", b"isom", b"iso2", b"mp41", b"qt  ", b"M4V ")
+
+
+class _VideoInImageTierError(RuntimeError):
+    """Raised when a video container stream is returned for a thumb/display image tier."""
+
+
+def _is_video_ftyp_header(hdr: bytes) -> bool:
+    """Return True if the first 12 bytes identify an MP4/QuickTime video container."""
+    return len(hdr) >= 12 and hdr[4:8] == b"ftyp" and hdr[8:12] in VIDEO_FTYP_BRANDS
+
+
+@dataclasses.dataclass(slots=True)
+class _Fetch:
+    """Live state of one (asset_id, tier) download; dropped when it finishes or is cancelled."""
+
+    gen: int
+    prio: int
+    active: bool = False
+    cancelled: bool = False
+    requeue_prio: int | None = None
+
+
+class Downloader:
+    """Priority download heaps of (prio, order_key, seq, asset_id, tier, gen).
+
+    Each (asset_id, tier) has at most one live _Fetch; heap entries whose gen no longer
+    matches it (cancelled, or superseded by a higher-priority request) are stale and
+    skipped, and the heaps are compacted when they pile up. Viewer/export tiers use
+    a dedicated heap and worker pool so thumbnail bursts never starve viewer loads.
+
+    All of that is guarded by the downloader's own lock (_lock / _cond), which is the last
+    one taken: callers may hold theirs (the resolver holds its condition while asking
+    is_cancelled()), but nothing is called back while it is held, except reading the two
+    events. Callbacks may therefore take any of the server's locks.
+
+    The server's ``stop_event`` and ``auth_ready`` are in the workers' wait predicate, and
+    the workers wait with no timeout: whoever sets or clears either must call wake().
+    """
+
+    def __init__(
+        self,
+        *,
+        db: SyncDatabase,
+        cache_dir: Path,
+        stop_event: threading.Event,
+        auth_ready: threading.Event,
+        emit: Callable[[dict[str, Any]], None],
+        log: Callable[[str], None],
+        download: Callable[..., int],
+        current_session: Callable[[], Any],
+        is_refusal: Callable[[Exception], bool],
+        report_refused: Callable[[Any, Exception], bool],
+        error_text: Callable[[Exception], str],
+        on_queue_moved: Callable[[], None],
+        on_cancel: Callable[[], None],
+    ) -> None:
+        """``download(asset_id, candidate_versions, *, target, tier, gen)`` writes the file
+        and returns its size, 0 if there was nothing to write. ``report_refused(session, exc)``
+        is False when the refused session was already replaced, so the fetch is queued again.
+        ``on_queue_moved`` says the head of the thumbnail queue may have changed, ``on_cancel``
+        that fetches were cancelled."""
+        self._db = db
+        self._cache_dir = cache_dir
+        self._stop_event = stop_event
+        self._auth_ready = auth_ready
+        self._emit = emit
+        self._log = log
+        self._download = download
+        self._current_session = current_session
+        self._is_refusal = is_refusal
+        self._report_refused = report_refused
+        self._error_text = error_text
+        self._on_queue_moved = on_queue_moved
+        self._on_cancel = on_cancel
+
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)  # download workers and uploads wait here
+        self._dl_heap: list[tuple[int, int, int, str, str, int]] = []
+        self._viewer_heap: list[tuple[int, int, int, str, str, int]] = []
+        self._dl_seq = itertools.count()
+        self._dl_gen = itertools.count(1)
+        self._fetch_state: dict[tuple[str, str], _Fetch] = {}
+        self._dl_active: collections.Counter[str] = collections.Counter()  # asset ids being downloaded
+        self._dl_stale = 0
+        self.workers: list[threading.Thread] = []
+
+    def start(self) -> None:
+        thumb_workers = max(1, min(THUMB_DOWNLOAD_WORKERS, DOWNLOAD_WORKERS))
+        for idx in range(thumb_workers):
+            t = threading.Thread(
+                target=self._download_worker_loop,
+                kwargs={"viewer_only": False},
+                name=f"chitra-dl-{idx}",
+                daemon=True,
+            )
+            t.start()
+            self.workers.append(t)
+        for idx in range(VIEWER_DOWNLOAD_WORKERS):
+            t = threading.Thread(
+                target=self._download_worker_loop,
+                kwargs={"viewer_only": True},
+                name=f"chitra-viewer-dl-{idx}",
+                daemon=True,
+            )
+            t.start()
+            self.workers.append(t)
+
+    def wake(self) -> None:
+        with self._cond:
+            self._cond.notify_all()
+
+    def join(self, timeout: float) -> None:
+        for t in self.workers:
+            t.join(timeout=timeout)
+
+    def _heap_for_tier(self, tier: str) -> list[tuple[int, int, int, str, str, int]]:
+        return self._dl_heap if tier in ("thumb", "preview_source") else self._viewer_heap
+
+    def queue_fetches(
+        self,
+        *,
+        tier: str,
+        asset_ids: list[str],
+        priority: int,
+        order_ms: dict[str, int] | None = None,
+    ) -> None:
+        """Queue downloads; a re-request at a higher priority moves the item up at once.
+
+        Viewer/export and on-screen requests are served first-come first-served;
+        eager and background thumbnails newest capture first.
+        """
+        ids = list(dict.fromkeys(a for a in asset_ids if a))
+        if not ids:
+            return
+        if priority >= PRIO_EAGER_NEWEST and order_ms is None:
+            infos = self._db.lookup_assets_zone_batch(ids)
+            order_ms = {aid: int((infos.get(aid) or {}).get("capture_epoch_ms") or 0) for aid in ids}
+        target_heap = self._heap_for_tier(tier)
+        with self._cond:
+            for aid in ids:
+                key = (aid, tier)
+                order = -int((order_ms or {}).get(aid, 0)) if priority >= PRIO_EAGER_NEWEST else 0
+                st = self._fetch_state.get(key)
+                if st is None:
+                    if (
+                        tier == "display"
+                        and priority == PRIO_BACKGROUND
+                        and self._read_ahead_downloads_locked() >= READ_AHEAD_DOWNLOADS
+                    ):
+                        continue
+                    st = _Fetch(gen=next(self._dl_gen), prio=priority)
+                    self._fetch_state[key] = st
+                    heapq.heappush(target_heap, (priority, order, next(self._dl_seq), aid, tier, st.gen))
+                elif st.active:
+                    if st.cancelled and PRIO_EAGER_NEWEST <= priority < PRIO_EXPORT and tier in VIEWER_TIERS:
+                        # The viewer read ahead a photo it just left: let the worker abandon
+                        # it rather than hold it for a guess, so the next step finds it free.
+                        continue
+                    if st.cancelled:
+                        # Cancelled mid-download and wanted again: the worker may already be
+                        # abandoning it, so queue it once more when it finishes. Whoever
+                        # wanted it before is gone: it is as urgent as this request.
+                        st.cancelled = False
+                        st.prio = priority
+                        st.requeue_prio = priority
+                    else:
+                        # Already running, so nothing moves up; but if the user now waits
+                        # for it (stepped onto a neighbour read ahead), uploads wait for it
+                        # too, and so does a queuing again after a refused session.
+                        st.prio = min(st.prio, priority)
+                        if st.requeue_prio is not None:
+                            st.requeue_prio = min(st.requeue_prio, priority)
+                elif priority < st.prio:
+                    # Supersede the queued entry; the old heap entry becomes stale.
+                    st.gen = next(self._dl_gen)
+                    st.prio = priority
+                    heapq.heappush(target_heap, (priority, order, next(self._dl_seq), aid, tier, st.gen))
+                    self._dl_stale += 1
+            self._compact_heap_locked()
+            self._cond.notify_all()
+        if tier in ("thumb", "preview_source"):
+            self._on_queue_moved()
+
+    def _read_ahead_downloads_locked(self) -> int:
+        """Display downloads waiting or running at background priority: the viewer's read-ahead."""
+        return sum(
+            1
+            for (_, tier), st in self._fetch_state.items()
+            if tier == "display" and st.prio == PRIO_BACKGROUND and not st.cancelled
+        )
+
+    def cancel_fetches(self, *, tier: str, asset_ids: list[str]) -> None:
+        with self._cond:
+            for aid in asset_ids:
+                key = (aid, tier)
+                st = self._fetch_state.get(key)
+                if st is None:
+                    continue
+                if st.active:
+                    st.cancelled = True
+                    st.requeue_prio = None
+                else:
+                    del self._fetch_state[key]
+                    self._dl_stale += 1
+            self._compact_heap_locked()
+            self._cond.notify_all()  # an upload may wait for these (wait_for_onscreen_fetches)
+        self._on_cancel()
+
+    def _compact_heap_locked(self) -> None:
+        if self._dl_stale < QUEUE_COMPACT_MIN_STALE or self._dl_stale < len(self._fetch_state):
+            return
+        for attr in ("_dl_heap", "_viewer_heap"):
+            live = []
+            for entry in getattr(self, attr):
+                st = self._fetch_state.get((entry[3], entry[4]))
+                if st is not None and not st.active and st.gen == entry[5]:
+                    live.append(entry)
+            heapq.heapify(live)
+            setattr(self, attr, live)
+        self._dl_stale = 0
+
+    def _pop_fetch_locked(self, *, viewer_only: bool = False) -> tuple[str, str, int] | None:
+        heap = self._viewer_heap if viewer_only else self._dl_heap
+        while heap:
+            head = heap[0]
+            head_state = self._fetch_state.get((head[3], head[4]))
+            if (head[4] == "preview_source" and head_state is not None and not head_state.active
+                    and head_state.gen == head[5]
+                    and sum(st.active for (_, tier), st in self._fetch_state.items() if tier == "preview_source")
+                    >= max(1, THUMB_DOWNLOAD_WORKERS - 1)):
+                # One existing thumbnail worker remains available for a newly
+                # visible photo even when preparation CDN reads are stalled.
+                return None
+            if (viewer_only and head[0] >= PRIO_EAGER_NEWEST and head_state is not None
+                    and not head_state.active and head_state.gen == head[5]
+                    and sum(st.active for (_, tier), st in self._fetch_state.items() if tier in VIEWER_TIERS)
+                    >= max(1, VIEWER_DOWNLOAD_WORKERS - 1)):
+                # Read-ahead and `chitra export` never take the last free viewer worker: the
+                # photo the user steps to always finds one.
+                return None
+            _prio, _order, _seq, aid, tier, gen = heapq.heappop(heap)
+            st = self._fetch_state.get((aid, tier))
+            if st is None or st.active or st.gen != gen:
+                self._dl_stale = max(0, self._dl_stale - 1)
+                continue
+            st.active = True
+            self._dl_active[aid] += 1
+            return aid, tier, gen
+        return None
+
+    def queue_head_ids(self, limit: int) -> list[str]:
+        """Assets being downloaded, then the next ``limit`` queued thumbnails, in the order served."""
+        with self._cond:
+            out: list[str] = list(self._dl_active)
+            for entry in heapq.nsmallest(limit + min(self._dl_stale, limit), self._dl_heap):
+                st = self._fetch_state.get((entry[3], entry[4]))
+                if st is not None and not st.active and st.gen == entry[5]:
+                    out.append(entry[3])
+                    if len(out) >= limit + len(self._dl_active):
+                        break
+            return out
+
+    def queued_tiers(self, asset_id: str) -> list[str]:
+        """The tiers ``asset_id`` is queued or downloading for."""
+        with self._cond:
+            return [t for t in ("thumb", "preview_source", "display", "original", "video")
+                    if (asset_id, t) in self._fetch_state]
+
+    def fetches_pending(self) -> int:
+        """Queued or active downloads (bounded by what the UI asked for and didn't cancel)."""
+        with self._cond:
+            return len(self._fetch_state)
+
+    def _onscreen_fetches_locked(self) -> bool:
+        return any(st.prio < PRIO_EAGER_NEWEST for st in self._fetch_state.values())
+
+    def onscreen_fetches_pending(self) -> bool:
+        """True while the user waits for a download: the viewer, an export, or thumbnails on screen."""
+        with self._cond:
+            return self._onscreen_fetches_locked()
+
+    def wait_for_onscreen_fetches(self) -> None:
+        """Block until no download the user waits for is queued or running, or the server stops.
+
+        For background transfers that share the connection (uploads), so they never slow
+        browsing. The download queue wakes it whenever it changes; there is no timer.
+        """
+        with self._cond:
+            while not self._stop_event.is_set() and self._onscreen_fetches_locked():
+                self._cond.wait()
+
+    def is_cancelled(self, asset_id: str, tier: str, gen: int) -> bool:
+        with self._cond:
+            st = self._fetch_state.get((asset_id, tier))
+            return st is not None and (st.gen != gen or st.cancelled)
+
+    def _download_worker_loop(self, *, viewer_only: bool = False) -> None:
+        while True:
+            item: tuple[str, str, int] | None = None
+            with self._cond:
+                # No timeout: a queued fetch, a finished download, sign-in and stop all
+                # notify _cond.
+                while not self._stop_event.is_set():
+                    if self._auth_ready.is_set():
+                        item = self._pop_fetch_locked(viewer_only=viewer_only)
+                        if item is not None:
+                            break
+                    self._cond.wait()
+            if item is None:
+                return  # stopped
+            aid, tier, gen = item
+            if not viewer_only:
+                self._on_queue_moved()  # the queue head moved
+            self.download_one(aid, tier, gen)
+
+    def download_one(self, asset_id: str, tier: str, gen: int = 0) -> None:
+        key = (asset_id, tier)
+        source_id = "icloud"
+        session = self._current_session()  # before any request
+        try:
+            if self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen)):
+                return
+
+            info = self._db.lookup_asset_zone(asset_id) or {}
+            source_id = str(info.get("source_id") or "icloud")
+            cache_key, ext, candidate_versions = _cache_plan_for_info(asset_id, tier, info)
+
+            rel_path = sharded_rel_path(tier, cache_key, ext)
+            abs_path = self._cache_dir / rel_path
+            if abs_path.is_file() and abs_path.stat().st_size > 0:
+                self._db.record_cache_entry(cache_key, tier, rel_path, abs_path.stat().st_size)
+                self._emit({
+                    "event": "asset_ready",
+                    "source_id": source_id,
+                    "asset_id": asset_id,
+                    "tier": tier,
+                    "cache_key": cache_key,
+                    "rel_path": rel_path,
+                })
+                return
+
+            written_bytes = self._download(
+                asset_id,
+                candidate_versions,
+                target=abs_path,
+                tier=tier,
+                gen=gen,
+            )
+            if self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen)):
+                return
+            if not written_bytes:
+                self._emit({
+                    "event": "asset_failed",
+                    "source_id": source_id,
+                    "asset_id": asset_id,
+                    "tier": tier,
+                    "reason": "Download returned no data",
+                })
+                return
+
+            self._db.record_cache_entry(cache_key, tier, rel_path, written_bytes)
+            self._emit({
+                "event": "asset_ready",
+                "source_id": source_id,
+                "asset_id": asset_id,
+                "tier": tier,
+                "cache_key": cache_key,
+                "rel_path": rel_path,
+            })
+        except _VideoInImageTierError as exc:
+            self._log(f"Blocked video payload in image tier ({tier} {asset_id}): {exc}")
+            self._emit({
+                "event": "asset_failed",
+                "source_id": source_id,
+                "asset_id": asset_id,
+                "tier": tier,
+                "reason": str(exc),
+            })
+        except Exception as exc:
+            self._log(f"Download failed ({tier} {asset_id}): {exc}")
+            if self._is_refusal(exc) and not self._report_refused(session, exc) and self.requeue_fetch(key, gen):
+                return  # a replaced session's refusal: download it again under the newer one
+            self._emit({
+                "event": "asset_failed",
+                "source_id": source_id,
+                "asset_id": asset_id,
+                "tier": tier,
+                "reason": redact_text(self._error_text(exc)),
+            })
+        finally:
+            with self._cond:
+                st = self._fetch_state.get(key)
+                if st is not None and st.active and st.gen == gen:
+                    self._dl_active[asset_id] -= 1
+                    if self._dl_active[asset_id] <= 0:
+                        del self._dl_active[asset_id]
+                    if st.requeue_prio is not None and not self._stop_event.is_set():
+                        st.active = False
+                        st.cancelled = False
+                        st.prio = st.requeue_prio
+                        st.requeue_prio = None
+                        st.gen = next(self._dl_gen)
+                        heapq.heappush(self._heap_for_tier(tier), (st.prio, 0, next(self._dl_seq), asset_id, tier, st.gen))
+                        self._cond.notify_all()
+                    else:
+                        del self._fetch_state[key]
+                    self._cond.notify_all()
+
+    def requeue_fetch(self, key: tuple[str, str], gen: int) -> bool:
+        """Have the running download ``key`` queued again once it ends; False if it was cancelled.
+
+        The workers take it when a session is usable: at once under a newer open session, or
+        after the sign-in under way opens one.
+        """
+        with self._cond:
+            st = self._fetch_state.get(key)
+            if st is None or not st.active or st.gen != gen or (st.cancelled and st.requeue_prio is None):
+                return False
+            if st.requeue_prio is None:
+                st.requeue_prio = st.prio
+            return True
+
+    def stream_to_file(
+        self,
+        resp: Any,
+        *,
+        target: Path,
+        asset_id: str,
+        tier: str,
+        gen: int,
+    ) -> int:
+        """Stream response chunks into a temp file and atomically replace target."""
+        guard_video = tier in ("thumb", "preview_source", "display")
+        emit_progress = tier == "video"
+        expected_total = 0
+        if emit_progress:
+            headers = getattr(resp, "headers", None)
+            if headers is not None and hasattr(headers, "get"):
+                try:
+                    expected_total = max(0, int(headers.get("content-length") or 0))
+                except (TypeError, ValueError):
+                    expected_total = 0
+        last_progress_mono = 0.0
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".chitra_", dir=str(target.parent))
+        total_bytes = 0
+        replaced = False
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                iter_content = getattr(resp, "iter_content", None)
+                if callable(iter_content):
+                    header_buf = bytearray()
+                    header_checked = False
+                    for chunk in iter_content(STREAM_CHUNK_BYTES):
+                        if not chunk:
+                            continue
+                        if self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen)):
+                            return 0
+                        if guard_video and not header_checked:
+                            header_buf.extend(chunk[: max(0, 12 - len(header_buf))])
+                            if len(header_buf) >= 12:
+                                header_checked = True
+                                if _is_video_ftyp_header(bytes(header_buf[:12])):
+                                    raise _VideoInImageTierError(
+                                        "Refused to cache video container in image tier"
+                                    )
+                        handle.write(chunk)
+                        total_bytes += len(chunk)
+                        if emit_progress:
+                            now_mono = time.monotonic()
+                            if now_mono - last_progress_mono >= ASSET_PROGRESS_MIN_INTERVAL_SEC:
+                                last_progress_mono = now_mono
+                                self._emit({
+                                    "event": "asset_progress",
+                                    "asset_id": asset_id,
+                                    "tier": tier,
+                                    "received": total_bytes,
+                                    "total": expected_total,
+                                })
+                else:
+                    raw = resp.content if hasattr(resp, "content") else bytes(resp)
+                    if not raw:
+                        return 0
+                    if guard_video and _is_video_ftyp_header(raw[:12]):
+                        raise _VideoInImageTierError("Refused to cache video container in image tier")
+                    handle.write(raw)
+                    total_bytes = len(raw)
+
+                if total_bytes <= 0 or self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen)):
+                    return 0
+                handle.flush()
+                os.fsync(handle.fileno())
+
+            os.replace(tmp_name, target)
+            replaced = True
+            return total_bytes
+        finally:
+            if not replaced:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+            close_fn = getattr(resp, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass

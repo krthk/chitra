@@ -151,9 +151,9 @@ class Uploader:
         finishes; the next one starts when those downloads drain. The file stays queued and
         `current` stays unset meanwhile, so Discard still takes it. Returns True after waiting.
         """
-        if not self._s.onscreen_fetches_pending() or self._s.db.next_queued_upload() is None:
+        if not self._s._downloader.onscreen_fetches_pending() or self._s.db.next_queued_upload() is None:
             return False
-        self._s.wait_for_onscreen_fetches()
+        self._s._downloader.wait_for_onscreen_fetches()
         return True
 
     def _upload_one(self, row: dict[str, Any]) -> bool:
