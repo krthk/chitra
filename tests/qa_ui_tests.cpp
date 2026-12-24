@@ -1698,7 +1698,10 @@ class QaUiTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
+    void initTestCase() {
+        QQuickStyle::setStyle("Material");
+        letNewChildrenBeStopped();
+    }
 
     void signInActionsWaitForAuth_data() { scrubberViewportAndReflow_data(); }
 

@@ -8,8 +8,16 @@
 #include <QMap>
 #include <QStringList>
 
+#include <csignal>
+
 // For every wait on the worker: a Python process, which can take long to start while other tests run.
 inline constexpr int kWorkerMs = 30000;
+
+// QtTest dumps the stack on SIGTERM. A child the app has just forked still has that handler until it
+// runs its program: told to stop by then, it hung in the dump instead. That happens in the sanitizer
+// build, where Qt forks (else it uses vfork: start() returns once the program runs). Chitra has no
+// such handler. For initTestCase(), as QtTest installs it before that.
+inline void letNewChildrenBeStopped() { std::signal(SIGTERM, SIG_DFL); }
 
 // The search field's and People's worker, answering as a test says (tests/search_worker.py).
 class SearchWorker {

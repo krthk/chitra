@@ -1670,7 +1670,10 @@ class ChitraTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
+    void initTestCase() {
+        QQuickStyle::setStyle("Material");
+        letNewChildrenBeStopped();
+    }
 
     void appIconDrawsTheLotusWithQtSvg() {
         // main.cpp's fallback window icon, drawn by qt6-svg's icon engine: the renderer
