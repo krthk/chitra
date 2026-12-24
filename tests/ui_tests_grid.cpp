@@ -566,6 +566,125 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #307: the photo at the top of the view stays there through a column change even when
+    // a probe of the view rests in the gap between two rows. In the gap, the top probe used to
+    // find no row and restore nothing; the bottom one, to take a focused photo far below the
+    // view for a visible one and scroll to it.
+    void resizeKeepsTheTopPhotoFromARowGap() {
+        if (!isOffscreenPlatform())
+            QSKIP("Window sizes are owned by the compositor on a live session");
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("resize-anchor-gap", "en", false, seedMultiYearCatalog));
+        auto *grid = named(ui.root, "gridList");
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(grid && gridArea);
+        auto *content = qvariant_cast<QQuickItem *>(grid->property("contentItem"));
+        QVERIFY(content);
+        chitra::PhotoRowModel *model = ui.backend->rowModel();
+
+        auto resizeTo = [&](const QSize &size) {
+            QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
+            ui.window->resize(size);
+            ui.window->update();
+            QVERIFY(rendered.wait(2000));
+            QTRY_COMPARE(ui.window->size(), size);
+        };
+
+        resizeTo(QSize(1400, 900));
+        auto *march = ui.scrollScrubberToMonth(2019, 3);
+        QVERIFY(march);
+        click(ui.window, march);
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0") != nullptr);
+        QTRY_VERIFY(!grid->property("moving").toBool());
+
+        const qreal spacing = grid->property("spacing").toReal();
+        QVERIFY(spacing > 2);
+        // Scrolls a little so that the point `offset` px down the view is 2 px below a row.
+        auto restProbeInGap = [&](qreal offset) {
+            settle(ui.window);
+            const qreal probe = grid->property("contentY").toReal() + offset;
+            QQuickItem *above = nullptr;
+            for (QQuickItem *child : content->childItems()) {
+                if (child->isVisible() && child->y() <= probe && child->y() + child->height() + spacing > probe)
+                    above = child;
+            }
+            QVERIFY(above);
+            const qreal gapY = above->y() + above->height() + 2;
+            grid->setProperty("contentY", gapY - offset);
+            settle(ui.window);
+            int probed = 0;
+            QVERIFY(QMetaObject::invokeMethod(grid, "indexAt", Q_RETURN_ARG(int, probed),
+                                              Q_ARG(qreal, 16.0), Q_ARG(qreal, gapY)));
+            QCOMPARE(probed, -1);
+        };
+        int previousColumns = gridArea->property("computedColumns").toInt();
+        auto resizeKeepingTheTopPhoto = [&](const QSize &size) {
+            // The first photo of the topmost tile row, which may be partly scrolled off.
+            QQuickItem *top = nullptr;
+            QPointF topPos;
+            findItem(content, [&](QQuickItem *i) {
+                if (!i->property("compositeKey").toString().startsWith("icloud|") || !i->isVisible())
+                    return false;
+                const QPointF pos = i->mapToItem(grid, QPointF(0, 0));
+                const bool before = !top || pos.y() < topPos.y() || (pos.y() == topPos.y() && pos.x() < topPos.x());
+                if (pos.y() + i->height() > 8 && pos.y() < grid->height() && before) {
+                    top = i;
+                    topPos = pos;
+                }
+                return false;
+            });
+            QVERIFY(top);
+            const QString key = top->property("compositeKey").toString();
+
+            resizeTo(size);
+            const int columns = gridArea->property("computedColumns").toInt();
+            QVERIFY2(columns != previousColumns, "each size must change the column count");
+            QCOMPARE(model->columns(), columns);
+            previousColumns = columns;
+            settle(ui.window);
+            QQuickItem *tile = ui.visibleTile(key);
+            QVERIFY2(tile, qPrintable(key + " was at the top and left the view"));
+            // At the top still: below a month header at most, not somewhere down the view.
+            const qreal y = tile->mapToItem(grid, QPointF(0, 0)).y();
+            const qreal limit = tile->height() + 2 * spacing + 8;
+            QVERIFY2(y > -spacing && y < limit,
+                     qPrintable(QString("%1 is %2 px from the top, limit %3").arg(key).arg(y).arg(limit)));
+        };
+
+        for (const QSize size : {QSize(760, 540), QSize(1700, 1000)}) {
+            restProbeInGap(8); // the top probe
+            if (QTest::currentTestFailed())
+                return;
+            resizeKeepingTheTopPhoto(size);
+            if (QTest::currentTestFailed())
+                return;
+        }
+
+        // Focus a photo, leave it several screens below, and rest the bottom probe in a gap.
+        resizeTo(QSize(1400, 900));
+        previousColumns = gridArea->property("computedColumns").toInt();
+        march = ui.scrollScrubberToMonth(2019, 3);
+        QVERIFY(march);
+        click(ui.window, march);
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-1") != nullptr);
+        QTRY_VERIFY(!grid->property("moving").toBool());
+        click(ui.window, ui.visibleTile("icloud|2019-03-1"), Qt::ControlModifier);
+        QCOMPARE(model->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2019-03-1"));
+        grid->setProperty("contentY", grid->property("contentY").toReal() - 5 * grid->height());
+        restProbeInGap(grid->height() - 8);
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(!ui.visibleTile("icloud|2019-03-1"));
+        resizeKeepingTheTopPhoto(QSize(760, 900));
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // 8. F0.8c thumbnail cap: a thumbnail the cap removed is fetched again through the
     //    sidecar's unchanged fetch_assets when its tile shows, and Diagnostics reports
     //    the cap and what it kept (screenshots for the dark/light/da/RTL matrix).
