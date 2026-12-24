@@ -32,6 +32,7 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 | 11 | `sign_out.remove_library`; `library_removal` |
 | 12 | `export` priority for `fetch_assets` (an older sidecar treats it as `normal`) |
 | 13 | `album_add`; correlated `album_added`; `libraries_failed` |
+| 14 | `background_progress` |
 | 15 | `asset_link`; correlated `asset_link` event; `hello.asset_links` |
 
 Versions only **add** commands, events and fields. Both ends ignore events, commands'
