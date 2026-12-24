@@ -52,13 +52,13 @@ opens Chitra's sign-in.
   Remove one with its `×`, or press `Backspace` before the text to turn the last one back
   into words; a name or date turned back this way counts as a plain word from then on.
   `Esc` ends the search and goes back to where you were. Everything but dates needs
-  [`chitra index`](#search-by-what-a-photo-shows) first, which looks at your photos on this
-  computer; nothing you search for leaves it.
+  Chitra to look at your photos first, on this computer: the first search offers
+  [**Set up search…**](#set-up-search). Nothing you search for leaves this computer.
 - **People** in the sidebar: everyone you named in iCloud Photos, with their picture and in how
   many photos Chitra finds them, most first. Move with the arrow keys; `Enter` or a click shows
   someone's photos, and `Esc` comes back to the same place.
   - The photos are [found by likeness](#search-by-who-is-in-photos), so a few may be someone else,
-    and the numbers differ from Apple Photos. They need `chitra index` first; until then People
+    and the numbers differ from Apple Photos. They need [search to be set up](#set-up-search); until then People
     shows names and pictures only.
   - The row appears once someone has a name. Name, merge or rename people in Apple Photos on
     your phone or Mac: Chitra changes nothing here. Pets are left out.
@@ -258,6 +258,23 @@ entry on the map, such as Puerto Rico, aren't part of the country they belong to
 The exit code is 0 on success, 1 when a command can't answer (no library yet, an unknown
 id or album) and 2 for a mistake in the arguments. After an update that changes the
 catalog, open the Chitra window once before using these commands.
+
+### Set up search
+
+A search that needs it, and People, offer **Set up search…**. A sheet says what is downloaded and how
+much, and whether your graphics card is used; nothing starts before you choose **Start**. It needs
+[uv](https://docs.astral.sh/uv/) (on Arch: `sudo pacman -S uv`). It does what
+[`chitra index`](#search-by-what-a-photo-shows) does in a terminal.
+
+- **The cloud above the sidebar gets a dot** while it runs. Click it to see how far it is, and to **Stop**.
+  What is done is kept, and the next time goes on from there. Closing Chitra stops it as well.
+- **Look at more photos…** appears where only a part of your library was looked at: in People, and in a search
+  for a person or `"quoted words"` that found nothing. It looks at new photos, then downloads what
+  is missing from iCloud: at most 5,000 thumbnails to find faces in (about 100 kB each), or 500 larger images to
+  read text in (a few MB each). The sheet says how many this time and how many are left. It needs
+  iCloud to be connected.
+- **It never starts by itself**, so photos that arrive later can't be found by what is in them until you run
+  `chitra index`, or look at more photos.
 
 ### Search by what a photo shows
 

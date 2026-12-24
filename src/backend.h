@@ -34,6 +34,7 @@
 #include "dragout.h"
 #include "filepicker.h"
 #include "idleinhibitor.h"
+#include "indexjob.h"
 #include "infopanel.h"
 #include "albumproposal.h"
 #include "uploadcontroller.h"
@@ -63,6 +64,9 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     // Who is named in iCloud Photos (PeopleController). Created when People is first opened.
     Q_PROPERTY(QObject *people READ peopleObject CONSTANT)
     Q_PROPERTY(int peopleCount READ peopleCount NOTIFY catalogUpdated) // pets aside
+    // Setting up search and looking at more photos (IndexJob). Reading it creates it; indexRunning doesn't.
+    Q_PROPERTY(QObject *indexJob READ indexJobObject CONSTANT)
+    Q_PROPERTY(bool indexRunning READ isIndexRunning NOTIFY indexRunningChanged)
     Q_PROPERTY(bool peopleOpening READ isPeopleOpening NOTIFY peopleOpeningChanged)
     // Adding photos to iCloud (F3.7): drop, Import, paste, Undo, and the upload queue's state.
     Q_PROPERTY(QObject *uploads READ uploadsObject CONSTANT)
@@ -210,6 +214,8 @@ public:
         // This process is the demo: dataDir and cacheDir are its temporary folder.
         bool demo = false;
         bool openSignIn = false;
+        // This program, to run `chitra index`; empty: it can't be (tests).
+        QStringList program;
         // The desktop portal's bus name, asked to hold off idle during a slideshow and to
         // choose an app for Open with. Empty: never asked (tests, unless they give a fake
         // portal's name).
@@ -252,6 +258,9 @@ public:
     SearchController *search();
     QObject *searchObject();
     PeopleController *people();
+    IndexJob *indexJob();
+    QObject *indexJobObject();
+    bool isIndexRunning() const;
     QObject *peopleObject();
     int peopleCount() const;
     bool isPeopleOpening() const;
@@ -560,6 +569,7 @@ signals:
     void albumSortOrderChanged();
     void catalogUpdated();
     void peopleOpeningChanged();
+    void indexRunningChanged();
     void newPhotosChanged();
     void viewerChanged();
     void viewerMediaChanged();
@@ -794,6 +804,7 @@ private:
     std::unique_ptr<MapController> m_mapController;
     std::unique_ptr<InfoPanel> m_info;
     std::unique_ptr<SearchController> m_search; // null until the field is used
+    std::unique_ptr<IndexJob> m_indexJob; // null until its state is read
     std::unique_ptr<PeopleController> m_people; // null until People is opened
     QVector<NamedPerson> m_namedPeople;
     std::unique_ptr<UploadController> m_uploads;

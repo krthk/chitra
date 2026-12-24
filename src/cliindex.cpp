@@ -49,8 +49,8 @@ struct Fetch {
     qsizetype batch; // thumbnails are small, and starting the worker for each batch takes seconds
 };
 constexpr Fetch kFetches[] = {
-    {chitra::CacheTier::Display, "fetch", "medium", 500, 5000, 50},
-    {chitra::CacheTier::Thumb, "fetch-thumbnails", "thumb", 5000, 100000, 1000},
+    {chitra::CacheTier::Display, "fetch", "medium", chitra::indexworker::kFetchLimit, 5000, 50},
+    {chitra::CacheTier::Thumb, "fetch-thumbnails", "thumb", chitra::indexworker::kFetchThumbnailsLimit, 100000, 1000},
 };
 constexpr int kFetchProgressStep = 100; // downloads, within a batch
 constexpr int kFetchTimeoutSec = 300; // as for `chitra export`

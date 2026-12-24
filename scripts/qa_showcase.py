@@ -87,6 +87,16 @@ VIEW_PRESETS: dict[str, dict] = {
                "found": (74, 65, 71, 73, 76, 5, 98, 1, 91, 18, 75, 72, 8, 100, 35)},
     "search-person": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "Anna", "found": (32, 83, 4, 97, 96)},
     "search-no-index": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "sunset by the sea"},
+    # Setting it up: the sheet that asks, and the iCloud menu while it runs ("index": what the worker's
+    # status says is here).
+    "index-setup": {"keys": "", "delay_ms": 2200, "info_open": False, "search": "sunset by the sea", "open": "indexDialog",
+                    "index": {"index": "missing", "model_downloaded": False, "provider": "cuda"}},
+    "index-more": {"keys": "", "delay_ms": 2200, "info_open": False, "view": "people", "people": True, "open": "indexDialog",
+                   "index": {"index": "ok", "model_downloaded": True, "provider": "cuda",
+                             "faces": {"waiting": 7300, "needs_larger": 7300}}},
+    "index-progress": {"keys": "", "delay_ms": 2600, "info_open": False, "search": "sunset by the sea",
+                       "open": "syncDetailsPopup", "index_runs": True,
+                       "index": {"index": "missing", "model_downloaded": True, "provider": "cuda"}},
     # People, and the photos of one of them (stage_people).
     "people": {"keys": "", "delay_ms": 1800, "info_open": False, "view": "people", "people": True},
     "person": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "Eleanor", "people": True},
@@ -758,6 +768,17 @@ def stage_search(root: Path, session: Path, found: tuple[int, ...] | None) -> di
     return {"CHITRA_INDEX_WORKER": f'"{sys.executable}" "{root / "tests/search_worker.py"}" "{worker}"'}
 
 
+def stage_index(root: Path, session: Path, status: dict) -> dict[str, str]:
+    """An index worker that answers ``status``, and is a third of the way when told to build."""
+    worker = session / "index-worker"
+    worker.mkdir(exist_ok=True)
+    (worker / "status.json").write_text(json.dumps(status))
+    (worker / "build.json").write_text(json.dumps({"lines": [
+        {"event": "progress", "stage": "images", "done": 4200, "total": 12800, "rate": 16.0, "provider": "cuda"}]}))
+    (worker / "hold-build").touch()
+    return {"CHITRA_INDEX_WORKER": f'"{sys.executable}" "{root / "tests/search_worker.py"}" "{worker}"'}
+
+
 def stage_people(root: Path, session: Path) -> dict[str, str]:
     """Name eight people, whose faces are painted portraits (fixtures/portraits: the CC0 pack has no
     faces fit for it), with an image index that counts their photos and finds some of the first one."""
@@ -900,6 +921,10 @@ def capture_shot(
                 env.update(stage_search(root, session, preset.get("found")))
         if preset.get("people"):
             env.update(stage_people(root, session))
+        if preset.get("index"):
+            env.update(stage_index(root, session, preset["index"]))
+        if preset.get("index_runs"):
+            env["CHITRA_LOOK_INDEX"] = "1"
         proposal = preset.get("proposal", 0)
         proc = subprocess.run(launch_command(root, binary, session, proposal=proposal),
                               env=env, capture_output=True, text=True, timeout=45)

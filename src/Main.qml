@@ -70,12 +70,13 @@ ApplicationWindow {
     readonly property var preferencesSheet: preferencesLoader.item
     readonly property var goToDateSheet: goToDateLoader.item
     readonly property var signOutSheet: signOutLoader.item
+    readonly property var indexSheet: indexSheetLoader.item
     readonly property var albumProposalSheet: albumProposalLoader.item
     readonly property var activeSlideshow: slideshowLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
                                          || preferencesDialog.opened || aboutDialog.visible || goToDateDialog.opened
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
-                                         || signOutDialog.opened || albumProposalDialog.opened
+                                         || signOutDialog.opened || albumProposalDialog.opened || indexDialog.opened
     // Return and Space press the focused header control, sidebar row, or timeline rail control instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
                                                  || demoSignInBtn.activeFocus || deletionsBanner.controlFocused
@@ -4595,7 +4596,9 @@ ApplicationWindow {
                                     person: backend.search.problemPerson
                                     themeObj: theme
                                     languageKey: translator.language
+                                    backendRef: backend
                                     onDiagnosticsRequested: debugDialog.open()
+                                    onIndexRequested: kind => indexDialog.ask(kind)
                                 }
                             }
 
@@ -4620,7 +4623,9 @@ ApplicationWindow {
                                     const view = win.activePeopleView
                                     view.themeObj = Qt.binding(() => theme)
                                     view.languageKey = Qt.binding(() => translator.language)
+                                    view.backendRef = backend
                                     view.people = backend.people
+                                    view.indexRequested.connect(() => indexDialog.ask("faces"))
                                     view.personOpened.connect((id, name) => backend.openPerson(id, name))
                                 }
                             }
@@ -6881,6 +6886,57 @@ ApplicationWindow {
                 sheet.removeOnly = Qt.binding(() => signOutDialog.removeOnly)
                 sheet.closeRequested.connect(signOutDialog.close)
                 if (signOutDialog.opened)
+                    sheet.reset()
+            }
+        }
+    }
+
+    // Set up search, or look at more photos (#467): from a search without photos and from People.
+    Dialog {
+        id: indexDialog
+        objectName: "indexDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        enter: null
+        exit: null
+        property string kind: "faces"
+        property bool everOpened: false
+        title: !backend.indexRunning && win.indexSheet && win.indexSheet.ready && !win.indexSheet.setup
+               ? qsTr("Look at more photos?") : qsTr("Set up search?")
+        width: Math.min(480, win.width - 48)
+        height: Math.min(implicitHeight, win.height - 48)
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        function ask(what: string) {
+            kind = what
+            open()
+        }
+        onAboutToShow: {
+            everOpened = true
+            backend.indexJob.check(kind)
+        }
+        onOpened: if (win.indexSheet) win.indexSheet.reset()
+        onClosed: backend.indexJob.cancelCheck()
+
+        contentItem: Loader {
+            id: indexSheetLoader
+            objectName: "indexSheetLoader"
+            active: indexDialog.everOpened
+            source: "qrc:/IndexSheet.qml"
+            onLoaded: {
+                const sheet = win.indexSheet
+                sheet.backendRef = backend
+                sheet.themeObj = Qt.binding(() => theme)
+                sheet.languageKey = Qt.binding(() => translator.language)
+                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
+                sheet.kind = Qt.binding(() => indexDialog.kind)
+                sheet.closeRequested.connect(indexDialog.close)
+                if (indexDialog.opened)
                     sheet.reset()
             }
         }

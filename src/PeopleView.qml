@@ -12,6 +12,8 @@ Item {
     property var people: null // PeopleController
     property var themeObj: null
     property string languageKey: "en"
+    property var backendRef: null
+    signal indexRequested()
     signal personOpened(string personId, string name)
 
     readonly property color fg: themeObj ? themeObj.foreground : "white"
@@ -19,6 +21,7 @@ Item {
     readonly property int faceSize: 104
     readonly property string problem: people ? people.problem : ""
     // Why there are no numbers, or that they aren't about all photos yet.
+    readonly property bool needsIndex: ["no-index", "other-version", "no-faces", "no-runtime"].includes(problem)
     readonly property string note: {
         const _lang = root.languageKey
         switch (root.problem) {
@@ -105,9 +108,19 @@ Item {
             }
             CommandBox {
                 id: command
-                visible: ["no-index", "other-version", "no-faces", "no-runtime"].includes(root.problem)
+                visible: root.needsIndex && !action.running
                 namePrefix: "people"
                 themeObj: root.themeObj
+            }
+            IndexAction {
+                id: action
+                visible: possible && (root.needsIndex || root.problem === "")
+                namePrefix: "people"
+                backendRef: root.backendRef
+                themeObj: root.themeObj
+                languageKey: root.languageKey
+                setup: root.problem !== "" && root.problem !== "no-faces"
+                onRequested: root.indexRequested()
             }
             Item { Layout.fillWidth: true }
         }

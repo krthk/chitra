@@ -198,6 +198,12 @@ int main(int argc, char *argv[]) {
         // A search, as if typed and entered.
         if (const QString search = qEnvironmentVariable("CHITRA_LOOK_SEARCH"); !search.isEmpty())
             backend.search()->run(search);
+        // Looking at photos, for its progress (the stand-in worker of bin/qa shot).
+        if (qEnvironmentVariableIsSet("CHITRA_LOOK_INDEX")) {
+            chitra::IndexJob *job = backend.indexJob();
+            QObject::connect(job, &chitra::IndexJob::planChanged, job, [job] { job->start(); });
+            job->check(QStringLiteral("faces"));
+        }
         // And a popup or dialog that no key opens (the iCloud menu, Sign Out), by objectName.
         if (const QString popup = qEnvironmentVariable("CHITRA_LOOK_OPEN"); !popup.isEmpty()) {
             QTimer::singleShot(800, &app, [&engine, popup] {

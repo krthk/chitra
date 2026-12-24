@@ -836,6 +836,23 @@ user leaves for anything but one of the people.
 
 Nothing about people is written: names, merges and pictures are changed in iCloud Photos.
 
+### Setting up search in the app (#467)
+
+`IndexJob` (`src/indexjob.*`, created on first use) runs **this same program as `chitra index --json`**, a
+child process, so the build, the batches of downloads and the events are the
+[command's](#image-index-435-445), and only one place knows them. With `--fetch` or `--fetch-thumbnails` the child asks
+the running app over D-Bus as a terminal would, and the app's sidecar downloads.
+
+1. A button opens `IndexSheet.qml`, which shows `IndexJob::plan`: the worker's `status`, asked offline so that asking
+   downloads nothing, and the sizes in `indexworker.h`. If the worker's software isn't there it can't answer, and the plan
+   is made without it.
+2. Start, and nothing else, starts the child. Each of its lines moves the status text in the iCloud menu; there is no timer.
+3. Stop, quitting and removing the library send SIGTERM, which `chitra index` passes on. The worker keeps what it wrote.
+4. When it ends, a search that shows no photos runs again, and People on screen counts again.
+
+The worker only reads the catalog, so it may run during a sync. `index.lock` keeps a second build out,
+also one in a terminal; the app then says so.
+
 ### Settings (F0.4)
 
 `src/config.cpp` owns the user's settings in `$XDG_CONFIG_HOME/chitra/config.toml`.

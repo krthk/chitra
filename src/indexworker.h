@@ -10,6 +10,16 @@ class QProcess;
 
 namespace chitra::indexworker {
 
+// What a run downloads, as `chitra index --help` says: the models, what runs them, and what runs
+// them on an NVIDIA GPU. A thumbnail is about this large; screen-size images are a few MB each.
+inline constexpr qint64 kModelBytes = 794'000'000;
+inline constexpr qint64 kRuntimeBytes = 380'000'000;
+inline constexpr qint64 kGpuRuntimeBytes = 2'400'000'000;
+inline constexpr qint64 kThumbnailBytes = 100'000;
+// How many photos --fetch and --fetch-thumbnails download in one run, unless told otherwise.
+inline constexpr int kFetchLimit = 500;
+inline constexpr int kFetchThumbnailsLimit = 5000;
+
 struct Command {
     enum class Problem { None, NoScript, NoUv };
     Problem problem = Problem::None;

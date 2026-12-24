@@ -13,11 +13,21 @@ ColumnLayout {
     property string person: ""
     property var themeObj: null
     property string languageKey: "en"
+    property var backendRef: null
     signal diagnosticsRequested()
+    signal indexRequested(string kind)
 
     readonly property color fg: themeObj ? themeObj.foreground : "white"
     readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
-    readonly property bool showsCommand: ["no-index", "other-version", "no-text", "no-faces", "no-runtime"].includes(problem)
+    readonly property bool needsSetup: ["no-index", "other-version", "no-runtime"].includes(problem)
+    readonly property bool showsCommand: needsSetup || problem === "no-text" || problem === "no-faces"
+    // What more photos would help with: also when nothing matches, as not all may have been looked at.
+    readonly property string kind: {
+        if (problem === "no-text" || problem === "no-faces")
+            return problem.slice(3)
+        const chips = problem === "" && backendRef ? backendRef.search.chips.map(chip => chip.kind) : []
+        return chips.includes("words") ? "text" : chips.includes("person") ? "faces" : ""
+    }
     readonly property string heading: {
         const _lang = root.languageKey
         switch (root.problem) {
@@ -37,13 +47,13 @@ ColumnLayout {
         const _lang = root.languageKey
         switch (root.problem) {
         case "": return qsTr("Try other words, or remove a part of the search.")
-        case "no-index": return qsTr("To find photos by what is in them, Chitra looks at each one once, on this computer. Nothing leaves it. To start, run this in a terminal:")
-        case "other-version": return qsTr("To update it, run this in a terminal:")
+        case "no-index": return qsTr("To find photos by what is in them, Chitra looks at each one once, on this computer. Nothing leaves it.")
+        case "other-version": return qsTr("Chitra has to look at your photos again, on this computer.")
         case "no-text":
-        case "no-faces": return qsTr("This happens on this computer, and nothing leaves it. To start, run this in a terminal:")
+        case "no-faces": return qsTr("This happens on this computer, and nothing leaves it.")
         case "no-picture": return qsTr("Chitra goes by the pictures of a face that iCloud keeps, and has none here. They arrive as your library syncs.")
         case "no-uv": return qsTr("Chitra looks at your photos with a tool called uv, which isn’t installed. Install it with your package manager, then search again.")
-        case "no-runtime": return qsTr("Some of what it runs on is missing. To download it again, run this in a terminal:")
+        case "no-runtime": return qsTr("Some of what it runs on is missing, and has to be downloaded again.")
         case "sample-library": return qsTr("Try a year, or a month and a year. In your own library you can also search for what is in the photos.")
         default: return qsTr("Try again. If it keeps happening, the log says why.")
         }
@@ -73,8 +83,30 @@ ColumnLayout {
         color: root.muted
     }
 
+    IndexAction {
+        id: action
+        visible: possible && (root.showsCommand || root.kind !== "")
+        Layout.alignment: Qt.AlignHCenter
+        namePrefix: "searchState"
+        backendRef: root.backendRef
+        themeObj: root.themeObj
+        languageKey: root.languageKey
+        setup: root.needsSetup
+        onRequested: root.indexRequested(root.kind)
+    }
+
+    Label {
+        visible: root.showsCommand && !action.running // which would only say so
+        Layout.fillWidth: true
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+        text: qsTr("Or run this in a terminal:")
+        font.pixelSize: 12
+        color: root.muted
+    }
+
     CommandBox {
-        visible: root.showsCommand
+        visible: root.showsCommand && !action.running
         Layout.alignment: Qt.AlignHCenter
         namePrefix: "searchState"
         themeObj: root.themeObj

@@ -116,6 +116,7 @@ Backend::Options Backend::defaultOptions() {
     opts.sampleLibrary = demo::findSampleLibrary(QCoreApplication::applicationDirPath());
     opts.portalService = QStringLiteral("org.freedesktop.portal.Desktop");
     opts.handoutDir = handout::defaultRoot();
+    opts.program = {QCoreApplication::applicationFilePath()};
     // The bench harness must never start the sidecar, so never touches the network.
     if (qEnvironmentVariableIsSet("CHITRA_BENCH")) {
         opts.syncExecutable.clear();
@@ -146,6 +147,7 @@ Backend::~Backend() {
     m_reloadCoalesceTimer.stop();
     m_loader.reset(); // stops and joins the catalog reader before anything it reports to goes
     m_mapController.reset();
+    m_indexJob.reset(); // stops it; what is done is kept
     m_people.reset();
     m_search.reset(); // stops its worker and joins its catalog read
     m_info.reset(); // joins its worker before m_db and m_cache go
@@ -2295,6 +2297,36 @@ PeopleController *Backend::people() {
         QQmlEngine::setObjectOwnership(m_people.get(), QQmlEngine::CppOwnership);
     }
     return m_people.get();
+}
+
+IndexJob *Backend::indexJob() {
+    if (!m_indexJob) {
+        m_indexJob = std::make_unique<IndexJob>(IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo}, m_opts.program,
+                                                [this] { return canDownload() && downloadCanArrive(CacheTier::Display); });
+        connect(m_indexJob.get(), &IndexJob::runningChanged, this, &Backend::indexRunningChanged);
+        connect(m_indexJob.get(), &IndexJob::logged, this, &Backend::appendDebugLog);
+        connect(m_indexJob.get(), &IndexJob::ended, this, [this](const QString &message, bool failed) {
+            if (failed)
+                setError(message);
+            else
+                setNotice(message);
+            // Whoever waited for it gets an answer: a search without photos, and People.
+            if (m_activeView == QLatin1String("search") && m_rowModel.totalAssets() == 0 && !m_search->isRunning())
+                m_search->rerun();
+            if (m_people)
+                m_people->refresh(); // also for Esc from one of them
+        });
+        QQmlEngine::setObjectOwnership(m_indexJob.get(), QQmlEngine::CppOwnership);
+    }
+    return m_indexJob.get();
+}
+
+bool Backend::isIndexRunning() const {
+    return m_indexJob && m_indexJob->isRunning();
+}
+
+QObject *Backend::indexJobObject() {
+    return indexJob();
 }
 
 QObject *Backend::peopleObject() {
@@ -4656,6 +4688,8 @@ void Backend::signOut(bool removeLibrary) {
     appendDebugLog(removeLibrary ? QStringLiteral("Signing out of iCloud and removing the library from this computer.")
                                  : QStringLiteral("Signing out of iCloud."));
     if (removeLibrary) {
+        if (m_indexJob)
+            m_indexJob->abandon(); // the index goes too
         ++m_libraryRemovals;
         m_uploads->dropUnfinished();
         closeViewer();
@@ -4729,6 +4763,8 @@ void Backend::setLibraryRemovalPercent(int percent) {
 void Backend::onLibraryCleared() {
     ++m_libraryRemovals; // also one resumed at startup, or a copy begun since signOut()
     setHeldDeletions(0, false);
+    if (m_indexJob)
+        m_indexJob->abandon();
     // Nothing of the old library may stay reachable: views, history, details or pixels.
     m_parked = {};
     m_namedPeople.clear();

@@ -1,0 +1,274 @@
+#include "indexjob.h"
+
+#include <QCoreApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocale>
+#include <QProcess>
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace chitra {
+
+namespace {
+
+QString sized(qint64 bytes) {
+    return QLocale().formattedDataSize(bytes, bytes < 1'000'000'000 ? 0 : 1, QLocale::DataSizeSIFormat);
+}
+
+QString counted(const QJsonObject &event, const char *name) {
+    return QLocale().toString(event.value(QLatin1String(name)).toInteger());
+}
+
+} // namespace
+
+IndexJob::IndexJob(const IndexQuestion::Paths &paths, const QStringList &command, std::function<bool()> canDownload,
+                   QObject *parent)
+    : QObject(parent), m_paths(paths), m_command(command), m_canDownload(std::move(canDownload)) {
+    m_pool.setMaxThreadCount(1);
+    m_pool.setExpiryTimeout(1000);
+    connect(&m_question, &IndexQuestion::answered, this,
+            [this](const QByteArray &json) { takeStatus(QJsonDocument::fromJson(json).object()); });
+    connect(&m_question, &IndexQuestion::failed, this, [this](IndexProblem problem, const QString &detail) {
+        if (problem != IndexProblem::NoRuntime) {
+            emit logged(QStringLiteral("Asking about the image index failed: %1").arg(detail));
+            setPlan({{QStringLiteral("ready"), true}, {QStringLiteral("problem"), QStringLiteral("failed")}});
+            return;
+        }
+        // The worker can't even say what is here: its own software has to come first. An index was
+        // made with the models, which stay when uv's cache is cleaned.
+        const bool models = indexworker::hasIndex(m_paths.dataDir);
+        setPlan({{QStringLiteral("ready"), true},
+                 {QStringLiteral("setup"), true},
+                 {QStringLiteral("download"), indexworker::kRuntimeBytes + (models ? 0 : indexworker::kModelBytes)},
+                 {QStringLiteral("gpuDownload"), indexworker::kGpuRuntimeBytes},
+                 {QStringLiteral("gpu"), QStringLiteral("unknown")}});
+    });
+}
+
+IndexJob::~IndexJob() {
+    m_pool.waitForDone();
+    abandon();
+}
+
+void IndexJob::abandon() {
+    if (QProcess *process = std::exchange(m_process, nullptr)) {
+        // It passes SIGTERM on to the worker, and nobody waits for them: should this process be
+        // gone first, the kernel tells both.
+        process->disconnect(this);
+        process->setParent(QCoreApplication::instance());
+        connect(process, &QProcess::finished, process, &QObject::deleteLater);
+        process->terminate();
+        m_stopping = false;
+        emit runningChanged();
+    }
+}
+
+void IndexJob::setPlan(QVariantMap plan) {
+    m_plan = std::move(plan);
+    emit planChanged();
+}
+
+void IndexJob::check(const QString &kind) {
+    m_kind = kind;
+    const int generation = ++m_generation;
+    m_question.stop();
+    setPlan({{QStringLiteral("ready"), false}});
+    if (m_paths.sampleLibrary || m_command.isEmpty()) {
+        setPlan({{QStringLiteral("ready"), true}, {QStringLiteral("problem"), QStringLiteral("failed")}});
+        return;
+    }
+    m_pool.start([this, generation, paths = m_paths] {
+        // offline: asking must not download what the user hasn't agreed to yet.
+        const indexworker::Command command = indexworker::command(
+            {QStringLiteral("status"), QStringLiteral("--json")}, paths.dataDir, paths.cacheDir, /*offline=*/true);
+        QMetaObject::invokeMethod(this, [this, generation, command] {
+            if (generation != m_generation)
+                return;
+            using Problem = indexworker::Command::Problem;
+            if (command.problem == Problem::None)
+                m_question.ask(command);
+            else
+                setPlan({{QStringLiteral("ready"), true},
+                         {QStringLiteral("problem"), command.problem == Problem::NoUv ? QStringLiteral("no-uv")
+                                                                                      : QStringLiteral("failed")}});
+        }, Qt::QueuedConnection);
+    });
+}
+
+void IndexJob::cancelCheck() {
+    ++m_generation;
+    m_question.stop();
+    m_plan.clear();
+    emit planChanged();
+}
+
+void IndexJob::takeStatus(const QJsonObject &status) {
+    const auto of = [&](const char *stage, const char *name) {
+        return status.value(QLatin1String(stage))[QLatin1String(name)].toInteger();
+    };
+    const bool setup = status.value(QStringLiteral("index")).toString() != QLatin1String("ok");
+    const bool models = status.value(QStringLiteral("model_downloaded")).toBool();
+    const bool gpu = status.value(QStringLiteral("provider")).toString() == QLatin1String("cuda");
+    QVariantMap plan{{QStringLiteral("ready"), true},
+                     {QStringLiteral("setup"), setup},
+                     {QStringLiteral("download"), models ? 0 : indexworker::kModelBytes},
+                     {QStringLiteral("gpu"), gpu ? QStringLiteral("yes") : QStringLiteral("no")},
+                     // An index was made on the GPU already, with this.
+                     {QStringLiteral("gpuDownload"), gpu && setup ? indexworker::kGpuRuntimeBytes : 0}};
+    if (!setup) {
+        const bool text = m_kind == QLatin1String("text");
+        const qint64 needed = text ? of("text", "needs_larger") + of("text", "thumbnail_only") : of("faces", "needs_larger");
+        const qint64 fetch = std::min<qint64>(needed, text ? indexworker::kFetchLimit : indexworker::kFetchThumbnailsLimit);
+        plan.insert(QStringLiteral("local"), status.value(QStringLiteral("pending")).toInteger() > 0
+                                                 || of("text", "waiting") > of("text", "needs_larger")
+                                                 || of("faces", "waiting") > of("faces", "needs_larger"));
+        plan.insert(QStringLiteral("fetch"), fetch);
+        plan.insert(QStringLiteral("fetchBytes"), text ? 0 : fetch * indexworker::kThumbnailBytes);
+        plan.insert(QStringLiteral("left"), needed - fetch);
+    }
+    setPlan(plan);
+}
+
+bool IndexJob::start() {
+    const int fetch = m_plan.value(QStringLiteral("fetch")).toInt();
+    m_setup = m_plan.value(QStringLiteral("setup")).toBool();
+    if (m_process || !m_plan.value(QStringLiteral("ready")).toBool()
+        || !m_plan.value(QStringLiteral("problem")).toString().isEmpty()
+        || (!m_setup && fetch == 0 && !m_plan.value(QStringLiteral("local")).toBool()) || (fetch > 0 && !m_canDownload()))
+        return false;
+    indexworker::Command command;
+    command.program = m_command.first();
+    command.arguments = m_command.mid(1) << QStringLiteral("index") << QStringLiteral("--json");
+    if (fetch > 0)
+        command.arguments << (m_kind == QLatin1String("text") ? QStringLiteral("--fetch") : QStringLiteral("--fetch-thumbnails"))
+                          << QStringLiteral("--fetch-limit") << QString::number(fetch);
+    m_errorCode.clear();
+    m_outcome.clear();
+    m_left = 0;
+    m_stopping = false;
+    m_process = new QProcess(this);
+    indexworker::prepare(*m_process, command);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+    QProcess::UnixProcessParameters how = m_process->unixProcessParameters();
+    how.flags |= QProcess::UnixProcessFlag::UseVFork; // as IndexQuestion::ask
+    m_process->setUnixProcessParameters(how);
+#endif
+    connect(m_process, &QProcess::readyReadStandardOutput, this, &IndexJob::readLines);
+    connect(m_process, &QProcess::finished, this, &IndexJob::finished);
+    connect(m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            finished();
+    });
+    emit logged(QStringLiteral("Looking at photos: chitra %1").arg(command.arguments.mid(m_command.size() - 1).join(QLatin1Char(' '))));
+    // uv says nothing about what it downloads.
+    const qint64 download = m_plan.value(QStringLiteral("download")).toLongLong();
+    setStatus(m_plan.value(QStringLiteral("gpu")).toString() == QLatin1String("unknown")
+                  ? tr("Downloading what search needs (%1)…").arg(sized(download)) : tr("Getting ready…"));
+    m_process->start();
+    emit runningChanged();
+    return true;
+}
+
+void IndexJob::stop() {
+    if (!m_process || std::exchange(m_stopping, true))
+        return;
+    m_process->terminate();
+    setStatus(tr("Stopping…"));
+}
+
+void IndexJob::readLines() {
+    while (m_process && m_process->canReadLine())
+        show(QJsonDocument::fromJson(m_process->readLine()).object());
+}
+
+void IndexJob::show(const QJsonObject &event) {
+    if (const QJsonObject error = event.value(QStringLiteral("error")).toObject(); !error.isEmpty()) {
+        m_errorCode = error.value(QStringLiteral("code")).toString();
+        emit logged(QStringLiteral("Looking at photos ended: %1").arg(error.value(QStringLiteral("message")).toString()));
+        return;
+    }
+    const QString kind = event.value(QStringLiteral("event")).toString();
+    if (kind == QLatin1String("warning"))
+        emit logged(event.value(QStringLiteral("message")).toString());
+    if (kind == QLatin1String("fetch_done")) {
+        m_outcome = event.value(QStringLiteral("outcome")).toString();
+        m_left = event.value(QStringLiteral("remaining")).toInteger();
+        if (const qint64 failed = event.value(QStringLiteral("failed")).toInteger(); failed > 0)
+            emit logged(QStringLiteral("%1 photos could not be downloaded; the first: %2")
+                            .arg(failed)
+                            .arg(event.value(QStringLiteral("failures"))[0][QStringLiteral("reason")].toString()));
+    }
+    if (m_stopping)
+        return;
+    if (kind == QLatin1String("download")) {
+        setStatus(tr("Downloading what search needs: %1 of %2")
+                      .arg(sized(event.value(QStringLiteral("done_bytes")).toInteger()),
+                           sized(event.value(QStringLiteral("total_bytes")).toInteger())));
+    } else if (kind == QLatin1String("gpu_runtime_download")) {
+        setStatus(tr("Downloading what the graphics card needs (%1)…").arg(sized(indexworker::kGpuRuntimeBytes)));
+    } else if (kind == QLatin1String("start") || kind == QLatin1String("progress")) {
+        const QString stage = event.value(QStringLiteral("stage")).toString();
+        const QString text = stage == QLatin1String("text")    ? tr("Reading the text in photos: %1 of %2")
+                             : stage == QLatin1String("faces") ? tr("Looking for faces: %1 of %2")
+                             : stage == QLatin1String("fetch") ? tr("Downloading from iCloud: %1 of %2")
+                                                               : tr("Looking at photos: %1 of %2");
+        const double rate = event.value(QStringLiteral("rate")).toDouble();
+        setStatus(text.arg(counted(event, "done"), counted(event, "total")),
+                  rate > 0 ? (event.value(QStringLiteral("total")).toDouble() - event.value(QStringLiteral("done")).toDouble()) / rate
+                           : -1);
+    }
+}
+
+void IndexJob::setStatus(const QString &text, double secondsLeft) {
+    m_statusText = text;
+    const int minutes = int(std::ceil(secondsLeft / 60));
+    m_timeLeft = secondsLeft <= 0 ? QString()
+                 : minutes < 60   ? tr("About %Ln minutes left in this step", nullptr, minutes)
+                                  : tr("About %Ln hours left in this step", nullptr, qRound(minutes / 60.0));
+    emit statusChanged();
+}
+
+void IndexJob::finished() {
+    readLines();
+    QProcess *process = std::exchange(m_process, nullptr);
+    if (!process)
+        return;
+    process->deleteLater();
+    const bool ok = process->error() != QProcess::FailedToStart && process->exitStatus() == QProcess::NormalExit
+        && process->exitCode() == 0;
+    const bool stopped = std::exchange(m_stopping, false);
+    m_statusText.clear();
+    m_timeLeft.clear();
+    emit statusChanged();
+    emit runningChanged();
+
+    if (ok) {
+        if (m_outcome == QLatin1String("offline"))
+            emit ended(tr("Chitra looked at the photos on this computer, but iCloud is offline or signed out."), true);
+        else if (m_outcome == QLatin1String("timed_out") || m_outcome == QLatin1String("app_not_running"))
+            emit ended(tr("Chitra looked at the photos on this computer, but couldn’t download more."), true);
+        else if (m_left > 0)
+            emit ended(tr("Done. %Ln photos are left for another time.", nullptr, int(m_left)), false);
+        else
+            emit ended(m_setup ? tr("Search is ready") : tr("Chitra has looked at more photos"), false);
+        return;
+    }
+    if (stopped) {
+        emit ended(tr("Stopped. What is done is kept."), false);
+        return;
+    }
+    if (m_errorCode.isEmpty())
+        emit logged(QStringLiteral("Looking at photos failed: %1")
+                        .arg(process->error() == QProcess::FailedToStart
+                                 ? process->errorString()
+                                 : QString::fromUtf8(process->readAllStandardError()).trimmed().right(2000)));
+    emit ended(m_errorCode == QLatin1String("locked")            ? tr("Chitra is looking at your photos in a terminal already.")
+               : m_errorCode == QLatin1String("download_failed") ? tr("Couldn’t download what search needs. Check your connection and try again.")
+                                                                 : tr("Looking at your photos didn’t work. The log says why."),
+               true);
+}
+
+} // namespace chitra
