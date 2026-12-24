@@ -312,6 +312,10 @@ void IndexJob::show(const QJsonObject &event) {
                                                                : tr("Getting search ready: %1 of %2");
         if (stage == QLatin1String("fetch"))
             m_looked.clear(); // what follows is about the downloaded ones
+        // Photos looked at again, in a larger image, were counted already; alone, only they are what this step does.
+        if (const qint64 again = event.value(QStringLiteral("again")).toInteger(); again > 0)
+            m_looked[stage] = again == event.value(QStringLiteral("total")).toInteger()
+                ? 0 : std::max<qint64>(0, m_looked.value(stage).toLongLong() - again);
         // Of the whole library: a run that goes on where another was stopped doesn't seem to start over.
         const qint64 before = m_looked.value(stage).toLongLong();
         const auto number = [&](const char *name) { return QLocale().toString(before + event.value(QLatin1String(name)).toInteger()); };

@@ -358,9 +358,16 @@ class TextReader:
                     f"{cuda}.cudnn_conv_algo_search": "HEURISTIC",
                     f"{cuda}.arena_extend_strategy": "kSameAsRequested",
                     f"{cuda}.gpu_mem_limit": GPU_MEMORY_LIMIT})
+                # onnxruntime keeps the memory of each run for the next, but every photo and width of a line
+                # asks for blocks of another size: kept, they reach the limit after a few pages of text.
+                tidy = ort.RunOptions()
+                tidy.add_run_config_entry("memory.enable_memory_arena_shrinkage", "gpu:0")
+                for part in (self.engine._load_det_model(), self.engine._load_cls_model(), self.engine._load_rec_model()):
+                    session = part.session.session
+                    if session.get_providers()[0] != "CUDAExecutionProvider":
+                        raise RuntimeError("onnxruntime couldn't load CUDAExecutionProvider")
+                    session.run = partial(session.run, run_options=tidy)
                 self.engine(np.zeros((64, 64, 3), np.uint8))
-                if self.engine.text_det.session.session.get_providers()[0] != "CUDAExecutionProvider":
-                    raise RuntimeError("onnxruntime couldn't load CUDAExecutionProvider")
                 self.provider = "cuda"
             except Exception as error:
                 self.warning = f"CUDA didn't start, using the CPU: {last_line(error)}"
@@ -1111,7 +1118,8 @@ def read_text(db: sqlite3.Connection, model, models: Path, ocr, photos: list[Pho
     counts, provider, started = Counter(), None, time.monotonic()
     if todo:
         session = Session(ocr.reader, may_use_gpu(), report)
-        report({"event": "start", "stage": "text", "total": len(todo), "provider": session.provider})
+        report({"event": "start", "stage": "text", "total": len(todo), "again": sum(not unread(row, ocr) for row, _ in todo),
+                "provider": session.provider})
         started = time.monotonic()
         # Decoding is much quicker than reading, so two at hand are enough.
         for (row, _), (file, image, bad, damaged) in decoded(partial(first_readable, session.model.load), todo, 2):
@@ -1292,7 +1300,8 @@ def read_faces(db: sqlite3.Connection, faces, models: Path, photos: list[Photo],
             with db:
                 db.execute("INSERT OR REPLACE INTO face_crops VALUES (?, ?, ?, ?)", (crop, file, faces.name, vector))
     if todo:
-        report({"event": "start", "stage": "faces", "total": len(todo), "provider": session.provider})
+        again = sum(row is not None and row.model == faces.name for _, row, _ in todo)
+        report({"event": "start", "stage": "faces", "total": len(todo), "again": again, "provider": session.provider})
         started = time.monotonic()
         for (photo, row, _), (file, image, bad, damaged) in decoded(partial(first_readable, session.model.load), todo, 8):
             found = None
