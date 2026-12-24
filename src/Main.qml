@@ -599,8 +599,9 @@ ApplicationWindow {
         ToolTip.text: tip
         background: Rectangle {
             radius: Math.min(6, theme.radius)
-            readonly property color tint: iconBtn.checked ? theme.accent : theme.foreground
-            color: Qt.rgba(tint.r, tint.g, tint.b, (iconBtn.checked ? 0.16 : 0) + (iconBtn.down ? 0.2 : iconBtn.hovered ? 0.1 : 0))
+            readonly property bool lit: iconBtn.checked && iconBtn.tintChecked
+            readonly property color tint: lit ? theme.accent : theme.foreground
+            color: Qt.rgba(tint.r, tint.g, tint.b, (lit ? 0.16 : 0) + (iconBtn.down ? 0.2 : iconBtn.hovered ? 0.1 : 0))
             border.width: iconBtn.activeFocus ? 1 : 0
             border.color: theme.accent
         }
@@ -672,9 +673,14 @@ ApplicationWindow {
             signInDialog.open()
     }
     Component.onCompleted: openPendingSignIn()
+        property bool tintChecked: true
 
     function openAuthentication() {
         if (backend.authState === "adp_blocked")
+        leftPadding: 0 // Material sets these itself, which `padding` doesn't undo
+        rightPadding: 0
+        topPadding: 0
+        bottomPadding: 0
             backend.retryAuth()
         else if (backend.authState === "needs_2fa")
             twoFactorDialog.open()
@@ -1278,14 +1284,24 @@ ApplicationWindow {
         photoContextMenu.openAt(sceneX, sceneY, fromKeyboard, gridArea)
     }
 
-    function openViewerContextMenu(sceneX, sceneY, fromKeyboard) {
+    function openViewerContextMenu(sceneX, sceneY, fromKeyboard, opener) {
         if (!backend.viewerOpen || !backend.viewerAsset.compositeKey)
             return
         photoContextMenu.contextKind = "viewer"
         photoContextMenu.targetFlatIndex = -1
         photoContextMenu.targetCompositeKey = String(backend.viewerAsset.compositeKey)
         photoContextMenu.multiCount = 0
-        photoContextMenu.openAt(sceneX, sceneY, fromKeyboard, viewerCanvas)
+        photoContextMenu.openAt(sceneX, sceneY, fromKeyboard, viewerCanvas, opener)
+    }
+
+    // The viewer's More button: the photo's context menu, under it and ending where it ends.
+    function toggleViewerMoreMenu(button) {
+        if (photoContextMenu.opened && photoContextMenu.opener === button) {
+            photoContextMenu.close()
+            return
+        }
+        const pt = button.mapToItem(null, win.rightToLeft ? 0 : button.width, button.height + 4)
+        openViewerContextMenu(pt.x, pt.y, false, button)
     }
 
     function openKeyboardContextMenu() {
@@ -4877,47 +4893,60 @@ ApplicationWindow {
                                     }
                                 }
 
-                                SecondaryButton {
-                                    id: viewerFavoriteButton
-                                    objectName: "viewerFavoriteButton"
-                                    visible: backend.favoriteTarget.available
-                                    enabled: backend.favoriteTarget.enabled
-                                    implicitWidth: 42
-                                    contentItem: Item {
-                                        HeartIcon {
-                                            anchors.centerIn: parent
-                                            filled: viewerFavoriteButton.checked
+                                // What to do with the photo, as icons (Q47); More holds the rest.
+                                RowLayout {
+                                    spacing: 4
+
+                                    IconButton {
+                                        id: viewerFavoriteButton
+                                        objectName: "viewerFavoriteButton"
+                                        visible: backend.favoriteTarget.available
+                                        enabled: backend.favoriteTarget.enabled
+                                        opacity: 1 // no blink while a change is on its way to iCloud
+                                        tintChecked: false // the filled heart says it
+                                        contentItem: Item {
+                                            HeartIcon {
+                                                anchors.centerIn: parent
+                                                filled: viewerFavoriteButton.checked
+                                            }
                                         }
                                     }
-                                    checked: !!backend.viewerAsset.isFavorite
-                                    focusPolicy: Qt.StrongFocus
-                                    Accessible.name: checked ? qsTr("Remove from favorites") : qsTr("Add to favorites")
-                                    Accessible.checkable: true
-                                    Accessible.checked: checked
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: Accessible.name + " (F)"
-                                    onClicked: backend.toggleFavorite()
-                                }
 
-                                SecondaryButton {
-                                    objectName: "viewerCopyButton"
-                                    text: qsTr("Copy")
-                                    onClicked: backend.copyAssetToClipboard(-1)
-                                }
+                                    IconButton {
+                                        objectName: "viewerCopyButton"
+                                        glyph: win.glyphCopy
+                                        tip: qsTr("Copy")
+                                        ToolTip.text: tip + " (Ctrl+C)"
+                                        onClicked: backend.copyAssetToClipboard(-1)
+                                    }
 
-                                PrimaryButton {
-                                    id: viewerExportBtn
-                                    objectName: "viewerExportButton"
-                                    text: qsTr("Export Original")
-                                    onClicked: backend.exportCurrentOrSelected()
-                                }
+                                    IconButton {
+                                        objectName: "viewerExportButton"
+                                        glyph: win.glyphExport
+                                        tip: qsTr("Export Original…")
+                                        ToolTip.text: tip + " (Ctrl+S)"
+                                        onClicked: backend.exportCurrentOrSelected()
+                                    }
 
-                                SecondaryButton {
-                                    objectName: "viewerInfoButton"
-                                    text: qsTr("Info")
-                                    checked: backend.info.open
-                                    Accessible.name: qsTr("Photo info")
-                                    onClicked: backend.info.toggle()
+                                    IconButton {
+                                        objectName: "viewerInfoButton"
+                                        glyph: win.glyphInfo
+                                        tip: backend.info.open ? qsTr("Hide Info") : qsTr("Get Info")
+                                        ToolTip.text: tip + " (I)"
+                                        checked: backend.info.open
+                                        onClicked: backend.info.toggle()
+                                    }
+
+                                    IconButton {
+                                        id: viewerMoreButton
+                                        objectName: "viewerMoreButton"
+                                        glyph: win.glyphMore
+                                        tip: qsTr("More")
+                                        checked: photoContextMenu.opened && photoContextMenu.opener === viewerMoreButton
+                                        Accessible.expandable: true
+                                        Accessible.expanded: checked
+                                        onClicked: win.toggleViewerMoreMenu(viewerMoreButton)
+                                    }
                                 }
                             }
                         }
@@ -4938,6 +4967,7 @@ ApplicationWindow {
                             Item {
                                 id: viewerZoom
                                 objectName: "viewerZoom"
+                                    id: viewerBack
                                 anchors.fill: parent
                                 anchors.margins: 16
                                 clip: true
@@ -4947,6 +4977,24 @@ ApplicationWindow {
 
                                 readonly property int contentW: {
                                     const w = backend.viewerContentWidth
+                                    contentItem: RowLayout {
+                                        spacing: 6
+                                        Text {
+                                            text: win.rightToLeft ? win.glyphChevronRight : win.glyphChevronLeft
+                                            font.family: mediaGlyphFont.name
+                                            font.pixelSize: 12
+                                            color: theme.foreground
+                                            Accessible.ignored: true
+                                        }
+                                        Label {
+                                            objectName: "viewerBackLabel"
+                                            Layout.fillWidth: true
+                                            textFormat: Text.PlainText
+                                            text: viewerBack.text
+                                            font: viewerBack.font
+                                            elide: Text.ElideRight
+                                        }
+                                    }
                                     if (w > 0)
                                         return w
                                     const aw = backend.viewerAsset.width || 0
@@ -4989,6 +5037,13 @@ ApplicationWindow {
                                     return zoomScale * dpr > (dw / contentW) * 1.05
                                 }
 
+                                        checked: !!backend.viewerAsset.isFavorite
+                                        focusPolicy: Qt.StrongFocus
+                                        tip: checked ? qsTr("Remove from favorites") : qsTr("Add to favorites")
+                                        Accessible.checkable: true
+                                        Accessible.checked: checked
+                                        ToolTip.text: tip + " (F)"
+                                        onClicked: backend.toggleFavorite()
                                 onPhotoKeyChanged: {
                                     viewerImageRetryRev = 0
                                     viewerThumbRetryRev = 0
@@ -7415,7 +7470,9 @@ ApplicationWindow {
     PhotoContextMenu {
         id: albumContextMenu
         objectName: "albumContextMenu"
-        parent: Overlay.overlay
+        parent: opener || Overlay.overlay
+        closePolicy: Popup.CloseOnEscape
+                     | (opener ? Popup.CloseOnPressOutsideParent : Popup.CloseOnPressOutside)
         themeObj: theme
         rightToLeft: win.rightToLeft
         property string albumId: ""

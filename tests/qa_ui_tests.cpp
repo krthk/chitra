@@ -4097,6 +4097,135 @@ private slots:
         QFETCH(bool, light);
         QFETCH(QString, typed);
         const bool rtl = language == "ar";
+    // Q47: the viewer's controls are icons. Each does what its text button did, and More opens
+    // the photo's context menu under itself, over nothing but the viewer.
+    void viewerIconButtonsActOnThePhoto_data() {
+        QTest::addColumn<QString>("language");
+        QTest::newRow("en") << "en";
+        QTest::newRow("ar") << "ar";
+    }
+
+    void viewerIconButtonsActOnThePhoto() {
+        QFETCH(QString, language);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("viewer-icons-" + language, language, false, seedMultiYearCatalog));
+        QTRY_VERIFY(ui.backend->totalCount() > 0);
+        ui.backend->openViewer(ui.backend->rowModel()->indexForKey("icloud|2019-03-0"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        const QString key = ui.backend->viewerAsset().value("compositeKey").toString();
+        auto *canvas = named(ui.root, "viewerCanvas");
+        auto *copy = named(ui.root, "viewerCopyButton");
+        auto *exportButton = named(ui.root, "viewerExportButton");
+        auto *info = named(ui.root, "viewerInfoButton");
+        auto *more = named(ui.root, "viewerMoreButton");
+        auto *menu = ui.window->findChild<QObject *>("contextMenu");
+        QVERIFY(canvas && copy && exportButton && info && more && menu);
+        QTRY_VERIFY(more->isVisible() && more->width() > 0);
+        settle(ui.window);
+        for (auto *button : {copy, exportButton, info, more}) {
+            QVERIFY(!QAccessible::queryAccessibleInterface(button)->text(QAccessible::Name).isEmpty());
+            // The icon has the whole button, so it sits in its middle.
+            auto *glyph = button->property("contentItem").value<QQuickItem *>();
+            QVERIFY(glyph);
+            QCOMPARE(glyph->mapRectToItem(button, QRectF(0, 0, glyph->width(), glyph->height())), button->boundingRect());
+        }
+
+        QGuiApplication::clipboard()->clear();
+        click(ui.window, copy);
+        QTRY_VERIFY(!QGuiApplication::clipboard()->image().isNull());
+        const QColor photo = QGuiApplication::clipboard()->image().pixelColor(48, 36);
+        QCOMPARE(photo, QColor("#d02040"));
+
+        const QString exported = ui.dir.filePath("from-icon.png");
+        ui.picker.enqueueSaveFile(exported);
+        click(ui.window, exportButton);
+        QTRY_VERIFY(QFileInfo::exists(exported));
+        QTRY_COMPARE(QImage(exported).pixelColor(48, 36), photo);
+
+        QVERIFY(!info->property("checked").toBool());
+        click(ui.window, info);
+        QTRY_VERIFY(ui.backend->info()->isOpen());
+        QVERIFY(info->property("checked").toBool());
+        click(ui.window, info);
+        QTRY_VERIFY(!ui.backend->info()->isOpen());
+
+        // More: under its button, ending where it ends, inside the window, moving nothing.
+        settle(ui.window);
+        const QRectF photoBefore = canvas->mapRectToScene(canvas->boundingRect());
+        const QRectF button = more->mapRectToScene(more->boundingRect());
+        click(ui.window, more);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        settle(ui.window);
+        auto *surface = menu->property("contentItem").value<QQuickItem *>();
+        QVERIFY(surface);
+        const QRectF menuRect = surface->mapRectToScene(surface->boundingRect());
+        QVERIFY(QRectF(0, 0, ui.window->width(), ui.window->height()).contains(menuRect));
+        QVERIFY(menuRect.top() >= button.bottom());
+        const qreal padding = menu->property("padding").toReal();
+        if (language == "ar")
+            QVERIFY(qAbs(menuRect.left() - padding - qMax(8.0, button.left())) <= 1);
+        else
+            QVERIFY(qAbs(menuRect.right() + padding - qMin(ui.window->width() - 8.0, button.right())) <= 1);
+        QCOMPARE(canvas->mapRectToScene(canvas->boundingRect()), photoBefore);
+        QVERIFY(ui.snapshot("menu"));
+
+        const auto entries = [&] {
+            QStringList ids;
+            const QVariant value = menu->property("normalizedItems");
+            const QVariantList list = value.canConvert<QJSValue>() ? value.value<QJSValue>().toVariant().toList() : value.toList();
+            for (const QVariant &entry : list)
+                ids << entry.toMap().value("id").toString();
+            return ids;
+        };
+        const QStringList fromMore = entries();
+        QVERIFY(fromMore.contains("export") && fromMore.contains("openWith"));
+
+        // The button toggles it; Escape and a click elsewhere close it, leaving the viewer open.
+        for (const char *route : {"button", "escape", "outside"}) {
+            if (!menu->property("opened").toBool())
+                click(ui.window, more);
+            QTRY_VERIFY2(menu->property("opened").toBool(), route);
+            if (qstrcmp(route, "button") == 0)
+                click(ui.window, more);
+            else if (qstrcmp(route, "escape") == 0)
+                pressKey(ui.window, Qt::Key_Escape);
+            else
+                clickPlaced(ui.window, canvas);
+            QTRY_VERIFY2(!menu->property("visible").toBool(), route);
+            settle(ui.window);
+            QVERIFY2(!menu->property("visible").toBool(), route);
+            QVERIFY2(ui.backend->viewerOpen(), route);
+        }
+
+        // Its entries act on the photo, as from a right-click.
+        click(ui.window, more);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        clickNamed(ui.window, ui.root->window()->contentItem(), "contextMenuItem_info");
+        QTRY_VERIFY(ui.backend->info()->isOpen());
+        QGuiApplication::clipboard()->clear();
+        click(ui.window, more);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        clickNamed(ui.window, ui.root->window()->contentItem(), "contextMenuItem_copy");
+        QTRY_VERIFY(!QGuiApplication::clipboard()->image().isNull());
+        QCOMPARE(QGuiApplication::clipboard()->image().pixelColor(48, 36), photo);
+        QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), key);
+
+        // A right-click still opens it at the pointer.
+        rightClick(ui.window, canvas);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        settle(ui.window);
+        QCOMPARE(entries(), fromMore); // the menu More opens is this one
+        const QRectF atPointer = surface->mapRectToScene(surface->boundingRect());
+        const QPointF centre = canvas->mapRectToScene(canvas->boundingRect()).center();
+        QVERIFY(qAbs((language == "ar" ? atPointer.right() + padding : atPointer.left() - padding) - centre.x()) <= 2);
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
             if (QTest::currentTestFailed())
@@ -6165,7 +6294,7 @@ for line in sys.stdin:
         QVERIFY2(qAbs(off.x()) <= 1 && qAbs(off.y()) <= 1,
                  qPrintable(QStringLiteral("heart is %1,%2 px off centre").arg(off.x()).arg(off.y())));
         QVERIFY(ui.snapshot("hearted"));
-        auto *backLabel = named(ui.root, "viewerBackButton")->property("contentItem").value<QQuickItem *>();
+        auto *backLabel = named(ui.root, "viewerBackLabel");
         QVERIFY(backLabel);
         QVERIFY2(!backLabel->property("truncated").toBool(), "back button is cut short with room to spare");
         const int index = ui.backend->rowModel()->indexForKey("icloud|info-0");
@@ -6215,7 +6344,7 @@ for line in sys.stdin:
         settle(ui.window);
         QRectF previous;
         for (const char *name : {"viewerBackButton", "viewerFavoriteButton", "viewerCopyButton",
-                                 "viewerExportButton", "viewerInfoButton"}) {
+                                 "viewerExportButton", "viewerInfoButton", "viewerMoreButton"}) {
             auto *button = named(ui.root, name);
             QVERIFY2(button && button->isVisible(), name);
             const QRectF rect = button->mapRectToScene(button->boundingRect());

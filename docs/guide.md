@@ -86,6 +86,9 @@ opens Chitra's sign-in.
   `Shift+S`, crossfading from one photo to the next. Chitra asks the desktop portal to
   keep the screen awake while it runs.
 
+- The bar above a photo holds the way back, its place and date, and icons for favorite, copy,
+  export the original, photo info and **More**, which opens the same menu as a right-click on
+  the photo. The heart is there with [changes to iCloud](#making-changes-in-icloud) on.
 ## Get photos out
 
 - Copy photos (`Ctrl+C`), drag them into other apps, or export originals (`Ctrl+S`).

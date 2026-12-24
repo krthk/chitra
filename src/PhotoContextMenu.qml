@@ -26,6 +26,9 @@ Popup {
     property bool actionTriggered: false
     property string focusedActionId: ""
     property Item returnFocusTarget: null
+    // The button that toggles the menu, when one opened it. It is then the menu's parent, so
+    // that a press on it is left to the button, and the menu ends where the button does.
+    property Item opener: null
 
     readonly property color bgColor: themeObj ? themeObj.background : "#18181b"
     readonly property color fgColor: themeObj ? themeObj.foreground : "#ffffff"
@@ -74,12 +77,15 @@ Popup {
         const margin = 8
         const w = Math.max(root.width, root.implicitWidth)
         const h = Math.max(root.height, root.implicitHeight)
-        const desiredX = root.rightToLeft ? (root.anchorX - w) : root.anchorX
-        root.x = Math.round(Math.max(margin, Math.min(desiredX, Math.max(margin, p.width - w - margin))))
-        root.y = Math.round(Math.max(margin, Math.min(root.anchorY, Math.max(margin, p.height - h - margin))))
+        // Anchors are in window coordinates; x and y are the parent's.
+        const area = root.opener ? root.opener.Window.contentItem : p
+        const origin = root.opener ? p.mapToItem(null, 0, 0) : Qt.point(0, 0)
+        const desiredX = root.rightToLeft !== Boolean(root.opener) ? (root.anchorX - w) : root.anchorX
+        root.x = Math.round(Math.max(margin, Math.min(desiredX, Math.max(margin, area.width - w - margin))) - origin.x)
+        root.y = Math.round(Math.max(margin, Math.min(root.anchorY, Math.max(margin, area.height - h - margin))) - origin.y)
     }
 
-    function openAt(sceneX, sceneY, fromKeyboard, focusTarget) {
+    function openAt(sceneX, sceneY, fromKeyboard, focusTarget, opener) {
         root.anchorX = sceneX
         root.anchorY = sceneY
         root.openedByKeyboard = Boolean(fromKeyboard)
@@ -88,6 +94,7 @@ Popup {
         root.focusedActionId = ""
         if (root.opened)
             root.close()
+        root.opener = opener || null
         root.clampPosition()
         root.open()
     }
