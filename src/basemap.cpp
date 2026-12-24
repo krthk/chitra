@@ -201,18 +201,24 @@ QString Basemap::findBasemapFile(const QString &appDir) {
     }
 
     const QString baseDir = !appDir.isEmpty() ? appDir : QCoreApplication::applicationDirPath();
-    QStringList candidates;
     if (!baseDir.isEmpty()) {
-        candidates << QDir(baseDir).filePath(QStringLiteral("../share/chitra/basemap/world.cbm"))
-                   << QDir(baseDir).filePath(QStringLiteral("../stage/share/chitra/basemap/world.cbm"))
-                   << QDir(baseDir).filePath(QStringLiteral("../share/basemap/world.cbm"))
-                   << QDir(baseDir).filePath(QStringLiteral("../../share/basemap/world.cbm"))
-                   << QDir(baseDir).filePath(QStringLiteral("share/basemap/world.cbm"));
-    }
-    for (const QString &path : candidates) {
-        const QFileInfo info(path);
-        if (info.isFile())
-            return info.absoluteFilePath();
+        const QDir app(baseDir);
+        for (const char *path : {"../share/chitra/basemap/world.cbm",
+                                 "../stage/share/chitra/basemap/world.cbm"}) {
+            const QFileInfo info(app, QLatin1String(path));
+            if (info.isFile())
+                return QDir::cleanPath(info.absoluteFilePath());
+        }
+        QString dir = QDir::cleanPath(app.absolutePath());
+        while (!dir.isEmpty()) {
+            const QFileInfo info(QDir(dir), QStringLiteral("share/basemap/world.cbm"));
+            if (info.isFile())
+                return QDir::cleanPath(info.absoluteFilePath());
+            const QString parent = QFileInfo(dir).path();
+            if (parent == dir)
+                break;
+            dir = parent;
+        }
     }
 
     const QString stdPath = QStandardPaths::locate(

@@ -1730,6 +1730,8 @@ private slots:
 
         qunsetenv("CHITRA_SYNC_BIN");
         QCOMPARE(cli::findSyncExecutable(dir.path() + "/build"), fakeSync);
+        QVERIFY(QDir(dir.path()).mkpath("build/container/qa-pr"));
+        QCOMPARE(cli::findSyncExecutable(dir.path() + "/build/container/qa-pr"), fakeSync);
 
         const QString overrideBin = dir.path() + "/custom-sync";
         QVERIFY(write(overrideBin, "#!/bin/sh\nexit 0\n"));
