@@ -18243,6 +18243,10 @@ for line in sys.stdin:
         ui.picker.nextFiles = {QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg")};
         click(ui.window, add);
         QTRY_COMPARE(ui.backend->totalCount(), 649);
+        // An icon's tooltip is its only visible name: it must not wait for a desktop theme
+        // that turns hover on (#498).
+        QTest::mouseMove(ui.window, sceneRect(info).center().toPoint());
+        QTRY_VERIFY(info->property("hovered").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

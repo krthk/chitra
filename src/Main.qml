@@ -673,6 +673,8 @@ ApplicationWindow {
         property string tip: ""
         property int glyphSize: 16
         property bool tintChecked: true
+        // Its tooltip is its only visible name: not left to a desktop theme that turns hover on.
+        hoverEnabled: true
         implicitWidth: 32
         implicitHeight: 32
         padding: 0
