@@ -973,21 +973,18 @@ def face_matches(db: sqlite3.Connection, faces, people: dict[str, list[bytes]], 
 
 
 def rank(db: sqlite3.Connection, query: bytes, top: int, only: Iterable[tuple[str, str]] | None = None) -> list[dict]:
-    best: list[tuple[float, int]] = []
+    best: list[tuple[float, int, str, str]] = []
     if only is None:
-        rows = db.execute("SELECT rowid, vector FROM embeddings")
+        rows = db.execute("SELECT rowid, vector, source_id, asset_id FROM embeddings")
     else:  # in one statement: a word or a person can be in half the library
-        rows = db.execute("SELECT e.rowid, e.vector FROM json_each(?) j CROSS JOIN embeddings e "
+        rows = db.execute("SELECT e.rowid, e.vector, e.source_id, e.asset_id FROM json_each(?) j CROSS JOIN embeddings e "
                           "ON e.source_id = j.value ->> 0 AND e.asset_id = j.value ->> 1", (json.dumps([*only]),))
     while chunk := rows.fetchmany(8192):
-        scores = similarities(query, [vector for _, vector in chunk])
-        best = heapq.nlargest(top, [*best, *zip(scores, (-rowid for rowid, _ in chunk))])
-    results = []
-    for score, negative_rowid in best:
-        source, asset = db.execute("SELECT source_id, asset_id FROM embeddings WHERE rowid = ?",
-                                   (-negative_rowid,)).fetchone()
-        results.append({"source": source, "id": asset, "score": round(score, 6)})
-    return results
+        scores = similarities(query, [vector for _, vector, *_ in chunk])
+        best += ((score, -rowid, source, asset) for score, (rowid, _, source, asset) in zip(scores, chunk))
+        if len(best) > 2 * top:  # not before: the app asks for all, which are sorted once
+            best = heapq.nlargest(top, best)
+    return [{"source": source, "id": asset, "score": round(score, 6)} for score, _, source, asset in heapq.nlargest(top, best)]
 
 
 # --- commands --------------------------------------------------------------------------------
