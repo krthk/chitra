@@ -176,6 +176,9 @@ public:
                          .arg(number(e, "indexed"))
                          .arg(e.value(QStringLiteral("seconds")).toDouble(), 0, 'f', 0)
                          .arg(number(e, "removed")));
+            if (e.value(QStringLiteral("sharpened")).toInteger() > 0)
+                line(QStringLiteral("%1 were indexed again, from their thumbnail instead of a small preview")
+                         .arg(number(e, "sharpened")));
             if (e.value(QStringLiteral("failed")).toInteger() > 0)
                 line(QStringLiteral("%1 could not be read").arg(number(e, "failed")));
             if (e.value(QStringLiteral("skipped_no_image")).toInteger() > 0)
@@ -297,6 +300,8 @@ void printStatus(const QJsonObject &s) {
                  QLocale(QLocale::English).formattedDataSize(s.value(QStringLiteral("index_bytes")).toInteger(), 0,
                                                             QLocale::DataSizeSIFormat)));
     out(QStringLiteral("To index:  %1").arg(number(s, "pending")));
+    if (s.value(QStringLiteral("sharper")).toInteger() > 0)
+        out(QStringLiteral("Again:     %1 (indexed from a small preview; their thumbnail is on this computer now)").arg(number(s, "sharper")));
     out(QStringLiteral("No image:  %1 (no thumbnail or preview of them is on this computer)").arg(number(s, "no_image")));
     const QJsonObject text = s.value(QStringLiteral("text")).toObject();
     out(QStringLiteral("Text:      read in %1 (%2 from a thumbnail only), %3 waiting to be read (%4 of them for a larger image), "

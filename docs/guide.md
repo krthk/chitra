@@ -348,7 +348,7 @@ this computer**. The app does [the same by itself](#getting-search-ready) while 
 | `chitra index` | Indexes the photos that aren't yet, newest first, drops hidden and deleted ones, then [reads text](#search-by-the-text-in-photos) and [finds faces](#search-by-who-is-in-photos). Run it again after new photos arrive. `--limit <n>` stops each of the three after that many, `--cpu` leaves the GPU alone |
 | `chitra index --fetch` | The same, then has the running Chitra app download [screen-size images of photos with text](#search-by-the-text-in-photos), a few MB each, at most 500 in one run (`--fetch-limit <n>`, up to 5,000) |
 | `chitra index --fetch-thumbnails` | The same, then has the app download [thumbnails to find faces in](#search-by-who-is-in-photos), about 100 kB each (10,000 are about 1 GB), at most 5,000 in one run (`--fetch-limit <n>`, up to 100,000) |
-| `chitra index status` | Shows how many are indexed and left, how many had their text read, how many faces were found, how many wait for a larger image and which command gets it, and whether it would use the GPU or the CPU |
+| `chitra index status` | Shows how many are indexed and left, how many will be indexed again now that their thumbnail is here, how many had their text read, how many faces were found, how many wait for a larger image and which command gets it, and whether it would use the GPU or the CPU |
 
 Chitra keeps a small preview of every photo on this computer, but a thumbnail only of those you
 have scrolled past. A preview is enough to search by what a photo shows, but not to read text or find faces:
@@ -357,7 +357,8 @@ and signed in; if it isn't, the command says so and the index is still built. Wi
 and `--fetch-limit` (then up to 5,000) counts for each separately. Run the command again for the next ones;
 Ctrl+C keeps what was downloaded and read. A photo iCloud has no image of is reported as failed.
 
-It works from the thumbnails Chitra has already downloaded, and a video counts as its still
+It works from the thumbnails Chitra has already downloaded, or else the previews. Small details are found better from a
+thumbnail, so a photo indexed from its preview is indexed again once its thumbnail is here. A video counts as its still
 picture. A processor alone manages 13 to 19 photos a second, so 10,000 take 9 to 13
 minutes; an RTX 4060 Ti does about 400 a second. Ctrl+C stops it and keeps what is done. The index
 takes about 1.7 kB per photo.

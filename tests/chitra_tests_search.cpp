@@ -1629,7 +1629,7 @@ private slots:
         const auto closed = qScopeGuard([&] { sqlite3_finalize(insert); sqlite3_close(db); });
         QCOMPARE(sqlite3_open(dir.filePath("index.db").toUtf8().constData(), &db), SQLITE_OK);
         QCOMPARE(sqlite3_exec(db, "BEGIN; UPDATE meta SET value = '768' WHERE key = 'dim'", nullptr, nullptr, nullptr), SQLITE_OK);
-        QCOMPARE(sqlite3_prepare_v2(db, "INSERT INTO embeddings VALUES ('icloud', ?, 0, ?)", -1, &insert, nullptr), SQLITE_OK);
+        QCOMPARE(sqlite3_prepare_v2(db, "INSERT INTO embeddings (source_id, asset_id, image_key, vector) VALUES ('icloud', ?, 0, ?)", -1, &insert, nullptr), SQLITE_OK);
         for (int i = 0; i < kPhotos; ++i) {
             std::vector<qfloat16> vector(kDim);
             for (qfloat16 &value : vector)
@@ -1737,6 +1737,8 @@ private slots:
                                       << QVariantMap{{"gpu", "no"}, {"local", true}, {"fetch", 10}, {"fetchBytes", 1'000'000}};
         QTest::newRow("new photos") << "text" << true << status("ok", 0, 0, "cpu", {{"pending", 3}})
                                     << QVariantMap{{"gpu", "no"}, {"local", true}};
+        QTest::newRow("thumbnails for photos seen in a preview") << "faces" << true << status("ok", 0, 0, "cpu", {{"sharper", 3}})
+                                                                 << QVariantMap{{"gpu", "no"}, {"local", true}};
         QTest::newRow("nothing") << "faces" << true << status("ok", 0, 0, "cpu") << QVariantMap{{"gpu", "no"}};
     }
 

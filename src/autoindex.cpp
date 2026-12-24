@@ -1,6 +1,5 @@
 #include "autoindex.h"
 
-#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -12,6 +11,7 @@
 
 #include <sqlite3.h>
 
+#include "buildinfo.h"
 #include "indexjob.h"
 #include "indexreader.h"
 #include "indexworker.h"
@@ -96,7 +96,8 @@ AutoIndex::Look AutoIndex::look(const IndexQuestion::Paths &paths, const QString
     Look out;
     out.battery = onBattery(powerSupplies);
     const Reader catalog(QDir(paths.dataDir).filePath(QStringLiteral("catalog.db")));
-    QByteArray seen = QCoreApplication::applicationVersion().toUtf8(); // another one may have other models
+    // Another build may have other models, or look at the photos here in another way.
+    QByteArray seen = buildVersion().toUtf8();
     seen += indexworker::hasIndex(paths.dataDir) ? "|index" : "|none";
     const auto note = [&](sqlite3_stmt *row) {
         for (int i = 0; i < sqlite3_column_count(row); ++i) {

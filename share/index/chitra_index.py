@@ -802,7 +802,9 @@ class Index:
             db.execute("BEGIN")
             db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS embeddings (source_id TEXT NOT NULL, asset_id TEXT NOT NULL, "
-                       "image_key INTEGER NOT NULL, vector BLOB NOT NULL, PRIMARY KEY (source_id, asset_id))")
+                       "image_key INTEGER NOT NULL, vector BLOB NOT NULL, rendition TEXT, PRIMARY KEY (source_id, asset_id))")
+            if not has_renditions(db):
+                db.execute("ALTER TABLE embeddings ADD COLUMN rendition TEXT")
             if db.execute("SELECT sql FROM sqlite_schema WHERE name = 'ocr'").fetchone() != (OCR_TABLE,):
                 db.execute("DROP TABLE IF EXISTS ocr")
                 db.execute("DROP TABLE IF EXISTS ocr_text")
@@ -826,9 +828,29 @@ class Index:
             Path(f"{self.path}{suffix}").unlink(missing_ok=True)
 
 
-def indexed_keys(db: sqlite3.Connection) -> dict[tuple[str, str], int]:
-    return {(source, asset): key for source, asset, key in
-            db.execute("SELECT source_id, asset_id, image_key FROM embeddings")}
+def has_renditions(db: sqlite3.Connection) -> bool:
+    """False for an index from before it was recorded what each vector was made from, until its next build."""
+    return any(name == "rendition" for _, name, *_ in db.execute("PRAGMA table_info(embeddings)"))
+
+
+# rendition: what the vector was made from, thumb or preview. None: before that was recorded.
+Embedded = namedtuple("Embedded", "image_key rendition")
+
+
+def embedded_rows(db: sqlite3.Connection) -> dict[tuple[str, str], Embedded]:
+    rendition = "rendition" if has_renditions(db) else "NULL"
+    return {(source, asset): Embedded(*row) for source, asset, *row in
+            db.execute(f"SELECT source_id, asset_id, image_key, {rendition} FROM embeddings")}
+
+
+def embedded(row: Embedded | None, photo: Photo) -> bool:
+    """It has a vector, and wasn't edited since."""
+    return row is not None and row.image_key == photo.image_key
+
+
+def sharper_image(cache: Path, photo: Photo, row: Embedded) -> str | None:
+    """The thumbnail of a photo whose vector wasn't made from one: it shows more than a preview."""
+    return None if row.rendition == "thumb" else cached_image(cache, photo.thumbs)
 
 
 ReadRow = namedtuple("ReadRow", "id state image_key rule model rendition medium_key bad_medium")
@@ -898,7 +920,7 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
         # Before anything that can fail or take long: hidden and deleted photos leave the index, and
         # so do the text and faces of edited ones.
         photos = live_photos(args.data_dir / "catalog.db")
-        known = indexed_keys(db)
+        known = embedded_rows(db)
         texts, seen = ocr_rows(db), face_rows(db)
         gone = (known.keys() | texts.keys() | seen.keys()) - {p.id for p in photos}
 
@@ -914,13 +936,17 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
             db.executemany("DELETE FROM faces WHERE photo = ?", forget_faces)
             db.executemany("DELETE FROM face_photos WHERE id = ?", forget_faces)
 
-        todo, skipped = [], 0
+        todo, again, skipped = [], [], 0
         for photo in () if args.photo else photos:
-            if known.get(photo.id) != photo.image_key:
-                if path := cached_image(args.cache_dir, photo.thumbs + photo.previews):
-                    todo.append((photo, path))
-                else:
-                    skipped += 1
+            if embedded(row := known.get(photo.id), photo):
+                if path := sharper_image(args.cache_dir, photo, row):
+                    again.append((photo, "thumb", path))
+            elif path := cached_image(args.cache_dir, photo.thumbs):
+                todo.append((photo, "thumb", path))
+            elif path := cached_image(args.cache_dir, photo.previews):
+                todo.append((photo, "preview", path))
+            else:
+                skipped += 1
         del known, texts, seen
 
         if not args.photo and not model.downloaded(models):
@@ -935,29 +961,38 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
                 use_gpu = False
             return use_gpu
 
-        done = embed_photos(db, model, models, todo, args, may_use_gpu, report)
+        done = embed_photos(db, model, models, todo, again, args, may_use_gpu, report)
         done |= {"removed": len(gone), "skipped_no_image": skipped, "pending": len(todo) - done["indexed"]}
         done["text"] = read_text(db, model, models, ocr, photos, args, may_use_gpu, report)
         done["faces"] = read_faces(db, faces, models, photos, args, may_use_gpu, report)
         report({"event": "done", **done})
 
 
-def embed_photos(db: sqlite3.Connection, model, models: Path, todo: list[tuple[Photo, str]], args: argparse.Namespace,
-                 may_use_gpu: Callable[[], bool], report: Callable[[dict], None]) -> dict:
-    todo = todo[:args.limit]
-    counts, provider, started = {"indexed": 0, "failed": 0}, None, time.monotonic()
+def embed_photos(db: sqlite3.Connection, model, models: Path, new: list[tuple[Photo, str, str]],
+                 again: list[tuple[Photo, str, str]], args: argparse.Namespace, may_use_gpu: Callable[[], bool],
+                 report: Callable[[dict], None]) -> dict:
+    """First the photos that aren't in the index as they are now, then those that have a better image now."""
+    todo = [*(("indexed", *item) for item in new), *(("sharpened", *item) for item in again)][:args.limit]
+    counts, provider, started = {"indexed": 0, "sharpened": 0, "failed": 0}, None, time.monotonic()
     if todo:
         session = Session(lambda gpu: model.image_embedder(models, gpu), may_use_gpu(), report)
         batch = args.batch or session.model.batch
-        report({"event": "start", "stage": "images", "total": len(todo), "provider": session.provider})
+        report({"event": "start", "stage": "images", "total": len(todo),
+                "again": sum(kind == "sharpened" for kind, *_ in todo), "provider": session.provider})
         started = time.monotonic()
         for items in batched(decoded(session.model.load, todo, 2 * batch), batch):
-            readable = [(photo, image) for (photo, _), image in items if image is not None]
+            readable = [(item, image) for item, image in items if image is not None]
             vectors = session.run("embed", [image for _, image in readable]) if readable else []
             with db:
-                db.executemany("INSERT OR REPLACE INTO embeddings VALUES (?, ?, ?, ?)",
-                               [(*photo.id, photo.image_key, vector) for (photo, _), vector in zip(readable, vectors)])
-            counts["indexed"] += len(readable)
+                db.executemany("INSERT OR REPLACE INTO embeddings (source_id, asset_id, image_key, vector, rendition) "
+                               "VALUES (?, ?, ?, ?, ?)",
+                               [(*photo.id, photo.image_key, vector, rendition)
+                                for ((_, photo, rendition, _), _), vector in zip(readable, vectors)])
+                # Skipped because of what the preview showed: choose_for_text decides again, by the new vector.
+                db.executemany("DELETE FROM ocr WHERE source_id = ? AND asset_id = ? AND state = 'skipped'",
+                               [photo.id for (kind, photo, *_), _ in readable if kind == "sharpened"])
+            for (kind, *_), _ in readable:
+                counts[kind] += 1
             counts["failed"] += len(items) - len(readable)
             provider = session.provider
             report(progress("images", sum(counts.values()), len(todo), started, provider))
@@ -1274,7 +1309,7 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
     state, known, texts, seen, found, crops = index.state(), {}, {}, {}, {}, None
     if state == "ok":
         with closing(index.open()) as db:
-            known = indexed_keys(db)
+            known = embedded_rows(db)
             if has_ocr(db):
                 texts = ocr_rows(db)
             if has_faces(db):
@@ -1283,7 +1318,7 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
                 _, crops = crops_known(db, faces, args)
     if crops is None:
         _, crops = crops_known(None, faces, args)
-    stale = [p for p in photos if known.get(p.id) != p.image_key]
+    stale = [p for p in photos if not embedded(known.get(p.id), p)]
     pending = sum(cached_image(args.cache_dir, p.thumbs + p.previews) is not None for p in stale)
     text = text_known(texts, ocr, photos, args.cache_dir, text_rule(model))
     looked_at = faces_known(seen, faces, photos, args.cache_dir)
@@ -1293,6 +1328,8 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
         "indexed": len(photos) - len(stale),
         "pending": pending,
         "no_image": len(stale) - pending,
+        # Of those indexed, the ones the next build embeds again, from a thumbnail that wasn't here before.
+        "sharper": sum(embedded(row := known.get(p.id), p) and sharper_image(args.cache_dir, p, row) is not None for p in photos),
         "index_bytes": index.path.stat().st_size if state != "missing" else 0,
         "model": model.name,
         "revision": model.revision,
@@ -1408,8 +1445,8 @@ def reporter(as_json: bool) -> Callable[[dict], None]:
             "start": {"images": "Indexing", "text": "Reading the text in", "faces": "Looking for faces in"}.get(
                 event.get("stage"), "") + " {total} photos on {provider}",
             "progress": "{done} of {total} ({rate} a second)",
-            "done": "Indexed {indexed}, removed {removed}, unreadable {failed}, no cached image {skipped_no_image}; "
-                    "read the text in {text[read]}, found {faces[found]} faces in {faces[read]}",
+            "done": "Indexed {indexed}, again from a thumbnail {sharpened}, removed {removed}, unreadable {failed}, "
+                    "no cached image {skipped_no_image}; read the text in {text[read]}, found {faces[found]} faces in {faces[read]}",
         }[kind].format(**event), flush=True)
     return report
 
