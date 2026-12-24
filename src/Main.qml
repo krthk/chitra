@@ -3318,6 +3318,12 @@ ApplicationWindow {
                                 target: gridArea.hoverTile ? gridArea.hoverTile.parent.parent : gridArea.hoverHeading
                                 function onYChanged() { gridArea.updateHover() }
                             }
+                            // Or the tile moved along its row: a right-to-left row that gets fewer
+                            // photos puts the ones it keeps elsewhere, a frame after it has them.
+                            Connections {
+                                target: gridArea.hoverTile
+                                function onXChanged() { gridArea.updateHover() }
+                            }
 
                             // True while a column change hands the live tiles their new photos.
                             property bool reassigningTiles: false

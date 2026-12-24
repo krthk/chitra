@@ -18524,6 +18524,15 @@ for line in sys.stdin:
         row->setY(rowY);
         settle(ui.window);
         QVERIFY(!hovered("hoverTile") || sceneRect(hovered("hoverTile")).contains(over));
+        // So can a tile within its row, as one does in a right-to-left row that gets fewer photos.
+        QTRY_VERIFY(tickOn(b));
+        QQuickItem *moved = hovered("hoverTile");
+        const qreal tileX = moved->x();
+        moved->setX(tileX + 2 * moved->width());
+        QVERIFY(!hovered("hoverTile") || sceneRect(hovered("hoverTile")).contains(over));
+        moved->setX(tileX);
+        settle(ui.window);
+        QTRY_COMPARE(hovered("hoverTile"), ui.visibleTile(b));
 
         // The smallest tiles have no room for it.
         pressChar(ui.window, '4');
