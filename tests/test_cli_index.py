@@ -207,7 +207,7 @@ class CliIndexTest(unittest.TestCase):
         run = subprocess.run([BINARY, "mcp"], input="".join(json.dumps(r) + "\n" for r in requests), env=self.env,
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
-        results = {reply["id"]: reply["result"] for reply in map(json.loads, run.stdout.splitlines())}
+        results = {reply["id"]: reply["result"] for reply in map(json.loads, run.stdout.splitlines()) if "id" in reply}
 
         def data(number: int) -> dict:
             self.assertFalse(results[number].get("isError"), results[number])

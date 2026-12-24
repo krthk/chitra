@@ -574,6 +574,11 @@ The agent needs a program that supports MCP resources.
 - Chitra still opens no network connection: the bridge does, and it is yours to secure.
   Whoever can reach it can read every photo `get` can, so keep it on a network you trust
   or put a sign-in in front of it.
+- **After you update Chitra, restart the bridge.** It keeps running the `chitra mcp` it
+  started, which is the old version until then. If the agent still shows the old tools,
+  reload the Chitra server in the agent (turn it off and on again). Chitra gives its version
+  and build when an agent connects and asks it to fetch the tools again, but not every bridge
+  passes that on and not every agent acts on it.
 
 ## Configuration
 

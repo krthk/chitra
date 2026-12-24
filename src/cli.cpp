@@ -140,11 +140,7 @@ int run(int argc, char *argv[]) {
         return 0;
     }
     if (cmd == "--version" || cmd == "-v") {
-        const QString commit = chitra::buildCommit();
-        if (!commit.isEmpty())
-            std::printf("chitra %s (%s)\n", qPrintable(app.applicationVersion()), qPrintable(commit));
-        else
-            std::printf("chitra %s\n", qPrintable(app.applicationVersion()));
+        std::printf("chitra %s\n", qPrintable(chitra::buildVersion()));
         return 0;
     }
 

@@ -33,6 +33,7 @@
 
 #include "albumproposal.h"
 #include "backend.h"
+#include "buildinfo.h"
 #include "catalogquery.h"
 #include "clicatalog.h"
 #include "dragout.h"
@@ -730,11 +731,22 @@ public:
             || (hasId && !id.isString() && !id.isDouble()))
             return fail(QJsonValue::Null, InvalidRequest, QStringLiteral("Invalid request"));
         if (!hasId)
-            return; // a notification: nothing to do for any of them, and never an answer
+            return notified(method.toString());
         request(id, method.toString(), message.value(QStringLiteral("params")));
     }
 
 private:
+    // A notification never gets an answer.
+    void notified(const QString &method) {
+        if (method != QLatin1String("notifications/initialized") || !m_initialized || m_announced)
+            return;
+        m_announced = true;
+        // The lists never change while the server runs. But a client that reconnects to it after an
+        // update may still hold the older version's lists, and this makes it ask again.
+        for (const char *list : {"notifications/tools/list_changed", "notifications/resources/list_changed"})
+            send({{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("method"), QLatin1String(list)}});
+    }
+
     void request(const QJsonValue &id, const QString &method, const QJsonValue &paramsValue) {
         if (!paramsValue.isUndefined() && !paramsValue.isObject())
             return fail(id, InvalidParams, QStringLiteral("params must be an object"));
@@ -751,13 +763,15 @@ private:
                     version = asked.toString();
             }
             m_initialized = true;
+            const QJsonObject announces{{QStringLiteral("listChanged"), true}};
             return reply(id, {
                 {QStringLiteral("protocolVersion"), version},
-                {QStringLiteral("capabilities"), QJsonObject{{QStringLiteral("resources"), QJsonObject()},
-                                                             {QStringLiteral("tools"), QJsonObject()}}},
+                {QStringLiteral("capabilities"), QJsonObject{{QStringLiteral("resources"), announces},
+                                                             {QStringLiteral("tools"), announces}}},
                 {QStringLiteral("serverInfo"),
                  QJsonObject{{QStringLiteral("name"), QStringLiteral("chitra")},
-                             {QStringLiteral("version"), QCoreApplication::applicationVersion()}}},
+                             // With the commit: builds between releases share a version number.
+                             {QStringLiteral("version"), chitra::buildVersion()}}},
                 {QStringLiteral("instructions"),
                  QStringLiteral("The user's iCloud Photos library as cached on this computer. Hidden and "
                                 "deleted photos are never returned.")},
@@ -873,6 +887,7 @@ private:
 
     int m_output;
     bool m_initialized = false;
+    bool m_announced = false;
     bool m_failed = false;
 };
 

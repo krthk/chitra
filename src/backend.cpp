@@ -4928,10 +4928,7 @@ void Backend::reformatDates() {
 }
 
 QString Backend::appVersion() const {
-    const QString commit = chitra::buildCommit();
-    return commit.isEmpty()
-        ? QStringLiteral(CHITRA_VERSION)
-        : QStringLiteral("%1 (%2)").arg(QStringLiteral(CHITRA_VERSION), commit);
+    return chitra::buildVersion();
 }
 
 void Backend::copyDiagnostics() {
