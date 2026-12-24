@@ -82,6 +82,7 @@
 #include "guiwatchdog.h"
 #include <QResource>
 #include "basemap.h"
+#include "buildinfo.h"
 #include "regions.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
@@ -2399,6 +2400,10 @@ private slots:
         QCOMPARE(errorCode(ask("server/discover")), -32601);
         QCOMPARE(errorCode(ask("tools/list")), -32600);
         QCOMPARE(errorCode(ask("resources/list")), -32600);
+        // Too early, so nothing is announced: the next line belongs to the ping.
+        const QByteArray ready = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n";
+        server.write(ready);
+        QVERIFY(ask("ping").value("result").isObject());
         // Older, current and newer offers.
         QCOMPARE(version("2025-06-18").value("protocolVersion").toString(), QString("2025-06-18"));
         QCOMPARE(version("2024-11-05").value("protocolVersion").toString(), QString("2025-11-25"));
@@ -2406,12 +2411,18 @@ private slots:
         const QJsonObject hello = version("2025-11-25");
         QCOMPARE(hello.value("protocolVersion").toString(), QString("2025-11-25"));
         QCOMPARE(hello.value("serverInfo").toObject(),
-                 (QJsonObject{{"name", "chitra"}, {"version", CHITRA_VERSION}}));
+                 (QJsonObject{{"name", "chitra"}, {"version", chitra::buildVersion()}}));
+        const QJsonObject announces{{"listChanged", true}};
         QCOMPARE(hello.value("capabilities").toObject(),
-                 (QJsonObject{{"resources", QJsonObject()}, {"tools", QJsonObject()}}));
-        // A notification gets no answer: the next line belongs to the ping.
-        server.write("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
-                     "{\"jsonrpc\":\"2.0\",\"method\":\"no/such\"}\n\n");
+                 (QJsonObject{{"resources", announces}, {"tools", announces}}));
+        // Not before the client is ready, then once: a client that kept an older version's lists
+        // asks for them again (#499).
+        QVERIFY(ask("ping").value("result").isObject());
+        server.write(ready);
+        QCOMPARE(next(), (QJsonObject{{"jsonrpc", "2.0"}, {"method", "notifications/tools/list_changed"}}));
+        QCOMPARE(next(), (QJsonObject{{"jsonrpc", "2.0"}, {"method", "notifications/resources/list_changed"}}));
+        // No other notification gets an answer: the next line belongs to the ping.
+        server.write(ready + "{\"jsonrpc\":\"2.0\",\"method\":\"no/such\"}\n\n");
         QVERIFY(ask("ping").value("result").isObject());
 
         QStringList names;
