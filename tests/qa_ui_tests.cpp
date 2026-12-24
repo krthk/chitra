@@ -16654,6 +16654,17 @@ for line in sys.stdin:
             ui.window->setProperty("sidebarOpen", false);
         ui.window->resize(width, 700);
         QTRY_COMPARE(ui.root->width(), qreal(width));
+        // Down to where the field has no room: how wide that is depends on the font, and the QA
+        // runner's empty home folder has another one than a desktop.
+        if (language == "de" && width == 640) {
+            settle(ui.window);
+            while (named(ui.root, "searchBox")->width() >= 90) {
+                QVERIFY(width > 400);
+                ui.window->resize(width -= 20, 700);
+                QTRY_COMPARE(ui.root->width(), qreal(width));
+                settle(ui.window);
+            }
+        }
         SearchWorker worker(ui.dir.filePath("data"));
         worker.find({"2019-03-2"});
         const auto rect = [&](const char *name) {
@@ -16700,7 +16711,7 @@ for line in sys.stdin:
         settle(ui.window);
         const bool room = named(ui.root, "searchFieldLoader")->isVisible();
         QCOMPARE(room, resting >= 90);
-        if (language == "de" && width == 640)
+        if (language == "de" && width <= 640)
             QVERIFY(!room);
         QCOMPARE(button() == nullptr, room);
         if (!room) {
