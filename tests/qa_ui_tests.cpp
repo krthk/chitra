@@ -250,6 +250,12 @@ struct InputClock {
     }
 };
 
+// True once a WheelScroller has finished its wheel ease or touchpad coast. Wait for this, not
+// for the position to hold still: it also holds still while no frame runs.
+bool scrollStopped(const QObject *scroller) {
+    return !scroller->property("easing").toBool() && !scroller->property("coasting").toBool();
+}
+
 void wheel(QQuickWindow *window, QQuickItem *item, int delta) {
     QVERIFY2(item != nullptr, "Attempted to wheel null QQuickItem");
     settle(window);
@@ -9003,14 +9009,11 @@ for line in sys.stdin:
         QVERIFY(grid);
         QTRY_VERIFY(grid->property("count").toInt() > 50);
         InputClock clock;
-        QVERIFY(clock.drive(grid->findChild<QObject *>("gridWheelScroller")));
+        auto *scroller = grid->findChild<QObject *>("gridWheelScroller");
+        QVERIFY(clock.drive(scroller));
         auto y = [grid] { return grid->property("contentY").toReal(); };
         auto settle = [&] {
-            qreal last = -1e9;
-            for (int i = 0; i < 100 && qAbs(y() - last) > 0.01; ++i) {
-                last = y();
-                QTest::qWait(30);
-            }
+            QTRY_VERIFY_WITH_TIMEOUT(scrollStopped(scroller), 30000);
             clock.advance(300); // the next wheel event starts a new, separate spin
         };
 
@@ -9102,15 +9105,6 @@ for line in sys.stdin:
         settle(ui.window);
         const QPointF at = grid->mapToScene(QPointF(grid->width() / 2, grid->height() / 2));
         auto y = [grid] { return grid->property("contentY").toReal(); };
-        auto settled = [&] {
-            qreal last = -1e9;
-            for (int i = 0; i < 200 && qAbs(y() - last) > 0.01; ++i) {
-                last = y();
-                QTest::qWait(30);
-            }
-            return y();
-        };
-
         // A slow swipe of quarter-pixel steps: pixelDelta rounds those to 0, so only the
         // unrounded angleDelta moves the view. Too slow to coast even if the events bunch up.
         const qreal y0 = y();
@@ -9118,14 +9112,16 @@ for line in sys.stdin:
         const qreal slowEnd = y();
         QVERIFY2(qAbs((slowEnd - y0) - 15.0) <= 2.0,
                  qPrintable(QStringLiteral("20 quarter-pixel steps moved %1 px, expected 15").arg(slowEnd - y0)));
-        QCOMPARE(settled(), slowEnd);
+        QTRY_VERIFY_WITH_TIMEOUT(scrollStopped(scroller), 30000);
+        QCOMPARE(y(), slowEnd);
 
         // A fast flick keeps going after the fingers lift, then comes to rest.
         const qreal flickStart = y();
         touchpadScroll(ui.window, at, -180, 10, 8);
         const qreal atLift = y();
         QTRY_VERIFY2(y() > atLift + 1.0, "the view stopped dead when the fingers lifted");
-        const qreal flick = settled() - flickStart;
+        QTRY_VERIFY_WITH_TIMEOUT(scrollStopped(scroller), 30000);
+        const qreal flick = y() - flickStart;
         QVERIFY2(flick >= 3 * grid->height(),
                  qPrintable(QStringLiteral("a fast flick moved only %1 px (%2 px viewport)")
                                 .arg(flick).arg(grid->height())));
@@ -9147,7 +9143,8 @@ for line in sys.stdin:
         touchpadScroll(ui.window, at, -180, 10, 8);
         // Without the carry the two flicks differ only by a frame's rounding; with it the
         // second goes about a quarter further.
-        QVERIFY2(settled() - second > 1.1 * flick,
+        QTRY_VERIFY_WITH_TIMEOUT(scrollStopped(scroller), 30000);
+        QVERIFY2(y() - second > 1.1 * flick,
                  qPrintable(QStringLiteral("a repeated flick moved %1 px, a single one %2 px").arg(y() - second).arg(flick)));
 
         // Flicking back up stops exactly at the top, never past it.
@@ -9164,7 +9161,7 @@ for line in sys.stdin:
                                         .arg(grid->property("atYBeginning").toBool())));
             }
         }
-        settled();
+        QTRY_VERIFY_WITH_TIMEOUT(scrollStopped(scroller), 30000);
         QCOMPARE(y(), grid->property("originY").toReal());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
@@ -9404,15 +9401,6 @@ for line in sys.stdin:
         const auto maxY = [scroll] {
             return qMax<qreal>(0.0, scroll->property("contentHeight").toReal() - scroll->height());
         };
-        const auto settled = [&] {
-            qreal last = -1e9;
-            for (int i = 0; i < 200 && qAbs(y() - last) > 0.01; ++i) {
-                last = y();
-                QTest::qWait(30);
-            }
-            return y();
-        };
-
         // Send events directly over an album row inside userAlbumsList.
         const QPointF atAlbum = firstAlbum->mapToScene(QPointF(firstAlbum->width() / 2, firstAlbum->height() / 2));
 
@@ -9424,7 +9412,8 @@ for line in sys.stdin:
         QVERIFY2(qAbs((slowEnd - y0) - 15.0) <= 2.0,
                  qPrintable(QStringLiteral("sidebar 20 quarter-pixel steps moved %1 px, expected 15")
                                 .arg(slowEnd - y0)));
-        QCOMPARE(settled(), slowEnd);
+        QTRY_VERIFY_WITH_TIMEOUT(scrollStopped(scroller), 30000);
+        QCOMPARE(y(), slowEnd);
 
         // 2. Fast flick accelerates and keeps coasting after fingers lift, then settles.
         const qreal flickStart = y();
@@ -9433,7 +9422,8 @@ for line in sys.stdin:
         QVERIFY2(atLift - flickStart > 350.0,
                  qPrintable(QStringLiteral("sidebar fast flick moved only %1 px at lift").arg(atLift - flickStart)));
         QTRY_VERIFY2(y() > atLift + 1.0, "sidebar stopped dead when the fingers lifted");
-        const qreal flickEnd = settled();
+        QTRY_VERIFY_WITH_TIMEOUT(scrollStopped(scroller), 30000);
+        const qreal flickEnd = y();
         QVERIFY2(flickEnd <= maxY() + 0.5 && flickEnd >= 0.0,
                  qPrintable(QStringLiteral("sidebar settled out of bounds: %1 (max %2)").arg(flickEnd).arg(maxY())));
 
@@ -9479,7 +9469,7 @@ for line in sys.stdin:
         QVERIFY(!inViewport(targetAlbum, scroll));
         for (int i = 0; i < 6 && !inViewport(targetAlbum, scroll); ++i) {
             touchpadScroll(ui.window, atAlbum, -120, 8, 8);
-            settled();
+            QTRY_VERIFY_WITH_TIMEOUT(scrollStopped(scroller), 30000);
         }
         QVERIFY2(inViewport(targetAlbum, scroll), "scrolled album row never entered sidebar viewport");
         click(ui.window, targetAlbum);
