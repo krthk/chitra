@@ -42,9 +42,11 @@ def affects(path: str, profile: str) -> bool:
         return False
     if profile == "sanitizer":
         # Pure-Python test suites and packaging never run under ASan/UBSan.
-        # sync/src and share/index still feed instrumented C++ tests.
+        # bench/tests/bench_tests.cpp is a C++ suite, and sync/src + share/index
+        # feed instrumented C++ tests, so exclude only Python test files here.
         return not (
-            path.startswith(("sync/tests/", "bench/tests/", "packaging/"))
+            path.startswith(("sync/tests/", "packaging/"))
+            or (path.startswith("bench/tests/") and path.endswith(".py"))
             or re.fullmatch(r"tests/test_qa[^/]*\.py", path)
         )
     if profile.startswith("bench"):

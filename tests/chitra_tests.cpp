@@ -12556,6 +12556,19 @@ private slots:
         QCOMPARE(lines(hypr.filePath("calls")), 3);
     }
 
+    // #450: hyprctl spawning slowly under load (>500 ms) must not be killed by the hang guard
+    // and silently drop a configreloaded refresh.
+    void themeWaitsForSlowHyprctlReload() {
+        QTemporaryDir dir, hypr;
+        const QString command = hypr.filePath("slow-hyprctl");
+        QVERIFY(write(command, "#!/bin/bash\nsleep 0.7\ncat '" + hypr.path().toUtf8() + "/response.json'\n"));
+        QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        QVERIFY(write(hypr.filePath("response.json"), "{\"option\": \"decoration:rounding\", \"int\": 12}"));
+
+        Theme theme(dir.path(), nullptr, command);
+        QTRY_COMPARE_WITH_TIMEOUT(theme.radius(), 12, 8000);
+    }
+
     void themeReachesHyprlandOnceItListens() {
         QTemporaryDir dir, hypr;
         const QString command = fakeHyprctl(hypr.path());

@@ -64,6 +64,14 @@ class ScopeTests(unittest.TestCase):
             self.commit()
             self.assertEqual(self.skipped(), ["sanitizer", "bench-runtime", "bench-static"], name)
             self.git("reset", "-q", "--hard", "master")
+        # bench/tests/ has both Python unit tests and C++ chitra_bench_tests: only .py skips sanitizer.
+        self.write("bench/tests/test_benchlib.py", "new")
+        self.commit()
+        self.assertEqual(self.skipped(), ["sanitizer"])
+        self.git("reset", "-q", "--hard", "master")
+        self.write("bench/tests/bench_tests.cpp", "new")
+        self.commit()
+        self.assertEqual(self.skipped(), [])
 
     def test_anything_else_runs_every_job(self):
         for name in ("src/main.cpp", "share/migrations/001.sql", "bench/noise.json",

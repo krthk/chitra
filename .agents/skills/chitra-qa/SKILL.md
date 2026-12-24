@@ -90,7 +90,7 @@ content/link review instead of application tests.
 ## Release and deeper checks
 
 Run `./bin/qa release` for the full theme/language/RTL matrix, 25k-item uneven-date
-scale fixture, and generated `release-checklist.md` completion record, then follow
+scale fixture, and `scorecard.md`, then follow
 [release checks](checklists/release.md). Run `./bin/qa desktop` on a live Wayland
 session to verify hardware GPU rendering and native Wayland UI/smoke behavior on
 an isolated synthetic catalog. Run `./bin/qa sanitizer` for C++ ownership,

@@ -261,6 +261,7 @@ else:
         # runner and the last three never reported: 355 s had gone when the tenth started.
         self.assertEqual(qa.step_timeout("tests", qa.suite_timeout("pr")), 720)
         self.assertEqual(qa.step_timeout("build", 180), 600)
+        self.assertGreaterEqual(qa.step_timeout("build", qa.suite_timeout("sanitizer")), 900)
         self.assertEqual(qa.step_timeout("bench", 180), 1500)
         self.assertEqual(qa.step_timeout("desktop-ui-tests", 180), 360)
         self.assertEqual(qa.step_timeout("install", 180), 180)
@@ -278,7 +279,9 @@ else:
     def test_unexpected_skips_fail_in_pinned_environment_and_on_unreadable_xml(self):
         reports = self.root / "reports"
         reports.mkdir()
-        (reports / "ui__part0.xml").write_text(
+        for name in (*qa.REQUIRED_QT_REPORTS, "chitra_ui_tests__part0.xml", "chitra_ui_tests_hidpi.xml"):
+            (reports / name).write_text('<testsuite><testcase name="okTest"/></testsuite>')
+        (reports / "chitra_ui_tests__part0.xml").write_text(
             '<testsuite><testcase name="largeLibraryScrubberScale"><skipped message="minimal"/></testcase>'
             '<testcase name="okTest"/></testsuite>'
         )
@@ -289,27 +292,41 @@ else:
         qa.check_unexpected_skips(report, artifacts, reports)
         self.assertEqual(report["steps"][-1]["status"], "PASS")
 
-        # An unexpected skip fails in pinned environments.
-        (reports / "core.xml").write_text(
-            '<testsuite><testcase name="dbusTest"><skipped message="no session bus"/></testcase></testsuite>'
+        # A partial skip in a data-driven test (one row passes, one row skips) must still fail.
+        (reports / "chitra_tests.xml").write_text(
+            '<testsuite><testcase name="localeTest(en)"/>'
+            '<testcase name="localeTest(ar)"><skipped message="missing locale"/></testcase></testsuite>'
         )
-        artifacts_bad = self.root / "out-bad"
-        artifacts_bad.mkdir()
-        report_bad = {"profile": "pr", "environment": {"pinned": True},
-                      "steps": [{"name": "tests", "status": "PASS", "log": "tests.log"}]}
-        qa.check_unexpected_skips(report_bad, artifacts_bad, reports)
-        self.assertEqual(report_bad["steps"][-1]["status"], "FAIL")
-        self.assertIn("unexpected QSKIP in core::dbusTest", (artifacts_bad / "skips.log").read_text())
+        artifacts_partial = self.root / "out-partial"
+        artifacts_partial.mkdir()
+        report_partial = {"profile": "pr", "environment": {"pinned": True},
+                          "steps": [{"name": "tests", "status": "PASS", "log": "tests.log"}]}
+        qa.check_unexpected_skips(report_partial, artifacts_partial, reports)
+        self.assertEqual(report_partial["steps"][-1]["status"], "FAIL")
+        self.assertIn("unexpected QSKIP in chitra_tests::localeTest(ar)",
+                      (artifacts_partial / "skips.log").read_text())
+
+        # A missing required suite report (e.g. chitra_single_instance_tests) fails in pinned CI.
+        (reports / "chitra_tests.xml").write_text('<testsuite><testcase name="okTest"/></testsuite>')
+        (reports / "chitra_single_instance_tests.xml").unlink()
+        artifacts_missing = self.root / "out-missing"
+        artifacts_missing.mkdir()
+        report_missing = {"profile": "pr", "environment": {"pinned": True},
+                          "steps": [{"name": "tests", "status": "PASS", "log": "tests.log"}]}
+        qa.check_unexpected_skips(report_missing, artifacts_missing, reports)
+        self.assertEqual(report_missing["steps"][-1]["status"], "FAIL")
+        self.assertIn("missing JUnit report chitra_single_instance_tests.xml",
+                      (artifacts_missing / "skips.log").read_text())
 
         # Unreadable XML (crashed suite) fails even on an unpinned host.
-        (reports / "core.xml").write_text("<testsuite><testcase name=")
+        (reports / "chitra_tests.xml").write_text("<testsuite><testcase name=")
         artifacts_crash = self.root / "out-crash"
         artifacts_crash.mkdir()
         report_crash = {"profile": "pr", "environment": {"pinned": False},
                         "steps": [{"name": "tests", "status": "PASS", "log": "tests.log"}]}
         qa.check_unexpected_skips(report_crash, artifacts_crash, reports)
         self.assertEqual(report_crash["steps"][-1]["status"], "FAIL")
-        self.assertIn("unreadable JUnit report core.xml", (artifacts_crash / "skips.log").read_text())
+        self.assertIn("unreadable JUnit report chitra_tests.xml", (artifacts_crash / "skips.log").read_text())
 
     def test_linter_tool_failure_cannot_be_hidden_by_allowed_warning(self):
         tool = self.root / "qmllint"
@@ -371,6 +388,24 @@ class TempRepoTestCase(unittest.TestCase):
 
 class BenchBaseTests(TempRepoTestCase):
     """scripts/qa_bench_base.py: which commit the bench compares with, and its context."""
+
+    def test_working_tree_state_detects_edits_to_already_dirty_and_untracked_files(self):
+        tracked = self.repo / "src.txt"
+        tracked.write_text("v1\n")
+        self.git("add", "src.txt")
+        self.commit("initial", "2026-01-01T00:00:00")
+        tracked.write_text("dirty-1\n")
+        untracked = self.repo / "scratch.txt"
+        untracked.write_text("u1\n")
+        status1, digest1 = qa.working_tree_state(self.repo)
+        tracked.write_text("dirty-2\n")
+        status2, digest2 = qa.working_tree_state(self.repo)
+        self.assertEqual(status1, status2)
+        self.assertNotEqual(digest1, digest2)
+        untracked.write_text("u2\n")
+        status3, digest3 = qa.working_tree_state(self.repo)
+        self.assertEqual(status2, status3)
+        self.assertNotEqual(digest2, digest3)
 
     def test_pr_base_is_the_merge_base_with_master(self):
         base = self.commit("one", "2026-01-01T00:00:00")

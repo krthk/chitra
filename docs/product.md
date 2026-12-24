@@ -173,7 +173,7 @@ is investigation, documentation, maintenance, QA infrastructure or an owner
 decision. Keep existing labels for compatibility; no custom Types. Priority
 semantics are Q32.
 
-**QA timing authority (#84).** ✅ **Decided (2026-12-10):** Use hosted CI with timing gates supported by calibration evidence. Structural and memory comparisons gate PRs on the same runner; timing metrics gate only where repeated measurements support useful sensitivity. Other timings remain explicit reports. Defer dedicated performance hardware until evidence shows a need. `bin/qa ci` is optional.
+**QA timing authority (#84).** ✅ **Decided (2026-12-10):** Use hosted CI with timing gates supported by calibration evidence. Structural and memory comparisons gate PRs on the same runner; timing metrics gate only where repeated measurements support useful sensitivity. Other timings remain explicit reports. Defer dedicated performance hardware until evidence shows a need.
 
 **CI on a public repository.** ✅ **Decided (2026-12-13):** Hosted runners are free now, so all four jobs run on every PR push and every `master` push, and a ruleset requires them before a merge. A PR doesn't have to be up to date with `master` to land; if `master` goes red, it gets fixed or reverted first. `release` and `sync-scale` run nightly. The local container gate is no longer required; `bin/test` is, before pushing. No self-hosted runners.
 

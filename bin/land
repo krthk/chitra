@@ -15,6 +15,9 @@ if [[ ${#merge_args[@]} -eq 0 ]]; then
     merge_args=(--squash)
 fi
 
+# Always operate on the repository containing this script, even when invoked from elsewhere.
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
 read -r state is_draft head title < <(
     gh pr view "$pr" --json state,isDraft,headRefOid,title \
         --jq '[.state, (.isDraft | tostring), .headRefOid, .title] | @tsv'

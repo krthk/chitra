@@ -374,6 +374,13 @@ class GateTests(unittest.TestCase):
         self.assertTrue(res["failed"])
         self.assertEqual(status(res, "startup_modules.qt"), "fail")
 
+        # bin/bench normalizes an absent startup_modules probe to {'qt': [], 'system': []}.
+        empty_mods = doc({"rss_steady_mb": ([150.0], [150.0])}, parts=["runtime"])
+        empty_mods["startup_modules"] = {"base": {"qt": [], "system": []}, "head": {"qt": [], "system": []}}
+        res_empty = benchlib.compare(empty_mods, require_all=True)
+        self.assertTrue(res_empty["failed"])
+        self.assertEqual(status(res_empty, "startup_modules.qt"), "fail")
+
     def test_sanity_checks(self):
         ok = {"mode": "full", "assets": 10, "albums": {"albums": 3}, "watchdog": {"enabled": False}}
         self.assertEqual(benchlib.sanity_failures([ok], 10), [])

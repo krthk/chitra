@@ -554,7 +554,9 @@ def compare(doc: dict[str, Any], noise: dict[str, Any] | None = None,
     # optional subsystem leaking into startup (past the fail threshold); new system
     # libraries only inform, since they follow how the host's packages are built.
     mods = doc.get("startup_modules") or {}
-    if "runtime" in parts and mods.get("base") and mods.get("head"):
+    base_qt = (mods.get("base") or {}).get("qt") or []
+    head_qt = (mods.get("head") or {}).get("qt") or []
+    if "runtime" in parts and base_qt and head_qt:
         for group in ("qt", "system"):
             base_set = set(mods["base"].get(group, [])) - UNSTABLE_MODULES
             head_set = set(mods["head"].get(group, [])) - UNSTABLE_MODULES

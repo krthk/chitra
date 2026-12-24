@@ -202,7 +202,8 @@ find_program(DBUS_RUN_SESSION dbus-run-session)
 if(DBUS_RUN_SESSION)
   add_test(NAME chitra_single_instance_tests
     COMMAND "${DBUS_RUN_SESSION}" --config-file "${CMAKE_SOURCE_DIR}/tests/session-bus.conf"
-            -- $<TARGET_FILE:chitra_single_instance_tests>)
+            -- $<TARGET_FILE:chitra_single_instance_tests>
+            -o -,txt -o "${CHITRA_TEST_REPORTS}/chitra_single_instance_tests.xml,junitxml")
 else()
   chitra_qt_test(chitra_single_instance_tests)
 endif()

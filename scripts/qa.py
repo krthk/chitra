@@ -33,6 +33,15 @@ EXPECTED_SKIPS = {
     "release": frozenset(),
 }
 
+# Qt JUnit reports every test profile must produce so a missing bus or broken registration
+# cannot silently omit a suite from the unexpected-skip check.
+REQUIRED_QT_REPORTS = frozenset({
+    "chitra_tests.xml",
+    "chitra_migration_tests.xml",
+    "chitra_single_instance_tests.xml",
+    "chitra_bench_tests.xml",
+})
+
 
 CONTAINER_FLAG = "CHITRA_QA_IN_CONTAINER"
 
@@ -91,7 +100,8 @@ def step_timeout(name: str, suite_limit: int) -> int:
         return 1500  # the upload probe stops itself after 15 minutes to clean up; a kill would skip that
     if name == "tests":
         return 4 * suite_limit
-    return {"build": 600, "desktop-ui-tests": 2 * suite_limit}.get(name, 180)
+    # Cold ASan/UBSan -O1 builds on 4-vCPU runners can take ~10-12 min when ccache is cold.
+    return {"build": max(600, 3 * suite_limit), "desktop-ui-tests": 2 * suite_limit}.get(name, 180)
 
 
 def ctest_parallelism(cpus: int) -> int:
@@ -233,18 +243,59 @@ def failure_digest(log_text: str, marker_lines: int = 30, tail_lines: int = 40) 
     return "\n".join(parts)
 
 
-def check_unexpected_skips(report: dict, artifacts: Path, test_reports: Path) -> None:
-    """Copy Qt JUnit reports into evidence and fail on unreadable reports or unexpected QSKIPs
-    in the pinned CI environment (so missing libs, D-Bus, or /dev/shm cannot silently pass)."""
+def working_tree_state(root: Path) -> tuple[str, str]:
+    """Return (porcelain_status, content_digest) so QA detects edits to already-dirty
+    or untracked files during a run, not just newly modified paths."""
+    raw = subprocess.check_output(["git", "status", "--porcelain", "-uall", "-z"], cwd=root)
+    digest = hashlib.sha256(raw)
+    tokens = raw.split(b"\0")
+    i = 0
+    while i < len(tokens):
+        entry = tokens[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        code, rel = entry[:2], entry[3:]
+        if b"R" in code or b"C" in code:
+            i += 1  # rename/copy adds an extra source-path token
+        path = root / os.fsdecode(rel)
+        digest.update(rel + b"\0")
+        if path.is_symlink():
+            digest.update(b"L" + os.fsencode(os.readlink(path)) + b"\0")
+        elif path.is_file():
+            digest.update(b"F" + hashlib.sha256(path.read_bytes()).digest())
+        else:
+            digest.update(b"M\0")
+    porcelain = subprocess.check_output(["git", "status", "--porcelain"], cwd=root, text=True).strip()
+    return porcelain, digest.hexdigest()
+
+
+def check_unexpected_skips(report: dict, artifacts: Path, test_reports: Path,
+                           expected_reports: frozenset[str] | None = None) -> None:
+    """Copy Qt JUnit reports into evidence and fail on missing/unreadable reports or unexpected
+    QSKIPs in the pinned CI environment (so missing libs, D-Bus, or /dev/shm cannot silently pass)."""
     ran = {step["name"]: step["status"] for step in report["steps"]}
-    if "tests" not in ran or not any(test_reports.glob("*.xml")):
+    if "tests" not in ran:
+        return
+    xml_paths = sorted(test_reports.glob("*.xml"))
+    enforce_skips = bool((report.get("environment") or {}).get("pinned")) and report["profile"] in EXPECTED_SKIPS
+    if not xml_paths and not enforce_skips:
         return
     kept = artifacts / "test-reports"
     kept.mkdir(exist_ok=True)
     problems = []
     allowed = EXPECTED_SKIPS.get(report["profile"], frozenset())
-    enforce_skips = bool((report.get("environment") or {}).get("pinned")) and report["profile"] in EXPECTED_SKIPS
-    for xml_path in sorted(test_reports.glob("*.xml")):
+    if enforce_skips and ran["tests"] == "PASS":
+        required = REQUIRED_QT_REPORTS if expected_reports is None else expected_reports
+        seen_names = {p.name for p in xml_paths}
+        for missing in sorted(required - seen_names):
+            problems.append(f"missing JUnit report {missing}")
+        if expected_reports is None:
+            if not any(name.startswith("chitra_ui_tests") for name in seen_names):
+                problems.append("missing JUnit report for chitra_ui_tests")
+            if report["profile"] != "sanitizer" and "chitra_ui_tests_hidpi.xml" not in seen_names:
+                problems.append("missing JUnit report chitra_ui_tests_hidpi.xml")
+    for xml_path in xml_paths:
         shutil.copyfile(xml_path, kept / xml_path.name)
         try:
             cases = list(ET.parse(xml_path).getroot().iter("testcase"))
@@ -253,19 +304,13 @@ def check_unexpected_skips(report: dict, artifacts: Path, test_reports: Path) ->
             continue
         if not enforce_skips:
             continue
-        by_fn: dict[str, list[str]] = {}
         for case in cases:
-            fn = case.get("name", "").split("(", 1)[0]
-            if case.find("failure") is not None or case.find("error") is not None:
-                verdict = "fail"
-            elif case.find("skipped") is not None:
-                verdict = "skip"
-            else:
-                verdict = "pass"
-            by_fn.setdefault(fn, []).append(verdict)
-        for fn, verdicts in sorted(by_fn.items()):
-            if all(v == "skip" for v in verdicts) and fn not in allowed:
-                problems.append(f"unexpected QSKIP in {xml_path.stem}::{fn}")
+            if case.find("skipped") is None:
+                continue
+            raw_name = case.get("name", "")
+            fn = raw_name.split("(", 1)[0]
+            if fn not in allowed:
+                problems.append(f"unexpected QSKIP in {xml_path.stem}::{raw_name}")
     if problems or enforce_skips:
         log = artifacts / "skips.log"
         log.write_text("\n".join(problems) + "\n" if problems else "No unexpected QSKIPs.\n")
@@ -371,7 +416,7 @@ def main():
     artifacts.mkdir(parents=True, exist_ok=False)
     os.chmod(artifacts, 0o700)
     git = lambda *a: subprocess.check_output(["git", *a], cwd=root, text=True).strip()
-    status = git("status", "--porcelain")
+    status, start_tree_digest = working_tree_state(root)
     report = {"profile": args.profile, "commit": git("rev-parse", "HEAD"),
               "dirty": bool(status), "started_utc": stamp, "steps": [],
               "environment": environment_identity()}
@@ -547,8 +592,11 @@ def main():
                 failed = result["status"] != "PASS"
             check_unexpected_skips(report, artifacts, test_reports)
         finally:
-            end_status = git("status", "--porcelain")
-            report["tree_changed_during_run"] = end_status != status or git("rev-parse", "HEAD") != report["commit"]
+            end_status, end_tree_digest = working_tree_state(root)
+            report["tree_changed_during_run"] = (
+                end_status != status or end_tree_digest != start_tree_digest
+                or git("rev-parse", "HEAD") != report["commit"]
+            )
             if report["tree_changed_during_run"]:
                 report["steps"].append({"name": "source-stability", "status": "FAIL", "log": "working-tree.txt"})
             write_report(artifacts, report)

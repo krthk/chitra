@@ -14,6 +14,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 concurrency:
   group: nightly-${{ github.event.pull_request.number || github.ref }}
@@ -44,17 +45,86 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [release, sync-scale, bench-runtime, bench-static]
+        check: [release, sync-scale]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container: archlinux:base
     defaults:
       run:
         shell: bash
-    env:
-      IS_BENCH: ${{ startsWith(matrix.check, 'bench') }}
     steps:
       # The same setup as test.yml, which explains the two checkouts.
+      - name: Fetch CI environment definition
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore pinned packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/pacman/pkg
+          key: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}
+          restore-keys: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+
+      - name: Install pinned Arch snapshot
+        run: ci/setup-arch.sh && echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Release builds the same Release tree as `pr`, so it reads that cache.
+      - name: Restore compiler cache
+        if: matrix.check == 'release'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ccache
+          key: ccache-master-release-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
+          restore-keys: ccache-master-release-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+
+      - name: Create non-root test user
+        run: |
+          useradd -m tester
+          mkdir -p build/ccache build/qa
+          chown -R tester .
+
+      - name: Sync chitra-sync Python sidecar environment
+        run: su tester -c 'cd sync && uv sync --frozen --no-editable'
+
+      - name: Run release QA profile
+        if: matrix.check == 'release'
+        run: su tester -c './bin/qa release'
+
+      - name: Run 300k sync harness
+        if: matrix.check == 'sync-scale'
+        run: su tester -c './bin/sync-scale --json build/qa/sync-scale.json'
+
+      - name: Preserve QA evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-${{ matrix.check }}-${{ github.sha }}
+          path: build/qa/
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Separate from release/sync-scale so a failure there does not suppress drift reporting.
+  nightly-bench:
+    name: Nightly (${{ matrix.check }}, Arch Linux)
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [bench-runtime, bench-static]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: archlinux:base
+    defaults:
+      run:
+        shell: bash
+    steps:
       - name: Fetch CI environment definition
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,9 +149,7 @@ jobs:
       - name: Trust the checkout for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      # Release and bench all build the same Release tree as `pr`, so they read that cache.
       - name: Restore compiler cache
-        if: matrix.check != 'sync-scale'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache
@@ -90,7 +158,6 @@ jobs:
 
       - name: Choose the bench anchor
         id: base
-        if: env.IS_BENCH == 'true'
         run: |
           read -r sha mode reason < <(python3 scripts/qa_bench_base.py resolve)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -98,7 +165,8 @@ jobs:
           echo "Bench base: $sha, mode $mode ($reason)"
 
       - name: Read bench context
-        if: env.IS_BENCH == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           mkdir -p build
           python3 scripts/qa_bench_base.py context --base "${{ steps.base.outputs.sha }}" --out build/bench-context.json
@@ -109,20 +177,7 @@ jobs:
           mkdir -p build/ccache build/qa
           chown -R tester .
 
-      - name: Sync chitra-sync Python sidecar environment
-        if: env.IS_BENCH != 'true'
-        run: su tester -c 'cd sync && uv sync --frozen --no-editable'
-
-      - name: Run release QA profile
-        if: matrix.check == 'release'
-        run: su tester -c './bin/qa release'
-
-      - name: Run 300k sync harness
-        if: matrix.check == 'sync-scale'
-        run: su tester -c './bin/sync-scale --json build/qa/sync-scale.json'
-
       - name: Run bench drift check
-        if: env.IS_BENCH == 'true'
         env:
           CHITRA_BENCH_BASE: ${{ steps.base.outputs.sha }}
           CHITRA_BENCH_MODE: ${{ steps.base.outputs.mode }}
@@ -142,8 +197,8 @@ jobs:
   # open or update the perf-debt issue listing Perf-Accepted reasons since the anchor.
   perf-drift:
     name: Perf drift since the anchor
-    needs: nightly
-    if: github.event_name != 'pull_request' && needs.nightly.result == 'success'
+    needs: nightly-bench
+    if: github.event_name != 'pull_request' && needs.nightly-bench.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
