@@ -94,6 +94,7 @@ class CloudKitHosts:
         self.on_lookup = lambda: None  # e.g. an album create lands while a lookup is in flight
         # serverErrorCodes for the next requests that write this record (by name), then it is taken.
         self.record_errors: dict[str, list[str]] = {}
+        self.left_out_of_answers: set[str] = set()  # record names records/modify stores and doesn't answer for
         self.modify_answers: list[tuple[int, dict[str, Any]]] = []  # for the next modifies, instead of taking them
         self.assets: dict[str, dict[str, Any]] = {}  # CPLAsset records, by name
         self.lookup_errors: list[str] = []  # serverErrorCodes for the records of the next lookups
@@ -174,7 +175,8 @@ class CloudKitHosts:
                     self.after_asset_change()
                     if self.asset_reply_omits_fields:
                         record = {**record, "fields": {}}
-                records.append(record)
+                if record["recordName"] not in self.left_out_of_answers:
+                    records.append(record)
             reply = {"records": records}
         elif endpoint == "changes/zone":
             reply = {"zones": [{"zoneID": z["zoneID"], "syncToken": "tok-next", "moreComing": False,

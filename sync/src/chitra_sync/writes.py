@@ -143,8 +143,9 @@ def update_assets(library: Any, asset_ids: list[str], field_name: str, value: in
     every request: what is known survives a later one that raises.
 
     Each write carries the change tag of a lookup made just before. A photo that changed in
-    between is looked up and sent once more; one turned down as busy is sent again. Any other
-    failure of a whole request raises and is never sent again: iCloud may have taken it.
+    between is looked up and sent once more; one turned down as busy is sent again. Neither is,
+    once a photo is ``NOT_ACKNOWLEDGED``: they get that code too. Any other failure of a whole
+    request raises and is never sent again: iCloud may have taken it.
     """
     client = library._client
     zone = CKZoneIDReq(**library.zone_id)
@@ -182,6 +183,11 @@ def update_assets(library: Any, asset_ids: list[str], field_name: str, value: in
             if confirmed := [i for i in unsaid if stored[i] == value]:
                 on_done(confirmed)
         failed.update({i: NOT_ACKNOWLEDGED for i, saved in stored.items() if saved != value})
+        if tags and NOT_ACKNOWLEDGED in failed.values():
+            # An answer that doesn't settle every photo ends the run: nothing more is sent, the
+            # ones only turned down for now included.
+            failed.update(dict.fromkeys(tags, NOT_ACKNOWLEDGED))
+            return failed
         if delay is not None:
             time.sleep(delay)
 

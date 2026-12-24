@@ -148,8 +148,8 @@ is sent again after 0.5, 1 and 2 s. So is an atomic batch whose records all fail
 `ATOMIC_ERROR`, with no record at fault, as an album change can right after an upload. No 409 or 5xx counts as a refused session, although pyicloud words
 every 409 and 500 as "Authentication required"; either one to a sync's changes request is reported as a
 network error and keeps the sync token. A photo iCloud turned down is `refused`. One whose answer
-is missing is `not_confirmed`, and ends the command after that batch: iCloud may have stored it, so
-it is never sent again, and the photos not sent yet are `not_confirmed` too. The catalog is updated
+is missing is `not_confirmed`, and ends the command with that request: iCloud may have stored it, so
+it is never sent again, and the photos not sent yet, or due to be sent again, are `not_confirmed` too. The catalog is updated
 only for the photos iCloud acknowledged. Confirmed writes override stale records already fetched by an
 in-flight sync; the next sync reads authoritative server state again. `delete_asset` never sets
 `isExpunged` and never removes local cached files (recovery stays in iCloud Recently Deleted until

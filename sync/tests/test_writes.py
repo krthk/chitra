@@ -552,6 +552,22 @@ class BatchWritesTests(unittest.TestCase):
         self.assertEqual({f["asset_id"]: f["code"] for f in result["failed"]}, {"VANISHED": "unavailable"})
         self.assertEqual([set(batch) for batch in self.sent()], [{"GOOD", "VANISHED"}])
 
+    def an_answer_leaves_a_photo_out_while_another_is(self, error):
+        ids = self.photos("GOOD", "SILENT", "LATER")
+        self.hosts.left_out_of_answers = {"SILENT"}
+        self.hosts.record_errors = {"LATER": [error]}
+        result = self.write(ids)
+        self.assertEqual(result["done"], ["GOOD"])
+        self.assertEqual({f["asset_id"]: f["code"] for f in result["failed"]},
+                         {"SILENT": "not_confirmed", "LATER": "not_confirmed"})
+        self.assertEqual([set(batch) for batch in self.sent()], [{"GOOD", "SILENT", "LATER"}])
+
+    def test_an_answer_that_leaves_a_photo_out_ends_the_run_for_a_busy_one_too(self):
+        self.an_answer_leaves_a_photo_out_while_another_is("ZONE_BUSY")
+
+    def test_an_answer_that_leaves_a_photo_out_ends_the_run_for_a_changed_one_too(self):
+        self.an_answer_leaves_a_photo_out_while_another_is("CONFLICT")
+
     def test_a_failure_partway_sends_nothing_again_and_says_what_was_stored(self):
         ids = self.photos(*(f"P{n:03}" for n in range(300)))
         partial = {"records": [{"recordName": n, "recordType": "CPLAsset", "recordChangeTag": "t",
