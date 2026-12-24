@@ -8,7 +8,7 @@ import threading
 from typing import Any, Iterable, TextIO
 
 _EMAIL_RE = re.compile(r"([A-Za-z0-9._%+-])([A-Za-z0-9._%+-]*)(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})")
-_ICLOUD_CDN_RE = re.compile(r"(https?://[A-Za-z0-9.-]*icloud-content\.com)/[^\s\"']+")
+_ICLOUD_CDN_RE = re.compile(r"(https?://[A-Za-z0-9.-]*icloud-content\.com(?:\.cn)?)/[^\s\"']+")
 _URL_QUERY_RE = re.compile(r"(https?://[^\s?#]+)\?[^\s\"']+")
 
 _SECRET_KEY_NAMES = (
