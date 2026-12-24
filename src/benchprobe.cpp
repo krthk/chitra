@@ -710,7 +710,7 @@ private:
         // previous one decoded; the start row is reached first, untimed.
         const double frac = (sample % 2 == 0 ? 0.1 : 0.55) + 0.05 * (sample / 2);
         const int row = qBound(0, int(frac * maxRow), maxRow - 1);
-        QMetaObject::invokeMethod(m_grid, "positionViewAtIndex", Q_ARG(int, row), Q_ARG(int, 1 /* Beginning */));
+        QMetaObject::invokeMethod(m_grid, "positionViewAtIndex", Q_ARG(int, row), Q_ARG(int, 1 /* Center */));
         m_backend->releaseMemory();
         auto step = std::make_shared<std::function<void(int)>>();
         *step = [this, step, sample](int left) {
@@ -978,7 +978,7 @@ private:
             }
         }
         m_backend->releaseMemory();
-        QMetaObject::invokeMethod(m_grid, "positionViewAtIndex", Q_ARG(int, first), Q_ARG(int, 1 /* Beginning */));
+        QMetaObject::invokeMethod(m_grid, "positionViewAtIndex", Q_ARG(int, first), Q_ARG(int, 0 /* Beginning */));
         QTimer::singleShot(1000, this, [this, arriving, db, sample] {
             const QString root = m_backend->cacheManager()->cacheRoot();
             for (const Arrived &a : std::as_const(*arriving)) // the sidecar's part, before it says so
