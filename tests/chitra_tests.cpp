@@ -2984,6 +2984,8 @@ private slots:
         QCOMPARE(limit({}, "2"), QString("2 MiB"));
         QCOMPARE(limit({"--max-read-mb", "1"}, "2"), QString("1 MiB"));
         QCOMPARE(limit({"--max-read-mb", "7.5"}), QString("7.5 MiB"));
+        QCOMPARE(limit({"--max-read-mb", "7.4"}), QString("7.4 MiB"));
+        QCOMPARE(limit({"--max-read-mb", "1.999999"}), QString("1.999999 MiB")); // never rounded up
         for (const char *bad : {"abc", "0", "51", "nan", "inf"}) {
             QCOMPARE(limit({}, bad), QString("50 MiB"));
             QVERIFY2(errors.contains("CHITRA_MCP_MAX_READ_MB") && errors.contains("from 1 to 50"), errors.constData());

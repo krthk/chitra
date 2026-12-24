@@ -55,6 +55,7 @@ constexpr qint64 kMaxInlineBytes = 1024 * 1024; // none larger than this: a thum
 constexpr qint64 kMaxReadBytes = 50 * 1024 * 1024;
 // Lowered by --max-read-mb or CHITRA_MCP_MAX_READ_MB, for clients that accept less.
 qint64 maxReadBytes = kMaxReadBytes;
+double maxReadMib = kMaxReadBytes / (1024 * 1024); // the same, as it was given: what an agent is told
 
 enum ErrorCode { ParseError = -32700, InvalidRequest = -32600, MethodNotFound = -32601, InvalidParams = -32602,
                  InternalError = -32603, ResourceNotFound = -32002 };
@@ -189,7 +190,8 @@ constexpr Param kProposeAlbum[] = {
 };
 constexpr Param kShow[] = {{"id", Type::String, "Id from search.", nullptr, 0, 0, true, true}};
 
-QString maxReadText() { return QString::number(maxReadBytes / (1024.0 * 1024.0)) + QLatin1String(" MiB"); }
+// Every digit that was given: rounded, 1.999999 would read "2 MiB", more than is sent.
+QString maxReadText() { return QString::number(maxReadMib, 'g', 15) + QLatin1String(" MiB"); }
 
 // A description with the limit in force in place of "{max_read}".
 QString describe(const QString &description) {
@@ -203,6 +205,7 @@ bool setMaxRead(const QString &mib) {
     if (!ok || !(value >= 1 && value <= kMaxReadBytes / (1024 * 1024))) // (false for NaN too)
         return false;
     maxReadBytes = qint64(value * 1024 * 1024);
+    maxReadMib = value;
     return true;
 }
 
