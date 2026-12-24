@@ -19,6 +19,8 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Application.layoutDirection === Qt.RightToLeft
+    // These media types hold no videos; all other views can.
+    readonly property bool photosOnly: ["live", "portrait", "panoramas", "bursts", "screenshots", "animated"].includes(backend.activeView)
     // Wait for the saved session check and in-flight auth before offering credentials again.
     readonly property bool signInAvailable: backend.authState !== "resuming"
                                            && backend.authState !== "signing_in"
@@ -1739,8 +1741,6 @@ ApplicationWindow {
                                 Label {
                                     id: photoCountLabel
                                     objectName: "photoCountLabel"
-                                    // These media types hold no videos; all other views can.
-                                    readonly property bool photosOnly: ["live", "portrait", "panoramas", "bursts", "screenshots", "animated"].includes(backend.activeView)
                                     visible: !win.selecting && !barRow.typingInNarrow && !win.inPeople
                                              && (!win.inSearch || (backend.search.problem === "" && !backend.search.outdated))
                                     text: {
@@ -1748,7 +1748,7 @@ ApplicationWindow {
                                         // More photos scored as matches than are shown: say that these are the best.
                                         if (win.inSearch && backend.search.capped)
                                             return qsTr("Best %Ln matches", "", backend.totalCount)
-                                        return photosOnly
+                                        return win.photosOnly
                                             ? qsTr("%Ln photos", "", backend.totalCount)
                                             : qsTr("%Ln items", "", backend.totalCount)
                                     }
@@ -3769,6 +3769,7 @@ ApplicationWindow {
                                     v.monthSummaries = Qt.binding(() => backend.monthSummaries)
                                     v.themeObj = Qt.binding(() => theme)
                                     v.languageKey = Qt.binding(() => translator.language)
+                                    v.photosOnly = Qt.binding(() => win.photosOnly)
                                     v.backendRef = Qt.binding(() => backend)
                                     v.openYearRequested.connect(function(year) {
                                         backend.recordNavigation()
@@ -3961,6 +3962,7 @@ ApplicationWindow {
                                 rightToLeft: win.rightToLeft
                                 themeObj: theme
                                 languageKey: translator.language
+                                photosOnly: win.photosOnly
 
                                 onJumpToYearMonthRequested: function(year, month, label) {
                                     // One history step per press or click, not per month dragged across.

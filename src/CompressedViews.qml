@@ -14,6 +14,7 @@ Item {
     property var monthSummaries: []
     property var themeObj: null
     property string languageKey: "en"
+    property bool photosOnly: false
     property var backendRef: null
 
     readonly property color bgColor: themeObj ? themeObj.background : "#1e1e2e"
@@ -617,9 +618,11 @@ Item {
                                 }
 
                                 Label {
+                                    objectName: "yearCardCount"
                                     text: {
                                         const _lang = root.languageKey
-                                        return qsTr("%Ln photos", "", Number(yearCard.modelData.count || 0))
+                                        return root.photosOnly ? qsTr("%Ln photos", "", Number(yearCard.modelData.count || 0))
+                                                               : qsTr("%Ln items", "", Number(yearCard.modelData.count || 0))
                                     }
                                     font.pixelSize: 12
                                     color: "#D8FFFFFF"
@@ -758,9 +761,11 @@ Item {
                 }
 
                 Label {
+                    objectName: "monthRowCount_" + monthRowDel.modelData.yearLabel
                     text: {
                         const _lang = root.languageKey
-                        return qsTr("%Ln photos", "", Number(monthRowDel.modelData.count || 0))
+                        return root.photosOnly ? qsTr("%Ln photos", "", Number(monthRowDel.modelData.count || 0))
+                                               : qsTr("%Ln items", "", Number(monthRowDel.modelData.count || 0))
                     }
                     font.pixelSize: 12
                     color: root.mutedColor
@@ -846,9 +851,11 @@ Item {
                                 }
 
                                 Label {
+                                    objectName: "monthCardCount"
                                     text: {
                                         const _lang = root.languageKey
-                                        return qsTr("%Ln photos", "", Number(monthCard.modelData.count || 0))
+                                        return root.photosOnly ? qsTr("%Ln photos", "", Number(monthCard.modelData.count || 0))
+                                                               : qsTr("%Ln items", "", Number(monthCard.modelData.count || 0))
                                     }
                                     font.pixelSize: 11
                                     color: root.mutedColor

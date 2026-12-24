@@ -21,6 +21,7 @@ FocusScope {
     required property bool rightToLeft
     required property var themeObj
     required property string languageKey
+    property bool photosOnly: false
 
     signal jumpToYearMonthRequested(int year, int month, string label)
     signal jumpToYearRequested(int year)
@@ -262,7 +263,8 @@ FocusScope {
         const mapped = item.mapToItem(root, 0, item.height / 2)
         calloutY = Math.max(26, Math.min(root.height - 26, mapped.y))
         calloutDate = dateText
-        calloutMeta = count > 0 ? qsTr("%Ln photos", "", count) : qsTr("No photos")
+        calloutMeta = count <= 0 ? qsTr("No photos")
+            : root.photosOnly ? qsTr("%Ln photos", "", count) : qsTr("%Ln items", "", count)
         calloutVisible = true
     }
 
