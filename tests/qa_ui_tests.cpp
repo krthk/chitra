@@ -18501,6 +18501,23 @@ for line in sys.stdin:
         ui.backend->setView("all");
         QTRY_COMPARE(ui.backend->totalCount(), 648);
 
+        // A view still laying its rows out can move one after the hover was worked out, with
+        // the pointer at rest: the hover is worked out again, never left on a tile gone elsewhere.
+        QTRY_VERIFY(ui.visibleTile(b));
+        settle(ui.window);
+        const QPoint over = center(b);
+        QTest::mouseMove(ui.window, over);
+        QTRY_VERIFY(tickOn(b));
+        QQuickItem *row = hovered("hoverTile")->parentItem()->parentItem();
+        QCOMPARE(row->parentItem(), grid->property("contentItem").value<QQuickItem *>());
+        const qreal rowY = row->y();
+        row->setY(rowY + 2 * row->height());
+        settle(ui.window);
+        QVERIFY(!hovered("hoverTile") || sceneRect(hovered("hoverTile")).contains(over));
+        row->setY(rowY);
+        settle(ui.window);
+        QVERIFY(!hovered("hoverTile") || sceneRect(hovered("hoverTile")).contains(over));
+
         // The smallest tiles have no room for it.
         pressChar(ui.window, '4');
         for (int i = 0; i < 12 && gridArea->property("chromeTier").toInt() > 0; ++i)

@@ -3312,6 +3312,12 @@ ApplicationWindow {
                                 function onAssetsChanged() { gridArea.clearHover() }
                                 function onColumnsChanged() { gridArea.clearHover() }
                             }
+                            // Its row moved under a pointer that hasn't, as a view still laying its rows
+                            // out can do: what is there now.
+                            Connections {
+                                target: gridArea.hoverTile ? gridArea.hoverTile.parent.parent : gridArea.hoverHeading
+                                function onYChanged() { gridArea.updateHover() }
+                            }
 
                             // True while a column change hands the live tiles their new photos.
                             property bool reassigningTiles: false
