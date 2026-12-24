@@ -73,6 +73,7 @@
 #include "catalogdb.h"
 #include "dragout.h"
 #include "gridlayout.h"
+#include "settingsstore.h"
 #include "handout.h"
 #include "cli.h"
 #include "catalogquery.h"
@@ -5400,9 +5401,10 @@ private slots:
 
     void infoPanelTapTogglesHoldPeeksAndRemembersTheDrawer() {
         QTemporaryDir dir;
-        const QString settings = dir.filePath("settings.ini");
+        QThreadPool pool;
         {
-            chitra::InfoPanel info(nullptr, nullptr, settings);
+            chitra::SettingsStore settings(dir.filePath("settings.ini"), &pool);
+            chitra::InfoPanel info(nullptr, nullptr, &settings);
             QVERIFY(!info.isOpen());
             info.setPeekHoldMs(60 * 60 * 1000); // every release is a tap
             info.keyPressed();
@@ -5426,8 +5428,73 @@ private slots:
             info.keyReleased();     // a stray release (no press seen) changes nothing
             QVERIFY(info.isOpen());
         }
-        chitra::InfoPanel again(nullptr, nullptr, settings);
+        chitra::SettingsStore settings(dir.filePath("settings.ini"), &pool);
+        chitra::InfoPanel again(nullptr, nullptr, &settings);
         QVERIFY(again.isOpen()); // remembered across launches
+    }
+
+    // #514: a choice in the UI shows at once and is saved on the I/O pool, never on the GUI
+    // thread; one made just before quitting is saved too. Keys other code keeps stay.
+    void appStateIsSavedOffTheGuiThread() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString path = QDir(opts.dataDir).filePath("settings.ini");
+        // A file an earlier version left.
+        QVERIFY(write(path, "[albums]\nsort_order=name_asc\n\n[index]\nsettled=abc\n\n[ui]\nheatmap_pinned=false\n"
+                            "timeline_style=heatmap\ndays_tile_zoom=1.25\n"));
+        QThreadPool *pool = nullptr;
+        opts.onIoPool = [&](QThreadPool *p) { pool = p; };
+        {
+            chitra::Backend backend(opts, new FakeFilePicker);
+            QCOMPARE(backend.albumSortOrder(), QString("name_asc"));
+            QCOMPARE(backend.timelineStyle(), QString("heatmap"));
+            QCOMPARE(backend.heatmapPinned(), false);
+            QCOMPARE(backend.daysTileZoom(), 1.25);
+
+            QVERIFY(pool->waitForDone(10000));
+            QSemaphore started, release;
+            const auto unpark = qScopeGuard([&] {
+                release.release(64);
+                pool->waitForDone(10000); // they use the semaphores
+            });
+            const int workers = pool->maxThreadCount();
+            for (int i = 0; i < workers; ++i)
+                pool->start([&] { started.release(); release.tryAcquire(1, 20000); });
+            QVERIFY(started.tryAcquire(workers, 10000));
+
+            const QByteArray before = readFile(path);
+            backend.setAlbumSortOrder("recent");
+            backend.setTimelineStyle("fisheye");
+            backend.setHeatmapPinned(true);
+            backend.setSyncPaused(true);
+            backend.setDaysTileZoom(1.5);
+            backend.info()->toggle();
+            QCOMPARE(backend.albumSortOrder(), QString("recent"));
+            QCOMPARE(backend.timelineStyle(), QString("fisheye"));
+            QTest::qWait(500); // past the save delay: with the pool busy, only this thread could write
+            QCOMPARE(readFile(path), before);
+
+            release.release(workers);
+            const auto saved = [&path](const char *key) {
+                return QSettings(path, QSettings::IniFormat).value(QLatin1String(key)).toString();
+            };
+            QTRY_COMPARE(saved("ui/timeline_style"), QString("fisheye"));
+            QCOMPARE(saved("albums/sort_order"), QString("recent"));
+            QCOMPARE(saved("ui/heatmap_pinned"), QString("true"));
+            QCOMPARE(saved("icloud/sync_paused"), QString("true"));
+            QCOMPARE(saved("ui/days_tile_zoom"), QString("1.5"));
+            QCOMPARE(saved("ui/info_panel_open"), QString("true"));
+            QCOMPARE(saved("index/settled"), QString("abc"));
+
+            backend.setTimelineStyle("heatmap"); // and quit
+        }
+        chitra::Backend again(opts, new FakeFilePicker);
+        QCOMPARE(again.timelineStyle(), QString("heatmap"));
+        QCOMPARE(again.albumSortOrder(), QString("recent"));
+        QVERIFY(again.syncPaused());
+        QVERIFY(again.info()->isOpen());
+        QCOMPARE(again.daysTileZoom(), 1.5);
     }
 
     // #455: a photo opened from the grid shows the wall clock where it was taken, the same as
@@ -11602,7 +11669,7 @@ private slots:
             QVERIFY(backend.syncPaused());
             QCOMPARE(changed.count(), 1);
             QTRY_COMPARE(commands("sync_stop").size(), 1);
-            QCOMPARE(QSettings(settingsPath, QSettings::IniFormat).value("icloud/sync_paused").toBool(), true);
+            QTRY_COMPARE(QSettings(settingsPath, QSettings::IniFormat).value("icloud/sync_paused").toBool(), true);
         }
 
         // Paused across a restart: nothing asks the sidecar for a catalog sync.
@@ -11618,7 +11685,7 @@ private slots:
             QVERIFY(!backend.syncPaused());
             QTRY_COMPARE(commands("sync_start").size(), 1);
             QCOMPARE(commands("sync_start").first().value("mode").toString(), QString("incremental"));
-            QCOMPARE(QSettings(settingsPath, QSettings::IniFormat).value("icloud/sync_paused").toBool(), false);
+            QTRY_COMPARE(QSettings(settingsPath, QSettings::IniFormat).value("icloud/sync_paused").toBool(), false);
         }
     }
 

@@ -6,7 +6,6 @@
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QLocale>
-#include <QSettings>
 #include <QSet>
 
 #include <algorithm>
@@ -16,6 +15,7 @@
 #include "cachemanager.h"
 #include "catalogdb.h"
 #include "exifreader.h"
+#include "settingsstore.h"
 
 // details keys
 //   key           compositeKey of the photo described ("" for a selection summary)
@@ -89,13 +89,12 @@ QVariantMap exifMap(const ExifInfo &e) {
 
 } // namespace
 
-InfoPanel::InfoPanel(CatalogDb *db, CacheManager *cache, const QString &settingsPath, QObject *parent)
-    : QObject(parent), m_db(db), m_cache(cache), m_settingsPath(settingsPath) {
+InfoPanel::InfoPanel(CatalogDb *db, CacheManager *cache, SettingsStore *settings, QObject *parent)
+    : QObject(parent), m_db(db), m_cache(cache), m_settings(settings) {
     // One worker keeps lookups in request order; it exits when idle (no resident thread).
     m_pool.setMaxThreadCount(1);
     m_pool.setExpiryTimeout(5000);
-    if (!m_settingsPath.isEmpty())
-        m_open = QSettings(m_settingsPath, QSettings::IniFormat).value(kOpenKey, false).toBool();
+    m_open = m_settings->value(kOpenKey, false).toBool();
     if (qApp)
         qApp->installEventFilter(this);
 }
@@ -113,9 +112,8 @@ void InfoPanel::setOpen(bool open) {
     emit openChanged();
 }
 
-void InfoPanel::persistOpen() const {
-    if (!m_settingsPath.isEmpty())
-        QSettings(m_settingsPath, QSettings::IniFormat).setValue(kOpenKey, m_open);
+void InfoPanel::persistOpen() {
+    m_settings->setValue(kOpenKey, m_open);
 }
 
 void InfoPanel::setBasemap(Basemap *basemap) {

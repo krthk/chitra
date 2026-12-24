@@ -29,6 +29,7 @@ namespace chitra {
 class Basemap;
 class CacheManager;
 class CatalogDb;
+class SettingsStore;
 
 class InfoPanel : public QObject {
     Q_OBJECT
@@ -42,7 +43,7 @@ public:
     static constexpr int kPeekHoldMs = 300;
     static constexpr int kCacheEntries = 64;
 
-    InfoPanel(CatalogDb *db, CacheManager *cache, const QString &settingsPath, QObject *parent = nullptr);
+    InfoPanel(CatalogDb *db, CacheManager *cache, SettingsStore *settings, QObject *parent = nullptr);
     ~InfoPanel() override;
 
     bool isOpen() const { return m_open; }
@@ -108,11 +109,11 @@ private:
     void onFetched(const QString &key, const Fetched &f);
     void cachePut(const QString &key, const Fetched &f);
     void publish(QVariantMap details);
-    void persistOpen() const;
+    void persistOpen();
 
     CatalogDb *m_db;
     CacheManager *m_cache;
-    QString m_settingsPath;
+    SettingsStore *m_settings; // remembers whether the drawer is open
     std::atomic<Basemap *> m_basemap{nullptr};
     QThreadPool m_pool;
 

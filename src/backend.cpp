@@ -21,7 +21,6 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QScopedValueRollback>
-#include <QSettings>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QUrl>
@@ -44,6 +43,7 @@
 #include "handout.h"
 #include "portalfilepicker.h"
 #include "regiondecoder.h"
+#include "settingsstore.h"
 #include "singleinstance.h"
 
 namespace chitra {
@@ -158,7 +158,6 @@ Backend::~Backend() {
     m_previews.reset(); // joins preview reads/decodes before storage or the sidecar goes
     m_budgetTimer.stop();
     m_noticeTimer.stop();
-    m_tileZoomSaveTimer.stop();
     if (m_icloudSource) {
         // Stopping resets its capabilities; nothing here should react to that any more.
         disconnect(m_icloudSource.get(), nullptr, this, nullptr);
@@ -168,13 +167,7 @@ Backend::~Backend() {
     }
     m_ioPool.waitForDone();
     m_viewportPool.waitForDone();
-    if (m_tileZoomDirty) {
-        QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-        settings.setValue(QStringLiteral("ui/days_tile_zoom"), m_daysTileZoom);
-        settings.setValue(QStringLiteral("ui/all_tile_zoom"), m_allTileZoom);
-        settings.sync();
-        m_tileZoomDirty = false;
-    }
+    m_settings.reset(); // saves what is still unsaved
 }
 
 // Why a link request got none, as its JSON answer.
@@ -240,21 +233,18 @@ void Backend::initialize(bool autoStartICloud) {
         connect(&m_configDebounce, &QTimer::timeout, this, &Backend::reloadConfig);
         watchConfig();
     }
-    QSettings settings(iniPath, QSettings::IniFormat);
-    const QString savedStyle = settings.value(QStringLiteral("ui/timeline_style"), QStringLiteral("fisheye")).toString();
+    m_settings = std::make_unique<SettingsStore>(iniPath, &m_ioPool);
+    const QString savedStyle = m_settings->value(QStringLiteral("ui/timeline_style"), QStringLiteral("fisheye")).toString();
     m_timelineStyle = (savedStyle == QLatin1String("heatmap")) ? QStringLiteral("heatmap") : QStringLiteral("fisheye");
-    m_heatmapPinned = settings.value(QStringLiteral("ui/heatmap_pinned"), true).toBool();
-    m_daysTileZoom = grid::clampZoom(settings.value(QStringLiteral("ui/days_tile_zoom"), 1.0).toDouble());
-    m_allTileZoom = grid::clampZoom(settings.value(QStringLiteral("ui/all_tile_zoom"), 1.0).toDouble());
-    m_tileZoomSaveTimer.setSingleShot(true);
-    m_tileZoomSaveTimer.setInterval(250);
-    connect(&m_tileZoomSaveTimer, &QTimer::timeout, this, &Backend::flushTileZoomAsync);
-    m_syncPaused = settings.value(QStringLiteral("icloud/sync_paused"), false).toBool();
-    m_library = libraryFromKey(settings.value(QStringLiteral("ui/library")).toString());
+    m_heatmapPinned = m_settings->value(QStringLiteral("ui/heatmap_pinned"), true).toBool();
+    m_daysTileZoom = grid::clampZoom(m_settings->value(QStringLiteral("ui/days_tile_zoom"), 1.0).toDouble());
+    m_allTileZoom = grid::clampZoom(m_settings->value(QStringLiteral("ui/all_tile_zoom"), 1.0).toDouble());
+    m_syncPaused = m_settings->value(QStringLiteral("icloud/sync_paused"), false).toBool();
+    m_library = libraryFromKey(m_settings->value(QStringLiteral("ui/library")).toString());
     m_albumSortOrder = normalizeAlbumSortOrder(
-        settings.value(QStringLiteral("albums/sort_order"), QStringLiteral("recent")).toString());
+        m_settings->value(QStringLiteral("albums/sort_order"), QStringLiteral("recent")).toString());
     // Internal state: what the last thumbnail pass kept, for Diagnostics across restarts.
-    m_thumbKeptSinceDay = settings.value(QStringLiteral("cache/thumbnails_kept_since_day"), 0).toInt();
+    m_thumbKeptSinceDay = m_settings->value(QStringLiteral("cache/thumbnails_kept_since_day"), 0).toInt();
 
     connect(this, &Backend::focusChanged, this, &Backend::favoriteChanged);
     connect(this, &Backend::viewerChanged, this, &Backend::favoriteChanged);
@@ -310,8 +300,7 @@ void Backend::initialize(bool autoStartICloud) {
     connect(m_mapController.get(), &MapController::mapThumbnailsNeeded,
             this, &Backend::requestMapThumbnails);
 
-    m_info = std::make_unique<InfoPanel>(&m_db, &m_cache,
-                                         QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")));
+    m_info = std::make_unique<InfoPanel>(&m_db, &m_cache, m_settings.get());
     // The viewer header shows the place, so the subject follows a step at once (no frame with
     // stale text); selections can be large, so their summary is coalesced.
     connect(this, &Backend::viewerChanged, this, &Backend::updateInfoSubject);
@@ -1487,9 +1476,7 @@ void Backend::setAlbumSortOrder(const QString &order) {
     if (m_albumSortOrder == normalized)
         return;
     m_albumSortOrder = normalized;
-    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    settings.setValue(QStringLiteral("albums/sort_order"), m_albumSortOrder);
-    settings.sync();
+    m_settings->setValue(QStringLiteral("albums/sort_order"), m_albumSortOrder);
     rebuildAlbumsLists();
     emit albumSortOrderChanged();
 }
@@ -2197,8 +2184,7 @@ void Backend::saveLibrary(Library library) {
     if (m_people)
         m_people->setLibrary(library, m_activeView == QLatin1String("people"));
     endRunningSearch();
-    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    settings.setValue(QStringLiteral("ui/library"), libraryKey(library));
+    m_settings->setValue(QStringLiteral("ui/library"), libraryKey(library));
     emit libraryChanged();
 }
 
@@ -3592,39 +3578,12 @@ void Backend::applyGridGranularity(const QString &granularity) {
     emit gridGranularityChanged();
 }
 
-void Backend::flushTileZoomAsync() {
-    if (!m_tileZoomDirty || m_tileZoomSaveInFlight || m_stopping.load())
-        return;
-    const QString iniPath = QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini"));
-    const double daysZoom = m_daysTileZoom;
-    const double allZoom = m_allTileZoom;
-    m_tileZoomDirty = false;
-    m_tileZoomSaveInFlight = true;
-    const QPointer<Backend> self(this);
-    m_ioPool.start([self, iniPath, daysZoom, allZoom] {
-        QSettings settings(iniPath, QSettings::IniFormat);
-        settings.setValue(QStringLiteral("ui/days_tile_zoom"), daysZoom);
-        settings.setValue(QStringLiteral("ui/all_tile_zoom"), allZoom);
-        settings.sync();
-        if (!self)
-            return;
-        QMetaObject::invokeMethod(self, [self] {
-            if (!self)
-                return;
-            self->m_tileZoomSaveInFlight = false;
-            if (self->m_tileZoomDirty && !self->m_tileZoomSaveTimer.isActive())
-                self->flushTileZoomAsync();
-        }, Qt::QueuedConnection);
-    });
-}
-
 void Backend::setDaysTileZoom(double zoom) {
     const double clamped = grid::clampZoom(zoom);
     if (std::abs(m_daysTileZoom - clamped) < 1e-4)
         return;
     m_daysTileZoom = clamped;
-    m_tileZoomDirty = true;
-    m_tileZoomSaveTimer.start();
+    m_settings->setValue(QStringLiteral("ui/days_tile_zoom"), clamped);
     emit tileZoomChanged();
 }
 
@@ -3633,8 +3592,7 @@ void Backend::setAllTileZoom(double zoom) {
     if (std::abs(m_allTileZoom - clamped) < 1e-4)
         return;
     m_allTileZoom = clamped;
-    m_tileZoomDirty = true;
-    m_tileZoomSaveTimer.start();
+    m_settings->setValue(QStringLiteral("ui/all_tile_zoom"), clamped);
     emit tileZoomChanged();
 }
 
@@ -3673,8 +3631,7 @@ void Backend::setTimelineStyle(const QString &style) {
     if (m_timelineStyle == norm)
         return;
     m_timelineStyle = norm;
-    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    settings.setValue(QStringLiteral("ui/timeline_style"), norm);
+    m_settings->setValue(QStringLiteral("ui/timeline_style"), norm);
     emit timelineStyleChanged();
 }
 
@@ -3686,8 +3643,7 @@ void Backend::setHeatmapPinned(bool pinned) {
     if (m_heatmapPinned == pinned)
         return;
     m_heatmapPinned = pinned;
-    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    settings.setValue(QStringLiteral("ui/heatmap_pinned"), pinned);
+    m_settings->setValue(QStringLiteral("ui/heatmap_pinned"), pinned);
     emit heatmapPinnedChanged();
 }
 
@@ -4739,8 +4695,7 @@ void Backend::setSyncPaused(bool paused) {
     if (m_syncPaused == paused || m_opts.demo)
         return;
     m_syncPaused = paused;
-    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    settings.setValue(QStringLiteral("icloud/sync_paused"), paused);
+    m_settings->setValue(QStringLiteral("icloud/sync_paused"), paused);
     appendDebugLog(paused ? QStringLiteral("iCloud sync paused.") : QStringLiteral("iCloud sync resumed."));
     if (m_icloudSource)
         m_icloudSource->setSyncPaused(paused);

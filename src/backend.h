@@ -55,6 +55,7 @@
 
 namespace chitra {
 
+class SettingsStore;
 class SingleInstance;
 
 class Backend : public QObject, private QAccessible::ActivationObserver {
@@ -1076,10 +1077,7 @@ private:
     QString m_gridGranularity = QStringLiteral("days");
     double m_daysTileZoom = 1.0;
     double m_allTileZoom = 1.0;
-    QTimer m_tileZoomSaveTimer;
-    bool m_tileZoomDirty = false;
-    bool m_tileZoomSaveInFlight = false;
-    void flushTileZoomAsync();
+    std::unique_ptr<SettingsStore> m_settings; // settings.ini
     QString m_timelineStyle = QStringLiteral("fisheye");
     bool m_heatmapPinned = true;
     QVariantList m_yearSummaries;
