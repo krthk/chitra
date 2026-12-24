@@ -1343,7 +1343,7 @@ struct ViewportThumbFixture {
                 a.filename = a.assetId + ".HEIC";
                 a.localDay = 20251001 + (i - 1);
                 a.captureEpochMs = QDateTime(QDate(a.localDay / 10000, a.localDay / 100 % 100, a.localDay % 100),
-                                             QTime(12, 0), Qt::UTC).toMSecsSinceEpoch();
+                                             QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
                 assets.push_back(a);
             }
             QVERIFY(fixtures::seedAssets(db, "icloud", assets, {{"p3", cached}}));
