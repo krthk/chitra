@@ -86,7 +86,7 @@ struct DayGroup {
 };
 
 // assets.media_kinds bits, one per sidebar media type (docs/architecture.md). The sidecar
-// writes them (MEDIA_* in sync/src/chitra_sync/server.py); never renumber one.
+// writes them (MEDIA_* in sync/src/chitra_sync/records.py); never renumber one.
 enum MediaKind : int {
     MediaVideo = 1 << 0,
     MediaLive = 1 << 1,

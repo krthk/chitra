@@ -2,27 +2,19 @@
 
 from __future__ import annotations
 
-import base64
 import collections
 import contextlib
-import dataclasses
-import datetime as dt
 import gc
 import hashlib
-import heapq
-import itertools
 import json
-import math
 import os
-import plistlib
 import shutil
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, TextIO
-from urllib.parse import parse_qs, urlencode, urljoin, urlparse
+from urllib.parse import urlencode, urljoin
 
 import requests
 from pyicloud import PyiCloudService
@@ -45,22 +37,28 @@ from pyicloud.exceptions import (
 )
 from pyicloud.services.photos.constants import AlbumTypeEnum, DirectionEnum, SmartAlbumEnum
 from pyicloud.services.photos.exceptions import PhotosAuthError, PhotosRateLimited
-from pyicloud.services.photos.service import PhotoAsset, PhotoLibrary, SmartPhotoAlbum
+from pyicloud.services.photos.service import PhotoLibrary, SmartPhotoAlbum
 
 from .db import (
     ALBUM_RELATIONS_ZONE_KEY,
     CACHE_TIER_DIRS,
     AlbumMemberRow,
     AlbumRow,
-    AssetDetails,
     AssetRow,
-    FaceCropRow,
-    PersonRow,
     SyncDatabase,
     ZoneState,
-    compute_local_day,
     face_crop_rel_path,
     sharded_rel_path,
+)
+from .downloader import (
+    PRIO_BACKGROUND,
+    PRIO_EAGER_NEWEST,
+    PRIO_EXPORT,
+    PRIO_VIEWER_OR_EXPORT,
+    PRIO_VIEWPORT_THUMB,
+    VIEWER_TIERS,
+    Downloader,
+    _VideoInImageTierError,
 )
 from .probe import (
     _discover_libraries,
@@ -70,6 +68,31 @@ from .probe import (
     load_saved_apple_id,
     reuse_cached_session,
     save_apple_id,
+)
+from .records import (
+    DETAIL_KEYS,
+    FACE_CROP_FILE_KEY,
+    MEDIA_ANIMATED,
+    MEDIA_KINDS_NOT_FROM_ASSET,
+    MEDIA_KIND_KEYS,
+    PEOPLE_KEYS,
+    _asset_details,
+    _asset_record_kinds,
+    _asset_to_row,
+    _cache_plan_for_info,
+    _coerce_epoch_ms,
+    _decode_b64_text,
+    _extract_master_ref_name,
+    _extract_record_download_url,
+    _extract_shared_asset_urls,
+    _face_crop_row,
+    _field_val,
+    _is_safe_asset_url,
+    _master_record_kinds,
+    _normalize_item_type,
+    _original_link,
+    _parse_relation_record_name,
+    _person_row,
 )
 from .redact import redact_email, redact_text
 from .sessionguard import SessionGuard
@@ -97,12 +120,7 @@ RECENTLY_DELETED_SENTINEL_SUFFIX = ":RecentlyDeleted"
 ALBUM_RELATIONS_FLUSH_PAGES = 5
 SHARED_STREAM_SYNC_SENTINEL = "SharedStream:v2"
 GC_COLLECT_EVERY_PAGES = 20
-THUMB_DOWNLOAD_WORKERS = 6
-VIEWER_DOWNLOAD_WORKERS = 2
-DOWNLOAD_WORKERS = THUMB_DOWNLOAD_WORKERS + VIEWER_DOWNLOAD_WORKERS
-STREAM_CHUNK_BYTES = 262144
 SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
-ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
 PROTOCOL_VERSION = 15
@@ -143,27 +161,13 @@ RESOLVE_AHEAD = 100
 RESOLVE_MISS_TTL_SEC = 10.0
 # How long a download worker waits for the resolver before looking up on its own.
 RESOLVE_WAIT_SEC = 30.0
-# Rebuild the download heap once this many cancelled/superseded entries pile up.
-QUEUE_COMPACT_MIN_STALE = 1024
-
-# Priority tiers (lower integer = higher priority in PriorityQueue).
-PRIO_VIEWER_OR_EXPORT = 0
-PRIO_VIEWPORT_THUMB = 1
-PRIO_EAGER_NEWEST = 2
-PRIO_BACKGROUND = 3
-PRIO_EXPORT = 4  # `chitra export`: like the read-ahead, but behind it and never dropped
-# Tiers served by the viewer's own workers.
-VIEWER_TIERS = ("display", "original", "video")
-# Display downloads the viewer's read-ahead may have waiting or running at once. It never
-# cancels them, so stepping quickly past photos that aren't on disk can't pile up more.
-READ_AHEAD_DOWNLOADS = 2
-
-# Video container brands under ISO BMFF 'ftyp' box (excludes HEIC/HEIF: heic/mif1/heix/msf1).
-VIDEO_FTYP_BRANDS = (b"mp42", b"isom", b"iso2", b"mp41", b"qt  ", b"M4V ")
 
 
-class _VideoInImageTierError(RuntimeError):
-    """Raised when a video container stream is returned for a thumb/display image tier."""
+# People (019). They exist only in the Personal Library's zone, and no index lists them.
+PEOPLE_RECORD_TYPES = ("CPLPerson", "CPLFaceCrop")
+# A people pass that fails to download this many crops stops there; a later sync goes on.
+FACE_CROP_MAX_FAILURES = 3
+
 
 
 class _ExpiredAssetUrlError(RuntimeError):
@@ -176,33 +180,6 @@ class _AssetHttpError(RuntimeError):
     def __init__(self, status: int) -> None:
         super().__init__(f"HTTP {status} on asset GET")
         self.http_status = status  # not `status`, which callers read as a CloudKit request's
-
-
-_ALLOWED_ASSET_HOST_SUFFIXES = (
-    "icloud-content.com",
-    "icloud-content.com.cn",
-    "icloud.com",
-    "icloud.com.cn",
-    "apple-cloudkit.com",
-    "apple.com",
-    "cdn-apple.com",
-    "mzstatic.com",
-)
-
-
-def _is_safe_asset_url(url: Any) -> bool:
-    """Allow only HTTPS URLs pointing at Apple/iCloud CDN hosts with no embedded credentials."""
-    if not isinstance(url, str) or not url:
-        return False
-    parsed = urlparse(url)
-    if parsed.scheme.lower() != "https":
-        return False
-    if parsed.username is not None or parsed.password is not None:
-        return False
-    host = (parsed.hostname or "").lower().rstrip(".")
-    if not host:
-        return False
-    return any(host == suffix or host.endswith("." + suffix) for suffix in _ALLOWED_ASSET_HOST_SUFFIXES)
 
 
 def _request_validated_asset(
@@ -253,11 +230,6 @@ def _configure_session_pool(api: Any) -> None:
             session.mount("https://", HTTPAdapter(pool_connections=16, pool_maxsize=24))
         except Exception:
             pass
-
-
-def _is_video_ftyp_header(hdr: bytes) -> bool:
-    """Return True if the first 12 bytes identify an MP4/QuickTime video container."""
-    return len(hdr) >= 12 and hdr[4:8] == b"ftyp" and hdr[8:12] in VIDEO_FTYP_BRANDS
 
 
 def _all_photos(lib: Any) -> Any:
@@ -314,627 +286,17 @@ def _records_gone(lib: Any, zone_name: str, names: list[str]) -> dict[str, bool]
     return gone
 
 
-def _field_val(record: Any, field_name: str, default: Any = None) -> Any:
-    if isinstance(record, dict):
-        fields = record.get("fields", record)
-    else:
-        fields = getattr(record, "fields", None)
-    if fields is None:
-        return default
-    if hasattr(fields, "get_value"):
-        val = fields.get_value(field_name)
-        return default if val is None else val
-    if isinstance(fields, dict):
-        raw = fields.get(field_name)
-        if isinstance(raw, dict) and "value" in raw:
-            return raw["value"]
-        return default if raw is None else raw
-    return default
-
-
-def _extract_master_ref_name(record: Any) -> str | None:
-    ref = _field_val(record, "masterRef", None)
-    if ref is None:
-        return None
-    name = getattr(ref, "recordName", None)
-    if name:
-        return str(name)
-    if isinstance(ref, dict) and ref.get("recordName"):
-        return str(ref["recordName"])
-    return None
-
-
-def _normalize_item_type(raw_type: Any) -> str:
-    s = str(raw_type or "image").strip().lower()
-    if s in ("movie", "video"):
-        return "video"
-    return "image"
-
-
-# pyicloud calls every asset it cannot place a "movie", and then offers its video resources
-# (no "thumb"/"medium" JPEGs), so photo formats missing from its UTI table synced and
-# downloaded as videos (#275). Teach it these photo UTIs once, on the class that every
-# library, album and Shared Stream asset (a PhotoAsset subclass) reads them from.
-_PHOTO_UTI_EXTENSIONS = {
-    "org.webmproject.webp": ".WEBP",
-    "public.avif": ".AVIF",
-    "public.jpeg-xl": ".JXL",
-    "com.compuserve.gif": ".GIF",
-    "public.tiff": ".TIFF",
-    "com.microsoft.bmp": ".BMP",
-    "public.jpeg-2000": ".JP2",
-    "com.adobe.photoshop-image": ".PSD",
-}
-PhotoAsset.ITEM_TYPES.update(dict.fromkeys(_PHOTO_UTI_EXTENSIONS, "image"))
-PhotoAsset.FILE_TYPE_EXTENSIONS.update(_PHOTO_UTI_EXTENSIONS)
-
-
-def _extract_record_download_url(record: Any, field_name: str) -> str | None:
-    token = _field_val(record, field_name, None)
-    if token is None:
-        return None
-    if isinstance(token, dict):
-        url = token.get("downloadURL")
-    else:
-        url = getattr(token, "downloadURL", None)
-    if not url:
-        return None
-    url_str = str(url)
-    return url_str if _is_safe_asset_url(url_str) else None
-
-
-def _link_expiry(url: str) -> int | None:
-    """When a signed link ends (Unix seconds), from its `e` parameter; None if it doesn't say.
-
-    The parameter is Apple's and undocumented, so anything but a time within a day is ignored.
-    """
-    value = parse_qs(urlparse(url).query).get("e", [""])[0]
-    if not (value.isascii() and value.isdigit() and len(value) <= 12):
-        return None
-    now = time.time()
-    return int(value) if now <= int(value) <= now + 86400 else None
-
-
-def _original_link(asset: Any) -> dict[str, Any] | None:
-    """The url, size and (if known) expires of the asset's original; None when iCloud lists none."""
-    record = getattr(asset, "master_record", None)
-    url = _extract_record_download_url(record, "resOriginalRes")
-    file = _field_val(record, "resOriginalRes", None)
-    size = file.get("size") if isinstance(file, dict) else getattr(file, "size", None)
-    if url is None or not isinstance(size, int):
-        return None
-    expires = _link_expiry(url)
-    return {"url": url, "size": size, **({} if expires is None else {"expires": expires})}
-
-
-def _valid_lat_lon(lat: Any, lon: Any) -> tuple[float, float] | None:
-    try:
-        flat = float(lat)
-        flon = float(lon)
-    except (TypeError, ValueError):
-        return None
-    if not (math.isfinite(flat) and math.isfinite(flon)):
-        return None
-    if not (-90.0 <= flat <= 90.0 and -180.0 <= flon <= 180.0):
-        return None
-    # Apple uses (0, 0) / (-180, -180) as uninitialized location sentinels.
-    if flat == 0.0 and flon == 0.0:
-        return None
-    return (flat, flon)
-
-
-def _find_coords_in_obj(obj: Any) -> tuple[float, float] | None:
-    if isinstance(obj, dict):
-        for lat_k, lon_k in (
-            ("kCLLocationCodingKeyCoordinateLatitude", "kCLLocationCodingKeyCoordinateLongitude"),
-            ("latitude", "longitude"),
-            ("lat", "lon"),
-            ("lat", "lng"),
-        ):
-            if lat_k in obj and lon_k in obj:
-                pair = _valid_lat_lon(obj.get(lat_k), obj.get(lon_k))
-                if pair is not None:
-                    return pair
-        for val in obj.values():
-            if isinstance(val, (dict, list)):
-                found = _find_coords_in_obj(val)
-                if found is not None:
-                    return found
-    elif isinstance(obj, list):
-        for item in obj:
-            if isinstance(item, (dict, list)):
-                found = _find_coords_in_obj(item)
-                if found is not None:
-                    return found
-    return None
-
-
-def _decode_location_blob(raw_val: Any) -> tuple[float, float] | None:
-    if raw_val is None:
-        return None
-    if isinstance(raw_val, dict):
-        return _find_coords_in_obj(raw_val)
-    raw_bytes: bytes | None = None
-    if isinstance(raw_val, bytes):
-        raw_bytes = raw_val
-    elif isinstance(raw_val, str) and raw_val.strip():
-        text = raw_val.strip()
-        if text.startswith("{"):
-            try:
-                return _find_coords_in_obj(json.loads(text))
-            except Exception:
-                return None
-        try:
-            raw_bytes = base64.b64decode(text, validate=False)
-        except Exception:
-            return None
-    if not raw_bytes:
-        return None
-    # Apple's CPLAsset.locationEnc is a base64-encoded bplist00 NSKeyedArchiver CLLocation.
-    if raw_bytes.startswith(b"bplist") or raw_bytes.lstrip().startswith(b"<?xml"):
-        try:
-            parsed = plistlib.loads(raw_bytes)
-            return _find_coords_in_obj(parsed)
-        except Exception:
-            return None
-    if raw_bytes.lstrip().startswith(b"{"):
-        try:
-            return _find_coords_in_obj(json.loads(raw_bytes.decode("utf-8", errors="ignore")))
-        except Exception:
-            return None
-    return None
-
-
-def _extract_location(asset_rec: Any, master_rec: Any) -> tuple[float | None, float | None]:
-    for rec in (asset_rec, master_rec):
-        if not rec:
-            continue
-        direct = _valid_lat_lon(
-            _field_val(rec, "locationLatitude", None),
-            _field_val(rec, "locationLongitude", None),
-        )
-        if direct is not None:
-            return direct
-        for field_name in ("locationEnc", "locationV2Enc"):
-            decoded = _decode_location_blob(_field_val(rec, field_name, None))
-            if decoded is not None:
-                return decoded
-    return (None, None)
-
-
-def _decode_b64_text(raw: Any) -> str | None:
-    if raw is None:
-        return None
-    if isinstance(raw, bytes):
-        raw_bytes = raw
-    elif isinstance(raw, str):
-        try:
-            raw_bytes = raw.encode("ascii")
-        except UnicodeEncodeError:
-            return raw
-    else:
-        return None
-    try:
-        return base64.b64decode(raw_bytes, validate=True).decode("utf-8")
-    except Exception:
-        try:
-            return raw_bytes.decode("utf-8")
-        except Exception:
-            return None
-
-
-# Longest runtime stored; anything above is a corrupt field, not a video.
-MAX_VIDEO_DURATION_MS = 48 * 3600 * 1000
-
-
-def _extract_duration_ms(asset_rec: Any) -> int:
-    """Video runtime from CPLAsset ``duration`` (milliseconds, int or float); 0 if unknown."""
-    raw = _field_val(asset_rec, "duration", None)
-    if isinstance(raw, bool) or raw is None:
-        return 0
-    try:
-        ms = float(raw)
-    except (TypeError, ValueError):
-        return 0
-    if not math.isfinite(ms) or ms <= 0:
-        return 0
-    ms = int(round(ms))
-    return ms if 0 < ms <= MAX_VIDEO_DURATION_MS else 0
-
-
-# assets.media_kinds bits, one per sidebar media type (docs/architecture.md). The UI reads
-# the same values; never renumber a bit, add new ones at the top.
-MEDIA_VIDEO = 1 << 0
-MEDIA_LIVE = 1 << 1
-MEDIA_PORTRAIT = 1 << 2
-MEDIA_PANORAMA = 1 << 3
-MEDIA_TIMELAPSE = 1 << 4
-MEDIA_SLOMO = 1 << 5
-MEDIA_BURST = 1 << 6
-MEDIA_SCREENSHOT = 1 << 7
-MEDIA_ANIMATED = 1 << 8
-# Bits only the master record or the catalog know; the asset-record backfill keeps them.
-MEDIA_KINDS_NOT_FROM_ASSET = MEDIA_VIDEO | MEDIA_LIVE | MEDIA_ANIMATED
-# Master itemType of GIFs, which iCloud's Animated smart album holds.
-GIF_ITEM_TYPE = "com.compuserve.gif"
-
-# CPLAsset assetSubtypeV2 values, read from the members of iCloud's own smart albums
-# (Panoramas, Screenshots, Slo-mo, Time-lapse). Live Photos are 2, known already.
-_SUBTYPE_KINDS = {1: MEDIA_PANORAMA, 3: MEDIA_SCREENSHOT, 100: MEDIA_SLOMO, 101: MEDIA_TIMELAPSE}
-# Portrait has no subtype. Every member of iCloud's DEPTH (Portrait) smart album sampled had
-# this bit of adjustmentRenderType set, and no non-member did (owner decision Q28).
-_PORTRAIT_RENDER_BIT = 0x2
-
-
-def _int_field(record: Any, name: str) -> int:
-    raw = _field_val(record, name, None)
-    if isinstance(raw, bool) or raw is None:
-        return 0
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
-        return 0
-
-
-# The record fields the two functions below read. The backfill asks for no others: pyicloud
-# rejects a whole response over one value it can't parse, and a batch that always fails
-# would hold up its zone for good.
-MEDIA_KIND_KEYS = ["assetSubtypeV2", "assetSubtype", "burstFlags", "adjustmentRenderType", "itemType"]
-
-
-def _asset_record_kinds(asset_rec: Any) -> int:
-    """The media_kinds bits a CPLAsset record carries on its own."""
-    subtype = _int_field(asset_rec, "assetSubtypeV2") or _int_field(asset_rec, "assetSubtype")
-    kinds = _SUBTYPE_KINDS.get(subtype, 0)
-    if _int_field(asset_rec, "burstFlags"):
-        kinds |= MEDIA_BURST
-    if _int_field(asset_rec, "adjustmentRenderType") & _PORTRAIT_RENDER_BIT:
-        kinds |= MEDIA_PORTRAIT
-    return kinds
-
-
-def _master_record_kinds(master_rec: Any) -> int:
-    """The media_kinds bits a CPLMaster record carries."""
-    item_type = str(_field_val(master_rec, "itemType", "") or "").strip().lower()
-    return MEDIA_ANIMATED if item_type == GIF_ITEM_TYPE else 0
-
-
-def _media_kinds(asset_rec: Any, master_rec: Any, item_type: str, is_live: bool) -> int:
-    kinds = _asset_record_kinds(asset_rec) | _master_record_kinds(master_rec)
-    if item_type == "video":
-        kinds |= MEDIA_VIDEO
-    if is_live:
-        kinds |= MEDIA_LIVE
-    return kinds
-
-
-def _coerce_epoch_ms(val: Any) -> int:
-    if val is None:
-        return 0
-    if isinstance(val, dt.datetime):
-        try:
-            return max(0, int(val.timestamp() * 1000))
-        except (OSError, OverflowError, ValueError):
-            return 0
-    if isinstance(val, (int, float)):
-        if not math.isfinite(val) or val <= 0:
-            return 0
-        # CloudKit timestamps are epoch ms (> 1e11); treat smaller positive values as seconds.
-        return int(val) if val >= 100_000_000_000 else int(val * 1000)
-    return 0
-
-
-# The record fields _asset_details() reads, for the backfill to ask for nothing else.
-# Listings and a delta's lookups name no fields, so iCloud returns them all.
-DETAIL_KEYS = ["mediaMetaDataEnc", "keywordsEnc", "burstFlags", "viewCount", "playCount", "shareCount",
-               "lastViewedDateEnc", "lastSharedDate"]
-MAX_DETAIL_TEXT = 200  # characters kept of a camera name or a keyword
-
-
-def _plist_field(record: Any, name: str) -> Any:
-    """The object in a field holding a binary plist (base64, or bytes pyicloud decoded)."""
-    raw = _field_val(record, name, None)
-    try:
-        return plistlib.loads(base64.b64decode(raw) if isinstance(raw, str) else raw) if raw else None
-    except Exception:  # not a plist, or a broken one: the same as not sent
-        return None
-
-
-def _detail_text(raw: Any) -> str:
-    return raw.replace("\0", "")[:MAX_DETAIL_TEXT] if isinstance(raw, str) else ""
-
-
-def _detail_real(raw: Any) -> float | None:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        return None
-    try:
-        value = float(raw)
-    except OverflowError:
-        return None
-    return value if math.isfinite(value) else None
-
-
-def _detail_int(raw: Any) -> int:
-    """A count or flag field; 0 for anything SQLite's INTEGER can't hold."""
-    value = _detail_real(raw)
-    return round(value) if value is not None and 0 < value < 2**63 else 0
-
-
-def _asset_details(asset_rec: Any, master_rec: Any) -> AssetDetails:
-    """The asset_details row of an asset and its master. Every field is optional, and one
-    that isn't as expected counts as not sent: details never cost the photo."""
-    meta = _plist_field(master_rec, "mediaMetaDataEnc")
-    exif, tiff, gps = (
-        group if isinstance(meta, dict) and isinstance(group := meta.get(name), dict) else {}
-        for name in ("{Exif}", "{TIFF}", "{GPS}")
-    )
-    iso = exif.get("ISOSpeedRatings")
-    if isinstance(iso, list):
-        iso = iso[0] if iso else None
-    altitude = _detail_real(gps.get("Altitude"))
-    if altitude is not None and gps.get("AltitudeRef") == 1:  # below sea level
-        altitude = -abs(altitude)
-    direction = _detail_real(gps.get("ImgDirection"))
-    words = _plist_field(asset_rec, "keywordsEnc")
-    words = words if isinstance(words, list) and all(isinstance(w, str) for w in words) else []
-    keywords = [text for w in words if (text := _detail_text(w))]
-    viewed = _plist_field(asset_rec, "lastViewedDateEnc")
-    if isinstance(viewed, dt.datetime):
-        viewed = viewed.replace(tzinfo=dt.timezone.utc)  # plistlib's dates are UTC without saying so
-    return AssetDetails(
-        camera_make=_detail_text(tiff.get("Make")),
-        camera_model=_detail_text(tiff.get("Model")),
-        lens_model=_detail_text(exif.get("LensModel")),
-        focal_length=max(0.0, _detail_real(exif.get("FocalLength")) or 0.0),
-        focal_length_35mm=_detail_int(exif.get("FocalLenIn35mmFilm")),
-        f_number=max(0.0, _detail_real(exif.get("FNumber")) or 0.0),
-        exposure_time=max(0.0, _detail_real(exif.get("ExposureTime")) or 0.0),
-        iso=_detail_int(iso),
-        exposure_bias=_detail_real(exif.get("ExposureBiasValue")),
-        altitude=altitude,
-        direction=direction if direction is not None and 0 <= direction <= 360 else None,
-        view_count=_detail_int(_field_val(asset_rec, "viewCount")),
-        play_count=_detail_int(_field_val(asset_rec, "playCount")),
-        share_count=_detail_int(_field_val(asset_rec, "shareCount")),
-        last_viewed_epoch_ms=_coerce_epoch_ms(viewed) if isinstance(viewed, dt.datetime) else 0,
-        last_shared_epoch_ms=_detail_int(_coerce_epoch_ms(_field_val(asset_rec, "lastSharedDate"))),
-        burst_flags=_detail_int(_field_val(asset_rec, "burstFlags")),
-        keywords=json.dumps(keywords, ensure_ascii=False) if keywords else "",
-    )
-
-
-# People (019). They exist only in the Personal Library's zone, and no index lists them.
-PEOPLE_RECORD_TYPES = ("CPLPerson", "CPLFaceCrop")
-FACE_CROP_FILE_KEY = "resFaceCropRes"
-# The fields the two functions below read; the backfill asks for no others, as MEDIA_KIND_KEYS.
-PEOPLE_KEYS = ["personFullNameEnc", "displayName", "personType", "verifiedType", "detectionTypeEnc",
-               "mergeTargetRef", "manualSortOrder", "personRef", "type", FACE_CROP_FILE_KEY,
-               "resFaceCropFileSize", "resFaceCropFingerprint", "recordModificationDate"]
-# A people pass that fails to download this many crops stops there; a later sync goes on.
-FACE_CROP_MAX_FAILURES = 3
-
-
-def _name_field(record: Any, name: str) -> str:
-    """A name in an ENCRYPTED_BYTES field, which pyicloud hands over decoded from base64."""
-    raw = _field_val(record, name, None)
-    return _detail_text(raw.decode("utf-8", "replace")).strip() if isinstance(raw, bytes) else ""
-
-
-def _reference_name(record: Any, name: str) -> str:
-    return str(getattr(_field_val(record, name, None), "recordName", "") or "")
-
-
-def _person_row(rec: Any) -> PersonRow:
-    detection = _plist_field(rec, "detectionTypeEnc")
-    return PersonRow(
-        person_id=rec.recordName,
-        full_name=_name_field(rec, "personFullNameEnc"),
-        display_name=_name_field(rec, "displayName"),
-        person_type=_int_field(rec, "personType"),
-        verified_type=_int_field(rec, "verifiedType"),
-        detection_type=detection if type(detection) is int else None,
-        merge_target=_reference_name(rec, "mergeTargetRef"),
-        manual_sort_order=_int_field(rec, "manualSortOrder"),
-        modified_epoch_ms=_coerce_epoch_ms(_field_val(rec, "recordModificationDate")),
-    )
-
-
-def _face_crop_row(rec: Any) -> FaceCropRow:
-    file = _field_val(rec, FACE_CROP_FILE_KEY, None)
-    return FaceCropRow(
-        crop_id=rec.recordName,
-        person_id=_reference_name(rec, "personRef"),
-        crop_type=_int_field(rec, "type"),
-        checksum=str(getattr(file, "fileChecksum", None) or _field_val(rec, "resFaceCropFingerprint", "")),
-        size_bytes=_int_field(rec, "resFaceCropFileSize") or getattr(file, "size", None) or 0,
-        modified_epoch_ms=_coerce_epoch_ms(_field_val(rec, "recordModificationDate")),
-    )
-
-
-def _extract_shared_asset_urls(asset: Any) -> dict[str, str]:
-    """Extract lightweight {version: https_url} map from a Shared Stream PhotoAsset."""
-    urls: dict[str, str] = {}
-    versions = getattr(asset, "versions", None)
-    if isinstance(versions, dict):
-        for vname, vobj in versions.items():
-            url = vobj.get("url") if isinstance(vobj, dict) else getattr(vobj, "url", None)
-            if _is_safe_asset_url(url):
-                urls[str(vname)] = str(url)
-    return urls
-
-
-def _parse_relation_record_name(record_name: str) -> tuple[str, str] | None:
-    """Parse CloudKit CPLContainerRelation recordName '<itemId>-IN-<containerId>'."""
-    sep = "-IN-"
-    idx = record_name.find(sep)
-    if idx <= 0 or idx + len(sep) >= len(record_name):
-        return None
-    return record_name[:idx], record_name[idx + len(sep) :]
-
-
-def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> AssetRow:
-    asset_rec = getattr(asset, "asset_record", None) or {}
-    master_rec = getattr(asset, "master_record", None) or {}
-
-    created = getattr(asset, "created", None) or getattr(asset, "asset_date", None)
-    if isinstance(created, dt.datetime):
-        capture_ms = int(created.timestamp() * 1000)
-    else:
-        raw_ms = _field_val(asset_rec, "assetDate", 0) or 0
-        capture_ms = int(raw_ms)
-
-    added = getattr(asset, "added_date", None)
-    if isinstance(added, dt.datetime):
-        added_ms = int(added.timestamp() * 1000)
-    else:
-        added_ms = capture_ms or int(time.time() * 1000)
-
-    tz_offset = int(_field_val(asset_rec, "timeZoneOffset", 0) or 0)
-    local_day = compute_local_day(capture_ms, tz_offset)
-
-    dims = getattr(asset, "dimensions", None) or (0, 0)
-    width = int(dims[0] or 0) if len(dims) >= 2 else 0
-    height = int(dims[1] or 0) if len(dims) >= 2 else 0
-
-    item_type = _normalize_item_type(getattr(asset, "item_type", "image"))
-    is_fav = bool(_field_val(asset_rec, "isFavorite", False))
-    is_hidden = bool(_field_val(asset_rec, "isHidden", False))
-    is_deleted = bool(_field_val(asset_rec, "isDeleted", False))
-    # Recently Deleted holds records that are deleted and not yet expunged (#24).
-    in_recently_deleted = is_deleted and not _field_val(asset_rec, "isExpunged", False)
-    # A TIMESTAMP, which pyicloud's typed records decode to a datetime. Only a badge reads
-    # it, so anything that isn't a usable time is 0, never a reason to drop the record.
-    expunge_ms = _coerce_epoch_ms(_field_val(asset_rec, "dateExpunged", 0))
-    has_adj = bool(_field_val(asset_rec, "adjustmentType", None) or _field_val(asset_rec, "resJPEGFullRes", None))
-
-    versions = getattr(asset, "versions", {}) or {}
-
-    def _checksum(keys: tuple[str, ...]) -> str:
-        for k in keys:
-            v = versions.get(k)
-            if isinstance(v, dict):
-                cs = v.get("checksum") or v.get("fileChecksum") or ""
-                if cs:
-                    return str(cs)
-        return ""
-
-    # For pyicloud movies, 'thumb'/'medium' are video streams; JPEG posters live under
-    # 'thumb_image' and 'medium_image'.
-    if item_type == "video":
-        thumb_cs = _checksum(("thumb_image", "medium_image"))
-        medium_cs = _checksum(("medium_image", "thumb_image"))
-        edited_cs = medium_cs
-    else:
-        thumb_cs = _checksum(("thumb",))
-        medium_cs = _checksum(("medium",))
-        edited_cs = _checksum(("alternative", "medium", "original"))
-    orig_cs = _checksum(("original",))
-
-    asset_id = str(getattr(asset, "asset_id", None) or getattr(asset, "id", ""))
-    master_id = str(getattr(asset, "master_id", None) or asset_id)
-
-    is_live = bool(getattr(asset, "is_live_photo", False)) or (
-        item_type == "image"
-        and (
-            _field_val(master_rec, "resOriginalVidComplRes", None) is not None
-            or _field_val(master_rec, "resOriginalVidComplFileType", None) is not None
-            or bool(_field_val(asset_rec, "vidComplDurValue", 0))
-        )
-    )
-
-    lat, lon = _extract_location(asset_rec, master_rec)
-    duration_ms = _extract_duration_ms(asset_rec) if item_type == "video" else 0
-    media_kinds = _media_kinds(asset_rec, master_rec, item_type, is_live)
-
-    return AssetRow(
-        source_id=source_id,
-        asset_id=asset_id,
-        zone_name=zone_name,
-        master_id=master_id,
-        filename=str(getattr(asset, "filename", "") or ""),
-        item_type=item_type,
-        width=width,
-        height=height,
-        capture_epoch_ms=capture_ms,
-        tz_offset_sec=tz_offset,
-        local_day=local_day,
-        added_epoch_ms=added_ms,
-        is_favorite=is_fav,
-        is_hidden=is_hidden,
-        is_deleted=is_deleted,
-        is_live_photo=is_live,
-        has_adjustments=has_adj,
-        thumb_checksum=thumb_cs,
-        medium_checksum=medium_cs,
-        edited_checksum=edited_cs,
-        original_checksum=orig_cs,
-        resources_meta={},
-        latitude=lat,
-        longitude=lon,
-        duration_ms=duration_ms,
-        media_kinds=media_kinds,
-        in_recently_deleted=in_recently_deleted,
-        expunge_epoch_ms=int(expunge_ms),
-        # Shared Albums' records have none of these fields.
-        details=_asset_details(asset_rec, master_rec) if source_id == "icloud" else None,
-    )
-
-
-def _cache_plan_for_info(asset_id: str, tier: str, info: dict[str, Any]) -> tuple[str, str, tuple[str, ...]]:
-    filename = str(info.get("filename") or "")
-    source_id = str(info.get("source_id") or "icloud")
-    is_video = _normalize_item_type(info.get("item_type")) == "video"
-
-    if tier in ("thumb", "preview_source"):
-        cache_key = str(info.get("thumb_checksum") or f"{source_id}|{asset_id}")
-        ext = "jpg"
-        # Never fall back to "original" for thumbnails (avoids caching multi-MB originals as thumbs).
-        candidate_versions = ("thumb_image", "medium_image") if is_video else ("thumb", "medium")
-    elif tier == "display":
-        cache_key = str(info.get("edited_checksum") or f"{source_id}|{asset_id}")
-        ext = "jpg"
-        candidate_versions = ("medium_image", "thumb_image") if is_video else ("alternative", "medium", "original", "thumb")
-    elif tier == "video":
-        cache_key = f"{source_id}|{asset_id}"
-        if is_video:
-            suffix = Path(filename).suffix.lstrip(".").lower()
-            ext = suffix if suffix in ("mp4", "mov", "m4v", "mkv", "webm") else "mp4"
-            candidate_versions = ("medium", "original", "thumb")
-        else:
-            ext = "mov"
-            candidate_versions = ("original_video", "medium_video", "thumb_video")
-    else:
-        cache_key = str(info.get("original_checksum") or f"{source_id}|{asset_id}")
-        ext = Path(filename).suffix.lstrip(".") or ("mov" if is_video else "heic")
-        # A failed download of the original never stores another version under its checksum:
-        # `chitra export` takes that entry as proof that the file is the original.
-        candidate_versions = ("original",) if info.get("original_checksum") else ("original", "alternative", "medium")
-
-    return cache_key, ext, candidate_versions
-
-
-@dataclasses.dataclass(slots=True)
-class _Fetch:
-    """Live state of one (asset_id, tier) download; dropped when it finishes or is cancelled."""
-
-    gen: int
-    prio: int
-    active: bool = False
-    cancelled: bool = False
-    requeue_prio: int | None = None
-
-
 class _WakingEvent(threading.Event):
-    """An Event whose every set() and clear() wakes the waiters of ``conds``.
+    """An Event whose every set() and clear() calls ``wakers``, which wake its waiters.
 
-    The sidecar's idle threads wait on those conditions without a timeout, with this
-    event in their predicate, so no stop or auth change can be missed. Never set or clear
-    it while holding one of ``conds`` (``_dl_cond`` shares the non-reentrant _state_lock).
+    The sidecar's idle threads wait on their conditions without a timeout, with this
+    event in their predicate, so no stop or auth change can be missed. A waker takes its
+    condition's lock: never set or clear the event while holding one of those.
     """
 
-    def __init__(self, *conds: threading.Condition) -> None:
+    def __init__(self, *wakers: Callable[[], None]) -> None:
         super().__init__()
-        self._conds = conds
+        self._wakers = wakers
 
     def set(self) -> None:
         super().set()
@@ -945,9 +307,8 @@ class _WakingEvent(threading.Event):
         self._wake()
 
     def _wake(self) -> None:
-        for cond in self._conds:
-            with cond:
-                cond.notify_all()
+        for wake in self._wakers:
+            wake()
 
 
 class _RecentIds:
@@ -1086,11 +447,13 @@ class SyncServer:
         self._api_guard: SessionGuard | None = None  # the claim the open session (_api) signed in under
         self._state_lock = threading.Lock()
         self._lib_lock = threading.RLock()  # libraries_open holds it around _ensure_libraries
-        # The resolver waits on _resolve_cond; download workers and uploads on _dl_cond.
+        # The resolver waits on _resolve_cond; download workers and uploads in the downloader.
+        # Lock order: _resolve_cond, then _state_lock or the downloader's lock. Those two are
+        # never held together: the downloader calls nothing back while it holds its own.
         self._resolve_cond = threading.Condition()
-        self._dl_cond = threading.Condition(self._state_lock)
-        self._stop_event = _WakingEvent(self._resolve_cond, self._dl_cond)
-        self._auth_ready = _WakingEvent(self._resolve_cond, self._dl_cond)
+        wakers = (self._notify_resolver, lambda: self._downloader.wake())
+        self._stop_event = _WakingEvent(*wakers)
+        self._auth_ready = _WakingEvent(*wakers)
         self._video_lock = threading.Lock()
         self._video_generation = 0
         self._video_stream: Any = None
@@ -1181,45 +544,29 @@ class SyncServer:
         if previous is None:
             self._run_startup_migrations()
 
-        # Priority download heaps of (prio, order_key, seq, asset_id, tier, gen). Each
-        # (asset_id, tier) has at most one live _Fetch; heap entries whose gen no longer
-        # matches it (cancelled, or superseded by a higher-priority request) are stale and
-        # skipped, and the heaps are compacted when they pile up. Viewer/export tiers use
-        # a dedicated heap and worker pool so thumbnail bursts never starve viewer loads.
-        # All guarded by _state_lock / _dl_cond.
-        self._dl_heap: list[tuple[int, int, int, str, str, int]] = []
-        self._viewer_heap: list[tuple[int, int, int, str, str, int]] = []
-        self._dl_seq = itertools.count()
-        self._dl_gen = itertools.count(1)
-        self._fetch_state: dict[tuple[str, str], _Fetch] = {}
-        self._dl_active: collections.Counter[str] = collections.Counter()  # asset ids being downloaded
-        self._dl_stale = 0
+        # The lambdas look the method up at each call, as a direct call would.
+        self._downloader = Downloader(
+            db=self.db,
+            cache_dir=self.cache_dir,
+            stop_event=self._stop_event,
+            auth_ready=self._auth_ready,
+            emit=lambda payload: self._emit(payload),
+            log=lambda message: self._log(message),
+            download=lambda *args, **kwargs: self._download_to_path_with_retry(*args, **kwargs),
+            current_session=lambda: self._current_session(),
+            is_refusal=_is_refusal,
+            report_refused=lambda session, exc: self._report_refused(session, exc),
+            error_text=lambda exc: _sync_error_text(exc, retried=False),
+            on_queue_moved=lambda: self._wake_resolver(),
+            on_cancel=self._notify_resolver,
+        )
 
         self._resolve_thread = threading.Thread(
             target=self._resolve_worker_loop, name="chitra-resolver", daemon=True
         )
         self._resolve_thread.start()
 
-        thumb_workers = max(1, min(THUMB_DOWNLOAD_WORKERS, DOWNLOAD_WORKERS))
-        self._workers: list[threading.Thread] = []
-        for idx in range(thumb_workers):
-            t = threading.Thread(
-                target=self._download_worker_loop,
-                kwargs={"viewer_only": False},
-                name=f"chitra-dl-{idx}",
-                daemon=True,
-            )
-            t.start()
-            self._workers.append(t)
-        for idx in range(VIEWER_DOWNLOAD_WORKERS):
-            t = threading.Thread(
-                target=self._download_worker_loop,
-                kwargs={"viewer_only": True},
-                name=f"chitra-viewer-dl-{idx}",
-                daemon=True,
-            )
-            t.start()
-            self._workers.append(t)
+        self._downloader.start()
 
     def _run_startup_migrations(self) -> None:
         """Log a schema upgrade and sweep orphan temps.
@@ -1416,8 +763,7 @@ class SyncServer:
             self._sync_thread.join(timeout=2.0)
         if self._resolve_thread.is_alive():
             self._resolve_thread.join(timeout=1.0)
-        for t in self._workers:
-            t.join(timeout=0.5)
+        self._downloader.join(timeout=0.5)
         if self._favorite_thread:
             self._favorite_thread.join(timeout=2.0)
         if self._delete_thread:
@@ -1546,19 +892,19 @@ class SyncServer:
             elif priority == "export":
                 if tier not in VIEWER_TIERS:
                     # Behind the thumbnails on screen, ahead of any backlog that isn't.
-                    self._queue_fetches(tier=tier, asset_ids=asset_ids, priority=PRIO_EAGER_NEWEST,
-                                        order_ms={aid: 1 << 62 for aid in asset_ids})
+                    self._downloader.queue_fetches(tier=tier, asset_ids=asset_ids, priority=PRIO_EAGER_NEWEST,
+                                                   order_ms={aid: 1 << 62 for aid in asset_ids})
                     return
                 prio = PRIO_EXPORT
             else:
                 # Background thumbnails, and the viewer's neighbours read ahead (F1.2).
                 prio = PRIO_BACKGROUND
-            self._queue_fetches(tier=tier, asset_ids=asset_ids, priority=prio)
+            self._downloader.queue_fetches(tier=tier, asset_ids=asset_ids, priority=prio)
             return
         if cmd == "cancel_fetches":
             tier = str(msg.get("tier") or "thumb")
             asset_ids = [str(x) for x in (msg.get("asset_ids") or []) if x]
-            self._cancel_fetches(tier=tier, asset_ids=asset_ids)
+            self._downloader.cancel_fetches(tier=tier, asset_ids=asset_ids)
             return
 
         self._emit({"event": "error", "id": req_id, "code": "unknown_cmd", "message": f"Unknown command: {cmd}"})
@@ -3269,7 +2615,7 @@ class SyncServer:
 
         if eager:
             eager.sort(reverse=True)
-            self._queue_fetches(
+            self._downloader.queue_fetches(
                 tier="thumb",
                 asset_ids=[aid for _, aid in eager],
                 priority=PRIO_EAGER_NEWEST,
@@ -3451,7 +2797,7 @@ class SyncServer:
             pending_rows.clear()
             self._note_catalog_change(upserted, 0, dels)
             if pending_eager:
-                self._queue_fetches(
+                self._downloader.queue_fetches(
                     tier="thumb",
                     asset_ids=[aid for aid, _ in pending_eager],
                     priority=PRIO_EAGER_NEWEST,
@@ -3868,7 +3214,7 @@ class SyncServer:
         if changed > 0:
             self._emit({"event": "albums_updated"})
         if cover_ids:
-            self._queue_fetches(tier="thumb", asset_ids=cover_ids, priority=PRIO_EAGER_NEWEST)
+            self._downloader.queue_fetches(tier="thumb", asset_ids=cover_ids, priority=PRIO_EAGER_NEWEST)
 
         # For iCloud Shared Library accounts, PrimarySync's CPLContainerRelationLiveByAssetDate
         # index omits relations whose CPLAsset lives in SharedSync-*. Scan PrimarySync's
@@ -3932,7 +3278,7 @@ class SyncServer:
             if chg > 0:
                 self._emit({"event": "albums_updated"})
             if covers:
-                self._queue_fetches(
+                self._downloader.queue_fetches(
                     tier="thumb", asset_ids=list(covers.values()), priority=PRIO_EAGER_NEWEST
                 )
 
@@ -4033,7 +3379,7 @@ class SyncServer:
                     if chg_all > 0:
                         self._emit({"event": "albums_updated"})
                     if covers_all:
-                        self._queue_fetches(
+                        self._downloader.queue_fetches(
                             tier="thumb",
                             asset_ids=list(covers_all.values()),
                             priority=PRIO_EAGER_NEWEST,
@@ -4247,7 +3593,7 @@ class SyncServer:
                 if n_chg > 0:
                     self._emit({"event": "albums_updated"})
                 if cover_id:
-                    self._queue_fetches(
+                    self._downloader.queue_fetches(
                         tier="thumb", asset_ids=[cover_id], priority=PRIO_EAGER_NEWEST
                     )
             except Exception as exc:
@@ -4281,7 +3627,7 @@ class SyncServer:
             missing.append(aid)
             order_ms[aid] = int(info.get("capture_epoch_ms") or 0)
         if missing:
-            self._queue_fetches(
+            self._downloader.queue_fetches(
                 tier="thumb",
                 asset_ids=missing,
                 priority=PRIO_EAGER_NEWEST,
@@ -4559,7 +3905,7 @@ class SyncServer:
                     continue
                 try:
                     resp = self._open_url_download_service(getattr(lib, "service", None), url)
-                    written = self._stream_response_to_file(
+                    written = self._downloader.stream_to_file(
                         resp, target=self.cache_dir / face_crop_rel_path(crop_id), asset_id=crop_id, tier="face", gen=0)
                 except _ExpiredAssetUrlError:
                     expired.append(crop_id)
@@ -4619,183 +3965,10 @@ class SyncServer:
         """Whether the user emptied the cache, so that the crops must be downloaded again."""
         return not (self.cache_dir / CACHE_TIER_DIRS["face"]).is_dir() and self.db.face_crops_lost(zone_name)
 
-    # ------------------------------------------------------------------
-    # Download queue
-    # ------------------------------------------------------------------
-    def _heap_for_tier(self, tier: str) -> list[tuple[int, int, int, str, str, int]]:
-        return self._dl_heap if tier in ("thumb", "preview_source") else self._viewer_heap
-
-    def _queue_fetches(
-        self,
-        *,
-        tier: str,
-        asset_ids: list[str],
-        priority: int,
-        order_ms: dict[str, int] | None = None,
-    ) -> None:
-        """Queue downloads; a re-request at a higher priority moves the item up at once.
-
-        Viewer/export and on-screen requests are served first-come first-served;
-        eager and background thumbnails newest capture first.
-        """
-        ids = list(dict.fromkeys(a for a in asset_ids if a))
-        if not ids:
-            return
-        if priority >= PRIO_EAGER_NEWEST and order_ms is None:
-            infos = self.db.lookup_assets_zone_batch(ids)
-            order_ms = {aid: int((infos.get(aid) or {}).get("capture_epoch_ms") or 0) for aid in ids}
-        target_heap = self._heap_for_tier(tier)
-        with self._dl_cond:
-            for aid in ids:
-                key = (aid, tier)
-                order = -int((order_ms or {}).get(aid, 0)) if priority >= PRIO_EAGER_NEWEST else 0
-                st = self._fetch_state.get(key)
-                if st is None:
-                    if (
-                        tier == "display"
-                        and priority == PRIO_BACKGROUND
-                        and self._read_ahead_downloads_locked() >= READ_AHEAD_DOWNLOADS
-                    ):
-                        continue
-                    st = _Fetch(gen=next(self._dl_gen), prio=priority)
-                    self._fetch_state[key] = st
-                    heapq.heappush(target_heap, (priority, order, next(self._dl_seq), aid, tier, st.gen))
-                elif st.active:
-                    if st.cancelled and PRIO_EAGER_NEWEST <= priority < PRIO_EXPORT and tier in VIEWER_TIERS:
-                        # The viewer read ahead a photo it just left: let the worker abandon
-                        # it rather than hold it for a guess, so the next step finds it free.
-                        continue
-                    if st.cancelled:
-                        # Cancelled mid-download and wanted again: the worker may already be
-                        # abandoning it, so queue it once more when it finishes. Whoever
-                        # wanted it before is gone: it is as urgent as this request.
-                        st.cancelled = False
-                        st.prio = priority
-                        st.requeue_prio = priority
-                    else:
-                        # Already running, so nothing moves up; but if the user now waits
-                        # for it (stepped onto a neighbour read ahead), uploads wait for it
-                        # too, and so does a queuing again after a refused session.
-                        st.prio = min(st.prio, priority)
-                        if st.requeue_prio is not None:
-                            st.requeue_prio = min(st.requeue_prio, priority)
-                elif priority < st.prio:
-                    # Supersede the queued entry; the old heap entry becomes stale.
-                    st.gen = next(self._dl_gen)
-                    st.prio = priority
-                    heapq.heappush(target_heap, (priority, order, next(self._dl_seq), aid, tier, st.gen))
-                    self._dl_stale += 1
-            self._compact_heap_locked()
-            self._dl_cond.notify_all()
-        if tier in ("thumb", "preview_source"):
-            self._wake_resolver()
-
-    def _read_ahead_downloads_locked(self) -> int:
-        """Display downloads waiting or running at background priority: the viewer's read-ahead."""
-        return sum(
-            1
-            for (_, tier), st in self._fetch_state.items()
-            if tier == "display" and st.prio == PRIO_BACKGROUND and not st.cancelled
-        )
-
-    def _cancel_fetches(self, *, tier: str, asset_ids: list[str]) -> None:
-        with self._dl_cond:
-            for aid in asset_ids:
-                key = (aid, tier)
-                st = self._fetch_state.get(key)
-                if st is None:
-                    continue
-                if st.active:
-                    st.cancelled = True
-                    st.requeue_prio = None
-                else:
-                    del self._fetch_state[key]
-                    self._dl_stale += 1
-            self._compact_heap_locked()
-            self._dl_cond.notify_all()  # an upload may wait for these (wait_for_onscreen_fetches)
+    def _notify_resolver(self) -> None:
+        """Have whoever waits on _resolve_cond look again."""
         with self._resolve_cond:
             self._resolve_cond.notify_all()
-
-    def _compact_heap_locked(self) -> None:
-        if self._dl_stale < QUEUE_COMPACT_MIN_STALE or self._dl_stale < len(self._fetch_state):
-            return
-        for attr in ("_dl_heap", "_viewer_heap"):
-            live = []
-            for entry in getattr(self, attr):
-                st = self._fetch_state.get((entry[3], entry[4]))
-                if st is not None and not st.active and st.gen == entry[5]:
-                    live.append(entry)
-            heapq.heapify(live)
-            setattr(self, attr, live)
-        self._dl_stale = 0
-
-    def _pop_fetch_locked(self, *, viewer_only: bool = False) -> tuple[str, str, int] | None:
-        heap = self._viewer_heap if viewer_only else self._dl_heap
-        while heap:
-            head = heap[0]
-            head_state = self._fetch_state.get((head[3], head[4]))
-            if (head[4] == "preview_source" and head_state is not None and not head_state.active
-                    and head_state.gen == head[5]
-                    and sum(st.active for (_, tier), st in self._fetch_state.items() if tier == "preview_source")
-                    >= max(1, THUMB_DOWNLOAD_WORKERS - 1)):
-                # One existing thumbnail worker remains available for a newly
-                # visible photo even when preparation CDN reads are stalled.
-                return None
-            if (viewer_only and head[0] >= PRIO_EAGER_NEWEST and head_state is not None
-                    and not head_state.active and head_state.gen == head[5]
-                    and sum(st.active for (_, tier), st in self._fetch_state.items() if tier in VIEWER_TIERS)
-                    >= max(1, VIEWER_DOWNLOAD_WORKERS - 1)):
-                # Read-ahead and `chitra export` never take the last free viewer worker: the
-                # photo the user steps to always finds one.
-                return None
-            _prio, _order, _seq, aid, tier, gen = heapq.heappop(heap)
-            st = self._fetch_state.get((aid, tier))
-            if st is None or st.active or st.gen != gen:
-                self._dl_stale = max(0, self._dl_stale - 1)
-                continue
-            st.active = True
-            self._dl_active[aid] += 1
-            return aid, tier, gen
-        return None
-
-    def _queue_head_ids_locked(self, limit: int) -> list[str]:
-        """Assets being downloaded, then the next ``limit`` queued, in the order served."""
-        out: list[str] = list(self._dl_active)
-        for entry in heapq.nsmallest(limit + min(self._dl_stale, limit), self._dl_heap):
-            st = self._fetch_state.get((entry[3], entry[4]))
-            if st is not None and not st.active and st.gen == entry[5]:
-                out.append(entry[3])
-                if len(out) >= limit + len(self._dl_active):
-                    break
-        return out
-
-    def fetches_pending(self) -> int:
-        """Queued or active downloads (bounded by what the UI asked for and didn't cancel)."""
-        with self._dl_cond:
-            return len(self._fetch_state)
-
-    def _onscreen_fetches_locked(self) -> bool:
-        return any(st.prio < PRIO_EAGER_NEWEST for st in self._fetch_state.values())
-
-    def onscreen_fetches_pending(self) -> bool:
-        """True while the user waits for a download: the viewer, an export, or thumbnails on screen."""
-        with self._dl_cond:
-            return self._onscreen_fetches_locked()
-
-    def wait_for_onscreen_fetches(self) -> None:
-        """Block until no download the user waits for is queued or running, or the server stops.
-
-        For background transfers that share the connection (uploads), so they never slow
-        browsing. The download queue wakes it whenever it changes; there is no timer.
-        """
-        with self._dl_cond:
-            while not self._stop_event.is_set() and self._onscreen_fetches_locked():
-                self._dl_cond.wait()
-
-    def _is_cancelled(self, asset_id: str, tier: str, gen: int) -> bool:
-        with self._state_lock:
-            st = self._fetch_state.get((asset_id, tier))
-            return st is not None and (st.gen != gen or st.cancelled)
 
     def _wake_resolver(self) -> None:
         with self._resolve_cond:
@@ -4820,8 +3993,7 @@ class SyncServer:
                     break
                 self._resolve_wakeup = False
                 awaiting = list(self._awaiting)
-            with self._dl_cond:
-                head = self._queue_head_ids_locked(RESOLVE_AHEAD)
+            head = self._downloader.queue_head_ids(RESOLVE_AHEAD)
 
             now = time.monotonic()
             with self._state_lock:
@@ -4868,8 +4040,7 @@ class SyncServer:
                 continue
             if aid not in awaited:
                 # Skip the CloudKit lookup when every tier this asset is queued for is on disk.
-                with self._state_lock:
-                    tiers = [t for t in ("thumb", "preview_source", "display", "original", "video") if (aid, t) in self._fetch_state]
+                tiers = self._downloader.queued_tiers(aid)
                 on_disk = bool(tiers)
                 for tier in tiers:
                     cache_key, ext, _ = _cache_plan_for_info(aid, tier, info)
@@ -5071,25 +4242,6 @@ class SyncServer:
                 self._log(f"Shared stream asset resolution failed ({album_id}): {exc}")
             return found
 
-    def _download_worker_loop(self, *, viewer_only: bool = False) -> None:
-        while True:
-            item: tuple[str, str, int] | None = None
-            with self._dl_cond:
-                # No timeout: a queued fetch, a finished download, sign-in and stop all
-                # notify _dl_cond.
-                while not self._stop_event.is_set():
-                    if self._auth_ready.is_set():
-                        item = self._pop_fetch_locked(viewer_only=viewer_only)
-                        if item is not None:
-                            break
-                    self._dl_cond.wait()
-            if item is None:
-                return  # stopped
-            aid, tier, gen = item
-            if not viewer_only:
-                self._wake_resolver()  # the queue head moved
-            self._download_one(aid, tier, gen)
-
     def _lookup_live_asset(
         self,
         asset_id: str,
@@ -5120,7 +4272,7 @@ class SyncServer:
                         while (
                             not self._stop_event.is_set()
                             and time.monotonic() - asked < RESOLVE_WAIT_SEC
-                            and not (gen > 0 and self._is_cancelled(asset_id, tier, gen))
+                            and not (gen > 0 and self._downloader.is_cancelled(asset_id, tier, gen))
                         ):
                             if self._get_cached_live_asset(asset_id) is not None or self._has_cached_shared_url(asset_id):
                                 break
@@ -5130,7 +4282,7 @@ class SyncServer:
                             self._resolve_cond.wait(timeout=0.2)
                     finally:
                         self._awaiting.discard(asset_id)
-                if gen > 0 and self._is_cancelled(asset_id, tier, gen):
+                if gen > 0 and self._downloader.is_cancelled(asset_id, tier, gen):
                     return None
                 found = self._get_cached_live_asset(asset_id)
                 if found is not None:
@@ -5163,113 +4315,6 @@ class SyncServer:
         if fresh is not None:
             return (zone_name, fresh)
         return None
-
-    def _download_one(self, asset_id: str, tier: str, gen: int = 0) -> None:
-        key = (asset_id, tier)
-        source_id = "icloud"
-        session = self._current_session()  # before any request
-        try:
-            if self._stop_event.is_set() or (gen > 0 and self._is_cancelled(asset_id, tier, gen)):
-                return
-
-            info = self.db.lookup_asset_zone(asset_id) or {}
-            source_id = str(info.get("source_id") or "icloud")
-            cache_key, ext, candidate_versions = _cache_plan_for_info(asset_id, tier, info)
-
-            rel_path = sharded_rel_path(tier, cache_key, ext)
-            abs_path = self.cache_dir / rel_path
-            if abs_path.is_file() and abs_path.stat().st_size > 0:
-                self.db.record_cache_entry(cache_key, tier, rel_path, abs_path.stat().st_size)
-                self._emit({
-                    "event": "asset_ready",
-                    "source_id": source_id,
-                    "asset_id": asset_id,
-                    "tier": tier,
-                    "cache_key": cache_key,
-                    "rel_path": rel_path,
-                })
-                return
-
-            written_bytes = self._download_to_path_with_retry(
-                asset_id,
-                candidate_versions,
-                target=abs_path,
-                tier=tier,
-                gen=gen,
-            )
-            if self._stop_event.is_set() or (gen > 0 and self._is_cancelled(asset_id, tier, gen)):
-                return
-            if not written_bytes:
-                self._emit({
-                    "event": "asset_failed",
-                    "source_id": source_id,
-                    "asset_id": asset_id,
-                    "tier": tier,
-                    "reason": "Download returned no data",
-                })
-                return
-
-            self.db.record_cache_entry(cache_key, tier, rel_path, written_bytes)
-            self._emit({
-                "event": "asset_ready",
-                "source_id": source_id,
-                "asset_id": asset_id,
-                "tier": tier,
-                "cache_key": cache_key,
-                "rel_path": rel_path,
-            })
-        except _VideoInImageTierError as exc:
-            self._log(f"Blocked video payload in image tier ({tier} {asset_id}): {exc}")
-            self._emit({
-                "event": "asset_failed",
-                "source_id": source_id,
-                "asset_id": asset_id,
-                "tier": tier,
-                "reason": str(exc),
-            })
-        except Exception as exc:
-            self._log(f"Download failed ({tier} {asset_id}): {exc}")
-            if _is_refusal(exc) and not self._report_refused(session, exc) and self._requeue_fetch(key, gen):
-                return  # a replaced session's refusal: download it again under the newer one
-            self._emit({
-                "event": "asset_failed",
-                "source_id": source_id,
-                "asset_id": asset_id,
-                "tier": tier,
-                "reason": redact_text(_sync_error_text(exc, retried=False)),
-            })
-        finally:
-            with self._dl_cond:
-                st = self._fetch_state.get(key)
-                if st is not None and st.active and st.gen == gen:
-                    self._dl_active[asset_id] -= 1
-                    if self._dl_active[asset_id] <= 0:
-                        del self._dl_active[asset_id]
-                    if st.requeue_prio is not None and not self._stop_event.is_set():
-                        st.active = False
-                        st.cancelled = False
-                        st.prio = st.requeue_prio
-                        st.requeue_prio = None
-                        st.gen = next(self._dl_gen)
-                        heapq.heappush(self._heap_for_tier(tier), (st.prio, 0, next(self._dl_seq), asset_id, tier, st.gen))
-                        self._dl_cond.notify_all()
-                    else:
-                        del self._fetch_state[key]
-                    self._dl_cond.notify_all()
-
-    def _requeue_fetch(self, key: tuple[str, str], gen: int) -> bool:
-        """Have the running download ``key`` queued again once it ends; False if it was cancelled.
-
-        The workers take it when a session is usable: at once under a newer open session, or
-        after the sign-in under way opens one.
-        """
-        with self._dl_cond:
-            st = self._fetch_state.get(key)
-            if st is None or not st.active or st.gen != gen or (st.cancelled and st.requeue_prio is None):
-                return False
-            if st.requeue_prio is None:
-                st.requeue_prio = st.prio
-            return True
 
     def _open_url_download_service(self, service: Any, url: str) -> Any:
         session = getattr(service, "session", None)
@@ -5324,93 +4369,6 @@ class SyncServer:
                 urls.append((field, url))
         return urls
 
-    def _stream_response_to_file(
-        self,
-        resp: Any,
-        *,
-        target: Path,
-        asset_id: str,
-        tier: str,
-        gen: int,
-    ) -> int:
-        """Stream response chunks into a temp file and atomically replace target."""
-        guard_video = tier in ("thumb", "preview_source", "display")
-        emit_progress = tier == "video"
-        expected_total = 0
-        if emit_progress:
-            headers = getattr(resp, "headers", None)
-            if headers is not None and hasattr(headers, "get"):
-                try:
-                    expected_total = max(0, int(headers.get("content-length") or 0))
-                except (TypeError, ValueError):
-                    expected_total = 0
-        last_progress_mono = 0.0
-        target.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(prefix=".chitra_", dir=str(target.parent))
-        total_bytes = 0
-        replaced = False
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                iter_content = getattr(resp, "iter_content", None)
-                if callable(iter_content):
-                    header_buf = bytearray()
-                    header_checked = False
-                    for chunk in iter_content(STREAM_CHUNK_BYTES):
-                        if not chunk:
-                            continue
-                        if self._stop_event.is_set() or (gen > 0 and self._is_cancelled(asset_id, tier, gen)):
-                            return 0
-                        if guard_video and not header_checked:
-                            header_buf.extend(chunk[: max(0, 12 - len(header_buf))])
-                            if len(header_buf) >= 12:
-                                header_checked = True
-                                if _is_video_ftyp_header(bytes(header_buf[:12])):
-                                    raise _VideoInImageTierError(
-                                        "Refused to cache video container in image tier"
-                                    )
-                        handle.write(chunk)
-                        total_bytes += len(chunk)
-                        if emit_progress:
-                            now_mono = time.monotonic()
-                            if now_mono - last_progress_mono >= ASSET_PROGRESS_MIN_INTERVAL_SEC:
-                                last_progress_mono = now_mono
-                                self._emit({
-                                    "event": "asset_progress",
-                                    "asset_id": asset_id,
-                                    "tier": tier,
-                                    "received": total_bytes,
-                                    "total": expected_total,
-                                })
-                else:
-                    raw = resp.content if hasattr(resp, "content") else bytes(resp)
-                    if not raw:
-                        return 0
-                    if guard_video and _is_video_ftyp_header(raw[:12]):
-                        raise _VideoInImageTierError("Refused to cache video container in image tier")
-                    handle.write(raw)
-                    total_bytes = len(raw)
-
-                if total_bytes <= 0 or self._stop_event.is_set() or (gen > 0 and self._is_cancelled(asset_id, tier, gen)):
-                    return 0
-                handle.flush()
-                os.fsync(handle.fileno())
-
-            os.replace(tmp_name, target)
-            replaced = True
-            return total_bytes
-        finally:
-            if not replaced:
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-            close_fn = getattr(resp, "close", None)
-            if callable(close_fn):
-                try:
-                    close_fn()
-                except Exception:
-                    pass
-
     def _try_download_cached_shared_url(
         self,
         asset_id: str,
@@ -5437,7 +4395,7 @@ class SyncServer:
         try:
             resp = self._open_url_download_service(svc, url_map[chosen])
             if resp is not None:
-                written = self._stream_response_to_file(
+                written = self._downloader.stream_to_file(
                     resp,
                     target=target,
                     asset_id=asset_id,
@@ -5480,7 +4438,7 @@ class SyncServer:
                 )
                 if written > 0:
                     return written
-                if self._stop_event.is_set() or (gen > 0 and self._is_cancelled(asset_id, tier, gen)):
+                if self._stop_event.is_set() or (gen > 0 and self._downloader.is_cancelled(asset_id, tier, gen)):
                     return 0
                 if should_retry:
                     continue
@@ -5514,7 +4472,7 @@ class SyncServer:
                         resp = self._open_url_download(asset, url)
                         if resp is None:
                             continue
-                        written = self._stream_response_to_file(
+                        written = self._downloader.stream_to_file(
                             resp,
                             target=target,
                             asset_id=asset_id,
@@ -5523,7 +4481,7 @@ class SyncServer:
                         )
                         if written > 0:
                             return written
-                        if self._stop_event.is_set() or (gen > 0 and self._is_cancelled(asset_id, tier, gen)):
+                        if self._stop_event.is_set() or (gen > 0 and self._downloader.is_cancelled(asset_id, tier, gen)):
                             return 0
                     except _ExpiredAssetUrlError as exc:
                         self._log(
@@ -5554,7 +4512,7 @@ class SyncServer:
                     resp = self._open_asset_download(asset, chosen)
                     if resp is None:
                         continue
-                    written = self._stream_response_to_file(
+                    written = self._downloader.stream_to_file(
                         resp,
                         target=target,
                         asset_id=asset_id,
@@ -5563,7 +4521,7 @@ class SyncServer:
                     )
                     if written > 0:
                         return written
-                    if self._stop_event.is_set() or (gen > 0 and self._is_cancelled(asset_id, tier, gen)):
+                    if self._stop_event.is_set() or (gen > 0 and self._downloader.is_cancelled(asset_id, tier, gen)):
                         return 0
                 except _VideoInImageTierError:
                     raise

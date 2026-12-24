@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import collections
 import heapq
+import itertools
 import inspect
 import io
 import json
@@ -26,9 +27,12 @@ from pyicloud.services.photos.exceptions import PhotosAuthError
 from pyicloud.services.photos.models import PhotoChangeEvent
 from pyicloud.services.photos.service import BasePhotoAlbum, BasePhotoLibrary, PhotoAsset, PhotoLibrary
 
+from chitra_sync import records as records_mod
+from chitra_sync import downloader as downloader_mod
 from chitra_sync import server as server_mod
 from chitra_sync.db import compute_local_day, sharded_rel_path
 from chitra_sync.redact import redact_text
+from chitra_sync.downloader import Downloader
 from chitra_sync.server import SyncServer
 
 
@@ -384,24 +388,24 @@ class SyncDbTests(unittest.TestCase):
 class SyncServerTests(unittest.TestCase):
     def test_preview_preparation_downloads_still_images_at_thumbnail_priority(self) -> None:
         for item_type, expected in (("image", ("thumb", "medium")), ("video", ("thumb_image", "medium_image"))):
-            _, ext, versions = server_mod._cache_plan_for_info("asset", "preview_source", {"item_type": item_type})
+            _, ext, versions = records_mod._cache_plan_for_info("asset", "preview_source", {"item_type": item_type})
             self.assertEqual(ext, "jpg")
             self.assertEqual(versions, expected)
         self.assertTrue(sharded_rel_path("preview_source", "asset", "jpg").startswith("preview-sources/"))
 
     def test_preview_preparation_leaves_a_thumbnail_slot_for_visible_photos(self) -> None:
-        srv = SyncServer.__new__(SyncServer)
-        srv._dl_active = collections.Counter()
-        srv._dl_stale = 0
-        srv._fetch_state = {}
-        for n in range(server_mod.THUMB_DOWNLOAD_WORKERS - 1):
-            srv._fetch_state[(f"active-{n}", "preview_source")] = server_mod._Fetch(gen=n, prio=3, active=True)
-        srv._fetch_state[("next-preview", "preview_source")] = server_mod._Fetch(gen=10, prio=3)
-        srv._dl_heap = [(3, 0, 10, "next-preview", "preview_source", 10)]
-        self.assertIsNone(srv._pop_fetch_locked())
-        srv._fetch_state[("visible", "thumb")] = server_mod._Fetch(gen=11, prio=1)
-        heapq.heappush(srv._dl_heap, (1, 0, 11, "visible", "thumb", 11))
-        self.assertEqual(srv._pop_fetch_locked(), ("visible", "thumb", 11))
+        queue = Downloader.__new__(Downloader)
+        queue._dl_active = collections.Counter()
+        queue._dl_stale = 0
+        queue._fetch_state = {}
+        for n in range(downloader_mod.THUMB_DOWNLOAD_WORKERS - 1):
+            queue._fetch_state[(f"active-{n}", "preview_source")] = downloader_mod._Fetch(gen=n, prio=3, active=True)
+        queue._fetch_state[("next-preview", "preview_source")] = downloader_mod._Fetch(gen=10, prio=3)
+        queue._dl_heap = [(3, 0, 10, "next-preview", "preview_source", 10)]
+        self.assertIsNone(queue._pop_fetch_locked())
+        queue._fetch_state[("visible", "thumb")] = downloader_mod._Fetch(gen=11, prio=1)
+        heapq.heappush(queue._dl_heap, (1, 0, 11, "visible", "thumb", 11))
+        self.assertEqual(queue._pop_fetch_locked(), ("visible", "thumb", 11))
 
     def test_a_failed_original_is_never_replaced_by_another_version(self) -> None:
         stamp = dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc)
@@ -429,9 +433,9 @@ class SyncServerTests(unittest.TestCase):
                 with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")
                 asked.clear()
-                srv._download_one("edited", "original")
+                srv._downloader.download_one("edited", "original")
                 self.assertEqual(set(asked), {"original"})
-                srv._download_one("no-original", "original")
+                srv._downloader.download_one("no-original", "original")
                 ready = [e for e in _parse_events(out) if e.get("event") == "asset_ready"]
                 # Another version in its place is kept apart: under the photo's own key.
                 self.assertEqual([(e["asset_id"], e["cache_key"]) for e in ready],
@@ -440,17 +444,40 @@ class SyncServerTests(unittest.TestCase):
                 srv.shutdown()
 
     def test_viewer_read_ahead_never_takes_the_last_viewer_worker(self) -> None:
-        srv = SyncServer.__new__(SyncServer)
-        srv._dl_active = collections.Counter()
-        srv._dl_stale = 0
+        queue = Downloader.__new__(Downloader)
+        queue._dl_active = collections.Counter()
+        queue._dl_stale = 0
         # A neighbour read ahead and then stepped onto: running, and now waited for.
-        srv._fetch_state = {("N1", "display"): server_mod._Fetch(gen=1, prio=server_mod.PRIO_VIEWER_OR_EXPORT,
+        queue._fetch_state = {("N1", "display"): downloader_mod._Fetch(gen=1, prio=downloader_mod.PRIO_VIEWER_OR_EXPORT,
                                                                  active=True)}
-        srv._fetch_state[("N2", "display")] = server_mod._Fetch(gen=2, prio=server_mod.PRIO_BACKGROUND)
-        srv._viewer_heap = [(server_mod.PRIO_BACKGROUND, 0, 2, "N2", "display", 2)]
-        self.assertIsNone(srv._pop_fetch_locked(viewer_only=True))  # the free worker waits for a step
-        del srv._fetch_state[("N1", "display")]
-        self.assertEqual(srv._pop_fetch_locked(viewer_only=True), ("N2", "display", 2))
+        queue._fetch_state[("N2", "display")] = downloader_mod._Fetch(gen=2, prio=downloader_mod.PRIO_BACKGROUND)
+        queue._viewer_heap = [(downloader_mod.PRIO_BACKGROUND, 0, 2, "N2", "display", 2)]
+        self.assertIsNone(queue._pop_fetch_locked(viewer_only=True))  # the free worker waits for a step
+        del queue._fetch_state[("N1", "display")]
+        self.assertEqual(queue._pop_fetch_locked(viewer_only=True), ("N2", "display", 2))
+
+    def test_a_fetch_queued_while_the_heap_is_compacted_still_reaches_a_worker(self) -> None:
+        queue = Downloader.__new__(Downloader)
+        queue._lock = threading.Lock()
+        queue._cond = threading.Condition(queue._lock)
+        queue._dl_heap, queue._viewer_heap = [], []
+        queue._dl_seq, queue._dl_gen = itertools.count(), itertools.count(1)
+        queue._fetch_state = {}
+        queue._dl_active = collections.Counter()
+        queue._dl_stale = 0
+        queue._on_queue_moved = lambda: None
+        heap_for_tier = queue._heap_for_tier
+
+        def compacted_meanwhile(tier: str) -> list:
+            heap = heap_for_tier(tier)
+            # As when another thread's cancel compacts the heaps right after this lookup.
+            queue._dl_stale = downloader_mod.QUEUE_COMPACT_MIN_STALE
+            queue._compact_heap_locked()
+            return heap
+
+        queue._heap_for_tier = compacted_meanwhile
+        queue.queue_fetches(tier="thumb", asset_ids=["A"], priority=downloader_mod.PRIO_VIEWPORT_THUMB)
+        self.assertEqual(queue._pop_fetch_locked(), ("A", "thumb", 1))
 
     def test_preview_source_is_transient_and_never_downloads_an_original(self) -> None:
         stamp = dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc)
@@ -469,7 +496,7 @@ class SyncServerTests(unittest.TestCase):
                 srv._do_auth_resume("fixture@example.com")
                 with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")
-                srv._download_one("preview-photo", "preview_source")
+                srv._downloader.download_one("preview-photo", "preview_source")
                 ready = [e for e in _parse_events(out) if e.get("event") == "asset_ready"
                          and e.get("tier") == "preview_source"]
                 self.assertEqual(len(ready), 1)
@@ -478,8 +505,8 @@ class SyncServerTests(unittest.TestCase):
                 with srv.db._lock:
                     self.assertEqual(srv.db._conn.execute(
                         "SELECT 1 FROM cache_entries WHERE tier IN ('thumb', 'original')").fetchall(), [])
-                self.assertIs(srv._heap_for_tier("preview_source"), srv._heap_for_tier("thumb"))
-                srv._download_one("original-only", "preview_source")
+                self.assertIs(srv._downloader._heap_for_tier("preview_source"), srv._downloader._heap_for_tier("thumb"))
+                srv._downloader.download_one("original-only", "preview_source")
                 self.assertEqual(original.download_calls, 0)
                 failed = [e for e in _parse_events(out) if e.get("event") == "asset_failed"
                           and e.get("asset_id") == "original-only"]
@@ -545,7 +572,7 @@ class SyncServerTests(unittest.TestCase):
 
             # Every download and lookup here is the test's own: thumbnails the syncs queue would
             # race it for the one failing download and add their lookups to the count.
-            srv._queue_fetches = lambda **_kwargs: None
+            srv._downloader.queue_fetches = lambda **_kwargs: None
             try:
                 srv.handle_command({"id": 1, "cmd": "hello", "protocol": 1})
                 srv._do_auth_resume("alice@example.com")
@@ -567,14 +594,14 @@ class SyncServerTests(unittest.TestCase):
                 )
 
                 # Movie thumb uses thumb_image (JPEG poster), NOT video stream 'thumb'.
-                srv._download_one("asset-vid", "thumb")
+                srv._downloader.download_one("asset-vid", "thumb")
                 events = _parse_events(out)
                 vid_ready = [e for e in events if e.get("event") == "asset_ready" and e.get("asset_id") == "asset-vid"]
                 self.assertTrue(vid_ready)
                 self.assertEqual((cache_dir / vid_ready[-1]["rel_path"]).read_bytes(), b"BYTES:asset-vid:thumb_image")
 
                 # Display download retries via O(1) records/lookup after first 410 expiry (never _get_photo)!
-                srv._download_one("asset-new", "display")
+                srv._downloader.download_one("asset-new", "display")
                 events = _parse_events(out)
                 disp_ready = [
                     e for e in events
@@ -587,8 +614,8 @@ class SyncServerTests(unittest.TestCase):
                 )
 
                 # Cancelling thumb tier does NOT cancel display tier.
-                srv._cancel_fetches(tier="thumb", asset_ids=["asset-new"])
-                self.assertFalse(srv._is_cancelled("asset-new", "display", 1))
+                srv._downloader.cancel_fetches(tier="thumb", asset_ids=["asset-new"])
+                self.assertFalse(srv._downloader.is_cancelled("asset-new", "display", 1))
 
                 # Incremental changes/zone uses two-step batched lookup when master_id is unknown!
                 shared_lib.all._client.lookup_calls.clear()
@@ -636,7 +663,7 @@ class SyncServerTests(unittest.TestCase):
             )
             try:
                 # Seed DB directly (simulating app restart with cold in-memory _live_assets).
-                rows = [server_mod._asset_to_row(a, "PrimarySync") for a in assets]
+                rows = [records_mod._asset_to_row(a, "PrimarySync") for a in assets]
                 srv.db.upsert_asset_batch(rows)
                 srv._do_auth_resume("alice@example.com")
 
@@ -685,7 +712,7 @@ class SyncServerTests(unittest.TestCase):
                 save_apple_id_fn=lambda _: True,
             )
             try:
-                srv.db.upsert_asset_batch([server_mod._asset_to_row(asset, "PrimarySync")])
+                srv.db.upsert_asset_batch([records_mod._asset_to_row(asset, "PrimarySync")])
                 # Enqueue BEFORE auth completes!
                 srv.handle_command({"cmd": "fetch_assets", "tier": "thumb", "priority": "high", "asset_ids": ["preauth-1"]})
                 time.sleep(0.25)
@@ -737,7 +764,7 @@ class SyncServerTests(unittest.TestCase):
             )
             try:
                 # Seed first 6 items as already crawled, with initial_crawl_done=False, crawl_offset=6.
-                srv.db.upsert_asset_batch([server_mod._asset_to_row(a, "PrimarySync") for a in assets[:6]])
+                srv.db.upsert_asset_batch([records_mod._asset_to_row(a, "PrimarySync") for a in assets[:6]])
                 srv.db.upsert_zone_state(
                     "PrimarySync",
                     sync_token="tok_initial_pre_crawl",
@@ -800,7 +827,7 @@ class SyncServerTests(unittest.TestCase):
                 save_apple_id_fn=lambda _: True,
             )
             try:
-                srv.db.upsert_asset_batch([server_mod._asset_to_row(a, "PrimarySync") for a in assets[:8]])
+                srv.db.upsert_asset_batch([records_mod._asset_to_row(a, "PrimarySync") for a in assets[:8]])
                 srv.db.upsert_zone_state(
                     "PrimarySync",
                     sync_token="tok_original_pre_upgrade",
@@ -855,7 +882,7 @@ class SyncServerTests(unittest.TestCase):
                 save_apple_id_fn=lambda _: True,
             )
             try:
-                rows_10 = [server_mod._asset_to_row(a, "PrimarySync") for a in assets[:10]]
+                rows_10 = [records_mod._asset_to_row(a, "PrimarySync") for a in assets[:10]]
                 self.assertEqual(srv.db.upsert_asset_batch(rows_10), (10, 0))
                 # Identical re-upsert must report (0, 0) actual changes!
                 self.assertEqual(srv.db.upsert_asset_batch(rows_10), (0, 0))
@@ -1010,11 +1037,11 @@ class SyncServerTests(unittest.TestCase):
                     srv._run_sync("incremental")
 
                 # 1. Refuses MP4 payload in thumb tier!
-                srv._download_one("bad-mp4-thumb", "thumb")
+                srv._downloader.download_one("bad-mp4-thumb", "thumb")
                 # 2. Refuses falling back to "original" for thumb tier!
-                srv._download_one("orig-only", "thumb")
+                srv._downloader.download_one("orig-only", "thumb")
                 # 3. Streams original video in chunks via iter_content()!
-                srv._download_one("stream-orig", "original")
+                srv._downloader.download_one("stream-orig", "original")
 
                 events = _parse_events(out)
                 mp4_failed = [e for e in events if e.get("event") == "asset_failed" and e.get("asset_id") == "bad-mp4-thumb"]
@@ -1150,7 +1177,7 @@ class SyncServerTests(unittest.TestCase):
             try:
                 srv._do_auth_resume("alice@example.com")
                 srv._run_sync("incremental")
-                srv._download_one("asset-bad", "display")
+                srv._downloader.download_one("asset-bad", "display")
                 events = _parse_events(out)
                 # The crawl's eager thumbnail prefetch of the same asset may fail too, on
                 # a worker thread; this test is about the display download.
@@ -1256,14 +1283,14 @@ class SyncServerTests(unittest.TestCase):
                 self.assertEqual(live_flag, 1)
 
                 # Regular video download.
-                srv._download_one("asset-video-1", "video")
+                srv._downloader.download_one("asset-video-1", "video")
                 # Adjusted slo-mo video prefers CPLAsset rendered derivative (no master download).
                 slomo_calls_before = slomo.download_calls
-                srv._download_one("asset-slomo-1", "video")
+                srv._downloader.download_one("asset-slomo-1", "video")
                 # Live Photo companion video downloads into videos/*.mov.
-                srv._download_one("asset-live-1", "video")
+                srv._downloader.download_one("asset-live-1", "video")
                 # Plain still photo has no video resource -> asset_failed.
-                srv._download_one("asset-still-1", "video")
+                srv._downloader.download_one("asset-still-1", "video")
 
                 events = _parse_events(out)
                 ready_by_id = {
@@ -1335,7 +1362,7 @@ class SyncServerTests(unittest.TestCase):
             try:
                 srv._do_auth_resume("alice@example.com")
                 # Insert all rows directly in DB without populating in-memory _live_assets.
-                from chitra_sync.server import _asset_to_row
+                from chitra_sync.records import _asset_to_row
                 srv.db.upsert_asset_batch([_asset_to_row(a, "PrimarySync") for a in [*old_thumbs, target_vid]])
 
                 # Pause auth briefly to enqueue 40 thumbs, cancel 35 of them, and enqueue viewer video + display.
@@ -1353,8 +1380,7 @@ class SyncServerTests(unittest.TestCase):
                     "asset_ids": cancelled_ids,
                 })
                 # Cancelled thumbnails must already be dropped from the resolver's queue head.
-                with srv._dl_cond:
-                    pending_ids = set(srv._queue_head_ids_locked(100))
+                pending_ids = set(srv._downloader.queue_head_ids(100))
                 self.assertTrue(pending_ids.isdisjoint(set(cancelled_ids)))
 
                 # Enqueue high-priority viewer video + display for an older asset.
@@ -1428,7 +1454,7 @@ class SyncServerTests(unittest.TestCase):
                 transport = FakeTransport((status, b"denied"), (200, mp4_payload))
                 vid._service = SimpleNamespace(session=real_session(tmp, transport))
 
-                srv._download_one("asset-cdn-403", "video")
+                srv._downloader.download_one("asset-cdn-403", "video")
                 events = _parse_events(out)
 
                 # Must NOT emit session_expired or clear _auth_ready!
@@ -1486,7 +1512,7 @@ class SyncServerTests(unittest.TestCase):
             "https://user:pass@cvws.icloud-content.com/a.jpg",
             "file:///etc/passwd",
         ):
-            self.assertFalse(server_mod._is_safe_asset_url(bad), bad)
+            self.assertFalse(records_mod._is_safe_asset_url(bad), bad)
             session = _StubSession([])
             with self.assertRaises(ValueError):
                 srv._open_url_download_service(SimpleNamespace(session=session), bad)
@@ -1534,7 +1560,7 @@ class SyncServerTests(unittest.TestCase):
 
         # Direct latitude/longitude fields
         rec_direct = {"fields": {"locationLatitude": {"value": 37.7749}, "locationLongitude": {"value": -122.4194}}}
-        self.assertEqual(server_mod._extract_location(rec_direct, None), (37.7749, -122.4194))
+        self.assertEqual(records_mod._extract_location(rec_direct, None), (37.7749, -122.4194))
 
         # Apple NSKeyedArchiver bplist00 CLLocation in locationEnc
         archived = {
@@ -1550,26 +1576,26 @@ class SyncServerTests(unittest.TestCase):
         }
         bplist_b64 = base64.b64encode(plistlib.dumps(archived, fmt=plistlib.FMT_BINARY)).decode("ascii")
         rec_bplist = {"fields": {"locationEnc": {"value": bplist_b64}}}
-        lat, lon = server_mod._extract_location(rec_bplist, None)
+        lat, lon = records_mod._extract_location(rec_bplist, None)
         assert lat is not None and lon is not None
         self.assertAlmostEqual(lat, 35.6762, places=4)
         self.assertAlmostEqual(lon, 139.6503, places=4)
 
         # Zero sentinel, out-of-range, and corrupt bytes return (None, None)
         self.assertEqual(
-            server_mod._extract_location(
+            records_mod._extract_location(
                 {"fields": {"locationLatitude": {"value": 0.0}, "locationLongitude": {"value": 0.0}}}, None
             ),
             (None, None),
         )
         self.assertEqual(
-            server_mod._extract_location(
+            records_mod._extract_location(
                 {"fields": {"locationLatitude": {"value": 999.0}, "locationLongitude": {"value": 10.0}}}, None
             ),
             (None, None),
         )
         self.assertEqual(
-            server_mod._extract_location({"fields": {"locationEnc": {"value": "!!!not-valid-bplist!!!"}}}, None),
+            records_mod._extract_location({"fields": {"locationEnc": {"value": "!!!not-valid-bplist!!!"}}}, None),
             (None, None),
         )
 
@@ -1938,7 +1964,7 @@ class SyncServerTests(unittest.TestCase):
                 self.assertEqual(shared_alb.crawl_calls, 1)
 
                 # 4. Shared Album asset downloads cleanly via PhotoStreamLibrary with source_id='icloud_shared'
-                srv._download_one("shared-p1", "thumb")
+                srv._downloader.download_one("shared-p1", "thumb")
                 events = _parse_events(out)
                 self.assertTrue(any(e.get("event") == "albums_updated" for e in events))
                 shared_ready = [
@@ -2196,7 +2222,7 @@ class SyncServerTests(unittest.TestCase):
 
             try:
                 srv._do_auth_resume("alice@example.com")
-                with patch.object(srv, "_queue_fetches", side_effect=_record_sync_fetches):
+                with patch.object(srv._downloader, "queue_fetches", side_effect=_record_sync_fetches):
                     with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
                         srv._run_sync("incremental")
 
@@ -2213,7 +2239,7 @@ class SyncServerTests(unittest.TestCase):
                 self.assertTrue(rel_state.initial_crawl_done)
 
                 # Incremental sync hits CHANGE_TOKEN_EXPIRED -> retries with no syncToken and saves rel-tok-3.
-                with patch.object(srv, "_queue_fetches", side_effect=_record_sync_fetches):
+                with patch.object(srv._downloader, "queue_fetches", side_effect=_record_sync_fetches):
                     srv._sync_primary_album_relations("PrimarySync", primary_lib, active_album_ids={"alb-mix"})
                 self.assertEqual(post_calls[2].get("syncToken"), "rel-tok-2")
                 self.assertNotIn("syncToken", post_calls[3])
@@ -2223,20 +2249,20 @@ class SyncServerTests(unittest.TestCase):
                 self.assertIn("sh-1", sync_queued)
                 covers = srv.db.list_album_cover_assets()
                 self.assertEqual([str(c.get("asset_id")) for c in covers], ["sh-1"])
-                cache_key, ext, _ = server_mod._cache_plan_for_info("sh-1", "thumb", covers[0])
+                cache_key, ext, _ = records_mod._cache_plan_for_info("sh-1", "thumb", covers[0])
                 cover_path = cache_dir / sharded_rel_path("thumb", cache_key, ext)
                 self.assertFalse(cover_path.exists())
 
                 # _queue_missing_album_covers queues uncached cover and skips once cached on disk.
                 queued: list[list[str]] = []
-                with patch.object(srv, "_queue_fetches", side_effect=lambda **kw: queued.append(list(kw["asset_ids"]))):
+                with patch.object(srv._downloader, "queue_fetches", side_effect=lambda **kw: queued.append(list(kw["asset_ids"]))):
                     srv._queue_missing_album_covers()
                 self.assertEqual(queued, [["sh-1"]])
 
                 cover_path.parent.mkdir(parents=True, exist_ok=True)
                 cover_path.write_bytes(b"\xff\xd8\xff\xd9")
                 queued.clear()
-                with patch.object(srv, "_queue_fetches", side_effect=lambda **kw: queued.append(list(kw["asset_ids"]))):
+                with patch.object(srv._downloader, "queue_fetches", side_effect=lambda **kw: queued.append(list(kw["asset_ids"]))):
                     srv._queue_missing_album_covers()
                 self.assertEqual(queued, [])
             finally:
@@ -2345,7 +2371,7 @@ class SyncServerTests(unittest.TestCase):
                 # Cached stale URL for sa-4 hits 401 -> evicts -> refreshes via targeted lookup -> downloads fresh JPEG!
                 shared_alb.refreshed_urls = True
                 requested_offsets.clear()
-                srv._download_one("sa-4", "thumb")
+                srv._downloader.download_one("sa-4", "thumb")
 
                 fetched_urls = [str(r.url) for r in transport.requests]
                 self.assertTrue(srv._auth_ready.is_set())
@@ -2405,7 +2431,7 @@ class SyncServerTests(unittest.TestCase):
                         )
                     else:
                         srv._do_auth_resume("alice@example.com")
-                    srv.db.upsert_asset_batch([server_mod._asset_to_row(a, zone, source_id=source) for a in assets])
+                    srv.db.upsert_asset_batch([records_mod._asset_to_row(a, zone, source_id=source) for a in assets])
                     srv.db.sync_albums_metadata(source, [AlbumRow(
                         source_id=source, album_id="album", zone_name=zone,
                         kind="shared" if shared else "album", title="Trip",
@@ -2420,7 +2446,7 @@ class SyncServerTests(unittest.TestCase):
                         else:
                             srv._run_sync("full" if album.interrupt else "incremental")
 
-                    with patch.object(srv, "_queue_fetches"), patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                    with patch.object(srv._downloader, "queue_fetches"), patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
                         sync()
                         with srv.db._lock:
                             stored = srv.db._conn.execute(
@@ -2437,7 +2463,7 @@ class SyncServerTests(unittest.TestCase):
                             srv.shutdown()
                             srv = make_server()
                             srv._do_auth_resume("alice@example.com")
-                        with patch.object(srv, "_queue_fetches"):
+                        with patch.object(srv._downloader, "queue_fetches"):
                             sync()
                     self.assertEqual(srv.db.get_album_counts(source)["album"], 3)
                     if shared:
@@ -2483,7 +2509,7 @@ class SyncServerTests(unittest.TestCase):
                     server_mod.ALBUM_RELATIONS_ZONE_KEY, sync_token="relation-old",
                     total_remote_count=1, initial_crawl_done=True,
                 )
-                with patch.object(srv, "_queue_fetches"):
+                with patch.object(srv._downloader, "queue_fetches"):
                     srv._sync_user_albums("PrimarySync", lib, has_shared_library=True)
                 self.assertTrue(srv._stop_event.is_set())
                 self.assertFalse(srv.db.get_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL).initial_crawl_done)
@@ -2568,7 +2594,7 @@ class SyncServerTests(unittest.TestCase):
 
                 # Warm URL cache from sync -> downloading newest item sh-399 needs 0 webgetassets calls.
                 requested_offsets.clear()
-                srv._download_one("sh-399", "thumb")
+                srv._downloader.download_one("sh-399", "thumb")
                 self.assertEqual(requested_offsets, [])
 
                 # Cold URL cache (simulated restart) -> sh-398 resolves via a single tail window
@@ -2577,12 +2603,12 @@ class SyncServerTests(unittest.TestCase):
                     srv._shared_stream_urls.clear()
                     srv._live_assets.clear()
                 requested_offsets.clear()
-                srv._download_one("sh-398", "thumb")
+                srv._downloader.download_one("sh-398", "thumb")
                 self.assertEqual(len(requested_offsets), 1)
                 self.assertGreater(requested_offsets[0], 350)
 
                 requested_offsets.clear()
-                srv._download_one("sh-397", "thumb")
+                srv._downloader.download_one("sh-397", "thumb")
                 self.assertEqual(requested_offsets, [])
                 self.assertTrue(any("sh-397.jpg" in u for u in fetched_urls))
             finally:
@@ -2664,7 +2690,7 @@ class SyncPauseTests(unittest.TestCase):
         self.assertEqual(self._idle_count(), 1)
 
         # Pausing leaves downloads alone: the grid keeps loading thumbnails.
-        self.srv._download_one("p-00", "thumb")
+        self.srv._downloader.download_one("p-00", "thumb")
         self.assertTrue(any(e.get("event") == "asset_ready" and e.get("asset_id") == "p-00"
                             for e in _parse_events(self.out)))
 

@@ -523,7 +523,7 @@ class UploadProbe:
     def add_to_album(self, label: str, asset: Any) -> None:
         """After the read-back, with the asset it found, as the upload queue adds it: resends
         included. The queue doesn't add a photo it couldn't read back, and nor does this."""
-        from .server import _asset_to_row
+        from .records import _asset_to_row
         from .writes import add_to_album
 
         name = f"album_add:{label}"
@@ -591,7 +591,7 @@ class UploadProbe:
             return
 
     def read_back(self, sample: Sample, result: Any, uploaded_ms: int, step: str | None = None) -> Any | None:
-        from .server import _asset_to_row
+        from .records import _asset_to_row
 
         started = self.clock()
         name = step or f"read_back:{sample.label}"

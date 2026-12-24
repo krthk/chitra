@@ -1,6 +1,6 @@
 """#254: the sidecar's idle threads sleep until something changes, and every change wakes them.
 
-The resolver and the download workers wait on _resolve_cond / _dl_cond with no timeout,
+The resolver and the download workers wait on their conditions with no timeout,
 so an idle sidecar (signed in with nothing queued, or signed out) makes no periodic
 wakeups. That is only safe if every stop, auth change and queue change notifies those
 conditions; these tests drive each transition with real threads and fail by hanging
@@ -22,6 +22,7 @@ from unittest.mock import patch
 from fake_cloudkit import FakeService, FakeZone
 from scale_harness import EventSink
 
+from chitra_sync import downloader as downloader_mod
 from chitra_sync import server as server_mod
 from chitra_sync.server import SyncServer
 
@@ -132,10 +133,11 @@ class IdleWaitTests(unittest.TestCase):
         self.addCleanup(self._td.cleanup)
         self.tmp = Path(self._td.name)
         self.waits = _Waits()
-        # Only server.py's two conditions (_resolve_cond, _dl_cond) come from here.
+        # Only the resolver's and the downloader's conditions come from here.
         fake_threading = types.SimpleNamespace(**vars(threading))
         fake_threading.Condition = self.waits.condition_class()
         for p in (patch.object(server_mod, "threading", fake_threading),
+                  patch.object(downloader_mod, "threading", fake_threading),
                   patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0)):
             p.start()
             self.addCleanup(p.stop)
@@ -173,7 +175,7 @@ class IdleWaitTests(unittest.TestCase):
 
     @staticmethod
     def threads(srv: SyncServer) -> list[threading.Thread]:
-        return [srv._resolve_thread, *srv._workers]
+        return [srv._resolve_thread, *srv._downloader.workers]
 
     def assert_idle(self, srv: SyncServer, what: str,
                     since: collections.Counter[threading.Thread] | None = None) -> None:
@@ -197,7 +199,7 @@ class IdleWaitTests(unittest.TestCase):
 
     def waiter(self, srv: SyncServer) -> threading.Thread:
         """An upload's wait for on-screen downloads (#252), blocked once this returns."""
-        t = threading.Thread(target=srv.wait_for_onscreen_fetches, name="test-upload-wait", daemon=True)
+        t = threading.Thread(target=srv._downloader.wait_for_onscreen_fetches, name="test-upload-wait", daemon=True)
         t.start()
         self.assertIsNone(self.waits.until_waiting([t], "upload wait")["test-upload-wait"])
         return t
@@ -238,7 +240,7 @@ class IdleWaitTests(unittest.TestCase):
         ids = self.ids(3)
         self.fetch(srv, ids)
         self.assert_idle(srv, "queued while signed out", since=before)  # woken, and back asleep
-        self.assertEqual(srv.fetches_pending(), len(ids))
+        self.assertEqual(srv._downloader.fetches_pending(), len(ids))
         upload = self.waiter(srv)
         srv._do_auth_resume(APPLE_ID)
         self.assert_downloaded(ids)
@@ -264,7 +266,7 @@ class IdleWaitTests(unittest.TestCase):
         ids = self.ids(3)
         self.fetch(srv, ids)
         self.assert_idle(srv, "expired, with fetches queued", since=before)
-        self.assertEqual(srv.fetches_pending(), len(ids))
+        self.assertEqual(srv._downloader.fetches_pending(), len(ids))
         self.assertEqual(self.sink.ready, [])
         srv._do_auth_resume(APPLE_ID)
         self.assert_downloaded(ids)

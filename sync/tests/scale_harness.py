@@ -46,6 +46,8 @@ sys.path.insert(0, os.environ.get("CHITRA_SYNC_SRC") or str(HERE.parent / "src")
 
 from fake_cloudkit import FakeService, FakeZone, build_zone_at_epoch  # noqa: E402
 
+from chitra_sync import downloader as downloader_mod  # noqa: E402
+from chitra_sync import records as records_mod  # noqa: E402
 from chitra_sync import server as server_mod  # noqa: E402
 from chitra_sync.server import SyncServer  # noqa: E402
 
@@ -514,29 +516,20 @@ def scenario_backfill(args: argparse.Namespace, tmp: Path) -> dict[str, Any]:
 
 
 def _queue_len(srv: SyncServer) -> int:
-    heap = getattr(srv, "_dl_heap", None)
-    if heap is not None:
-        return len(heap)
-    return srv._dl_queue.qsize()  # pre-F0.8b sidecar
+    return len(srv._downloader._dl_heap)
 
 
 def _queue_state(srv: SyncServer) -> dict[str, int]:
     out: dict[str, int] = {"dl_queue": _queue_len(srv)}
-    for name in ("_key_gen", "_cancelled_gen", "_queued_or_active", "_requeue_after_active",
-                 "_resolving_assets", "_batch_resolved_miss", "_live_assets", "_fetch_state", "_awaiting"):
-        val = getattr(srv, name, None)
-        if val is not None:
-            out[name] = len(val)
+    for name in ("_resolving_assets", "_batch_resolved_miss", "_live_assets", "_awaiting"):
+        out[name] = len(getattr(srv, name))
+    out["_fetch_state"] = len(srv._downloader._fetch_state)
     return out
 
 
 def _wait_idle(srv: SyncServer, timeout: float) -> None:
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        busy = getattr(srv, "fetches_pending", None)
-        n = busy() if callable(busy) else len(srv._queued_or_active)
-        if n == 0 and (busy is not None or _queue_len(srv) == 0):
-            return
+    while time.monotonic() < deadline and srv._downloader.fetches_pending():
         time.sleep(0.02)
 
 
@@ -547,6 +540,12 @@ SCENARIOS = {
     "massdelete": scenario_massdelete,
     "backfill": scenario_backfill,
 }
+
+
+def tuning_constants() -> dict[str, int]:
+    """The sidecar's integer settings, so two reports show what differed between them."""
+    return {k: v for mod in (records_mod, downloader_mod, server_mod)
+            for k, v in vars(mod).items() if k.isupper() and isinstance(v, int)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -581,7 +580,7 @@ def main(argv: list[str] | None = None) -> int:
         "python": sys.version.split()[0],
         "sqlite": sqlite3.sqlite_version,
         "load_start": load_avg(),
-        "constants": {k: getattr(server_mod, k) for k in dir(server_mod) if k.isupper() and isinstance(getattr(server_mod, k), int)},
+        "constants": tuning_constants(),
         "results": [],
     }
     root = Path(tempfile.mkdtemp(prefix="chitra-sync-scale-"))

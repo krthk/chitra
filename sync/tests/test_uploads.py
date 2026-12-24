@@ -22,7 +22,8 @@ from pyicloud.services.photos.models import PhotosPutAssetResult
 from pyicloud.services.photos.service import PhotoLibrary
 
 from chitra_sync import uploads as uploads_mod
-from chitra_sync.server import PRIO_BACKGROUND, PRIO_VIEWER_OR_EXPORT, SyncServer
+from chitra_sync.downloader import PRIO_BACKGROUND, PRIO_VIEWER_OR_EXPORT
+from chitra_sync.server import SyncServer
 from test_server import _FakeAsset, _parse_events
 
 
@@ -621,12 +622,12 @@ class UploadQueueTests(unittest.TestCase):
     def uploader_yields(self):
         """Set once the worker waits for downloads: from then on it moves only when they change."""
         waiting = threading.Event()
-        real = self.server.wait_for_onscreen_fetches
+        real = self.server._downloader.wait_for_onscreen_fetches
 
         def wait():
             waiting.set()
             real()
-        self.server.wait_for_onscreen_fetches = wait
+        self.server._downloader.wait_for_onscreen_fetches = wait
         return waiting
 
     def send_upload(self, *paths):
@@ -642,7 +643,7 @@ class UploadQueueTests(unittest.TestCase):
         self.fetch(["OPEN"], tier="display")
         self.wait_until(lambda: len(running) == 7, "the downloads to start")
         started_with_downloads = []
-        self.icloud.during_upload = lambda path: started_with_downloads.append(self.server.onscreen_fetches_pending())
+        self.icloud.during_upload = lambda path: started_with_downloads.append(self.server._downloader.onscreen_fetches_pending())
         path = self.file("a.jpg")
         self.send_upload(path)
         self.assertTrue(waiting.wait(timeout=10))
@@ -667,14 +668,14 @@ class UploadQueueTests(unittest.TestCase):
         path = self.file("a.jpg")
         self.upload(path)
         self.assertEqual(self.icloud.calls, [(path, "PrimarySync")])
-        self.assertEqual(self.server.fetches_pending(), 3)  # still downloading
+        self.assertEqual(self.server._downloader.fetches_pending(), 3)  # still downloading
 
     def test_viewer_read_ahead_doesnt_hold_uploads(self):
         _gate, running = self.hold_downloads()
         # The viewer's neighbours (F1.2): display images asked for at normal priority.
         self.fetch(["N1"], tier="display", priority="normal")
         self.wait_until(lambda: running == ["N1"], "the read-ahead to start")
-        self.assertFalse(self.server.onscreen_fetches_pending())
+        self.assertFalse(self.server._downloader.onscreen_fetches_pending())
         path = self.file("a.jpg")
         self.upload(path)
         self.assertEqual(self.icloud.calls, [(path, "PrimarySync")])
@@ -693,7 +694,7 @@ class UploadQueueTests(unittest.TestCase):
         exports = [f"E{i}" for i in range(8)]
         self.fetch(exports, tier="original", priority="export")
         self.wait_until(lambda: len(running) == 1, "the first export to start")
-        self.assertFalse(self.server.onscreen_fetches_pending())  # nor do they hold uploads
+        self.assertFalse(self.server._downloader.onscreen_fetches_pending())  # nor do they hold uploads
         # A photo opened meanwhile starts at once, and its neighbour comes before the other exports.
         self.fetch(["N1"], tier="display", priority="normal")
         self.fetch(["OPEN"], tier="display")
@@ -730,8 +731,8 @@ class UploadQueueTests(unittest.TestCase):
         self.fetch(["P1", "P2"], tier="thumb", priority="normal")
         self.fetch(["E1"], tier="thumb", priority="export")
         self.fetch(["V1"], tier="thumb")
-        with self.server._dl_cond:
-            order = [entry[3] for entry in sorted(self.server._dl_heap)]
+        with self.server._downloader._cond:
+            order = [entry[3] for entry in sorted(self.server._downloader._dl_heap)]
         self.assertEqual(order[:2], ["V1", "E1"])
 
     def test_stepping_onto_a_neighbour_being_read_ahead_holds_uploads(self):
@@ -739,7 +740,7 @@ class UploadQueueTests(unittest.TestCase):
         self.fetch(["N1"], tier="display", priority="normal")
         self.wait_until(lambda: running == ["N1"], "the read-ahead to start")
         self.fetch(["N1"], tier="display")  # now on screen
-        self.assertTrue(self.server.onscreen_fetches_pending())
+        self.assertTrue(self.server._downloader.onscreen_fetches_pending())
         self.assertEqual(running, ["N1"])  # the download already running carries on
 
     def test_reading_ahead_the_photo_just_left_lets_its_worker_go(self):
@@ -750,7 +751,7 @@ class UploadQueueTests(unittest.TestCase):
         # abandoned, not kept for the read-ahead, so it frees its worker.
         self.server.handle_command({"cmd": "cancel_fetches", "tier": "display", "asset_ids": ["X"]})
         self.fetch(["X"], tier="display", priority="normal")
-        self.assertTrue(self.server._fetch_state[("X", "display")].cancelled)
+        self.assertTrue(self.server._downloader._fetch_state[("X", "display")].cancelled)
 
     def test_stepping_back_onto_the_photo_just_left_keeps_it_first(self):
         _gate, running = self.hold_downloads()
@@ -759,26 +760,26 @@ class UploadQueueTests(unittest.TestCase):
         self.server.handle_command({"cmd": "cancel_fetches", "tier": "display", "asset_ids": ["X"]})
         self.fetch(["X"], tier="display", priority="normal")  # read ahead: left to be abandoned
         self.fetch(["X"], tier="display")  # and back on screen before that run ends
-        self.assertTrue(self.server.onscreen_fetches_pending())
-        self.assertEqual(self.server._fetch_state[("X", "display")].requeue_prio, PRIO_VIEWER_OR_EXPORT)
+        self.assertTrue(self.server._downloader.onscreen_fetches_pending())
+        self.assertEqual(self.server._downloader._fetch_state[("X", "display")].requeue_prio, PRIO_VIEWER_OR_EXPORT)
 
     def test_stepping_onto_a_neighbour_queued_again_keeps_it_first(self):
         _gate, running = self.hold_downloads()
         self.fetch(["X"], tier="display", priority="normal")  # read ahead
         self.wait_until(lambda: running == ["X"], "the download to start")
         # iCloud refused the session mid-download: X is queued again once it ends.
-        st = self.server._fetch_state[("X", "display")]
-        self.assertTrue(self.server._requeue_fetch(("X", "display"), st.gen))
+        st = self.server._downloader._fetch_state[("X", "display")]
+        self.assertTrue(self.server._downloader.requeue_fetch(("X", "display"), st.gen))
         self.assertEqual(st.requeue_prio, PRIO_BACKGROUND)
         self.fetch(["X"], tier="display")  # the user steps onto it before that run ends
-        self.assertTrue(self.server.onscreen_fetches_pending())
+        self.assertTrue(self.server._downloader.onscreen_fetches_pending())
         self.assertEqual(st.requeue_prio, PRIO_VIEWER_OR_EXPORT)
 
     def test_read_ahead_never_has_more_than_two_downloads_waiting(self):
         gate, running = self.hold_downloads()
 
         def display_fetches():
-            return sorted(aid for aid, tier in self.server._fetch_state if tier == "display")
+            return sorted(aid for aid, tier in self.server._downloader._fetch_state if tier == "display")
 
         # Stepping quickly past photos that aren't on disk: guesses don't pile up.
         self.fetch(["A", "B"], tier="display", priority="normal")
@@ -808,7 +809,7 @@ class UploadQueueTests(unittest.TestCase):
         self.server.handle_command({"cmd": "cancel_fetches", "tier": "thumb", "asset_ids": ["V"]})
         self.drain()
         self.assertEqual(self.icloud.calls, [(path, "PrimarySync")])
-        self.assertEqual(self.server.fetches_pending(), 6)  # without waiting for the background ones
+        self.assertEqual(self.server._downloader.fetches_pending(), 6)  # without waiting for the background ones
 
     def test_discard_and_sign_out_work_while_the_upload_waits(self):
         _gate, running = self.hold_downloads()

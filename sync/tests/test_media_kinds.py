@@ -13,6 +13,7 @@ from unittest.mock import patch
 from fake_cloudkit import FakeAsset, Fault, FakeZone
 from scale_harness import EventSink, make_server
 
+from chitra_sync import records as records_mod
 from chitra_sync import server as server_mod
 from chitra_sync.db import SyncDatabase
 
@@ -68,21 +69,21 @@ def _expected(zone: FakeZone) -> dict[str, int]:
 class MediaKindParsingTests(unittest.TestCase):
     def test_asset_record_kinds_follow_the_smart_album_encodings(self) -> None:
         cases = [
-            (_rec(assetSubtype=1, assetSubtypeV2=1), S.MEDIA_PANORAMA),
-            (_rec(assetSubtype=0, assetSubtypeV2=3), S.MEDIA_SCREENSHOT),
-            (_rec(assetSubtype=100, assetSubtypeV2=100), S.MEDIA_SLOMO),
-            (_rec(assetSubtype=101, assetSubtypeV2=101), S.MEDIA_TIMELAPSE),
+            (_rec(assetSubtype=1, assetSubtypeV2=1), records_mod.MEDIA_PANORAMA),
+            (_rec(assetSubtype=0, assetSubtypeV2=3), records_mod.MEDIA_SCREENSHOT),
+            (_rec(assetSubtype=100, assetSubtypeV2=100), records_mod.MEDIA_SLOMO),
+            (_rec(assetSubtype=101, assetSubtypeV2=101), records_mod.MEDIA_TIMELAPSE),
             (_rec(assetSubtype=0, assetSubtypeV2=2), 0),  # Live Photo: known from the master
-            (_rec(burstFlags=16), S.MEDIA_BURST),
-            (_rec(burstFlags=20, burstFlagsExt=32), S.MEDIA_BURST),
+            (_rec(burstFlags=16), records_mod.MEDIA_BURST),
+            (_rec(burstFlags=20, burstFlagsExt=32), records_mod.MEDIA_BURST),
             # Portrait: values seen on DEPTH members, then the same values without the bit.
-            *[(_rec(adjustmentRenderType=v), S.MEDIA_PORTRAIT)
+            *[(_rec(adjustmentRenderType=v), records_mod.MEDIA_PORTRAIT)
               for v in (26626, 27138, 33282, 16386, 18946, 32770, 66050)],
             *[(_rec(adjustmentRenderType=v), 0) for v in (26624, 27136, 33280, 16384, 32768, 0)],
-            (_rec(assetSubtypeV2=1, adjustmentRenderType=2), S.MEDIA_PANORAMA | S.MEDIA_PORTRAIT),
-            (_rec(assetSubtype=1), S.MEDIA_PANORAMA),  # older records without V2
+            (_rec(assetSubtypeV2=1, adjustmentRenderType=2), records_mod.MEDIA_PANORAMA | records_mod.MEDIA_PORTRAIT),
+            (_rec(assetSubtype=1), records_mod.MEDIA_PANORAMA),  # older records without V2
             (_rec(assetSubtypeV2=999), 0),  # an unknown subtype is no media type
-            (_rec(assetSubtypeV2="3"), S.MEDIA_SCREENSHOT),
+            (_rec(assetSubtypeV2="3"), records_mod.MEDIA_SCREENSHOT),
             (_rec(assetSubtypeV2=True, burstFlags=False), 0),
             (_rec(assetSubtypeV2="junk"), 0),
             ({"fields": {}}, 0),
@@ -90,25 +91,25 @@ class MediaKindParsingTests(unittest.TestCase):
         ]
         for rec, want in cases:
             with self.subTest(rec=rec):
-                self.assertEqual(S._asset_record_kinds(rec), want)
+                self.assertEqual(records_mod._asset_record_kinds(rec), want)
 
     def test_master_record_kinds_mark_gifs_only(self) -> None:
-        self.assertEqual(S._master_record_kinds(_rec(itemType="com.compuserve.gif")), S.MEDIA_ANIMATED)
-        self.assertEqual(S._master_record_kinds(_rec(itemType="COM.COMPUSERVE.GIF")), S.MEDIA_ANIMATED)
+        self.assertEqual(records_mod._master_record_kinds(_rec(itemType="com.compuserve.gif")), records_mod.MEDIA_ANIMATED)
+        self.assertEqual(records_mod._master_record_kinds(_rec(itemType="COM.COMPUSERVE.GIF")), records_mod.MEDIA_ANIMATED)
         for other in ("public.heic", "public.jpeg", "com.apple.quicktime-movie", None):
-            self.assertEqual(S._master_record_kinds(_rec(itemType=other)), 0, other)
-        self.assertEqual(S._master_record_kinds({}), 0)
+            self.assertEqual(records_mod._master_record_kinds(_rec(itemType=other)), 0, other)
+        self.assertEqual(records_mod._master_record_kinds({}), 0)
 
     def test_asset_to_row_combines_video_live_and_subtype_bits(self) -> None:
         zone = FakeZone(count=200, video_every=12)
         seen = 0
         for key in range(200):
-            row = S._asset_to_row(FakeAsset(zone, key), "PrimarySync")
+            row = records_mod._asset_to_row(FakeAsset(zone, key), "PrimarySync")
             self.assertEqual(row.media_kinds, zone.expected_media_kinds(key), key)
             seen |= row.media_kinds
         # The fixture covers every bit.
-        every = (S.MEDIA_VIDEO | S.MEDIA_LIVE | S.MEDIA_PORTRAIT | S.MEDIA_PANORAMA | S.MEDIA_TIMELAPSE
-                 | S.MEDIA_SLOMO | S.MEDIA_BURST | S.MEDIA_SCREENSHOT | S.MEDIA_ANIMATED)
+        every = (records_mod.MEDIA_VIDEO | records_mod.MEDIA_LIVE | records_mod.MEDIA_PORTRAIT | records_mod.MEDIA_PANORAMA | records_mod.MEDIA_TIMELAPSE
+                 | records_mod.MEDIA_SLOMO | records_mod.MEDIA_BURST | records_mod.MEDIA_SCREENSHOT | records_mod.MEDIA_ANIMATED)
         self.assertEqual(seen, every)
 
 
@@ -175,7 +176,7 @@ class MediaKindSyncTests(unittest.TestCase):
         zone.subtype_fields = lambda k: {"assetSubtype": 0, "assetSubtypeV2": 3} if k == key else original(k)
         zone.edit([key])  # the record changes in iCloud and comes back through changes/zone
         self.sync_once(zone)
-        self.assertEqual(_stored(self.db)[zone.asset_name(key)], S.MEDIA_SCREENSHOT)
+        self.assertEqual(_stored(self.db)[zone.asset_name(key)], records_mod.MEDIA_SCREENSHOT)
 
     def test_upgraded_catalog_backfills_every_asset_once_and_resumes(self) -> None:
         zone = FakeZone(count=600, video_every=12)
@@ -259,7 +260,7 @@ class MediaKindSyncTests(unittest.TestCase):
         self.sync_once(zone)
         expected = _expected(zone)
         gif = next(k for k in range(60) if zone.is_gif(k))
-        typed = next(k for k in range(60) if expected[zone.asset_name(k)] & ~S.MEDIA_KINDS_NOT_FROM_ASSET)
+        typed = next(k for k in range(60) if expected[zone.asset_name(k)] & ~records_mod.MEDIA_KINDS_NOT_FROM_ASSET)
         conn = sqlite3.connect(str(self.db))
         conn.execute("UPDATE sync_zones SET media_kinds_backfilled = 0, media_kinds_backfill_rowid = 0")
         conn.commit()
@@ -287,8 +288,8 @@ class MediaKindSyncTests(unittest.TestCase):
         conn.close()
         self.sync_once(zone)
         stored = _stored(self.db)
-        self.assertEqual(stored[zone.asset_name(gif)], S.MEDIA_ANIMATED)
-        self.assertEqual(stored[zone.asset_name(plain)], S.MEDIA_ANIMATED)
+        self.assertEqual(stored[zone.asset_name(gif)], records_mod.MEDIA_ANIMATED)
+        self.assertEqual(stored[zone.asset_name(plain)], records_mod.MEDIA_ANIMATED)
 
     def test_backfill_batches_seek_the_rowid_cursor(self) -> None:
         # The resumable backfill pages by rowid; a plan that sorts the source per batch

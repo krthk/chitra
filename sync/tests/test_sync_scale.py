@@ -24,9 +24,10 @@ import requests
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 
 from fake_cloudkit import Fault, FakeZone, build_zone_at_epoch
-from scale_harness import EventSink, db_active_names, make_server
+from scale_harness import EventSink, db_active_names, make_server, tuning_constants
 
 from chitra_sync import db as db_mod
+from chitra_sync import downloader as downloader_mod
 from chitra_sync import server as server_mod
 
 HARNESS = Path(__file__).resolve().parent / "scale_harness.py"
@@ -72,6 +73,17 @@ class _Tmp(unittest.TestCase):
         self.assertEqual(sorted(names - live)[:5], [], f"{len(names - live)} local assets not in iCloud")
         rows = _all_rows(self.db)
         self.assertEqual(len(rows), len({r[0] for r in rows}))
+
+
+class ReportTests(unittest.TestCase):
+    def test_a_report_names_the_settings_of_every_sidecar_module(self) -> None:
+        constants = tuning_constants()
+        for name, value in (("CRAWL_PAGE_SIZE", server_mod.CRAWL_PAGE_SIZE),
+                            ("DOWNLOAD_WORKERS", downloader_mod.DOWNLOAD_WORKERS),
+                            ("QUEUE_COMPACT_MIN_STALE", downloader_mod.QUEUE_COMPACT_MIN_STALE),
+                            ("READ_AHEAD_DOWNLOADS", downloader_mod.READ_AHEAD_DOWNLOADS),
+                            ("STREAM_CHUNK_BYTES", downloader_mod.STREAM_CHUNK_BYTES)):
+            self.assertEqual(constants.get(name), value, name)
 
 
 class CrawlResumeTests(_Tmp):
@@ -435,14 +447,14 @@ class DownloadQueueTests(_Tmp):
         self.sync_once(zone)
         zone.downloads.clear()
         zone.rpc_counts = {k: 0 for k in zone.rpc_counts}
-        with patch.object(server_mod, "DOWNLOAD_WORKERS", workers), patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+        with patch.object(downloader_mod, "DOWNLOAD_WORKERS", workers), patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
             srv, sink, _ = make_server(self.tmp, [zone])
         return srv, sink
 
     @staticmethod
     def _wait_drained(srv, timeout: float = 30.0) -> None:
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline and srv.fetches_pending():
+        while time.monotonic() < deadline and srv._downloader.fetches_pending():
             time.sleep(0.01)
 
     def test_on_screen_request_preempts_backlog_including_already_queued_items(self) -> None:
@@ -513,9 +525,9 @@ class DownloadQueueTests(_Tmp):
             self.assertIn(ids[-1], ready)
             self.assertLess(len(zone.downloads), 100 + 1 + 8 * 4, "cancelled work must not be downloaded")
             # Per-key state is released and the heap compacted: nothing grows with history.
-            self.assertEqual(srv.fetches_pending(), 0)
-            self.assertLess(len(srv._dl_heap), server_mod.QUEUE_COMPACT_MIN_STALE + 1)
-            self.assertEqual(len(srv._dl_active), 0)
+            self.assertEqual(srv._downloader.fetches_pending(), 0)
+            self.assertLess(len(srv._downloader._dl_heap), downloader_mod.QUEUE_COMPACT_MIN_STALE + 1)
+            self.assertEqual(len(srv._downloader._dl_active), 0)
         finally:
             srv.shutdown()
 

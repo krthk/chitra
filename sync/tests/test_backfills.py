@@ -19,10 +19,11 @@ from fake_cloudkit import FakeZone
 from pyicloud.services.photos.exceptions import PhotosAuthError
 from scale_harness import make_server
 
+from chitra_sync import records as records_mod
 from chitra_sync import server as S
 
 MEDIA, DETAILS = "media_kinds", "details"  # as in sync_zones' columns, in the order they run
-PASS_OF_KEYS = {tuple(S.MEDIA_KIND_KEYS): MEDIA, tuple(S.DETAIL_KEYS): DETAILS}
+PASS_OF_KEYS = {tuple(records_mod.MEDIA_KIND_KEYS): MEDIA, tuple(records_mod.DETAIL_KEYS): DETAILS}
 SHOWN = {MEDIA: "media_types", DETAILS: "details"}  # in background_progress
 OWED = ((MEDIA,), (DETAILS,), (MEDIA, DETAILS))
 ALWAYS, NEVER = 0.0, float("inf")  # for CATALOG_BATCH_MIN_INTERVAL_SEC

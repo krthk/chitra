@@ -20,6 +20,7 @@ from pyicloud.common.cloudkit.models import CKRecord
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 from scale_harness import make_server
 
+from chitra_sync import records as records_mod
 from chitra_sync import server as S
 from chitra_sync.db import FaceCropRow, PersonRow, face_crop_rel_path
 
@@ -32,16 +33,16 @@ class PeopleParsingTests(unittest.TestCase):
         zone = FakeZone()
         for name in ("Zoë", "ABCD", "Test", "Mary Ann", "  Ana\0 "):
             zone.set_person("P", name)
-            row = S._person_row(CKRecord.model_validate(zone.person_record("P", None)))
+            row = records_mod._person_row(CKRecord.model_validate(zone.person_record("P", None)))
             self.assertEqual((row.full_name, row.display_name), (name.replace("\0", "").strip(),) * 2)
 
     def test_missing_and_odd_fields_count_as_not_sent(self) -> None:
         def record(kind: str, **fields: Any) -> CKRecord:
             return CKRecord.model_validate({"recordName": "R", "recordType": kind, "fields": fields})
-        self.assertEqual(S._person_row(record("CPLPerson")), PersonRow("R"))
-        self.assertEqual(S._face_crop_row(record("CPLFaceCrop")), FaceCropRow("R"))
+        self.assertEqual(records_mod._person_row(record("CPLPerson")), PersonRow("R"))
+        self.assertEqual(records_mod._face_crop_row(record("CPLFaceCrop")), FaceCropRow("R"))
         junk = base64.b64encode(b"\xff not a plist").decode()
-        row = S._person_row(record("CPLPerson", detectionTypeEnc={"type": "ENCRYPTED_BYTES", "value": junk},
+        row = records_mod._person_row(record("CPLPerson", detectionTypeEnc={"type": "ENCRYPTED_BYTES", "value": junk},
                                    mergeTargetRef={"type": "REFERENCE", "value": None},
                                    verifiedType={"type": "INT64", "value": -2}))
         self.assertEqual(row, PersonRow("R", verified_type=-2))

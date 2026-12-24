@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from chitra_sync import db as db_mod
+from chitra_sync import records as records_mod
 from chitra_sync import server as server_mod
 from fake_cloudkit import FakeAsset, Fault, FakeZone
 from scale_harness import EventSink, make_server
@@ -281,7 +282,7 @@ class RecentlyDeletedTests(unittest.TestCase):
         try:
             srv.db.mark_asset_deleted(name)
             srv._deleted_overrides.add((zone.name, name))
-            stale = server_mod._asset_to_row(FakeAsset(zone, 2), zone.name)  # read before the delete
+            stale = records_mod._asset_to_row(FakeAsset(zone, 2), zone.name)  # read before the delete
             self.assertFalse(stale.is_deleted)
             stale.is_favorite = True  # and different from the stored row, so it is written
             srv._upsert_asset_batch([stale])

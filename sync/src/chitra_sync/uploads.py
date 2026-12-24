@@ -151,14 +151,14 @@ class Uploader:
         finishes; the next one starts when those downloads drain. The file stays queued and
         `current` stays unset meanwhile, so Discard still takes it. Returns True after waiting.
         """
-        if not self._s.onscreen_fetches_pending() or self._s.db.next_queued_upload() is None:
+        if not self._s._downloader.onscreen_fetches_pending() or self._s.db.next_queued_upload() is None:
             return False
-        self._s.wait_for_onscreen_fetches()
+        self._s._downloader.wait_for_onscreen_fetches()
         return True
 
     def _upload_one(self, row: dict[str, Any]) -> bool:
         """Upload one file. Returns False when the queue should wait for a later kick."""
-        from .server import _asset_to_row
+        from .records import _asset_to_row
 
         path = Path(row["path"])
         try:
@@ -282,7 +282,7 @@ class Uploader:
         Videos too: playback and export both find an original. A file changed since it was
         sent is left out, since its bytes would no longer match the photo in iCloud.
         """
-        from .server import _cache_plan_for_info
+        from .records import _cache_plan_for_info
 
         info = {"source_id": "icloud", "filename": catalog_row.filename, "item_type": catalog_row.item_type,
                 "original_checksum": catalog_row.original_checksum}
