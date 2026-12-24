@@ -220,6 +220,42 @@ void doubleClick(QQuickWindow *window, QQuickItem *item) {
     QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, point);
 }
 
+// The time the app reads to judge how fast and how recent wheel and touchpad input is
+// (testClockMs in WheelScroller.qml and MapView.qml). For the items driven here it moves only
+// with the events the helpers below send and with advance(), so a runner that stalls between
+// two events doesn't turn a flick into a slow touch or a fast spin into a slow one.
+struct InputClock {
+    static inline InputClock *current = nullptr;
+    QList<QPointer<QObject>> items;
+    double ms = 1000000;
+
+    InputClock() { current = this; }
+    ~InputClock() { current = nullptr; }
+    bool drive(QObject *item) {
+        if (!item || item->metaObject()->indexOfProperty("testClockMs") < 0)
+            return false;
+        items << item;
+        return item->setProperty("testClockMs", ms);
+    }
+    void advance(int by) {
+        ms += by;
+        for (const auto &item : std::as_const(items)) {
+            if (item)
+                item->setProperty("testClockMs", ms);
+        }
+    }
+    static void tick(int by) {
+        if (current)
+            current->advance(by);
+    }
+};
+
+// True once a WheelScroller has finished its wheel ease or touchpad coast. Wait for this, not
+// for the position to hold still: it also holds still while no frame runs.
+bool scrollStopped(const QObject *scroller) {
+    return !scroller->property("easing").toBool() && !scroller->property("coasting").toBool();
+}
+
 void wheel(QQuickWindow *window, QQuickItem *item, int delta) {
     QVERIFY2(item != nullptr, "Attempted to wheel null QQuickItem");
     settle(window);
@@ -227,6 +263,7 @@ void wheel(QQuickWindow *window, QQuickItem *item, int delta) {
     QWheelEvent event(pos, window->mapToGlobal(pos.toPoint()), QPoint(), QPoint(0, delta),
                       Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
     event.setTimestamp(QTest::lastMouseTimestamp += 10);
+    InputClock::tick(10);
     QCoreApplication::sendEvent(window, &event);
 }
 
@@ -235,6 +272,7 @@ void wheelAt(QQuickWindow *window, const QPoint &scenePos, int delta) {
     QWheelEvent event(pos, window->mapToGlobal(scenePos), QPoint(), QPoint(0, delta),
                       Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
     event.setTimestamp(QTest::lastMouseTimestamp += 10);
+    InputClock::tick(10);
     QCoreApplication::sendEvent(window, &event);
 }
 
@@ -260,13 +298,14 @@ void waylandWheel(QQuickWindow *window, QQuickItem *item, int notches, int gapMs
                       QPoint(0, 120 * notches), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase,
                       false, Qt::MouseEventNotSynthesized, waylandSeatDevice());
     event.setTimestamp(QTest::lastMouseTimestamp += gapMs);
+    InputClock::tick(gapMs);
     QCoreApplication::sendEvent(window, &event);
 }
 
 // A two-finger touchpad scroll as Qt Wayland delivers it: ScrollUpdate events (no
 // ScrollBegin) whose angleDelta is 12 x the unrounded pixel distance and whose pixelDelta
-// is rounded, then ScrollEnd. libinput sends them about every 8 ms; pass gapMs to space
-// them in real time when the receiver measures finger speed.
+// is rounded, then ScrollEnd. libinput sends them about every 8 ms; pass gapMs to let frames
+// run between them. A test that depends on finger speed or lift timing uses an InputClock.
 void touchpadScroll(QQuickWindow *window, const QPointF &scenePos, int angleDelta, int events,
                     int gapMs = 0, Qt::Orientation orientation = Qt::Vertical) {
     const QPointF global = window->mapToGlobal(scenePos);
@@ -277,6 +316,7 @@ void touchpadScroll(QQuickWindow *window, const QPointF &scenePos, int angleDelt
         QWheelEvent event(scenePos, global, pixels, angles, Qt::NoButton,
                           Qt::NoModifier, phase, false, Qt::MouseEventNotSynthesized, waylandSeatDevice());
         event.setTimestamp(QTest::lastMouseTimestamp += 8);
+        InputClock::tick(8);
         QCoreApplication::sendEvent(window, &event);
     };
     for (int i = 0; i < events; ++i) {
@@ -295,6 +335,7 @@ void touchpadPinch(QQuickWindow *window, const QPointF &scenePos, const QList<qr
     const auto send = [&](Qt::NativeGestureType type, qreal value) {
         QNativeGestureEvent event(type, waylandSeatDevice(), 2, scenePos, scenePos, global, value, QPointF());
         event.setTimestamp(QTest::lastMouseTimestamp += 8);
+        InputClock::tick(8);
         QCoreApplication::sendEvent(window, &event);
     };
     send(Qt::BeginNativeGesture, 0);
@@ -8053,6 +8094,8 @@ for line in sys.stdin:
         auto *surface = named(ui.root, "mapPanArea");
         QVERIFY(surface);
         settle(ui.window);
+        InputClock clock;
+        QVERIFY(clock.drive(surface));
         map->setCenterAndZoom(10, 20, 4);
         const QPointF local(surface->width() * 0.7, surface->height() * 0.35);
         const auto lonLatAt = [&] {
@@ -8091,7 +8134,7 @@ for line in sys.stdin:
         map->setCenterAndZoom(10, 20, 4);
         touchpadScroll(ui.window, surface->mapToScene(local), -40, 10);
         const double scrolled = map->zoom();
-        QTest::qWait(150);
+        clock.advance(150);
         touchpadPinch(ui.window, surface->mapToScene(local), QList<qreal>(10, 0.05));
         QVERIFY2(std::abs(map->zoom() - (scrolled + expected - 4)) < 0.02, qPrintable(QString::number(map->zoom())));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
@@ -8285,6 +8328,9 @@ for line in sys.stdin:
         auto *strip = named(ui.root, "mapDrawerList");
         QVERIFY(strip);
         settle(ui.window);
+        auto *scroller = strip->findChild<QObject *>("mapDrawerWheelScroller");
+        InputClock clock;
+        QVERIFY(clock.drive(scroller));
         strip->setProperty("contentX", strip->property("originX"));
         const qreal zoom = map->zoom();
         const auto x = [&] { return strip->property("contentX").toReal(); };
@@ -8306,8 +8352,6 @@ for line in sys.stdin:
         touchpadScroll(ui.window, at(), 3, 20, 8, Qt::Horizontal);
         QVERIFY(x() < beforeReverse);
 
-        auto *scroller = strip->findChild<QObject *>("mapDrawerWheelScroller");
-        QVERIFY(scroller);
         QTRY_VERIFY(!scroller->property("coasting").toBool());
         const qreal beforeWheel = x();
         waylandWheel(ui.window, strip, -1);
@@ -8964,14 +9008,13 @@ for line in sys.stdin:
         auto *grid = named(ui.root, "gridList");
         QVERIFY(grid);
         QTRY_VERIFY(grid->property("count").toInt() > 50);
+        InputClock clock;
+        auto *scroller = grid->findChild<QObject *>("gridWheelScroller");
+        QVERIFY(clock.drive(scroller));
         auto y = [grid] { return grid->property("contentY").toReal(); };
         auto settle = [&] {
-            qreal last = -1e9;
-            for (int i = 0; i < 100 && qAbs(y() - last) > 0.01; ++i) {
-                last = y();
-                QTest::qWait(30);
-            }
-            QTest::qWait(300); // let the next wheel event start a new, separate spin
+            QTRY_VERIFY_WITH_TIMEOUT(scrollStopped(scroller), 30000);
+            clock.advance(300); // the next wheel event starts a new, separate spin
         };
 
         // One slow notch: a full step, reached through intermediate frames.
@@ -9056,18 +9099,12 @@ for line in sys.stdin:
         auto *grid = named(ui.root, "gridList");
         QVERIFY(grid);
         QTRY_VERIFY(grid->property("count").toInt() > 50);
+        auto *scroller = grid->findChild<QObject *>("gridWheelScroller");
+        InputClock clock;
+        QVERIFY(clock.drive(scroller));
         settle(ui.window);
         const QPointF at = grid->mapToScene(QPointF(grid->width() / 2, grid->height() / 2));
         auto y = [grid] { return grid->property("contentY").toReal(); };
-        auto settled = [&] {
-            qreal last = -1e9;
-            for (int i = 0; i < 200 && qAbs(y() - last) > 0.01; ++i) {
-                last = y();
-                QTest::qWait(30);
-            }
-            return y();
-        };
-
         // A slow swipe of quarter-pixel steps: pixelDelta rounds those to 0, so only the
         // unrounded angleDelta moves the view. Too slow to coast even if the events bunch up.
         const qreal y0 = y();
@@ -9075,15 +9112,16 @@ for line in sys.stdin:
         const qreal slowEnd = y();
         QVERIFY2(qAbs((slowEnd - y0) - 15.0) <= 2.0,
                  qPrintable(QStringLiteral("20 quarter-pixel steps moved %1 px, expected 15").arg(slowEnd - y0)));
-        QCOMPARE(settled(), slowEnd);
+        QTRY_VERIFY_WITH_TIMEOUT(scrollStopped(scroller), 30000);
+        QCOMPARE(y(), slowEnd);
 
         // A fast flick keeps going after the fingers lift, then comes to rest.
         const qreal flickStart = y();
         touchpadScroll(ui.window, at, -180, 10, 8);
         const qreal atLift = y();
-        QTest::qWait(60);
-        QVERIFY2(y() > atLift + 1.0, "the view stopped dead when the fingers lifted");
-        const qreal flick = settled() - flickStart;
+        QTRY_VERIFY2(y() > atLift + 1.0, "the view stopped dead when the fingers lifted");
+        QTRY_VERIFY_WITH_TIMEOUT(scrollStopped(scroller), 30000);
+        const qreal flick = y() - flickStart;
         QVERIFY2(flick >= 3 * grid->height(),
                  qPrintable(QStringLiteral("a fast flick moved only %1 px (%2 px viewport)")
                                 .arg(flick).arg(grid->height())));
@@ -9103,12 +9141,13 @@ for line in sys.stdin:
         QTest::qWait(40);
         const qreal second = y();
         touchpadScroll(ui.window, at, -180, 10, 8);
-        QVERIFY2(settled() - second > flick,
+        // Without the carry the two flicks differ only by a frame's rounding; with it the
+        // second goes about a quarter further.
+        QTRY_VERIFY_WITH_TIMEOUT(scrollStopped(scroller), 30000);
+        QVERIFY2(y() - second > 1.1 * flick,
                  qPrintable(QStringLiteral("a repeated flick moved %1 px, a single one %2 px").arg(y() - second).arg(flick)));
 
         // Flicking back up stops exactly at the top, never past it.
-        auto *scroller = grid->findChild<QObject *>("gridWheelScroller");
-        QVERIFY(scroller);
         for (int i = 0; i < 40 && !grid->property("atYBeginning").toBool(); ++i) {
             touchpadScroll(ui.window, at, 240, 10, 8);
             for (int f = 0; f < 10; ++f) {
@@ -9122,7 +9161,7 @@ for line in sys.stdin:
                                         .arg(grid->property("atYBeginning").toBool())));
             }
         }
-        settled();
+        QTRY_VERIFY_WITH_TIMEOUT(scrollStopped(scroller), 30000);
         QCOMPARE(y(), grid->property("originY").toReal());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
@@ -9184,7 +9223,8 @@ for line in sys.stdin:
         auto *grid = named(ui.root, "gridList");
         QVERIFY(grid);
         auto *scroller = grid->findChild<QObject *>("gridWheelScroller");
-        QVERIFY(scroller);
+        InputClock clock;
+        QVERIFY(clock.drive(scroller));
         QTRY_VERIFY(grid->property("count").toInt() > 50);
         QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
         settle(ui.window);
@@ -9352,20 +9392,15 @@ for line in sys.stdin:
         QTRY_VERIFY(inViewport(firstAlbum, scroll));
         settle(ui.window);
 
+        auto *scroller = scroll->findChild<QObject *>("sidebarWheelScroller");
+        InputClock clock;
+        QVERIFY(clock.drive(scroller));
+
         const qreal initialGridY = grid->property("contentY").toReal();
         const auto y = [scroll] { return scroll->property("contentY").toReal(); };
         const auto maxY = [scroll] {
             return qMax<qreal>(0.0, scroll->property("contentHeight").toReal() - scroll->height());
         };
-        const auto settled = [&] {
-            qreal last = -1e9;
-            for (int i = 0; i < 200 && qAbs(y() - last) > 0.01; ++i) {
-                last = y();
-                QTest::qWait(30);
-            }
-            return y();
-        };
-
         // Send events directly over an album row inside userAlbumsList.
         const QPointF atAlbum = firstAlbum->mapToScene(QPointF(firstAlbum->width() / 2, firstAlbum->height() / 2));
 
@@ -9377,7 +9412,8 @@ for line in sys.stdin:
         QVERIFY2(qAbs((slowEnd - y0) - 15.0) <= 2.0,
                  qPrintable(QStringLiteral("sidebar 20 quarter-pixel steps moved %1 px, expected 15")
                                 .arg(slowEnd - y0)));
-        QCOMPARE(settled(), slowEnd);
+        QTRY_VERIFY_WITH_TIMEOUT(scrollStopped(scroller), 30000);
+        QCOMPARE(y(), slowEnd);
 
         // 2. Fast flick accelerates and keeps coasting after fingers lift, then settles.
         const qreal flickStart = y();
@@ -9385,9 +9421,9 @@ for line in sys.stdin:
         const qreal atLift = y();
         QVERIFY2(atLift - flickStart > 350.0,
                  qPrintable(QStringLiteral("sidebar fast flick moved only %1 px at lift").arg(atLift - flickStart)));
-        QTest::qWait(60);
-        QVERIFY2(y() > atLift + 1.0, "sidebar stopped dead when the fingers lifted");
-        const qreal flickEnd = settled();
+        QTRY_VERIFY2(y() > atLift + 1.0, "sidebar stopped dead when the fingers lifted");
+        QTRY_VERIFY_WITH_TIMEOUT(scrollStopped(scroller), 30000);
+        const qreal flickEnd = y();
         QVERIFY2(flickEnd <= maxY() + 0.5 && flickEnd >= 0.0,
                  qPrintable(QStringLiteral("sidebar settled out of bounds: %1 (max %2)").arg(flickEnd).arg(maxY())));
 
@@ -9402,8 +9438,6 @@ for line in sys.stdin:
                  qPrintable(QStringLiteral("sidebar coast continued %1 px after slow touch").arg(y() - caught)));
 
         // 4. Mouse-wheel notch eases smoothly without changing touchpad behavior.
-        auto *scroller = scroll->findChild<QObject *>("sidebarWheelScroller");
-        QVERIFY(scroller);
         scroll->setProperty("contentY", 0);
         waylandWheel(ui.window, firstAlbum, -1);
         QTRY_VERIFY(y() > 50.0);
@@ -9435,7 +9469,7 @@ for line in sys.stdin:
         QVERIFY(!inViewport(targetAlbum, scroll));
         for (int i = 0; i < 6 && !inViewport(targetAlbum, scroll); ++i) {
             touchpadScroll(ui.window, atAlbum, -120, 8, 8);
-            settled();
+            QTRY_VERIFY_WITH_TIMEOUT(scrollStopped(scroller), 30000);
         }
         QVERIFY2(inViewport(targetAlbum, scroll), "scrolled album row never entered sidebar viewport");
         click(ui.window, targetAlbum);
@@ -9621,7 +9655,8 @@ for line in sys.stdin:
         QVERIFY(scroll);
         QTRY_VERIFY(scroll->property("contentHeight").toReal() > scroll->height() + 80.0);
         auto *scroller = scroll->findChild<QObject *>("helpWheelScroller");
-        QVERIFY(scroller);
+        InputClock clock;
+        QVERIFY(clock.drive(scroller));
         settle(ui.window);
 
         const QPointF at = scroll->mapToScene(QPointF(scroll->width() / 2, scroll->height() / 2));
@@ -10976,7 +11011,8 @@ for line in sys.stdin:
         QVERIFY(viewport && target && grid);
         QTRY_VERIFY(target->height() > 0);
         auto *scroller = viewport->findChild<QObject *>("decadeWheelScroller");
-        QVERIFY(scroller);
+        InputClock clock;
+        QVERIFY(clock.drive(scroller));
         const qreal gridY = grid->property("contentY").toReal();
         if (coast)
             touchpadScroll(ui.window, viewport->mapToScene(QPointF(viewport->width() / 2, viewport->height() / 2)), -48, 10, 8);
@@ -16013,6 +16049,8 @@ for line in sys.stdin:
 
         const QPointF center = gridArea->mapToScene(QPointF(gridArea->width() * 0.45, gridArea->height() * 0.45));
         const QPointF globalCenter = ui.window->mapToGlobal(center);
+        InputClock clock;
+        QVERIFY(clock.drive(gridList->findChild<QObject *>("gridWheelScroller")));
         const int initialCols = gridArea->property("computedColumns").toInt();
         auto sendGesture = [&](Qt::NativeGestureType type, qreal value) {
             QNativeGestureEvent event(type, waylandSeatDevice(), 2, center, center, globalCenter, value, QPointF());
@@ -16034,7 +16072,7 @@ for line in sys.stdin:
             click(ui.window, march);
             QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0") != nullptr);
             QTRY_VERIFY(!gridList->property("moving").toBool());
-            QTest::qWait(300); // past the stray-scroll window
+            clock.advance(300); // past the stray-scroll window
         }
         const qreal preScrollY = gridList->property("contentY").toReal();
 

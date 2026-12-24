@@ -571,12 +571,16 @@ Item {
                     property real scrollAnchorX: 0
                     property real scrollAnchorY: 0
                     property double scrollLastMs: 0
+                    property double testClockMs: -1 // as in WheelScroller.qml
+                    function inputTime() {
+                        return testClockMs >= 0 ? testClockMs : Date.now()
+                    }
 
                     onWheel: function(wheel) {
                         if (!root.controller)
                             return
                         if (wheel.phase !== Qt.NoScrollPhase) {
-                            const now = Date.now()
+                            const now = mapPanArea.inputTime()
                             if (now - scrollLastMs > 150)
                                 scrollZoom = 0
                             scrollLastMs = now
@@ -604,7 +608,7 @@ Item {
                             // libinput often reads the first ~100 ms of a pinch as a two-finger
                             // scroll, which zooms the map (often the wrong way) just before the
                             // pinch starts. Take that zoom back.
-                            if (active && root.controller && Date.now() - mapPanArea.scrollLastMs < 100
+                            if (active && root.controller && mapPanArea.inputTime() - mapPanArea.scrollLastMs < 100
                                     && mapPanArea.scrollZoom !== 0) {
                                 root.controller.zoomAt(-mapPanArea.scrollZoom,
                                                        mapPanArea.scrollAnchorX, mapPanArea.scrollAnchorY)
