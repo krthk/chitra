@@ -428,8 +428,10 @@ Item {
                         readonly property int pxY: Math.round(screenY)
                         x: pxX
                         y: pxY
-                        width: Math.max(1, Math.round(screenX + tileSize) - pxX)
-                        height: Math.max(1, Math.round(screenY + tileSize) - pxY)
+                        // The neighbour's edge is a separately computed double: rounding both to nearest left a
+                        // 1 px seam on half pixels (#298). Round up, so tiles overlap by at most a pixel instead.
+                        width: Math.max(1, Math.ceil(screenX + tileSize) - pxX)
+                        height: Math.max(1, Math.ceil(screenY + tileSize) - pxY)
                         asynchronous: true
                         cache: false
                         retainWhileLoading: true
