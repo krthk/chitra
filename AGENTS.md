@@ -150,7 +150,7 @@ PR pass. Invariants:
 | Path | What |
 |---|---|
 | `src/*.cpp, *.h` | C++ core (`chitra_core` static lib, globbed by CMake; new files need no CMake edit). `backend.*` is the QML-facing facade; `catalogdb`/`catalogloader`/`catalogsnapshot` read SQLite; `photorowmodel` is the virtualized grid model; `thumbimageprovider`/`cachemanager`/`thumbnailcap` handle images and cache; `syncbridge` talks to the sidecar; `basemap`/`mapcontroller`/`maptileprovider` drive Places |
-| `src/*.qml` | UI: `Main.qml` and its components (`TimelineRail.qml`, `CompressedViews.qml`, `MapView.qml`, `VideoPlayerView.qml`, `InfoPanel.qml`, …), all listed in `src/resources.qrc` |
+| `src/*.qml` | UI: `Main.qml` and its components (`Sidebar.qml`, `TimelineRail.qml`, `CompressedViews.qml`, `MapView.qml`, `VideoPlayerView.qml`, `InfoPanel.qml`, …), all listed in `src/resources.qrc` |
 | `src/i18n/*.json` | Translations (embedded via CMake; keys are the English `qsTr`/`tr` source; plurals via CLDR `%Ln` objects; validated by `scripts/i18n.py` and `chitra_tests`) |
 | `share/migrations/NNN_name.sql` | The **only** schema definition, shared by C++ and the sidecar |
 | `share/basemap/world.cbm` | Offline map, built by `tools/basemap/build_basemap.py` |
