@@ -684,5 +684,12 @@
   "Search": "खोज",
   "Search photos, or places in Places": "फ़ोटो खोजें, या स्थान में जगहें",
   "Fit photo, close viewer, clear selection, or end the search": "फ़ोटो फ़िट करें, व्यूअर बंद करें, चयन हटाएँ या खोज समाप्त करें",
-  "Best %Ln matches": { "one": "सबसे अच्छा %Ln परिणाम", "other": "सबसे अच्छे %Ln परिणाम" }
+  "Best %Ln matches": { "one": "सबसे अच्छा %Ln परिणाम", "other": "सबसे अच्छे %Ln परिणाम" },
+  "People": "लोग",
+  "Faces checked in %1 of %2 photos so far": "अब तक %2 में से %1 फ़ोटो में चेहरे खोजे गए",
+  "Couldn’t count the photos": "फ़ोटो गिने नहीं जा सके",
+  "Nobody is named yet": "अभी तक किसी का नाम नहीं रखा गया है",
+  "Name people in Photos on your iPhone or Mac, and they appear here.": "अपने iPhone या Mac पर फ़ोटो ऐप में लोगों के नाम रखें, और वे यहाँ दिखाई देंगे।",
+  "Found by likeness to the pictures iCloud keeps, so a few may be someone else.": "iCloud में रखी तस्वीरों से मिलते-जुलते चेहरों के आधार पर मिले, इसलिए कुछ में कोई और हो सकता है।",
+  "Chitra isn’t sure about any of these: no face is much like the pictures iCloud keeps.": "Chitra को इनमें से किसी पर भी भरोसा नहीं है: कोई चेहरा iCloud में रखी तस्वीरों से ज़्यादा नहीं मिलता।"
 }

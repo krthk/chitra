@@ -22,6 +22,11 @@ class FacesTest(WorkerTest):
     def person(self, name: str, *argv: str) -> list[str]:
         return self.query("--person", name, *argv)
 
+    def people(self, *argv: str) -> dict:
+        code, [answer] = self.run_worker("people", "--json", *argv)
+        self.assertEqual(code, 0)
+        return answer
+
     def index(self, sql: str, *values) -> list[tuple]:
         with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db, db:
             return db.execute(sql, values).fetchall()
@@ -59,7 +64,7 @@ class FacesTest(WorkerTest):
         self.assertEqual(sorted(self.person("Bea")), ["bea", "together"])
         self.assertEqual(sorted(self.person("Ana", "--min-person", "0.1")), ["ana", "together"])
         self.assertEqual(sorted(self.person("Bea", "--min-person", "0.1")), ["bea", "together"])
-        _, [counts] = self.run_worker("people", "--json")
+        counts = self.people()["people"]
         self.assertEqual({p["id"]: p["photos"] for p in counts}, {"a": 2, "b": 2, "b2": 0})  # each face once
         # Someone named since the build counts at once, for the others too.
         self.library.sql("UPDATE people SET full_name = 'Uma' WHERE person_id = 'u'")
@@ -117,7 +122,7 @@ class FacesTest(WorkerTest):
         self.library.sql("DROP TABLE face_crops")
         self.assertEqual(self.build()["faces"]["found"], 1)
         self.assertFails("unknown_person", "query", "--person", "Ana", "--json")
-        self.assertEqual(self.run_worker("people", "--json"), (0, [[]]))
+        self.assertEqual(self.people(), {"people": [], "looked_at": 1, "of": 1})
 
     def test_what_is_left_counts_photos_of_an_older_model_and_those_with_only_a_preview(self):
         for i in range(3):
@@ -157,8 +162,30 @@ class FacesTest(WorkerTest):
         self.build()
         self.assertEqual(sorted(self.person("Ana")), ["p1", "p2", "p3"])
         self.assertFails("unknown_person", "query", "--person", "Annie", "--json")
-        _, [counts] = self.run_worker("people", "--json")
+        counts = self.people()["people"]
         self.assertEqual(sorted(counts, key=lambda p: p["id"]), [{"id": "a", "photos": 2}, {"id": "a2", "photos": 1}])
+
+    def test_one_of_two_people_of_a_name_is_searched_by_id(self):
+        self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA)
+        self.library.add_person("a2", "Ana", b"1 1 1 1\n" + EVA)
+        for asset, face in (("p1", ANA), ("p3", EVA)):
+            self.add_photo(asset, face)
+        self.build()
+        self.assertEqual(sorted(self.person("Ana")), ["p1", "p3"])
+        self.assertEqual((self.person("a"), self.person("a2")), (["p1"], ["p3"]))
+        self.assertFails("unknown_person", "query", "--person", "A2", "--json")  # an id is not a name: as it is
+
+    def test_people_says_how_many_photos_were_looked_at_and_counts_one_library(self):
+        self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA)
+        for i in range(3):
+            self.add_photo(f"p{i}", ANA)
+        self.build()
+        self.add_photo("new", ANA)
+        self.library.sql("UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id IN ('p0', 'new')")
+        ana = lambda photos: [{"id": "a", "photos": photos}]
+        self.assertEqual(self.people(), {"people": ana(3), "looked_at": 3, "of": 4})
+        self.assertEqual(self.people("--library", "personal"), {"people": ana(2), "looked_at": 2, "of": 2})
+        self.assertEqual(self.people("--library", "shared"), {"people": ana(1), "looked_at": 1, "of": 2})
 
     def test_people_merged_in_a_circle_are_kept_apart(self):
         self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA, merged_into="b")
@@ -218,7 +245,7 @@ class FacesTest(WorkerTest):
         self.library.sql("INSERT INTO face_crops (source_id, crop_id, person_id, cached) VALUES ('icloud', 'b-1', 'b', 0)")
         self.assertIn("Chitra downloads those iCloud has", why("Bo"))
         self.library.sql("DELETE FROM face_crops WHERE crop_id = 'b-1'")
-        _, [counts] = self.run_worker("people", "--json")
+        counts = self.people()["people"]
         self.assertEqual({p["photos"] for p in counts}, {None})
         self.assertFails("unknown_person", "query", "--person", "", "--json")  # not those without a name
 
@@ -229,7 +256,7 @@ class FacesTest(WorkerTest):
         self.add_photo("above", b"face 48 88 0 0")  # 0.48
         self.build()
         self.assertEqual(self.person("Ana"), ["above"])
-        _, [counts] = self.run_worker("people", "--json")
+        counts = self.people()["people"]
         self.assertEqual(counts, [{"id": "a", "photos": 1}])
         self.assertEqual(self.person("Ana", "--min-person", "0.4"), ["above", "below"])
 
@@ -246,7 +273,7 @@ class FacesTest(WorkerTest):
         self.assertFails("pets_not_supported", "query", "--person", "Toto", "--json")
         self.assertFails("pets_not_supported", "query", "--person", "Ana", "--person", "Toto", "--json")
         self.assertEqual(self.query("--person", "Toto", "Ana"), ["p"])  # any of them
-        _, [counts] = self.run_worker("people", "--json")
+        counts = self.people()["people"]
         self.assertEqual({p["id"]: p["photos"] for p in counts}, {"a": 1, "t": None, "t2": None})
 
     def test_matches_are_marked_when_even_the_best_is_doubtful(self):
@@ -322,7 +349,7 @@ class FacesTest(WorkerTest):
         self.library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'hidden'")
         self.library.sql("UPDATE assets SET is_deleted = 1 WHERE asset_id = 'deleted'")
         self.library.sql("UPDATE masters SET thumb_checksum = 'new' WHERE master_id = 'm-edited'")
-        _, [counts] = self.run_worker("people", "--json")
+        counts = self.people()["people"]
         self.assertEqual(counts, [{"id": "a", "photos": 2}])  # hidden since the build: not counted
         self.model.downloaded = lambda models: False
         self.model.fail_download = True

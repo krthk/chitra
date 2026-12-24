@@ -810,6 +810,74 @@ QHash<QString, qint64> CatalogDb::loadDeletedExpiry() const {
     return out;
 }
 
+QString CatalogDb::mergedInto(const QHash<QString, QString> &targets, const QString &id) {
+    // A merge can lead to a person merged since. It ends early at one iCloud didn't send, and
+    // a circle (which would hide everyone in it) counts as no merge.
+    QString at = id;
+    for (qsizetype steps = 0; steps <= targets.size(); ++steps) {
+        const auto target = targets.constFind(at);
+        if (target == targets.constEnd() || !targets.contains(*target))
+            return at;
+        at = *target;
+    }
+    return id;
+}
+
+QVector<NamedPerson> CatalogDb::loadNamedPeople() const {
+    QMutexLocker locker(&m_mutex);
+    QVector<NamedPerson> out;
+    sqlite3_stmt *stmt = nullptr;
+    if (!m_db || sqlite3_prepare_v2(m_db,
+            "SELECT person_id, CASE WHEN full_name <> '' THEN full_name ELSE display_name END, merge_target, "
+            "detection_type FROM people WHERE source_id = 'icloud';", -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    QHash<QString, QString> targets;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        NamedPerson person{columnText(stmt, 0), columnText(stmt, 1), {}, {}, sqlite3_column_int(stmt, 3) == 3};
+        targets.insert(person.id, columnText(stmt, 2));
+        if (!person.name.isEmpty())
+            out.append(std::move(person));
+    }
+    sqlite3_finalize(stmt);
+    out.removeIf([&](const NamedPerson &person) { return mergedInto(targets, person.id) != person.id; });
+    if (out.isEmpty())
+        return out;
+    std::sort(out.begin(), out.end(), [](const NamedPerson &a, const NamedPerson &b) {
+        const int order = a.name.compare(b.name, Qt::CaseInsensitive);
+        return order != 0 ? order < 0 : a.id < b.id;
+    });
+
+    // Their own picture, or else one of somebody merged into them.
+    QHash<QString, QStringList> sources;
+    for (auto it = targets.cbegin(); it != targets.cend(); ++it) {
+        if (!it->isEmpty()) {
+            if (const QString into = mergedInto(targets, it.key()); into != it.key())
+                sources[into] << it.key();
+        }
+    }
+    if (sqlite3_prepare_v2(m_db, "SELECT crop_id, checksum FROM face_crops WHERE source_id = 'icloud' AND person_id = ?1 "
+                                 "AND cached = 1 ORDER BY crop_id LIMIT 1;", -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    for (NamedPerson &person : out) {
+        QStringList from = sources.value(person.id);
+        from.sort();
+        from.prepend(person.id);
+        for (const QString &id : std::as_const(from)) {
+            const QByteArray bound = id.toUtf8();
+            sqlite3_bind_text(stmt, 1, bound.constData(), int(bound.size()), SQLITE_TRANSIENT);
+            if (sqlite3_step(stmt) == SQLITE_ROW) {
+                person.crop = columnText(stmt, 0);
+                person.cropVersion = columnText(stmt, 1);
+            }
+            sqlite3_reset(stmt);
+            if (!person.crop.isEmpty())
+                break;
+        }
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
 int CatalogDb::countAlbumAssets(const CatalogFilter &filter) const {
     QMutexLocker locker(&m_mutex);
     if (!m_db)

@@ -1,12 +1,10 @@
 #include "searchcontroller.h"
 
-#include <QCoreApplication>
 #include <QDate>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
-#include <QProcess>
 
 #include <algorithm>
 #include <limits>
@@ -52,27 +50,13 @@ QStringList question(const SearchQuery &query, int asked) {
     return QStringList{QStringLiteral("query"), QStringLiteral("--json")} + args;
 }
 
-SearchProblem problemOf(const QString &code) {
-    if (code == QLatin1String("index_missing") || code == QLatin1String("model_missing"))
-        return SearchProblem::NoIndex;
-    if (code == QLatin1String("index_mismatch"))
-        return SearchProblem::OtherVersion;
-    if (code == QLatin1String("ocr_missing"))
-        return SearchProblem::NoText;
-    if (code == QLatin1String("faces_missing"))
-        return SearchProblem::NoFaces;
-    if (code == QLatin1String("no_face_crops"))
-        return SearchProblem::NoPicture;
-    if (code == QLatin1String("unknown_person")) // renamed since the name was read: nobody matches
-        return SearchProblem::None;
-    return SearchProblem::Failed;
-}
-
 } // namespace
 
-SearchController::SearchController(const Paths &paths, QObject *parent) : QObject(parent), m_paths(paths) {
+SearchController::SearchController(const IndexQuestion::Paths &paths, QObject *parent) : QObject(parent), m_paths(paths) {
     m_pool.setMaxThreadCount(1);
     m_pool.setExpiryTimeout(1000);
+    connect(&m_question, &IndexQuestion::answered, this, &SearchController::answered);
+    connect(&m_question, &IndexQuestion::failed, this, &SearchController::end);
 }
 
 SearchController::~SearchController() {
@@ -89,19 +73,15 @@ QVariantList SearchController::chips() const {
 }
 
 QString SearchController::problem() const {
-    switch (m_shown ? m_shown->problem : SearchProblem::None) {
-    case SearchProblem::None: return {};
-    case SearchProblem::NoIndex: return QStringLiteral("no-index");
-    case SearchProblem::OtherVersion: return QStringLiteral("other-version");
-    case SearchProblem::NoText: return QStringLiteral("no-text");
-    case SearchProblem::NoFaces: return QStringLiteral("no-faces");
-    case SearchProblem::NoPicture: return QStringLiteral("no-picture");
-    case SearchProblem::NoUv: return QStringLiteral("no-uv");
-    case SearchProblem::NoRuntime: return QStringLiteral("no-runtime");
-    case SearchProblem::SampleLibrary: return QStringLiteral("sample-library");
-    case SearchProblem::Failed: break;
-    }
-    return QStringLiteral("failed");
+    return indexProblemKey(m_shown ? m_shown->problem : IndexProblem::None);
+}
+
+QString SearchController::byFace() const {
+    if (!m_shown || m_shown->problem != IndexProblem::None || !m_shown->hits)
+        return {};
+    const QVector<SearchChip> &chips = m_shown->query.chips;
+    const bool person = std::any_of(chips.begin(), chips.end(), [](const SearchChip &chip) { return chip.kind == SearchChip::Person; });
+    return !person ? QString() : m_shown->weak ? QStringLiteral("unsure") : QStringLiteral("likely");
 }
 
 void SearchController::setLibrary(Library library) {
@@ -136,6 +116,10 @@ QString SearchController::takeLastChipAsText() {
     return chip.typed;
 }
 
+void SearchController::openPerson(const QString &personId, const QString &name) {
+    start({}, {SearchChip{SearchChip::Person, name, name, {personId}}});
+}
+
 void SearchController::rerun() {
     if (m_shown)
         start(m_shown->query.text, m_shown->query.chips);
@@ -168,13 +152,7 @@ void SearchController::setRunning(bool running) {
 
 void SearchController::stop() {
     ++m_generation;
-    if (QProcess *worker = std::exchange(m_worker, nullptr)) {
-        // SIGTERM, which uv passes on; nobody waits for it. SIGKILL would leave the worker behind.
-        worker->disconnect(this);
-        worker->setParent(QCoreApplication::instance());
-        connect(worker, &QProcess::finished, worker, &QObject::deleteLater);
-        worker->terminate();
-    }
+    m_question.stop();
     setRunning(false);
 }
 
@@ -199,80 +177,32 @@ void SearchController::start(const QString &text, const QVector<SearchChip> &chi
         const SearchQuery query = parseSearch(text, chips, names, QLocale(), QDate::currentDate().year(), plain);
 
         const QStringList arguments = question(query, library == Library::Both ? kAsked : kAskedForOneLibrary);
-        SearchProblem problem = SearchProblem::None;
-        indexworker::Command command;
+        IndexQuestion::Prepared prepared;
         if (!error.isEmpty()) {
-            problem = SearchProblem::Failed;
-        } else if (!arguments.isEmpty() && paths.sampleLibrary) {
-            problem = SearchProblem::SampleLibrary;
-        } else if (!arguments.isEmpty() && !indexworker::hasIndex(paths.dataDir)) {
-            problem = SearchProblem::NoIndex;
+            prepared = {IndexProblem::Failed, error, {}};
         } else if (!arguments.isEmpty()) {
-            command = indexworker::command(arguments, paths.dataDir, paths.cacheDir, /*offline=*/true);
-            if (command.problem == indexworker::Command::Problem::NoUv) {
-                problem = SearchProblem::NoUv;
-            } else if (command.problem != indexworker::Command::Problem::None) {
-                problem = SearchProblem::Failed;
-                error = QStringLiteral("could not find chitra_index.py");
-            }
+            prepared = IndexQuestion::prepare(arguments, paths);
         }
-        QMetaObject::invokeMethod(this, [this, generation, query, problem, error, command, asks = !arguments.isEmpty()] {
+        QMetaObject::invokeMethod(this, [this, generation, query, prepared, asks = !arguments.isEmpty()] {
             if (generation != m_generation)
                 return;
             setQuery(query);
             if (query.isEmpty()) {
                 setRunning(false);
                 emit emptied();
-            } else if (problem != SearchProblem::None) {
-                end(problem, error);
+            } else if (prepared.problem != IndexProblem::None) {
+                end(prepared.problem, prepared.error);
             } else if (!asks) {
-                endWith({m_query, nullptr, false, SearchProblem::None, {}});
+                endWith({m_query, nullptr, false, IndexProblem::None, {}});
             } else {
-                ask(generation, command);
+                m_question.ask(prepared.command);
             }
         }, Qt::QueuedConnection);
     });
 }
 
-void SearchController::ask(int generation, const indexworker::Command &command) {
-    m_worker = new QProcess(this);
-    indexworker::prepare(*m_worker, command);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
-    // Without copying this process's page tables first: starting takes the GUI thread 0.1 ms.
-    QProcess::UnixProcessParameters how = m_worker->unixProcessParameters();
-    how.flags |= QProcess::UnixProcessFlag::UseVFork;
-    m_worker->setUnixProcessParameters(how);
-#endif
-    connect(m_worker, &QProcess::finished, this, [this, generation, worker = m_worker] { answered(generation, worker); });
-    connect(m_worker, &QProcess::errorOccurred, this, [this, worker = m_worker](QProcess::ProcessError error) {
-        if (error != QProcess::FailedToStart)
-            return; // finished() follows
-        m_worker = nullptr;
-        worker->deleteLater();
-        end(SearchProblem::Failed, worker->errorString());
-    });
-    m_worker->start();
-}
-
-void SearchController::answered(int generation, QProcess *worker) {
-    if (generation != m_generation)
-        return;
-    m_worker = nullptr;
-    worker->deleteLater();
-    QByteArray output = worker->readAllStandardOutput();
-    if (worker->exitStatus() != QProcess::NormalExit || worker->exitCode() != 0) {
-        const QJsonObject failure = QJsonDocument::fromJson(output).object().value(QStringLiteral("error")).toObject();
-        if (!failure.isEmpty()) {
-            end(problemOf(failure.value(QStringLiteral("code")).toString()), failure.value(QStringLiteral("message")).toString());
-            return;
-        }
-        // uv exits with 1 or 2 when it can't start the script: offline, for want of the runtime.
-        const bool uv = worker->exitStatus() == QProcess::NormalExit && (worker->exitCode() == 1 || worker->exitCode() == 2);
-        end(uv ? SearchProblem::NoRuntime : SearchProblem::Failed,
-            QString::fromUtf8(worker->readAllStandardError()).trimmed().section(QLatin1Char('\n'), -1));
-        return;
-    }
-
+void SearchController::answered(QByteArray output) {
+    const int generation = m_generation;
     const bool ranked = !m_query.text.isEmpty();
     query::Filters filters;
     filters.library = m_library;
@@ -290,6 +220,8 @@ void SearchController::answered(int generation, QProcess *worker) {
         query::Catalog catalog(paths.dataDir, paths.cacheDir);
         if (catalog.open(&error))
             matches = catalog.match(filters, ranking, &error);
+        // On every photo, when it is so. A quote inside a string would have a backslash before it.
+        const bool weak = ranking.json.contains("\"person_weak\":");
         const bool capped = ranked && (matches.capped || matches.photos.size() > kMaxRanked);
         if (ranked && matches.photos.size() > kMaxRanked)
             matches.photos.resize(kMaxRanked);
@@ -297,22 +229,22 @@ void SearchController::answered(int generation, QProcess *worker) {
         for (const query::Matches::Match &photo : std::as_const(matches.photos))
             keys << QJsonArray{photo.source, photo.id};
         const auto hits = std::make_shared<const SearchHits>(SearchHits{QJsonDocument(keys).toJson(QJsonDocument::Compact), ranked});
-        QMetaObject::invokeMethod(this, [this, generation, hits, capped, error] {
+        QMetaObject::invokeMethod(this, [this, generation, hits, capped, weak, error] {
             if (generation != m_generation)
                 return;
             if (!error.isEmpty())
-                end(SearchProblem::Failed, error);
+                end(IndexProblem::Failed, error);
             else
-                endWith({m_query, hits, capped, SearchProblem::None, {}});
+                endWith({m_query, hits, capped, IndexProblem::None, {}, weak});
         }, Qt::QueuedConnection);
     });
 }
 
-void SearchController::end(SearchProblem problem, const QString &detail) {
-    if (problem == SearchProblem::Failed || problem == SearchProblem::NoRuntime)
+void SearchController::end(IndexProblem problem, const QString &detail) {
+    if (problem == IndexProblem::Failed || problem == IndexProblem::NoRuntime)
         emit logged(QStringLiteral("Search failed: %1").arg(detail));
     SearchResult result{m_query, std::make_shared<const SearchHits>(), false, problem, {}};
-    if (problem == SearchProblem::NoPicture) {
+    if (problem == IndexProblem::NoPicture) {
         // The worker names the first one without; with several people it can be any of them.
         QStringList people;
         for (const SearchChip &chip : m_query.chips) {

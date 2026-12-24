@@ -570,5 +570,12 @@
   "Search": "Søgning",
   "Search photos, or places in Places": "Søg i fotos, eller efter steder i Steder",
   "Fit photo, close viewer, clear selection, or end the search": "Tilpas foto, luk fremviser, ryd markering, eller afslut søgningen",
-  "Best %Ln matches": { "one": "Bedste resultat", "other": "De bedste %Ln resultater" }
+  "Best %Ln matches": { "one": "Bedste resultat", "other": "De bedste %Ln resultater" },
+  "People": "Personer",
+  "Faces checked in %1 of %2 photos so far": "Ansigter søgt i %1 af %2 fotos indtil videre",
+  "Couldn’t count the photos": "Billederne kunne ikke tælles",
+  "Nobody is named yet": "Ingen har fået navn endnu",
+  "Name people in Photos on your iPhone or Mac, and they appear here.": "Giv personer navne i Fotos på din iPhone eller Mac, så vises de her.",
+  "Found by likeness to the pictures iCloud keeps, so a few may be someone else.": "Fundet ud fra lighed med de billeder, iCloud gemmer, så nogle få kan være en anden.",
+  "Chitra isn’t sure about any of these: no face is much like the pictures iCloud keeps.": "Chitra er ikke sikker på nogen af disse: intet ansigt ligner de billeder, iCloud gemmer, ret meget."
 }

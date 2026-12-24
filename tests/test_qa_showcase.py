@@ -341,6 +341,19 @@ class ShowcaseTests(unittest.TestCase):
                     known = {row[0] for row in db.execute("SELECT asset_id FROM assets WHERE is_deleted = 0 AND is_hidden = 0")}
                 self.assertLessEqual(set(ids), known)
 
+    def test_people_presets_have_faces_and_numbers(self):
+        showcase = load_showcase()
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp)
+            showcase.build_showcase_profile(ROOT, session)
+            env = showcase.stage_people(ROOT, session)
+            run = subprocess.run(shlex.split(env["CHITRA_INDEX_WORKER"]) + ["people"], capture_output=True, text=True, timeout=30)
+            counted = {person["id"] for person in json.loads(run.stdout)["people"]}
+            with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as db:
+                self.assertEqual(counted, {row[0] for row in db.execute("SELECT person_id FROM people")})
+                crops = db.execute("SELECT COUNT(*) FROM face_crops").fetchone()[0]
+            self.assertEqual(len(list((session / "cache/chitra/faces").rglob("*.jpg"))), crops)
+
     def test_capture_shot_does_not_reuse_stale_output_png(self):
         showcase = load_showcase()
         with tempfile.TemporaryDirectory() as tmp:

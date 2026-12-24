@@ -5,9 +5,13 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
 #include <QStringList>
 
-// The search field's worker, answering as a test says (tests/search_worker.py).
+// For every wait on the worker: a Python process, which can take long to start while other tests run.
+inline constexpr int kWorkerMs = 30000;
+
+// The search field's and People's worker, answering as a test says (tests/search_worker.py).
 class SearchWorker {
 public:
     explicit SearchWorker(const QString &dataDir) : m_dir(dataDir) {
@@ -21,6 +25,16 @@ public:
     void find(const QStringList &ids) { answer({{"ids", QJsonArray::fromStringList(ids)}}); }
     void fail(const QString &code, int exit) { answer({{"code", code}, {"exit", exit}}); }
     void answer(const QJsonObject &answer) { write(m_dir.filePath("answer.json"), QJsonDocument(answer).toJson()); }
+    // How many photos each person is in, by id; -1: nothing to go by.
+    void people(const QMap<QString, int> &photos, int lookedAt = 0, int of = 0) {
+        QJsonArray list;
+        for (auto it = photos.cbegin(); it != photos.cend(); ++it)
+            list << QJsonObject{{"id", it.key()}, {"photos", *it < 0 ? QJsonValue() : QJsonValue(*it)}};
+        write(m_dir.filePath("people.json"), QJsonDocument(QJsonObject{{"people", list}, {"looked_at", lookedAt}, {"of", of}}).toJson());
+    }
+    void failPeople(const QString &code, int exit) {
+        write(m_dir.filePath("people.json"), QJsonDocument(QJsonObject{{"code", code}, {"exit", exit}}).toJson());
+    }
     void hold(bool on) {
         if (on)
             write(m_dir.filePath("hold"), "");

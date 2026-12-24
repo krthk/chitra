@@ -868,5 +868,12 @@
   "Search": "البحث",
   "Search photos, or places in Places": "البحث في الصور، أو عن الأماكن في «الأماكن»",
   "Fit photo, close viewer, clear selection, or end the search": "ملاءمة الصورة أو إغلاق العارض أو إلغاء التحديد أو إنهاء البحث",
-  "Best %Ln matches": { "zero": "أفضل %Ln نتيجة", "one": "أفضل نتيجة", "two": "أفضل نتيجتين", "few": "أفضل %Ln نتائج", "many": "أفضل %Ln نتيجة", "other": "أفضل %Ln نتيجة" }
+  "Best %Ln matches": { "zero": "أفضل %Ln نتيجة", "one": "أفضل نتيجة", "two": "أفضل نتيجتين", "few": "أفضل %Ln نتائج", "many": "أفضل %Ln نتيجة", "other": "أفضل %Ln نتيجة" },
+  "People": "الأشخاص",
+  "Faces checked in %1 of %2 photos so far": "تم البحث عن الوجوه في %1 من أصل %2 من الصور حتى الآن",
+  "Couldn’t count the photos": "تعذّر عدّ الصور",
+  "Nobody is named yet": "لم تتم تسمية أحد بعد",
+  "Name people in Photos on your iPhone or Mac, and they appear here.": "سمِّ الأشخاص في تطبيق الصور على iPhone أو Mac وسيظهرون هنا.",
+  "Found by likeness to the pictures iCloud keeps, so a few may be someone else.": "عُثر عليها حسب الشبه بالصور التي يحتفظ بها iCloud، لذا قد يظهر في بعضها شخص آخر.",
+  "Chitra isn’t sure about any of these: no face is much like the pictures iCloud keeps.": "ليس Chitra متأكدًا من أي من هذه الصور: لا يوجد وجه يشبه كثيرًا الصور التي يحتفظ بها iCloud."
 }

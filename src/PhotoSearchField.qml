@@ -71,7 +71,7 @@ FocusScope {
     function clear() {
         edited = false
         input.text = ""
-        backendRef.leaveSearch()
+        backendRef.endSearch()
     }
 
     function chipName(chip) {

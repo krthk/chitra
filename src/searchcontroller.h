@@ -14,11 +14,9 @@
 
 #include <functional>
 
-#include "indexworker.h"
+#include "indexquestion.h"
 #include "searchquery.h"
 #include "types.h"
-
-class QProcess;
 
 namespace chitra {
 
@@ -35,18 +33,15 @@ class SearchController : public QObject {
     Q_PROPERTY(bool capped READ isCapped NOTIFY resultChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY resultChanged)
     Q_PROPERTY(QString problemPerson READ problemPerson NOTIFY resultChanged)
+    // Whether they were found by someone's face: "" (no), "likely", or "unsure" when no match is good.
+    Q_PROPERTY(QString byFace READ byFace NOTIFY resultChanged)
 
 public:
     // How many ranked photos are shown: every indexed photo has a score, and further down they
     // have little to do with the description.
     static constexpr int kMaxRanked = 200;
 
-    struct Paths {
-        QString dataDir;
-        QString cacheDir;
-        bool sampleLibrary = false; // `chitra index` would index the user's own library
-    };
-    SearchController(const Paths &paths, QObject *parent = nullptr);
+    SearchController(const IndexQuestion::Paths &paths, QObject *parent = nullptr);
     ~SearchController() override;
 
     void setLibrary(Library library);
@@ -56,11 +51,12 @@ public:
     bool isRunning() const { return m_running; }
     // Their keys were filtered, and the best ones chosen, for the library of then.
     bool isOutdated() const {
-        return m_shown && m_shown->hits && m_shown->problem == SearchProblem::None && m_shown->library != m_library;
+        return m_shown && m_shown->hits && m_shown->problem == IndexProblem::None && m_shown->library != m_library;
     }
     bool isRanked() const { return m_shown && m_shown->hits && m_shown->hits->ranked; }
     bool isCapped() const { return m_shown && m_shown->capped; }
     QString problem() const;
+    QString byFace() const;
     QString problemPerson() const { return m_shown ? m_shown->person : QString(); }
 
     // Enter: what is typed, with the chips there are. Nothing at all leaves the search.
@@ -69,6 +65,9 @@ public:
     // Backspace before the text: the last chip as the words it came from. They stay words, not
     // a chip again, for as long as they stand in the text.
     Q_INVOKABLE QString takeLastChipAsText();
+
+    // The photos of one person in People, whose name others may share.
+    void openPerson(const QString &personId, const QString &name);
 
     // The same search again: the library it is held to changed.
     void rerun();
@@ -92,20 +91,19 @@ private:
     void stop();
     void setQuery(const SearchQuery &query);
     void setRunning(bool running);
-    void ask(int generation, const indexworker::Command &command);
-    void answered(int generation, QProcess *worker);
-    void end(SearchProblem problem, const QString &detail = {});
+    void answered(QByteArray output);
+    void end(IndexProblem problem, const QString &detail = {});
     void endWith(SearchResult result);
 
-    const Paths m_paths;
+    const IndexQuestion::Paths m_paths;
     Library m_library = Library::Both;
     SearchQuery m_query;   // in the field
     QStringList m_plain;   // words turned back into text
     SearchResultPtr m_shown;
     bool m_running = false;
     int m_generation = 0;
-    QProcess *m_worker = nullptr; // owned; let go of when it is told to stop
-    QThreadPool m_pool;           // one thread
+    IndexQuestion m_question;
+    QThreadPool m_pool; // one thread
 };
 
 } // namespace chitra

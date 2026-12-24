@@ -127,6 +127,11 @@ public:
     bool streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
                           const std::function<bool(GridAsset &&)> &sink) const;
 
+    // Everyone with a name, by name, merges followed. Runs on every catalog update.
+    QVector<NamedPerson> loadNamedPeople() const;
+    // Whom iCloud Photos merged this person into, itself for nobody. `targets`: merge_target by person.
+    static QString mergedInto(const QHash<QString, QString> &targets, const QString &id);
+
     // Two-tier cache bookkeeping
     bool recordCacheEntry(const QString &cacheKey, CacheTier tier,
                           const QString &relPath, qint64 sizeBytes, qint64 nowEpochMs);

@@ -12,6 +12,7 @@
 #include <memory>
 
 #include "catalogsnapshot.h"
+#include "indexquestion.h"
 
 namespace chitra {
 
@@ -20,7 +21,7 @@ struct SearchChip {
     Kind kind = Person;
     QString label;     // as shown: "Anna", "June 2021", "green market"
     QString typed;     // what the user wrote for it, to turn it back into text
-    QStringList names; // Person: any of these people, by their full names
+    QStringList names; // Person: any of these people, by their full names, or one by id (openPerson)
     int firstDay = 0;  // Date: the days it covers, as local_day (yyyymmdd)
     int lastDay = 0;
 };
@@ -38,27 +39,14 @@ struct SearchQuery {
 SearchQuery parseSearch(const QString &text, const QVector<SearchChip> &before, const QStringList &names,
                         const QLocale &locale, int thisYear, const QStringList &plain = {});
 
-// Why a search has nothing to show, other than that nothing matches.
-enum class SearchProblem {
-    None,
-    NoIndex,      // `chitra index` has not run
-    OtherVersion, // the index is from another version
-    NoText,       // no photo's text has been read yet
-    NoFaces,      // nor looked at for faces
-    NoPicture,    // no reference picture of the person here
-    NoUv,         // uv isn't installed
-    NoRuntime,    // uv no longer has what the worker needs
-    SampleLibrary,
-    Failed,
-};
-
 // A search that has ended, as the grid shows it and the history keeps it.
 struct SearchResult {
     SearchQuery query;
     SearchHitsPtr hits; // null: the date alone says which photos
     bool capped = false; // only the best matches are shown
-    SearchProblem problem = SearchProblem::None;
+    IndexProblem problem = IndexProblem::None; // why there are none, other than that none match
     QString person; // NoPicture: of whom
+    bool weak = false; // nobody searched for has a match that is more than a guess
     Library library = Library::Both; // the one searched
 };
 using SearchResultPtr = std::shared_ptr<const SearchResult>;

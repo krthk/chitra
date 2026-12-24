@@ -638,5 +638,12 @@
   "Search": "搜索",
   "Search photos, or places in Places": "搜索照片，或在“地点”中搜索地点",
   "Fit photo, close viewer, clear selection, or end the search": "适合窗口大小、关闭查看器、清除选择或结束搜索",
-  "Best %Ln matches": { "other": "最匹配的 %Ln 张" }
+  "Best %Ln matches": { "other": "最匹配的 %Ln 张" },
+  "People": "人物",
+  "Faces checked in %1 of %2 photos so far": "目前已在 %2 张照片中的 %1 张里查找过面孔",
+  "Couldn’t count the photos": "无法统计照片数量",
+  "Nobody is named yet": "还没有已命名的人物",
+  "Name people in Photos on your iPhone or Mac, and they appear here.": "在 iPhone 或 Mac 的“照片”中为人物命名后，他们会显示在这里。",
+  "Found by likeness to the pictures iCloud keeps, so a few may be someone else.": "根据与 iCloud 保存的图片的相似度找到，因此少数照片里可能是别人。",
+  "Chitra isn’t sure about any of these: no face is much like the pictures iCloud keeps.": "Chitra 对这些照片都没有把握：没有哪张面孔与 iCloud 保存的图片很像。"
 }

@@ -658,6 +658,7 @@ struct UiHarness {
         });
         engine.addImageProvider("chitra", backend->createImageProvider());
         engine.addImageProvider("maptile", backend->createMapTileProvider());
+        engine.addImageProvider("face", backend->createFaceImageProvider());
         engine.rootContext()->setContextProperty("backend", backend.get());
         engine.rootContext()->setContextProperty("translator", translator.get());
         engine.rootContext()->setContextProperty("theme", theme.get());
@@ -844,6 +845,38 @@ bool seedMultiYearCatalog(const QString &dataDir, const QString &rootDir) {
         }
     }
     return fixtures::seedAssets(db, source.sourceId, assets, files);
+}
+
+// seedMultiYearCatalog, with twenty people and a pet. Three have a face picture: those are of
+// painted portraits (fixtures/portraits). "p-lost" has one that isn't there.
+bool seedPeopleCatalog(const QString &dataDir, const QString &rootDir) {
+    if (!seedMultiYearCatalog(dataDir, rootDir))
+        return false;
+    QString sql = "INSERT INTO people (source_id, person_id, full_name, detection_type) VALUES ('icloud', 'rex', 'Rex', 3)";
+    const auto person = [&](const QString &id, const QString &name) {
+        sql += QStringLiteral(", ('icloud', '%1', '%2', 1)").arg(id, name);
+    };
+    person("p-adams", "John Adams");
+    person("p-jefferson", "Thomas Jefferson");
+    person("p-washington", "George Washington");
+    person("p-lost", "\u00c9lodie Lost");
+    for (int i = 1; i <= 16; ++i)
+        person(QStringLiteral("q%1").arg(i, 2, 10, QLatin1Char('0')), QStringLiteral("Q %1").arg(i, 2, 10, QLatin1Char('0')));
+    sql += ";INSERT INTO face_crops (source_id, crop_id, person_id, checksum, cached) VALUES ('icloud', 'crop-lost', 'p-lost', 'v', 1)";
+    for (const QString &name : {QStringLiteral("adams"), QStringLiteral("jefferson"), QStringLiteral("washington")}) {
+        sql += QStringLiteral(", ('icloud', 'crop-%1', 'p-%1', 'v', 1)").arg(name);
+        const QString hash = QString::fromLatin1(
+            QCryptographicHash::hash("icloud|crop-" + name.toUtf8(), QCryptographicHash::Sha256).toHex());
+        const QString folder = QStringLiteral("%1/cache/faces/%2/%3").arg(rootDir, hash.mid(0, 2), hash.mid(2, 2));
+        if (!QDir().mkpath(folder)
+            || !QFile::copy(QStringLiteral(CHITRA_SOURCE_DIR "/fixtures/portraits/crop-%1.jpg").arg(name), folder + '/' + hash + ".jpg"))
+            return false;
+    }
+    sqlite3 *db = nullptr;
+    const bool ok = sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &db) == SQLITE_OK
+        && sqlite3_exec(db, sql.toUtf8().constData(), nullptr, nullptr, nullptr) == SQLITE_OK;
+    sqlite3_close(db);
+    return ok;
 }
 
 // A small library spanning only 2023..2025 (like a single album): with so few years, each
@@ -16102,13 +16135,15 @@ for line in sys.stdin:
         auto *grid = named(ui.root, "gridList");
         auto *count = named(ui.root, "photoCountLabel");
         auto *rail = named(ui.root, "scrubberRail");
-        QTRY_VERIFY(rail->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(rail->isVisible(), kWorkerMs);
         auto *loader = named(ui.root, "searchFieldLoader");
         QVERIFY(!loader->property("active").toBool()); // nothing of it is loaded until it's used
+        QVERIFY(!ui.backend->findChild<chitra::SearchController *>());
+        QVERIFY(!ui.backend->findChild<chitra::PeopleController *>());
 
         ui.backend->setFocusedIndex(300);
         QVERIFY(QMetaObject::invokeMethod(grid, "positionViewAtIndex", Q_ARG(int, ui.backend->rowModel()->rowForAssetIndex(300)), Q_ARG(int, 0)));
-        QTRY_VERIFY(grid->property("contentY").toReal() > 1000);
+        QTRY_VERIFY_WITH_TIMEOUT(grid->property("contentY").toReal() > 1000, kWorkerMs);
         QTest::qWait(200); // the grid has told where it is (viewportPrioTimer)
         settle(ui.window);
         const qreal before = grid->property("contentY").toReal();
@@ -16128,7 +16163,7 @@ for line in sys.stdin:
         QCOMPARE(input->property("text").toString(), QString("quiet dogs"));
         QCOMPARE(worker.asked().size(), 0); // not while typing
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_COMPARE(worker.asked().size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
         QVERIFY(named(ui.root, "searchIcon")->property("running").toBool());
         QCOMPARE(grid->property("contentY").toReal(), before);
         QCOMPARE(ui.backend->totalCount(), 648);
@@ -16140,8 +16175,8 @@ for line in sys.stdin:
         };
         const QPointF edgesBefore = edges();
         worker.hold(false);
-        QTRY_COMPARE(ui.backend->activeView(), QString("search"));
-        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-2"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.visibleTile("icloud|2019-03-2"), kWorkerMs);
         settle(ui.window);
         const QStringList order{"icloud|2019-03-2", "icloud|2026-12-0", "icloud|2018-01-5"};
         qreal x = -1;
@@ -16167,13 +16202,13 @@ for line in sys.stdin:
         // The viewer steps in the order shown, and its Escape comes back to the results.
         click(ui.window, ui.visibleTile(order.first()));
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_VERIFY(ui.backend->viewerOpen());
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->viewerOpen(), kWorkerMs);
         pressChar(ui.window, '/'); // not here
         QVERIFY(!input->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Right);
-        QTRY_COMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), order[1]);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->viewerAsset().value("compositeKey").toString(), order[1], kWorkerMs);
         pressKey(ui.window, Qt::Key_Escape);
-        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->viewerOpen(), kWorkerMs);
         QCOMPARE(ui.backend->activeView(), QString("search"));
 
         pressKey(ui.window, Qt::Key_Escape);
@@ -16184,8 +16219,8 @@ for line in sys.stdin:
         QTest::qWait(200);
         QVERIFY2(top - topRow() == 0 || top - topRow() == 1, // the day's heading shows with its first row
                  qPrintable(QStringLiteral("%1, was %2").arg(topRow()).arg(top)));
-        QTRY_VERIFY(rail->isVisible());
-        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+        QTRY_VERIFY_WITH_TIMEOUT(rail->isVisible(), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.hasVisibleLibraryFocus(), kWorkerMs);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -16200,13 +16235,13 @@ for line in sys.stdin:
         pressChar(ui.window, '/');
         typeText(ui.window, "dogs");
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_COMPARE(worker.asked().size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
         click(ui.window, ui.visibleTile("icloud|2026-12-1"));
         QVERIFY(!named(ui.root, "searchInput")->hasActiveFocus());
         QVERIFY(ui.backend->search()->isRunning());
         pressKey(ui.window, Qt::Key_Escape);
         QVERIFY(!ui.backend->search()->isRunning());
-        QTRY_COMPARE(worker.asked().last(), QString("stopped"));
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().last(), QString("stopped"), kWorkerMs);
         QCOMPARE(ui.backend->activeView(), QString("all"));
         QCOMPARE(ui.backend->totalCount(), 648);
         QVERIFY(named(ui.root, "searchInput")->property("text").toString().isEmpty());
@@ -16225,10 +16260,10 @@ for line in sys.stdin:
         pressKey(ui.window, Qt::Key_F, Qt::ControlModifier);
         typeText(ui.window, "march 2019");
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_COMPARE(ui.backend->totalCount(), 6);
-        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 6, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.visibleTile("icloud|2019-03-0"), kWorkerMs);
         QCOMPARE(ui.backend->gridGranularity(), QString("days"));
-        QTRY_COMPARE(chips(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(chips(), 1, kWorkerMs);
         QVERIFY(text().isEmpty());
         auto *chip = named(ui.root, "searchChip0");
         QCOMPARE(QAccessible::queryAccessibleInterface(chip)->text(QAccessible::Name), QString("Date: March 2019"));
@@ -16238,44 +16273,44 @@ for line in sys.stdin:
         pressChar(ui.window, '/');
         typeText(ui.window, "\"exit\"");
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_COMPARE(ui.backend->totalCount(), 1);
-        QTRY_COMPARE(chips(), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 1, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(chips(), 2, kWorkerMs);
         ui.snapshot("chips");
 
         // By mouse: the date goes, and what is left is searched for.
         click(ui.window, named(ui.root, "searchChipRemove0"));
-        QTRY_COMPARE(ui.backend->totalCount(), 2);
-        QTRY_COMPARE(chips(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 2, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(chips(), 1, kWorkerMs);
 
         // Backspace: back to its words, to edit; then to nothing, which ends the search.
         pressChar(ui.window, '/');
         pressKey(ui.window, Qt::Key_Backspace);
-        QTRY_COMPARE(chips(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(chips(), 0, kWorkerMs);
         QCOMPARE(text(), QString("\"exit\""));
         pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
         pressKey(ui.window, Qt::Key_Backspace);
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
         QCOMPARE(ui.backend->totalCount(), 648);
 
         // By keyboard: Shift+Tab to a chip's button.
         pressChar(ui.window, '/');
         typeText(ui.window, "2019");
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_COMPARE(ui.backend->totalCount(), 72);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 72, kWorkerMs);
         pressChar(ui.window, '/');
         pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
-        QTRY_VERIFY(named(ui.root, "searchChipRemove0")->hasActiveFocus());
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchChipRemove0")->hasActiveFocus(), kWorkerMs);
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
 
         // In Places both keys go to its own field.
         pressChar(ui.window, 'P');
-        QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("map"), kWorkerMs);
         QQuickItem *places = nullptr;
-        QTRY_VERIFY((places = named(ui.root, "mapSearchInput")) && places->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT((places = named(ui.root, "mapSearchInput")) && places->isVisible(), kWorkerMs);
         pressChar(ui.window, '/');
-        QTRY_VERIFY(places->hasActiveFocus());
+        QTRY_VERIFY_WITH_TIMEOUT(places->hasActiveFocus(), kWorkerMs);
         QVERIFY(places->property("text").toString().isEmpty());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
@@ -16305,7 +16340,7 @@ for line in sys.stdin:
         typeText(ui.window, "dogs");
         pressKey(ui.window, Qt::Key_Return);
         QQuickItem *title = nullptr;
-        QTRY_VERIFY((title = named(ui.root, "searchStateTitle")) && title->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT((title = named(ui.root, "searchStateTitle")) && title->isVisible(), kWorkerMs);
         QCOMPARE(title->property("text").toString(), heading);
         QVERIFY(!named(ui.root, "emptyState")->isVisible());
         QCOMPARE(named(ui.root, "photoCountLabel")->isVisible(), code.isEmpty());
@@ -16326,9 +16361,9 @@ for line in sys.stdin:
             QVERIFY(diagnostics->hasActiveFocus());
             pressKey(ui.window, Qt::Key_Return);
             auto *dialog = ui.engine.rootObjects().constFirst()->findChild<QObject *>("debugDialog");
-            QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+            QTRY_VERIFY_WITH_TIMEOUT(dialog && dialog->property("opened").toBool(), kWorkerMs);
             pressKey(ui.window, Qt::Key_Escape);
-            QTRY_VERIFY(!dialog->property("visible").toBool());
+            QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), kWorkerMs);
             pressChar(ui.window, '/');
         }
         // The field keeps the keyboard, to change the search or leave it.
@@ -16336,6 +16371,269 @@ for line in sys.stdin:
         pressKey(ui.window, Qt::Key_Escape);
         QCOMPARE(ui.backend->activeView(), QString("all"));
         QCOMPARE(ui.backend->totalCount(), 648);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // How many photos seedPeopleCatalog's people are in: John Adams in most, the Qs in ever fewer.
+    static QMap<QString, int> peopleCounts() {
+        QMap<QString, int> counts{{"p-adams", 1200}, {"p-jefferson", 900}, {"p-washington", 1}, {"p-lost", -1}};
+        for (int i = 1; i <= 16; ++i)
+            counts.insert(QStringLiteral("q%1").arg(i, 2, 10, QLatin1Char('0')), 500 - i);
+        return counts;
+    }
+
+    // Whether the round picture on screen is this fixture's face, by its colours at some points.
+    static bool showsFace(UiHarness &ui, const QString &person, const QString &fixture) {
+        auto *cell = named(ui.root, qPrintable("person_" + person));
+        auto *face = cell ? named(cell, "face") : nullptr;
+        const QImage frame = grabScene(ui.window), crop(CHITRA_SOURCE_DIR "/fixtures/portraits/crop-" + fixture + ".jpg");
+        if (!face || frame.isNull() || crop.isNull())
+            return false;
+        const QImage small = crop.scaled(face->width(), face->width(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        const auto distance = [](const QColor &a, const QColor &b) {
+            return qAbs(a.red() - b.red()) + qAbs(a.green() - b.green()) + qAbs(a.blue() - b.blue());
+        };
+        int off = 0;
+        for (int x = 20; x < face->width() - 20; x += 8) {
+            for (int y = 20; y < face->width() - 20; y += 8) {
+                const QPointF at = face->mapToScene(QPointF(x, y)) * frame.devicePixelRatio();
+                off += distance(frame.pixelColor(at.toPoint()), small.pixelColor(x, y)) > 60;
+            }
+        }
+        const QPointF corner = face->mapToScene(QPointF(2, 2)) * frame.devicePixelRatio(); // the page shows there
+        const QPointF beside = face->mapToScene(QPointF(-6, 2)) * frame.devicePixelRatio();
+        return off <= 4 && distance(frame.pixelColor(corner.toPoint()), frame.pixelColor(beside.toPoint())) < 8;
+    }
+
+    // #466: People by keyboard. It appears once the numbers are known, a person's page is the
+    // worker's photos by date, and going back is to the same place.
+    void peopleByKeyboard() {
+        UiHarness ui;
+        QVERIFY(ui.init("people", "en", false, seedPeopleCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.people(peopleCounts(), 600, 648);
+        worker.hold(true);
+        auto *row = named(ui.root, "navPeople");
+        QVERIFY(row && row->isVisible());
+        QCOMPARE(row->property("count").toInt(), 20); // the pet is not one of them
+        auto *loader = named(ui.root, "peopleLoader");
+        QVERIFY(!loader->property("active").toBool()); // nothing of it is loaded until it's used
+
+        ui.window->resize(1100, 700);
+        settle(ui.window);
+        click(ui.window, row);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
+        QVERIFY(named(ui.root, "searchIcon")->property("running").toBool());
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QVERIFY(ui.visibleTile("icloud|2026-12-0"));
+        QVERIFY(!loader->property("active").toBool());
+        const auto searchBox = [&] {
+            auto *box = named(ui.root, "searchBox");
+            return box->mapRectToScene(QRectF(0, 0, box->width(), box->height()));
+        };
+        const QRectF boxBefore = searchBox();
+        pressKey(ui.window, Qt::Key_Escape); // not now
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().last(), QString("stopped"), kWorkerMs);
+        QVERIFY(!named(ui.root, "searchIcon")->property("running").toBool());
+        row->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return); // by keyboard, too
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 3, kWorkerMs);
+        worker.hold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("people"), kWorkerMs);
+        auto *grid = named(ui.root, "peopleGrid");
+        QVERIFY(grid && grid->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(grid->hasActiveFocus(), kWorkerMs);
+        settle(ui.window);
+        QVERIFY(!named(ui.root, "searchIcon")->property("running").toBool());
+        QCOMPARE(searchBox().topRight(), boxBefore.topRight());
+        QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("People"));
+        QVERIFY(!named(ui.root, "photoCountLabel")->isVisible());
+        QVERIFY(!named(ui.root, "emptyState")->isVisible());
+        QVERIFY(!named(ui.root, "scrubberRail")->isVisible());
+        QCOMPARE(named(ui.root, "peopleNote")->property("text").toString(), QString("Faces checked in 600 of 648 photos so far"));
+        const auto text = [&](const char *person, const char *part) {
+            auto *cell = named(ui.root, qPrintable(QStringLiteral("person_%1").arg(person)));
+            auto *item = cell ? named(cell, part) : nullptr;
+            return item && item->isVisible() ? item->property("text").toString() : QString();
+        };
+        QCOMPARE(text("p-adams", "name"), QString("John Adams"));
+        QCOMPARE(text("p-adams", "count"), QString("1,200 photos"));
+        QVERIFY(!named(ui.root, "person_rex"));
+        QTRY_VERIFY_WITH_TIMEOUT(showsFace(ui, "p-adams", "adams"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(showsFace(ui, "p-jefferson", "jefferson"), kWorkerMs);
+        QVERIFY(!showsFace(ui, "p-adams", "jefferson"));
+        QCOMPARE(text("p-adams", "initial"), QString());
+        QCOMPARE(text("q01", "initial"), QString("Q")); // no picture
+        ui.snapshot("grid");
+
+        // Arrows, Home and End; the keys do nothing to the photos meanwhile.
+        const auto current = [&] { return ui.backend->people()->property("focused").toString(); };
+        const int columns = grid->property("columns").toInt();
+        QVERIFY(columns > 2);
+        pressKey(ui.window, Qt::Key_Right);
+        QCOMPARE(current(), QString("p-jefferson"));
+        pressKey(ui.window, Qt::Key_Left);
+        pressKey(ui.window, Qt::Key_Left); // the first already
+        QCOMPARE(current(), QString("p-adams"));
+        pressKey(ui.window, Qt::Key_Down);
+        QCOMPARE(current(), QStringLiteral("q%1").arg(columns - 1, 2, 10, QLatin1Char('0')));
+        pressKey(ui.window, Qt::Key_Up);
+        QCOMPARE(current(), QString("p-adams"));
+        pressChar(ui.window, 'X');
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        pressKey(ui.window, Qt::Key_End);
+        QCOMPARE(current(), QString("p-lost")); // no number: last
+        QTRY_VERIFY_WITH_TIMEOUT(grid->property("contentY").toReal() > 0, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(text("p-lost", "initial"), QString("\u00c9"), kWorkerMs); // its file is gone
+        QCOMPARE(text("p-lost", "count"), QString());
+        pressKey(ui.window, Qt::Key_Left);
+        QCOMPARE(current(), QString("p-washington"));
+        QCOMPARE(text("p-washington", "count"), QString("1 photo"));
+        QTRY_VERIFY_WITH_TIMEOUT(showsFace(ui, "p-washington", "washington"), kWorkerMs);
+        const qreal scrolled = grid->property("contentY").toReal();
+        auto *cell = named(ui.root, "person_p-washington");
+        QAccessibleInterface *spoken = QAccessible::queryAccessibleInterface(cell);
+        QCOMPARE(spoken->text(QAccessible::Name), QString("George Washington"));
+        QCOMPARE(spoken->text(QAccessible::Description), QString("1 photo"));
+        QCOMPARE(spoken->role(), QAccessible::ListItem);
+
+        // His photos: those the worker found, by date, with the timeline. People stays until then.
+        worker.find({"2018-01-5", "2026-12-0", "2019-03-2"});
+        worker.hold(true);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 4, kWorkerMs);
+        QVERIFY(worker.asked().last().contains("--person=p-washington"));
+        QCOMPARE(ui.backend->activeView(), QString("people"));
+        QVERIFY(named(ui.root, "searchIcon")->property("running").toBool());
+        worker.hold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.visibleTile("icloud|2019-03-2"), kWorkerMs);
+        settle(ui.window);
+        QVERIFY(!grid->isVisible());
+        QStringList shown;
+        for (int i = 0; i < ui.backend->totalCount(); ++i)
+            shown << ui.backend->rowModel()->compositeKeyAt(i);
+        QCOMPARE(shown, QStringList({"icloud|2026-12-0", "icloud|2019-03-2", "icloud|2018-01-5"}));
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "scrubberRail")->isVisible(), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.hasVisibleLibraryFocus(), kWorkerMs);
+        auto *note = named(ui.root, "byFaceNote");
+        QVERIFY(note->isVisible());
+        QVERIFY(note->property("text").toString().startsWith("Found by likeness"));
+        QVERIFY(note->mapToScene(QPointF(0, note->height())).y() <= named(ui.root, "gridArea")->mapToScene(QPointF()).y()); // over no photo
+        QCOMPARE(named(ui.root, "searchChips")->property("count").toInt(), 1);
+        ui.snapshot("person");
+        QCOMPARE(ui.backend->focusedIndex(), 0);
+        pressKey(ui.window, Qt::Key_Right); // the grid has the keys
+        QCOMPARE(ui.backend->focusedIndex(), 1);
+
+        // Esc: the same person, at the same place. So do Alt+Left and Alt+Right.
+        const auto back = [&] {
+            return ui.backend->activeView() == "people" && grid == named(ui.root, "peopleGrid") && grid->hasActiveFocus()
+                && current() == "p-washington" && grid->property("contentY").toReal() == scrolled;
+        };
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(back(), kWorkerMs);
+        QVERIFY(showsFace(ui, "p-washington", "washington"));
+        pressKey(ui.window, Qt::Key_Right, Qt::AltModifier);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 3, kWorkerMs);
+        QCOMPARE(ui.backend->activeView(), QString("search"));
+        pressKey(ui.window, Qt::Key_Left, Qt::AltModifier);
+        QTRY_VERIFY_WITH_TIMEOUT(back(), kWorkerMs);
+
+        // "/" searches from here, and Esc from the field comes back to People, as does Enter with nothing typed.
+        pressChar(ui.window, '/');
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchInput")->hasActiveFocus(), kWorkerMs);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+        QTest::qWait(50);
+        QCOMPARE(ui.backend->activeView(), QString("people"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(back(), kWorkerMs);
+        pressChar(ui.window, '/');
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchInput")->hasActiveFocus(), kWorkerMs);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(back(), kWorkerMs);
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QCOMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(!loader->property("active").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(ui.hasVisibleLibraryFocus(), kWorkerMs);
+        // The view is gone, but not the place in it.
+        pressKey(ui.window, Qt::Key_Right, Qt::AltModifier);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("people"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "peopleGrid") && named(ui.root, "peopleGrid")->hasActiveFocus(), kWorkerMs);
+        settle(ui.window);
+        QCOMPARE(named(ui.root, "peopleGrid")->property("contentY").toReal(), scrolled);
+        QCOMPARE(ui.backend->people()->property("focused").toString(), QString("p-washington"));
+        ui.warnings.removeIf([](const QString &line) { return line.contains("image://face/crop-lost"); }); // its file is gone
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void peopleByMouseAndWithoutAnIndex() {
+        UiHarness ui;
+        QVERIFY(ui.init("people-no-index", "en", true, seedPeopleCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.failPeople("faces_missing", 18);
+        click(ui.window, named(ui.root, "navPeople"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("people"), kWorkerMs);
+        settle(ui.window);
+        auto *grid = named(ui.root, "peopleGrid");
+        QCOMPARE(grid->property("count").toInt(), 20); // by name
+        QCOMPARE(ui.backend->people()->people().first().toMap()["id"].toString(), QString("p-washington"));
+        QTRY_VERIFY_WITH_TIMEOUT(showsFace(ui, "p-washington", "washington"), kWorkerMs);
+        QVERIFY(!named(named(ui.root, "person_p-washington"), "count")->property("text").toString().contains("photo"));
+        auto *note = named(ui.root, "peopleNote");
+        QVERIFY(note->isVisible());
+        QCOMPARE(note->property("text").toString(), QString("Your photos haven\u2019t been checked for faces yet"));
+        auto *copy = named(ui.root, "peopleCopy");
+        QVERIFY(copy->isVisible());
+        QVERIFY(note->mapToScene(QPointF(0, note->height())).y() <= grid->mapToScene(QPointF()).y());
+        click(ui.window, copy);
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("chitra index"));
+        ui.snapshot("grid");
+
+        // By mouse, and unsure: it says so instead.
+        waylandWheel(ui.window, grid, -1);
+        QTRY_VERIFY_WITH_TIMEOUT(grid->property("contentY").toReal() > 0, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!grid->property("moving").toBool(), kWorkerMs);
+        settle(ui.window);
+        QVERIFY(QMetaObject::invokeMethod(grid, "positionViewAtBeginning"));
+        settle(ui.window);
+        worker.answer({{"ids", QJsonArray{"2019-03-2"}}, {"weak", true}});
+        click(ui.window, named(named(ui.root, "person_p-washington"), "face"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
+        QVERIFY(worker.asked().last().contains("--person=p-washington"));
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "byFaceNote")->property("text").toString().startsWith("Chitra isn\u2019t sure"), kWorkerMs);
+        // Forward and back with the view unloaded in between.
+        ui.backend->setView("all");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 648, kWorkerMs);
+        QVERIFY(!named(ui.root, "byFaceNote")->isVisible());
+        pressKey(ui.window, Qt::Key_Left, Qt::AltModifier);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 1, kWorkerMs);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "peopleGrid") && named(ui.root, "peopleGrid")->hasActiveFocus(), kWorkerMs);
+        ui.warnings.removeIf([](const QString &line) { return line.contains("image://face/crop-lost"); }); // its file is gone
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void peopleReadRightToLeft() {
+        UiHarness ui;
+        QVERIFY(ui.init("people-ar", "ar", false, seedPeopleCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.people(peopleCounts(), 600, 648);
+        click(ui.window, named(ui.root, "navPeople"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("people"), kWorkerMs);
+        settle(ui.window);
+        const auto x = [&](const char *person) { return named(ui.root, person)->mapToScene(QPointF()).x(); };
+        QVERIFY(x("person_p-adams") > x("person_p-jefferson"));
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "peopleGrid")->hasActiveFocus(), kWorkerMs);
+        pressKey(ui.window, Qt::Key_Left);
+        QCOMPARE(ui.backend->people()->property("focused").toString(), QString("p-jefferson"));
+        ui.snapshot("grid");
+        ui.warnings.removeIf([](const QString &line) { return line.contains("image://face/crop-lost"); }); // its file is gone
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -16358,6 +16656,17 @@ for line in sys.stdin:
             ui.window->setProperty("sidebarOpen", false);
         ui.window->resize(width, 700);
         QTRY_COMPARE(ui.root->width(), qreal(width));
+        // Down to where the field has no room: how wide that is depends on the font, and the QA
+        // runner's empty home folder has another one than a desktop.
+        if (language == "de" && width == 640) {
+            settle(ui.window);
+            while (named(ui.root, "searchBox")->width() >= 90) {
+                QVERIFY(width > 400);
+                ui.window->resize(width -= 20, 700);
+                QTRY_COMPARE(ui.root->width(), qreal(width));
+                settle(ui.window);
+            }
+        }
         SearchWorker worker(ui.dir.filePath("data"));
         worker.find({"2019-03-2"});
         const auto rect = [&](const char *name) {
@@ -16390,26 +16699,26 @@ for line in sys.stdin:
         QVERIFY(button());
         const qreal resting = rect("searchBox").width();
         pressChar(ui.window, '/');
-        QTRY_VERIFY(rect("searchBox").width() >= qMax(resting, 200.0));
+        QTRY_VERIFY_WITH_TIMEOUT(rect("searchBox").width() >= qMax(resting, 200.0), kWorkerMs);
         fits(buttons); // to type in, it may cover the rest
         ui.snapshot("focused");
         typeText(ui.window, "dogs 2019");
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_COMPARE(ui.backend->totalCount(), 1);
-        QTRY_VERIFY(!named(ui.root, "searchInput")->hasActiveFocus());
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 1, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!named(ui.root, "searchInput")->hasActiveFocus(), kWorkerMs);
         fits(QStringList{"viewHeading", "photoCountLabel"} + buttons);
         ui.snapshot("results");
         pressKey(ui.window, Qt::Key_Escape);
-        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
         settle(ui.window);
         const bool room = named(ui.root, "searchFieldLoader")->isVisible();
         QCOMPARE(room, resting >= 90);
-        if (language == "de" && width == 640)
+        if (language == "de" && width <= 640)
             QVERIFY(!room);
         QCOMPARE(button() == nullptr, room);
         if (!room) {
             button()->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
-            QTRY_VERIFY(named(ui.root, "searchInput")->hasActiveFocus());
+            QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchInput")->hasActiveFocus(), kWorkerMs);
             QVERIFY(!button());
         }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));

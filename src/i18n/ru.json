@@ -586,5 +586,12 @@
   "Search": "Поиск",
   "Search photos, or places in Places": "Поиск фото или мест в разделе «Места»",
   "Fit photo, close viewer, clear selection, or end the search": "Вписать фото, закрыть просмотр, снять выделение или завершить поиск",
-  "Best %Ln matches": { "one": "%Ln лучший результат", "few": "%Ln лучших результата", "many": "%Ln лучших результатов", "other": "%Ln лучших результата" }
+  "Best %Ln matches": { "one": "%Ln лучший результат", "few": "%Ln лучших результата", "many": "%Ln лучших результатов", "other": "%Ln лучших результата" },
+  "People": "Люди",
+  "Faces checked in %1 of %2 photos so far": "Лица искали пока в %1 из %2 фото",
+  "Couldn’t count the photos": "Не удалось сосчитать фото",
+  "Nobody is named yet": "Пока никто не назван",
+  "Name people in Photos on your iPhone or Mac, and they appear here.": "Дайте людям имена в приложении «Фото» на iPhone или Mac, и они появятся здесь.",
+  "Found by likeness to the pictures iCloud keeps, so a few may be someone else.": "Найдено по сходству со снимками, которые хранит iCloud, поэтому на некоторых может быть кто-то другой.",
+  "Chitra isn’t sure about any of these: no face is much like the pictures iCloud keeps.": "Chitra не уверена ни в одном из этих фото: ни одно лицо не похоже достаточно на снимки, которые хранит iCloud."
 }

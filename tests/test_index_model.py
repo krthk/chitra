@@ -188,7 +188,7 @@ class ModelTest(unittest.TestCase):
                     found = self.worker(library, "query", "--json", "--person", person)[0]
                     print(f"{done['provider']}  {person}: {[(r['id'], round(r['person'], 2)) for r in found]}")
                     self.assertEqual({r["id"] for r in found}, photos[person])
-            counts = {p["id"]: p["photos"] for p in self.worker(library, "people", "--json")[0]}
+            counts = {p["id"]: p["photos"] for p in self.worker(library, "people", "--json")[0]["people"]}
             self.assertEqual(counts, {p["file"]: len(photos[p["person"]]) for p in portraits if p["file"].startswith("crop-")})
 
     def test_a_large_face_is_not_found_again_in_pieces(self):

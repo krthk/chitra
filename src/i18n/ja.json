@@ -562,5 +562,12 @@
   "Search": "検索",
   "Search photos, or places in Places": "写真を検索（「場所」では場所を検索）",
   "Fit photo, close viewer, clear selection, or end the search": "写真を画面に合わせる、ビューアを閉じる、選択を解除、または検索を終了",
-  "Best %Ln matches": { "other": "上位 %Ln 件" }
+  "Best %Ln matches": { "other": "上位 %Ln 件" },
+  "People": "ピープル",
+  "Faces checked in %1 of %2 photos so far": "これまでに%2枚中%1枚の写真で顔を確認しました",
+  "Couldn’t count the photos": "写真の枚数を数えられませんでした",
+  "Nobody is named yet": "名前の付いた人はまだいません",
+  "Name people in Photos on your iPhone or Mac, and they appear here.": "iPhoneまたはMacの「写真」で人に名前を付けると、ここに表示されます。",
+  "Found by likeness to the pictures iCloud keeps, so a few may be someone else.": "iCloudが保管している画像と似ている顔を探した結果です。別の人の写真が混じることがあります。",
+  "Chitra isn’t sure about any of these: no face is much like the pictures iCloud keeps.": "どの写真も確かではありません。iCloudが保管している画像とよく似た顔はありませんでした。"
 }

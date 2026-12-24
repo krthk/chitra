@@ -87,6 +87,9 @@ VIEW_PRESETS: dict[str, dict] = {
                "found": (74, 65, 71, 73, 76, 5, 98, 1, 91, 18, 75, 72, 8, 100, 35)},
     "search-person": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "Anna", "found": (32, 83, 4, 97, 96)},
     "search-no-index": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "sunset by the sea"},
+    # People, and the photos of one of them (stage_people).
+    "people": {"keys": "", "delay_ms": 1800, "info_open": False, "view": "people", "people": True},
+    "person": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "Eleanor", "people": True},
     # The sheet `chitra propose album` opens, for this many of the newest photos.
     "proposal": {"keys": "", "delay_ms": 2000, "info_open": False, "proposal": 28},
 }
@@ -755,6 +758,33 @@ def stage_search(root: Path, session: Path, found: tuple[int, ...] | None) -> di
     return {"CHITRA_INDEX_WORKER": f'"{sys.executable}" "{root / "tests/search_worker.py"}" "{worker}"'}
 
 
+def stage_people(root: Path, session: Path) -> dict[str, str]:
+    """Name eight people, whose faces are painted portraits (fixtures/portraits: the CC0 pack has no
+    faces fit for it), with an image index that counts their photos and finds some of the first one."""
+    data, faces = session / "data/chitra", session / "cache/chitra/faces"
+    people = [("Eleanor", "leyster", 41), ("Vincent", "vangogh", 34), ("George", "crop-washington", 22),
+              ("Ginevra", "ginevra", 17), ("Thomas", "crop-jefferson", 12), ("John", "crop-adams", 9),
+              ("Edgar", "degas", 6), ("Mia", None, None)]
+    with closing(sqlite3.connect(data / "catalog.db")) as db, db:
+        for name, picture, _ in people:
+            db.execute("INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', ?, ?)", (name, name))
+            if picture is None:
+                continue
+            db.execute("INSERT INTO face_crops (source_id, crop_id, person_id, checksum, cached) VALUES ('icloud', ?, ?, 'v', 1)",
+                       (picture, name))
+            digest = hashlib.sha256(f"icloud|{picture}".encode()).hexdigest()
+            file = faces / digest[:2] / digest[2:4] / f"{digest}.jpg"
+            file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root / f"fixtures/portraits/{picture}.jpg", file)
+    (data / "index.db").touch()
+    worker = session / "index-worker"
+    worker.mkdir()
+    (worker / "people.json").write_text(json.dumps({
+        "people": [{"id": name, "photos": photos} for name, _, photos in people], "looked_at": 92, "of": 96}))
+    (worker / "answer.json").write_text(json.dumps({"ids": [f"cc0-{number:03d}" for number in (32, 83, 4, 97, 96)]}))
+    return {"CHITRA_INDEX_WORKER": f'"{sys.executable}" "{root / "tests/search_worker.py"}" "{worker}"'}
+
+
 def overlay_cc0_pool(root: Path, cache_dir: Path) -> int:
     """Replace geometric bench-fixture pool JPEGs in a private preview cache with real CC0 photos.
 
@@ -866,7 +896,10 @@ def capture_shot(
             env["CHITRA_LOOK_OPEN"] = preset["open"]
         if preset.get("search"):
             env["CHITRA_LOOK_SEARCH"] = preset["search"]
-            env.update(stage_search(root, session, preset.get("found")))
+            if not preset.get("people"):
+                env.update(stage_search(root, session, preset.get("found")))
+        if preset.get("people"):
+            env.update(stage_people(root, session))
         proposal = preset.get("proposal", 0)
         proc = subprocess.run(launch_command(root, binary, session, proposal=proposal),
                               env=env, capture_output=True, text=True, timeout=45)

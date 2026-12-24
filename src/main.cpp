@@ -135,6 +135,7 @@ int main(int argc, char *argv[]) {
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("chitra"), backend.createImageProvider());
     engine.addImageProvider(QStringLiteral("maptile"), backend.createMapTileProvider());
+    engine.addImageProvider(QStringLiteral("face"), backend.createFaceImageProvider());
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     QObject::connect(&translator, &Translator::changed, &backend, &chitra::Backend::reformatDates);
     engine.rootContext()->setContextProperty("translator", &translator);

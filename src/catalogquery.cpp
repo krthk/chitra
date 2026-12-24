@@ -729,31 +729,23 @@ QJsonArray Catalog::albums(QString *error) {
 QJsonObject Catalog::people(bool unnamed, QString *error) {
     const ReadTransaction transaction(*m_db);
     struct Person {
-        QString name, mergedInto;
+        QString name;
         bool pet = false;
         qint64 crops = 0, cached = 0;
     };
     QHash<QString, Person> all;
+    QHash<QString, QString> targets;
     Statement rows(m_db->handle(),
                    QStringLiteral("SELECT person_id, CASE WHEN full_name <> '' THEN full_name ELSE display_name END, "
                                   "merge_target, detection_type FROM people WHERE source_id = 'icloud'"));
-    while (rows.next())
-        all.insert(rows.text(0), {rows.text(1), rows.text(2), rows.integer(3) == 3});
+    while (rows.next()) {
+        all.insert(rows.text(0), {rows.text(1), rows.integer(3) == 3});
+        targets.insert(rows.text(0), rows.text(2));
+    }
     if (!rows.check(error))
         return {};
 
-    // A merge can lead to a person merged since. It ends early at one iCloud didn't send, and
-    // a circle (which would hide everyone in it) counts as no merge.
-    const auto resolved = [&all](const QString &id) {
-        QString at = id;
-        for (qsizetype steps = 0; steps <= all.size(); ++steps) {
-            const auto person = all.constFind(at);
-            if (person == all.constEnd() || !all.contains(person->mergedInto))
-                return at;
-            at = person->mergedInto;
-        }
-        return id;
-    };
+    const auto resolved = [&targets](const QString &id) { return CatalogDb::mergedInto(targets, id); };
     Statement crops(m_db->handle(),
                     QStringLiteral("SELECT person_id, COUNT(*), SUM(cached) FROM face_crops "
                                    "WHERE source_id = 'icloud' GROUP BY person_id"));

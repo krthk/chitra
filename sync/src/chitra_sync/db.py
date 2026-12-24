@@ -1575,6 +1575,19 @@ class SyncDatabase:
                                        "  OR person_id IN (SELECT value FROM json_each(?1)))", (names,)).fetchall()
         return [r[0] for r in people], [r[0] for r in crops]
 
+    def shows_people(self, record_names: Iterable[str]) -> bool:
+        """Whether any of these people, or of these crops' owners, has a name or was merged into
+        someone who has. Nobody else is shown in the app."""
+        with self._lock:
+            return bool(self._conn.execute(
+                "WITH RECURSIVE owner(id) AS (SELECT value FROM json_each(?1)"
+                " UNION SELECT person_id FROM face_crops WHERE source_id = 'icloud'"
+                "  AND crop_id IN (SELECT value FROM json_each(?1))"
+                " UNION SELECT p.merge_target FROM owner JOIN people p ON p.source_id = 'icloud' AND p.person_id = owner.id"
+                "  WHERE p.merge_target <> '')"
+                " SELECT EXISTS (SELECT 1 FROM owner JOIN people p ON p.source_id = 'icloud' AND p.person_id = owner.id"
+                "  WHERE p.full_name <> '' OR p.display_name <> '')", (json.dumps(list(record_names)),)).fetchone()[0])
+
     def delete_people(self, person_ids: Iterable[str], crop_ids: Iterable[str]) -> None:
         with self._write() as cur:
             cur.executemany("DELETE FROM people WHERE source_id = 'icloud' AND person_id = ?",

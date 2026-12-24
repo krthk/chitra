@@ -684,5 +684,12 @@
   "Search": "Zoeken",
   "Search photos, or places in Places": "Zoek foto’s, of plaatsen in Plaatsen",
   "Fit photo, close viewer, clear selection, or end the search": "Foto passend maken, weergave sluiten, selectie wissen of zoeken beëindigen",
-  "Best %Ln matches": { "one": "Beste resultaat", "other": "Beste %Ln resultaten" }
+  "Best %Ln matches": { "one": "Beste resultaat", "other": "Beste %Ln resultaten" },
+  "People": "Mensen",
+  "Faces checked in %1 of %2 photos so far": "Tot nu toe gezichten gezocht in %1 van %2 foto’s",
+  "Couldn’t count the photos": "De foto’s konden niet worden geteld",
+  "Nobody is named yet": "Nog niemand heeft een naam",
+  "Name people in Photos on your iPhone or Mac, and they appear here.": "Geef mensen een naam in Foto’s op je iPhone of Mac, dan verschijnen ze hier.",
+  "Found by likeness to the pictures iCloud keeps, so a few may be someone else.": "Gevonden op gelijkenis met de afbeeldingen die iCloud bewaart, dus op enkele kan iemand anders staan.",
+  "Chitra isn’t sure about any of these: no face is much like the pictures iCloud keeps.": "Chitra is van geen van deze foto’s zeker: geen gezicht lijkt veel op de afbeeldingen die iCloud bewaart."
 }
