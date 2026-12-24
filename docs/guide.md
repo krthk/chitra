@@ -651,8 +651,9 @@ The agent needs a program that supports MCP resources.
 ## Configuration
 
 Change settings in **Preferences** (`Ctrl+,`, or **Chitra ▾ → Preferences** in the
-sidebar). The Chitra menu also opens Keyboard Shortcuts, Diagnostics and About Chitra, and has
-[Connect AI agents](#use-chitra-from-your-agent).
+sidebar). The Chitra menu holds, in order: Preferences, Keyboard Shortcuts,
+[Connect AI agents](#use-chitra-from-your-agent), Diagnostics, About Chitra (with the
+version beside it) and Quit.
 
 Settings live in `~/.config/chitra/config.toml` (or under `$XDG_CONFIG_HOME`), a TOML
 file you can also edit by hand and keep with your dotfiles:

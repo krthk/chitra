@@ -289,7 +289,6 @@ private slots:
         auto *first = named(ui.root, "contextMenuItem_appPreferences");
         QTRY_VERIFY(first && first->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Down);
-        pressKey(ui.window, Qt::Key_Down); // past Connect AI agents
         pressKey(ui.window, Qt::Key_Return);
         auto *help = ui.window->findChild<QObject *>("help");
         QTRY_VERIFY(help->property("opened").toBool());
@@ -309,7 +308,7 @@ private slots:
             QVERIFY(ui.snapshot("menu"));
         }
         pressKey(ui.window, Qt::Key_End);
-        QTRY_VERIFY(named(ui.root, "contextMenuItem_appAbout")->hasActiveFocus());
+        QTRY_VERIFY(named(ui.root, "contextMenuItem_appQuit")->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!menu->property("opened").toBool());
         QTRY_VERIFY(button->hasActiveFocus());
@@ -330,6 +329,253 @@ private slots:
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!preferences->property("visible").toBool());
         QVERIFY(!ui.backend->viewerOpen());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #512: the Chitra menu's entries in order, each with its own icon, its keys as caps,
+    // the version beside About, and texts lined up in either direction.
+    void applicationMenuEntries_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark-en") << QString("en") << false;
+        QTest::newRow("light-ar-rtl") << QString("ar") << true;
+    }
+
+    void applicationMenuEntries() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        const bool rtl = language == "ar";
+        UiHarness ui;
+        QVERIFY(ui.init("app-menu-entries-" + language, language, light, seedMultiYearCatalog));
+        if (isOffscreenPlatform()) {
+            ui.window->resize(720, 480); // the smallest
+            QTRY_COMPARE(ui.root->width(), 720.0);
+        }
+        auto *menu = ui.window->findChild<QObject *>("applicationMenu");
+        click(ui.window, named(ui.root, "applicationMenuButton"));
+        QTRY_VERIFY(menu->property("opened").toBool());
+        settle(ui.window);
+        auto *content = menu->property("contentItem").value<QQuickItem *>();
+        const auto sceneRect = [](QQuickItem *item) { return item->mapRectToScene(item->boundingRect()); };
+        QList<QQuickItem *> entries;
+        for (QQuickItem *row : content->childItems()) {
+            if (auto *entry = findItem(row, [](QQuickItem *i) {
+                    return i->isVisible() && i->objectName().startsWith("contextMenuItem_");
+                }))
+                entries << entry;
+        }
+        std::sort(entries.begin(), entries.end(),
+                  [&](QQuickItem *a, QQuickItem *b) { return sceneRect(a).top() < sceneRect(b).top(); });
+
+        struct Entry { QString id; ushort glyph; QStringList keys; };
+        const QList<Entry> expected = {
+            {"appPreferences", 0xe017, {"Ctrl", ","}}, {"appShortcuts", 0xe018, {"?"}},
+            {"appConnectAgents", 0xe019, {}}, {"appDiagnostics", 0xe01a, {"D"}},
+            {"appAbout", 0xe00b, {}}, {"appQuit", 0xe01b, {"Q"}}};
+        QCOMPARE(entries.size(), expected.size());
+        const QImage frame = grabScene(ui.window);
+        QList<QImage> icons;
+        qreal textStart = -1;
+        for (int i = 0; i < expected.size(); ++i) {
+            const QString name = "contextMenuItem_" + expected[i].id;
+            QQuickItem *entry = entries[i];
+            QCOMPARE(entry->objectName(), name);
+            QVERIFY2(sceneRect(content).contains(sceneRect(entry)), qPrintable(name));
+            auto *glyph = named(entry, name + "Glyph");
+            auto *label = named(entry, name + "Label");
+            QVERIFY2(glyph && glyph->isVisible() && label, qPrintable(name));
+            QCOMPARE(glyph->property("text").toString(), QString(QChar(expected[i].glyph)));
+            // Drawn, from a glyph the font has: ink, and no two alike.
+            const QImage icon = cropScene(frame, sceneRect(glyph).toAlignedRect());
+            int ink = 0;
+            for (int y = 0; y < icon.height(); ++y)
+                for (int x = 0; x < icon.width(); ++x)
+                    ink += std::abs(qGray(icon.pixel(x, y)) - qGray(icon.pixel(0, 0))) > 30;
+            QVERIFY2(ink > 12, qPrintable(name));
+            QVERIFY2(!icons.contains(icon), qPrintable(name));
+            icons << icon;
+            // The icon leads, and every text starts at one edge.
+            const QRectF at = sceneRect(glyph), text = sceneRect(label);
+            QVERIFY2(rtl ? at.left() >= text.right() : at.right() <= text.left(), qPrintable(name));
+            const qreal start = rtl ? text.right() : text.left();
+            if (textStart < 0)
+                textStart = start;
+            QVERIFY2(qAbs(start - textStart) <= 0.5, qPrintable(name));
+            QVERIFY2(!label->property("truncated").toBool(), qPrintable(name));
+
+            QStringList keys;
+            qreal previous = -1;
+            for (QQuickItem *cap : allNamed(entry, "keyCap")) {
+                keys << cap->property("modelData").toString();
+                const QRectF box = sceneRect(cap);
+                QVERIFY2(sceneRect(entry).contains(box), qPrintable(name));
+                QVERIFY2(rtl ? box.right() < text.left() : box.left() > text.right(), qPrintable(name));
+                QVERIFY2(box.left() >= previous, qPrintable(name)); // a chord reads left to right
+                previous = box.right();
+            }
+            QCOMPARE(keys, expected[i].keys);
+            auto *accessible = QAccessible::queryAccessibleInterface(entry);
+            QVERIFY(accessible);
+            QCOMPARE(accessible->role(), QAccessible::MenuItem);
+            QCOMPARE(accessible->text(QAccessible::Name), label->property("text").toString());
+            QCOMPARE(accessible->text(QAccessible::Description),
+                     expected[i].id == "appAbout" ? ui.backend->appVersion() : keys.join('+'));
+        }
+        QVERIFY(!ui.backend->appVersion().isEmpty());
+        auto *version = named(ui.root, "contextMenuItem_appAboutTrailing");
+        QVERIFY(version && version->isVisible());
+        QCOMPARE(version->property("text").toString(), ui.backend->appVersion());
+        QVERIFY(sceneRect(entries[4]).contains(sceneRect(version)));
+        QVERIFY(ui.snapshot("entries"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #512: Quit in the menu, by mouse or keyboard, does what Q does.
+    void applicationMenuQuit_data() {
+        QTest::addColumn<QString>("route");
+        QTest::newRow("q-key") << QString("q");
+        QTest::newRow("menu-click") << QString("click");
+        QTest::newRow("menu-keyboard") << QString("keyboard");
+    }
+
+    void applicationMenuQuit() {
+        QFETCH(QString, route);
+        UiHarness ui;
+        QVERIFY(ui.init("app-menu-quit-" + route, "en", false, seedMultiYearCatalog));
+        QSignalSpy quit(&ui.engine, &QQmlEngine::quit);
+        auto *button = named(ui.root, "applicationMenuButton");
+        auto *menu = ui.window->findChild<QObject *>("applicationMenu");
+        if (route == "q") {
+            pressKey(ui.window, Qt::Key_Q);
+        } else if (route == "click") {
+            click(ui.window, button);
+            QTRY_VERIFY(menu->property("opened").toBool());
+            click(ui.window, named(ui.root, "contextMenuItem_appQuit"));
+        } else {
+            button->forceActiveFocus(Qt::TabFocusReason);
+            pressKey(ui.window, Qt::Key_Return);
+            QTRY_VERIFY(menu->property("opened").toBool());
+            const QStringList ids = {"appPreferences", "appShortcuts", "appConnectAgents",
+                                     "appDiagnostics", "appAbout", "appQuit"};
+            const auto focused = [&](const QString &id) {
+                auto *entry = named(ui.root, "contextMenuItem_" + id);
+                return entry && entry->hasActiveFocus();
+            };
+            for (const QString &id : ids) { // down to Quit
+                QTRY_VERIFY2(focused(id), qPrintable(id));
+                if (id != ids.last())
+                    pressKey(ui.window, Qt::Key_Down);
+            }
+            for (int i = ids.size() - 2; i >= 1; --i) { // and back up
+                pressKey(ui.window, Qt::Key_Up);
+                QTRY_VERIFY2(focused(ids[i]), qPrintable(ids[i]));
+            }
+            pressKey(ui.window, Qt::Key_Return); // on Keyboard Shortcuts
+            auto *help = ui.window->findChild<QObject *>("help");
+            QTRY_VERIFY(help->property("opened").toBool());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!help->property("visible").toBool());
+            QTRY_VERIFY(button->hasActiveFocus());
+            QCOMPARE(quit.count(), 0);
+            pressKey(ui.window, Qt::Key_Return);
+            QTRY_VERIFY(menu->property("opened").toBool());
+            pressKey(ui.window, Qt::Key_End);
+            QTRY_VERIFY(focused("appQuit"));
+            pressKey(ui.window, Qt::Key_Return);
+        }
+        QTRY_COMPARE(quit.count(), 1);
+        QVERIFY(!menu->property("opened").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #512: the photo and album menus have no icon column, their shortcuts are caps, and
+    // every row fits, at the smallest window, mirrored in Arabic.
+    void photoAndAlbumMenusDrawShortcutsAsCaps_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark-en") << QString("en") << false;
+        QTest::newRow("light-ar-rtl") << QString("ar") << true;
+    }
+
+    void photoAndAlbumMenusDrawShortcutsAsCaps() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        const bool rtl = language == "ar";
+        UiHarness ui;
+        const QString script = ui.dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        QVERIFY(ui.init("menu-caps-" + language, language, light, [](const QString &data, const QString &root) {
+            return seedInfoCatalog(data, root)
+                && execCatalog(data, "INSERT INTO albums (source_id, album_id, zone_name, kind, title)"
+                                     " VALUES ('icloud', 'TRIP', 'PrimarySync', 'album', 'Trip');");
+        }, script, true));
+        QTRY_VERIFY(ui.backend->canUpload() && ui.backend->canAlbums());
+        if (isOffscreenPlatform()) {
+            ui.window->resize(720, 480);
+            QTRY_COMPARE(ui.root->width(), 720.0);
+        }
+        const auto sceneRect = [](QQuickItem *item) { return item->mapRectToScene(item->boundingRect()); };
+        const auto check = [&](const char *menuName, int chords) {
+            auto *menu = ui.window->findChild<QObject *>(menuName);
+            QTRY_VERIFY(menu && menu->property("opened").toBool());
+            settle(ui.window);
+            auto *content = menu->property("contentItem").value<QQuickItem *>();
+            QVERIFY(QRectF(0, 0, ui.root->width(), ui.root->height()).contains(sceneRect(content)));
+            int rows = 0, seenChords = 0;
+            for (QQuickItem *row : content->childItems()) {
+                auto *entry = findItem(row, [](QQuickItem *i) {
+                    return i->isVisible() && i->objectName().startsWith("contextMenuItem_");
+                });
+                if (!entry)
+                    continue;
+                ++rows;
+                const QString name = entry->objectName();
+                QVERIFY2(sceneRect(content).contains(sceneRect(entry)), qPrintable(name));
+                auto *glyph = named(entry, name + "Glyph");
+                auto *label = named(entry, name + "Label");
+                QVERIFY2(glyph && !glyph->isVisible() && label, qPrintable(name));
+                // The text starts where it did before there were icons: at the row's padding.
+                const QRectF box = sceneRect(entry), text = sceneRect(label);
+                QVERIFY2(qAbs(rtl ? box.right() - 10 - text.right() : text.left() - box.left() - 10) <= 0.5,
+                         qPrintable(name));
+                QVERIFY2(!label->property("truncated").toBool(), qPrintable(name));
+                auto *accessible = QAccessible::queryAccessibleInterface(entry);
+                QVERIFY(accessible);
+                const auto caps = allNamed(entry, "keyCap");
+                QStringList keys;
+                for (int i = 0; i < caps.size(); ++i) {
+                    keys << caps[i]->property("modelData").toString();
+                    const QRectF cap = sceneRect(caps[i]);
+                    QVERIFY2(box.contains(cap), qPrintable(name));
+                    QVERIFY2(rtl ? cap.right() < text.left() : cap.left() > text.right(), qPrintable(name));
+                    if (i > 0)
+                        QVERIFY2(sceneRect(caps[i - 1]).right() < cap.left(), qPrintable(name));
+                }
+                QCOMPARE(keys.join('+'), accessible->text(QAccessible::Description));
+                seenChords += keys.size() > 1;
+                if (!caps.isEmpty()) // at the trailing edge
+                    QVERIFY2(qAbs(rtl ? sceneRect(caps.first()).left() - box.left() - 10
+                                      : box.right() - 10 - sceneRect(caps.last()).right()) <= 0.5,
+                             qPrintable(name));
+            }
+            QVERIFY(rows >= 3);
+            QCOMPARE(seenChords, chords);
+            QVERIFY(ui.snapshot(menuName));
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!menu->property("opened").toBool());
+        };
+        QQuickItem *tile = nullptr;
+        QTRY_VERIFY((tile = ui.visibleTile("icloud|info-1")) && tile->width() > 0);
+        rightClick(ui.window, tile);
+        check("contextMenu", 5); // Open with, Copy, Export, Import and Paste
+        if (QTest::currentTestFailed())
+            return;
+        QQuickItem *album = nullptr;
+        QTRY_VERIFY((album = named(ui.root, "userAlbum_0")) && album->isVisible());
+        rightClick(ui.window, album);
+        check("albumContextMenu", 0);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -355,6 +601,7 @@ private slots:
         QTRY_VERIFY(menu->property("opened").toBool());
         QTRY_VERIFY(named(ui.root, "contextMenuItem_appPreferences")->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Down); // past Keyboard Shortcuts
         auto *entry = named(ui.root, "contextMenuItem_appConnectAgents");
         QVERIFY(entry);
         QTRY_VERIFY(entry->hasActiveFocus());

@@ -305,6 +305,12 @@ ApplicationWindow {
     readonly property string glyphMore: "\ue014"
     readonly property string glyphSearch: "\ue015"
     readonly property string glyphTrash: "\ue016"
+    // The Chitra menu's.
+    readonly property string glyphPreferences: "\ue017"
+    readonly property string glyphKeyboard: "\ue018"
+    readonly property string glyphSpark: "\ue019"
+    readonly property string glyphPulse: "\ue01a"
+    readonly property string glyphPower: "\ue01b"
 
     // The grid tiles' top-left badges, shared so a tile holds one Loader for both (F0.8).
     Component {
@@ -7279,18 +7285,19 @@ ApplicationWindow {
         themeObj: theme
         rightToLeft: win.rightToLeft
         menuName: qsTr("Chitra menu")
+        glyphFamily: mediaGlyphFont.name
         items: {
             const _lang = translator.language
             if (!opened)
                 return []
             return [
-                { id: "appPreferences", text: qsTr("Preferences…"), shortcut: "Ctrl+," },
-                { id: "appConnectAgents", text: qsTr("Connect AI agents") },
+                { id: "appPreferences", glyph: win.glyphPreferences, text: qsTr("Preferences…"), shortcut: "Ctrl+," },
+                { id: "appShortcuts", glyph: win.glyphKeyboard, text: qsTr("Keyboard Shortcuts"), shortcut: "?" },
+                { id: "appConnectAgents", glyph: win.glyphSpark, text: qsTr("Connect AI agents") },
+                { id: "appDiagnostics", glyph: win.glyphPulse, text: qsTr("Diagnostics"), shortcut: "D" },
                 { separator: true },
-                { id: "appShortcuts", text: qsTr("Keyboard Shortcuts"), shortcut: "?" },
-                { id: "appDiagnostics", text: qsTr("Diagnostics"), shortcut: "D" },
-                { separator: true },
-                { id: "appAbout", text: qsTr("About Chitra") }
+                { id: "appAbout", glyph: win.glyphInfo, text: qsTr("About Chitra"), trailing: backend.appVersion },
+                { id: "appQuit", glyph: win.glyphPower, text: qsTr("Quit"), shortcut: "Q" }
             ]
         }
         onTriggered: actionId => {
@@ -7304,6 +7311,7 @@ ApplicationWindow {
             case "appShortcuts": help.open(); break
             case "appDiagnostics": debugDialog.open(); break
             case "appAbout": aboutDialog.open(); break
+            case "appQuit": Qt.quit(); break // as the Q shortcut does
             }
         }
     }
