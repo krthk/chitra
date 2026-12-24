@@ -3971,11 +3971,22 @@ ApplicationWindow {
                                                                                  && index < rowDelegate.rowTiles.length)
                                                                                 ? rowDelegate.rowTiles[index] : null
                                                 readonly property int flatIdx: tileData ? tileData.flatIndex : -1
-                                                readonly property string compositeKey: tileData ? (tileData.compositeKey || "") : ""
-                                                readonly property bool isFocused: tileData !== null && backend.focusedIndex === flatIdx
+                                                readonly property string compositeKey: tileData ? tileData.compositeKey : ""
+                                                // Every refresh of a row brings new tileData, mostly with the
+                                                // same values. Read it only here: what a tile draws depends on
+                                                // these, which stay quiet unless they change (#375).
+                                                readonly property string thumbUrl: tileData ? tileData.thumbUrl : ""
+                                                readonly property bool isVideo: tileData ? tileData.isVideo : false
+                                                readonly property bool isLivePhoto: tileData ? tileData.isLivePhoto : false
+                                                readonly property bool isFavorite: tileData ? tileData.isFavorite : false
+                                                readonly property bool isNew: tileData ? tileData.isNew : false
+                                                readonly property string durationText: tileData ? tileData.durationText : ""
+                                                // A file waiting to upload, by its id; "" for a photo.
+                                                readonly property string uploadId: tileData && tileData.sourceId === "upload" ? tileData.assetId : ""
+                                                readonly property bool isFocused: flatIdx >= 0 && backend.focusedIndex === flatIdx
                                                 readonly property bool isTileSelected: {
                                                     const _rev = backend.selectionRevision
-                                                    return tileData !== null && backend.isSelected(flatIdx)
+                                                    return flatIdx >= 0 && backend.isSelected(flatIdx)
                                                 }
                                                 property int thumbRetryRev: 0
                                                 property int previewRetryRev: 0
@@ -3995,7 +4006,7 @@ ApplicationWindow {
                                                         previewRetryRev += 1
                                                 }
 
-                                                visible: tileData !== null
+                                                visible: flatIdx >= 0
                                                 width: gridArea.tileSize
                                                 height: gridArea.tileSize
                                                 radius: gridArea.tileRadius
@@ -4032,13 +4043,13 @@ ApplicationWindow {
                                                     readonly property Image previewImage: item as Image
                                                     readonly property bool hasPreview: previewImage !== null && previewImage.status === Image.Ready
                                                         && (previewImage.implicitWidth > 1 || previewImage.implicitHeight > 1)
-                                                    readonly property bool previewIsVideo: Boolean(tile.tileData && tile.tileData.isVideo)
-                                                    readonly property string previewUrl: tile.tileData
+                                                    readonly property bool previewIsVideo: tile.isVideo
+                                                    readonly property string previewUrl: tile.flatIdx >= 0
                                                         ? "image://chitra/preview/" + encodeURIComponent(tile.compositeKey)
-                                                            + "?r=" + encodeURIComponent(tile.tileData.thumbUrl)
+                                                            + "?r=" + encodeURIComponent(tile.thumbUrl)
                                                             + "&v=" + tile.previewRetryRev
                                                         : ""
-                                                    active: Boolean(tile.tileData && (!tile.tileData.isVideo || tileImg.delayedLoad))
+                                                    active: tile.flatIdx >= 0 && (!tile.isVideo || tileImg.delayedLoad)
                                                         && tileImg.opacity < 1
                                                     sourceComponent: tileImg.delayedLoad ? gridPreviewPixels : gridPhotoCue
                                                 }
@@ -4051,9 +4062,7 @@ ApplicationWindow {
                                                     anchors.fill: parent
                                                     animationAllowed: rowDelegate.arrivalsFade
                                                     fillMode: Image.PreserveAspectCrop
-                                                    source: tile.tileData
-                                                            ? (tile.tileData.thumbUrl + (tile.thumbRetryRev > 0 ? "&v=" + tile.thumbRetryRev : ""))
-                                                            : ""
+                                                    source: tile.thumbUrl !== "" && tile.thumbRetryRev > 0 ? tile.thumbUrl + "&v=" + tile.thumbRetryRev : tile.thumbUrl
                                                     sourceSize: Qt.size(
                                                         gridArea.settledDecodePixels,
                                                         gridArea.settledDecodePixels
@@ -4065,7 +4074,7 @@ ApplicationWindow {
 
                                                 // Subtle centered play indicator on blank video tiles while loading or on error
                                                 Loader {
-                                                    active: Boolean(tile.tileData && tile.tileData.isVideo)
+                                                    active: tile.isVideo
                                                             && tileImg.status !== Image.Ready && !tileImg.retainTexture
                                                             && !tileFallback.hasPreview
                                                     anchors.centerIn: parent
@@ -4093,7 +4102,7 @@ ApplicationWindow {
                                                             ? backend.deletedDaysLeft(tile.compositeKey) : -1
                                                     }
                                                     active: inDeletedView ? daysLeft > 0 && gridArea.chromeTier >= 1
-                                                                          : Boolean(tile.tileData && tile.tileData.isNew)
+                                                                          : tile.isNew
                                                     anchors.top: parent.top
                                                     anchors.left: parent.left
                                                     anchors.margins: gridArea.chromeTier === 2 ? (inDeletedView ? 5 : 6) : 4
@@ -4114,10 +4123,8 @@ ApplicationWindow {
                                                 // mosaic) so badges never clip or collide with the corner heart.
                                                 Rectangle {
                                                     objectName: "tileMediaOverlay"
-                                                    visible: Boolean(tile.tileData)
-                                                             && (gridArea.chromeTier >= 1
-                                                                 || tile.tileData.isVideo
-                                                                 || tile.tileData.isLivePhoto)
+                                                    visible: tile.flatIdx >= 0
+                                                             && (gridArea.chromeTier >= 1 || tile.isVideo || tile.isLivePhoto)
                                                     anchors.bottom: parent.bottom
                                                     anchors.left: parent.left
                                                     anchors.margins: gridArea.chromeTier === 2 ? 5 : (gridArea.chromeTier === 1 ? 4 : 3)
@@ -4134,7 +4141,7 @@ ApplicationWindow {
                                                         anchors.verticalCenter: parent.verticalCenter
                                                         width: gridArea.chromeTier === 2 ? 14 : (gridArea.chromeTier === 1 ? 12 : 10)
                                                         height: width
-                                                        text: tile.tileData && tile.tileData.isVideo ? "\ue001" : "\ue000"
+                                                        text: tile.isVideo ? "\ue001" : "\ue000"
                                                         font.family: mediaGlyphFont.name
                                                         font.pixelSize: width
                                                         color: "#FFFFFF"
@@ -4149,11 +4156,11 @@ ApplicationWindow {
                                                         // own (videos do), so it is the only thing telling it apart.
                                                         // Empty when not shown: every tile re-evaluates this on a
                                                         // column change, and hidden text is still laid out.
-                                                        readonly property bool shown: Boolean(tile.tileData) && (gridArea.chromeTier === 2
-                                                            || (gridArea.chromeTier === 1 && tile.tileData.isLivePhoto && !tile.tileData.isVideo))
+                                                        readonly property bool shown: gridArea.chromeTier === 2
+                                                            || (gridArea.chromeTier === 1 && tile.isLivePhoto && !tile.isVideo)
                                                         readonly property string badgeText: !shown ? ""
-                                                            : tile.tileData.isVideo ? (tile.tileData.durationText || "")
-                                                            : tile.tileData.isLivePhoto ? gridArea.liveBadgeText : ""
+                                                            : tile.isVideo ? tile.durationText
+                                                            : tile.isLivePhoto ? gridArea.liveBadgeText : ""
                                                         visible: text.length > 0
                                                         anchors.left: mediaGlyph.right
                                                         anchors.leftMargin: 4
@@ -4171,10 +4178,10 @@ ApplicationWindow {
                                                 // (a placeholder is never a favorite). Its components are shared by every
                                                 // tile, so a tile without a badge costs one inactive Loader.
                                                 TileCornerBadge {
-                                                    uploadState: tile.tileData && tile.tileData.sourceId === "upload"
-                                                        ? (backend.uploads.tileStates[tile.tileData.assetId] || "waiting") : ""
+                                                    uploadState: tile.uploadId !== ""
+                                                        ? (backend.uploads.tileStates[tile.uploadId] || "waiting") : ""
                                                     badgeSize: gridArea.chromeTier === 2 ? 20 : (gridArea.chromeTier === 1 ? 16 : 14)
-                                                    active: uploadState !== "" || Boolean(tile.tileData && tile.tileData.isFavorite)
+                                                    active: uploadState !== "" || tile.isFavorite
                                                     anchors.bottom: parent.bottom
                                                     anchors.right: parent.right
                                                     anchors.margins: gridArea.chromeTier === 2 ? 5 : (gridArea.chromeTier === 1 ? 4 : 3)
@@ -4188,10 +4195,10 @@ ApplicationWindow {
                                                     id: tileDrag
                                                     target: null
                                                     // A file waiting to upload is already on this computer.
-                                                    enabled: !(tile.tileData && tile.tileData.sourceId === "upload")
+                                                    enabled: tile.uploadId === ""
                                                     onActiveChanged: {
                                                         if (active && tile.flatIdx >= 0) {
-                                                            dragOutGhost.begin(tile.tileData ? tile.tileData.thumbUrl : "",
+                                                            dragOutGhost.begin(tile.thumbUrl,
                                                                                centroid.scenePosition)
                                                             backend.beginDragOut(tile.flatIdx, theme.accent, theme.accentForeground)
                                                         } else if (!active) {

@@ -135,13 +135,7 @@ QVariant PhotoRowModel::data(const QModelIndex &index, int role) const {
         case HeaderCountRole:   return r.count;
         case RowStartIndexRole: return r.startIndex;
         case RowTileCountRole:  return r.count;
-        case RowTilesRole: {
-            QVariantList tiles;
-            tiles.reserve(r.count);
-            for (int i = 0; i < r.count; ++i)
-                tiles.push_back(lightAssetToMap(*m_snap, r.startIndex + i, false));
-            return tiles;
-        }
+        case RowTilesRole:      return gridTiles(*m_snap, r.startIndex, r.count);
         default:
             return {};
         }
@@ -161,15 +155,7 @@ QVariant PhotoRowModel::data(const QModelIndex &index, int role) const {
     case HeaderCountRole:   return count;
     case RowStartIndexRole: return start;
     case RowTileCountRole:  return count;
-    case RowTilesRole: {
-        if (header)
-            return QVariantList{};
-        QVariantList tiles;
-        tiles.reserve(count);
-        for (int i = 0; i < count; ++i)
-            tiles.push_back(lightAssetToMap(*loc.snap, start + i, false));
-        return tiles;
-    }
+    case RowTilesRole:      return header ? QVariantList{} : gridTiles(*loc.snap, start, count);
     default:
         return {};
     }
@@ -1039,6 +1025,39 @@ QString PhotoRowModel::formatMonthLabel(int year, int month) const {
         : QStringLiteral("?");
     m_monthLabelCache.insert(ym, label);
     return label;
+}
+
+GridTile PhotoRowModel::gridTile(const CatalogSnapshot &snap, int flatIndex) const {
+    const GridPhoto a = snap.photo(flatIndex);
+    GridTile tile;
+    tile.flatIndex = flatIndex;
+    if (!a.isLoaded()) // startup fill: an empty tile in the right place, filled in shortly
+        return tile;
+    tile.sourceId = a.sourceId();
+    tile.assetId = a.assetId();
+    tile.compositeKey = a.compositeKey();
+    // The URL lightAssetToMap gives the same photo.
+    const QString thumbChecksum = a.string(GridText::ThumbChecksum);
+    tile.thumbUrl = QStringLiteral("image://chitra/thumb/%1?r=%2")
+                        .arg(QString::fromUtf8(QUrl::toPercentEncoding(tile.compositeKey)),
+                             thumbChecksum.isEmpty() ? QStringLiteral("0")
+                                                     : QString::fromUtf8(QUrl::toPercentEncoding(thumbChecksum.left(16))));
+    tile.localDay = a.localDay;
+    tile.isFavorite = favoriteValue(tile.compositeKey, a.isFavorite());
+    tile.isVideo = a.isVideo();
+    tile.isLivePhoto = a.isLivePhoto();
+    if (tile.isVideo)
+        tile.durationText = videoDurationText(a.durationSec);
+    tile.isNew = m_newCutoffEpochMs > 0 && a.addedEpochMs > m_newCutoffEpochMs;
+    return tile;
+}
+
+QVariantList PhotoRowModel::gridTiles(const CatalogSnapshot &snap, int first, int count) const {
+    QVariantList tiles;
+    tiles.reserve(count);
+    for (int i = 0; i < count; ++i)
+        tiles.push_back(QVariant::fromValue(gridTile(snap, first + i)));
+    return tiles;
 }
 
 QVariantMap PhotoRowModel::lightAssetToMap(const CatalogSnapshot &snap, int flatIndex, bool includeDateText) const {

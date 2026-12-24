@@ -1055,9 +1055,8 @@ QStringList modelRows(const chitra::PhotoRowModel &m) {
         if (header)
             line += ' ' + m.data(i, chitra::PhotoRowModel::HeaderLabelRole).toString();
         for (const QVariant &t : m.data(i, chitra::PhotoRowModel::RowTilesRole).toList()) {
-            const QVariantMap tile = t.toMap();
-            line += ' ' + tile.value("compositeKey").toString() + (tile.value("isFavorite").toBool() ? "*" : "")
-                + '@' + QString::number(tile.value("flatIndex").toInt());
+            const auto tile = t.value<chitra::GridTile>();
+            line += ' ' + tile.compositeKey + (tile.isFavorite ? "*" : "") + '@' + QString::number(tile.flatIndex);
         }
         out << line;
     }

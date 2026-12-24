@@ -2574,7 +2574,7 @@ private slots:
         const QString dataDir = ui.dir.filePath("data");
         const auto isNew = [&](const QString &key) {
             auto *tile = ui.visibleTile(key);
-            return tile && mapProperty(tile, "tileData").value("isNew").toBool();
+            return tile && tile->property("isNew").toBool();
         };
         const QString first = QStringLiteral("icloud|2026-12-0");
         auto *badge = named(ui.root, "newPhotosBadge");
@@ -7087,6 +7087,40 @@ for line in sys.stdin:
         const QStringList before = retries();
         emit ui.backend->assetThumbReady(key);
         QCOMPARE(retries(), before);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A refreshed row hands its tiles their data again. Only what differs may reach the bindings
+    // that draw a tile.
+    void refreshedRowsRedrawOnlyWhatChanged() {
+        UiHarness ui;
+        QVERIFY(ui.init("tile-refresh", "en", false, seedMultiYearCatalog));
+        const QString key = QStringLiteral("icloud|2026-12-1");
+        QTRY_VERIFY(ui.visibleTile(key));
+        auto *tile = ui.visibleTile(key);
+        auto *model = ui.backend->rowModel();
+        QCOMPARE(tile->property("thumbUrl"), model->assetAt(tile->property("flatIdx").toInt()).value("thumbUrl"));
+
+        QSignalSpy data(tile, SIGNAL(tileDataChanged()));
+        QSignalSpy favorite(tile, SIGNAL(isFavoriteChanged()));
+        std::vector<std::unique_ptr<QSignalSpy>> quiet;
+        for (const char *signal : {SIGNAL(flatIdxChanged()), SIGNAL(compositeKeyChanged()), SIGNAL(thumbUrlChanged()),
+                                   SIGNAL(isVideoChanged()), SIGNAL(isLivePhotoChanged()), SIGNAL(isNewChanged()),
+                                   SIGNAL(durationTextChanged()), SIGNAL(uploadIdChanged())}) {
+            quiet.push_back(std::make_unique<QSignalSpy>(tile, signal));
+            QVERIFY2(quiet.back()->isValid(), signal);
+        }
+        quiet.push_back(std::make_unique<QSignalSpy>(named(tile, "tileThumbnail"), SIGNAL(sourceChanged(QUrl))));
+        QVERIFY(quiet.back()->isValid() && data.isValid() && favorite.isValid());
+
+        model->reformatLabels(); // refreshes every row
+        QCOMPARE(data.count(), 1);
+        QCOMPARE(favorite.count(), 0);
+        model->setFavoriteOverride(model->locatorAt(tile->property("flatIdx").toInt()), true);
+        QCOMPARE(favorite.count(), 1);
+        QVERIFY(tile->property("isFavorite").toBool());
+        for (const auto &spy : quiet)
+            QCOMPARE(spy->count(), 0);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
