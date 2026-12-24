@@ -16241,7 +16241,7 @@ for line in sys.stdin:
         QVERIFY(ui.backend->search()->isRunning());
         pressKey(ui.window, Qt::Key_Escape);
         QVERIFY(!ui.backend->search()->isRunning());
-        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().last(), QString("stopped"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.stopped(), 1, kWorkerMs);
         QCOMPARE(ui.backend->activeView(), QString("all"));
         QCOMPARE(ui.backend->totalCount(), 648);
         QVERIFY(named(ui.root, "searchInput")->property("text").toString().isEmpty());
@@ -16434,11 +16434,11 @@ for line in sys.stdin:
         };
         const QRectF boxBefore = searchBox();
         pressKey(ui.window, Qt::Key_Escape); // not now
-        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().last(), QString("stopped"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.stopped(), 1, kWorkerMs);
         QVERIFY(!named(ui.root, "searchIcon")->property("running").toBool());
         row->forceActiveFocus(Qt::TabFocusReason);
         pressKey(ui.window, Qt::Key_Return); // by keyboard, too
-        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 3, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 2, kWorkerMs);
         worker.hold(false);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("people"), kWorkerMs);
         auto *grid = named(ui.root, "peopleGrid");
@@ -16502,7 +16502,7 @@ for line in sys.stdin:
         worker.find({"2018-01-5", "2026-12-0", "2019-03-2"});
         worker.hold(true);
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 4, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 3, kWorkerMs);
         QVERIFY(worker.asked().last().contains("--person=p-washington"));
         QCOMPARE(ui.backend->activeView(), QString("people"));
         QVERIFY(named(ui.root, "searchIcon")->property("running").toBool());
