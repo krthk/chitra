@@ -158,6 +158,11 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(int syncTotal READ syncTotal NOTIFY syncChanged)
     Q_PROPERTY(bool syncBusy READ syncBusy NOTIFY syncChanged)
     Q_PROPERTY(bool syncPaused READ syncPaused NOTIFY syncChanged)
+    // What the sidecar still does once the library is up to date (#483): "media_types", "details", "people"
+    // or "". Not part of syncBusy: a sync can start meanwhile. backgroundTotal is 0 without a count.
+    Q_PROPERTY(QString backgroundPhase READ backgroundPhase NOTIFY backgroundChanged)
+    Q_PROPERTY(int backgroundDone READ backgroundDone NOTIFY backgroundChanged)
+    Q_PROPERTY(int backgroundTotal READ backgroundTotal NOTIFY backgroundChanged)
     // Deletions the mass-delete guard holds for the user to decide on; 0 once ignored (F2.14).
     Q_PROPERTY(int heldDeletions READ heldDeletions NOTIFY heldDeletionsChanged)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
@@ -197,6 +202,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY navigationChanged)
     Q_PROPERTY(QVariantMap backTarget READ backTarget NOTIFY navigationChanged)
     Q_PROPERTY(bool backOffered READ backOffered NOTIFY navigationChanged)
+    // Leaving the search on screen goes to People, not to photos.
+    Q_PROPERTY(bool searchFromPeople READ isSearchFromPeople NOTIFY navigationChanged)
 
 public:
     struct Options {
@@ -363,6 +370,9 @@ public:
             || m_syncPhase == QLatin1String("scanning");
     }
     bool syncPaused() const { return m_syncPaused; }
+    QString backgroundPhase() const { return m_backgroundPhase; }
+    int backgroundDone() const { return m_backgroundDone; }
+    int backgroundTotal() const { return m_backgroundTotal; }
     int heldDeletions() const { return m_heldDeletionsIgnored ? 0 : m_heldDeletions; }
     QString appVersion() const;
     QString errorMessage() const { return m_errorMessage; }
@@ -413,6 +423,7 @@ public:
     bool canGoForward() const { return m_nav.canGoForward(); }
     QVariantMap backTarget() const;
     bool backOffered() const { return m_nav.canGoBack() && m_nav.current() && m_nav.current()->jump; }
+    bool isSearchFromPeople() const;
     const NavHistory &navHistory() const { return m_nav; }
 
     // Navigation & views
@@ -426,7 +437,7 @@ public:
     Q_INVOKABLE void recordNavigation();
     // The grid reports what's at its top as it scrolls (row, or -1 in Years/Months, and the
     // date there), so the place can be saved when the user leaves it.
-    Q_INVOKABLE void noteViewportTop(int row, int year, int month);
+    Q_INVOKABLE void noteViewportTop(int row, int year, int month, qreal offset = 0);
     Q_INVOKABLE void openAlbum(const QString &sourceId, const QString &albumId);
     // Escape: stops a search, and goes back to where the user was before it. From People, to
     // where the user was before People.
@@ -573,6 +584,7 @@ signals:
     void catalogUpdated();
     void peopleOpeningChanged();
     void indexRunningChanged();
+    void backgroundChanged();
     void newPhotosChanged();
     void viewerChanged();
     void viewerMediaChanged();
@@ -609,10 +621,13 @@ signals:
     void dragOutChanged();
     void scrollToRowRequested(int rowIndex);
     void navigationChanged();
+    void searchLeft(); // for somewhere within the view on screen, or while a search ran
     // Back/Forward restoring a grid position: put `row` at the top, or in Years/Months
     // (row -1) scroll to year/month. Go to date also sets dateJump: the timeline rail then
     // shows the focused photo's month, which a sparse final screen may not have at its top.
-    void navigationPositionRequested(int row, int year, int month, bool dateJump);
+    // correction: of the position asked for before, now that its photo has loaded; not for a grid
+    // that was scrolled since.
+    void navigationPositionRequested(int row, int year, int month, bool dateJump, qreal offset = 0, bool correction = false);
 
 private:
     SyncCapabilities syncCapabilities() const {
@@ -690,7 +705,7 @@ private:
     // grid it belongs to is still loading after Back/Forward.
     void showViewerAssets(QVector<LightAsset> assets, int index, bool detached);
     NavEntry captureNav() const;
-    AssetLocator viewportTopLocator() const;
+    AssetLocator viewportTopLocator(int *inDay = nullptr) const;
     void commitNavigation(const NavEntry &leaving, bool jump = false);
     void stepHistory(int delta);
     bool navEntryReachable(const NavEntry &e) const;
@@ -932,6 +947,9 @@ private:
     // Cache bytes the running Sign Out and Remove frees, for its closing notice; -1 without one.
     qint64 m_removingBytes = -1;
     QString m_syncPhase = QStringLiteral("idle");
+    QString m_backgroundPhase;
+    int m_backgroundDone = 0;
+    int m_backgroundTotal = 0;
     int m_syncSynced = 0;
     int m_syncTotal = 0;
     bool m_syncPaused = false;
@@ -997,6 +1015,7 @@ private:
     bool m_budgetEnforcePending = false;
     NavHistory m_nav;
     int m_viewportTopRow = -1;
+    qreal m_viewportTopOffset = 0;
     int m_viewportYear = 0;
     int m_viewportMonth = 0;
     // A Back/Forward grid position waiting for its photos to load.
@@ -1005,7 +1024,13 @@ private:
         bool scrolled = false;
         bool focusDone = false;
         bool viewerDone = false;
+        // Where the grid was put before the photo itself had loaded.
+        int placedRow = -1;
+        qreal placedOffset = 0;
         AssetLocator top;
+        int topInDay = -1;
+        bool topIsHeader = false;
+        qreal topOffset = 0;
         AssetLocator focus;
         AssetLocator viewer;
         int topYear = 0;

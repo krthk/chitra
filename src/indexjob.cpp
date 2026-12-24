@@ -182,7 +182,7 @@ void IndexJob::takeStatus(const QJsonObject &status) {
                      {QStringLiteral("download"), missing},
                      {QStringLiteral("gpu"), gpu ? QStringLiteral("yes") : QStringLiteral("no")},
                      // Also with an index: it may have been made with --cpu.
-                     {QStringLiteral("gpuDownload"), gpu ? indexworker::kGpuRuntimeBytes : 0}};
+                     {QStringLiteral("gpuDownload"), gpu && !status.value(QStringLiteral("gpu_runtime_downloaded")).toBool() ? indexworker::kGpuRuntimeBytes : 0}};
     if (!setup) {
         const bool text = m_kind == QLatin1String("text");
         const qint64 needed = text ? of("text", "needs_larger") + of("text", "thumbnail_only") : of("faces", "needs_larger");
@@ -198,11 +198,13 @@ void IndexJob::takeStatus(const QJsonObject &status) {
 }
 
 bool IndexJob::start() {
-    const int fetch = m_plan.value(QStringLiteral("fetch")).toInt();
+    const int wanted = m_plan.value(QStringLiteral("fetch")).toInt();
+    const bool local = m_plan.value(QStringLiteral("local")).toBool();
+    const int fetch = m_canDownload() ? wanted : 0;
     m_setup = m_plan.value(QStringLiteral("setup")).toBool();
     if (m_process || !m_mayRun() || !m_plan.value(QStringLiteral("ready")).toBool()
         || !m_plan.value(QStringLiteral("problem")).toString().isEmpty()
-        || (!m_setup && fetch == 0 && !m_plan.value(QStringLiteral("local")).toBool()) || (fetch > 0 && !m_canDownload()))
+        || (!m_setup && fetch == 0 && !local))
         return false;
     indexworker::Command command;
     command.program = m_command.first();
@@ -212,6 +214,7 @@ bool IndexJob::start() {
                           << QStringLiteral("--fetch-limit") << QString::number(fetch);
     m_errorCode.clear();
     m_outcome.clear();
+    m_downloadSkipped = fetch < wanted;
     m_left = 0;
     m_failed = 0;
     m_stopping = false;
@@ -231,7 +234,7 @@ bool IndexJob::start() {
     emit logged(QStringLiteral("Looking at photos: chitra %1").arg(command.arguments.mid(m_command.size() - 1).join(QLatin1Char(' '))));
     // uv says nothing about what it downloads.
     setStatus(m_plan.value(QStringLiteral("gpu")).toString() == QLatin1String("unknown")
-                  ? tr("Downloading what search needs…") : tr("Getting ready…"));
+                  ? tr("Downloading what search needs…") : tr("Getting search ready…"));
     m_process->start();
     emit runningChanged();
     return true;
@@ -277,10 +280,10 @@ void IndexJob::show(const QJsonObject &event) {
         setStatus(tr("Downloading what the graphics card needs (%1)…").arg(sized(indexworker::kGpuRuntimeBytes)));
     } else if (kind == QLatin1String("start") || kind == QLatin1String("progress")) {
         const QString stage = event.value(QStringLiteral("stage")).toString();
-        const QString text = stage == QLatin1String("text")    ? tr("Reading the text in photos: %1 of %2")
-                             : stage == QLatin1String("faces") ? tr("Looking for faces: %1 of %2")
-                             : stage == QLatin1String("fetch") ? tr("Downloading from iCloud: %1 of %2")
-                                                               : tr("Looking at photos: %1 of %2");
+        const QString text = stage == QLatin1String("text")    ? tr("Getting search ready, reading text in photos: %1 of %2")
+                             : stage == QLatin1String("faces") ? tr("Getting search ready, looking for faces: %1 of %2")
+                             : stage == QLatin1String("fetch") ? tr("Downloading photos for search: %1 of %2")
+                                                               : tr("Getting search ready: %1 of %2");
         const double rate = event.value(QStringLiteral("rate")).toDouble();
         setStatus(text.arg(counted(event, "done"), counted(event, "total")),
                   rate > 0 ? (event.value(QStringLiteral("total")).toDouble() - event.value(QStringLiteral("done")).toDouble()) / rate
@@ -316,8 +319,8 @@ void IndexJob::finished() {
     }
 
     if (ok) {
-        if (m_outcome == QLatin1String("offline"))
-            emit ended(tr("Chitra looked at the photos on this computer, but iCloud is offline or signed out."), true);
+        if (m_downloadSkipped || m_outcome == QLatin1String("offline")) // the first as the sheet said: no failure
+            emit ended(tr("Chitra looked at the photos on this computer, but iCloud is offline or signed out."), !m_downloadSkipped);
         else if (m_outcome == QLatin1String("timed_out") || m_outcome == QLatin1String("app_not_running"))
             emit ended(tr("Chitra looked at the photos on this computer, but couldn’t download more."), true);
         else if (m_failed > 0)

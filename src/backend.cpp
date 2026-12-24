@@ -859,6 +859,13 @@ void Backend::attachSource(ICloudSource *source) {
                 }
             });
 
+    connect(source, &ICloudSource::backgroundProgress, this, [this](const QString &phase, int done, int total) {
+        m_backgroundPhase = phase;
+        m_backgroundDone = done;
+        m_backgroundTotal = total;
+        emit backgroundChanged();
+    });
+
     connect(source, &ICloudSource::authRequired, this, [this](const QString &state, const QString &hint) {
         const bool stateChanged = (m_authState != state);
         if (stateChanged && state == QLatin1String("clearing_library"))
@@ -1183,6 +1190,9 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
             const NavEntry here = captureNav();
             m_navPending.active = true;
             m_navPending.top = here.top;
+            m_navPending.topInDay = here.topInDay;
+            m_navPending.topIsHeader = here.topIsHeader;
+            m_navPending.topOffset = here.topOffset;
             m_navPending.focus = here.focus;
             m_navPending.topYear = here.topYear;
             m_navPending.topMonth = here.topMonth;
@@ -2104,9 +2114,10 @@ void Backend::setView(const QString &view) {
     }
     if (view == QLatin1String("people")) {
         cancelSearch();
-        if (m_activeView == view)
+        if (m_activeView == view) {
             people()->refresh();
-        else
+            emit searchLeft();
+        } else
             people()->open(); // showPeople() when it is ready
         return;
     }
@@ -2121,6 +2132,7 @@ void Backend::setView(const QString &view) {
         updateRecentCutoff();
     if (m_activeView == normalized && m_activeAlbumId.isEmpty() && m_activeSourceId == sourceId) {
         cancelSearch(); // staying is a choice too
+        emit searchLeft();
         return;
     }
     const NavEntry leaving = captureNav();
@@ -2131,6 +2143,7 @@ void Backend::setView(const QString &view) {
 void Backend::showSource(const QString &sourceId) {
     if (m_activeView == QLatin1String("all") && m_activeSourceId == sourceId) {
         cancelSearch(); // staying is a choice too
+        emit searchLeft();
         return;
     }
     const NavEntry leaving = captureNav();
@@ -2196,6 +2209,9 @@ void Backend::setLibrary(const QString &key) {
     // Land on the same date: the photo itself if this library has it, else the nearest.
     m_navPending.active = true;
     m_navPending.top = here.viewerInGrid ? here.viewer : here.top;
+    m_navPending.topInDay = here.viewerInGrid ? -1 : here.topInDay;
+    m_navPending.topIsHeader = here.viewerInGrid || here.topIsHeader;
+    m_navPending.topOffset = here.viewerInGrid ? 0 : here.topOffset;
     m_navPending.focus = here.viewerInGrid ? here.viewer : here.focus;
     m_navPending.topYear = here.topYear;
     m_navPending.topMonth = here.topMonth;
@@ -2217,6 +2233,7 @@ void Backend::openAlbum(const QString &sourceId, const QString &albumId) {
     const QString src = sourceId.isEmpty() ? QStringLiteral("icloud") : sourceId;
     if (m_activeView == QLatin1String("album") && m_activeAlbumSourceId == src && m_activeAlbumId == albumId) {
         cancelSearch(); // staying is a choice too
+        emit searchLeft();
         return;
     }
     QString title = albumId;
@@ -2262,6 +2279,7 @@ void Backend::switchGridView(const QString &view, const QString &sourceId, const
         m_mapController->clear();
     m_navPending = {};
     m_viewportTopRow = -1;
+    m_viewportTopOffset = 0;
     cancelActiveViewportThumbs();
     clearSelection();
     closeViewer();
@@ -2429,8 +2447,10 @@ void Backend::cancelSearch() {
 }
 
 void Backend::endRunningSearch() {
-    if (m_pendingSearch || (m_search && m_search->isRunning()) || (m_people && m_people->isOpening()))
+    if (m_pendingSearch || (m_search && m_search->isRunning()) || (m_people && m_people->isOpening())) {
         cancelSearch();
+        emit searchLeft();
+    }
 }
 
 void Backend::dropPendingSearch() {
@@ -2455,6 +2475,16 @@ void Backend::endSearch() {
         leaveSearch();
     else
         cancelSearch();
+}
+
+bool Backend::isSearchFromPeople() const {
+    if (m_activeView != QLatin1String("search"))
+        return false;
+    for (int steps = 1; const NavEntry *e = m_nav.previous(steps); ++steps) { // as leaveSearch() goes
+        if (e->view != QLatin1String("search") && navEntryReachable(*e))
+            return e->view == QLatin1String("people");
+    }
+    return false;
 }
 
 void Backend::leaveSearch() {
@@ -3398,6 +3428,7 @@ int Backend::jumpToYearMonth(int year, int month) {
     if (rowCount == 0)
         return -1;
     endRunningSearch();
+    emit searchLeft();
     const int row = qBound(0, m_rowModel.firstRowForYearMonth(year, month), rowCount - 1);
     // The month's first photo, not its first row's: in All, a row can start in the month before.
     const int first = m_rowModel.firstIndexForYearMonth(year, month);
@@ -3411,6 +3442,7 @@ int Backend::jumpToYear(int year) {
     if (rowCount == 0)
         return -1;
     endRunningSearch();
+    emit searchLeft();
     const int row = qBound(0, m_rowModel.firstRowForYear(year), rowCount - 1);
     // The year's first photo, as for a month.
     const int first = m_rowModel.firstIndexForYear(year);
@@ -3459,6 +3491,7 @@ bool Backend::goToDate(const QString &text) {
     if (row > 0 && m_rowModel.rowAt(row - 1).isHeader)
         --row; // the day's heading at the top
     m_viewportTopRow = row;
+    m_viewportTopOffset = 0;
     // The grid prioritises the thumbnails it then shows (viewportPrioTimer), as after any jump.
     emit navigationPositionRequested(row, 0, 0, true);
 
@@ -5129,7 +5162,7 @@ void Backend::setError(const QString &msg) {
 
 // ---- Back/Forward history ------------------------------------------------------------------
 
-AssetLocator Backend::viewportTopLocator() const {
+AssetLocator Backend::viewportTopLocator(int *inDay) const {
     const int rows = m_rowModel.rowCount();
     if (m_viewportTopRow < 0 || rows == 0)
         return {};
@@ -5139,6 +5172,8 @@ AssetLocator Backend::viewportTopLocator() const {
         r = m_rowModel.rowAt(++row);
     if (r.isHeader || r.count <= 0)
         return {};
+    if (inDay)
+        *inDay = r.startIndex - m_rowModel.indexInDay(m_rowModel.localDayAt(r.startIndex), 0);
     if (m_rowModel.isLoaded(r.startIndex))
         return m_rowModel.locatorAt(r.startIndex);
     // Not loaded yet: the start of its day is as close as we can say.
@@ -5162,7 +5197,10 @@ NavEntry Backend::captureNav() const {
             e.mapZoom = m_mapController->zoom();
         }
     } else {
-        e.top = viewportTopLocator();
+        e.top = viewportTopLocator(&e.topInDay);
+        e.topIsHeader = m_viewportTopRow >= 0 && m_viewportTopRow < m_rowModel.rowCount()
+                        && m_rowModel.rowAt(m_viewportTopRow).isHeader;
+        e.topOffset = m_viewportTopOffset;
         e.focus = m_focused;
         // Focus on a photo still loading: its day, at the day's first photo, until it has a key.
         if (!e.focus.isValid() && m_focusedIndex >= 0 && m_focusedIndex < m_rowModel.totalAssets())
@@ -5171,8 +5209,11 @@ NavEntry Backend::captureNav() const {
         e.topMonth = m_viewportMonth;
         // Left again before the restored position landed: keep the one still on its way.
         if (m_navPending.active) {
-            if (!m_navPending.scrolled) {
+            if (!m_navPending.scrolled && (m_navPending.placedRow < 0 || m_navPending.placedRow == m_viewportTopRow)) {
                 e.top = m_navPending.top;
+                e.topInDay = m_navPending.topInDay;
+                e.topIsHeader = m_navPending.topIsHeader;
+                e.topOffset = m_navPending.topOffset;
                 e.topYear = m_navPending.topYear;
                 e.topMonth = m_navPending.topMonth;
             }
@@ -5210,9 +5251,11 @@ void Backend::recordNavigation() {
     emit navigationChanged();
 }
 
-void Backend::noteViewportTop(int row, int year, int month) {
-    if (row >= 0)
+void Backend::noteViewportTop(int row, int year, int month, qreal offset) {
+    if (row >= 0) {
         m_viewportTopRow = row;
+        m_viewportTopOffset = offset;
+    }
     if (year > 0) {
         m_viewportYear = year;
         m_viewportMonth = month;
@@ -5279,6 +5322,9 @@ void Backend::restoreNav(const NavEntry &target, const NavEntry &leaving) {
     NavPending p;
     p.active = true;
     p.top = target.top;
+    p.topInDay = target.topInDay;
+    p.topIsHeader = target.topIsHeader;
+    p.topOffset = target.topOffset;
     p.focus = target.focus;
     p.topYear = target.topYear;
     p.topMonth = target.topMonth;
@@ -5334,16 +5380,29 @@ void Backend::resolveNavPending(bool loadDone) {
             }
         } else {
             int row = 0;
+            qreal offset = 0;
+            // Until the photo has loaded, its place in its day stands in for it: that is exact
+            // unless the day changed meanwhile, and then this comes by again.
+            const bool known = loadDone || p.top.localDay <= 0 || !p.top.isValid() || m_rowModel.isLoadedThrough(p.top);
             if (p.top.localDay > 0) {
-                int idx = (p.top.isValid() && m_rowModel.isLoadedThrough(p.top)) ? m_rowModel.findAsset(p.top) : -1;
-                if (idx < 0)
+                int idx = p.top.isValid() && known ? m_rowModel.findAsset(p.top) : -1;
+                if (idx < 0 && (!known || !p.top.isValid()))
+                    idx = m_rowModel.indexInDay(p.top.localDay, p.topInDay);
+                const bool found = idx >= 0;
+                if (!found)
                     idx = m_rowModel.indexNear(p.top);
                 row = qMax(0, m_rowModel.rowForAssetIndex(idx));
-                if (row > 0 && m_rowModel.rowAt(row - 1).isHeader)
-                    --row; // the day's heading, as it was on screen
+                // The day's heading, if it was on screen, or to say where this is.
+                if (row > 0 && m_rowModel.rowAt(row - 1).isHeader && (p.topIsHeader || !found))
+                    --row;
+                if (found && m_rowModel.rowAt(row).isHeader == p.topIsHeader)
+                    offset = p.topOffset;
             }
-            emit navigationPositionRequested(row, 0, 0, false);
-            p.scrolled = true;
+            if (row != p.placedRow || offset != p.placedOffset)
+                emit navigationPositionRequested(row, 0, 0, false, offset, p.placedRow >= 0);
+            p.placedRow = row;
+            p.placedOffset = offset;
+            p.scrolled = known;
         }
     }
 

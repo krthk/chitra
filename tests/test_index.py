@@ -70,6 +70,21 @@ class IndexTest(WorkerTest):
             self.build()
         self.nice.assert_called_once()
 
+    def test_status_says_whether_the_gpu_runtime_is_here(self):
+        self.assertIs(self.status()["gpu_runtime_downloaded"], False)  # no GPU
+        chitra_index.gpu_problem.return_value = None
+        self.assertIs(self.status()["gpu_runtime_downloaded"], True)  # the stand-in needs none
+        self.patch(FakeModel, "gpu_runtime", new=True)
+        uv = self.library.data / "uv"
+        uv.write_text(f'#!/bin/sh\necho "$@" >> {self.library.data}/asked\ntest -e {self.library.data}/there\n')
+        uv.chmod(0o755)
+        with mock.patch.dict(os.environ, {"UV": str(uv)}):
+            self.assertIs(self.status()["gpu_runtime_downloaded"], False)
+            (self.library.data / "there").touch()
+            self.assertIs(self.status()["gpu_runtime_downloaded"], True)
+        for asked in (self.library.data / "asked").read_text().splitlines():
+            self.assertRegex(asked, "^run --offline .*onnxruntime-gpu.* python -c import onnxruntime$")  # and no download
+
     def test_hidden_deleted_and_other_sources_never_enter(self):
         self.library.add("live", b"1 0 0 0")
         self.library.add("video", b"1 0 0 0", media_kinds=1)

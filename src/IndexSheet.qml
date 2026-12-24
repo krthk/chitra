@@ -36,7 +36,7 @@ Item {
     readonly property int fetch: plan.fetch || 0
     readonly property bool connected: Boolean(backendRef) && ["authenticated", "resuming"].includes(backendRef.authState)
     readonly property bool nothing: ready && problem === "" && !setup && fetch === 0 && !plan.local
-    readonly property bool canStart: ready && problem === "" && !nothing && (fetch === 0 || connected)
+    readonly property bool canStart: ready && problem === "" && !nothing && (fetch === 0 || connected || Boolean(plan.local))
 
     // One paragraph each: {name, text, warns}.
     readonly property var paragraphs: {
@@ -51,7 +51,7 @@ Item {
             return [{ name: "Nothing", text: qsTr("Chitra has looked at every photo it can.") }]
         const out = []
         const graphicsCard = () => {
-            if (plan.gpu === "yes")
+            if (plan.gpu === "yes" && plan.gpuDownload > 0)
                 out.push({ name: "Gpu", text: qsTr("It uses your NVIDIA graphics card. What that needs is downloaded if it isn’t here yet, up to %1.").arg(sized(plan.gpuDownload)) })
         }
         if (setup) {
@@ -67,14 +67,18 @@ Item {
         } else {
             if (plan.local)
                 out.push({ name: "What", text: qsTr("Chitra looks at the photos on this computer that it hasn’t looked at yet.") })
-            if (fetch > 0 && root.kind === "text")
+            // What is on this computer can be looked at all the same.
+            const skipped = fetch > 0 && !connected && Boolean(plan.local)
+            if (skipped)
+                out.push({ name: "Offline", text: qsTr("It downloads no photos this time, because iCloud is offline or signed out."), warns: true })
+            else if (fetch > 0 && root.kind === "text")
                 out.push({ name: "Fetch", text: qsTr("It downloads screen-size images of %Ln photos that seem to have text in them from iCloud, a few MB each, and reads them.", "", fetch) })
             else if (fetch > 0)
                 out.push({ name: "Fetch", text: qsTr("It downloads thumbnails of %Ln photos from iCloud, about %1, and looks for faces in them.", "", fetch).arg(sized(plan.fetchBytes)) })
             graphicsCard()
-            if (plan.left > 0)
+            if (plan.left > 0 && !skipped)
                 out.push({ name: "Left", text: qsTr("%Ln more are left for another time.", "", plan.left) })
-            if (fetch > 0 && !connected)
+            if (fetch > 0 && !connected && !skipped)
                 out.push({ name: "Offline", text: qsTr("iCloud is offline or signed out."), warns: true })
         }
         out.push({ name: "Private", text: qsTr("This happens on this computer, and nothing leaves it.") })

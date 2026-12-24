@@ -92,11 +92,14 @@ VIEW_PRESETS: dict[str, dict] = {
     "index-setup": {"keys": "", "delay_ms": 2200, "info_open": False, "search": "sunset by the sea", "open": "indexDialog",
                     "index": {"index": "missing", "missing_bytes": {"model": 755142749, "face_model": 38928940}, "provider": "cuda"}},
     "index-more": {"keys": "", "delay_ms": 2200, "info_open": False, "view": "people", "people": True, "open": "indexDialog",
-                   "index": {"index": "ok", "provider": "cuda",
+                   "index": {"index": "ok", "provider": "cuda", "gpu_runtime_downloaded": True,
                              "faces": {"waiting": 7300, "needs_larger": 7300}}},
     "index-progress": {"keys": "", "delay_ms": 2600, "info_open": False, "search": "sunset by the sea",
                        "open": "syncDetailsPopup", "index_runs": True,
                        "index": {"index": "missing", "provider": "cuda"}},
+    # The same menu during a sync, with an index run and the pass for photo details below it.
+    "cloud-activity": {"keys": "", "delay_ms": 2600, "info_open": False, "open": "syncDetailsPopup", "index_runs": True,
+                       "index": {"index": "missing", "provider": "cuda"}, "activity": True},
     # People, and the photos of one of them (stage_people).
     "people": {"keys": "", "delay_ms": 1800, "info_open": False, "view": "people", "people": True},
     "person": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "Eleanor", "people": True},
@@ -346,7 +349,7 @@ for line in sys.stdin:
     cmd = message.get("cmd")
     if cmd == "hello":
         can_write = message.get("icloud_writes") is True
-        emit({{"event": "hello", "id": message["id"], "protocol": 13, "ok": True}})
+        emit({{"event": "hello", "id": message["id"], "protocol": 14, "ok": True}})
         announce_held()
     elif cmd == "auth_resume":
         emit({{"event": "auth_state", "state": auth_state, "apple_id": "you@example.com"}})
@@ -354,7 +357,10 @@ for line in sys.stdin:
         emit({{"event": "capabilities", "canFavorite": allowed, "canDelete": allowed, "canAlbums": allowed}})
     elif cmd in ("sync", "sync_start"):
         if auth_state == "authenticated":
-            emit({{"event": "sync_progress", "zone": "PrimarySync", "synced": 0, "total": 0, "phase": "idle"}})
+            activity = Path(__file__).with_name("activity").exists()
+            emit({{"event": "sync_progress", "zone": "PrimarySync", "synced": 0, "total": 0, "phase": "albums" if activity else "idle"}})
+            if activity:
+                emit({{"event": "background_progress", "phase": "details", "done": 21400, "total": 67000}})
     elif cmd == "fetch_assets":
         tier = str(message.get("tier", ""))
         for raw_id in message.get("asset_ids") or []:
@@ -923,6 +929,8 @@ def capture_shot(
             env.update(stage_people(root, session))
         if preset.get("index"):
             env.update(stage_index(root, session, preset["index"]))
+        if preset.get("activity"):
+            (session / "activity").touch()
         if preset.get("index_runs"):
             env["CHITRA_LOOK_INDEX"] = "1"
         proposal = preset.get("proposal", 0)

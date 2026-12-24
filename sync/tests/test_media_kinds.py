@@ -307,6 +307,12 @@ class MediaKindSyncTests(unittest.TestCase):
                 with self.subTest(list_batch.__name__):
                     self.assertIn("INTEGER PRIMARY KEY", plan)
                     self.assertNotIn("TEMP B-TREE", plan)
+            traced = []
+            db._conn.set_trace_callback(traced.append)
+            self.assertEqual(db.count_assets_to("PrimarySync", 0), (0, 30))
+            db._conn.set_trace_callback(None)
+            plan = [str(r[3]) for r in db._conn.execute("EXPLAIN QUERY PLAN " + traced[-1])]
+            self.assertEqual(plan, ["SCAN assets"])  # by the capture time's index: a lookup per asset
         finally:
             db.close()
 

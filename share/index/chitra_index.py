@@ -587,24 +587,42 @@ def gpu_problem() -> str | None:
     return None
 
 
+GPU_PROBE = ("python", "-c", "import onnxruntime")
+
+
+def uv_path() -> str | None:
+    return os.environ.get("UV") or shutil.which("uv")
+
+
+def gpu_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"} | {GPU_ENV_MARKER: "1"}
+
+
+def on_gpu_runtime(*command: str, offline: bool = False) -> list[str]:
+    return [uv_path(), "run", *(["--offline"] if offline else []), "--isolated", "--no-project",
+            "--python", f"{sys.version_info.major}.{sys.version_info.minor}", "--exclude-newer", EXCLUDE_NEWER,
+            *(arg for dep in GPU_DEPENDENCIES for arg in ("--with", dep)), *command]
+
+
+def gpu_runtime_downloaded() -> bool:
+    """Whether GPU_DEPENDENCIES start without the network. A fraction of a second either way."""
+    return bool(uv_path()) and subprocess.run(on_gpu_runtime(*GPU_PROBE, offline=True), env=gpu_env(),
+                                              capture_output=True).returncode == 0
+
+
 def restart_on_gpu_runtime(argv: list[str], report: Callable[[dict], None]) -> None:
     """Replace this process with the same command on GPU_DEPENDENCIES. Returns only if it can't."""
-    uv = os.environ.get("UV") or shutil.which("uv")
-    if not uv:
+    if not uv_path():
         report({"event": "warning", "code": "gpu_runtime", "message": "uv not found, using the CPU"})
         return
-    run = ["run", "--isolated", "--no-project", "--python", f"{sys.version_info.major}.{sys.version_info.minor}",
-           "--exclude-newer", EXCLUDE_NEWER, *(arg for dep in GPU_DEPENDENCIES for arg in ("--with", dep))]
-    probe = ["python", "-c", "import onnxruntime"]
-    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"} | {GPU_ENV_MARKER: "1"}
-    # Offline first: once installed, starting it needs no network.
-    if subprocess.run([uv, *run[:1], "--offline", *run[1:], *probe], env=env, capture_output=True).returncode != 0:
+    env = gpu_env()
+    if not gpu_runtime_downloaded():
         report({"event": "gpu_runtime_download"})
-        if subprocess.run([uv, *run, *probe], env=env, stdout=subprocess.DEVNULL).returncode != 0:
+        if subprocess.run(on_gpu_runtime(*GPU_PROBE), env=env, stdout=subprocess.DEVNULL).returncode != 0:
             report({"event": "warning", "code": "gpu_runtime",
                     "message": "The GPU runtime couldn't be installed, using the CPU"})
             return
-    os.execve(uv, [uv, *run[:1], "--offline", *run[1:], "python", str(Path(__file__).resolve()), *argv], env)
+    os.execve(uv_path(), on_gpu_runtime("python", str(Path(__file__).resolve()), *argv, offline=True), env)
 
 
 # --- the catalog (read only) -----------------------------------------------------------------
@@ -1378,6 +1396,9 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
                           "face_model": faces.missing_bytes(args.data_dir / "models")},
         "provider": "cpu" if problem else "cuda",
         "provider_reason": problem or "NVIDIA GPU found",
+        # What it can run on needs nothing more, or it is there.
+        "gpu_runtime_downloaded": not problem and (not model.gpu_runtime or GPU_ENV_MARKER in os.environ
+                                                   or gpu_runtime_downloaded()),
         "text": {key: text[key] for key in ("read", "skipped", "failed", *WAITING, "thumbnail_only")},
         "text_model": ocr.name,
         "faces": {"found": sum(found.get(row.id, 0) for p in photos if current(row := seen.get(p.id), faces, p)),

@@ -28,6 +28,10 @@ ColumnLayout {
         const chips = problem === "" && backendRef ? backendRef.search.chips.map(chip => chip.kind) : []
         return chips.includes("words") ? "text" : chips.includes("person") ? "faces" : ""
     }
+    readonly property string onlyPerson: {
+        const chips = problem === "" && backendRef && backendRef.search.text === "" ? backendRef.search.chips : []
+        return chips.length === 1 && chips[0].kind === "person" ? chips[0].label : ""
+    }
     readonly property string heading: {
         const _lang = root.languageKey
         switch (root.problem) {
@@ -46,7 +50,8 @@ ColumnLayout {
     readonly property string explanation: {
         const _lang = root.languageKey
         switch (root.problem) {
-        case "": return qsTr("Try other words, or remove a part of the search.")
+        case "": return root.onlyPerson !== "" ? qsTr("Chitra didn’t recognize %1 in any photo it has looked at.").arg(root.onlyPerson)
+                                               : qsTr("Try other words, or remove a part of the search.")
         case "no-index": return qsTr("To find photos by what is in them, Chitra looks at each one once, on this computer. Nothing leaves it.")
         case "other-version": return qsTr("Chitra has to look at your photos again, on this computer.")
         case "no-text":
@@ -137,7 +142,8 @@ ColumnLayout {
         Layout.fillWidth: true
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
-        text: qsTr("Press Esc to go back to your photos.")
+        objectName: "searchStateEscape"
+        text: root.backendRef && root.backendRef.searchFromPeople ? qsTr("Press Esc to go back to People.") : qsTr("Press Esc to go back to your photos.")
         font.pixelSize: 12
         color: root.muted
     }
