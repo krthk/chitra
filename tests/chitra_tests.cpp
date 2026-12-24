@@ -14918,7 +14918,8 @@ private slots:
             QVERIFY(db.open());
             QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
             QVector<chitra::LightAsset> assets;
-            for (const QString &id : {QString("photo"), QString("video"), QString("other"), QString("shown")}) {
+            // "other" isn't beside the video: the viewer reads its neighbours ahead, which is a use.
+            for (const QString &id : {QString("photo"), QString("video"), QString("shown"), QString("other")}) {
                 chitra::LightAsset a;
                 a.sourceId = "icloud";
                 a.assetId = id;
@@ -15002,6 +15003,7 @@ private slots:
 
         // A use whose write gave up is written by the next eviction, before it chooses: the
         // catalog has the photo as the oldest. From then on it goes like any other.
+        QTRY_VERIFY(!backend.viewerReadAheadPending());
         QVERIFY(pool->waitForDone(10000));
         QVERIFY(execSql(dbPath, "UPDATE cache_entries SET last_access_epoch_ms = 1 WHERE cache_key = 'icloud|photo';"));
         chitra::CacheManager *cache = backend.cacheManager();
