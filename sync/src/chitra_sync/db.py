@@ -1483,10 +1483,13 @@ class SyncDatabase:
         return updated
 
     def count_assets_to(self, zone_name: str, rowid: int) -> tuple[int, int]:
-        """The zone's live assets up to ``rowid``, and all of them: how far a backfill is."""
+        """The zone's live assets up to ``rowid``, and all of them: how far a backfill is.
+
+        NOT INDEXED: the index on the capture time doesn't have the zone, so it costs a lookup
+        per asset, ten times a scan where rows aren't stored in that order."""
         with self._lock:
             done, total = self._conn.execute(
-                "SELECT COALESCE(SUM(rowid <= ?), 0), COUNT(*) FROM assets"
+                "SELECT COALESCE(SUM(rowid <= ?), 0), COUNT(*) FROM assets NOT INDEXED"
                 " WHERE source_id = 'icloud' AND zone_name = ? AND is_deleted = 0", (int(rowid), zone_name)).fetchone()
         return int(done), int(total)
 

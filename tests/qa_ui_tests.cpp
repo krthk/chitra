@@ -1404,6 +1404,8 @@ for line in sys.stdin:
         emit({'event': 'auth_state', 'state': state['auth'], 'apple_id': 'qa@example.com'})
         progress()
     elif cmd == 'sync_start':
+        for event in state.get('events', []):
+            emit(event)
         progress()
         if state.get('dies'):
             sys.exit(1)
@@ -17081,7 +17083,7 @@ for line in sys.stdin:
         worker.holdBuild(false);
         QTRY_VERIFY_WITH_TIMEOUT(ui.visibleTile("icloud|2019-03-2"), kWorkerMs);
         QCOMPARE(ui.backend->totalCount(), 1);
-        QVERIFY(!popup->findChild<QQuickItem *>("indexStatusLabel")->property("text").toString().contains("648"));
+        QCOMPARE(popup->findChild<QQuickItem *>("indexStatusLabel")->property("text").toString(), QString()); // it is over
         if (english)
             QCOMPARE(ui.backend->noticeMessage(), QString("Search is ready"));
         pressKey(ui.window, Qt::Key_Escape);
@@ -17157,6 +17159,19 @@ for line in sys.stdin:
         QAccessibleInterface *spoken = QAccessible::queryAccessibleInterface(button);
         QCOMPARE(spoken->text(QAccessible::Name), QString("iCloud status: Working in the background"));
         QCOMPARE(spoken->text(QAccessible::Description), (Lines{index, time, photos, "Show account and sync details"}).join('\n'));
+        // Files that wait don't take the headline, nor come between the index and its time.
+        const auto upload = [&](const QString &state) {
+            return syncStatusState(script.path(), "authenticated", "idle", false, 0, {{"background", details(3'025)},
+                {"events", QJsonArray{QJsonObject{{"event", "upload_state"}, {"upload_id", 1}, {"state", state}}}}});
+        };
+        QVERIFY(upload("queued"));
+        ui.backend->refreshNow();
+        const QString waiting = "1 file waits until iCloud is connected"; // this sidecar offers no uploads
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", index, time, waiting, photos}), kWorkerMs);
+        QCOMPARE(spoken->text(QAccessible::Description), (Lines{index, time, waiting, photos, "Show account and sync details"}).join('\n'));
+        QVERIFY(upload("discarded"));
+        ui.backend->refreshNow();
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", index, time, photos}), kWorkerMs);
         QVERIFY(goOn("authenticated", "albums", details(3'025)));
         ui.backend->refreshNow();
         QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"syncing", "turns", "Syncing albums…", index, time, photos}), kWorkerMs);

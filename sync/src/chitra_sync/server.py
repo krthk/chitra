@@ -1250,7 +1250,9 @@ class SyncServer:
     def _begin_background(self, phase: str, zones: Iterable[tuple[str, int]] = ()) -> None:
         """Tell the UI that a pass after the sync starts. ``zones``: what it goes through, each
         with the rowid it is at, for the count."""
-        if self._sync_stopping() or self._sync_next_mode is not None:
+        # With a sync queued, the pass gives way at once. If it is the first, it is shown until that
+        # sync's first phase all the same, or nothing would seem to run until then.
+        if self._sync_stopping() or (self._sync_next_mode is not None and self._background[0]):
             return
         counts = [self.db.count_assets_to(zone_name, rowid) for zone_name, rowid in zones]
         self._emit_background((phase, sum(done for done, _ in counts), sum(total for _, total in counts)))

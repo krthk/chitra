@@ -64,8 +64,9 @@ Item {
         default: return ""
         }
     }
-    // Under the headline, in the menu's order.
-    readonly property var otherLines: [backend.uploads.statusText, indexText, indexTime, backgroundText]
+    // Under the headline, in the menu's order: the time stays next to what it is about.
+    readonly property var otherLines: [statusText === indexText ? indexTime : "", backend.uploads.statusText,
+                                       indexText, statusText !== indexText ? indexTime : "", backgroundText]
         .filter(line => line !== "" && line !== statusText)
     readonly property string detailText: needsAttention ? authMessage
         : coreState === "unreachable" ? qsTr("Photos already on this computer remain available.")

@@ -3863,6 +3863,84 @@ private slots:
         QCOMPARE(shown(), after);
     }
 
+    // #483: the passes after a sync are told apart from it: how far they are, that the library isn't
+    // syncing, and nothing of the catalog is read again for them until they report changes.
+    void passesAfterASyncAreNoSync() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("data"));
+        const QString dbPath = dir.filePath("data/catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("a", QDate(2026, 11, 30), 3, 2)));
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.syncExecutable = dir.filePath("fake-sync");
+        opts.autoStartICloud = true;
+        // Runs steps-N.json at the Nth sync_start: events, and SQL that no event reports.
+        QVERIFY(write(opts.syncExecutable, "#!/usr/bin/env python3\n"
+            "import json, sqlite3, sys\n"
+            "from pathlib import Path\n"
+            "n = 0\n"
+            "for line in sys.stdin:\n"
+            "    cmd = json.loads(line).get('cmd')\n"
+            "    if cmd == 'auth_resume':\n"
+            "        print(json.dumps({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'}), flush=True)\n"
+            "    elif cmd == 'sync_start':\n"
+            "        n += 1\n"
+            "        steps = Path(sys.argv[0]).with_name('steps-%d.json' % n)\n"
+            "        for step in json.loads(steps.read_text()) if steps.exists() else []:\n"
+            "            if 'sql' in step:\n"
+            "                db = sqlite3.connect('" + dbPath.toUtf8() + "', timeout=30)\n"
+            "                db.executescript(step['sql'])\n"
+            "                db.close()\n"
+            "            elif 'exit' in step: sys.exit(1)\n"
+            "            else: print(json.dumps(step), flush=True)\n"
+            "    elif cmd == 'shutdown': break\n"));
+        QVERIFY(QFile::setPermissions(opts.syncExecutable, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const auto phase = [](const char *name) { return QJsonObject{{"event", "sync_progress"}, {"phase", name}, {"synced", 0}, {"total", 0}}; };
+        const auto pass = [](const char *name, int done, int total) {
+            return QJsonObject{{"event", "background_progress"}, {"phase", name}, {"done", done}, {"total", total}};
+        };
+        const auto newPhoto = [](const char *id, int day) {
+            return QJsonObject{{"sql", QString::fromUtf8(syncUpsertSql(syncRows(id, QDate(2026, 12, day), 1, 1)))}};
+        };
+        const auto steps = [&](int n, const QJsonArray &list) {
+            return write(dir.filePath(QStringLiteral("steps-%1.json").arg(n)), QJsonDocument(list).toJson());
+        };
+        QVERIFY(steps(1, {newPhoto("b", 1), phase("changes"), phase("idle")}));
+        QVERIFY(steps(2, {newPhoto("c", 2), pass("media_types", 0, 60'000), phase("idle"), pass("media_types", 25, 60'000),
+                          pass("details", 3'000, 60'000), pass("people", 0, 0), phase("idle"), pass("", 0, 0)}));
+        QVERIFY(steps(3, {newPhoto("d", 3), phase("changes"), phase("idle")}));
+        QVERIFY(steps(4, {pass("details", 3'025, 60'000), QJsonObject{{"exit", 1}}}));
+
+        chitra::Backend backend(opts);
+        QStringList told;
+        bool busy = false;
+        connect(&backend, &chitra::Backend::backgroundChanged, this, [&] {
+            told << QStringLiteral("%1 %2 %3").arg(backend.backgroundPhase()).arg(backend.backgroundDone()).arg(backend.backgroundTotal());
+            busy |= backend.syncBusy();
+        });
+        QTRY_COMPARE(backend.totalCount(), 7); // signing in starts the first sync
+        QCOMPARE(told, QStringList());
+        QVector<int> counts; // each one the user got to see
+        connect(&backend, &chitra::Backend::catalogUpdated, this, [&] {
+            if (counts.isEmpty() || counts.last() != backend.totalCount())
+                counts << backend.totalCount();
+        });
+
+        backend.refreshNow();
+        QTRY_COMPARE(told, (QStringList{"media_types 0 60000", "media_types 25 60000", "details 3000 60000", "people 0 0", " 0 0"}));
+        QVERIFY(!busy);
+        QCOMPARE(backend.syncPhase(), QString("idle"));
+        // Had any of that read the catalog, it would have found the eighth photo before the ninth was there.
+        backend.refreshNow();
+        QTRY_COMPARE(backend.totalCount(), 9);
+        counts.removeAll(7);
+        QCOMPARE(counts, QVector<int>{9});
+
+        told.clear();
+        backend.refreshNow();
+        QTRY_COMPARE(told, (QStringList{"details 3025 60000", " 0 0"})); // gone with the sidecar
+        QVERIFY(!busy);
+    }
+
     // Video runtimes go from assets.duration_ms to the tile badge text, for videos only.
     void videoRuntimeReachesGridTiles() {
         QCOMPARE(chitra::durationSecFromMs(0), quint16(0));

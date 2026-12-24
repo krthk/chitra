@@ -174,6 +174,31 @@ class BackfillTests(unittest.TestCase):
                 run.srv.shutdown()
                 self.assert_complete(zone)  # the new photos included
 
+    def test_a_sync_queued_before_the_first_pass_leaves_no_gap_in_what_is_shown(self) -> None:
+        for owed, label in itertools.product(OWED, ("after an upload", "check now")):
+            with self.subTest(owed=owed, request=label):
+                zone = self.upgraded_catalog(60, owed)
+                flush, asked = S.SyncServer._flush_catalog_batch, []
+
+                def on_rpc(run: Any, kind: str) -> None:
+                    if kind == "changes" and label == "after an upload" and not asked:
+                        asked.append(kind)
+                        run.srv._sync_after_upload()
+
+                def on_flush(srv: Any) -> None:
+                    # The last step before the first pass is announced.
+                    if srv._sync_backfilling and label == "check now" and not asked:
+                        asked.append("flush")
+                        srv.handle_command(START)
+                    flush(srv)
+
+                with patch.object(S.SyncServer, "_flush_catalog_batch", on_flush):
+                    run = self.run_sync_thread(zone, on_rpc)
+                self.assertEqual(run.syncs, [("incremental", 0)] * 2)  # no batch before the queued sync
+                self.assertEqual(self.shown(run), ["", "sync", SHOWN[owed[0]], "sync", *(SHOWN[name] for name in owed), ""])
+                run.srv.shutdown()
+                self.assert_complete(zone)
+
     def test_a_sync_requested_during_a_delta_is_dropped_as_ever(self) -> None:
         for owed in OWED:
             with self.subTest(owed=owed):
