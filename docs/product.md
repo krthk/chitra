@@ -534,6 +534,13 @@ Icons with tooltips and shortcuts: Back, then the place and date, then the heart
 Export, Info and a More menu holding the rest of the photo's actions. The bar keeps its
 height and never covers the photo. Not chosen: dimming the bar while the pointer rests.
 
+**Q49. How is the shortcuts panel laid out (#513)?** ✅ **Decided (2026-12-24):** Grouped,
+with a filter. The `?` panel shows its shortcuts in groups by what the user is doing (Move
+around, Views, Select, Photos, In a photo or video, Search and add, Chitra), in columns
+that fit the window, with keys drawn as keys and a field that narrows the list as you
+type. No shortcut changed. Not chosen: the same groups without the filter, and today's
+single list.
+
 **Q52. Does deleting ever skip the confirmation (#501)?** ✅ **Decided (2026-12-24):** Never.
 Every delete asks first, whether it is one photo in the viewer or a selection of any size.
 Not chosen: deleting up to 20 selected photos at once without asking.

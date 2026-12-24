@@ -249,13 +249,7 @@ private slots:
         QVERIFY(help);
         QTest::keyClick(ui.window, '?');
         QTRY_VERIFY(help->property("opened").toBool());
-        auto *rows = named(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
-        QVERIFY(rows);
-        const QVariant model = rows->property("model");
-        QStringList keys;
-        for (const QVariant &row : model.canConvert<QJSValue>() ? model.value<QJSValue>().toVariant().toList()
-                                                                 : model.toList())
-            keys << row.toMap().value("keys").toString();
+        const QStringList keys = shortcutKeys(ui.root);
         QVERIFY2(keys.contains("P") && !keys.contains("R") && !keys.contains("Shift+R"), qPrintable(keys.join(", ")));
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());

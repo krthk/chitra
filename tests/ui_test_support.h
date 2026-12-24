@@ -117,6 +117,24 @@ inline QQuickItem *named(QQuickItem *root, const QString &name) {
     return findItem(root, [&](QQuickItem *i) { return i->objectName() == name; });
 }
 
+// Every visible item of that name, in the order they are laid out in the tree.
+inline QList<QQuickItem *> allNamed(QQuickItem *root, const QString &name) {
+    QList<QQuickItem *> found;
+    if (root->objectName() == name && root->isVisible())
+        found << root;
+    for (QQuickItem *child : root->childItems())
+        found << allNamed(child, name);
+    return found;
+}
+
+// The keys of every row the shortcuts panel (?) shows.
+inline QStringList shortcutKeys(QQuickItem *root) {
+    QStringList keys;
+    for (QQuickItem *row : allNamed(root, "shortcutRow"))
+        keys << row->property("keys").toString();
+    return keys;
+}
+
 inline QVariantMap mapProperty(QQuickItem *item, const char *name) {
     const QVariant value = item->property(name);
     return value.canConvert<QJSValue>() ? value.value<QJSValue>().toVariant().toMap() : value.toMap();

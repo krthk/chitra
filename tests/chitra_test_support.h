@@ -1101,12 +1101,13 @@ inline void sortGridOrder(QVector<chitra::LightAsset> &assets) {
 // builds are too slow and too variable to time: they only log.
 inline constexpr double kLayoutBlowupGuardMs = 50.0;
 
-inline QStringList shortcutKeys(QQuickItem *rows) {
+// The keys of every row the shortcuts panel shows, in its order.
+inline QStringList shortcutKeys(QQuickItem *item) {
     QStringList keys;
-    const QVariant model = rows->property("model");
-    const QVariantList entries = model.canConvert<QJSValue>() ? model.value<QJSValue>().toVariant().toList() : model.toList();
-    for (const QVariant &entry : entries)
-        keys << entry.toMap().value("keys").toString();
+    if (item->objectName() == "shortcutRow" && item->isVisible())
+        keys << item->property("keys").toString();
+    for (QQuickItem *child : item->childItems())
+        keys << shortcutKeys(child);
     return keys;
 }
 

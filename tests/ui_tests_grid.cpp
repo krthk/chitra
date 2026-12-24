@@ -1805,11 +1805,9 @@ private slots:
         auto *help = ui.window->findChild<QObject *>("help");
         QMetaObject::invokeMethod(help, "open");
         QTRY_VERIFY(help->property("opened").toBool());
-        for (const char *keys : {"g g / G", "[ / ]", "Ctrl+A"}) {
-            QVERIFY2(findItem(ui.root, [&](QQuickItem *i) {
-                         return i->isVisible() && i->property("text").toString() == QLatin1String(keys);
-                     }), keys);
-        }
+        const QStringList listed = shortcutKeys(ui.root);
+        for (const char *keys : {"g g / G", "[ / ]", "Ctrl+A"})
+            QVERIFY2(listed.contains(QLatin1String(keys)), keys);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

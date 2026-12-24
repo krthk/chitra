@@ -68,6 +68,7 @@ ApplicationWindow {
     readonly property var activeCompressedView: compressedViewsLoader.item
     readonly property var activePeopleView: peopleLoader.item
     readonly property var preferencesSheet: preferencesLoader.item
+    readonly property var shortcutsPanel: shortcutsLoader.item
     readonly property var goToDateSheet: goToDateLoader.item
     readonly property var signOutSheet: signOutLoader.item
     readonly property var indexSheet: indexSheetLoader.item
@@ -7056,125 +7057,52 @@ ApplicationWindow {
         }
     }
 
-    // Keyboard Shortcuts Overlay (?)
+    // Keyboard Shortcuts (?): its content loads on first open.
     Popup {
         id: help
         onClosed: win.restoreApplicationMenuFocus()
         objectName: "help"
-        anchors.centerIn: Overlay.overlay
+        parent: Overlay.overlay
         modal: true
         focus: true
         padding: 24
+        topPadding: 20
+        bottomPadding: 20
+        property bool everOpened: false
+        readonly property real maxHeight: win.height - 32
+        width: Math.min(1232, win.width - 48)
+        height: Math.min(implicitHeight, maxHeight)
+        x: Math.round((win.width - width) / 2)
+        // Centered as it is unfiltered: a filter shortens it from the bottom. (Taller than that
+        // only once the window has been made narrower under a filter: centered as it is, then.)
+        y: Math.round((win.height - Math.max(height, Math.min(maxHeight, (win.shortcutsPanel ? win.shortcutsPanel.fullHeight : 0)
+                                                                         + topPadding + bottomPadding))) / 2)
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.selection
             radius: theme.radius
         }
+        onAboutToShow: {
+            everOpened = true // loads the panel
+            win.shortcutsPanel.reset()
+        }
 
-        ColumnLayout {
-            spacing: 8
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-
-            // The window's "?" shortcut doesn't reach past a modal popup.
-            Shortcut { sequence: "?"; enabled: help.visible; onActivated: help.close() }
-
-            Label {
-                text: qsTr("Keyboard Shortcuts")
-                font.pixelSize: 16
-                font.bold: true
-                Layout.bottomMargin: 6
-            }
-
-            Flickable {
-                id: helpScroll
-                objectName: "helpScroll"
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(shortcutListCol.implicitHeight, Math.max(180, win.height - 170))
-                implicitWidth: shortcutListCol.implicitWidth
-                contentWidth: width
-                contentHeight: shortcutListCol.implicitHeight
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-
-                WheelScroller {
-                    id: helpWheelScroller
-                    objectName: "helpWheelScroller"
-                    flickable: helpScroll
-                }
-
-                ColumnLayout {
-                    id: shortcutListCol
-                    width: parent.width
-                    spacing: 8
-
-                    Repeater {
-                        objectName: "shortcutRows"
-                        model: [
-                            { keys: "← → ↑ ↓ / H J K L", action: qsTr("Navigate photos, or pan a zoomed photo") },
-                            { keys: "PgUp / PgDn / Home / End", action: qsTr("Jump by page or to start/end") },
-                            { keys: "g g / G", action: qsTr("Go to the top or the bottom") },
-                            { keys: "[ / ]", action: qsTr("Go to the month above or below") },
-                            { keys: "Enter / Space", action: qsTr("Open, close, or play/pause video") },
-                            { keys: "Shift+Space / Hold", action: qsTr("Play Live Photo") },
-                            { keys: "← → / , .", action: qsTr("Seek video or step frames") },
-                            { keys: "M", action: qsTr("Mute or unmute video") },
-                            { keys: "X / Shift+Click / Ctrl+Click", action: qsTr("Select several photos") },
-                            { keys: "Shift+X", action: qsTr("Select or deselect the photo’s whole day") },
-                            { keys: "Ctrl+A", action: qsTr("Select every photo in the view") },
-                            { keys: "Ctrl+C", action: qsTr("Copy photo or video to clipboard") },
-                            { keys: "Ctrl+S", action: qsTr("Export original photo(s)") },
-                            { keys: "Ctrl+O", action: qsTr("Open photo or video with another app") },
-                            { keys: "R", action: qsTr("Refresh library") },
-                            { keys: "Shift+R", action: qsTr("Pause or resume library updates") },
-                            { keys: "P", action: qsTr("Open or close Places map") },
-                            { keys: "Alt+← / Alt+→", action: qsTr("Go back or forward (or the mouse side buttons)") },
-                            { keys: "+ / - / 0 / 1", action: qsTr("Zoom gallery tiles, a photo, or the map") },
-                            { keys: "Ctrl+= / Ctrl+- / Ctrl+0", action: qsTr("Zoom gallery tiles in, out, or back to Auto") },
-                            { keys: "Ctrl+wheel / pinch", action: qsTr("Resize gallery tiles; zoom out past the densest into Months and Years") },
-                            { keys: "1 / 2 / 3 / 4", action: qsTr("Switch Years / Months / Days / All Photos") },
-                            { keys: "/ or Ctrl+F", action: qsTr("Search photos, or places in Places") },
-                            { keys: "Ctrl+G", action: qsTr("Go to a date") },
-                            { keys: "T", action: qsTr("Switch timeline style") },
-                            { keys: "Shift+L", action: qsTr("Switch between both libraries, Personal and Shared") },
-                            { keys: "F", action: qsTr("Toggle favorite photo or video (when writes are enabled)") },
-                            { keys: "Del / Backspace", action: qsTr("Delete photo or video (when writes are enabled)") },
-                            { keys: "Ctrl+Shift+I / Ctrl+V", action: qsTr("Add photos to iCloud, or paste them (when writes are enabled)") },
-                            { keys: "Ctrl+Z", action: qsTr("Take back the files just added") },
-                            { keys: "I", action: qsTr("Show or hide photo info; hold to peek") },
-                            { keys: "Menu / Shift+F10", action: qsTr("Open context menu") },
-                            { keys: "S", action: qsTr("Toggle sidebar") },
-                            { keys: "Shift+S", action: qsTr("Slideshow: Esc ends, ← → step, Space pauses") },
-                            { keys: "D", action: qsTr("Diagnostics and cache") },
-                            { keys: "Ctrl+,", action: qsTr("Preferences") },
-                            { keys: "Esc", action: qsTr("Fit photo, close viewer, clear selection, or end the search") },
-                            { keys: "?", action: qsTr("Show or hide the shortcuts") },
-                            { keys: "Q", action: qsTr("Quit") }
-                        ].filter(row => !backend.demoMode || (row.keys !== "R" && row.keys !== "Shift+R"))
-                         .filter(row => backend.hasSharedLibrary || row.keys !== "Shift+L")
-                        delegate: RowLayout {
-                            required property var modelData
-                            spacing: 20
-
-                            Label {
-                                Layout.preferredWidth: 190
-                                text: modelData.keys
-                                color: theme.accent
-                                font.bold: true
-                            }
-                            Label { text: modelData.action }
-                        }
-                    }
-                }
-            }
-
-            Label {
-                Layout.topMargin: 8
-                Layout.alignment: Qt.AlignHCenter
-                text: qsTr("Press Esc to close")
-                font.pixelSize: 12
-                color: theme.colors.muted || theme.foreground
+        contentItem: Loader {
+            id: shortcutsLoader
+            objectName: "shortcutsLoader"
+            focus: true // the panel's filter field takes the keyboard
+            active: help.everOpened
+            source: "qrc:/ShortcutsPanel.qml"
+            onLoaded: {
+                const panel = win.shortcutsPanel
+                panel.backendRef = backend
+                panel.themeObj = Qt.binding(() => theme)
+                panel.languageKey = Qt.binding(() => translator.language)
+                panel.rightToLeft = Qt.binding(() => win.rightToLeft)
+                panel.glyphFamily = mediaGlyphFont.name
+                panel.searchGlyph = win.glyphSearch
+                panel.closeRequested.connect(help.close)
             }
         }
     }

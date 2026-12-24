@@ -193,7 +193,8 @@ non-goals.
 
 ## Keyboard and mouse
 
-Press `?` in the app for shortcut help. Pinch on a trackpad or use `Ctrl`+wheel in the
+Press `?` in the app to see every shortcut, grouped by what you are doing. Type to narrow the list
+down, such as `select` or `video`; `Esc` clears what you typed, then closes the panel. Pinch on a trackpad or use `Ctrl`+wheel in the
 gallery to resize tiles smoothly and cross between Days, Months, and Years. In the
 viewer, use the mouse wheel or pinch to zoom, drag to pan, and double-click to switch
 between fit and full detail.
@@ -239,7 +240,7 @@ between fit and full detail.
 | `D` | Diagnostics and cache usage |
 | `Ctrl+,` | Preferences |
 | `Esc` | Fit a zoomed photo, then close the viewer, clear selection, or end a search or leave People |
-| `?` | Show or hide shortcuts overlay |
+| `?` | Show or hide the shortcuts |
 | `Q` | Quit |
 
 ## Search from the command line
