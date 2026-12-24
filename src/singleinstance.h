@@ -3,7 +3,8 @@
 //
 // The service speaks the freedesktop.org Application interface (Activate / Open),
 // so file managers and launchers can call it directly (the file-manager entry is #238),
-// and one interface of its own for `chitra export` (#18) and `chitra propose` (#436).
+// and one interface of its own for `chitra export` (#18), `chitra propose` (#436) and
+// `chitra mcp` (#490).
 
 #pragma once
 
@@ -25,6 +26,8 @@ class SingleInstance : public QObject {
 public:
     // Ends one download request: empty, or why it failed. Call it exactly once.
     using DownloadAnswer = std::function<void(const QString &)>;
+    // Ends one link request with its outcome as JSON (see requestLink). Call it exactly once.
+    using LinkAnswer = std::function<void(const QString &)>;
     // Ends one album proposal with its outcome as JSON (see AlbumProposal). Call it exactly once.
     using ProposalAnswer = std::function<void(const QString &)>;
 
@@ -56,6 +59,11 @@ public:
     // an instance.
     static QDBusPendingCall requestDownload(const QString &sourceId, const QString &assetId, const QString &tier);
 
+    // Asks the running instance for iCloud's short-lived download link to the photo's original,
+    // for the MCP server's `get`. The reply is JSON: "url", "size" and, when known, "expires"
+    // (Unix seconds); or "error". Never starts an instance.
+    static QDBusPendingCall requestLink(const QString &sourceId, const QString &assetId);
+
     // Asks the running instance to propose an album to the user, for `chitra propose album`.
     // The reply comes when the user has answered and iCloud has too: the outcome as JSON.
     // Never starts an instance.
@@ -77,6 +85,7 @@ signals:
     void downloadRequested(const QString &sourceId, const QString &assetId, const QString &tier,
                            const QString &caller, const chitra::SingleInstance::DownloadAnswer &answer);
     void callerGone(const QString &caller);
+    void linkRequested(const QString &sourceId, const QString &assetId, const chitra::SingleInstance::LinkAnswer &answer);
     void albumProposed(const QString &title, const QStringList &assetIds, const QString &activationToken,
                        const chitra::SingleInstance::ProposalAnswer &answer);
 };

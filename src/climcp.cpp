@@ -8,6 +8,7 @@
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -27,6 +28,8 @@
 #include <cstdlib>
 #include <fcntl.h>
 #include <unistd.h>
+
+#include <utility>
 
 #include "albumproposal.h"
 #include "backend.h"
@@ -247,6 +250,18 @@ bool parseAssetUri(const QString &uri, QString *id, chitra::CacheTier *tier) {
     return true;
 }
 
+// iCloud's own link in a "too_large" entry, or why there is none.
+void addLink(QJsonObject *entry, const QJsonObject &link) {
+    const QString url = link.value(QStringLiteral("url")).toString();
+    if (url.isEmpty()) {
+        entry->insert(QStringLiteral("no_link"), link.value(QStringLiteral("error")).toString());
+        return;
+    }
+    entry->insert(QStringLiteral("url"), url);
+    if (const qint64 expires = link.value(QStringLiteral("expires")).toInteger(); expires > 0)
+        entry->insert(QStringLiteral("expires"), QDateTime::fromSecsSinceEpoch(expires).toUTC().toString(Qt::ISODate));
+}
+
 // The `get` tool: what `export` does, with links to the files in place of copies.
 QJsonObject getFiles(const QJsonObject &arguments) {
     const QString size = arguments.value(QStringLiteral("size")).toString();
@@ -265,8 +280,50 @@ QJsonObject getFiles(const QJsonObject &arguments) {
         return toolError(error);
 
     const bool small = *tier == chitra::CacheTier::Thumb || *tier == chitra::CacheTier::Preview;
+    const bool original = *tier == chitra::CacheTier::Original;
     QJsonArray files, missing, tooLarge, notFound, blocks;
     QSet<QString> names; // a client saves each file under its name: no two alike in one result
+    // An original too large to send: its entry, and the link if one is in hand.
+    struct Large {
+        chitra::query::CachedFile file;
+        QJsonObject entry, link;
+    };
+    QList<Large> large;
+    QJsonObject silent; // the app's last answer when it gave none: it isn't asked again
+    const auto linkTo = [&silent](const chitra::query::CachedFile &file) {
+        if (!silent.isEmpty())
+            return silent;
+        bool answered = false;
+        const QJsonObject link = requestLink(file, &answered);
+        if (!answered)
+            silent = link;
+        return link;
+    };
+    // A video that turns out to be too large isn't downloaded first.
+    bool downloads = false;
+    if (original) {
+        QStringList rest;
+        for (const QString &id : std::as_const(ids)) {
+            const chitra::query::CachedFile file = catalog.find(id, {*tier}, &error);
+            if (!error.isEmpty())
+                return toolError(error);
+            if (!file.source.isEmpty() && file.path.isEmpty() && file.isVideo && file.hasOriginal) {
+                const QJsonObject link = linkTo(file);
+                if (const qint64 bytes = link.value(QStringLiteral("size")).toInteger(); bytes > kMaxReadBytes) {
+                    large.append({file,
+                                  {{QStringLiteral("id"), id},
+                                   {QStringLiteral("size"), size},
+                                   {QStringLiteral("bytes"), bytes},
+                                   {QStringLiteral("name"), chitra::dragout::uniqueName(exportName(file), names)}},
+                                  link});
+                    continue;
+                }
+            }
+            downloads = downloads || (!file.source.isEmpty() && file.path.isEmpty());
+            rest << id;
+        }
+        ids = rest;
+    }
     const auto miss = [&missing](const QString &id, const QString &reason) {
         missing << QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("reason"), reason}};
     };
@@ -294,9 +351,15 @@ QJsonObject getFiles(const QJsonObject &arguments) {
         }
         const qint64 bytes = QFileInfo(file.path).size();
         if (bytes > kMaxReadBytes) {
-            tooLarge << QJsonObject{{QStringLiteral("id"), file.id},
-                                    {QStringLiteral("size"), size},
-                                    {QStringLiteral("bytes"), bytes}};
+            QJsonObject entry{{QStringLiteral("id"), file.id},
+                              {QStringLiteral("size"), size},
+                              {QStringLiteral("bytes"), bytes}};
+            if (original) {
+                entry.insert(QStringLiteral("name"), chitra::dragout::uniqueName(exportName(file), names));
+                large.append({file, entry, {}});
+            } else {
+                tooLarge << entry;
+            }
             continue;
         }
         const QString name = chitra::dragout::uniqueName(exportName(file), names);
@@ -319,6 +382,23 @@ QJsonObject getFiles(const QJsonObject &arguments) {
         files << QJsonObject{{QStringLiteral("id"), file.id},  {QStringLiteral("uri"), uri},
                              {QStringLiteral("name"), name},   {QStringLiteral("size"), size},
                              {QStringLiteral("bytes"), bytes}, {QStringLiteral("mime_type"), type}};
+    }
+    // Links come last, and again after downloads, which take minutes of the few a link has.
+    for (Large &item : large) {
+        if (item.link.isEmpty() || downloads)
+            item.link = linkTo(item.file);
+    }
+    // Every wait is over. As above, nothing of a photo hidden or deleted meanwhile is sent.
+    for (Large &item : large) {
+        const chitra::query::CachedFile now = catalog.find(item.file.id, {*tier}, &error);
+        if (!error.isEmpty())
+            return toolError(error);
+        if (now.source.isEmpty()) {
+            notFound << item.file.id;
+            continue;
+        }
+        addLink(&item.entry, item.link);
+        tooLarge << item.entry;
     }
 
     const QJsonObject data{{QStringLiteral("files"), files},
@@ -377,9 +457,15 @@ const Tool kTools[] = {
      "(192 px), thumb (small), medium (screen size, with the user's edits), original (as taken, "
      "full size, without edits); a video is a still picture in every size but original. A file "
      "that isn't cached is first downloaded by the Chitra app if it is running and signed in, "
-     "which can take minutes. A file over 50 MiB can't be sent: it is listed in \"too_large\" "
-     "with its size in bytes, so ask for a smaller size. A link can be read while the file is in "
-     "Chitra's cache; if a read says it isn't cached, call get again. The result lists "
+     "which can take minutes. A resource link can be read while the file is in "
+     "Chitra's cache; if a read says it isn't cached, call get again. A file over 50 MiB can't be "
+     "sent: it is listed in \"too_large\" with its size in bytes and, when it is an original and "
+     "Chitra is running and signed in, a \"url\" to download it from directly with an ordinary HTTP "
+     "client (else \"no_link\" says why not; a smaller size can still be had). The url works "
+     "until \"expires\", which is minutes away: download it at once, to a file named \"name\". It "
+     "is a key to that one file for anyone who has it, so don't show it, store it or pass it on. "
+     "After it has expired, call get again for a new one. A large video asked for as original is "
+     "not downloaded to this computer first. The result lists "
      "\"files\", \"missing\" (with the reason), \"too_large\" and \"not_found\".",
      kGet, {}, /*libraryData=*/true, /*json=*/false, /*readOnly=*/true, /*destructive=*/false, getFiles},
     {"export",

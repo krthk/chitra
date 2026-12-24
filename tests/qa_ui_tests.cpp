@@ -1575,7 +1575,7 @@ for line in sys.stdin:
     with log.open('a') as out:
         out.write(cmd + (' remove' if msg.get('remove_library') else '') + '\n')
     if cmd == 'hello':
-        emit('hello', id=msg.get('id'), ok=True, protocol=14)
+        emit('hello', id=msg.get('id'), ok=True, protocol=15)
     elif cmd == 'auth_resume':
         auth('@STATE@', 'qa@example.com')
     elif cmd == 'sign_out' and msg.get('remove_library'):

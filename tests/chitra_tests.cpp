@@ -2789,7 +2789,8 @@ private slots:
         QCOMPARE(result.value("content").toArray().size(), 1);
         QCOMPARE(McpClient::data(result).value("files").toArray(), QJsonArray());
         QCOMPARE(McpClient::data(result).value("too_large").toArray(),
-                 (QJsonArray{QJsonObject{{"id", "a4"}, {"size", "original"}, {"bytes", size}}}));
+                 (QJsonArray{QJsonObject{{"id", "a4"}, {"size", "original"}, {"bytes", size},
+                                         {"name", "20220101-120000_IMG_4.JPG"}, {"no_link", "Chitra isn't running"}}}));
         const QJsonObject refused = read("chitra://asset/a4/original");
         QCOMPARE(McpClient::errorCode(refused), -32602);
         QVERIFY(refused.value("error").toObject().value("message").toString().contains(QString::number(size)));
@@ -6870,7 +6871,7 @@ private slots:
             "    runs = stat.exists() and stat.read_text().rsplit(')')[-1].split()[0] != 'Z'\n"
             "    said = msg['cmd'] + (' while the build runs' if runs and msg['cmd'] != 'auth_resume' else '')\n"
             "    with Path(sys.argv[0]).with_name('commands').open('a') as log: log.write(said + '\\n')\n"
-            "    if msg['cmd'] == 'hello': print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True, 'protocol': 14}), flush=True)\n"
+            "    if msg['cmd'] == 'hello': print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True, 'protocol': 15}), flush=True)\n"
             "    if msg['cmd'] == 'auth_resume': print(json.dumps({'event': 'auth_state', 'state': '" + state.toUtf8() + "', 'apple_id': 'qa@example.com'}), flush=True)\n"
             "    if msg['cmd'] == 'shutdown': break\n"));
         QVERIFY(QFile::setPermissions(opts.syncExecutable, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
@@ -9410,6 +9411,65 @@ private slots:
         QCOMPARE(QSettings(ini2, QSettings::IniFormat).value("cache/limit_gb").toInt(), 7);
     }
 
+    // v15 contract with a mocked sidecar: what `asset_link` sends and what its answer becomes,
+    // and nothing is sent to a sidecar that doesn't say it has the command.
+    void assetLinksFollowTheProtocol() {
+        for (const bool offered : {true, false}) {
+            QTemporaryDir dir;
+            const QString fakeSync = dir.filePath("fake-sync");
+            QVERIFY(write(fakeSync, QByteArray(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "def emit(**obj):\n"
+                "    print(json.dumps(obj), flush=True)\n"
+                "for line in sys.stdin:\n"
+                "    msg = json.loads(line)\n"
+                "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
+                "        f.write(line)\n"
+                "    if msg['cmd'] == 'hello':\n"
+                "        emit(event='hello', id=msg['id'], ok=True") + (offered ? ", asset_links=True" : "") + QByteArray(")\n"
+                "        emit(event='auth_state', state='authenticated')\n"
+                "    elif msg['cmd'] == 'asset_link':\n"
+                "        answer = dict(event='asset_link', source_id='icloud', asset_id=msg['asset_id'], request_id=msg['request_id'])\n"
+                "        if msg['asset_id'] == 'bad':\n"
+                "            emit(error='record gone', **answer)\n"
+                "        else:\n"
+                "            emit(url='https://links.example/v?e=1', size=6000000000, expires=1798062180, **answer)\n"
+                "    elif msg['cmd'] == 'shutdown':\n"
+                "        break\n")));
+            QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+            chitra::CatalogDb db(dir.filePath("catalog.db"));
+            QVERIFY(db.open());
+            chitra::CacheManager cache(&db, dir.filePath("cache"), 1 << 20);
+            chitra::ICloudSource source(&db, &cache, dir.filePath("session"), fakeSync);
+            QSignalSpy links(&source, &chitra::ICloudSource::assetLink);
+            source.start(false);
+            QTRY_COMPARE(source.authState(), QString("authenticated")); // sent after hello
+            const int request = source.requestLink("vid");
+            QCOMPARE(request != 0, offered);
+            if (offered) {
+                const int second = source.requestLink("bad");
+                QVERIFY(second != request);
+                QTRY_COMPARE(links.size(), 2);
+                QCOMPARE(links.at(0).at(0).toInt(), request);
+                QCOMPARE(links.at(0).at(1).toJsonObject(),
+                         (QJsonObject{{"url", "https://links.example/v?e=1"}, {"size", 6000000000LL}, {"expires", 1798062180}}));
+                QCOMPARE(links.at(1).at(0).toInt(), second);
+                QCOMPARE(links.at(1).at(1).toJsonObject(), (QJsonObject{{"error", "record gone"}}));
+            }
+            source.stop();
+            QList<QJsonObject> sent;
+            for (const QByteArray &line : readFile(fakeSync + ".commands").split('\n')) {
+                const QJsonObject command = QJsonDocument::fromJson(line).object();
+                if (command.value("cmd") == "asset_link")
+                    sent << command;
+            }
+            QCOMPARE(sent.size(), offered ? 2 : 0);
+            if (offered)
+                QCOMPARE(sent.at(0), (QJsonObject{{"cmd", "asset_link"}, {"id", request}, {"request_id", request}, {"asset_id", "vid"}}));
+        }
+    }
+
     // F0.6 contract with a mocked sidecar: the UI says hello in Sync Protocol v2 with its
     // icloud.writes switch, and its write capabilities come only from the sidecar's
     // capabilities events: explicit true flags only, and all off on sign-out, after the
@@ -9484,11 +9544,11 @@ private slots:
             QCOMPARE(backend.authState(), QString("authenticated"));
             QVERIFY(changed.count() >= 1);
 
-            // The handshake names the current version (v9) and carries the switch.
+            // The handshake names the current version and carries the switch.
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 14);
+            QCOMPARE(sent.first().value("protocol").toInt(), 15);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -9510,7 +9570,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 14);
+            QCOMPARE(sent.first().value("protocol").toInt(), 15);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -9893,7 +9953,7 @@ private slots:
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(backend.totalCount(), 30);
-            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 14);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 15);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
             QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library

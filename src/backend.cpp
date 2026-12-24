@@ -173,6 +173,11 @@ Backend::~Backend() {
     }
 }
 
+// Why a link request got none, as its JSON answer.
+static QString linkError(const QString &reason) {
+    return QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("error"), reason}}).toJson(QJsonDocument::Compact));
+}
+
 void Backend::initialize(bool autoStartICloud) {
     m_ioPool.setMaxThreadCount(2);
     if (m_opts.onIoPool)
@@ -569,6 +574,16 @@ void Backend::initialize(bool autoStartICloud) {
         failPendingTransfersForSource(QStringLiteral("icloud"));
         failPendingTransfersForSource(QStringLiteral("icloud_shared"));
         failWaitingDownloads();
+    });
+    connect(m_icloudSource.get(), &ICloudSource::assetLink, this, [this](int request, const QJsonObject &link) {
+        const WaitingLink waiting = m_waitingLinks.take(request);
+        if (!waiting.answer)
+            return;
+        // Hidden or deleted while iCloud was asked: the link stays here.
+        if (m_db.mayLeaveApp(QStringLiteral("icloud"), waiting.assetId))
+            waiting.answer(QString::fromUtf8(QJsonDocument(link).toJson(QJsonDocument::Compact)));
+        else
+            waiting.answer(linkError(QStringLiteral("no such photo")));
     });
     connect(m_icloudSource.get(), &ICloudSource::libraryCleared, this, &Backend::onLibraryCleared);
     connect(m_icloudSource.get(), &ICloudSource::deletionsHeld, this, [this](int count, int revision, bool notify) {
@@ -2669,6 +2684,7 @@ void Backend::openViewerForKeys(const QStringList &compositeKeys, int startIndex
 void Backend::serve(SingleInstance *instance) {
     connect(instance, &SingleInstance::openRequested, this, &Backend::openUris);
     connect(instance, &SingleInstance::downloadRequested, this, &Backend::downloadForExport);
+    connect(instance, &SingleInstance::linkRequested, this, &Backend::linkForAgent);
     // Stopped or timed out: nobody waits for those downloads any more. They finish behind
     // everything else, or go with the window's own cancellations.
     connect(instance, &SingleInstance::callerGone, this, [this](const QString &caller) {
@@ -4259,6 +4275,31 @@ void Backend::failWaitingDownloads() {
     const auto waiting = std::exchange(m_waitingDownloads, {});
     for (const WaitingDownload &download : waiting)
         download.answer(kWentOfflineAnswer);
+    const auto links = std::exchange(m_waitingLinks, {});
+    for (const WaitingLink &link : links)
+        link.answer(linkError(kWentOfflineAnswer));
+}
+
+// The one place an Apple link leaves the sidecar's boundary: never keep or log it.
+void Backend::linkForAgent(const QString &sourceId, const QString &assetId, const LinkAnswer &answer) {
+    if (sourceId != QLatin1String("icloud") || assetId.isEmpty()) {
+        answer(linkError(QStringLiteral("not something Chitra can make a link for")));
+        return;
+    }
+    if (!m_db.mayLeaveApp(sourceId, assetId)) {
+        answer(linkError(QStringLiteral("no such photo")));
+        return;
+    }
+    if (!canDownload() || !downloadCanArrive(CacheTier::Original)) {
+        answer(linkError(kOfflineAnswer));
+        return;
+    }
+    const int request = m_icloudSource->requestLink(assetId);
+    if (request == 0) {
+        answer(linkError(QStringLiteral("chitra-sync can't make links")));
+        return;
+    }
+    m_waitingLinks.insert(request, {assetId, answer});
 }
 
 bool Backend::canDownload() const {

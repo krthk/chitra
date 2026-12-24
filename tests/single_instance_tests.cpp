@@ -5,6 +5,9 @@
 #include <QColor>
 #include <QCoreApplication>
 #include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingCall>
+#include <QDBusPendingReply>
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
@@ -94,10 +97,25 @@ class SingleInstanceTests : public QObject {
                              "    msg = json.loads(line)\n"
                              "    cmd = msg.get('cmd')\n"
                              "    if cmd == 'hello':\n"
-                             "        emit(event='hello', id=msg.get('id'), ok=True)\n"
+                             "        emit(event='hello', id=msg.get('id'), ok=True, asset_links=True)\n"
                              "    elif cmd == 'auth_resume':\n"
                              "        emit(event='auth_state', state='authenticated', apple_id='test@example.com', hint='')\n"
                              "        emit(event='capabilities', canAlbums=True)\n"
+                             "    elif cmd == 'asset_link':\n"
+                             "        aid = msg['asset_id']\n"
+                             "        with open(os.path.join(os.environ['XDG_DATA_HOME'], 'link-commands'), 'a') as f:\n"
+                             "            f.write(aid + '\\n')\n"
+                             "        link = {'huge': dict(size=6000000000, expires=1798062180), 'clip': dict(size=19),\n"
+                             "                'raw': dict(size=52428801), 'big': dict(size=7000000000),\n"
+                             "                'late': dict(size=7000000000)}.get(aid)\n"
+                             "        while aid == 'late' and not os.path.exists(\n"
+                             "                os.path.join(os.environ['XDG_DATA_HOME'], 'link-release')):\n"
+                             "            time.sleep(0.02)\n"
+                             "        answer = dict(event='asset_link', source_id='icloud', asset_id=aid, request_id=msg['request_id'])\n"
+                             "        if link:\n"
+                             "            emit(url='https://links.example/' + aid, **link, **answer)\n"
+                             "        elif aid != 'stuck':\n"
+                             "            emit(error='record gone', **answer)\n"
                              "    elif cmd in ('album_create', 'album_add'):\n"
                              "        with open(os.path.join(os.environ['XDG_DATA_HOME'], 'album-commands'), 'a') as f:\n"
                              "            f.write(' '.join([cmd, msg.get('title') or ' '.join(msg['asset_ids'])]) + '\\n')\n"
@@ -111,11 +129,14 @@ class SingleInstanceTests : public QObject {
                              "    elif cmd == 'fetch_assets' and msg['tier'] == 'original':\n"
                              "        for aid in msg['asset_ids']:\n"
                              "            asset = dict(source_id='icloud', asset_id=aid, tier='original')\n"
-                             "            if aid == 'ok':\n"
+                             "            name = {'ok': 'ok.heic', 'clip': 'clip.mov', 'raw': 'raw.dng'}.get(aid)\n"
+                             "            if name:\n"
                              "                os.makedirs(os.path.join(cache, 'originals'), exist_ok=True)\n"
-                             "                with open(os.path.join(cache, 'originals', 'ok.heic'), 'wb') as f:\n"
+                             "                with open(os.path.join(cache, 'originals', name), 'wb') as f:\n"
                              "                    f.write(b'downloaded original')\n"
-                             "                emit(event='asset_ready', cache_key='cs-ok', rel_path='originals/ok.heic', **asset)\n"
+                             "                    if aid == 'raw':\n"
+                             "                        f.truncate(50 * 1024 * 1024 + 1)\n"
+                             "                emit(event='asset_ready', cache_key='cs-' + aid, rel_path='originals/' + name, **asset)\n"
                              "            elif aid == 'bad':\n"
                              "                emit(event='asset_failed', reason='record gone', **asset)\n"
                              "    elif cmd == 'shutdown':\n"
@@ -408,6 +429,157 @@ private slots:
         QVERIFY2(replies.contains("\"shown\":\"a/b+c=%|d\""), replies.constData());
         QTRY_VERIFY(backend.viewerOpen());
         QCOMPARE(backend.viewerAsset().value("assetId").toString(), QStringLiteral("a/b+c=%|d"));
+    }
+
+    // Files too large for one MCP message (#490): `get` gives iCloud's own link to them.
+    void largeOriginalsComeAsLinks() {
+        QVERIFY(makeLibrary());
+        QFile::remove(m_dataHome.filePath("link-release"));
+        chitra::Backend::Options options = chitra::Backend::defaultOptions();
+        QVERIFY(options.dataDir.startsWith(m_dataHome.path()) && options.cacheDir.startsWith(m_dataHome.path()));
+        {
+            // Videos, except "raw".
+            chitra::CatalogDb db(options.dataDir + "/catalog.db");
+            QVERIFY(db.open());
+            const auto add = [&](const char *id, const char *name, int kinds, int hidden = 0, int deleted = 0) {
+                const QByteArray sql = QStringLiteral(
+                    "INSERT INTO masters (source_id, master_id, filename, item_type, width, height, original_checksum) "
+                    "VALUES ('icloud', '%1', '%2', 'video', 4, 3, 'cs-%1');"
+                    "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, "
+                    "media_kinds, is_hidden, is_deleted) VALUES ('icloud', '%1', 'PrimarySync', '%1', 1783641600000, "
+                    "20260710, %3, %4, %5);").arg(id, name).arg(kinds).arg(hidden).arg(deleted).toUtf8();
+                return sqlite3_exec(db.handle(), sql.constData(), nullptr, nullptr, nullptr) == SQLITE_OK;
+            };
+            QVERIFY(add("huge", "IMG_2.MOV", chitra::MediaVideo) && add("clip", "IMG_3.MOV", chitra::MediaVideo)
+                    && add("stuck", "IMG_4.MOV", chitra::MediaVideo) && add("raw", "IMG_5.DNG", 0)
+                    && add("hid", "IMG_6.MOV", chitra::MediaVideo, 1) && add("del", "IMG_7.MOV", chitra::MediaVideo, 0, 1)
+                    && add("big", "IMG_8.MOV", chitra::MediaVideo) && add("late", "IMG_9.MOV", chitra::MediaVideo));
+        }
+        SingleInstance running;
+        QVERIFY(running.claim());
+        options.sessionDir = m_dataHome.filePath("session");
+        options.syncExecutable = sidecarPath();
+        options.autoStartICloud = true;
+        chitra::Backend backend(options);
+        backend.serve(&running);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QStringLiteral("authenticated"), 15000);
+        // The photos the sidecar was asked for a link to.
+        const auto asked = [&] {
+            return QString::fromUtf8(fixtures::readFile(m_dataHome.filePath("link-commands"))).split('\n', Qt::SkipEmptyParts);
+        };
+
+        // Another program on the bus: a call from this connection to itself can't have a delayed reply.
+        QDBusConnection caller = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "link-caller");
+        const auto disconnect = qScopeGuard([] { QDBusConnection::disconnectFromBus("link-caller"); });
+        const auto link = [&](const QString &source, const QString &id) {
+            const QString service = SingleInstance::serviceName();
+            QDBusMessage message = QDBusMessage::createMethodCall(service, '/' + QString(service).replace('.', '/'),
+                                                                  "org.chitra.Library", "Link");
+            message << source << id;
+            return caller.asyncCall(message, 30000);
+        };
+        const auto answer = [&](const QDBusPendingCall &call) {
+            const QDBusPendingReply<QString> reply = call;
+            if (!QTest::qWaitFor([&] { return reply.isFinished(); }, 30000) || reply.isError())
+                return QJsonObject{{"failed", reply.error().message()}};
+            return QJsonDocument::fromJson(reply.value().toUtf8()).object();
+        };
+        for (const char *id : {"hid", "del", "nope"})
+            QCOMPARE(answer(link("icloud", id)), (QJsonObject{{"error", "no such photo"}}));
+        const QJsonObject refused{{"error", "not something Chitra can make a link for"}};
+        QCOMPARE(answer(link("icloud_shared", "huge")), refused);
+        QCOMPARE(answer(link("icloud", "")), refused);
+        QCOMPARE(asked(), QStringList());
+        QCOMPARE(answer(link("icloud", "huge")),
+                 (QJsonObject{{"url", "https://links.example/huge"}, {"size", 6000000000LL}, {"expires", 1798062180}}));
+        QCOMPARE(answer(link("icloud", "bad")), (QJsonObject{{"error", "record gone"}}));
+        QCOMPARE(asked(), (QStringList{"huge", "bad"}));
+
+        auto mcp = chitraCli({"mcp"});
+        int id = 0;
+        const auto ask = [&](const QString &method, const QJsonObject &params) {
+            mcp->write(QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", ++id}, {"method", method}, {"params", params}})
+                           .toJson(QJsonDocument::Compact) + '\n');
+            if (!QTest::qWaitFor([&] { return mcp->canReadLine(); }, 30000))
+                return QJsonObject();
+            return QJsonDocument::fromJson(mcp->readLine()).object().value("result").toObject();
+        };
+        const auto get = [&](const QJsonArray &ids) {
+            return ask("tools/call", {{"name", "get"}, {"arguments", QJsonObject{{"ids", ids}, {"size", "original"}}}});
+        };
+        QVERIFY(!ask("initialize", {{"protocolVersion", "2025-11-25"}}).isEmpty());
+        const QDir originals(options.cacheDir + "/originals");
+        const auto cached = [&] { return originals.entryList(QDir::Files, QDir::Name); };
+        QSignalSpy requested(&running, &SingleInstance::downloadRequested);
+
+        // A large video: the link, and no download.
+        const QStringList before = cached();
+        const QJsonObject huge{{"id", "huge"}, {"size", "original"}, {"bytes", 6000000000LL},
+                               {"name", "20260710-000000_IMG_2.MOV"}, {"url", "https://links.example/huge"},
+                               {"expires", "2026-12-23T21:43:00Z"}};
+        QJsonObject result = get({"huge"});
+        QCOMPARE(result.value("structuredContent").toObject(),
+                 (QJsonObject{{"files", QJsonArray()}, {"missing", QJsonArray()}, {"not_found", QJsonArray()},
+                              {"too_large", QJsonArray{huge}}}));
+        QCOMPARE(result.value("content").toArray().size(), 1); // no resource_link
+        QCOMPARE(requested.size(), 0);
+        QCOMPARE(cached(), before);
+
+        // A video that fits is downloaded and returned; a photo is found too large only then.
+        result = get({"huge", "clip", "raw"}).value("structuredContent").toObject();
+        QCOMPARE(result.value("missing").toArray(), QJsonArray());
+        QCOMPARE(result.value("files").toArray().size(), 1);
+        const QJsonObject clip = result.value("files").toArray().at(0).toObject();
+        QCOMPARE(clip.value("id").toString(), QStringLiteral("clip"));
+        QCOMPARE(clip.value("bytes").toInt(), 19);
+        QVERIFY(!clip.contains("url"));
+        QCOMPARE(fixtures::readFile(originals.filePath("clip.mov")), QByteArray("downloaded original"));
+        QCOMPARE(result.value("too_large").toArray(),
+                 (QJsonArray{huge, QJsonObject{{"id", "raw"}, {"size", "original"}, {"bytes", 52428801},
+                                               {"name", "20260710-000000_IMG_5.DNG"},
+                                               {"url", "https://links.example/raw"}}}));
+        QStringList downloads;
+        for (const QList<QVariant> &request : std::as_const(requested))
+            downloads << request.at(1).toString();
+        QCOMPARE(downloads, (QStringList{"clip", "raw"}));
+        // "huge" was asked for again once the others were downloaded: its link is minutes old by then.
+        QCOMPARE(asked(), (QStringList{"huge", "bad", "huge", "huge", "clip", "huge", "raw"}));
+
+        // Hidden while `get` asks for the next video's link: its own link, already in hand, is not sent.
+        chitra::CatalogDb db(options.dataDir + "/catalog.db");
+        QVERIFY(db.open());
+        const auto hidden = [&db](const char *id, int value) {
+            const QByteArray sql = QStringLiteral("UPDATE assets SET is_hidden = %1 WHERE asset_id = '%2'")
+                                       .arg(value).arg(QLatin1String(id)).toUtf8();
+            return sqlite3_exec(db.handle(), sql.constData(), nullptr, nullptr, nullptr) == SQLITE_OK;
+        };
+        const auto hide = connect(&running, &SingleInstance::linkRequested, this, [&](const QString &, const QString &photo) {
+            if (photo == QLatin1String("big"))
+                hidden("huge", 1);
+        });
+        result = get({"huge", "big"}).value("structuredContent").toObject();
+        QObject::disconnect(hide);
+        QCOMPARE(result.value("not_found").toArray(), QJsonArray{"huge"});
+        QCOMPARE(result.value("too_large").toArray().size(), 1);
+        QCOMPARE(result.value("too_large").toArray().at(0).toObject().value("id").toString(), QStringLiteral("big"));
+        QVERIFY(hidden("huge", 0));
+        mcp->closeWriteChannel();
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*mcp), 15000);
+
+        // Hidden while iCloud is asked: the app keeps the link that comes back.
+        const QDBusPendingCall late = link("icloud", "late");
+        QTRY_COMPARE_WITH_TIMEOUT(asked().last(), QStringLiteral("late"), 15000);
+        QVERIFY(hidden("late", 1));
+        QVERIFY(QFile(m_dataHome.filePath("link-release")).open(QIODevice::WriteOnly));
+        QCOMPARE(answer(late), (QJsonObject{{"error", "no such photo"}}));
+
+        // Signed out while a link is awaited, and after.
+        const QDBusPendingCall waiting = link("icloud", "stuck");
+        QTRY_COMPARE_WITH_TIMEOUT(asked().last(), QStringLiteral("stuck"), 15000);
+        backend.signOut();
+        QCOMPARE(answer(waiting), (QJsonObject{{"error", "Chitra went offline or signed out of iCloud"}}));
+        QCOMPARE(answer(link("icloud", "huge")), (QJsonObject{{"error", "Chitra is offline or signed out of iCloud"}}));
+        QCOMPARE(asked().last(), QStringLiteral("stuck"));
     }
 
     // `chitra index --fetch` against a running app: this process, with a scripted sidecar whose

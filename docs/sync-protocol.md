@@ -1,4 +1,4 @@
-# Sync Protocol v14 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v15 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
@@ -32,6 +32,8 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 | 11 | `sign_out.remove_library`; `library_removal` |
 | 12 | `export` priority for `fetch_assets` (an older sidecar treats it as `normal`) |
 | 13 | `album_add`; correlated `album_added`; `libraries_failed` |
+| 14 | `background_progress` |
+| 15 | `asset_link`; correlated `asset_link` event; `hello.asset_links` |
 
 Versions only **add** commands, events and fields. Both ends ignore events, commands'
 extra fields and event fields they don't know, so either side can be older:
@@ -44,7 +46,7 @@ extra fields and event fields they don't know, so either side can be older:
 
 A change that would break an older peer (renaming or removing anything, changing a
 field's meaning) needs a new major design, not a version bump. Any change here must also
-update both ends' contract tests: `AccountMismatchTests` and `RemoveLibraryTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `DecisionTests` in `sync/tests/test_mass_delete.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
+update both ends' contract tests: `AccountMismatchTests` and `RemoveLibraryTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `AssetLinkTests` in `sync/tests/test_asset_links.py`, `DecisionTests` in `sync/tests/test_mass_delete.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
 `sync/tests/test_server.py`, and `syncProtocolV2CapabilitiesComeFromTheSidecar`,
 `pauseSyncStopsCatalogSyncAndSurvivesRestart`, `pausedFocusOpensTheLibrariesButNeverSyncs`, `heldDeletionsAreAskedAboutUntilDecided` and `uploadsShowAtOnceWaitForUndoAndRetryFailures` in
 `tests/chitra_tests.cpp`, and `favoritePhotoAndVideoWriteAndRollback`, `otherAccountKeepsOrClearsTheLibrary`
@@ -63,7 +65,8 @@ uses the existing complete-download path when this flag is absent.
   medium, then original. Small quality is not selected automatically.
 - `close_video`: revokes the active endpoint and cancels pending resolution.
 - `video_stream_ready`: `source_id`, `asset_id`, `request_id`, `url`. The URL is
-  ephemeral token-protected HTTP on `127.0.0.1`; no Apple URL reaches the UI.
+  ephemeral token-protected HTTP on `127.0.0.1`; no Apple URL reaches the UI
+  (the one exception is [`asset_link`](#links-to-originals-v15)).
 - `video_stream_failed`: the same identity/request fields. The UI revokes the
   stream and requests the existing complete `video` download. A player error
   also takes this fallback. Replies from old requests are ignored.
@@ -107,6 +110,7 @@ file-based paths. There is no adaptive quality.
 | `libraries_open` | — | v9. Open the libraries again if the Personal library isn't open, without a sync: no `sync_progress`, no saved position, and the pause stays. While paused, window focus and `R` send it instead of `sync_start`, only when signed in with writes on and `canAlbums` off. Ignored while signed out or the session isn't usable, once the Personal library is open, and while a discovery (sign-in's, a sync's, a download's or a write's) is under way: that one's result stands for it. A refused session ends as a sync's would; any other failure waits for the next `libraries_open`, sync or write |
 | `fetch_assets` | `tier`: `thumb` \| `preview_source` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` \| `export` | Queue downloads (see the download queue in architecture.md §6). `high`: the user waits for it (the viewer, an export, thumbnails on screen). `normal`: background thumbnails and the viewer's read-ahead of its neighbours. A `normal` `display`/`original`/`video` fetch starts only while another viewer worker stays free; a `normal` `display` fetch is dropped while two are already waiting or running. `export` (v12): `chitra export`. Its `display`/`original` fetches wait behind the read-ahead and also leave a viewer worker free, but are never dropped; its thumbnails wait behind those on screen only |
 | `cancel_fetches` | `tier`, `asset_ids` | Drop queued downloads the UI no longer needs |
+| `asset_link` | `asset_id`, `request_id` (int) | v15. Look up iCloud's own download link to the original; see [Links to originals](#links-to-originals-v15). Replies with the `asset_link` event |
 | `set_favorite` | `source_id`: `icloud`, `asset_id`, `favorite` (bool) | v5. Favorite/unfavorite one photo or video; see write rules below |
 | `delete_asset` | `source_id`: `icloud`, `asset_id` | v7. Soft-delete one photo or video to iCloud Recently Deleted (`CPLAsset.isDeleted = 1`, never expunged) |
 | `deletions_apply` | `revision` (int) | v10. Follow the deletions the mass-delete guard holds. If it holds another set than `revision` by now, nothing is applied and `deletions_held` asks again. Changes only the catalog, so it works signed out; see [Held deletions](#held-deletions-v10) |
@@ -150,6 +154,23 @@ batches not sent yet are `not_confirmed` too. The next album sync shows which ar
 Other iCloud writes (hide, removing from albums)
 arrive in P2 as new commands, each gated by its capability below.
 
+### Links to originals (v15)
+
+`asset_link` answers with the signed link iCloud issues for a photo's or video's original
+(`resOriginalRes`: as taken, without edits), for a file too large to hand to an agent
+([architecture.md](architecture.md#mcp-server-434)). The sidecar advertises
+`asset_links: true` in its `hello` reply; the UI sends nothing when it is absent.
+
+- Every request is looked up in iCloud again. A link from an earlier lookup has less time
+  left, or none, so it is never an answer.
+- The link works without a session, for whoever has it. Its lifetime is iCloud's (15 minutes
+  observed) and can't be shortened. `expires` is read from the link's `e` parameter, which is
+  undocumented: it is left out unless it is a time within the next day.
+- Lookups run off the command thread, one at a time and in order. Every request gets one
+  answer. Shared Album items, unknown ids and a session that isn't usable are refused at once.
+  Requests still waiting when the session or the sidecar ends are answered with an `error`.
+- Neither end logs or stores the link.
+
 ## Events (`chitra-sync` → `chitra`)
 
 `preview_source` (v4) fetches the same JPEG thumbnail/poster as `thumb`, through
@@ -165,7 +186,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 
 | Event | Fields | Meaning |
 |---|---|---|
-| `hello` | `id`, `protocol` (the sidecar's version), `ok` | Handshake reply |
+| `hello` | `id`, `protocol` (the sidecar's version), `ok`, `video_streaming`, `asset_links` (v15) (bools) | Handshake reply |
 | `libraries_failed` | — | v13. Opening the libraries ended without a Personal library that takes albums (offline, a timeout, or only the shared ones opened), while the session stays signed in. `canAlbums` is off and no longer about to turn on by itself; a later sync or `libraries_open` may still open them, and `capabilities` then says so |
 | `favorite_result` | `id`, `source_id`, `asset_id`, `favorite`, `ok` (bool), `code` on failure | v5. One terminal result for `set_favorite`; replies echo the request identity and desired state |
 | `delete_result` | `id`, `source_id`, `asset_id`, `ok` (bool), `code` on failure | v7. One terminal result for `delete_asset`; replies echo the request identity |
@@ -185,6 +206,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `asset_ready` | `source_id`, `asset_id`, `tier`, `cache_key`, `rel_path` | A download is in the cache at `rel_path` (relative to the cache root; the UI rejects paths that escape it) |
 | `asset_progress` | `asset_id`, `tier`, `received`, `total` | Byte progress of a large download, throttled |
 | `asset_failed` | `source_id`, `asset_id`, `tier`, `reason` | A download gave up; `reason` is redacted, user-readable text |
+| `asset_link` | `source_id`, `asset_id`, `request_id`, and either `url`, `size` (bytes) and, when known, `expires` (Unix seconds), or `error` (a short English reason) | v15. The one answer to an `asset_link` command |
 | `shutdown` | `id`, `ok` | Reply to `shutdown` |
 | `error` | `id` (optional), `code`, `message`, `reason` (optional) | `code` is one of `auth`, `network`, `protocol` (unparseable line), `unknown_cmd`, `schema_error`, `schema_too_new`, `schema_migration_failed`, `clear_library` (v6). Schema errors are sent before the sidecar exits with status 3. `message` is redacted. When `reason` is one of `account_locked`, `security_keys_unsupported`, `photos_not_enabled`, `icloud_unreachable`, `invalid_credentials`, `legacy_2sa_unsupported`, `invalid_2fa_code` or `remove_library` (v11), the UI translates it locally and falls back to `message` otherwise |
 

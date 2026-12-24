@@ -144,6 +144,11 @@ class RedactTests(unittest.TestCase):
         self.assertIn("https://example.com/api?<redacted>", scrubbed)
         self.assertIn("a***@example.com", scrubbed)
 
+    def test_redact_text_strips_the_signed_path_on_the_china_host_too(self) -> None:
+        scrubbed = redact_text("failed: https://cvws.icloud-content.com.cn/B/SIGNEDPATH/IMG.MOV?e=123&sig=abc x")
+        self.assertNotIn("SIGNEDPATH", scrubbed)
+        self.assertIn("https://cvws.icloud-content.com.cn/<redacted> x", scrubbed)
+
     def test_redact_text_scrubs_json_bearer_cookies_and_underscore_keys(self) -> None:
         raw = (
             '{"session_token": "SECRET_SESS", "x_apple_auth": "SECRET_X", "dsid": 987654321}\n'

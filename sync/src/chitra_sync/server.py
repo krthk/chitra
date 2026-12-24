@@ -22,7 +22,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, TextIO
-from urllib.parse import urlencode, urljoin, urlparse
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 
 import requests
 from pyicloud import PyiCloudService
@@ -105,7 +105,8 @@ SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 14
+PROTOCOL_VERSION = 15
+LINK_NO_SESSION = "offline or signed out of iCloud"  # why an asset_link has none
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 ALBUM_ADD_MAX = 500  # photos one album_add takes; the UI never proposes more
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
@@ -377,6 +378,30 @@ def _extract_record_download_url(record: Any, field_name: str) -> str | None:
         return None
     url_str = str(url)
     return url_str if _is_safe_asset_url(url_str) else None
+
+
+def _link_expiry(url: str) -> int | None:
+    """When a signed link ends (Unix seconds), from its `e` parameter; None if it doesn't say.
+
+    The parameter is Apple's and undocumented, so anything but a time within a day is ignored.
+    """
+    value = parse_qs(urlparse(url).query).get("e", [""])[0]
+    if not (value.isascii() and value.isdigit() and len(value) <= 12):
+        return None
+    now = time.time()
+    return int(value) if now <= int(value) <= now + 86400 else None
+
+
+def _original_link(asset: Any) -> dict[str, Any] | None:
+    """The url, size and (if known) expires of the asset's original; None when iCloud lists none."""
+    record = getattr(asset, "master_record", None)
+    url = _extract_record_download_url(record, "resOriginalRes")
+    file = _field_val(record, "resOriginalRes", None)
+    size = file.get("size") if isinstance(file, dict) else getattr(file, "size", None)
+    if url is None or not isinstance(size, int):
+        return None
+    expires = _link_expiry(url)
+    return {"url": url, "size": size, **({} if expires is None else {"expires": expires})}
 
 
 def _valid_lat_lon(lat: Any, lon: Any) -> tuple[float, float] | None:
@@ -1065,6 +1090,10 @@ class SyncServer:
         self._video_stream: Any = None
         self._video_pending: tuple[str, Any, int] | None = None
         self._video_resolver: threading.Thread | None = None
+        # asset_link requests not answered yet, the one being looked up first.
+        self._link_lock = threading.Lock()
+        self._link_requests: collections.deque[dict[str, Any]] = collections.deque()
+        self._link_worker: threading.Thread | None = None
         # The UI's `icloud.writes` switch, sent with `hello`. Off until the UI turns it on.
         self._icloud_writes = previous._icloud_writes if previous else False
         self._favorite_lock = threading.Lock()
@@ -1373,6 +1402,7 @@ class SyncServer:
 
     def shutdown(self) -> None:
         self._stop_event.set()  # wakes every idle wait
+        self._fail_links()
         self._close_video()
         if self._sync_thread and self._sync_thread.is_alive():
             self._sync_thread.join(timeout=2.0)
@@ -1399,7 +1429,7 @@ class SyncServer:
             # A v1 UI sends no icloud_writes, so writes stay off for it.
             self._icloud_writes = msg.get("icloud_writes") is True
             self._emit({"event": "hello", "id": req_id, "protocol": PROTOCOL_VERSION, "ok": True,
-                        "video_streaming": True})
+                        "video_streaming": True, "asset_links": True})
             self._emit_capabilities()
             self._uploader.announce()
             self._uploader.kick()
@@ -1430,6 +1460,9 @@ class SyncServer:
             return
         if cmd == "close_video":
             self._close_video()
+            return
+        if cmd == "asset_link":
+            self._queue_link(msg)
             return
         if cmd == "auth_resume":
             if self._removal_marker.exists():  # a removal that failed: the saved sign-in is to go too
@@ -1512,6 +1545,60 @@ class SyncServer:
             return
 
         self._emit({"event": "error", "id": req_id, "code": "unknown_cmd", "message": f"Unknown command: {cmd}"})
+
+    def _queue_link(self, msg: dict[str, Any]) -> None:
+        """asset_link: every request gets exactly one answer. The link itself is never logged."""
+        asset_id = str(msg.get("asset_id") or "")
+        info = self.db.lookup_asset_zone(asset_id)
+        source_id = str((info or {}).get("source_id") or "icloud")
+        request = {"event": "asset_link", "source_id": source_id, "asset_id": asset_id,
+                   "request_id": msg.get("request_id")}
+        if info is None:
+            self._emit({**request, "error": "no such photo"})
+        elif source_id == "icloud_shared":
+            self._emit({**request, "error": "not available for Shared Albums"})
+        elif self._stop_event.is_set() or not self._auth_ready.is_set():
+            self._emit({**request, "error": LINK_NO_SESSION})
+        else:
+            with self._link_lock:
+                self._link_requests.append(request)
+                if self._link_worker is None:
+                    self._link_worker = threading.Thread(target=self._answer_links, daemon=True, name="chitra-links")
+                    self._link_worker.start()
+
+    def _answer_links(self) -> None:
+        while True:
+            with self._link_lock:
+                if not self._link_requests:
+                    self._link_worker = None
+                    return
+                request = self._link_requests[0]
+            answer = self._look_up_link(request["asset_id"])
+            with self._link_lock:
+                if self._link_requests and self._link_requests[0] is request:  # else _fail_links answered it
+                    self._link_requests.popleft()
+                    self._emit({**request, **answer})
+
+    def _look_up_link(self, asset_id: str) -> dict[str, Any]:
+        if self._stop_event.is_set() or not self._auth_ready.is_set():
+            return {"error": LINK_NO_SESSION}
+        session = self._current_session()
+        try:
+            # Always asked again: a cached link has less time left, or none.
+            found = self._lookup_live_asset(asset_id, force_refresh=True)
+            if found is None:
+                return {"error": "iCloud could not be asked for it"}
+            return _original_link(found[1]) or {"error": "iCloud lists no original for it"}
+        except Exception as exc:
+            self._report_refused(session, exc)
+            self._log(f"Link lookup failed ({asset_id}): {type(exc).__name__}")  # its text could quote a link
+            return {"error": LINK_NO_SESSION if _is_refusal(exc) else "iCloud could not be asked for it"}
+
+    def _fail_links(self) -> None:
+        """The session or the sidecar ends: answer whoever still waits for a link."""
+        with self._link_lock:
+            while self._link_requests:
+                self._emit({**self._link_requests.popleft(), "error": LINK_NO_SESSION})
 
     def _close_video(self) -> None:
         with self._video_lock:
@@ -1668,6 +1755,7 @@ class SyncServer:
 
     def _retire(self) -> None:
         """Make everything this instance still does harmless, without waiting for requests."""
+        self._fail_links()  # while it can still answer
         with self._out_lock:
             self._retired = True
         # The catalog goes first. A sync whose requests start failing would otherwise store

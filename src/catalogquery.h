@@ -99,6 +99,7 @@ struct CachedFile {
     QString path; // empty: none of the tiers asked for is cached
     CacheTier tier = CacheTier::Thumb;
     bool hasOriginal = false; // iCloud listed the original file itself
+    bool isVideo = false;
 };
 
 class Catalog {
