@@ -15,6 +15,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QSet>
 #include <QStandardPaths>
 #include <QStringDecoder>
 #include <QUrl>
@@ -31,6 +32,7 @@
 #include "backend.h"
 #include "catalogquery.h"
 #include "clicatalog.h"
+#include "dragout.h"
 
 namespace cli {
 
@@ -204,6 +206,7 @@ QString mimeType(const QString &name) {
         {"jxl", "image/jxl"},         {"bmp", "image/bmp"},   {"jp2", "image/jp2"},
         {"psd", "image/vnd.adobe.photoshop"},
         {"mov", "video/quicktime"},   {"mp4", "video/mp4"},   {"m4v", "video/mp4"},
+        {"mkv", "video/x-matroska"},  {"webm", "video/webm"},
     };
     const QString suffix = QFileInfo(name).suffix().toLower();
     for (const auto &[known, type] : kTypes) {
@@ -263,6 +266,7 @@ QJsonObject getFiles(const QJsonObject &arguments) {
 
     const bool small = *tier == chitra::CacheTier::Thumb || *tier == chitra::CacheTier::Preview;
     QJsonArray files, missing, tooLarge, notFound, blocks;
+    QSet<QString> names; // a client saves each file under its name: no two alike in one result
     const auto found = [&](const chitra::query::CachedFile &file) {
         const qint64 bytes = QFileInfo(file.path).size();
         if (bytes > kMaxReadBytes) {
@@ -271,7 +275,8 @@ QJsonObject getFiles(const QJsonObject &arguments) {
                                     {QStringLiteral("bytes"), bytes}};
             return;
         }
-        const QString name = exportName(file), type = mimeType(name), uri = assetUri(file.id, size, name);
+        const QString name = chitra::dragout::uniqueName(exportName(file), names);
+        const QString type = mimeType(name), uri = assetUri(file.id, size, name);
         blocks << QJsonObject{{QStringLiteral("type"), QStringLiteral("resource_link")},
                               {QStringLiteral("uri"), uri},
                               {QStringLiteral("name"), name},

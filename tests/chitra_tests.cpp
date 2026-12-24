@@ -2695,7 +2695,13 @@ private slots:
             QCOMPARE(content.size(), 2);
             QCOMPARE(content.at(1).toObject().value("type").toString(), QString("resource_link"));
         }
-        QJsonArray content = get(many, "thumb").value("content").toArray();
+        const QJsonObject all = get(many, "thumb");
+        // They share a name and a capture time: each still gets a name of its own.
+        QSet<QString> names;
+        for (const QJsonValue &file : McpClient::data(all).value("files").toArray())
+            names << file.toObject().value("name").toString();
+        QCOMPARE(names.size(), 22);
+        QJsonArray content = all.value("content").toArray();
         content.removeFirst();
         QStringList types;
         for (const QJsonValue &block : std::as_const(content))
