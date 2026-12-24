@@ -195,6 +195,10 @@ Item {
                 visible: !backend.demoMode && !status.needsAttention && (status.coreState === "unreachable" || backend.syncPaused || status.offersPause)
                 // Hidden items keep the keyboard focus, so hand it to the neighbour that stays.
                 onVisibleChanged: if (!visible && activeFocus && statusButton.visible) statusButton.forceActiveFocus(Qt.TabFocusReason)
+                // A long translation is cut off rather than pushing the cloud out of the sidebar.
+                Layout.fillWidth: true
+                Layout.minimumWidth: 32
+                Layout.maximumWidth: Layout.preferredWidth
                 Layout.preferredWidth: status.offersPause ? 32 : implicitWidth
                 text: status.coreState === "unreachable" ? qsTr("Retry") : backend.syncPaused ? qsTr("Resume") : ""
                 Accessible.name: status.coreState === "unreachable" ? qsTr("Retry iCloud connection") : backend.syncPaused ? qsTr("Resume library updates") : qsTr("Pause library updates")
