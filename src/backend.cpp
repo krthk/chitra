@@ -859,6 +859,13 @@ void Backend::attachSource(ICloudSource *source) {
                 }
             });
 
+    connect(source, &ICloudSource::backgroundProgress, this, [this](const QString &phase, int done, int total) {
+        m_backgroundPhase = phase;
+        m_backgroundDone = done;
+        m_backgroundTotal = total;
+        emit backgroundChanged();
+    });
+
     connect(source, &ICloudSource::authRequired, this, [this](const QString &state, const QString &hint) {
         const bool stateChanged = (m_authState != state);
         if (stateChanged && state == QLatin1String("clearing_library"))

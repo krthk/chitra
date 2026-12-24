@@ -173,6 +173,7 @@ class SignOutTests(AccountTestCase):
         self.send("sign_out")
         self.assertIsNot(self.srv, old)
         self.assertEqual(self.events("sync_progress")[-1]["phase"], "idle")
+        self.assertEqual(self.events("background_progress")[-1]["phase"], "")
         zone.fault_hook = zone.download_hook = None
         self.send("auth_login", apple_id=ALICE, password="pw")
         self.wait(lambda: self.auth_states()[-1] == "authenticated", "the second sign-in")

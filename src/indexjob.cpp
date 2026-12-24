@@ -234,7 +234,7 @@ bool IndexJob::start() {
     emit logged(QStringLiteral("Looking at photos: chitra %1").arg(command.arguments.mid(m_command.size() - 1).join(QLatin1Char(' '))));
     // uv says nothing about what it downloads.
     setStatus(m_plan.value(QStringLiteral("gpu")).toString() == QLatin1String("unknown")
-                  ? tr("Downloading what search needs…") : tr("Getting ready…"));
+                  ? tr("Downloading what search needs…") : tr("Getting search ready…"));
     m_process->start();
     emit runningChanged();
     return true;
@@ -280,10 +280,10 @@ void IndexJob::show(const QJsonObject &event) {
         setStatus(tr("Downloading what the graphics card needs (%1)…").arg(sized(indexworker::kGpuRuntimeBytes)));
     } else if (kind == QLatin1String("start") || kind == QLatin1String("progress")) {
         const QString stage = event.value(QStringLiteral("stage")).toString();
-        const QString text = stage == QLatin1String("text")    ? tr("Reading the text in photos: %1 of %2")
-                             : stage == QLatin1String("faces") ? tr("Looking for faces: %1 of %2")
-                             : stage == QLatin1String("fetch") ? tr("Downloading from iCloud: %1 of %2")
-                                                               : tr("Looking at photos: %1 of %2");
+        const QString text = stage == QLatin1String("text")    ? tr("Getting search ready, reading text in photos: %1 of %2")
+                             : stage == QLatin1String("faces") ? tr("Getting search ready, looking for faces: %1 of %2")
+                             : stage == QLatin1String("fetch") ? tr("Downloading photos for search: %1 of %2")
+                                                               : tr("Getting search ready: %1 of %2");
         const double rate = event.value(QStringLiteral("rate")).toDouble();
         setStatus(text.arg(counted(event, "done"), counted(event, "total")),
                   rate > 0 ? (event.value(QStringLiteral("total")).toDouble() - event.value(QStringLiteral("done")).toDouble()) / rate

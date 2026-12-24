@@ -1396,13 +1396,19 @@ for line in sys.stdin:
     cmd = msg.get('cmd')
     def progress(phase=None):
         emit({'event': 'sync_progress', 'phase': phase or state['phase'], 'synced': state.get('synced', 125480), 'total': 300000})
+        if 'background' in state:
+            emit({'event': 'background_progress', **state['background']})
     if cmd == 'hello':
         emit({'event': 'hello', 'id': msg.get('id'), 'ok': True, 'protocol': 3})
     elif cmd == 'auth_resume':
         emit({'event': 'auth_state', 'state': state['auth'], 'apple_id': 'qa@example.com'})
         progress()
     elif cmd == 'sync_start':
+        for event in state.get('events', []):
+            emit(event)
         progress()
+        if state.get('dies'):
+            sys.exit(1)
     elif cmd == 'sync_stop' and not state.get('hold_stop', False):
         progress('idle')
     elif cmd == 'shutdown':
@@ -1413,10 +1419,14 @@ for line in sys.stdin:
     return file;
 }
 
-static bool syncStatusState(const QString &directory, const QString &auth, const QString &phase, bool holdStop = false, int synced = 125480) {
+static bool syncStatusState(const QString &directory, const QString &auth, const QString &phase, bool holdStop = false, int synced = 125480,
+                            const QJsonObject &more = {}) {
     // The child may read between any two UI events. Never expose a half-written fixture.
     QSaveFile file(QDir(directory).filePath("state.json"));
-    const QByteArray state = QJsonDocument(QJsonObject{{"auth", auth}, {"phase", phase}, {"hold_stop", holdStop}, {"synced", synced}}).toJson();
+    QJsonObject object{{"auth", auth}, {"phase", phase}, {"hold_stop", holdStop}, {"synced", synced}};
+    for (auto it = more.begin(); it != more.end(); ++it)
+        object.insert(it.key(), it.value());
+    const QByteArray state = QJsonDocument(object).toJson();
     return file.open(QIODevice::WriteOnly) && file.write(state) == state.size() && file.commit();
 }
 
@@ -1565,7 +1575,7 @@ for line in sys.stdin:
     with log.open('a') as out:
         out.write(cmd + (' remove' if msg.get('remove_library') else '') + '\n')
     if cmd == 'hello':
-        emit('hello', id=msg.get('id'), ok=True, protocol=13)
+        emit('hello', id=msg.get('id'), ok=True, protocol=14)
     elif cmd == 'auth_resume':
         auth('@STATE@', 'qa@example.com')
     elif cmd == 'sign_out' and msg.get('remove_library'):
@@ -17050,16 +17060,15 @@ for line in sys.stdin:
         QVERIFY(ui.backend->isIndexRunning());
         auto *state = named(ui.root, "searchStateIndexStatus");
         if (english)
-            QTRY_COMPARE_WITH_TIMEOUT(state->property("text").toString(), QString("Looking at photos: 300 of 648"), kWorkerMs);
+            QTRY_COMPARE_WITH_TIMEOUT(state->property("text").toString(), QString("Getting search ready: 300 of 648"), kWorkerMs);
         else
             QTRY_VERIFY_WITH_TIMEOUT(state->property("text").toString().contains("648") || state->property("text").toString().contains(QStringLiteral("٦٤٨")), kWorkerMs);
         QCOMPARE(worker.asked().last(), QString("index --json"));
         QVERIFY(!named(ui.root, "searchStateCopy")->isVisible()); // it would only say that this one runs
-        QVERIFY(named(ui.root, "syncIndexDot")->isVisible());
         auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
         click(ui.window, named(ui.root, "syncStatusButton"));
         QTRY_VERIFY_WITH_TIMEOUT(popup->property("opened").toBool(), kWorkerMs);
-        QCOMPARE(popup->findChild<QQuickItem *>("indexStatusLabel")->property("text"), state->property("text"));
+        QCOMPARE(popup->findChild<QQuickItem *>("indexStatusLabel")->property("text"), state->property("text")); // below "Can’t reach iCloud"
         QVERIFY(popup->findChild<QQuickItem *>("indexStopAction")->isVisible());
         if (english)
             QCOMPARE(popup->findChild<QQuickItem *>("indexTimeLabel")->property("text").toString(), QString("About 3 minutes left in this step"));
@@ -17074,11 +17083,120 @@ for line in sys.stdin:
         worker.holdBuild(false);
         QTRY_VERIFY_WITH_TIMEOUT(ui.visibleTile("icloud|2019-03-2"), kWorkerMs);
         QCOMPARE(ui.backend->totalCount(), 1);
-        QVERIFY(!named(ui.root, "syncIndexDot")->isVisible());
+        QCOMPARE(popup->findChild<QQuickItem *>("indexStatusLabel")->property("text").toString(), QString()); // it is over
         if (english)
             QCOMPARE(ui.backend->noticeMessage(), QString("Search is ready"));
         pressKey(ui.window, Qt::Key_Escape);
         QCOMPARE(ui.backend->activeView(), QString("all"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #483: the cloud and its menu say everything that goes on: what matters most first, the rest below it.
+    void cloudMenuSaysWhatGoesOn() {
+        QTemporaryDir script;
+        QVERIFY(syncStatusState(script.path(), "authenticated", "idle"));
+        UiHarness ui;
+        QVERIFY(ui.init("cloud-activity", "en", false, seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->authState(), QString("authenticated"), kWorkerMs);
+        auto *header = named(ui.root, "syncHeader");
+        auto *icon = named(ui.root, "syncStateIcon");
+        auto *button = named(ui.root, "syncStatusButton");
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        click(ui.window, button);
+        QTRY_VERIFY_WITH_TIMEOUT(popup->property("opened").toBool(), kWorkerMs);
+        auto *menu = popup->property("contentItem").value<QQuickItem *>();
+        // The state, whether the cloud turns, and the menu's lines from the top.
+        const auto shown = [&] {
+            QStringList out{header->property("coreState").toString(), icon->property("animate").toBool() ? "turns" : "still"};
+            for (const char *name : {"syncStatusLabel", "syncTimeLabel", "uploadStatusLabel", "indexStatusLabel", "indexTimeLabel", "backgroundStatusLabel"}) {
+                if (auto *label = named(menu, name); label->isVisible())
+                    out << label->property("text").toString();
+            }
+            return out;
+        };
+        const auto goOn = [&](const QString &auth, const QString &phase, const QJsonObject &background, bool dies = false) {
+            QJsonObject more{{"background", background}};
+            if (dies)
+                more.insert("dies", true);
+            return syncStatusState(script.path(), auth, phase, false, 0, more);
+        };
+        const QJsonObject people{{"phase", "people"}, {"done", 0}, {"total", 0}}, none{{"phase", ""}, {"done", 0}, {"total", 0}};
+        const auto details = [](int done) { return QJsonObject{{"phase", "details"}, {"done", done}, {"total", 60'000}}; };
+        const QString index = "Getting search ready: 12,000 of 67,000", time = "About 46 minutes left in this step";
+        using Lines = QStringList;
+        QCOMPARE(shown(), (Lines{"connected", "still", "iCloud connected"}));
+
+        // What the sidecar does after a sync. That isn't a sync: the next can start any time.
+        QVERIFY(goOn("authenticated", "idle", people));
+        ui.backend->refreshNow();
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", "Syncing people…"}), kWorkerMs);
+        QVERIFY(!ui.backend->syncBusy());
+        QVERIFY(named(menu, "syncRefreshAction")->isEnabled());
+        QVERIFY(goOn("authenticated", "idle", {{"phase", "media_types"}, {"done", 25}, {"total", 60'000}}));
+        ui.backend->refreshNow();
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", "Getting media types: 25 of 60,000"}), kWorkerMs);
+        for (const int done : {3'000, 3'025}) {
+            QVERIFY(goOn("authenticated", "idle", details(done)));
+            ui.backend->refreshNow();
+            QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", "Getting photo details: " + QLocale(QLocale::English).toString(done) + " of 60,000"}), kWorkerMs);
+        }
+
+        // Search being prepared comes before it, and a sync before both.
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.status({{"index", "missing"}, {"provider", "cpu"}});
+        worker.build({QJsonObject{{"event", "progress"}, {"stage", "images"}, {"done", 12'000}, {"total", 67'000}, {"rate", 20.0}}});
+        worker.holdBuild(true);
+        chitra::IndexJob *job = ui.backend->indexJob();
+        job->check("");
+        QTRY_VERIFY_WITH_TIMEOUT(job->plan().value("ready").toBool(), kWorkerMs);
+        QVERIFY(job->start());
+        const QString photos = "Getting photo details: 3,025 of 60,000";
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", index, time, photos}), kWorkerMs);
+        QVERIFY(named(menu, "indexStopAction")->isVisible());
+        settle(ui.window);
+        ui.snapshot("index");
+        // The same to a screen reader and in the tooltip.
+        QAccessibleInterface *spoken = QAccessible::queryAccessibleInterface(button);
+        QCOMPARE(spoken->text(QAccessible::Name), QString("iCloud status: Working in the background"));
+        QCOMPARE(spoken->text(QAccessible::Description), (Lines{index, time, photos, "Show account and sync details"}).join('\n'));
+        // Files that wait don't take the headline, nor come between the index and its time.
+        const auto upload = [&](const QString &state) {
+            return syncStatusState(script.path(), "authenticated", "idle", false, 0, {{"background", details(3'025)},
+                {"events", QJsonArray{QJsonObject{{"event", "upload_state"}, {"upload_id", 1}, {"state", state}}}}});
+        };
+        QVERIFY(upload("queued"));
+        ui.backend->refreshNow();
+        const QString waiting = "1 file waits until iCloud is connected"; // this sidecar offers no uploads
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", index, time, waiting, photos}), kWorkerMs);
+        QCOMPARE(spoken->text(QAccessible::Description), (Lines{index, time, waiting, photos, "Show account and sync details"}).join('\n'));
+        QVERIFY(upload("discarded"));
+        ui.backend->refreshNow();
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", index, time, photos}), kWorkerMs);
+        QVERIFY(goOn("authenticated", "albums", details(3'025)));
+        ui.backend->refreshNow();
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"syncing", "turns", "Syncing albums…", index, time, photos}), kWorkerMs);
+        settle(ui.window);
+        ui.snapshot("sync");
+
+        // Paused or without iCloud, that is what matters; search goes on by itself.
+        QVERIFY(goOn("authenticated", "idle", none));
+        ui.backend->toggleSyncPaused();
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"paused", "still", "Library updates paused", index, time}), kWorkerMs);
+        ui.backend->toggleSyncPaused();
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", index, time}), kWorkerMs);
+        QVERIFY(goOn("authenticated", "idle", people));
+        ui.backend->refreshNow();
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", index, time, "Syncing people…"}), kWorkerMs);
+        QVERIFY(goOn("authenticated", "albums", people, true)); // with the sidecar gone, nothing of it goes on
+        ui.backend->refreshNow();
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"unreachable", "still", "Can’t reach iCloud", index, time}), kWorkerMs);
+        QCOMPARE(ui.backend->backgroundPhase(), QString());
+        job->stop();
+        worker.holdBuild(false);
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"unreachable", "still", "Can’t reach iCloud"}), kWorkerMs);
+        QVERIFY(goOn("authenticated", "idle", none));
+        ui.backend->retryAuth();
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"connected", "still", "iCloud connected"}), kWorkerMs);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -17167,7 +17285,7 @@ for line in sys.stdin:
             return;
         }
         QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), kWorkerMs);
-        QTRY_COMPARE_WITH_TIMEOUT(named(ui.root, "peopleIndexStatus")->property("text").toString(), QString("Downloading from iCloud: 20 of 5,000"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(named(ui.root, "peopleIndexStatus")->property("text").toString(), QString("Downloading photos for search: 20 of 5,000"), kWorkerMs);
         QCOMPARE(worker.asked().last(), QString("index --json --fetch-thumbnails --fetch-limit 5000"));
         settle(ui.window);
         ui.snapshot("running");

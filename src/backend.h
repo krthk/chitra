@@ -158,6 +158,11 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(int syncTotal READ syncTotal NOTIFY syncChanged)
     Q_PROPERTY(bool syncBusy READ syncBusy NOTIFY syncChanged)
     Q_PROPERTY(bool syncPaused READ syncPaused NOTIFY syncChanged)
+    // What the sidecar still does once the library is up to date (#483): "media_types", "details", "people"
+    // or "". Not part of syncBusy: a sync can start meanwhile. backgroundTotal is 0 without a count.
+    Q_PROPERTY(QString backgroundPhase READ backgroundPhase NOTIFY backgroundChanged)
+    Q_PROPERTY(int backgroundDone READ backgroundDone NOTIFY backgroundChanged)
+    Q_PROPERTY(int backgroundTotal READ backgroundTotal NOTIFY backgroundChanged)
     // Deletions the mass-delete guard holds for the user to decide on; 0 once ignored (F2.14).
     Q_PROPERTY(int heldDeletions READ heldDeletions NOTIFY heldDeletionsChanged)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
@@ -365,6 +370,9 @@ public:
             || m_syncPhase == QLatin1String("scanning");
     }
     bool syncPaused() const { return m_syncPaused; }
+    QString backgroundPhase() const { return m_backgroundPhase; }
+    int backgroundDone() const { return m_backgroundDone; }
+    int backgroundTotal() const { return m_backgroundTotal; }
     int heldDeletions() const { return m_heldDeletionsIgnored ? 0 : m_heldDeletions; }
     QString appVersion() const;
     QString errorMessage() const { return m_errorMessage; }
@@ -576,6 +584,7 @@ signals:
     void catalogUpdated();
     void peopleOpeningChanged();
     void indexRunningChanged();
+    void backgroundChanged();
     void newPhotosChanged();
     void viewerChanged();
     void viewerMediaChanged();
@@ -938,6 +947,9 @@ private:
     // Cache bytes the running Sign Out and Remove frees, for its closing notice; -1 without one.
     qint64 m_removingBytes = -1;
     QString m_syncPhase = QStringLiteral("idle");
+    QString m_backgroundPhase;
+    int m_backgroundDone = 0;
+    int m_backgroundTotal = 0;
     int m_syncSynced = 0;
     int m_syncTotal = 0;
     bool m_syncPaused = false;
