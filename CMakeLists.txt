@@ -196,6 +196,11 @@ set_tests_properties(chitra_ui_tests_hidpi PROPERTIES
   ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=2"
   LABELS "hidpi")
 
+# The dispatcher itself, on two small classes of its own.
+add_executable(chitra_test_runner_tests tests/test_runner_tests.cpp tests/test_runner.cpp tests/test_runner.h)
+target_link_libraries(chitra_test_runner_tests PRIVATE Qt6::Test)
+chitra_qt_test(chitra_test_runner_tests)
+
 # Single instance (F0.5): real second processes on a private session bus.
 add_executable(chitra_single_instance_tests tests/single_instance_tests.cpp)
 target_link_libraries(chitra_single_instance_tests PRIVATE chitra_core Qt6::Test)

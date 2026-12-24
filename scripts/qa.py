@@ -48,6 +48,7 @@ def domain_reports(root: Path) -> set[str]:
 REQUIRED_QT_REPORTS = frozenset(domain_reports(Path(__file__).resolve().parents[1])) | frozenset({
     "chitra_migration_tests.xml",
     "chitra_single_instance_tests.xml",
+    "chitra_test_runner_tests.xml",
     "chitra_bench_tests.xml",
 })
 
