@@ -17143,6 +17143,8 @@ for line in sys.stdin:
         QVERIFY(ui.visibleTile("icloud|2026-12-0")); // the photos stay in view, and the keyboard stays theirs
         for (const char *name : {"indexNoticeText", "indexNoticeStop", "indexNoticePreferences", "indexNoticeDismiss"}) {
             auto *item = named(ui.root, name);
+            if (!item->isVisible() && window.width() < 800 && QByteArray(name) == "indexNoticePreferences")
+                continue; // gives way first
             QVERIFY2(item->isVisible() && !item->hasActiveFocus()
                          && ui.root->boundingRect().contains(item->mapRectToItem(ui.root, item->boundingRect())), name);
         }
@@ -17156,7 +17158,11 @@ for line in sys.stdin:
                 pressKey(ui.window, Qt::Key_Tab);
             return named(ui.root, name)->hasActiveFocus();
         };
-        // Its settings, and then it goes away for good.
+        // Its settings, and then it goes away for good. A narrow window has no room for the button.
+        if (!named(ui.root, "indexNoticePreferences")->isVisible()) {
+            ui.window->resize(1600, window.height());
+            QTRY_VERIFY(named(ui.root, "indexNoticePreferences")->isVisible());
+        }
         QVERIFY(focusOn("indexNoticePreferences"));
         pressKey(ui.window, Qt::Key_Return);
         auto *preferences = ui.window->findChild<QObject *>("preferencesDialog");
@@ -17279,6 +17285,116 @@ for line in sys.stdin:
             const int lines = named(ui.root, "indexNoticeText")->property("lineCount").toInt();
             QVERIFY2(lines == 1 || (lines == 2 && language != "en"), qPrintable(QString("%1: %2 lines").arg(language).arg(lines)));
         }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The notice is one row at the default window size, Info panel or not (#531). Narrower, or in a
+    // longer language, Preferences… goes before the text wraps.
+    void searchNoticeStaysOnOneRow() {
+        std::unique_ptr<SearchWorker> worker;
+        QTemporaryDir sidecar;
+        UiHarness ui;
+        ui.autoIndex = true;
+        QVERIFY(ui.init("auto-index-row", "en", true, [&](const QString &dataDir, const QString &rootDir) {
+            worker = std::make_unique<SearchWorker>(dataDir);
+            worker->removeIndex();
+            worker->status({{"index", "missing"}, {"missing_bytes", QJsonObject{{"model", 1'100'000'000}}}, {"provider", "cpu"}});
+            worker->build({});
+            worker->holdBuild(true);
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "INSERT OR IGNORE INTO cache_entries (cache_key, tier, rel_path) VALUES ('t', 'thumb', 'thumbs/t');");
+        }, recordingSidecar(sidecar.path()), true));
+        const auto item = [&](const char *name) { return named(ui.root, name); };
+        const auto shown = [&](const char *name) { return item(name) && item(name)->isVisible(); };
+        const auto resize = [&](int width) {
+            ui.window->resize(width, 800);
+            QTRY_COMPARE(ui.root->size().toSize(), QSize(width, 800));
+            settle(ui.window);
+        };
+        const auto rect = [&](const char *name) { return item(name)->mapRectToItem(ui.root, item(name)->boundingRect()); };
+        const auto lines = [&] { return item("indexNoticeText")->property("lineCount").toInt(); };
+        const auto oneRow = [&] { return item("indexNotice")->height() == item("indexNoticeStop")->height() + 16; };
+        const auto stacked = [&] { return rect("indexNoticeStop").top() >= rect("indexNoticeText").bottom(); };
+        // Nothing of the notice overlaps, leaves it or is cut off.
+        const auto intact = [&] {
+            const QRectF notice = rect("indexNotice");
+            QList<QRectF> parts;
+            for (const char *name : {"indexNoticeText", "indexNoticeStop", "indexNoticePreferences", "indexNoticeDismiss"}) {
+                if (!shown(name))
+                    continue;
+                const QRectF part = rect(name);
+                if (!notice.contains(part) || std::any_of(parts.cbegin(), parts.cend(), [&](const QRectF &other) { return other.intersects(part); }))
+                    return false;
+                parts.append(part);
+            }
+            auto *text = item("indexNoticeText");
+            return text->property("contentWidth").toReal() <= text->width() && text->property("contentHeight").toReal() <= text->height();
+        };
+
+        QTRY_VERIFY_WITH_TIMEOUT(shown("indexNoticeText"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(item("indexNoticeText")->property("text").toString(),
+                                  QString("Getting search ready on this computer. Downloads up to 1.1 GB to start."), kWorkerMs);
+        for (const bool info : {false, true}) {
+            if (info) {
+                click(ui.window, ui.visibleTile("icloud|2026-12-0"));
+                QTest::keyClick(ui.window, Qt::Key_I);
+                QTRY_VERIFY(shown("infoPanel"));
+            }
+            resize(1280);
+            qInfo() << "1280, info" << info << "notice" << item("indexNotice")->width() << "preferences" << shown("indexNoticePreferences");
+            QVERIFY2(oneRow() && lines() == 1, info ? "info open" : "info closed");
+            QVERIFY(shown("indexNoticeStop") && shown("indexNoticeDismiss") && intact());
+            QCOMPARE(item("indexNoticeDismiss")->width(), item("indexNoticeDismiss")->height());
+            QCOMPARE(item("indexNoticeDismiss")->height(), item("indexNoticeStop")->height());
+        }
+        ui.snapshot("notice-info");
+        resize(1100);
+        qInfo() << "1100 notice" << item("indexNotice")->width() << "preferences" << shown("indexNoticePreferences");
+        QVERIFY(oneRow() && lines() == 1 && intact());
+
+        // Every language: the text only wraps once Preferences… is gone or there is a row of buttons below.
+        const QStringList catalogs = QDir(":/i18n").entryList({"*.json"});
+        QVERIFY(catalogs.size() > 10);
+        for (const QString &catalog : catalogs) {
+            const QString language = QFileInfo(catalog).completeBaseName();
+            QVERIFY(writeFile(ui.dir.filePath("language"), language.toUtf8()));
+            QTRY_COMPARE_WITH_TIMEOUT(ui.translator->language(), language, kWorkerMs);
+            for (const int width : {1280, 1100, 900}) {
+                resize(width);
+                const QString where = QString("%1 at %2").arg(language).arg(width);
+                QVERIFY2(intact() && shown("indexNoticeStop") && shown("indexNoticeDismiss"), qPrintable(where));
+                QVERIFY2(!shown("indexNoticePreferences") || lines() == 1 || stacked(), qPrintable(where));
+            }
+        }
+        QVERIFY(writeFile(ui.dir.filePath("language"), "en"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.translator->language(), QString("en"), kWorkerMs);
+
+        // A Preferences… button that goes hands the keyboard to Stop.
+        resize(1600);
+        QVERIFY(shown("indexNoticePreferences"));
+        for (int i = 0; i < 40 && !item("indexNoticePreferences")->hasActiveFocus(); ++i)
+            pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(item("indexNoticePreferences")->hasActiveFocus());
+        for (int width = 1550; width >= 900 && shown("indexNoticePreferences"); width -= 50)
+            resize(width);
+        QVERIFY(!shown("indexNoticePreferences"));
+        QTRY_VERIFY(item("indexNoticeStop")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(item("indexNoticeDismiss")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Backtab);
+        QVERIFY(item("indexNoticeStop")->hasActiveFocus());
+
+        // Narrow: both still take the pointer.
+        resize(900);
+        QVERIFY(intact());
+        for (const char *name : {"indexNoticeStop", "indexNoticeDismiss"}) {
+            // Held, and let go elsewhere: the pointer reaches it, and nothing happens yet.
+            QTest::mousePress(ui.window, Qt::LeftButton, {}, rect(name).center().toPoint());
+            QVERIFY2(item(name)->property("down").toBool(), name);
+            QTest::mouseRelease(ui.window, Qt::LeftButton, {}, rect("indexNoticeText").center().toPoint());
+        }
+        click(ui.window, item("indexNoticeDismiss"));
+        QTRY_VERIFY(!shown("indexNoticeText"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
