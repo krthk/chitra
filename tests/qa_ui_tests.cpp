@@ -2726,6 +2726,34 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #535: "photos" only where there can be no video.
+    void headerCountsItemsWhereVideosCanBe() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("header-count", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET media_kinds = "
+                                            + QByteArray::number(chitra::MediaVideo)
+                                            + " WHERE asset_id IN ('2019-03-0', '2019-03-1');"
+                                              "UPDATE assets SET media_kinds = "
+                                            + QByteArray::number(chitra::MediaPanorama)
+                                            + " WHERE asset_id = '2020-01-0';");
+        }));
+        const auto header = [&] { return named(ui.root, "photoCountLabel")->property("text").toString(); };
+        QTRY_COMPARE(header(), QString("648 items"));
+        QTRY_VERIFY(named(ui.root, "mediaType_videos")->isVisible());
+        click(ui.window, named(ui.root, "mediaType_videos"));
+        QCOMPARE(ui.backend->activeView(), QString("videos"));
+        QTRY_COMPARE(header(), QString("2 items"));
+        ui.snapshot("videos");
+        click(ui.window, named(ui.root, "mediaType_panoramas"));
+        QTRY_COMPARE(header(), QString("1 photo"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void focusedSidebarRowScrollsIntoView() {
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
@@ -16248,7 +16276,7 @@ for line in sys.stdin:
             x = tile->mapToScene(QPointF()).x();
         }
         QVERIFY(!rail->isVisible());
-        QCOMPARE(count->property("text").toString(), QString("3 photos"));
+        QCOMPARE(count->property("text").toString(), QString("3 items"));
         QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Search"));
         // Nothing to switch between, and nothing moves for it.
         auto *switcher = named(ui.root, "granularitySwitcher");
@@ -16300,7 +16328,7 @@ for line in sys.stdin:
         QCOMPARE(ui.backend->totalCount(), 2);
         QCOMPARE(ui.backend->rowModel()->compositeKeyAt(0), QString("icloud|2019-03-2"));
         QCOMPARE(ui.backend->rowModel()->compositeKeyAt(1), QString("icloud|2026-12-0"));
-        QCOMPARE(named(ui.root, "photoCountLabel")->property("text").toString(), QString("2 photos"));
+        QCOMPARE(named(ui.root, "photoCountLabel")->property("text").toString(), QString("2 items"));
 
         worker.find(found, {0.08, 0.05, 0.01});
         pressChar(ui.window, '/');

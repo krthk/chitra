@@ -2461,13 +2461,17 @@ ApplicationWindow {
                                 Label {
                                     id: photoCountLabel
                                     objectName: "photoCountLabel"
+                                    // These media types hold no videos; all other views can.
+                                    readonly property bool photosOnly: ["live", "portrait", "panoramas", "bursts", "screenshots", "animated"].includes(backend.activeView)
                                     visible: !win.inPeople && (!win.inSearch || (backend.search.problem === "" && !backend.search.outdated))
                                     text: {
                                         const _lang = translator.language
                                         // More photos scored as matches than are shown: say that these are the best.
-                                        return win.inSearch && backend.search.capped
-                                            ? qsTr("Best %Ln matches", "", backend.totalCount)
-                                            : qsTr("%Ln photos", "", backend.totalCount)
+                                        if (win.inSearch && backend.search.capped)
+                                            return qsTr("Best %Ln matches", "", backend.totalCount)
+                                        return photosOnly
+                                            ? qsTr("%Ln photos", "", backend.totalCount)
+                                            : qsTr("%Ln items", "", backend.totalCount)
                                     }
                                     font.pixelSize: 13
                                     color: theme.colors.muted || theme.foreground
