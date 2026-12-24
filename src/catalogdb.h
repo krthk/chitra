@@ -144,9 +144,8 @@ public:
     // Whether any photo still has this thumbnail. Reads the whole table: for rare checks only.
     bool thumbnailInUse(const QString &cacheKey) const;
     // An older use never replaces a newer one: two threads may be writing noted uses.
-    // waitMs: how long to wait for chitra-sync's write lock. Only a connection of its own may wait:
-    // the shared one would hold up every read behind it.
-    bool touchCacheEntry(const QString &cacheKey, CacheTier tier, qint64 nowEpochMs, int waitMs = 0);
+    // waitMs: how long to wait for chitra-sync's write lock.
+    bool touchCacheEntry(const QString &cacheKey, CacheTier tier, qint64 nowEpochMs, int waitMs);
     qint64 tierTotalBytes(CacheTier tier) const;
     qint64 tierTotalBytes(const QVector<CacheTier> &tiers) const;
     // Longest wait for the write lock before an eviction pass gives up (it is retried).

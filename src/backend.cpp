@@ -179,6 +179,7 @@ void Backend::initialize(bool autoStartICloud) {
     m_ioPool.setMaxThreadCount(2);
     if (m_opts.onIoPool)
         m_opts.onIoPool(&m_ioPool);
+    m_cache.setUseWriteScheduler([this] { m_ioPool.start([this] { m_cache.writeUses(); }); }); // ~Backend waits for it
     // Viewport lookups never queue behind exports or cache eviction on m_ioPool; the thread
     // starts on first use and exits when idle.
     m_viewportPool.setMaxThreadCount(1);
@@ -3122,25 +3123,17 @@ void Backend::endSlideshow() {
     emit slideshowChanged();
 }
 
-QString Backend::cachedForUse(const QString &cacheKey, CacheTier tier) {
-    bool writeDue = false;
-    const QString path = m_cache.lookupForUse(cacheKey, tier, &writeDue);
-    if (writeDue)
-        m_ioPool.start([cache = &m_cache] { cache->writeUses(); }); // ~Backend waits for m_ioPool
-    return path;
-}
-
 QString Backend::resolveVideoFile(const LightAsset &asset) {
     if (asset.sourceId == QLatin1String("upload")) // still waiting to upload: play the file itself
         return m_uploads->pathForAsset(asset.assetId);
-    if (const QString cached = cachedForUse(asset.compositeKey(), CacheTier::Video); !cached.isEmpty())
+    if (const QString cached = m_cache.lookupPath(asset.compositeKey(), CacheTier::Video); !cached.isEmpty())
         return cached;
     if (asset.isVideo()) {
         if (!asset.originalChecksum.isEmpty()) {
-            if (const QString orig = cachedForUse(asset.originalChecksum, CacheTier::Original); !orig.isEmpty())
+            if (const QString orig = m_cache.lookupPath(asset.originalChecksum, CacheTier::Original); !orig.isEmpty())
                 return orig;
         }
-        if (const QString orig = cachedForUse(asset.compositeKey(), CacheTier::Original); !orig.isEmpty())
+        if (const QString orig = m_cache.lookupPath(asset.compositeKey(), CacheTier::Original); !orig.isEmpty())
             return orig;
     }
     return {};
@@ -3939,11 +3932,11 @@ void Backend::copyAssetToClipboard(int flatIndex) {
     }
 
     const QString displayKey = !a.editedChecksum.isEmpty() ? a.editedChecksum : a.compositeKey();
-    QString path = cachedForUse(displayKey, CacheTier::Display);
+    QString path = m_cache.lookupPath(displayKey, CacheTier::Display);
     if (path.isEmpty())
-        path = cachedForUse(a.compositeKey(), CacheTier::Display);
+        path = m_cache.lookupPath(a.compositeKey(), CacheTier::Display);
     if (path.isEmpty() && !a.originalChecksum.isEmpty())
-        path = cachedForUse(a.originalChecksum, CacheTier::Original);
+        path = m_cache.lookupPath(a.originalChecksum, CacheTier::Original);
 
     if (path.isEmpty()) {
         m_waitingClipboardKey = a.compositeKey();

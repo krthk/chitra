@@ -14918,7 +14918,7 @@ private slots:
             QVERIFY(db.open());
             QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
             QVector<chitra::LightAsset> assets;
-            for (const QString &id : {QString("photo"), QString("video"), QString("other")}) {
+            for (const QString &id : {QString("photo"), QString("video"), QString("other"), QString("shown")}) {
                 chitra::LightAsset a;
                 a.sourceId = "icloud";
                 a.assetId = id;
@@ -14934,6 +14934,7 @@ private slots:
             const QByteArray png = readFile(dir.filePath("photo.png"));
             QVERIFY(!cache.storeBytes("icloud|photo", chitra::CacheTier::Display, "png", png).isEmpty());
             QVERIFY(!cache.storeBytes("icloud|other", chitra::CacheTier::Display, "png", png).isEmpty());
+            QVERIFY(!cache.storeBytes("icloud|shown", chitra::CacheTier::Display, "png", png).isEmpty());
             QVERIFY(!cache.storeBytes("icloud|video", chitra::CacheTier::Video, "mp4", "clip").isEmpty());
         }
         QVERIFY(execSql(dbPath, "UPDATE cache_entries SET last_access_epoch_ms = CASE cache_key WHEN 'icloud|other' THEN 2 ELSE 1 END;"));
@@ -14953,17 +14954,20 @@ private slots:
         QThreadPool *pool = nullptr;
         opts.onIoPool = [&](QThreadPool *p) { pool = p; };
         chitra::Backend backend(opts, new FakeFilePicker);
-        QTRY_COMPARE(backend.totalCount(), 3);
+        QTRY_COMPARE(backend.totalCount(), 4);
         QVERIFY(pool->waitForDone(10000));
 
-        // Every statement this thread runs on the backend's connection that isn't a read.
+        // Every statement this thread runs on the backend's connection that isn't a read, and
+        // from any thread those that record a use: the image loader's reads would wait for them.
         struct Writes {
             QThread *gui = QThread::currentThread();
             QStringList sql;
+            std::atomic<int> uses{0};
         } writes;
         sqlite3 *shared = backend.database()->handle();
         sqlite3_trace_v2(shared, SQLITE_TRACE_STMT, [](unsigned, void *ctx, void *stmt, void *) {
             auto *w = static_cast<Writes *>(ctx);
+            w->uses += strstr(sqlite3_sql(static_cast<sqlite3_stmt *>(stmt)), "SET last_access_epoch_ms") != nullptr;
             if (QThread::currentThread() == w->gui && !sqlite3_stmt_readonly(static_cast<sqlite3_stmt *>(stmt)))
                 w->sql << QString::fromUtf8(sqlite3_sql(static_cast<sqlite3_stmt *>(stmt)));
             return 0;
@@ -14980,25 +14984,31 @@ private slots:
         backend.openViewer(1);
         QCOMPARE(readFile(QUrl(backend.viewerMediaUrl()).toLocalFile()), QByteArray("clip"));
         QTRY_COMPARE(backend.noticeMessage(), QString("Copied photo to clipboard")); // the right file, decoded
+        const std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+        const auto shown = requestImage(provider.get(), "display/icloud%7Cshown?r=0", QSize(64, 48));
+        QVERIFY(shown->errorString().isEmpty());
         QCOMPARE(writes.sql, QStringList());
         QCOMPARE(lastUse("photo"), 1);
         QCOMPARE(lastUse("video"), 1);
+        QCOMPARE(lastUse("shown"), 1);
 
         QCOMPARE(sqlite3_exec(sync, "COMMIT;", nullptr, nullptr, nullptr), SQLITE_OK);
         QTRY_VERIFY(lastUse("photo") > 2);
         QTRY_VERIFY(lastUse("video") > 2);
+        QTRY_VERIFY(lastUse("shown") > 2);
         QCOMPARE(lastUse("other"), 2);
+        QCOMPARE(writes.uses.load(), 0);
 
         // A use whose write gave up is written by the next eviction, before it chooses: the
         // catalog has the photo as the oldest. From then on it goes like any other.
         QVERIFY(pool->waitForDone(10000));
         QVERIFY(execSql(dbPath, "UPDATE cache_entries SET last_access_epoch_ms = 1 WHERE cache_key = 'icloud|photo';"));
         chitra::CacheManager *cache = backend.cacheManager();
-        bool writeDue = false;
-        const QString photo = cache->lookupForUse("icloud|photo", chitra::CacheTier::Display, &writeDue);
-        QVERIFY(writeDue);
+        cache->setUseWriteScheduler({}); // so that nothing else writes it
+        const QString photo = cache->lookupPath("icloud|photo", chitra::CacheTier::Display);
         cache->setOriginalsBudgetBytes(QFileInfo(photo).size());
-        QCOMPARE(cache->enforceOriginalsBudget(), 2);
+        QCOMPARE(cache->enforceOriginalsBudget(), 3);
         QVERIFY(QFile::exists(photo));
         QVERIFY(lastUse("photo") > 2);
         cache->setOriginalsBudgetBytes(0);
@@ -15015,9 +15025,9 @@ private slots:
         const QString first = cache.storeBytes("first", chitra::CacheTier::Display, "jpg", QByteArray(100, 'a'));
         const QString second = cache.storeBytes("second", chitra::CacheTier::Display, "jpg", QByteArray(100, 'b'));
         const qint64 later = QDateTime::currentMSecsSinceEpoch() + 60'000;
-        QVERIFY(db.touchCacheEntry("first", chitra::CacheTier::Display, later + 2));
-        QVERIFY(db.touchCacheEntry("second", chitra::CacheTier::Display, later + 1));
-        QVERIFY(db.touchCacheEntry("first", chitra::CacheTier::Display, later)); // written late
+        QVERIFY(db.touchCacheEntry("first", chitra::CacheTier::Display, later + 2, 0));
+        QVERIFY(db.touchCacheEntry("second", chitra::CacheTier::Display, later + 1, 0));
+        QVERIFY(db.touchCacheEntry("first", chitra::CacheTier::Display, later, 0)); // written late
         cache.setOriginalsBudgetBytes(100);
         QCOMPARE(cache.enforceOriginalsBudget(), 1);
         QVERIFY(QFile::exists(first));

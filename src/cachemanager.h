@@ -11,6 +11,7 @@
 #include <QString>
 
 #include <atomic>
+#include <functional>
 #include <optional>
 
 #include "types.h"
@@ -35,15 +36,14 @@ public:
     static QString shardedRelPath(CacheTier tier, const QString &cacheKey, const QString &ext);
 
     // Returns the absolute path if present on disk and recorded in cache_entries (or at the deterministic location).
-    // touchLru writes to the catalog: never on the GUI thread, which calls lookupForUse().
+    // touchLru notes a larger file as just used, on any thread: writeUses() records it, and until
+    // then eviction leaves the file alone.
     // `reader`: another connection to the same catalog to look in, not the shared one.
     QString lookupPath(const QString &cacheKey, CacheTier tier, bool touchLru = true,
                        const CatalogDb *reader = nullptr) const;
-    // Marks a larger cached file as just used; skipped while chitra-sync writes.
-    void touch(const QString &cacheKey, CacheTier tier) const;
-    // For the GUI thread: a lookup that only notes the use. When *writeDue is set, the caller
-    // has a pool thread run writeUses(). Until then eviction leaves the file alone.
-    QString lookupForUse(const QString &cacheKey, CacheTier tier, bool *writeDue);
+    // Called, on the thread that noted a use, when writeUses() should run on a pool thread. Set
+    // before other threads look files up; without it uses are recorded by the next eviction.
+    void setUseWriteScheduler(std::function<void()> schedule) { m_scheduleUseWrite = std::move(schedule); }
     // Records the noted uses, waiting for chitra-sync's write lock on a connection of its own.
     // A use that can't be written stays noted for the next call, or the next eviction.
     void writeUses(int waitMs = 5000);
@@ -112,9 +112,10 @@ private:
     CatalogDb *m_db = nullptr;
     QString m_cacheRoot;
     QString m_canonicalRoot; // empty when the root couldn't be made at startup
-    QMutex m_usesMutex;
-    QHash<QString, Use> m_uses; // by path under the cache root
-    bool m_usesWriteQueued = false;
+    std::function<void()> m_scheduleUseWrite;
+    mutable QMutex m_usesMutex;
+    mutable QHash<QString, Use> m_uses; // by path under the cache root
+    mutable bool m_usesWriteQueued = false;
     std::atomic<qint64> m_originalsBudgetBytes{kDefaultOriginalsBudgetBytes};
 };
 

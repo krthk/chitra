@@ -743,8 +743,6 @@ private:
     void attachSource(ICloudSource *source);
     ICloudSource *sourceForId(const QString &sourceId) const;
     QString resolveExportableFile(const LightAsset &asset) const;
-    // A cached file about to be used: counts as recently used without a write on this thread.
-    QString cachedForUse(const QString &cacheKey, CacheTier tier);
     QString resolveVideoFile(const LightAsset &asset);
     void prepareViewerMedia();
     void noteViewerPhoto(bool userStep = true);

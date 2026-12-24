@@ -416,12 +416,8 @@ QString ThumbImageProvider::resolveDiskPath(const LightAsset &asset, CacheTier t
         return {};
 
     for (const QString &key : CacheManager::lookupKeys(asset, tier)) {
-        if (const QString p = m_cache->lookupPath(key, tier, false, reader()); !p.isEmpty()) {
-            // On the shared connection, so behind the images: it may have to wait for its turn.
-            if (tier == CacheTier::Display || tier == CacheTier::Original)
-                m_pool.start([cache = m_cache, key, tier] { cache->touch(key, tier); }, -2);
+        if (const QString p = m_cache->lookupPath(key, tier, true, reader()); !p.isEmpty())
             return p;
-        }
     }
     if (tier == CacheTier::Display && !asset.isVideo())
         return resolveDiskPath(asset, CacheTier::Original);

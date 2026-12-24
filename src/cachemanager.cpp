@@ -120,25 +120,17 @@ QString CacheManager::lookupPath(const QString &cacheKey, CacheTier tier, bool t
     if (!m_db)
         return {};
     const QString abs = findUnder(reader ? *reader : *m_db, canonicalRoot(), cacheKey, tier);
-    if (!abs.isEmpty() && touchLru)
-        touch(cacheKey, tier);
-    return abs;
-}
-
-void CacheManager::touch(const QString &cacheKey, CacheTier tier) const {
-    if (m_db && tier != CacheTier::Thumb && tier != CacheTier::Preview && tier != CacheTier::PreviewSource)
-        m_db->touchCacheEntry(cacheKey, tier, QDateTime::currentMSecsSinceEpoch());
-}
-
-QString CacheManager::lookupForUse(const QString &cacheKey, CacheTier tier, bool *writeDue) {
-    const QString abs = lookupPath(cacheKey, tier, false);
-    if (abs.isEmpty())
-        return {};
-    const QString rel = QDir(canonicalRoot()).relativeFilePath(abs);
-    QMutexLocker lock(&m_usesMutex);
-    m_uses.insert(rel, {cacheKey, tier, QDateTime::currentMSecsSinceEpoch()});
-    if (!std::exchange(m_usesWriteQueued, true))
-        *writeDue = true;
+    if (abs.isEmpty() || !touchLru || tier == CacheTier::Thumb || tier == CacheTier::Preview
+        || tier == CacheTier::PreviewSource)
+        return abs;
+    {
+        QMutexLocker lock(&m_usesMutex);
+        m_uses.insert(QDir(canonicalRoot()).relativeFilePath(abs), {cacheKey, tier, QDateTime::currentMSecsSinceEpoch()});
+        if (std::exchange(m_usesWriteQueued, true))
+            return abs;
+    }
+    if (m_scheduleUseWrite)
+        m_scheduleUseWrite();
     return abs;
 }
 
