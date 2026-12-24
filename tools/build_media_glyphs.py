@@ -164,7 +164,11 @@ def control(kind):
         for x, y in points:
             circle(x, y, w / 2, n=12)
 
-    if kind == 'info':  # the "i" is heavier than the ring: a thin one reads as an eye
+    if kind == 'reset':  # back to the default: a turn anticlockwise with its head at the top
+        stroke(*[(8 + 5.5 * math.cos(math.radians(a)), 8.5 + 5.5 * math.sin(math.radians(a)))
+                 for a in range(-90, 181, 15)])
+        polygon([(4.4, 3), (8.6, 0.2), (8.6, 5.8)])
+    elif kind == 'info':  # the "i" is heavier than the ring: a thin one reads as an eye
         ring(8, 8, 7.4, 1.4)
         circle(8, 4.7, 1.3)
         stroke((8, 7.9), (8, 11.5), w=2.2)
@@ -264,17 +268,18 @@ CONTROLS = ['info', 'plus', 'close', 'check', 'chevron-down', 'chevron-right', '
 
 
 fb = FontBuilder(1024, isTTF=True)
-names = ['.notdef', 'photo', 'video'] + SIDEBAR + ['gear'] + CONTROLS + MENU
+names = ['.notdef', 'photo', 'video'] + SIDEBAR + ['gear'] + CONTROLS + MENU + ['reset']
 fb.setupGlyphOrder(names)
 # U+E000 photo, U+E001 video, then the sidebar's media types from U+E002 in SIDEBAR order,
 # then U+E00A the Preferences gear, then the buttons' icons from U+E00B in CONTROLS order
-# (Main.qml names them: win.glyphInfo and so on), and the Chitra menu's from U+E017 in MENU order.
+# (Main.qml names them: win.glyphInfo and so on), the Chitra menu's from U+E017 in MENU order, and
+# Preferences' arrow back to the default at U+E01C.
 fb.setupCharacterMap({0xE000: 'photo', 0xE001: 'video', **{0xE002 + i: k for i, k in enumerate(SIDEBAR)},
                       0xE00A: 'gear', **{0xE00B + i: k for i, k in enumerate(CONTROLS)},
-                      **{0xE017 + i: k for i, k in enumerate(MENU)}})
+                      **{0xE017 + i: k for i, k in enumerate(MENU)}, 0xE01C: 'reset'})
 fb.setupGlyf({'.notdef': TTGlyphPen(None).glyph(), 'photo': icon(), 'video': icon(True),
               **{k: sidebar_icon(k) for k in SIDEBAR}, 'gear': gear(),
-              **{k: control(k) for k in CONTROLS},
+              **{k: control(k) for k in CONTROLS}, 'reset': control('reset'),
               **{k: menu_icon(k) for k in MENU}})
 fb.setupHorizontalMetrics({name: (1024, 0) for name in names})
 fb.setupHorizontalHeader(ascent=1024, descent=0)

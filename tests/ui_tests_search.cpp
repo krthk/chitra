@@ -1020,8 +1020,9 @@ private slots:
         auto *preferences = ui.window->findChild<QObject *>("preferencesDialog");
         QTRY_VERIFY_WITH_TIMEOUT(preferences->property("opened").toBool(), kWorkerMs);
         QVERIFY(named(preferences->property("contentItem").value<QQuickItem *>(), "setting_search.index"));
-        QVERIFY(named(preferences->property("contentItem").value<QQuickItem *>(), "setting_search.index")->isVisible());
         settle(ui.window);
+        auto *content = preferences->property("contentItem").value<QQuickItem *>();
+        QTRY_VERIFY(inViewport(named(content, "setting_search.index"), named(content, "preferencesSettings")));
         ui.snapshot("search-preferences");
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY_WITH_TIMEOUT(!preferences->property("visible").toBool(), kWorkerMs);
