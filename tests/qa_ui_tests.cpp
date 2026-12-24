@@ -18630,6 +18630,14 @@ for line in sys.stdin:
         QCOMPARE(button()->property("text").toString(), select); // still under the pointer
         QTest::mouseMove(ui.window, sceneRect(named(ui.root, "gridBar")).center().toPoint());
         QTRY_VERIFY(!button());
+
+        // Without the pointer: Shift+X is the day of the focused photo, here November's.
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2026-11-2"));
+        pressKey(ui.window, Qt::Key_X, Qt::ShiftModifier);
+        QCOMPARE(selectedKeys(ui.backend), november + QStringList{"icloud|2026-12-1"});
+        QTRY_VERIFY(button() && button()->property("text").toString() == deselect);
+        pressKey(ui.window, Qt::Key_X, Qt::ShiftModifier);
+        QCOMPARE(selectedKeys(ui.backend), QStringList{"icloud|2026-12-1"});
         QVERIFY(!ui.backend->viewerOpen());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }

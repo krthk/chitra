@@ -1284,6 +1284,12 @@ ApplicationWindow {
             gridArea.updateActiveMonthFromFocus()
         }
     }
+    // Select Day (Q46) without the pointer: the day of the focused photo.
+    Shortcut {
+        sequence: "Shift+X"
+        enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && backend.focusedIndex >= 0
+        onActivated: backend.toggleDaySelected(backend.rowModel.localDayAt(backend.focusedIndex))
+    }
     // Selecting everything stores nothing per photo (Backend::selectAll). Delete stays a
     // one-photo action with its own confirmation, so this never starts a mass delete.
     Shortcut {
@@ -7532,6 +7538,7 @@ ApplicationWindow {
                             { keys: "← → / , .", action: qsTr("Seek video or step frames") },
                             { keys: "M", action: qsTr("Mute or unmute video") },
                             { keys: "X / Shift+Click / Ctrl+Click", action: qsTr("Select photos for batch export") },
+                            { keys: "Shift+X", action: qsTr("Select or deselect the photo’s whole day") },
                             { keys: "Ctrl+A", action: qsTr("Select every photo in the view") },
                             { keys: "Ctrl+C", action: qsTr("Copy photo or video to clipboard") },
                             { keys: "Ctrl+S", action: qsTr("Export original photo(s)") },
