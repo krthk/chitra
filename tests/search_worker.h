@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFloat16>
@@ -8,11 +9,16 @@
 #include <QJsonObject>
 #include <QMap>
 #include <QStringList>
+#include <QtEndian>
 
 #include <sqlite3.h>
+#include <sys/stat.h>
 
 #include <cmath>
 #include <csignal>
+#include <functional>
+
+#include "cachemanager.h"
 
 // For every wait on the worker: a Python process, which can take long to start while other tests run.
 inline constexpr int kWorkerMs = 30000;
@@ -24,20 +30,23 @@ inline constexpr int kWorkerMs = 30000;
 inline void letNewChildrenBeStopped() { std::signal(SIGTERM, SIG_DFL); }
 
 // The search field's and People's index and worker, answering as a test says (tests/search_worker.py).
-// What is to be found is also in a real index.db, which the app reads itself.
+// What is to be found is in a real index.db, which the app reads itself.
 class SearchWorker {
 public:
     explicit SearchWorker(const QString &dataDir) : m_dir(dataDir) {
         qputenv("CHITRA_INDEX_WORKER", "python3 \"" CHITRA_SOURCE_DIR "/tests/search_worker.py\" \"" + m_dir.path().toUtf8() + '"');
         qputenv("CHITRA_INDEX_MODEL", "fake 1 4");
+        qputenv("CHITRA_INDEX_FACE_MODEL", "fake-faces 32 0.46");
         makeIndex();
     }
     ~SearchWorker() {
         hold(false);
+        holdIndex(false);
         holdBuild(false);
         holdStop(false);
         qunsetenv("CHITRA_INDEX_WORKER");
         qunsetenv("CHITRA_INDEX_MODEL");
+        qunsetenv("CHITRA_INDEX_FACE_MODEL");
     }
     void find(const QStringList &ids) { answer({{"ids", QJsonArray::fromStringList(ids)}}); }
     // With the score of each, best first; without, all score close to 1.
@@ -54,6 +63,8 @@ public:
             sql("DELETE FROM meta WHERE key = 'ocr';");
         else if (code == "index_mismatch")
             sql("UPDATE meta SET value = '0' WHERE key = 'format_version';");
+        else if (code == "faces_missing")
+            sql("DELETE FROM meta WHERE key = 'faces';");
     }
     void answer(const QJsonObject &answer) {
         write(m_dir.filePath("answer.json"), QJsonDocument(answer).toJson());
@@ -61,16 +72,69 @@ public:
         if (QFile::exists(m_dir.filePath("index.db")))
             makeIndex();
     }
-    // How many photos each person is in, by id; -1: nothing to go by.
-    void people(const QMap<QString, int> &photos, int lookedAt = 0, int of = 0) {
-        QJsonArray list;
-        for (auto it = photos.cbegin(); it != photos.cend(); ++it)
-            list << QJsonObject{{"id", it.key()}, {"photos", *it < 0 ? QJsonValue() : QJsonValue(*it)}};
-        write(m_dir.filePath("people.json"), QJsonDocument(QJsonObject{{"people", list}, {"looked_at", lookedAt}, {"of", of}}).toJson());
+    // How many photos each person is in, by id: the first ones of the catalog. -1: nothing to go by. Faces
+    // were looked for in all photos, or the first `lookedAt`, as they are now.
+    void people(const QMap<QString, int> &photos, int lookedAt = -1) {
+        m_looked = true;
+        QStringList ids;
+        QByteArray fill = "DELETE FROM face_photos; DELETE FROM faces; DELETE FROM face_crops;";
+        catalog("SELECT a.asset_id, COALESCE(NULLIF(m.thumb_checksum, ''), a.source_id || '|' || a.asset_id) FROM assets a "
+                "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id WHERE a.source_id = 'icloud' ORDER BY a.rowid",
+                [&](sqlite3_stmt *row) {
+            ids << text(row, 0);
+            const QByteArray key = QCryptographicHash::hash(text(row, 1).toUtf8(), QCryptographicHash::Sha256);
+            const bool looked = lookedAt < 0 || ids.size() <= lookedAt;
+            fill += "INSERT INTO face_photos VALUES (" + QByteArray::number(ids.size()) + ", 'icloud', '" + ids.last().toUtf8() + "', 'read', "
+                + QByteArray::number(looked ? qFromBigEndian<qint64>(key.constData()) : 0) + ", 'fake-faces', 'thumb', NULL, 1, 1, NULL);";
+        });
+        sql("BEGIN;" + fill + "COMMIT;");
+        for (auto it = photos.cbegin(); it != photos.cend(); ++it) {
+            if (*it > ids.size())
+                qFatal("%d photos of %s, but the library has only %d", *it, qPrintable(it.key()), int(ids.size()));
+            if (*it >= 0)
+                faces(it.key(), ids.mid(0, *it));
+        }
     }
-    void failPeople(const QString &code, int exit) {
-        write(m_dir.filePath("people.json"), QJsonDocument(QJsonObject{{"code", code}, {"exit", exit}}).toJson());
+    // The photos this person is in, and how alike each face is: below 0.5 they are doubtful.
+    void faces(const QString &person, const QStringList &photos, double likeness = 1) {
+        if (!m_looked)
+            people({});
+        if (!m_axes.contains(person))
+            m_axes << person;
+        const int axis = int(m_axes.indexOf(person));
+        QString crop;
+        catalog("SELECT crop_id FROM face_crops WHERE cached AND person_id = '" + person.toUtf8() + "'",
+                [&](sqlite3_stmt *row) { crop = text(row, 0); });
+        if (crop.isEmpty()) { // one that has left the cache since
+            crop = "crop-lost-" + person;
+            catalog("INSERT INTO face_crops (source_id, crop_id, person_id, checksum, cached) VALUES ('icloud', '" + crop.toUtf8() + "', '"
+                    + person.toUtf8() + "', 'v', 1)");
+        }
+        struct stat file = {}; // there is none for that
+        ::stat(chitra::CacheManager::faceCropPath(m_dir.filePath("../cache"), crop).toUtf8().constData(), &file);
+        const QByteArray print = crop.toUtf8() + '|' + QByteArray::number(qint64(file.st_size)) + '|'
+            + QByteArray::number(qint64(file.st_mtim.tv_sec) * 1'000'000'000 + file.st_mtim.tv_nsec);
+        QByteArray fill = "INSERT OR REPLACE INTO face_crops VALUES ('" + crop.toUtf8() + "', '" + print + "', 'fake-faces', x'" + face(axis, 1)
+            + "'); DELETE FROM faces WHERE n = " + QByteArray::number(axis) + ";";
+        for (const QString &photo : photos) {
+            fill += "INSERT INTO faces SELECT id, " + QByteArray::number(axis) + ", 0, 0, 50, 50, 0.9, x'" + face(axis, likeness)
+                + "' FROM face_photos WHERE asset_id = '" + photo.toUtf8() + "';";
+        }
+        sql("BEGIN;" + fill + "COMMIT;");
     }
+    // Nobody can read the index, so that a question about people waits; nor can this class write it.
+    void holdIndex(bool on) {
+        sqlite3_close(m_held);
+        m_held = nullptr;
+        if (!on)
+            return;
+        sqlite3_open(m_dir.filePath("index.db").toUtf8().constData(), &m_held);
+        sqlite3_busy_timeout(m_held, kWorkerMs);
+        if (sqlite3_exec(m_held, "BEGIN EXCLUSIVE", nullptr, nullptr, nullptr) != SQLITE_OK)
+            qFatal("could not lock the index: %s", sqlite3_errmsg(m_held));
+    }
+    // Without the faces: something is wrong with the index.
+    void damageFaces() { sql("DROP TABLE faces;"); }
     // What `status` says is here, and what a build (`chitra index`, or the worker's own) prints.
     void status(const QJsonObject &status) { write(m_dir.filePath("status.json"), QJsonDocument(status).toJson()); }
     // One after the other, as builds go on; the last one stays.
@@ -108,9 +172,15 @@ public:
                           "vector BLOB NOT NULL, PRIMARY KEY (source_id, asset_id));"
                           "CREATE TABLE IF NOT EXISTS ocr (id INTEGER PRIMARY KEY, source_id TEXT NOT NULL, asset_id TEXT NOT NULL);"
                           "CREATE VIRTUAL TABLE IF NOT EXISTS ocr_text USING fts5(text, tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3');"
+                          "CREATE TABLE IF NOT EXISTS face_photos (id INTEGER PRIMARY KEY, source_id TEXT NOT NULL, asset_id TEXT NOT NULL, "
+                          "state TEXT NOT NULL, image_key INTEGER NOT NULL, model TEXT NOT NULL, rendition TEXT, medium_key TEXT, "
+                          "width INTEGER, height INTEGER, bad_medium TEXT, UNIQUE (source_id, asset_id));"
+                          "CREATE TABLE IF NOT EXISTS faces (photo INTEGER NOT NULL, n INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, "
+                          "width INTEGER NOT NULL, height INTEGER NOT NULL, score REAL NOT NULL, vector BLOB NOT NULL, PRIMARY KEY (photo, n)) WITHOUT ROWID;"
+                          "CREATE TABLE IF NOT EXISTS face_crops (crop_id TEXT PRIMARY KEY, file TEXT NOT NULL, model TEXT NOT NULL, vector BLOB) WITHOUT ROWID;"
                           "DELETE FROM meta; DELETE FROM embeddings; DELETE FROM ocr; DELETE FROM ocr_text;"
                           "INSERT INTO meta VALUES ('format_version', '1'), ('model', 'fake'), ('revision', '1'), ('dim', '4'), "
-                          "('dtype', 'float16'), ('ocr', '1');";
+                          "('dtype', 'float16'), ('ocr', '1'), ('faces', '1');";
         const QJsonArray ids = m_answer["ids"].toArray(), scores = m_answer["scores"].toArray();
         for (qsizetype i = 0; i < ids.size(); ++i) {
             const double score = scores.isEmpty() ? 1 - i / 1000. : scores[i].toDouble();
@@ -142,6 +212,31 @@ public:
 
 private:
     static constexpr const char *kText = "exit happy new dogs invoice";
+    // Along the axis of a person, and the rest of it along that of nobody.
+    static QByteArray face(int axis, double likeness) {
+        qfloat16 vector[32] = {};
+        Q_ASSERT(axis < 31);
+        vector[axis] = qfloat16(float(likeness));
+        vector[31] = qfloat16(float(std::sqrt(1 - likeness * likeness)));
+        return QByteArray(reinterpret_cast<const char *>(vector), sizeof(vector)).toHex();
+    }
+    static QString text(sqlite3_stmt *row, int column) {
+        return QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(row, column)));
+    }
+    void catalog(const QByteArray &statement, const std::function<void(sqlite3_stmt *)> &row = {}) {
+        sqlite3 *db = nullptr;
+        sqlite3_stmt *rows = nullptr;
+        sqlite3_open(m_dir.filePath("catalog.db").toUtf8().constData(), &db);
+        sqlite3_busy_timeout(db, kWorkerMs);
+        sqlite3_prepare_v2(db, statement.constData(), -1, &rows, nullptr);
+        int step = SQLITE_ERROR;
+        while (rows && (step = sqlite3_step(rows)) == SQLITE_ROW)
+            row(rows);
+        if (step != SQLITE_DONE)
+            qFatal("could not use the catalog: %s", sqlite3_errmsg(db));
+        sqlite3_finalize(rows);
+        sqlite3_close(db);
+    }
     void sql(const QByteArray &statements) {
         sqlite3 *db = nullptr;
         sqlite3_open(m_dir.filePath("index.db").toUtf8().constData(), &db);
@@ -174,4 +269,7 @@ private:
     }
     QDir m_dir;
     QJsonObject m_answer;
+    QStringList m_axes; // whose faces lie along each
+    bool m_looked = false; // face_photos is filled
+    sqlite3 *m_held = nullptr;
 };

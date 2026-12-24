@@ -1,12 +1,14 @@
-// Reads the image index (index.db) for searches that name no person: its state, the photos with some
-// words in them, a photo's vector, and the photos most like a vector. The worker
+// Reads the image index (index.db) for searches and People: its state, the photos with some words in
+// them, those someone is in, a photo's vector, and the photos most like a vector. The worker
 // (share/index/chitra_index.py) is the only one that writes it, and the only place its tables are
 // defined: docs/architecture.md, "Image index". Not for the GUI thread.
 
 #pragma once
 
 #include <QByteArray>
+#include <QHash>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include <functional>
@@ -48,6 +50,15 @@ private:
     std::vector<qint32> m_slots; // open addressing, a power of two; -1: free
 };
 
+// Someone with a name in iCloud Photos, and those merged into them (query::Catalog).
+struct PersonFaces {
+    QString id;
+    QString name;
+    bool pet = false;     // never matched by face
+    bool waiting = false; // some reference pictures aren't downloaded yet
+    QStringList crops;    // face_crops.crop_id of the others
+};
+
 class IndexReader {
 public:
     explicit IndexReader(const QString &dataDir);
@@ -75,7 +86,45 @@ public:
     // The words of one match, with some of the text around them.
     bool textAround(const QString &words, qint64 row, QString *text);
 
+    // Whose faces to look for, and the reference pictures of everyone with a name: a face belongs to whom
+    // it is most like.
+    struct People {
+        struct Person {
+            QString id;
+            bool known = false; // there is a reference picture to go by
+        };
+        QVector<Person> all;        // everyone given
+        std::vector<float> vectors; // of their reference pictures, one after another
+        std::vector<int> owners;    // of each vector: its place in `all`
+        QVector<QStringList> names; // as they were asked for
+        QVector<QVector<int>> wanted; // for each of those: who goes by one of the names, as places in `all`
+    };
+    // `everyone` by id. `names`: for each of the people who have to be in a photo, the names (in any case)
+    // or ids of whom it may be. Fails when there is nothing to go by for one of them; without names it only
+    // reads the reference pictures. Reference pictures that came or changed since the last build don't count.
+    bool readPeople(const QVector<PersonFaces> &everyone, const QString &cacheDir, const QVector<QStringList> &names, People *people);
+    struct FoundPeople {
+        PhotoKeys photos;           // that show all of those asked for, in no order
+        std::vector<double> scores; // how alike the best face of the least sure one is, for each photo
+        QStringList weak;           // the names of whom even the best match in the index is a doubtful one
+    };
+    // least: how alike a face must be, or else as alike as the worker's threshold says.
+    bool findPeople(const People &people, std::optional<double> least, FoundPeople *found);
+    struct PeopleCounts {
+        QHash<QString, int> photos; // by person; without those there is no reference picture of
+        int lookedAt = 0;           // for faces, of `of` photos
+        int of = 0;
+    };
+    // How many of `photos` each person is in, and lookedAt: those for which `current` says that what was read
+    // is about the photo as it is now, by the key of its thumbnail and of the larger image it was read from ("": none).
+    using IsCurrent = std::function<bool(qsizetype at, qint64 imageKey, std::string_view largerKey)>;
+    bool countPeople(const People &people, PhotoKeys &photos, const IsCurrent &current, PeopleCounts *counts);
+
     bool storedVector(const QString &source, const QString &id, QByteArray *vector);
+
+    // A score as everyone gets to see it: to 6 decimals, halves to even, like Python's round(). It comes from
+    // a float, which has few enough digits for an exact product.
+    static double rounded(double score);
 
     struct Ranked {
         struct Photo {
@@ -95,6 +144,9 @@ private:
     bool fail(const char *code, const QString &message);
     bool failRead(); // with SQLite's own message
     bool isVector(qsizetype bytes);
+    // Calls `found` for each face that is most like one of the people `wanted`, and at least this much, by photo.
+    bool matchFaces(const People &people, const std::vector<bool> &wanted, double least, const std::function<bool(qint64 photo)> &skips,
+                    const std::function<void(qint64 photo, int person, float score)> &found);
     bool hasMeta(const char *key, bool *has);
 
     const QString m_path;

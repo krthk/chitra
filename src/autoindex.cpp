@@ -111,6 +111,9 @@ AutoIndex::Look AutoIndex::look(const IndexQuestion::Paths &paths, const QString
                         "FROM sync_zones ORDER BY source_id, zone_name;", note)
         && catalog.rows("SELECT tier, COUNT(*), MAX(rowid) FROM cache_entries WHERE tier IN ('thumb', 'preview') "
                         "GROUP BY tier;", [&](sqlite3_stmt *row) { images = true; note(row); });
+    // Who has a name, and the pictures of their faces, which come after the photos of a sync.
+    catalog.rows("SELECT person_id, merge_target FROM people WHERE full_name <> '' OR display_name <> '' ORDER BY source_id, person_id;", note);
+    catalog.rows("SELECT crop_id, checksum FROM face_crops WHERE cached ORDER BY source_id, crop_id;", note);
     out.fingerprint = QCryptographicHash::hash(seen, QCryptographicHash::Sha1).toHex() + '/';
     seen.clear();
     // Larger ones, also those the user opened, apart: they only matter while photos wait for one.

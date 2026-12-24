@@ -1,6 +1,6 @@
 // People (#466): who is named in iCloud Photos, their face pictures, and how many photos each is
-// in. Names and pictures come with every catalog read (CatalogCounts.people); the image index
-// worker counts the photos, about a second in a large library. Its last answer is kept for the
+// in. Names and pictures come with every catalog read (CatalogCounts.people); the photos are counted from
+// the image index, on a thread of its own: a moment in a large library. The last answer is kept for the
 // session: People then opens at once, and changes only if a new answer differs. Main thread.
 
 #pragma once
@@ -11,6 +11,8 @@
 #include <QThreadPool>
 #include <QVariantList>
 
+#include <atomic>
+#include <functional>
 #include <optional>
 
 #include "indexquestion.h"
@@ -70,6 +72,7 @@ private:
             return problem == o.problem && photos == o.photos && lookedAt == o.lookedAt && of == o.of;
         }
     };
+    static Answer count(const IndexQuestion::Paths &paths, Library library, const std::function<bool()> &stop, QString *error);
     void take(Answer answer);
     void rebuild();
     void setOpening(bool opening);
@@ -83,8 +86,7 @@ private:
     double m_scroll = 0;
     bool m_opening = false;
     bool m_outdated = true;
-    int m_generation = 0;
-    IndexQuestion m_question;
+    std::atomic<int> m_generation = 0; // changed on the main thread only
     QThreadPool m_pool; // one thread
 };
 

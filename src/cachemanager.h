@@ -58,6 +58,10 @@ public:
     // The keys an asset's image can be cached under in a tier, the current one first.
     static QStringList lookupKeys(const LightAsset &asset, CacheTier tier);
 
+    // Where chitra-sync keeps iCloud's picture of a face (019), as face_crop_rel_path in its db.py. It has no
+    // entry in cache_entries.
+    static QString faceCropPath(const QString &cacheRoot, const QString &cropId);
+
     // Atomically writes bytes via QSaveFile (no direct-write fallback), records in DB, and enforces Tier 2 LRU.
     QString storeBytes(const QString &cacheKey, CacheTier tier,
                        const QString &ext, const QByteArray &data, QString *errorOut = nullptr);

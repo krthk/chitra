@@ -1,5 +1,5 @@
-// One question to the image index worker, asked by the window without waiting for it: the search
-// field's (SearchController) and how many photos everyone is in (PeopleController).
+// One question to the image index worker, asked by the window without waiting for it: the vector of a
+// description (SearchController), and what is indexed (IndexJob).
 
 #pragma once
 

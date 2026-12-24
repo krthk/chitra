@@ -1,5 +1,5 @@
-// `chitra index`, and the image index's side of `chitra search --text`, `--like`, `--ocr` and
-// `--person`, of `chitra info --ocr` and of `chitra people --photos` (#435, #445, #446).
+// `chitra index`, and what `chitra search --text` and `chitra info --ocr` ask the image index worker
+// (#435, #445, #446). The rest of a search is read from the index itself (IndexReader).
 // The work is done by share/index/chitra_index.py, one process per command; its contract is
 // in docs/architecture.md, "Image index". (The search field asks it too: SearchController.) `--fetch` and
 // `--fetch-thumbnails` have the running app download images large enough to read.
@@ -89,6 +89,8 @@ QString errorText(const QJsonObject &error) {
         return QStringLiteral("the faces in your photos haven't been looked for yet: run `chitra index` first");
     if (code == QLatin1String("unknown_person"))
         return message + QStringLiteral(": `chitra people` lists the names");
+    if (code == QLatin1String("face_crops_unread"))
+        return message + QStringLiteral(": run `chitra index` first");
     if (code == QLatin1String("index_mismatch"))
         return QStringLiteral("the image index is from another version of Chitra: run `chitra index` to rebuild it");
     if (code == QLatin1String("not_indexed"))

@@ -6,6 +6,7 @@ import argparse
 from contextlib import closing
 from datetime import datetime
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 SHARED_ZONE = "SharedSync-CC0-SHOWCASE-0001"
@@ -83,8 +85,8 @@ VIEW_PRESETS: dict[str, dict] = {
     "app-menu": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "applicationMenu"},
     "preferences": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "preferencesDialog"},
     "sign-out": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "signOutDialog"},
-    # Searches: "found" is what the stand-in index worker answers with (tests/search_worker.py),
-    # by number in the manifest; without it there is no index yet.
+    # Searches: "found" is what the index holds for them (stage_search), by number in the manifest;
+    # without it there is no index yet.
     "search": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "sunset by the sea",
                "found": (74, 65, 71, 73, 76, 5, 98, 1, 91, 18, 75, 72, 8, 100, 35)},
     "search-person": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "Anna", "found": (32, 83, 4, 97, 96)},
@@ -110,7 +112,8 @@ VIEW_PRESETS: dict[str, dict] = {
                        "index": {"index": "missing", "provider": "cuda"}, "activity": True},
     # People, and the photos of one of them (stage_people).
     "people": {"keys": "", "delay_ms": 1800, "info_open": False, "view": "people", "people": True},
-    "person": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "Eleanor", "people": True},
+    "person": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "Eleanor", "people": True,
+               "found": (32, 83, 4, 97, 96)},
     # The sheet `chitra propose album` opens, for this many of the newest photos.
     "proposal": {"keys": "", "delay_ms": 2000, "info_open": False, "proposal": 28},
 }
@@ -756,29 +759,60 @@ def showcase_environment(session: Path, inherited: dict[str, str], *, auth: str 
     return env
 
 
+def make_index(root: Path, session: Path) -> sqlite3.Connection:
+    """An empty image index, as the worker makes it, of the stand-in models STAND_INS names."""
+    spec = importlib.util.spec_from_file_location("chitra_index", root / "share/index/chitra_index.py")
+    worker = sys.modules["chitra_index"] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+    db = worker.Index(session / "data/chitra/index.db", SimpleNamespace(name="fake", revision="1", dim=4)).open_for_build()
+    with db:
+        db.execute("INSERT INTO meta VALUES ('ocr', '1'), ('faces', '1')")
+    return db
+
+
+STAND_INS = {"CHITRA_INDEX_MODEL": "fake 1 4", "CHITRA_INDEX_FACE_MODEL": "fake-faces 8 0.46"}
+
+
+def add_faces(db: sqlite3.Connection, catalog: sqlite3.Connection, photos: list[list[str]], looked_at: int) -> None:
+    """Put a face of the n-th person into each of ``photos[n]``, and say that faces were looked for in the
+    first ``looked_at`` photos as they are."""
+    key_hash = sys.modules["chitra_index"].key_hash
+    library = catalog.execute("SELECT a.asset_id, COALESCE(NULLIF(m.thumb_checksum, ''), a.source_id || '|' || a.asset_id) "
+                              "FROM assets a LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
+                              "WHERE a.source_id = 'icloud' AND a.media_kinds & 1 = 0 AND NOT a.is_deleted AND NOT a.is_hidden ORDER BY a.asset_id").fetchall()
+    for n, (asset, key) in enumerate(library):
+        db.execute("INSERT INTO face_photos (id, source_id, asset_id, state, image_key, model) VALUES (?, 'icloud', ?, 'read', ?, 'fake-faces')",
+                   (n, asset, key_hash(key) if n < looked_at else 0))
+    for n, assets in enumerate(photos):
+        db.executemany("INSERT INTO faces SELECT id, ?, 0, 0, 50, 50, 0.9, ? FROM face_photos WHERE asset_id = ?",
+                       [(n, stand_in_face(n), asset) for asset in assets])
+
+
+def stand_in_face(person: int) -> bytes:
+    return struct.pack("<8e", *(float(n == person) for n in range(8)))
+
+
 def stage_search(root: Path, session: Path, found: tuple[int, ...] | None) -> dict[str, str]:
-    """Give the showcase library someone named Anna and, unless ``found`` is None, an image index
-    that answers with those photos. Returns the environment that makes Chitra ask it."""
-    data = session / "data/chitra"
-    with closing(sqlite3.connect(data / "catalog.db")) as db, db:
-        db.execute("INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p-anna', 'Anna')")
-    if found is None:
-        return {}
-    ids = [f"cc0-{number:03d}" for number in found]
-    # A description's vector is always (1, 0, 0, 0) in tests/search_worker.py; the app ranks the photos itself.
-    with closing(sqlite3.connect(data / "index.db")) as db, db:
-        db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        db.executemany("INSERT INTO meta VALUES (?, ?)", [("format_version", "1"), ("model", "fake"), ("revision", "1"),
-                                                         ("dim", "4"), ("dtype", "float16")])
-        db.execute("CREATE TABLE embeddings (source_id TEXT NOT NULL, asset_id TEXT NOT NULL, image_key INTEGER NOT NULL, "
-                   "vector BLOB NOT NULL, PRIMARY KEY (source_id, asset_id))")
-        db.executemany("INSERT INTO embeddings VALUES ('icloud', ?, 0, ?)",
-                       [(asset, struct.pack("<4e", 1 - rank / 100, 0, 0, 0)) for rank, asset in enumerate(ids)])
+    """Give the showcase library someone named Anna and, unless ``found`` is None, an image index in which
+    those photos are the best for any description, and all of her. Returns the environment it needs."""
+    with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as catalog:
+        with catalog:
+            catalog.execute("INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p-anna', 'Anna')")
+        if found is None:
+            return {}
+        with catalog:  # her picture has left the cache since
+            catalog.execute("INSERT INTO face_crops (source_id, crop_id, person_id, cached) VALUES ('icloud', 'anna', 'p-anna', 1)")
+        ids = [f"cc0-{number:03d}" for number in found]
+        with closing(make_index(root, session)) as db, db:
+            # A description's vector is always (1, 0, 0, 0) in tests/search_worker.py; the app ranks the photos itself.
+            db.executemany("INSERT INTO embeddings VALUES ('icloud', ?, 0, ?)",
+                           [(asset, struct.pack("<4e", 1 - rank / 100, 0, 0, 0)) for rank, asset in enumerate(ids)])
+            db.execute("INSERT INTO face_crops VALUES ('anna', '', 'fake-faces', ?)", (stand_in_face(0),))
+            add_faces(db, catalog, [ids], 96)
     worker = session / "index-worker"
     worker.mkdir()
     (worker / "answer.json").write_text(json.dumps({"ids": ids}))
-    return {"CHITRA_INDEX_WORKER": f'"{sys.executable}" "{root / "tests/search_worker.py"}" "{worker}"',
-            "CHITRA_INDEX_MODEL": "fake 1 4"}
+    return {"CHITRA_INDEX_WORKER": f'"{sys.executable}" "{root / "tests/search_worker.py"}" "{worker}"', **STAND_INS}
 
 
 def stage_index(root: Path, session: Path, status: dict) -> dict[str, str]:
@@ -792,31 +826,34 @@ def stage_index(root: Path, session: Path, status: dict) -> dict[str, str]:
     return {"CHITRA_INDEX_WORKER": f'"{sys.executable}" "{root / "tests/search_worker.py"}" "{worker}"'}
 
 
-def stage_people(root: Path, session: Path) -> dict[str, str]:
+def stage_people(root: Path, session: Path, found: tuple[int, ...] | None = None) -> dict[str, str]:
     """Name eight people, whose faces are painted portraits (fixtures/portraits: the CC0 pack has no
-    faces fit for it), with an image index that counts their photos and finds some of the first one."""
+    faces fit for it), with an image index of the photos they are in. ``found``: those of the first one."""
     data, faces = session / "data/chitra", session / "cache/chitra/faces"
     people = [("Eleanor", "leyster", 41), ("Vincent", "vangogh", 34), ("George", "crop-washington", 22),
               ("Ginevra", "ginevra", 17), ("Thomas", "crop-jefferson", 12), ("John", "crop-adams", 9),
               ("Edgar", "degas", 6), ("Mia", None, None)]
-    with closing(sqlite3.connect(data / "catalog.db")) as db, db:
-        for name, picture, _ in people:
-            db.execute("INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', ?, ?)", (name, name))
+    with closing(sqlite3.connect(data / "catalog.db")) as catalog, catalog, closing(make_index(root, session)) as db, db:
+        for n, (name, picture, _) in enumerate(people):
+            catalog.execute("INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', ?, ?)", (name, name))
             if picture is None:
                 continue
-            db.execute("INSERT INTO face_crops (source_id, crop_id, person_id, checksum, cached) VALUES ('icloud', ?, ?, 'v', 1)",
-                       (picture, name))
+            catalog.execute("INSERT INTO face_crops (source_id, crop_id, person_id, checksum, cached) VALUES ('icloud', ?, ?, 'v', 1)",
+                            (picture, name))
             digest = hashlib.sha256(f"icloud|{picture}".encode()).hexdigest()
             file = faces / digest[:2] / digest[2:4] / f"{digest}.jpg"
             file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(root / f"fixtures/portraits/{picture}.jpg", file)
-    (data / "index.db").touch()
-    worker = session / "index-worker"
-    worker.mkdir()
-    (worker / "people.json").write_text(json.dumps({
-        "people": [{"id": name, "photos": photos} for name, _, photos in people], "looked_at": 92, "of": 96}))
-    (worker / "answer.json").write_text(json.dumps({"ids": [f"cc0-{number:03d}" for number in (32, 83, 4, 97, 96)]}))
-    return {"CHITRA_INDEX_WORKER": f'"{sys.executable}" "{root / "tests/search_worker.py"}" "{worker}"'}
+            stat = file.stat()
+            db.execute("INSERT INTO face_crops VALUES (?, ?, 'fake-faces', ?)",
+                       (picture, f"{picture}|{stat.st_size}|{stat.st_mtime_ns}", stand_in_face(n)))
+        pictures = [asset for asset, in catalog.execute("SELECT asset_id FROM assets WHERE source_id = 'icloud' AND media_kinds & 1 = 0 "
+                                                              "AND NOT is_deleted AND NOT is_hidden ORDER BY asset_id")]
+        photos = [pictures[:count or 0] for _, _, count in people]
+        if found:
+            photos[0] = [f"cc0-{number:03d}" for number in found]
+        add_faces(db, catalog, photos, 92)
+    return dict(STAND_INS)
 
 
 def overlay_cc0_pool(root: Path, cache_dir: Path) -> int:
@@ -933,7 +970,7 @@ def capture_shot(
             if not preset.get("people"):
                 env.update(stage_search(root, session, preset.get("found")))
         if preset.get("people"):
-            env.update(stage_people(root, session))
+            env.update(stage_people(root, session, preset.get("found")))
         if preset.get("index"):
             env.update(stage_index(root, session, preset["index"]))
         if preset.get("auto_index"):

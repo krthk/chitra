@@ -29,8 +29,7 @@ int runShow(const QStringList &args);
 int runPropose(const QStringList &args); // clipropose.cpp; 3 when the user cancelled, 4 when --timeout ran out
 int runIndex(const QStringList &args); // returns the worker's exit code when it ran
 
-// What the image index worker answers, as JSON: its `query`, `embed`, `people` or `text` command with its
-// arguments. Empty when it can't answer, with the reason in *error.
+// What the image index worker answers, as JSON: its `embed` or `text` command with its arguments. Empty when it can't answer, with the reason in *error.
 QByteArray askIndex(const QStringList &arguments, QString *error);
 // Why IndexReader has no answer, and what to do about it.
 QString indexError(const chitra::IndexFailure &failure);

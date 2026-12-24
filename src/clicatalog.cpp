@@ -160,20 +160,23 @@ void addText(QJsonObject *result, QString *error) {
 }
 
 // Adds how many photos each person is in, where the image index can tell. Without it the list still stands.
-void addPhotoCounts(QJsonObject *result) {
+void addPhotoCounts(QJsonObject *result, query::Catalog &catalog, const QString &dataDir) {
+    chitra::IndexReader index(dataDir);
+    chitra::IndexReader::PeopleCounts counts;
     QString error;
-    const QJsonArray counts = QJsonDocument::fromJson(askIndex({QStringLiteral("people")}, &error))[QStringLiteral("people")].toArray();
+    if (index.open(false))
+        counts = catalog.countPhotos(chitra::Library::Both, index, &error);
+    if (!index.failure().code.isEmpty())
+        error = indexError(index.failure());
     if (!error.isEmpty()) {
         note(QStringLiteral("can't count photos: %1").arg(error));
         return;
     }
-    QHash<QString, QJsonValue> photos;
-    for (const QJsonValue &person : counts)
-        photos.insert(person[QStringLiteral("id")].toString(), person[QStringLiteral("photos")]);
     QJsonArray people = result->value(QStringLiteral("people")).toArray();
     for (QJsonValueRef value : people) {
         QJsonObject person = value.toObject();
-        person.insert(QStringLiteral("photos"), photos.value(person.value(QStringLiteral("id")).toString(), QJsonValue::Null));
+        const auto photos = counts.photos.constFind(person.value(QStringLiteral("id")).toString());
+        person.insert(QStringLiteral("photos"), photos == counts.photos.constEnd() ? QJsonValue() : QJsonValue(*photos));
         value = person;
     }
     result->insert(QStringLiteral("people"), people);
@@ -193,7 +196,7 @@ void printHelp(const QString &command) {
         out(QStringLiteral("Usage: chitra people [--all] [--photos] [--json]\n\n"
                            "  --all                               Also the people without a name\n"
                            "  --photos                            Also in how many photos `chitra search --person`\n"
-                           "                                      finds each (needs `chitra index`; takes longer)"));
+                           "                                      finds each (needs `chitra index`)"));
         return;
     }
     out(command == QLatin1String("stats")
@@ -444,55 +447,31 @@ int runCatalogCommand(const QStringList &args) {
             if (like.source.isEmpty())
                 return runtimeError(QStringLiteral("no photo with id %1").arg(id));
         }
-        if (!byPerson) {
-            query::IndexSearch wanted{words, {}, minScore, like.source.isEmpty() ? QString() : like.id};
-            QByteArray vector;
-            if (described) {
-                // Before the model is loaded for nothing.
-                if (chitra::IndexReader index(paths.dataDir); !index.open(byText))
-                    return runtimeError(indexError(index.failure()));
-                vector = askIndex({QStringLiteral("embed"), QStringLiteral("--text=") + text}, &error);
-                if (!error.isEmpty())
-                    return runtimeError(error);
-            }
+        query::IndexSearch wanted{words, {}, byContent ? minScore : std::nullopt, like.source.isEmpty() ? QString() : like.id};
+        for (const QString &name : parser.values(QStringLiteral("person")))
+            wanted.people << QStringList{name};
+        if (!byContent)
+            wanted.minPerson = minScore;
+        wanted.surestFirst = byPerson;
+        QByteArray vector;
+        if (described) {
+            // Before the model is loaded for nothing.
             chitra::IndexReader index(paths.dataDir);
-            if (index.open(byText) && (!described || index.describedVector(vector, &wanted.vector))
-                && (like.source.isEmpty() || index.storedVector(like.source, like.id, &wanted.vector)))
-                result = catalog.search(filters, page, index, wanted, &error);
-            if (!index.failure().code.isEmpty())
-                return runtimeError(indexError(index.failure()));
-        } else {
-            // Only the worker can compare faces, so it answers the whole question.
-            QStringList ask{QStringLiteral("query")};
-            if (described)
-                ask << QStringLiteral("--text=") + text;
-            if (!like.source.isEmpty())
-                ask << QStringLiteral("--like=%1:%2").arg(like.source, like.id);
-            for (const char *name : {"from", "to"}) {
-                if (parser.isSet(QLatin1String(name)))
-                    ask << QStringLiteral("--%1=%2").arg(QLatin1String(name), parser.value(QLatin1String(name)));
-            }
-            if (byText)
-                ask << QStringLiteral("--ocr=") + words;
-            for (const QString &name : parser.values(QStringLiteral("person")))
-                ask << QStringLiteral("--person=") + name;
-            query::Ranking ranking;
-            ranking.withoutId = like.source.isEmpty() ? QString() : like.id;
-            if (byContent) {
-                ranking.minScore = minScore;
-                ask << QStringLiteral("--top") << QString::number(chitra::indexworker::kEveryPhoto);
-            } else if (minScore) { // it may be lower than what the index would return
-                ask << QStringLiteral("--min-person=%1").arg(*minScore);
-            }
-            ranking.json = askIndex(ask, &error);
+            if (!index.open(byText) || (byPerson && !catalog.canFind(wanted.people, index, &error)))
+                return runtimeError(index.failure().code.isEmpty() ? error : indexError(index.failure()));
+            vector = askIndex({QStringLiteral("embed"), QStringLiteral("--text=") + text}, &error);
             if (!error.isEmpty())
                 return runtimeError(error);
-            result = catalog.search(filters, page, ranking, &error);
-            // The index marks every match when someone's are all doubtful.
-            const QJsonArray matches = QJsonDocument::fromJson(ranking.json).array();
-            weakPeople = matches.first().toObject().value(QStringLiteral("person_weak")).toVariant().toStringList();
-            if (!weakPeople.isEmpty() && !result.value(QStringLiteral("assets")).toArray().isEmpty())
-                result.insert(QStringLiteral("person_weak"), true);
+        }
+        chitra::IndexReader index(paths.dataDir);
+        if (index.open(byText) && (!described || index.describedVector(vector, &wanted.vector))
+            && (like.source.isEmpty() || index.storedVector(like.source, like.id, &wanted.vector)))
+            result = catalog.search(filters, page, index, wanted, &error);
+        if (!index.failure().code.isEmpty())
+            return runtimeError(indexError(index.failure()));
+        if (result.contains(QStringLiteral("person_weak"))) {
+            weakPeople = result.value(QStringLiteral("person_weak")).toVariant().toStringList();
+            result.insert(QStringLiteral("person_weak"), true);
         }
     } else if (isSearch)
         result = catalog.search(filters, page, &error);
@@ -505,7 +484,7 @@ int runCatalogCommand(const QStringList &args) {
     } else if (isPeople) {
         result = catalog.people(parser.isSet(QStringLiteral("all")), &error);
         if (error.isEmpty() && parser.isSet(QStringLiteral("photos")))
-            addPhotoCounts(&result);
+            addPhotoCounts(&result, catalog, paths.dataDir);
     } else
         list = catalog.albums(&error);
     if (!error.isEmpty())

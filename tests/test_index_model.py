@@ -6,10 +6,14 @@ Not part of ctest:
 
 Downloads the models (794 MB) into that folder once, and through uv the runtime: 160 MB, plus
 2.4 GB with an NVIDIA GPU. Needs uv. GPU tests skip themselves on a machine without one."""
+from base64 import b64decode
+import contextlib
 import json
 import os
 import re
 from pathlib import Path
+import sqlite3
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -101,6 +105,33 @@ print(json.dumps(counts))
 """
 
 
+def rows(library: Library, sql: str, *values) -> list[tuple]:
+    with contextlib.closing(sqlite3.connect(library.data / "index.db")) as db:
+        return db.execute(sql, values).fetchall()
+
+
+def alike(a: bytes, b: bytes) -> float:
+    return sum(x * y for (x,), (y,) in zip(struct.iter_unpack("<e", a), struct.iter_unpack("<e", b), strict=True))
+
+
+# What the app does with the index (src/indexreader.cpp), in the plainest way.
+def ranked(library: Library, wanted: bytes) -> list[str]:
+    scores = {asset: alike(wanted, vector) for asset, vector in rows(library, "SELECT asset_id, vector FROM embeddings")}
+    return sorted(scores, key=scores.get, reverse=True)
+
+
+def people(library: Library) -> dict[str, dict[str, float]]:
+    """Of each reference picture, the photos with a face more like it than any other, and how alike that is."""
+    [threshold] = re.findall(r'kFaceModel = "\S+ \d+ ([\d.]+)"', (ROOT / "src/indexreader.cpp").read_text())
+    crops = rows(library, "SELECT crop_id, vector FROM face_crops WHERE vector IS NOT NULL")
+    found: dict[str, dict[str, float]] = {crop: {} for crop, _ in crops}
+    for photo, face in rows(library, "SELECT p.asset_id, f.vector FROM faces f JOIN face_photos p ON p.id = f.photo"):
+        score, crop = max((alike(face, vector), crop) for crop, vector in crops)
+        if score >= float(threshold):
+            found[crop][photo] = max(score, found[crop].get(photo, 0))
+    return found
+
+
 @unittest.skipUnless(MODELS, "set CHITRA_INDEX_MODELS to a folder for the model")
 class ModelTest(unittest.TestCase):
     def worker(self, library: Library, *argv: str) -> list:
@@ -120,14 +151,14 @@ class ModelTest(unittest.TestCase):
             self.assertEqual((done["indexed"], done["failed"]), (100, 0))
             for text, (within, expected) in TEXT.items():
                 with self.subTest(text=text):
-                    ids = [r["id"] for r in self.worker(library, "query", "--json", "--text", text, "--top", "100")[0]]
+                    ids = ranked(library, b64decode(self.worker(library, "embed", "--json", "--text", text)[0]["vector"]))
                     ranks = {name: ids.index(name) + 1 for name in sorted(expected)}
                     print(f"{done['provider']}  {text!r}: {ranks}")
                     self.assertIn(ids[0], expected)
                     self.assertLessEqual(max(ranks.values()), within)
             for photo, expected in LIKE.items():
                 with self.subTest(like=photo):
-                    ids = [r["id"] for r in self.worker(library, "query", "--json", "--like", photo, "--top", "4")[0]]
+                    ids = ranked(library, rows(library, "SELECT vector FROM embeddings WHERE asset_id = ?", photo)[0][0])[:4]
                     print(f"{done['provider']}  like {photo}: {ids[1:]}")
                     self.assertEqual(ids[0], photo)
                     self.assertIn(ids[1], expected)
@@ -157,7 +188,9 @@ class ModelTest(unittest.TestCase):
                         self.assertEqual(re.findall(r"\w+", read["text"]), words[page])
                 for query, page in {"total harbour": "receipt", '"lease agreement"': "letter", "rivoli": "sign"}.items():
                     with self.subTest(query=query, rendition=rendition):
-                        self.assertEqual([m["id"] for m in self.worker(library, "query", "--json", "--ocr", query)[0]], [page])
+                        match = " AND ".join([query] if query.startswith('"') else [f'"{word}"*' for word in query.split()])
+                        self.assertEqual(rows(library, "SELECT o.asset_id FROM ocr_text JOIN ocr o ON o.id = ocr_text.rowid "
+                                                       "WHERE ocr_text MATCH ?", match), [(page,)])
                 for name in PAGES:  # opened in the app since
                     library.cache_image(f"icloud|{name}", "display", Path(folder, f"{name}.medium.jpg").read_bytes()) \
                         if rendition == "thumb" else None
@@ -182,14 +215,13 @@ class ModelTest(unittest.TestCase):
             done = self.worker(library, "build", "--json-progress", *flags)[-1]["faces"]
             self.assertEqual((done["provider"], done["failed"], done["waiting"]), ("cpu" if flags else "cuda", 0, 0))
             self.assertGreaterEqual(done["found"], sum(map(len, photos.values())))
-            named = [p["person"] for p in portraits if p["file"].startswith("crop-")]
-            for person in named:
-                with self.subTest(person=person):
-                    found = self.worker(library, "query", "--json", "--person", person)[0]
-                    print(f"{done['provider']}  {person}: {[(r['id'], round(r['person'], 2)) for r in found]}")
-                    self.assertEqual({r["id"] for r in found}, photos[person])
-            counts = {p["id"]: p["photos"] for p in self.worker(library, "people", "--json")[0]["people"]}
-            self.assertEqual(counts, {p["file"]: len(photos[p["person"]]) for p in portraits if p["file"].startswith("crop-")})
+            found = people(library)
+            for portrait in portraits:
+                if portrait["file"].startswith("crop-"):
+                    person, own = portrait["person"], found[f"{portrait['file']}-0"]
+                    with self.subTest(person=person):
+                        print(f"{done['provider']}  {person}: {[(photo, round(score, 2)) for photo, score in own.items()]}")
+                        self.assertEqual(own.keys(), photos[person])
 
     def test_a_large_face_is_not_found_again_in_pieces(self):
         portraits = [p for p in sorted((ROOT / "fixtures/portraits").glob("*.jpg")) if not p.name.startswith("crop-")]

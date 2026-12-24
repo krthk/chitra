@@ -16,7 +16,7 @@ IndexProblem indexProblemOf(const QString &code) {
         return IndexProblem::OtherVersion;
     if (code == QLatin1String("ocr_missing"))
         return IndexProblem::NoText;
-    if (code == QLatin1String("faces_missing"))
+    if (code == QLatin1String("faces_missing") || code == QLatin1String("face_crops_unread"))
         return IndexProblem::NoFaces;
     if (code == QLatin1String("no_face_crops"))
         return IndexProblem::NoPicture;
