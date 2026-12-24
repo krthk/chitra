@@ -1,13 +1,33 @@
 #include "catalogsnapshot.h"
 
+#include <QCoreApplication>
+#include <QThread>
+#include <QThreadPool>
+
 #include <algorithm>
+#include <atomic>
 
 namespace chitra {
 
 namespace {
 
+std::atomic<void (*)()> g_snapshotFreed{nullptr};
+
 QString toQString(std::string_view v) {
     return v.empty() ? QString() : QString::fromUtf8(v.data(), qsizetype(v.size()));
+}
+
+void freeSnapshot(CatalogSnapshot *snap) {
+    const auto free = [snap] {
+        if (const auto hook = g_snapshotFreed.load())
+            hook();
+        delete snap;
+    };
+    const QCoreApplication *app = QCoreApplication::instance();
+    if (app && app->thread() == QThread::currentThread())
+        QThreadPool::globalInstance()->start(free);
+    else
+        free();
 }
 
 } // namespace
@@ -280,7 +300,11 @@ QVector<DayRun> dayRuns(const QVector<DayGroup> &oldDays, const QVector<DayGroup
 }
 
 SnapshotPtr makeSnapshot(const CatalogSnapshot &from) {
-    return std::make_shared<CatalogSnapshot>(from);
+    return SnapshotPtr(new CatalogSnapshot(from), freeSnapshot);
+}
+
+void setSnapshotFreedHook(void (*hook)()) {
+    g_snapshotFreed.store(hook);
 }
 
 SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet<int> *touched) {

@@ -4343,6 +4343,61 @@ private slots:
         }
     }
 
+    // #523: freeing a large library takes milliseconds, so whichever way the GUI thread lets go
+    // of a snapshot, another thread frees it.
+    void snapshotsAreNotFreedOnTheGuiThread() {
+        static std::atomic<int> freed{0}, onGui{0};
+        freed = onGui = 0;
+        chitra::setSnapshotFreedHook([] {
+            onGui += QThread::currentThread() == qApp->thread();
+            ++freed;
+        });
+        const auto unhook = qScopeGuard([] { chitra::setSnapshotFreedHook(nullptr); });
+        const auto snapshot = [](int photos) {
+            chitra::SnapshotPtr snap = chitra::makeSnapshot();
+            for (int i = 0; i < photos; ++i) {
+                chitra::LightAsset a = lightAsset(QString("p%1").arg(i), 20261209 - i, 1765000000000LL - i * 86400000LL);
+                snap->add(a);
+            }
+            snap->loaded = snap->size();
+            snap->rebuildDays();
+            return snap;
+        };
+        {
+            chitra::PhotoRowModel model;
+            model.resetSnapshot(snapshot(5));
+            model.resetSnapshot(snapshot(4)); // another view
+            QTRY_COMPARE(freed.load(), 1);
+            const auto update = [&](int photos) {
+                chitra::SnapshotPtr next = snapshot(photos);
+                const auto runs = chitra::dayRuns(model.snapshot()->days, next->days,
+                                                  chitra::changedDays(*model.snapshot(), *next));
+                model.applyUpdate(std::move(next), runs);
+            };
+            update(6); // a sync, in days
+            QTRY_COMPARE(freed.load(), 2);
+            model.setDenseMode(true);
+            update(7); // and in All Photos
+            QTRY_COMPARE(freed.load(), 3);
+            model.adoptEquivalentSnapshot(snapshot(7));
+            QTRY_COMPARE(freed.load(), 4);
+        }
+        QTRY_COMPARE(freed.load(), 5); // the model itself is gone
+
+        // A loader's snapshot nobody wants any more.
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("a", QDate(2026, 11, 30), 50, 60))); // a first part and a chunk
+        chitra::CatalogLoader loader(dbPath);
+        int parts = 0;
+        loader.setHandler([&](chitra::CatalogLoader::Message &&m) { parts += m.snapshot != nullptr; });
+        loader.startFullLoad(1, {}, 0, 0);
+        QTRY_COMPARE(parts, 2);
+        // Those two, and the chunk the loader had begun.
+        QTRY_COMPARE(freed.load(), 8);
+        QCOMPARE(onGui.load(), 0);
+    }
+
     // #523: an edited photo, an original and a Shared Album's photo are cached under checksums
     // that the viewer, export and drag-out get from the grid's snapshot.
     void singlePhotoActionsGetChecksumsFromTheGrid() {

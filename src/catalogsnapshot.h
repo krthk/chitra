@@ -280,8 +280,11 @@ struct CatalogSnapshot : GridPhotos {
 
 using SnapshotPtr = std::shared_ptr<CatalogSnapshot>;
 
-// A new snapshot, empty or a copy.
+// A new snapshot, empty or a copy. Whoever drops the last reference to it on the GUI thread doesn't
+// free it there: unmapping a large library's memory takes milliseconds, so a worker does that.
 SnapshotPtr makeSnapshot(const CatalogSnapshot &from = {});
+// Tests: called on the thread that is about to free a snapshot made by makeSnapshot().
+void setSnapshotFreedHook(void (*hook)());
 
 // A stretch of days replaced between two snapshots: old days [oldBegin, oldEnd) become new
 // days [newBegin, newEnd). Days between runs are identical in both snapshots.
