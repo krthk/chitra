@@ -133,7 +133,7 @@ PR pass. Invariants:
 - **Lazy-load optional subsystems** (video, map, future ML) via `Loader`/on first
   use: zero startup modules, zero RSS when unused. `bin/bench --startup-modules`
   must not grow.
-- **RAM holds only `LightAsset`.** New metadata goes into new SQLite tables/columns read
+- **RAM holds only `GridAsset`.** New metadata goes into new SQLite tables/columns read
   on demand, not the in-memory struct, unless grid layout or filtering needs it.
 - SQLite runs in WAL mode. The sidecar does bulk sync writes; UI-side writes stay off
   the GUI thread with short transactions so neither process stalls the other.

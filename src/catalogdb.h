@@ -126,7 +126,7 @@ public:
     // Streams the filter's photos in grid order. afterRowid >= 0 limits it to rows inserted
     // after that rowid (a rowid range scan). The sink returns false to stop early.
     bool streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
-                          const std::function<bool(GridAsset &&)> &sink) const;
+                          const std::function<bool(const GridAssetRow &)> &sink) const;
 
     // Everyone with a name, by name, merges followed. Runs on every catalog update.
     QVector<NamedPerson> loadNamedPeople() const;

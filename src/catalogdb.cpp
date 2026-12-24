@@ -501,21 +501,24 @@ qint64 CatalogDb::maxAssetRowid() const {
 }
 
 bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
-                                 const std::function<bool(GridAsset &&)> &sink) const {
+                                 const std::function<bool(const GridAssetRow &)> &sink) const {
     QMutexLocker locker(&m_mutex);
     if (!m_db)
         return false;
 
     const Library library = filter.viewLibrary();
-    // Text columns first, in GridAsset::Field order, so they pack straight into one buffer.
+    // What the hero picker asks of the name (FlagScreenshotName, FlagPngName), so it reads no text.
+    const QString nameFlags = QStringLiteral(
+        "COALESCE(m.filename LIKE 'screenshot%' OR m.filename LIKE 'screen shot%' OR m.filename LIKE 'rpreplay%', 0), "
+        "COALESCE(m.filename LIKE '%.png', 0)");
     QString sql = QStringLiteral(
         "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(m.thumb_checksum, ''), "
         "       a.edited_checksum, COALESCE(m.original_checksum, ''), "
         "       a.capture_epoch_ms, a.added_epoch_ms, a.local_day, COALESCE(m.width, 0), COALESCE(m.height, 0), "
         "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, a.zone_name, "
-            "       a.duration_ms, a.tz_offset_sec "
+        "       a.duration_ms, a.tz_offset_sec, %1 "
         "FROM assets a "
-        "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id ");
+        "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id ").arg(nameFlags);
     if (filter.hits) {
         // Each photo found by primary key, as query::Catalog::match does.
         sql.replace(QLatin1String("FROM assets a "),
@@ -531,11 +534,11 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
             "       a.edited_checksum, COALESCE(m.original_checksum, ''), "
             "       a.capture_epoch_ms, a.added_epoch_ms, a.local_day, COALESCE(m.width, 0), COALESCE(m.height, 0), "
             "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, a.zone_name, "
-            "       a.duration_ms, a.tz_offset_sec "
+            "       a.duration_ms, a.tz_offset_sec, %1 "
             "FROM album_assets aa "
             "CROSS JOIN assets a ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id "
             "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
-            "WHERE aa.source_id IN (?3, 'upload') AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0");
+            "WHERE aa.source_id IN (?3, 'upload') AND aa.album_id = ?4 AND a.is_deleted = 0 AND a.is_hidden = 0").arg(nameFlags);
         if (afterRowid >= 0)
             sql += QStringLiteral(" AND a.rowid > ?2");
     } else {
@@ -587,13 +590,12 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
     };
     int rc = SQLITE_ROW;
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-        GridAsset g;
-        g.text = GridAsset::packText(text(0), text(1), text(2), text(3), text(4), text(5));
+        GridAssetRow row{{}, text(0), text(1), text(2), text(3), text(4), text(5)};
+        GridAsset &g = row.asset;
         g.captureEpochMs = sqlite3_column_int64(stmt, 6);
-        g.addedEpochMs = sqlite3_column_int64(stmt, 7);
+        g.setAddedEpochMs(sqlite3_column_int64(stmt, 7));
         g.localDay = sqlite3_column_int(stmt, 8);
-        g.width = sqlite3_column_int(stmt, 9);
-        g.height = sqlite3_column_int(stmt, 10);
+        g.setSize(sqlite3_column_int(stmt, 9), sqlite3_column_int(stmt, 10));
         // Same flag rules as rowToLightAsset.
         quint8 flags = FlagNone;
         if (sqlite3_column_int(stmt, 11) != 0) flags |= FlagFavorite;
@@ -602,11 +604,13 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         if (sqlite3_column_int(stmt, 13) != 0) flags |= FlagLivePhoto;
         if (sqlite3_column_int(stmt, 14) != 0) flags |= FlagEdited;
         if (text(15).substr(0, 10) == "SharedSync") flags |= FlagShared;
+        if (sqlite3_column_int(stmt, 18) != 0) flags |= FlagScreenshotName;
+        if (sqlite3_column_int(stmt, 19) != 0) flags |= FlagPngName;
         g.flags = flags;
         if (flags & FlagVideo)
             g.durationSec = durationSecFromMs(sqlite3_column_int64(stmt, 16));
         g.setTzOffsetSec(sqlite3_column_int(stmt, 17));
-        if (!sink(std::move(g))) {
+        if (!sink(row)) {
             rc = SQLITE_DONE;
             break;
         }

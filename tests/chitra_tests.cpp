@@ -4123,7 +4123,7 @@ private slots:
         }));
         for (auto &m : messages) {
             if (m.kind == chitra::CatalogLoader::Message::Kind::Chunk)
-                model.fillLoaded(m.from, std::move(m.chunk));
+                model.fillLoaded(m.from, *m.snapshot);
             if (m.kind == chitra::CatalogLoader::Message::Kind::LoadDone)
                 QVERIFY(m.consistent);
         }
@@ -4135,6 +4135,26 @@ private slots:
         chitra::CatalogDb db(dbPath);
         QVERIFY(db.open());
         QCOMPARE(modelRows(model), referenceRows(db.loadLightAssets(), 6));
+        const auto record = [](const chitra::LightAsset &a) {
+            return QStringList{a.sourceId, a.assetId, a.filename, a.thumbChecksum, a.editedChecksum, a.originalChecksum,
+                               QString::number(a.captureEpochMs), QString::number(a.addedEpochMs), QString::number(a.localDay),
+                               QString::number(a.width), QString::number(a.height), QString::number(a.flags)};
+        };
+        // The first photo whose text or numbers aren't the catalog's; empty when all are.
+        const auto wrongRecord = [&] {
+            const QVector<chitra::LightAsset> stored = db.loadLightAssets();
+            if (stored.size() != model.totalAssets())
+                return QString("%1 photos, not %2").arg(model.totalAssets()).arg(stored.size());
+            for (int i = 0; i < stored.size(); ++i) {
+                if (record(model.assetDetail(i)) != record(stored[i]))
+                    return QString("%1: %2").arg(i).arg(record(model.assetDetail(i)).join(' '));
+            }
+            return QString();
+        };
+        QCOMPARE(wrongRecord(), QString());
+        const auto arenas = [&] { return model.snapshot()->text.arenas(); };
+        const QVector<QByteArray> loadedArenas = arenas();
+        QCOMPARE(loadedArenas.size(), 2); // the first part's and the chunk's
 
         auto update = [&](bool verify) {
             messages.clear();
@@ -4158,6 +4178,11 @@ private slots:
         QVERIFY(!m.reset);
         QCOMPARE(m.counts.all, 5010);
         QCOMPARE(modelRows(model), referenceRows(db.loadLightAssets(), 6));
+        QCOMPARE(wrongRecord(), QString());
+        // The new photos' text is in an arena of its own; the others are the very same.
+        QCOMPARE(arenas().size(), 3);
+        QVERIFY(arenas().at(0).constData() == loadedArenas.at(0).constData()); // QCOMPARE would compare the text
+        QVERIFY(arenas().at(1).constData() == loadedArenas.at(1).constData());
 
         // An in-place update keeps its rowid and the count: the delta doesn't see it...
         SyncRow fav = seed.at(10);
@@ -4171,6 +4196,18 @@ private slots:
         QVERIFY(m.changed);
         QVERIFY(!m.reset);
         QCOMPARE(modelRows(model), referenceRows(db.loadLightAssets(), 6));
+        QCOMPARE(wrongRecord(), QString());
+        // Read again without a change, into arenas of its own: the same photos.
+        m = update(true);
+        QVERIFY(!m.changed);
+        // An edit changes only a photo's text.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET has_adjustments = 1, edited_checksum = 'e-1' WHERE asset_id = '"
+                                    + seed.at(4000).id.toUtf8() + "';"));
+        QVERIFY(update(true).changed);
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'e-2' WHERE asset_id = '" + seed.at(4000).id.toUtf8() + "';"));
+        QVERIFY(update(true).changed);
+        QCOMPARE(model.assetDetail(model.indexForKey("icloud|" + seed.at(4000).id)).editedChecksum, QString("e-2"));
+        QCOMPARE(wrongRecord(), QString());
 
         // A tombstone changes the count, so even a delta falls back to reading everything.
         SyncRow gone = seed.at(20);
@@ -4180,7 +4217,308 @@ private slots:
         QVERIFY(m.changed);
         QCOMPARE(model.totalAssets(), 5009);
         QCOMPARE(modelRows(model), referenceRows(db.loadLightAssets(), 6));
+        QCOMPARE(wrongRecord(), QString());
         QCOMPARE(resets.count(), 0);
+    }
+
+    // #523: each chunk of a full load replaces the text of the snapshot on screen with that of the
+    // whole load so far, so the photos already there must read the same after every one of them.
+    void chunksKeepTheTextOfPhotosAlreadyLoaded() {
+        constexpr int kSecondChunk = chitra::CatalogLoader::kFirstPartRows + chitra::CatalogLoader::kChunkRows;
+        constexpr int kPhotos = kSecondChunk + 100;
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, {}));
+        // Photo i of the grid, in SQL. Uploads, a source of their own, start in the second chunk.
+        const QByteArray photos = "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < "
+            + QByteArray::number(kPhotos) + "), p AS (SELECT i, printf('%05d', i) AS id, "
+            "CASE WHEN i > " + QByteArray::number(kSecondChunk) + " AND i % 2 THEN 'upload' ELSE 'icloud' END AS source FROM n) ";
+        QVERIFY(execSql(dbPath, "BEGIN;"
+            "INSERT INTO sources (source_id, kind, label) VALUES ('upload', 'upload', 'Uploads');"
+            + photos + "INSERT INTO masters (source_id, master_id, filename, item_type, width, height, original_checksum, thumb_checksum) "
+            "SELECT source, 'm' || id, 'IMG_' || id || '.HEIC', 'image', 4032, 3024, 'o' || id, 't' || id FROM p;"
+            + photos + "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, added_epoch_ms, "
+            "has_adjustments, edited_checksum) SELECT source, 'a' || id, 'PrimarySync', 'm' || id, 1765000000000 - i, "
+            "20261130 - i / 10000, 1, i % 3 = 0, CASE WHEN i % 3 = 0 THEN 'e' || id ELSE '' END FROM p;"
+            "COMMIT;"));
+
+        chitra::CatalogLoader loader(dbPath);
+        chitra::PhotoRowModel model;
+        QVector<int> starts; // of each delivery
+        bool done = false;
+        loader.setHandler([&](chitra::CatalogLoader::Message &&m) {
+            if (m.kind == chitra::CatalogLoader::Message::Kind::FirstPart)
+                model.resetSnapshot(m.snapshot);
+            else if (m.kind == chitra::CatalogLoader::Message::Kind::Chunk)
+                model.fillLoaded(m.from, *m.snapshot);
+            done = m.kind == chitra::CatalogLoader::Message::Kind::LoadDone;
+            if (!done)
+                starts << m.from;
+        });
+        loader.startFullLoad(1, {}, 0, 0);
+        while (!done) {
+            QVERIFY(loader.waitAndDeliver(10000)); // one message at a time
+            // Every photo loaded so far, so the first part and both sides of each boundary too.
+            for (int i = 0; i < model.loadedCount(); ++i) {
+                const QString id = QString("%1").arg(i, 5, 10, QLatin1Char('0'));
+                const QString source = i > kSecondChunk && i % 2 ? "upload" : "icloud";
+                const chitra::LightAsset a = model.assetDetail(i);
+                if (a.sourceId != source || a.assetId != "a" + id || a.filename != "IMG_" + id + ".HEIC"
+                    || a.thumbChecksum != "t" + id || a.originalChecksum != "o" + id
+                    || a.editedChecksum != (i % 3 ? QString() : "e" + id))
+                    QFAIL(qPrintable(QString("after delivery %1, photo %2 reads %3 %4 %5 %6 %7 %8").arg(starts.size()).arg(i)
+                                         .arg(a.sourceId, a.assetId, a.filename, a.thumbChecksum, a.editedChecksum, a.originalChecksum)));
+            }
+        }
+        QCOMPARE(starts, QVector<int>({0, chitra::CatalogLoader::kFirstPartRows, kSecondChunk}));
+        QCOMPARE(model.loadedCount(), kPhotos);
+        QCOMPARE(model.snapshot()->text.arenas().size(), 3);
+    }
+
+    // #523: snapshots share their photos' text; many small syncs must neither copy it all, nor
+    // change what an older snapshot shows, nor pile up arenas.
+    void mergedSnapshotsShareTheirText() {
+        const auto photo = [](const char *source, int n) {
+            chitra::LightAsset a;
+            a.sourceId = source;
+            a.assetId = QString("p%1").arg(n, 6, 10, QLatin1Char('0'));
+            a.filename = QString("IMG_%1.HEIC").arg(n);
+            a.thumbChecksum = QString(500, QLatin1Char('t')) + a.assetId;
+            a.originalChecksum = "o-" + a.assetId;
+            if (n % 7 == 0)
+                a.editedChecksum = "e-" + a.assetId;
+            a.captureEpochMs = 1000LL * n;
+            a.localDay = 20200101 + n / 10000;
+            return a;
+        };
+        const char *sources[] = {"icloud", "icloud_shared", "upload"};
+        chitra::SnapshotPtr snap = chitra::makeSnapshot();
+        constexpr int kFirst = 12000; // over one arena of text
+        for (int n = kFirst; n-- > 0;)
+            snap->add(photo("icloud", n));
+        snap->loaded = snap->size();
+        snap->rebuildDays();
+        const chitra::SnapshotPtr first = snap;
+        const QVector<QByteArray> firstArenas = first->text.arenas();
+        QCOMPARE(firstArenas.size(), 2);
+
+        constexpr int kMerges = 600, kEach = 20;
+        for (int m = 0; m < kMerges; ++m) {
+            chitra::GridPhotos inserted;
+            for (int k = 0; k < kEach; ++k)
+                inserted.add(photo(sources[k % 3], kFirst + m * kEach + k));
+            QSet<int> touched;
+            const chitra::SnapshotPtr next = chitra::mergeInserted(*snap, inserted, &touched);
+            // All but the last, partly filled arena are the same memory.
+            const auto &before = snap->text.arenas(), &after = next->text.arenas();
+            QVERIFY(after.size() == before.size() || after.size() == before.size() + 1);
+            for (int i = 0; i + 1 < before.size(); ++i)
+                QVERIFY(after[i].constData() == before[i].constData()); // QCOMPARE would compare the text
+            QCOMPARE(chitra::changedDays(*snap, *next), touched);
+            snap = next;
+        }
+        QCOMPARE(snap->size(), kFirst + kMerges * kEach);
+        qsizetype text = 0;
+        for (const QByteArray &arena : snap->text.arenas())
+            text += arena.size();
+        QCOMPARE(snap->text.arenas().size(), text / chitra::GridText::kArenaBytes + 1); // none left half empty
+
+        // Newest first, each with its own text and source; the first snapshot is as it was.
+        for (int i = 0; i < snap->size(); ++i) {
+            const int n = snap->size() - 1 - i;
+            const chitra::LightAsset want = photo(n < kFirst ? "icloud" : sources[(n - kFirst) % kEach % 3], n);
+            const chitra::LightAsset got = snap->photo(i).toLightAsset();
+            if (got.compositeKey() != want.compositeKey() || got.filename != want.filename
+                || got.thumbChecksum != want.thumbChecksum || got.editedChecksum != want.editedChecksum
+                || got.originalChecksum != want.originalChecksum)
+                QFAIL(qPrintable(QString("photo %1 is %2").arg(n).arg(got.compositeKey())));
+            if (n < kFirst && first->photo(kFirst - 1 - n) != snap->photo(i))
+                QFAIL(qPrintable(QString("photo %1 differs from the first snapshot's").arg(n)));
+        }
+        QCOMPARE(first->text.arenas(), firstArenas);
+    }
+
+    // #523: what GridAsset packs must read back exactly, or stay within its field.
+    void gridAssetsKeepTheirNumbers() {
+        const auto sized = [](int w, int h) {
+            chitra::GridAsset a;
+            a.setSize(w, h);
+            return QSize(a.width, a.height);
+        };
+        QCOMPARE(sized(4032, 3024), QSize(4032, 3024));
+        QCOMPARE(sized(65535, 65535), QSize(65535, 65535));
+        QCOMPARE(sized(65536, 32768), QSize(65535, 32767)); // the same shape, never wrapped to 0
+        QCOMPARE(sized(20000, 200000), QSize(6553, 65535));
+        QCOMPARE(sized(1000000, 1), QSize(65535, 1));
+        QCOMPARE(sized(0, 0), QSize(0, 0));
+        QCOMPARE(sized(-5, 10), QSize(0, 10));
+
+        chitra::GridAsset a;
+        QVERIFY(!a.isLoaded());
+        for (const qint64 ms : {qint64(0), qint64(1), qint64(1765000000999LL), (qint64(1) << 42) - 1}) {
+            a.setAddedEpochMs(ms);
+            QCOMPARE(qint64(a.addedEpochMs), ms);
+        }
+        a.setAddedEpochMs(-1);
+        QCOMPARE(qint64(a.addedEpochMs), 0);
+        a.setAddedEpochMs(std::numeric_limits<qint64>::max());
+        QCOMPARE(qint64(a.addedEpochMs), (qint64(1) << 42) - 1);
+
+        // "New" and Recently Added compare milliseconds: photos of one second can fall on both sides.
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        const QVector<SyncRow> rows = syncRows("a", QDate(2026, 11, 30), 1, 5);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        constexpr qint64 kSecond = 1765000000000LL;
+        const qint64 added[] = {kSecond - 1, kSecond, kSecond + 1, kSecond + 999, kSecond + 1000};
+        for (int i = 0; i < rows.size(); ++i)
+            QVERIFY(execSql(dbPath, "UPDATE assets SET added_epoch_ms = " + QByteArray::number(added[i]) + " WHERE asset_id = '"
+                                        + rows[i].id.toUtf8() + "';"));
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        chitra::PhotoRowModel model;
+        chitra::SnapshotPtr snap = chitra::makeSnapshot();
+        QVERIFY(db.streamGridAssets({}, -1, [&](const chitra::GridAssetRow &row) { snap->add(row); return true; }));
+        snap->loaded = snap->size();
+        snap->rebuildDays();
+        model.resetSnapshot(snap);
+        for (const qint64 cutoff : {kSecond - 1, kSecond, kSecond + 1, kSecond + 500, kSecond + 999, kSecond + 1000}) {
+            model.setNewCutoffEpochMs(cutoff);
+            int isNew = 0;
+            for (int i = 0; i < rows.size(); ++i) {
+                QCOMPARE(model.assetAt(i).value("isNew").toBool(), added[i] > cutoff);
+                isNew += model.assetAt(i).value("isNew").toBool();
+            }
+            QCOMPARE(isNew, db.countNewSince(QString(), cutoff)); // the badges and the count agree
+            chitra::CatalogFilter recent;
+            recent.addedSinceMs = cutoff;
+            QCOMPARE(db.countAssetsForFilter(recent), int(std::count_if(std::begin(added), std::end(added),
+                                                                       [&](qint64 ms) { return ms >= cutoff; })));
+        }
+    }
+
+    // #523: freeing a large library takes milliseconds, so whichever way the GUI thread lets go
+    // of a snapshot, another thread frees it.
+    void snapshotsAreNotFreedOnTheGuiThread() {
+        static std::atomic<int> freed{0}, onGui{0};
+        // The hook is read when a snapshot is freed: those of earlier tests must be gone first.
+        QThreadPool::globalInstance()->waitForDone();
+        freed = onGui = 0;
+        chitra::setSnapshotFreedHook([] {
+            onGui += QThread::currentThread() == qApp->thread();
+            ++freed;
+        });
+        const auto unhook = qScopeGuard([] { chitra::setSnapshotFreedHook(nullptr); });
+        const auto snapshot = [](int photos) {
+            chitra::SnapshotPtr snap = chitra::makeSnapshot();
+            for (int i = 0; i < photos; ++i) {
+                chitra::LightAsset a = lightAsset(QString("p%1").arg(i), 20261209 - i, 1765000000000LL - i * 86400000LL);
+                snap->add(a);
+            }
+            snap->loaded = snap->size();
+            snap->rebuildDays();
+            return snap;
+        };
+        {
+            chitra::PhotoRowModel model;
+            model.resetSnapshot(snapshot(5));
+            model.resetSnapshot(snapshot(4)); // another view
+            QTRY_COMPARE(freed.load(), 1);
+            const auto update = [&](int photos) {
+                chitra::SnapshotPtr next = snapshot(photos);
+                const auto runs = chitra::dayRuns(model.snapshot()->days, next->days,
+                                                  chitra::changedDays(*model.snapshot(), *next));
+                model.applyUpdate(std::move(next), runs);
+            };
+            update(6); // a sync, in days
+            QTRY_COMPARE(freed.load(), 2);
+            model.setDenseMode(true);
+            update(7); // and in All Photos
+            QTRY_COMPARE(freed.load(), 3);
+            model.adoptEquivalentSnapshot(snapshot(7));
+            QTRY_COMPARE(freed.load(), 4);
+        }
+        QTRY_COMPARE(freed.load(), 5); // the model itself is gone
+
+        // A loader's snapshot nobody wants any more.
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("a", QDate(2026, 11, 30), 50, 60))); // a first part and a chunk
+        chitra::CatalogLoader loader(dbPath);
+        int parts = 0;
+        loader.setHandler([&](chitra::CatalogLoader::Message &&m) { parts += m.snapshot != nullptr; });
+        loader.startFullLoad(1, {}, 0, 0);
+        QTRY_COMPARE(parts, 2);
+        // Those two, and the chunk the loader had begun.
+        QTRY_COMPARE(freed.load(), 8);
+        QCOMPARE(onGui.load(), 0);
+    }
+
+    // #523: an edited photo, an original and a Shared Album's photo are cached under checksums
+    // that the viewer, export and drag-out get from the grid's snapshot.
+    void singlePhotoActionsGetChecksumsFromTheGrid() {
+        using chitra::CacheTier;
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")) && QDir().mkpath(dir.filePath("cache")) && QDir().mkpath(dir.filePath("out")));
+        const auto jpeg = [](QRgb color, const QSize &size) {
+            QImage img(size, QImage::Format_RGB32);
+            img.fill(color);
+            QByteArray bytes;
+            QBuffer buffer(&bytes);
+            buffer.open(QIODevice::WriteOnly);
+            img.save(&buffer, "JPG");
+            return bytes;
+        };
+        const QByteArray edit = jpeg(0xffd02040, {60, 40}), camera = jpeg(0xff2040d0, {90, 30}),
+                         shared = jpeg(0xff20d040, {50, 70});
+        const QString dbPath = dir.filePath("data/catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVERIFY(db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0}));
+            const auto photo = [](const char *source, const char *id, const char *name, const char *original) {
+                chitra::LightAsset a = lightAsset(id, 20261209, 1765000000000LL);
+                a.sourceId = source;
+                a.filename = name;
+                a.originalChecksum = original;
+                return a;
+            };
+            QVERIFY(fixtures::seedAssets(db, "icloud", {photo("icloud", "edited", "IMG_E.JPG", "orig_e")}));
+            QVERIFY(fixtures::seedAssets(db, "icloud_shared", {photo("icloud_shared", "theirs", "IMG_S.JPG", "orig_s")}));
+            QVERIFY(execSql(dbPath, "UPDATE assets SET has_adjustments = 1, edited_checksum = 'edit_cs' WHERE asset_id = 'edited';"
+                                    "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES ('icloud_shared', 'S', '', 'shared', 'S');"
+                                    "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud_shared', 'S', 'theirs');"));
+            chitra::CacheManager cache(&db, dir.filePath("cache"));
+            QVERIFY(!cache.storeBytes("edit_cs", CacheTier::Display, "jpg", edit).isEmpty());
+            QVERIFY(!cache.storeBytes("orig_e", CacheTier::Original, "JPG", camera).isEmpty());
+            QVERIFY(!cache.storeBytes("orig_s", CacheTier::Original, "JPG", shared).isEmpty());
+        }
+        FakeFilePicker picker;
+        chitra::Backend backend(backendOptions(dir), &picker);
+        QList<QList<QUrl>> dragged;
+        backend.setDragLauncher([&](const QList<QUrl> &urls, const QImage &) { dragged.push_back(urls); });
+        const auto check = [&](const QString &key, const QSize &shown, const QString &name, const QByteArray &exported,
+                               const QString &dragName, const QByteArray &drag) {
+            QTRY_COMPARE(backend.rowModel()->compositeKeyAt(0), key);
+            backend.openViewer(0);
+            QTRY_COMPARE(QSize(backend.viewerContentWidth(), backend.viewerContentHeight()), shown);
+            QTRY_COMPARE(backend.info()->details().value("key").toString(), key);
+            backend.closeViewer();
+            picker.nextSavePath = dir.filePath("out/" + name);
+            backend.setFocusedIndex(0);
+            backend.exportCurrentOrSelected();
+            QTRY_COMPARE(readFile(dir.filePath("out/" + name)), exported);
+            const int before = dragged.size();
+            backend.beginDragOut(0);
+            QTRY_COMPARE(dragged.size(), before + 1);
+            const QString path = dragged.last().value(0).toLocalFile();
+            QCOMPARE(QFileInfo(path).fileName(), dragName);
+            QCOMPARE(readFile(path), drag);
+        };
+        check("icloud|edited", QSize(60, 40), "IMG_E.JPG", camera, "IMG_E.jpg", edit);
+        backend.openAlbum("icloud_shared", "S");
+        check("icloud_shared|theirs", QSize(50, 70), "IMG_S.JPG", shared, "IMG_S.JPG", shared);
     }
 
     // F0.8 end to end: catalog_batch from a (mock) sidecar updates the grid in place while
@@ -4331,8 +4669,8 @@ private slots:
             chitra::CatalogFilter filter;
             filter.mediaKinds = 128;
             QSet<QString> ids;
-            db.streamGridAssets(filter, -1, [&](chitra::GridAsset &&g) {
-                ids.insert(g.assetId());
+            db.streamGridAssets(filter, -1, [&](const chitra::GridAssetRow &row) {
+                ids.insert(QString::fromUtf8(row.assetId));
                 return true;
             });
             return ids;
@@ -4443,8 +4781,6 @@ private slots:
         QCOMPARE(chitra::videoDurationText(754), QString("12:34"));
         QCOMPARE(chitra::videoDurationText(3600), QString("1:00:00"));
         QCOMPARE(chitra::videoDurationText(3725), QString("1:02:05"));
-        // The runtime lives in what used to be padding: the grid's RAM per asset is unchanged.
-        static_assert(sizeof(chitra::GridAsset) <= 56 || sizeof(void *) != 8, "GridAsset grew");
 
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("data"));
@@ -5081,10 +5417,12 @@ private slots:
     void gridPhotosKeepTheirCaptureTimeZone() {
         chitra::LightAsset there;
         there.tzOffsetSec = -(9 * 3600 + 1800);
-        const chitra::GridAsset packed = chitra::GridAsset::fromLightAsset(there);
-        QCOMPARE(packed.toLightAsset().tzOffsetSec, there.tzOffsetSec);
+        chitra::GridPhotos packed;
+        packed.add(there);
+        QCOMPARE(packed.photo(0).toLightAsset().tzOffsetSec, there.tzOffsetSec);
         there.tzOffsetSec = 0; // a zone corrected in iCloud alone must still refresh the grid
-        QVERIFY(packed != chitra::GridAsset::fromLightAsset(there));
+        packed.add(there);
+        QVERIFY(packed.photo(0) != packed.photo(1));
 
         struct Shot { int offsetSec; QDateTime utc; QDateTime local; QString offset; };
         auto at = [](int day, int h, int m) { return QDateTime(QDate(2025, 3, day), QTime(h, m), QTimeZone::UTC); };
@@ -5233,8 +5571,12 @@ private slots:
             a.captureEpochMs = 1000000 - i * 1000;
             assets.push_back(a);
         }
-        for (int i = 0; i < 3; ++i)
-            snap->items[i] = chitra::GridAsset::fromLightAsset(assets[i]);
+        chitra::GridPhotos loaded;
+        for (int i = 0; i < 3; ++i) {
+            loaded.add(assets[i]);
+            snap->items[i] = loaded.items[i];
+        }
+        snap->text = loaded.text;
         snap->loaded = 3;
         chitra::PhotoRowModel model;
         model.resetSnapshot(snap);
@@ -12822,7 +13164,10 @@ private slots:
         chitra::LightAsset b = a;
         b.assetId = QStringLiteral("p2");
         b.captureEpochMs = QDateTime(QDate(2026, 12, 10), QTime(10, 0), QTimeZone::UTC).toMSecsSinceEpoch();
-        info->setSelection({chitra::GridAsset::fromLightAsset(a), chitra::GridAsset::fromLightAsset(b)});
+        chitra::GridPhotos both;
+        both.add(a);
+        both.add(b);
+        info->setSelection(both);
         const QString jaRange = info->details().value(QStringLiteral("dateRange")).toString();
         QLocale::setDefault(QLocale(QStringLiteral("de_DE")));
         info->reformatDates();
@@ -13814,7 +14159,7 @@ private slots:
         int streamed = 0;
         const double streamMs = bestOf3([&] {
             streamed = 0;
-            QVERIFY(db.streamGridAssets(filter, -1, [&streamed](chitra::GridAsset &&) { ++streamed; return true; }));
+            QVERIFY(db.streamGridAssets(filter, -1, [&streamed](const chitra::GridAssetRow &) { ++streamed; return true; }));
         });
         QCOMPARE(streamed, liveMembers(0));
         int dayTotal = 0;
@@ -13991,8 +14336,8 @@ private slots:
         const auto rows = [&](chitra::CatalogFilter f, Library library, qint64 afterRowid = -1) {
             f.library = library;
             QStringList ids;
-            db.streamGridAssets(f, afterRowid, [&](chitra::GridAsset &&g) {
-                ids << g.assetId();
+            db.streamGridAssets(f, afterRowid, [&](const chitra::GridAssetRow &row) {
+                ids << QString::fromUtf8(row.assetId);
                 return true;
             });
             return ids;
@@ -15869,8 +16214,8 @@ private slots:
         deleted.deletedOnly = true;
         const auto ids = [](const chitra::SnapshotPtr &snap) {
             QStringList out;
-            for (const chitra::GridAsset &g : snap->items)
-                out << g.assetId();
+            for (int i = 0; i < snap->size(); ++i)
+                out << snap->photo(i).assetId();
             return out;
         };
         loader.startFullLoad(1, deleted, 0, 0);
@@ -16384,26 +16729,66 @@ private slots:
     }
 
     void heroPickerRanksQualityAndSpreadsAcrossTime() {
-        auto makeAsset = [](const QString &id, const QString &filename, int localDay, qint64 epochMs,
-                            int w, int h, quint8 flags) {
+        // The flags about names come from the catalog query, whatever the name's case.
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        QVector<SyncRow> named;
+        const QVector<QPair<QString, int>> names{
+            {"Screenshot 2015.png", chitra::FlagScreenshotName | chitra::FlagPngName},
+            {"SCREEN SHOT 1.jpg", chitra::FlagScreenshotName},
+            {"RPReplay_Final1.MP4", chitra::FlagScreenshotName},
+            {"IMG_0001.PNG", chitra::FlagPngName},
+            {"my screenshot.jpg", chitra::FlagNone},
+            {"IMG_png", chitra::FlagNone},
+        };
+        QByteArray rename = "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES ('icloud', 'A', 'PrimarySync', 'album', 'A');";
+        for (int i = 0; i < names.size(); ++i) {
+            named.push_back({QString("n%1").arg(i), 20150614, 1434240000000LL - i});
+            rename += "UPDATE masters SET filename = '" + names[i].first.toUtf8() + "' WHERE master_id = 'm-n" + QByteArray::number(i) + "';"
+                "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'A', 'n" + QByteArray::number(i) + "');";
+        }
+        QVERIFY(seedICloudCatalog(dbPath, named));
+        QVERIFY(execSql(dbPath, rename));
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        chitra::CatalogFilter album;
+        album.albumSourceId = "icloud";
+        album.albumId = "A";
+        for (const chitra::CatalogFilter &filter : {chitra::CatalogFilter(), album}) {
+            chitra::GridPhotos read;
+            QVERIFY(db.streamGridAssets(filter, -1, [&](const chitra::GridAssetRow &row) { read.add(row); return true; }));
+            QCOMPARE(read.size(), names.size());
+            for (int i = 0; i < read.size(); ++i) {
+                QCOMPARE(read.photo(i).string(chitra::GridText::Filename), names[i].first);
+                QCOMPARE(int(read.items[i].flags), names[i].second);
+                QCOMPARE(int(read.photo(i).toLightAsset().flags), int(chitra::FlagNone)); // the grid's own
+            }
+        }
+
+        auto makeRow = [](const std::string &id, int localDay, qint64 epochMs, int w, int h, int flags) {
             chitra::GridAsset a;
-            a.text = chitra::GridAsset::packText("icloud", id.toStdString(), filename.toStdString(),
-                                                 ("tc-" + id).toStdString(), "", "");
             a.localDay = localDay;
             a.captureEpochMs = epochMs;
-            a.width = w;
-            a.height = h;
-            a.flags = flags;
-            return a;
+            a.setSize(w, h);
+            a.flags = quint8(flags);
+            return std::pair(a, id);
         };
+        chitra::GridText text;
+        const auto store = [](chitra::GridText &to, const std::pair<chitra::GridAsset, std::string> &p) {
+            return to.add({p.first, "icloud", p.second, "IMG.HEIC", "tc", "", ""});
+        };
+        auto makeAsset = [&](const std::string &id, int localDay, qint64 epochMs, int w, int h, int flags) {
+            return store(text, makeRow(id, localDay, epochMs, w, h, flags));
+        };
+        constexpr int kShot = chitra::FlagScreenshotName | chitra::FlagPngName;
 
-        const auto fav = makeAsset("fav", "IMG_0001.HEIC", 20150614, 1434240000000LL, 4032, 3024, chitra::FlagFavorite);
-        const auto edited = makeAsset("ed", "IMG_0002.HEIC", 20150614, 1434240001000LL, 4032, 3024, chitra::FlagEdited);
-        const auto live = makeAsset("lv", "IMG_0003.HEIC", 20150614, 1434240002000LL, 4032, 3024, chitra::FlagLivePhoto);
-        const auto plain = makeAsset("pl", "IMG_0004.HEIC", 20150614, 1434240003000LL, 4032, 3024, chitra::FlagNone);
-        const auto video = makeAsset("vd", "IMG_0005.MOV", 20150614, 1434240004000LL, 1920, 1080, chitra::FlagVideo);
-        const auto tiny = makeAsset("tn", "download.jpg", 20150614, 1434240005000LL, 400, 300, chitra::FlagNone);
-        const auto shot = makeAsset("ss", "Screenshot_2015.png", 20150614, 1434240006000LL, 1170, 2532, chitra::FlagNone);
+        const auto fav = makeAsset("fav", 20150614, 1434240000000LL, 4032, 3024, chitra::FlagFavorite);
+        const auto edited = makeAsset("ed", 20150614, 1434240001000LL, 4032, 3024, chitra::FlagEdited);
+        const auto live = makeAsset("lv", 20150614, 1434240002000LL, 4032, 3024, chitra::FlagLivePhoto);
+        const auto plain = makeAsset("pl", 20150614, 1434240003000LL, 4032, 3024, chitra::FlagNone);
+        const auto video = makeAsset("vd", 20150614, 1434240004000LL, 1920, 1080, chitra::FlagVideo);
+        const auto tiny = makeAsset("tn", 20150614, 1434240005000LL, 400, 300, chitra::FlagNone);
+        const auto shot = makeAsset("ss", 20150614, 1434240006000LL, 1170, 2532, kShot);
 
         QVERIFY(chitra::scoreHeroAsset(fav, 5, true) > chitra::scoreHeroAsset(edited, 5, true));
         QVERIFY(chitra::scoreHeroAsset(edited, 5, true) > chitra::scoreHeroAsset(live, 5, true));
@@ -16415,30 +16800,33 @@ private slots:
 
         // Build a 2015 snapshot with a burst of 6 favorites in June + 1 good photo in 5 other months + screenshots.
         chitra::CatalogSnapshot snap;
+        const auto shot2015 = [&](const std::string &id, int localDay, qint64 epochMs, int w, int h, int flags) {
+            return store(snap.text, makeRow(id, localDay, epochMs, w, h, flags));
+        };
         // Newest-first order (localDay DESC, captureEpochMs DESC)
-        snap.items.push_back(makeAsset("oct-shot", "Screenshot_oct.png", 20151010, 1444435201000LL, 1170, 2532, chitra::FlagNone));
-        snap.items.push_back(makeAsset("oct-good", "IMG_OCT.HEIC", 20151010, 1444435200000LL, 4032, 3024, chitra::FlagLivePhoto));
-        snap.items.push_back(makeAsset("aug-good", "IMG_AUG.HEIC", 20150805, 1438732800000LL, 4032, 3024, chitra::FlagEdited));
+        snap.items.push_back(shot2015("oct-shot", 20151010, 1444435201000LL, 1170, 2532, kShot));
+        snap.items.push_back(shot2015("oct-good", 20151010, 1444435200000LL, 4032, 3024, chitra::FlagLivePhoto));
+        snap.items.push_back(shot2015("aug-good", 20150805, 1438732800000LL, 4032, 3024, chitra::FlagEdited));
         // Burst in June 2015 across 3 days
         for (int b = 5; b >= 0; --b) {
-            snap.items.push_back(makeAsset(QString("jun-d20-%1").arg(b), "IMG_BURST.HEIC",
+            snap.items.push_back(shot2015("jun-d20-" + std::to_string(b),
                                            20150620, 1434758400000LL + b * 1000, 3024, 4032, chitra::FlagFavorite));
         }
-        snap.items.push_back(makeAsset("jun-d14-hero", "IMG_HERO.HEIC", 20150614, 1434240000000LL, 4032, 3024,
+        snap.items.push_back(shot2015("jun-d14-hero", 20150614, 1434240000000LL, 4032, 3024,
                                        chitra::FlagFavorite | chitra::FlagEdited));
-        snap.items.push_back(makeAsset("jun-d02-still", "IMG_JUN2.HEIC", 20150602, 1433203200000LL, 4032, 3024, chitra::FlagLivePhoto));
-        snap.items.push_back(makeAsset("apr-good", "IMG_APR.HEIC", 20150412, 1428796800000LL, 4032, 3024, chitra::FlagNone));
-        snap.items.push_back(makeAsset("feb-good", "IMG_FEB.HEIC", 20150208, 1423353600000LL, 4032, 3024, chitra::FlagNone));
+        snap.items.push_back(shot2015("jun-d02-still", 20150602, 1433203200000LL, 4032, 3024, chitra::FlagLivePhoto));
+        snap.items.push_back(shot2015("apr-good", 20150412, 1428796800000LL, 4032, 3024, chitra::FlagNone));
+        snap.items.push_back(shot2015("feb-good", 20150208, 1423353600000LL, 4032, 3024, chitra::FlagNone));
         snap.loaded = snap.size();
         snap.rebuildDays();
 
         // Year heroes (5 slots): must spread across 5 distinct months and promote the landscape hero to slot 0!
         const QVector<int> yearPicks = chitra::pickYearHeroes(snap, 2015, 5);
         QCOMPARE(yearPicks.size(), 5);
-        QCOMPARE(snap.items[yearPicks[0]].assetId(), QString("jun-d14-hero"));
+        QCOMPARE(snap.photo(yearPicks[0]).assetId(), QString("jun-d14-hero"));
         QSet<int> pickedMonths;
         for (int idx : yearPicks) {
-            QVERIFY(snap.items[idx].assetId() != QString("oct-shot"));
+            QVERIFY(snap.photo(idx).assetId() != QString("oct-shot"));
             pickedMonths.insert((snap.items[idx].localDay / 100) % 100);
         }
         QCOMPARE(pickedMonths.size(), 5);
@@ -16446,7 +16834,7 @@ private slots:
         // Month heroes for June 2015 (3 slots): must spread across 3 distinct days (not 3 from the d20 burst)!
         const QVector<int> monthPicks = chitra::pickMonthHeroes(snap, 2015, 6, 3);
         QCOMPARE(monthPicks.size(), 3);
-        QCOMPARE(snap.items[monthPicks[0]].assetId(), QString("jun-d14-hero"));
+        QCOMPARE(snap.photo(monthPicks[0]).assetId(), QString("jun-d14-hero"));
         QSet<int> pickedDays;
         for (int idx : monthPicks)
             pickedDays.insert(snap.items[idx].localDay);

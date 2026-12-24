@@ -121,7 +121,7 @@ public:
     // Same photos as now in a newer snapshot (a reload that found nothing): no signals.
     void adoptEquivalentSnapshot(SnapshotPtr snap);
     // Startup fill: photos for items[from, from + chunk.size()) of a partly loaded snapshot.
-    void fillLoaded(int from, QVector<GridAsset> &&chunk);
+    void fillLoaded(int from, const GridPhotos &chunk);
     int loadedCount() const { return m_snap ? m_snap->loaded : 0; }
     bool isLoaded(int flatIndex) const { return flatIndex >= 0 && flatIndex < loadedCount(); }
 
@@ -129,7 +129,7 @@ public:
     bool setAssets(const QVector<LightAsset> &assets);
     void reformatLabels();
 
-    const GridAsset &assetRef(int flatIndex) const { return m_snap->items.at(flatIndex); }
+    GridPhoto assetRef(int flatIndex) const { return m_snap->photo(flatIndex); }
     LightAsset assetDetail(int flatIndex) const;
     void setFavoriteOverride(const AssetLocator &asset, std::optional<bool> value);
     bool favoriteValue(const QString &key, bool stored) const {

@@ -1,113 +1,200 @@
 #include "catalogsnapshot.h"
 
+#include <QCoreApplication>
+#include <QThread>
+#include <QThreadPool>
+
 #include <algorithm>
-#include <cstring>
+#include <atomic>
 
 namespace chitra {
 
 namespace {
 
-std::string_view view(const QByteArray &utf8) {
-    return std::string_view(utf8.constData(), size_t(utf8.size()));
+std::atomic<void (*)()> g_snapshotFreed{nullptr};
+
+QString toQString(std::string_view v) {
+    return v.empty() ? QString() : QString::fromUtf8(v.data(), qsizetype(v.size()));
+}
+
+void freeSnapshot(CatalogSnapshot *snap) {
+    const auto free = [snap] {
+        if (const auto hook = g_snapshotFreed.load())
+            hook();
+        delete snap;
+    };
+    const QCoreApplication *app = QCoreApplication::instance();
+    if (app && app->thread() == QThread::currentThread())
+        QThreadPool::globalInstance()->start(free);
+    else
+        free();
 }
 
 } // namespace
 
-std::string_view GridAsset::field(Field f) const {
-    const char *p = text.constData();
-    const char *end = p + text.size();
-    for (int i = 0; i < int(f) && p < end; ++i) {
-        const void *nul = std::memchr(p, '\0', size_t(end - p));
-        if (!nul)
-            return {};
-        p = static_cast<const char *>(nul) + 1;
+void GridAsset::setSize(int w, int h) {
+    constexpr int kMax = 0xFFFF;
+    w = qMax(0, w);
+    h = qMax(0, h);
+    if (const int longEdge = qMax(w, h); longEdge > kMax) {
+        const auto scaled = [longEdge](int v) { return v > 0 ? qMax(1, int(qint64(v) * kMax / longEdge)) : 0; };
+        w = scaled(w);
+        h = scaled(h);
     }
-    if (p >= end)
+    width = quint16(w);
+    height = quint16(h);
+}
+
+GridAsset GridText::add(const GridAssetRow &row) {
+    GridAsset a = row.asset;
+    a.arena = 0;
+    const auto isSource = [&](const QByteArray &s) {
+        return std::string_view(s.constData(), size_t(s.size())) == row.sourceId;
+    };
+    const auto known = std::find_if(m_sources.cbegin(), m_sources.cend(), isSource);
+    const qsizetype source = known - m_sources.cbegin();
+    if (known == m_sources.cend()) {
+        if (source >= GridAsset::kMaxSources)
+            return a; // stays an empty tile; Chitra has three sources
+        m_sources.push_back(QByteArray(row.sourceId.data(), qsizetype(row.sourceId.size())));
+    }
+    a.source = quint64(source);
+
+    if (m_arenas.isEmpty() || m_startArena || m_arenas.constLast().size() >= kArenaBytes) {
+        if (m_arenas.size() >= GridAsset::kMaxArenas)
+            return a; // over 8,000 full arenas
+        squeeze();
+        m_arenas.push_back(QByteArray());
+        m_startArena = false;
+    }
+    const std::string_view fields[FieldCount] = {row.assetId, row.filename, row.thumbChecksum, row.editedChecksum,
+                                                 row.originalChecksum};
+    qsizetype total = 0;
+    for (const auto &f : fields)
+        total += qsizetype(f.size()) + 1;
+    QByteArray &arena = m_arenas.last();
+    const qsizetype offset = arena.size();
+    arena.resize(offset + total);
+    char *w = arena.data() + offset;
+    for (const auto &f : fields) {
+        w = std::copy(f.begin(), f.end(), w);
+        *w++ = '\0';
+    }
+    a.arena = quint64(m_arenas.size());
+    a.textOffset = quint32(offset);
+    return a;
+}
+
+void GridText::startArena() {
+    squeeze();
+    m_startArena = true;
+}
+
+void GridText::squeeze() {
+    // A shared arena was squeezed before it was shared, and would be copied here.
+    if (!m_arenas.isEmpty() && m_arenas.last().isDetached())
+        m_arenas.last().squeeze();
+}
+
+std::string_view GridText::from(const GridAsset &a) const {
+    const QByteArray &arena = m_arenas.at(int(a.arena) - 1);
+    return std::string_view(arena.constData(), size_t(arena.size())).substr(a.textOffset);
+}
+
+std::string_view GridText::field(const GridAsset &a, Field f) const {
+    if (!a.isLoaded())
         return {};
-    const void *nul = std::memchr(p, '\0', size_t(end - p));
-    const char *stop = nul ? static_cast<const char *>(nul) : end;
-    return std::string_view(p, size_t(stop - p));
+    std::string_view rest = from(a);
+    for (int i = 0; i < int(f); ++i)
+        rest.remove_prefix(rest.find('\0') + 1);
+    return rest.substr(0, rest.find('\0'));
 }
 
-QString GridAsset::string(Field f) const {
-    const std::string_view v = field(f);
-    return v.empty() ? QString() : QString::fromUtf8(v.data(), qsizetype(v.size()));
+std::string_view GridText::source(const GridAsset &a) const {
+    if (!a.isLoaded())
+        return {};
+    const QByteArray &s = m_sources.at(int(a.source));
+    return std::string_view(s.constData(), size_t(s.size()));
 }
 
-QString GridAsset::compositeKey() const {
+bool GridText::same(const GridAsset &a, const GridText &other, const GridAsset &b) const {
+    if (!a.isLoaded() || !b.isLoaded())
+        return a.isLoaded() == b.isLoaded();
+    if (source(a) != other.source(b))
+        return false;
+    const std::string_view mine = from(a), others = other.from(b);
+    if (mine.data() == others.data())
+        return true;
+    size_t length = 0;
+    for (int i = 0; i < FieldCount; ++i)
+        length = mine.find('\0', length) + 1;
+    return mine.substr(0, length) == others.substr(0, length);
+}
+
+QString GridPhoto::string(GridText::Field f) const {
+    return toQString(field(f));
+}
+
+QString GridPhoto::sourceId() const {
+    return toQString(source());
+}
+
+QString GridPhoto::compositeKey() const {
     return sourceId() + QLatin1Char('|') + assetId();
 }
 
-bool GridAsset::hasKey(std::string_view sourceId, std::string_view assetId) const {
-    return field(AssetId) == assetId && field(SourceId) == sourceId;
+GridAssetRow GridPhoto::row() const {
+    return {*this, source(), field(GridText::AssetId), field(GridText::Filename), field(GridText::ThumbChecksum),
+            field(GridText::EditedChecksum), field(GridText::OriginalChecksum)};
 }
 
-QByteArray GridAsset::packText(std::string_view sourceId, std::string_view assetId, std::string_view filename,
-                               std::string_view thumbChecksum, std::string_view editedChecksum,
-                               std::string_view originalChecksum) {
-    const std::string_view parts[] = {sourceId, assetId, filename, thumbChecksum, editedChecksum, originalChecksum};
-    qsizetype total = 0;
-    for (const auto &p : parts)
-        total += qsizetype(p.size()) + 1;
-    QByteArray out(total, Qt::Uninitialized);
-    char *w = out.data();
-    for (const auto &p : parts) {
-        if (!p.empty())
-            std::memcpy(w, p.data(), p.size());
-        w += p.size();
-        *w++ = '\0';
-    }
-    return out;
-}
-
-GridAsset GridAsset::fromLightAsset(const LightAsset &a) {
-    GridAsset g;
-    g.text = packText(view(a.sourceId.toUtf8()), view(a.assetId.toUtf8()), view(a.filename.toUtf8()),
-                      view(a.thumbChecksum.toUtf8()), view(a.editedChecksum.toUtf8()),
-                      view(a.originalChecksum.toUtf8()));
-    g.captureEpochMs = a.captureEpochMs;
-    g.addedEpochMs = a.addedEpochMs;
-    g.localDay = a.localDay;
-    g.width = a.width;
-    g.height = a.height;
-    g.flags = a.flags;
-    g.durationSec = a.durationSec;
-    g.setTzOffsetSec(a.tzOffsetSec);
-    return g;
-}
-
-LightAsset GridAsset::toLightAsset() const {
+LightAsset GridPhoto::toLightAsset() const {
     LightAsset a;
     a.sourceId = sourceId();
     a.assetId = assetId();
-    a.filename = string(Filename);
-    a.thumbChecksum = string(ThumbChecksum);
-    a.editedChecksum = string(EditedChecksum);
-    a.originalChecksum = string(OriginalChecksum);
+    a.filename = string(GridText::Filename);
+    a.thumbChecksum = string(GridText::ThumbChecksum);
+    a.editedChecksum = string(GridText::EditedChecksum);
+    a.originalChecksum = string(GridText::OriginalChecksum);
     a.captureEpochMs = captureEpochMs;
     a.addedEpochMs = addedEpochMs;
     a.localDay = localDay;
     a.width = width;
     a.height = height;
-    a.flags = flags;
+    a.flags = flags & ~(FlagScreenshotName | FlagPngName);
     a.durationSec = durationSec;
     a.tzOffsetSec = tzOffsetSec();
     return a;
 }
 
-bool GridAsset::operator==(const GridAsset &o) const {
+bool GridPhoto::operator==(const GridPhoto &o) const {
     return localDay == o.localDay && captureEpochMs == o.captureEpochMs && addedEpochMs == o.addedEpochMs
         && width == o.width && height == o.height && flags == o.flags && durationSec == o.durationSec
-        && tzQuarterHours == o.tzQuarterHours
-        && text == o.text;
+        && tzQuarterHours == o.tzQuarterHours && m_text->same(*this, *o.m_text, o);
 }
 
-bool gridOrderBefore(const GridAsset &a, const GridAsset &b) {
+bool gridOrderBefore(const GridPhoto &a, const GridPhoto &b) {
     if (a.localDay != b.localDay)
         return a.localDay > b.localDay;
     if (a.captureEpochMs != b.captureEpochMs)
         return a.captureEpochMs > b.captureEpochMs;
-    return a.field(GridAsset::AssetId) > b.field(GridAsset::AssetId);
+    return a.field(GridText::AssetId) > b.field(GridText::AssetId);
+}
+
+void GridPhotos::add(const LightAsset &a) {
+    const QByteArray sourceId = a.sourceId.toUtf8(), assetId = a.assetId.toUtf8(), filename = a.filename.toUtf8(),
+                     thumb = a.thumbChecksum.toUtf8(), edited = a.editedChecksum.toUtf8(),
+                     original = a.originalChecksum.toUtf8();
+    const auto view = [](const QByteArray &utf8) { return std::string_view(utf8.constData(), size_t(utf8.size())); };
+    GridAssetRow r{{}, view(sourceId), view(assetId), view(filename), view(thumb), view(edited), view(original)};
+    r.asset.captureEpochMs = a.captureEpochMs;
+    r.asset.setAddedEpochMs(a.addedEpochMs);
+    r.asset.localDay = a.localDay;
+    r.asset.setSize(a.width, a.height);
+    r.asset.flags = a.flags;
+    r.asset.durationSec = a.durationSec;
+    r.asset.setTzOffsetSec(a.tzOffsetSec);
+    add(r);
 }
 
 void CatalogSnapshot::rebuildDays() {
@@ -171,7 +258,7 @@ QSet<int> changedDays(const CatalogSnapshot &oldSnap, const CatalogSnapshot &new
             const DayGroup &b = nd[j++];
             bool same = a.count == b.count;
             for (int k = 0; same && k < a.count; ++k)
-                same = oldSnap.items[a.first + k] == newSnap.items[b.first + k];
+                same = oldSnap.photo(a.first + k) == newSnap.photo(b.first + k);
             if (!same)
                 touched.insert(a.localDay);
         }
@@ -212,21 +299,33 @@ QVector<DayRun> dayRuns(const QVector<DayGroup> &oldDays, const QVector<DayGroup
     return runs;
 }
 
-SnapshotPtr mergeInserted(const CatalogSnapshot &base, QVector<GridAsset> inserted, QSet<int> *touched) {
-    std::sort(inserted.begin(), inserted.end(), gridOrderBefore);
-    auto next = std::make_shared<CatalogSnapshot>();
-    next->items.reserve(base.items.size() + inserted.size());
+SnapshotPtr makeSnapshot(const CatalogSnapshot &from) {
+    return SnapshotPtr(new CatalogSnapshot(from), freeSnapshot);
+}
+
+void setSnapshotFreedHook(void (*hook)()) {
+    g_snapshotFreed.store(hook);
+}
+
+SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet<int> *touched) {
+    std::sort(inserted.items.begin(), inserted.items.end(), [&](const GridAsset &a, const GridAsset &b) {
+        return gridOrderBefore({a, inserted.text}, {b, inserted.text});
+    });
+    SnapshotPtr next = makeSnapshot();
+    next->text = base.text;
+    next->items.reserve(base.items.size() + inserted.items.size());
     int i = 0, j = 0;
-    while (i < base.items.size() || j < inserted.size()) {
-        if (j >= inserted.size() || (i < base.items.size() && !gridOrderBefore(inserted[j], base.items[i]))) {
+    while (i < base.size() || j < inserted.size()) {
+        if (j >= inserted.size() || (i < base.size() && !gridOrderBefore(inserted.photo(j), base.photo(i)))) {
             next->items.push_back(base.items[i++]);
         } else {
             if (touched)
-                touched->insert(inserted[j].localDay);
-            next->items.push_back(std::move(inserted[j++]));
+                touched->insert(inserted.items[j].localDay);
+            next->add(inserted.photo(j++).row());
         }
     }
-    next->loaded = int(next->items.size());
+    next->text.squeeze();
+    next->loaded = next->size();
     next->maxRowid = base.maxRowid;
     next->rebuildDays();
     return next;

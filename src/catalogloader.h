@@ -32,8 +32,9 @@ public:
         enum class Kind { FirstPart, Chunk, LoadDone, Update, Albums, Failed };
         Kind kind = Kind::Failed;
         int generation = 0;
-        SnapshotPtr snapshot;      // FirstPart (owned by the GUI from here on), Update
-        QVector<GridAsset> chunk;  // Chunk: photos for snapshot->items[from, from + size)
+        // FirstPart (owned by the GUI from here on), Update. Chunk: the photos for items[from, from + size)
+        // of the first part, with the text of the whole load so far.
+        SnapshotPtr snapshot;
         int from = 0;
         QVector<DayRun> runs;      // Update
         bool reset = false;        // Update: too many runs, or days not comparable

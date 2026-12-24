@@ -18,6 +18,9 @@ enum AssetFlag : quint8 {
     FlagLivePhoto = 1 << 2,
     FlagEdited    = 1 << 3,
     FlagShared    = 1 << 4,
+    // In a GridAsset only: what the hero picker needs of the filename (CatalogDb::streamGridAssets).
+    FlagScreenshotName = 1 << 5,
+    FlagPngName        = 1 << 6,
 };
 
 // The library switcher's choice (#22): the user's own library, the iCloud Shared Library, or both.
@@ -61,7 +64,8 @@ struct NamedPerson {
     }
 };
 
-// Compact in-memory representation held by PhotoRowModel (~50k items fit in a few MB).
+// One photo with its text as QStrings, for work on a single photo. The grid holds GridAssets
+// (catalogsnapshot.h) and makes one of these on demand.
 struct LightAsset {
     QString sourceId;
     QString assetId;
@@ -77,7 +81,7 @@ struct LightAsset {
     int width = 0;
     int height = 0;
     quint8 flags = FlagNone;
-    quint16 durationSec = 0; // videos: runtime rounded to seconds, 0 = unknown (fits the padding)
+    quint16 durationSec = 0; // videos: runtime rounded to seconds, 0 = unknown
 
     bool isFavorite() const { return (flags & FlagFavorite) != 0; }
     bool isVideo() const { return (flags & FlagVideo) != 0; }
