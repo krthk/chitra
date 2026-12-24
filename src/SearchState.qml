@@ -20,7 +20,12 @@ ColumnLayout {
     readonly property color fg: themeObj ? themeObj.foreground : "white"
     readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
     readonly property bool needsSetup: ["no-index", "other-version", "no-runtime"].includes(problem)
-    readonly property bool showsCommand: needsSetup || problem === "no-text" || problem === "no-faces"
+    readonly property bool needsIndex: needsSetup || problem === "no-text" || problem === "no-faces"
+    // "" when the index is only made when asked for; else AutoIndex.state.
+    readonly property string autoState: !backendRef || backendRef.autoIndex.state === "off" ? "" : backendRef.autoIndex.state
+    readonly property bool showsCommand: needsIndex && autoState === ""
+    readonly property string shownProblem: !needsIndex || autoState === "" ? problem
+        : autoState === "failed" && backendRef.autoIndex.failure === "" ? "no-uv" : "auto-" + autoState
     // What more photos would help with: also when nothing matches, as not all may have been looked at.
     readonly property string kind: {
         if (problem === "no-text" || problem === "no-faces")
@@ -34,8 +39,13 @@ ColumnLayout {
     }
     readonly property string heading: {
         const _lang = root.languageKey
-        switch (root.problem) {
+        switch (root.shownProblem) {
         case "": return qsTr("No photos match")
+        case "auto-idle":
+        case "auto-working": return qsTr("Search is being prepared")
+        case "auto-stopped":
+        case "auto-battery":
+        case "auto-failed": return qsTr("Search isn’t ready yet")
         case "no-index": return qsTr("Search isn’t set up yet")
         case "other-version": return qsTr("The search index is from another version of Chitra")
         case "no-text": return qsTr("The text in your photos hasn’t been read yet")
@@ -49,7 +59,12 @@ ColumnLayout {
     }
     readonly property string explanation: {
         const _lang = root.languageKey
-        switch (root.problem) {
+        switch (root.shownProblem) {
+        case "auto-idle":
+        case "auto-working": return qsTr("Chitra looks at each photo once, on this computer. You can go on using it meanwhile, and nothing leaves it.")
+        case "auto-stopped": return qsTr("Getting search ready was stopped. It goes on the next time you start Chitra.")
+        case "auto-battery": return qsTr("Getting search ready waits until this computer is plugged in.")
+        case "auto-failed": return root.backendRef.autoIndex.failure
         case "": return root.onlyPerson !== "" ? qsTr("Chitra didn’t recognize %1 in any photo it has looked at.").arg(root.onlyPerson)
                                                : qsTr("Try other words, or remove a part of the search.")
         case "no-index": return qsTr("To find photos by what is in them, Chitra looks at each one once, on this computer. Nothing leaves it.")
@@ -90,7 +105,7 @@ ColumnLayout {
 
     IndexAction {
         id: action
-        visible: possible && (root.showsCommand || root.kind !== "")
+        visible: possible && (root.needsIndex || root.kind !== "")
         Layout.alignment: Qt.AlignHCenter
         namePrefix: "searchState"
         backendRef: root.backendRef

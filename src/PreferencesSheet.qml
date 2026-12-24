@@ -70,6 +70,16 @@ Item {
                     "all": qsTr("All Photos")
                 }
             },
+            "search.index": {
+                section: "search",
+                title: qsTr("Getting search ready"),
+                help: qsTr("To find photos by what is in them, Chitra looks at each one once, on this computer. Automatic does that by itself while Chitra is open, and downloads the photos it needs for it from iCloud."),
+                choiceLabels: {
+                    "auto": qsTr("Automatic"),
+                    "local": qsTr("Automatic, without downloading photos"),
+                    "manual": qsTr("Only when I start it")
+                }
+            },
             "slideshow.interval_s": {
                 section: "slideshow",
                 title: qsTr("Time per photo"),
@@ -96,6 +106,7 @@ Item {
             { id: "sharing", title: qsTr("Sharing") },
             { id: "viewer", title: qsTr("Viewer") },
             { id: "view", title: qsTr("View") },
+            { id: "search", title: qsTr("Search") },
             { id: "slideshow", title: qsTr("Slideshow") }
         ]
     }

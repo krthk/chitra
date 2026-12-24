@@ -481,4 +481,9 @@ backups and waiting uploads included; settings, exported photos and the files pi
 upload stay. So do copies handed to other apps with Open with…, for their usual day: they
 may hold unsaved edits.
 
+**Q43. Does search need setting up (#481)?** ✅ **Decided (2026-12-23):** No. The index is made and
+kept up to date by itself while the app is open, including the models and software and the
+thumbnails and larger images it needs from iCloud. `search.index` limits that (`local`) or turns
+it off (`manual`).
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

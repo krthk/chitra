@@ -52,7 +52,26 @@ Item {
         if (backend.uploads.uploading) return backend.uploads.statusText
         return indexText || backgroundText || qsTr("iCloud connected")
     }
-    readonly property string indexText: backend.indexRunning ? backend.indexJob.statusText : ""
+    readonly property string indexText: {
+        const _lang = translator.language
+        return backend.indexRunning ? backend.indexJob.statusText
+            : backend.autoIndex.state === "working" ? qsTr("Getting search ready…") : "" // between two steps
+    }
+    readonly property string indexLeft: {
+        const _lang = translator.language
+        return indexText !== "" && backend.autoIndex.left > 0
+            ? qsTr("%Ln photos to download for search", "", backend.autoIndex.left) : ""
+    }
+    // Why search doesn't get ready by itself.
+    readonly property string indexHeld: {
+        const _lang = translator.language
+        switch (backend.autoIndex.state) {
+        case "stopped": return qsTr("Getting search ready was stopped. It goes on the next time you start Chitra.")
+        case "battery": return qsTr("Getting search ready waits until this computer is plugged in.")
+        case "failed": return backend.autoIndex.failure || qsTr("Search needs uv")
+        default: return ""
+        }
+    }
     readonly property string indexTime: backend.indexRunning ? backend.indexJob.timeLeft : ""
     readonly property string backgroundText: {
         const _lang = translator.language
@@ -66,7 +85,7 @@ Item {
     }
     // Under the headline, in the menu's order: the time stays next to what it is about.
     readonly property var otherLines: [statusText === indexText ? indexTime : "", backend.uploads.statusText,
-                                       indexText, statusText !== indexText ? indexTime : "", backgroundText]
+                                       indexText, statusText !== indexText ? indexTime : "", indexLeft, indexHeld, backgroundText]
         .filter(line => line !== "" && line !== statusText)
     readonly property string detailText: needsAttention ? authMessage
         : coreState === "unreachable" ? qsTr("Photos already on this computer remain available.")
@@ -309,7 +328,7 @@ Item {
         }
         function actions() {
             // In the order the popup shows them.
-            return [uploadRetryAction, uploadDiscardAction, indexStopAction, attentionAction, refreshAction, updatesAction,
+            return [uploadRetryAction, uploadDiscardAction, indexStopAction, indexResumeAction, attentionAction, refreshAction, updatesAction,
                     signOutAction, removeLibraryAction]
                 .filter(action => action.visible && action.enabled)
         }
@@ -493,15 +512,48 @@ Item {
                 font.pixelSize: 11
                 wrapMode: Text.Wrap
             }
+            Label {
+                objectName: "indexLeftLabel"
+                visible: text !== ""
+                textFormat: Text.PlainText
+                text: status.indexLeft
+                Layout.fillWidth: true
+                color: theme.colors.muted || theme.foreground
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+            }
             MenuAction {
                 id: indexStopAction
                 objectName: "indexStopAction"
-                visible: backend.indexRunning
-                enabled: backend.indexRunning && !backend.indexJob.stopping
+                visible: status.indexText !== ""
+                enabled: status.indexText !== "" && !(backend.indexRunning && backend.indexJob.stopping)
                 text: qsTr("Stop")
                 onClicked: {
                     details.close()
-                    backend.indexJob.stop()
+                    if (backend.autoIndex.state === "working")
+                        backend.autoIndex.stop()
+                    else
+                        backend.indexJob.stop()
+                }
+            }
+            Label {
+                objectName: "indexHeldLabel"
+                visible: text !== ""
+                textFormat: Text.PlainText
+                text: status.indexHeld
+                Layout.fillWidth: true
+                color: theme.foreground
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            MenuAction {
+                id: indexResumeAction
+                objectName: "indexResumeAction"
+                visible: status.indexHeld !== ""
+                text: backend.autoIndex.state === "failed" ? qsTr("Try again") : qsTr("Continue")
+                onClicked: {
+                    details.close()
+                    backend.autoIndex.resume()
                 }
             }
             Label {

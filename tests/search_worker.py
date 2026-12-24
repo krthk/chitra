@@ -2,7 +2,7 @@
 
 In the folder it is given: answers with answer.json ({"ids": [...], "weak": true} or {"code": "...",
 "exit": n} or {"exit": n}), or, asked for people, with people.json (the answer itself, or a "code"
-and "exit" as above), or, asked for its status, with status.json, or, told to build (as the worker,
+and "exit" as above), or, asked for its status, with status.json (from a list: with its first, until the last), or, told to build (as the worker,
 or as `chitra index`), with the lines in build.json, and waits while "hold-build" exists; adds its arguments to asked.jsonl, and while the file "hold" exists doesn't
 answer. Told to stop, it adds "stopped" to asked.jsonl."""
 import json
@@ -33,6 +33,10 @@ asks_people = arguments[0] == "people"
 builds = arguments[0] in ("build", "index")
 name = {"people": "people", "status": "status", "build": "build", "index": "build"}.get(arguments[0], "answer")
 answer = json.loads((folder / f"{name}.json").read_text())
+if isinstance(answer, list):
+    if len(answer) > 1:
+        (folder / f"{name}.json").write_text(json.dumps(answer[1:]))
+    answer = answer[0]
 note(arguments)
 if builds:
     (folder / "build-pid").write_text(str(os.getpid()))

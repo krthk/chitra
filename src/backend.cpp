@@ -117,10 +117,13 @@ Backend::Options Backend::defaultOptions() {
     opts.portalService = QStringLiteral("org.freedesktop.portal.Desktop");
     opts.handoutDir = handout::defaultRoot();
     opts.program = {QCoreApplication::applicationFilePath()};
+    // It downloads: never in a run that is to stay off the network (QA), nor in the bench below.
+    opts.autoIndex = opts.autoStartICloud;
     // The bench harness must never start the sidecar, so never touches the network.
     if (qEnvironmentVariableIsSet("CHITRA_BENCH")) {
         opts.syncExecutable.clear();
         opts.autoStartICloud = false;
+        opts.autoIndex = false;
     }
     return opts;
 }
@@ -147,6 +150,7 @@ Backend::~Backend() {
     m_reloadCoalesceTimer.stop();
     m_loader.reset(); // stops and joins the catalog reader before anything it reports to goes
     m_mapController.reset();
+    m_autoIndex.reset(); // before the run it could go on with
     m_indexJob.reset(); // stops it; what is done is kept
     m_people.reset();
     m_search.reset(); // stops its worker and joins its catalog read
@@ -201,6 +205,15 @@ void Backend::initialize(bool autoStartICloud) {
     m_config = m_opts.configPath.isEmpty() ? config::resolve(QString())
                                            : config::load(m_opts.configPath, iniPath);
     m_icloudWrites = m_config.value(QStringLiteral("icloud.writes")).toBool();
+    m_autoIndex = std::make_unique<AutoIndex>(AutoIndex::Host{
+        IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo}, [this] { return indexJob(); },
+        [this] { return canDownload() && downloadCanArrive(CacheTier::Display); },
+        [this] { // until the cache was measured, the least there can be
+            return m_cacheLimit.limitBytes > 0 ? m_cacheLimit.tier2BudgetBytes
+                                               : qint64(double(cachelimit::kFloorBytes) * (1 - cachelimit::kThumbShare));
+        }, m_opts.powerSupplies});
+    connect(m_autoIndex.get(), &AutoIndex::logged, this, &Backend::appendDebugLog);
+    QQmlEngine::setObjectOwnership(m_autoIndex.get(), QQmlEngine::CppOwnership);
     // Open straight in the chosen view: set before the first catalog load, so there is no
     // switch to show and no second load.
     setGridGranularity(m_config.value(QStringLiteral("grid.default_view")).toString());
@@ -446,6 +459,8 @@ void Backend::initialize(bool autoStartICloud) {
             emit assetThumbReady(key);
             scheduleCacheLimitEnforce();
         });
+        // In a new library these arrive long after the sync has ended.
+        connect(m_previews.get(), &PreviewPreparation::finished, m_autoIndex.get(), &AutoIndex::consider);
         connect(m_previews.get(), &PreviewPreparation::error, this,
                 [this](const QString &message) { appendDebugLog(QStringLiteral("Preview preparation: ") + message); });
         connect(m_icloudSource.get(), &ICloudSource::assetRequestsCancelled, this,
@@ -862,6 +877,8 @@ void Backend::attachSource(ICloudSource *source) {
                 // between two idles, so the second verifies too if a batch came in between.
                 if (phase == QLatin1String("idle") && m_previews)
                     m_previews->refresh();
+                if (phase == QLatin1String("idle") && isBusyPhase(prevPhase))
+                    m_autoIndex->consider();
                 if (phase == QLatin1String("idle")
                     && (std::exchange(m_batchSinceIdle, false) || isBusyPhase(prevPhase))) {
                     m_reloadCoalesceTimer.stop();
@@ -1245,6 +1262,8 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         m_snapshotComplete = true;
         rebuildSummariesIfActive();
         resolveNavPending(true);
+        if (!std::exchange(m_autoIndexStarted, true))
+            updateAutoIndex(); // not before: nothing competes with the first photos on screen
         if (!msg.consistent)
             m_pendingReload = ReloadKind::Verify;
         reconcileFavoriteWrite();
@@ -2313,6 +2332,7 @@ SearchController *Backend::search() {
         });
         connect(m_search.get(), &SearchController::found, this, &Backend::showSearch);
         connect(m_search.get(), &SearchController::emptied, this, &Backend::endSearch);
+        connect(m_search.get(), &SearchController::resultChanged, this, [this] { doubtIndex(m_search->problem()); });
         connect(m_search.get(), &SearchController::logged, this, &Backend::appendDebugLog);
         QQmlEngine::setObjectOwnership(m_search.get(), QQmlEngine::CppOwnership);
     }
@@ -2325,6 +2345,7 @@ PeopleController *Backend::people() {
         m_people->setLibrary(m_library);
         m_people->setNamed(m_namedPeople);
         connect(m_people.get(), &PeopleController::ready, this, &Backend::showPeople);
+        connect(m_people.get(), &PeopleController::answerChanged, this, [this] { doubtIndex(m_people->problem()); });
         connect(m_people.get(), &PeopleController::openingChanged, this, &Backend::peopleOpeningChanged);
         connect(m_people.get(), &PeopleController::logged, this, &Backend::appendDebugLog);
         QQmlEngine::setObjectOwnership(m_people.get(), QQmlEngine::CppOwnership);
@@ -2340,10 +2361,14 @@ IndexJob *Backend::indexJob() {
         connect(m_indexJob.get(), &IndexJob::runningChanged, this, &Backend::indexRunningChanged);
         connect(m_indexJob.get(), &IndexJob::logged, this, &Backend::appendDebugLog);
         connect(m_indexJob.get(), &IndexJob::ended, this, [this](const QString &message, bool failed) {
-            if (failed)
-                setError(message);
-            else
-                setNotice(message);
+            // What runs by itself reports in the cloud's menu and in Search, but for the day it is ready.
+            const bool quiet = m_autoIndex->isWorking() && !m_indexJob->wasStopped() && (failed || !m_indexJob->wasSetup());
+            if (!quiet && !m_autoIndex->isRestarting()) {
+                if (failed)
+                    setError(message);
+                else
+                    setNotice(message);
+            }
             // Whoever waited for it gets an answer: a search without photos, and People.
             if (m_search && m_search->isRunning())
                 m_search->runAgain(); // it may have read the index before
@@ -2355,6 +2380,23 @@ IndexJob *Backend::indexJob() {
         QQmlEngine::setObjectOwnership(m_indexJob.get(), QQmlEngine::CppOwnership);
     }
     return m_indexJob.get();
+}
+
+QObject *Backend::autoIndexObject() const {
+    return m_autoIndex.get();
+}
+
+void Backend::updateAutoIndex() {
+    if (m_autoIndexStarted && m_opts.autoIndex && !m_opts.demo)
+        m_autoIndex->setMode(m_config.value(QStringLiteral("search.index")).toString());
+}
+
+// Someone looks for what the index doesn't have, although there was nothing left to do for it.
+void Backend::doubtIndex(const QString &problem) {
+    static const QStringList kMissing{QStringLiteral("no-index"), QStringLiteral("other-version"), QStringLiteral("no-runtime"),
+                                      QStringLiteral("no-text"), QStringLiteral("no-faces")};
+    if (kMissing.contains(problem))
+        m_autoIndex->doubt();
 }
 
 void Backend::whenIndexStopped(std::function<void()> then) {
@@ -4243,8 +4285,10 @@ void Backend::failWaitingExports() {
 void Backend::downloadForExport(const QString &sourceId, const QString &assetId, const QString &tierName,
                                 const QString &caller, const DownloadAnswer &answer) {
     static constexpr CacheTier kTiers[] = {CacheTier::Thumb, CacheTier::Display, CacheTier::Original};
-    const auto tier = std::find_if(std::begin(kTiers), std::end(kTiers),
-                                   [&](CacheTier t) { return cacheTierName(t) == tierName; });
+    const bool forIndex = tierName == kIndexTier;
+    const auto tier = std::find_if(std::begin(kTiers), std::end(kTiers), [&](CacheTier t) {
+        return forIndex ? t == CacheTier::Display : cacheTierName(t) == tierName;
+    });
     if (tier == std::end(kTiers) || !sourceForId(sourceId) || assetId.isEmpty()) {
         answer(QStringLiteral("not something Chitra can download"));
         return;
@@ -4258,7 +4302,18 @@ void Backend::downloadForExport(const QString &sourceId, const QString &assetId,
         answer(kOfflineAnswer);
         return;
     }
-    m_waitingDownloads.push_back({sourceId + QLatin1Char('|') + assetId, *tier, caller, answer});
+    DownloadAnswer whenDone = answer;
+    if (forIndex)
+        // Qt rounds the time where the sidecar cuts it off, so its clock can be 1 ms behind.
+        whenDone = [this, answer, sourceId, assetId, since = QDateTime::currentMSecsSinceEpoch() - 1](const QString &error) {
+            // Not the photo on screen: the user is looking at that one.
+            if (error.isEmpty() && !(m_viewerOpen && m_viewer.key == sourceId + QLatin1Char('|') + assetId))
+                m_ioPool.start([db = m_db.dbPath(), sourceId, assetId, since] {
+                    AutoIndex::yieldImage(db, sourceId, assetId, since);
+                });
+            answer(error);
+        };
+    m_waitingDownloads.push_back({sourceId + QLatin1Char('|') + assetId, *tier, caller, whenDone});
     m_icloudSource->requestForExport(assetId, *tier);
 }
 
@@ -5070,6 +5125,7 @@ void Backend::saveSetting(const QString &id, const QVariant &value) {
     ++m_configGeneration; // a read already under way predates this change
     m_config.values.insert(id, value.isNull() ? config::find(id)->defaultValue : value);
     emit settingsChanged();
+    updateAutoIndex();
     if (!m_configWriter)
         return;
     m_configWriter->set(id, value);
@@ -5135,6 +5191,7 @@ void Backend::applyConfig(const config::Values &values) {
     m_config.values = values.values;
     if (changed)
         emit settingsChanged();
+    updateAutoIndex();
     m_cacheLimitUnknown = false;
     if (limitChanged) {
         m_cacheLimitFixedBytes = cachelimit::fixedBytes(limit);

@@ -32,8 +32,9 @@ struct Command {
 Command command(const QStringList &arguments, const QString &dataDir, const QString &cacheDir, bool offline);
 
 // Sets the program and everything else about the process but its output. The worker gets a
-// session of its own, and SIGTERM when the thread that starts it ends.
-void prepare(QProcess &worker, const Command &command);
+// session of its own, and SIGTERM when the thread that starts it ends. background: and the lowest
+// CPU and disk priority, which what it starts keeps (also when this process has it).
+void prepare(QProcess &worker, const Command &command, bool background = false);
 
 // False when nothing was ever indexed: there is no point in starting the worker to ask.
 bool hasIndex(const QString &dataDir);

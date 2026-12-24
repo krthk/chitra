@@ -1,7 +1,7 @@
 // Setting up and extending the image index from the window (#467): what it would take, for the
 // sheet that asks first, and the run itself. The run is `chitra index` as a child process, so
 // what it does, downloads and prints is what the command does (cliindex.cpp); this only starts
-// it, reads its JSON lines as they arrive, and stops it. Nothing here starts by itself.
+// it, reads its JSON lines as they arrive, and stops it. When, is up to the user or to AutoIndex.
 
 #pragma once
 
@@ -31,6 +31,7 @@ class IndexJob : public QObject {
     //   local: photos on this computer wait to be looked at
     //   fetch, fetchBytes, left: photos to download from iCloud, how much that is (0: not known), and
     //   how many are left for another time
+    //   Asked for "all" (AutoIndex): faces, text: photos to download for these, instead of the last three
     Q_PROPERTY(QVariantMap plan READ plan NOTIFY planChanged)
     Q_PROPERTY(bool running READ isRunning NOTIFY runningChanged)
     Q_PROPERTY(bool stopping READ isStopping NOTIFY statusChanged)
@@ -52,9 +53,17 @@ public:
 
     // kind: "faces" or "text", what more photos are wanted for.
     Q_INVOKABLE void check(const QString &kind);
+    QString kind() const { return m_kind; }
     Q_INVOKABLE void cancelCheck();
     // What the plan says. False when there is nothing to do or it can't be done now.
     Q_INVOKABLE bool start();
+    // One step of what the plan for "all" says: "local", or "faces" or "text" with as many photos to download.
+    bool startStep(const QString &kind, int fetch);
+    // Of the last run, once it has ended.
+    bool wasStopped() const { return m_wasStopped; }
+    bool wasSetup() const { return m_setup; }
+    bool succeeded() const { return m_succeeded; } // the photos here were looked at, whatever became of the downloads
+    QString errorCode() const { return m_errorCode; }
     // It ends the batch it is at; everything done so far is kept.
     Q_INVOKABLE void stop();
     // Its library is going: stops it without a word.
@@ -69,10 +78,13 @@ signals:
     void statusChanged();
     // Over, however it ended. `failed`: message says why.
     void ended(const QString &message, bool failed);
+    // Over without ended(): its library is going.
+    void abandoned();
     void logged(const QString &line);
 
 private:
     void setPlan(QVariantMap plan);
+    void launch(const QString &kind, int fetch);
     void takeStatus(const QJsonObject &status);
     void readLines();
     void show(const QJsonObject &event);
@@ -91,6 +103,8 @@ private:
     QProcess *m_process = nullptr;
     bool m_setup = false; // the run, not the plan
     bool m_stopping = false;
+    bool m_wasStopped = false;
+    bool m_succeeded = false;
     QString m_statusText;
     QString m_timeLeft;
     QString m_errorCode;

@@ -49,7 +49,7 @@ Chitra is split across **two OS processes** communicating over two strict contra
 1. **Control plane:** newline-delimited JSON (`JSONL`) over `stdin`/`stdout` between `SyncBridge` (C++) and `chitra-sync` (Python).
 2. **Data plane:** shared **SQLite database in WAL mode** (bulk writer: `chitra-sync`; the C++ UI reads and makes short writes off the GUI thread) + atomic files in the two-tier disk cache.
 
-**Single instance (F0.5).** A third contract keeps one UI process per catalog: the first `chitra` owns a session-bus name and exports the freedesktop.org `Application` interface (`Activate`, `Open`) at the matching path (`SingleInstance`). A later launch calls `Open(uris, platform_data)` (or `Activate` without arguments), carrying `XDG_ACTIVATION_TOKEN` as `activation-token`, and exits before it builds a window or opens the catalog. The running instance raises its window with that token and emits `openRequested(uris)`: a `chitra:show/<percent-encoded source|id>` URI opens that photo in the viewer (`chitra show`, #18; a first launch with that argument does the same), and other URIs wait for the file-manager entry (#238). The same object also exports `org.chitra.Library`, with `Download(source, id, tier) -> error` for `chitra export`, `Link(source, id) -> json` for the MCP server's `get` (see [MCP server](#mcp-server-434)) and `ProposeAlbum(title, ids, platform_data) -> json` for `chitra propose album` (see [Album proposals](#album-proposals)). `Download` queues a download behind everything the window waits for (`priority: "export"`) and replies when it has ended, with an empty string or the reason it failed. Any program on the bus can call these, so all of them check `CatalogDb::mayLeaveApp` themselves: a hidden, deleted (also one still held) or unknown photo is never shown, downloaded, linked to or proposed for them. The downloads of a caller that leaves the bus are forgotten; a proposal stays on screen for the user to answer. The account's own catalog (`~/.local/share/chitra` under the login's home from the password database, not `$HOME`) takes the plain name `org.chitra.Chitra`, so a file manager can later activate Chitra by name (#238). Any other data directory (a sandboxed `XDG_DATA_HOME` or `HOME`, a QA run, a bench, a test) takes `org.chitra.Chitra.i<hash of the data directory>`, so it never reaches the installed app. No session bus, or a name holder that does not answer, means the app simply starts alone.
+**Single instance (F0.5).** A third contract keeps one UI process per catalog: the first `chitra` owns a session-bus name and exports the freedesktop.org `Application` interface (`Activate`, `Open`) at the matching path (`SingleInstance`). A later launch calls `Open(uris, platform_data)` (or `Activate` without arguments), carrying `XDG_ACTIVATION_TOKEN` as `activation-token`, and exits before it builds a window or opens the catalog. The running instance raises its window with that token and emits `openRequested(uris)`: a `chitra:show/<percent-encoded source|id>` URI opens that photo in the viewer (`chitra show`, #18; a first launch with that argument does the same), and other URIs wait for the file-manager entry (#238). The same object also exports `org.chitra.Library`, with `Download(source, id, tier) -> error` for `chitra export`, `Link(source, id) -> json` for the MCP server's `get` (see [MCP server](#mcp-server-434)) and `ProposeAlbum(title, ids, platform_data) -> json` for `chitra propose album` (see [Album proposals](#album-proposals)). `Download` (tier `thumb`, `display`, `original`, or `index` for a `display` image that [makes way](#keeping-the-index-up-to-date-481)) queues a download behind everything the window waits for (`priority: "export"`) and replies when it has ended, with an empty string or the reason it failed. Any program on the bus can call these, so all of them check `CatalogDb::mayLeaveApp` themselves: a hidden, deleted (also one still held) or unknown photo is never shown, downloaded, linked to or proposed for them. The downloads of a caller that leaves the bus are forgotten; a proposal stays on screen for the user to answer. The account's own catalog (`~/.local/share/chitra` under the login's home from the password database, not `$HOME`) takes the plain name `org.chitra.Chitra`, so a file manager can later activate Chitra by name (#238). Any other data directory (a sandboxed `XDG_DATA_HOME` or `HOME`, a QA run, a bench, a test) takes `org.chitra.Chitra.i<hash of the data directory>`, so it never reaches the installed app. No session bus, or a name holder that does not answer, means the app simply starts alone.
 
 ```mermaid
 flowchart LR
@@ -737,7 +737,7 @@ downloads: with the runtime gone from uv's cache it fails and points at `chitra 
     `build` removes its row and text before doing anything else. `ocr_text(text)` is an FTS5
     table on the same row ids, with lines in reading order. A build adds both to an older index
     without embedding anything again, and `meta` has a row `ocr` once photos have been chosen.
-  - *Fetching* (`chitra index --fetch`, never by itself): after the build, the command takes the
+  - *Fetching* (`chitra index --fetch`): after the build, the command takes the
     first photos of `larger medium`, up to `--fetch-limit`, has the running app
     download their medium size through the same `org.chitra.Library.Download` as `chitra
     export`, and names those that arrived in `build --photo`. The app evicts the files opened longest ago
@@ -884,7 +884,31 @@ user leaves for anything but one of the people.
 
 Nothing about people is written: names, merges and pictures are changed in iCloud Photos.
 
+### Keeping the index up to date (#481)
+
+`AutoIndex` (`src/autoindex.*`) runs `IndexJob`, below, until no photo waits, unless `search.index` is `manual`. There is no
+timer: it looks when the first photos are on screen, when a sync ends and when previews were prepared.
+
+- **Looking is cheap and off the GUI thread.** A hash of the app's version, whether `index.db` exists, the newest
+  asset, each zone's sync token and the number of cached thumbnails and previews is compared with the one kept in
+  `settings.ini` (`index/settled`) when nothing was left: about 15 ms for 300k photos, at the lowest priority. The worker is asked for its
+  `status` only when they differ, or when less was allowed then (`index/settled_level`: iCloud offline, no room for larger images).
+  Search and People finding no usable index asks for one more look per start.
+- **Steps**: photos on this computer, then at most 5,000 thumbnails for faces, then at most 500 larger images for text,
+  each followed by another `status`. A download step that leaves as many waiting as before isn't repeated until the
+  next start, so an image iCloud doesn't have, or the cache dropped, isn't fetched in a loop.
+- **It holds** after Stop and after a failure until the next start (or Continue / Try again), and on battery
+  (`/sys/class/power_supply`, read as part of the look) until the next one. `IndexJob` runs it at nice 19 and
+  idle I/O priority, which the worker inherits.
+- **The cache limit stays in charge.** `chitra index --fetch` asks for the larger images as tier `index`; once here,
+  each gets a last-access time long past, so eviction takes them before anything the user opened, and opening one makes it
+  the user's. They are only fetched while the budget for large images has 250 MB that the user's don't use.
+- **Off** in tests (`Backend::Options::autoIndex`), with `CHITRA_OFFLINE=1`, in the bench and in the demo; the QA
+  launchers set `CHITRA_SEARCH_INDEX=manual`.
+
 ### Setting up search in the app (#467)
+
+With `search.index = "manual"`, or for a run the user continues:
 
 `IndexJob` (`src/indexjob.*`, created on first use) runs **this same program as `chitra index --json`**, a
 child process, so the build, the batches of downloads and the events are the
@@ -896,7 +920,7 @@ the running app over D-Bus as a terminal would, and the app's sidecar downloads.
    can't answer, and the plan has the most it can come to (`atMost`, from the sizes in `indexworker.h`). The
    graphics card's software is listed unless `gpu_runtime_downloaded`. Offline, only what is on this computer is looked
    at, without `--fetch`.
-2. Start, and nothing else, starts the child. Each of its lines moves the status text in the iCloud menu; there is no timer.
+2. Start starts the child. Each of its lines moves the status text in the iCloud menu; there is no timer.
    `SyncStatus.qml` puts all work under the cloud: attention, no connection and a pause first, then sync, uploads, this
    run and the sidecar's passes after a sync (`background_progress`). The first is the headline, the others are lines below. The arrows
    turn only for sync and uploads: turning keeps the window and the compositor drawing at the display's rate, too

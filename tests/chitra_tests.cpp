@@ -60,6 +60,7 @@
 #include <cstring>
 #include <thread>
 
+#include "autoindex.h"
 #include "backend.h"
 #include "exifreader.h"
 #include "infopanel.h"
@@ -186,18 +187,21 @@ QHash<QString, QString> seedCapLibrary(const QString &dataDir, const QString &ca
     return paths;
 }
 
-int catalogRows(const QString &dbPath, const char *table) {
+qint64 scalarInt(const QString &dbPath, const QByteArray &sql) {
     sqlite3 *raw = nullptr;
-    int count = -1;
+    qint64 value = -1;
     if (sqlite3_open_v2(dbPath.toUtf8().constData(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
         sqlite3_stmt *stmt = nullptr;
-        const QByteArray sql = QByteArray("SELECT COUNT(*) FROM ") + table + ";";
         if (sqlite3_prepare_v2(raw, sql.constData(), -1, &stmt, nullptr) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW)
-            count = sqlite3_column_int(stmt, 0);
+            value = sqlite3_column_int64(stmt, 0);
         sqlite3_finalize(stmt);
     }
     sqlite3_close(raw);
-    return count;
+    return value;
+}
+
+int catalogRows(const QString &dbPath, const char *table) {
+    return int(scalarInt(dbPath, QByteArray("SELECT COUNT(*) FROM ") + table + ";"));
 }
 
 // Requests an image and waits until the response finishes.
@@ -1586,6 +1590,58 @@ struct ProposalRig {
         });
     }
     QString last(const char *key) const { return answers.isEmpty() ? QString() : answers.last().value(QLatin1String(key)).toString(); }
+};
+
+// #481: the index is made and kept up to date without a word from the user. A library of six photos
+// with thumbnails, iCloud connected unless a test says otherwise, and the stand-in worker.
+struct AutoIndexed {
+    QTemporaryDir dir;
+    chitra::Backend::Options opts = backendOptions(dir);
+    std::unique_ptr<SearchWorker> worker;
+    std::unique_ptr<chitra::Backend> backend;
+
+    bool init(bool online = true, bool images = true) {
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 3, 2);
+        if (!QDir().mkpath(opts.dataDir) || !QDir().mkpath(power("AC")) || !seedICloudCatalog(dbPath, rows) || !plugIn(true))
+            return false;
+        if (images && !execSql(dbPath, "INSERT INTO cache_entries (cache_key, tier, rel_path) "
+                                       "SELECT thumb_checksum, 'thumb', 'thumbs/' || thumb_checksum FROM masters;"))
+            return false;
+        worker = std::make_unique<SearchWorker>(opts.dataDir);
+        worker->removeIndex();
+        worker->build({QJsonObject{{"event", "done"}}});
+        opts.program = SearchWorker::program(opts.dataDir);
+        opts.autoIndex = true;
+        opts.powerSupplies = power();
+        opts.syncExecutable = writeBatchSidecar(dir, dbPath);
+        opts.autoStartICloud = online;
+        return !opts.syncExecutable.isEmpty();
+    }
+    QString power(const char *supply = "") const { return dir.filePath(QStringLiteral("power/%1").arg(supply)); }
+    bool plugIn(bool on) {
+        return QDir().mkpath(power("BAT0")) && write(power("AC/type"), "Mains\n") && write(power("AC/online"), on ? "1\n" : "0\n")
+            && write(power("BAT0/type"), "Battery\n") && write(power("BAT0/status"), on ? "Charging\n" : "Discharging\n");
+    }
+    void start() {
+        backend.reset();
+        backend = std::make_unique<chitra::Backend>(opts, nullptr);
+    }
+    QString state() const { return backend->autoIndex()->state(); }
+    QStringList asked() const { return worker->asked().replaceInStrings(QRegularExpression("^status .*"), "status"); }
+    // Through the next sync, and what it leads to.
+    bool sync() {
+        QSignalSpy changed(backend.get(), &chitra::Backend::syncChanged);
+        backend->refreshNow();
+        if (!QTest::qWaitFor([&] { return changed.size() > 1 && backend->syncPhase() == "idle"; }, kWorkerMs))
+            return false;
+        return QTest::qWaitFor([&] { return !backend->autoIndex()->isBusy(); }, kWorkerMs);
+    }
+    static QJsonObject status(int faces, int text, int local = 0) {
+        return {{"index", "ok"}, {"provider", "cpu"}, {"pending", local},
+                {"faces", QJsonObject{{"waiting", faces}, {"needs_larger", faces}}},
+                {"text", QJsonObject{{"waiting", text}, {"needs_larger", text}}}};
+    }
 };
 
 class ChitraTests : public QObject {
@@ -6830,6 +6886,284 @@ private slots:
         run();
         QCOMPARE(worker.asked().last(), QString("index --json --fetch-thumbnails --fetch-limit 70"));
         QCOMPARE(ended[0][0].toString(), QString("Chitra has looked at more photos"));
+    }
+
+    void autoIndexGoesOnUntilNothingIsLeft() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->statuses({QJsonObject{{"index", "missing"}, {"provider", "cpu"},
+                                          {"missing_bytes", QJsonObject{{"model", 755'000'000}, {"face_model", 39'000'000}}}},
+                              lib.status(6000, 30), lib.status(1000, 30), lib.status(0, 30), lib.status(0, 0)});
+        lib.start();
+        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() >= 9 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        const QString status = "status";
+        const QStringList all{status, "index --json", status, "index --json --fetch-thumbnails --fetch-limit 5000",
+                              status, "index --json --fetch-thumbnails --fetch-limit 1000",
+                              status, "index --json --fetch --fetch-limit 30", status};
+        QCOMPARE(lib.asked(), all);
+        QCOMPARE(lib.state(), QString("idle"));
+        lib.worker->makeIndex(); // as the real one has
+        QVERIFY(lib.sync());
+        QCOMPARE(lib.asked().size(), all.size() + 1); // there is an index now: asked once more
+
+        // Nothing new: the worker isn't even asked, after a sync or a start.
+        QVERIFY(lib.sync());
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.backend->authState(), QString("authenticated"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("idle"), kWorkerMs);
+        QVERIFY(lib.sync());
+        QCOMPARE(lib.asked().size(), all.size() + 1);
+
+        // A sync brings a photo.
+        lib.worker->statuses({lib.status(0, 0, 1), lib.status(0, 0)});
+        QVERIFY(write(lib.dir.filePath("batch-1.sql"), syncUpsertSql(syncRows("new", QDate(2025, 1, 4), 1, 1))));
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.backend->totalCount(), 7, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() >= all.size() + 4 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.asked().mid(all.size() + 1), (QStringList{status, "index --json", status}));
+    }
+
+    void autoIndexKeepsStill_data() {
+        QTest::addColumn<QByteArray>("setting");
+        QTest::addColumn<bool>("online");
+        QTest::addColumn<bool>("images");
+        QTest::addColumn<bool>("plugged");
+        QTest::addColumn<QStringList>("asked");
+        QTest::addColumn<QString>("state");
+        const QStringList localOnly{"status", "index --json", "status"};
+        QTest::newRow("manual") << QByteArray("manual") << true << true << true << QStringList() << "off";
+        QTest::newRow("on battery") << QByteArray("auto") << true << true << false << QStringList() << "battery";
+        QTest::newRow("no photo is here yet") << QByteArray("auto") << true << false << true << QStringList() << "idle";
+        QTest::newRow("local: no photos are downloaded") << QByteArray("local") << true << true << true << localOnly << "idle";
+        QTest::newRow("offline: neither") << QByteArray("auto") << false << true << true << localOnly << "idle";
+    }
+    void autoIndexKeepsStill() {
+        QFETCH(QByteArray, setting);
+        QFETCH(bool, online);
+        QFETCH(bool, images);
+        QFETCH(bool, plugged);
+        QFETCH(QStringList, asked);
+        QFETCH(QString, state);
+        AutoIndexed lib;
+        QVERIFY(lib.init(online, images) && lib.plugIn(plugged));
+        QVERIFY(writeConfig(lib.opts, "[search]\nindex = \"" + setting + "\"\n"));
+        lib.worker->statuses({lib.status(70, 30, 3), lib.status(70, 30)});
+        lib.start();
+        if (online)
+            QVERIFY(lib.sync());
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), asked, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.state(), state, kWorkerMs);
+        if (online)
+            QVERIFY(lib.sync());
+        QCOMPARE(lib.asked(), asked);
+        if (state != "battery")
+            return;
+        // The user can have it all the same, and the next sync finds the computer plugged in.
+        lib.worker->status(lib.status(0, 0));
+        lib.backend->autoIndex()->resume();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 1, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("idle"), kWorkerMs);
+    }
+
+    void autoIndexGoesOnOnceICloudIsThere() {
+        AutoIndexed lib;
+        QVERIFY(lib.init(false));
+        lib.worker->makeIndex();
+        lib.worker->status(lib.status(70, 0));
+        lib.start();
+        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() == 1 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        lib.start(); // still offline: known
+        QTRY_VERIFY_WITH_TIMEOUT(lib.state() == "idle" && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.asked().size(), 1);
+        lib.worker->statuses({lib.status(70, 0), lib.status(0, 0)});
+        lib.opts.autoStartICloud = true;
+        lib.start();
+        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().contains("index --json --fetch-thumbnails --fetch-limit 70"), kWorkerMs);
+    }
+
+    void autoIndexStopsUntilTheNextStart() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->status(lib.status(0, 0, 3));
+        lib.worker->holdBuild(true);
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 2, kWorkerMs);
+        QCOMPARE(lib.state(), QString("working"));
+        QVERIFY(lib.backend->autoIndex()->isIntroducing());
+        lib.backend->autoIndex()->stop();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("stopped"), kWorkerMs);
+        QVERIFY(!lib.backend->autoIndex()->isIntroducing());
+        QCOMPARE(lib.worker->stopped(), 1);
+        QVERIFY(lib.sync());
+        QCOMPARE(lib.asked().size(), 2);
+
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 4, kWorkerMs);
+        QCOMPARE(lib.state(), QString("working"));
+        QVERIFY(!lib.backend->autoIndex()->isIntroducing()); // said once
+        // Turned off meanwhile.
+        lib.backend->setSetting("search.index", "manual");
+        QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("off"), kWorkerMs);
+        QCOMPARE(lib.worker->stopped(), 2);
+        QVERIFY(!lib.backend->isIndexRunning());
+    }
+
+    void autoIndexFailsOncePerStart_data() {
+        QTest::addColumn<QString>("code");
+        QTest::addColumn<QString>("failure");
+        QTest::newRow("no network for the models") << "download_failed" << "Couldn’t download what search needs. Check your connection and try again.";
+        QTest::newRow("worker error") << "internal" << "Looking at your photos didn’t work. The log says why.";
+    }
+    void autoIndexFailsOncePerStart() {
+        QFETCH(QString, code);
+        QFETCH(QString, failure);
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->status(lib.status(0, 0, 3));
+        lib.worker->build({QJsonObject{{"error", QJsonObject{{"code", code}, {"message", "as the test asked"}}}}}, 1);
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("failed"), kWorkerMs);
+        QCOMPARE(lib.backend->autoIndex()->failure(), failure);
+        QCOMPARE(lib.backend->errorMessage(), QString()); // nobody asked for it: not over the photos
+        QVERIFY(lib.sync());
+        QCOMPARE(lib.asked().size(), 2);
+        // Asked to try again.
+        lib.worker->build({});
+        lib.worker->statuses({lib.status(0, 0, 3), lib.status(0, 0)});
+        lib.backend->autoIndex()->resume();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 5, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("idle"), kWorkerMs);
+    }
+
+    // Downloads that don't help (iCloud has no larger image, or the cache dropped it unread) aren't
+    // repeated: neither in a row nor after every sync.
+    void autoIndexGivesUpOnWhatDoesNotHelp() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        lib.worker->status(lib.status(70, 30));
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 5, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.asked().filter("fetch").size(), 2);
+        QVERIFY(execSql(QDir(lib.opts.dataDir).filePath("catalog.db"),
+                        "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('more', 'thumb', 'thumbs/more');"));
+        QVERIFY(lib.sync());
+        QCOMPARE(lib.asked().size(), 6);
+        QCOMPARE(lib.asked().filter("fetch").size(), 2);
+    }
+
+    // Larger images are only downloaded where what the user opened leaves them room.
+    void autoIndexLeavesRoomForWhatWasOpened_data() {
+        QTest::addColumn<QByteArray>("lastOpened");
+        QTest::addColumn<int>("downloads");
+        QTest::newRow("opened by the user") << QByteArray("1790000000000") << 0;
+        QTest::newRow("downloaded for the index") << QByteArray("1790000000") << 1;
+    }
+    void autoIndexLeavesRoomForWhatWasOpened() {
+        QFETCH(QByteArray, lastOpened);
+        QFETCH(int, downloads);
+        AutoIndexed lib;
+        QVERIFY(lib.init() && writeConfig(lib.opts, "[cache]\nlimit_gb = 2\n"));
+        QVERIFY(execSql(QDir(lib.opts.dataDir).filePath("catalog.db"),
+                        "INSERT INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) "
+                        "VALUES ('big', 'original', 'originals/big', 2000000000, " + lastOpened + ");"));
+        lib.worker->makeIndex();
+        lib.worker->statuses({lib.status(0, 30), lib.status(0, 0)});
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.worker->asked().size(), 1 + 2 * downloads, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.worker->asked().filter("--fetch ").size(), downloads);
+    }
+
+    void batteryIsThisComputers_data() {
+        QTest::addColumn<QList<QByteArrayList>>("supplies"); // type, online, status, scope
+        QTest::addColumn<bool>("battery");
+        using S = QList<QByteArrayList>;
+        QTest::newRow("a desktop") << S{} << false;
+        QTest::newRow("a desktop with a wireless mouse") << S{{"Battery", "1", "Discharging", "Device"}} << false;
+        QTest::newRow("unplugged") << S{{"Mains", "0", "", ""}, {"Battery", "", "Discharging", "System"}} << true;
+        QTest::newRow("plugged in") << S{{"Mains", "1", "", ""}, {"Battery", "", "Charging", ""}} << false;
+        QTest::newRow("by USB-C, with a weak charger") << S{{"Mains", "0", "", ""}, {"USB", "1", "", ""}, {"Battery", "", "Discharging", ""}} << false;
+        QTest::newRow("full") << S{{"Mains", "1", "", ""}, {"Battery", "", "Full", ""}} << false;
+    }
+    void batteryIsThisComputers() {
+        QFETCH(QList<QByteArrayList>, supplies);
+        QFETCH(bool, battery);
+        QTemporaryDir dir;
+        for (qsizetype i = 0; i < supplies.size(); ++i) {
+            const QDir supply(dir.filePath(QString::number(i)));
+            QVERIFY(supply.mkpath("."));
+            static constexpr const char *kFiles[] = {"type", "online", "status", "scope"};
+            for (qsizetype f = 0; f < 4; ++f) {
+                if (!supplies[i][f].isEmpty())
+                    QVERIFY(write(supply.filePath(kFiles[f]), supplies[i][f] + '\n'));
+            }
+        }
+        QCOMPARE(chitra::AutoIndex::onBattery(dir.path()), battery);
+        QCOMPARE(chitra::AutoIndex::onBattery(dir.filePath("none")), false);
+    }
+
+    // An image downloaded for the index leaves a full cache before anything the user opened; one they
+    // opened since stays theirs. `chitra export` keeps what it downloads like any other.
+    void imagesForTheIndexMakeWay() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir) && QDir().mkpath(opts.cacheDir + "/display"));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 4, 1);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        const auto file = [&](int i) { return opts.cacheDir + "/display/" + rows[i].id + ".jpg"; };
+        opts.syncExecutable = dir.filePath("fake-sync");
+        opts.autoStartICloud = true;
+        QVERIFY(write(opts.syncExecutable, "#!/usr/bin/env python3\n"
+            "import json, sqlite3, sys, time\n"
+            "def emit(o): print(json.dumps(o), flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello': emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif cmd == 'auth_resume': emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})\n"
+            "    elif cmd == 'fetch_assets' and msg['tier'] == 'display':\n"
+            "        for asset in msg['asset_ids']:\n"
+            "            rel = 'display/' + asset + '.jpg'\n"
+            "            path = '" + opts.cacheDir.toUtf8() + "/' + rel\n"
+            "            open(path, 'w').write('x' * 100)\n"
+            "            db = sqlite3.connect('" + dbPath.toUtf8() + "', timeout=30)\n"
+            "            with db: db.execute('INSERT OR REPLACE INTO cache_entries VALUES (?, ?, ?, 100, ?)',\n"
+            "                                ('icloud|' + asset, 'display', rel, int(time.time() * 1000)))\n"
+            "            db.close()\n"
+            "            emit({'event': 'asset_ready', 'asset_id': asset, 'tier': 'display', 'cache_key': 'icloud|' + asset, 'rel_path': rel})\n"
+            "    elif cmd == 'shutdown': break\n"));
+        QVERIFY(QFile::setPermissions(opts.syncExecutable, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        chitra::Backend backend(opts, nullptr);
+        chitra::SingleInstance instance; // not on the bus
+        backend.serve(&instance);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QString("authenticated"), kWorkerMs);
+        const auto download = [&](int i, const QString &tier) {
+            QStringList answers;
+            emit instance.downloadRequested("icloud", rows[i].id, tier, ":1.9", [&](const QString &error) { answers << error; });
+            return QTest::qWaitFor([&] { return !answers.isEmpty(); }, kWorkerMs) && answers == QStringList{QString()};
+        };
+        QVERIFY(download(0, "display"));
+        QVERIFY(download(1, "index"));
+        QVERIFY(download(2, "index"));
+        QVERIFY(download(3, "display"));
+        const auto times = [&] {
+            QVector<qint64> out;
+            for (int i = 0; i < 4; ++i)
+                out << scalarInt(dbPath, "SELECT last_access_epoch_ms FROM cache_entries WHERE cache_key = 'icloud|" + rows[i].id.toUtf8() + "';");
+            return out;
+        };
+        QTRY_VERIFY(times()[1] < 100'000'000'000 && times()[2] < 100'000'000'000);
+        QVERIFY(times()[0] > 100'000'000'000 && times()[3] > 100'000'000'000);
+        QVERIFY(!backend.cacheManager()->lookupPath("icloud|" + rows[2].id, chitra::CacheTier::Display).isEmpty()); // the user opens it
+        backend.cacheManager()->setOriginalsBudgetBytes(300);
+        QCOMPARE(backend.cacheManager()->enforceOriginalsBudget(), 1);
+        QVERIFY(!QFile::exists(file(1)));
+        for (int i : {0, 2, 3})
+            QVERIFY(QFile::exists(file(i)));
     }
 
     // #467: a removal of the library waits until the run is gone, which could make its files anew.

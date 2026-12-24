@@ -55,6 +55,12 @@ const QVector<Setting> &schema() {
          "The grid view Chitra opens in: years, months, days or all (every photo in one dense grid). "
          "Keys 1-4 switch views afterwards without changing this.",
          {QStringLiteral("years"), QStringLiteral("months"), QStringLiteral("days"), QStringLiteral("all")}},
+        // Whether the index search and People need is kept up to date without being asked (#481).
+        {QStringLiteral("search.index"), Type::Choice, QStringLiteral("auto"), 0, "CHITRA_SEARCH_INDEX", true,
+         "How search gets ready, on this computer: auto (by itself, while Chitra is open; it downloads the software and models "
+         "for it, and photos from iCloud that aren't here), local (the same, but no photos are downloaded for it) or manual "
+         "(only when you start it, in Search, in People or with `chitra index`).",
+         {QStringLiteral("auto"), QStringLiteral("local"), QStringLiteral("manual")}},
         // How long each photo of a slideshow (F1.18, Shift+S) stays on screen.
         {QStringLiteral("slideshow.interval_s"), Type::Number, 5.0, 1, nullptr, true,
          "Seconds each photo stays on screen in a slideshow (Shift+S), from 1 to 600.", {}, 600},

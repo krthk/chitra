@@ -47,7 +47,8 @@ public:
     explicit IndexQuestion(QObject *parent = nullptr) : QObject(parent) {}
     ~IndexQuestion() override { stop(); }
 
-    void ask(const indexworker::Command &command); // stops the one before
+    // Stops the one before. `background`: nobody waits for the answer.
+    void ask(const indexworker::Command &command, bool background = false);
     void stop();                                   // no answer will come from it
 
 signals:

@@ -1,5 +1,6 @@
 // What a search without photos and People offer when the image index is missing or covers a part of
-// the library (#467): the button that opens the sheet, or how far the run has come and Stop.
+// the library (#467): how far the run has come and Stop, or the button that starts one: by opening the
+// sheet or, when search gets ready by itself (#481), only after it had to stop.
 
 import QtQuick
 import QtQuick.Controls
@@ -16,8 +17,11 @@ RowLayout {
     signal requested()
 
     // The demo's sample library is as it is.
+    readonly property var auto: backendRef ? backendRef.autoIndex : null
+    readonly property bool automatic: Boolean(auto) && auto.state !== "off"
     readonly property bool possible: Boolean(backendRef) && !backendRef.demoMode
-    readonly property bool running: Boolean(backendRef && backendRef.indexRunning)
+                                     && (!automatic || running || ["stopped", "battery", "failed"].includes(auto.state))
+    readonly property bool running: Boolean(backendRef) && (backendRef.indexRunning || auto.state === "working")
     spacing: 12
 
     Label {
@@ -27,7 +31,10 @@ RowLayout {
         Layout.maximumWidth: implicitWidth + 1
         wrapMode: Text.Wrap
         textFormat: Text.PlainText
-        text: root.running ? root.backendRef.indexJob.statusText : ""
+        text: {
+            const _lang = root.languageKey
+            return !root.running ? "" : root.backendRef.indexRunning ? root.backendRef.indexJob.statusText : qsTr("Getting search ready…")
+        }
         font.pixelSize: 13
         color: root.themeObj ? root.themeObj.foreground : "white"
     }
@@ -40,6 +47,8 @@ RowLayout {
         implicitWidth: label.implicitWidth + 28
         text: {
             const _lang = root.languageKey
+            if (!root.running && root.automatic)
+                return root.auto.state === "failed" ? qsTr("Try again") : qsTr("Continue")
             return root.running ? qsTr("Stop") : root.setup ? qsTr("Set up search…") : qsTr("Look at more photos…")
         }
         Accessible.role: Accessible.Button
@@ -47,8 +56,12 @@ RowLayout {
         Keys.onReturnPressed: event => { if (!event.isAutoRepeat) clicked() }
         Keys.onEnterPressed: event => { if (!event.isAutoRepeat) clicked() }
         onClicked: {
-            if (root.running)
+            if (root.running && root.auto.state === "working")
+                root.auto.stop()
+            else if (root.running)
                 root.backendRef.indexJob.stop()
+            else if (root.automatic)
+                root.auto.resume()
             else
                 root.requested()
         }

@@ -115,6 +115,7 @@ void IndexJob::abandon() {
         process->terminate();
         m_stopping = false;
         emit runningChanged();
+        emit abandoned();
     }
 }
 
@@ -150,7 +151,7 @@ void IndexJob::check(const QString &kind) {
                 return;
             using Problem = indexworker::Command::Problem;
             if (command.problem == Problem::None) {
-                m_question.ask(command);
+                m_question.ask(command, /*background=*/m_kind == QLatin1String("all")); // the sheet's user waits
                 return;
             }
             if (command.problem != Problem::NoUv)
@@ -183,16 +184,22 @@ void IndexJob::takeStatus(const QJsonObject &status) {
                      {QStringLiteral("gpu"), gpu ? QStringLiteral("yes") : QStringLiteral("no")},
                      // Also with an index: it may have been made with --cpu.
                      {QStringLiteral("gpuDownload"), gpu && !status.value(QStringLiteral("gpu_runtime_downloaded")).toBool() ? indexworker::kGpuRuntimeBytes : 0}};
+    const qint64 forText = of("text", "needs_larger") + of("text", "thumbnail_only"), forFaces = of("faces", "needs_larger");
     if (!setup) {
         const bool text = m_kind == QLatin1String("text");
-        const qint64 needed = text ? of("text", "needs_larger") + of("text", "thumbnail_only") : of("faces", "needs_larger");
+        const qint64 needed = text ? forText : forFaces;
         const qint64 fetch = std::min<qint64>(needed, text ? indexworker::kFetchLimit : indexworker::kFetchThumbnailsLimit);
         plan.insert(QStringLiteral("local"), status.value(QStringLiteral("pending")).toInteger() > 0
                                                  || of("text", "waiting") > of("text", "needs_larger")
                                                  || of("faces", "waiting") > of("faces", "needs_larger"));
-        plan.insert(QStringLiteral("fetch"), fetch);
-        plan.insert(QStringLiteral("fetchBytes"), text ? 0 : fetch * indexworker::kThumbnailBytes);
-        plan.insert(QStringLiteral("left"), needed - fetch);
+        if (m_kind == QLatin1String("all")) {
+            plan.insert(QStringLiteral("faces"), forFaces);
+            plan.insert(QStringLiteral("text"), forText);
+        } else {
+            plan.insert(QStringLiteral("fetch"), fetch);
+            plan.insert(QStringLiteral("fetchBytes"), text ? 0 : fetch * indexworker::kThumbnailBytes);
+            plan.insert(QStringLiteral("left"), needed - fetch);
+        }
     }
     setPlan(plan);
 }
@@ -206,20 +213,34 @@ bool IndexJob::start() {
         || !m_plan.value(QStringLiteral("problem")).toString().isEmpty()
         || (!m_setup && fetch == 0 && !local))
         return false;
+    m_downloadSkipped = fetch < wanted;
+    launch(m_kind, fetch);
+    return true;
+}
+
+bool IndexJob::startStep(const QString &kind, int fetch) {
+    if (m_process || !m_mayRun() || m_command.isEmpty())
+        return false;
+    m_setup = m_plan.value(QStringLiteral("setup")).toBool();
+    m_downloadSkipped = false;
+    launch(kind, fetch);
+    return true;
+}
+
+void IndexJob::launch(const QString &kind, int fetch) {
     indexworker::Command command;
     command.program = m_command.first();
     command.arguments = m_command.mid(1) << QStringLiteral("index") << QStringLiteral("--json");
     if (fetch > 0)
-        command.arguments << (m_kind == QLatin1String("text") ? QStringLiteral("--fetch") : QStringLiteral("--fetch-thumbnails"))
+        command.arguments << (kind == QLatin1String("text") ? QStringLiteral("--fetch") : QStringLiteral("--fetch-thumbnails"))
                           << QStringLiteral("--fetch-limit") << QString::number(fetch);
     m_errorCode.clear();
     m_outcome.clear();
-    m_downloadSkipped = fetch < wanted;
     m_left = 0;
     m_failed = 0;
-    m_stopping = false;
+    m_stopping = m_wasStopped = m_succeeded = false;
     m_process = new QProcess(this);
-    indexworker::prepare(*m_process, command);
+    indexworker::prepare(*m_process, command, /*background=*/true);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
     QProcess::UnixProcessParameters how = m_process->unixProcessParameters();
     how.flags |= QProcess::UnixProcessFlag::UseVFork; // as IndexQuestion::ask
@@ -237,7 +258,6 @@ bool IndexJob::start() {
                   ? tr("Downloading what search needs…") : tr("Getting search ready…"));
     m_process->start();
     emit runningChanged();
-    return true;
 }
 
 void IndexJob::stop() {
@@ -309,11 +329,14 @@ void IndexJob::finished() {
     const bool ok = process->error() != QProcess::FailedToStart && process->exitStatus() == QProcess::NormalExit
         && process->exitCode() == 0;
     const bool stopped = std::exchange(m_stopping, false);
+    m_succeeded = ok;
+    m_wasStopped = stopped && !ok;
     m_statusText.clear();
     m_timeLeft.clear();
     emit statusChanged();
     emit runningChanged();
     if (const auto then = std::exchange(m_then, nullptr)) {
+        emit abandoned();
         then();
         return;
     }

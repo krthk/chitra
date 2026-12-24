@@ -78,7 +78,9 @@ Account and no network, and keeps nothing when you close it.
 
 ## Your photos stay yours
 
-- **No telemetry and no Chitra account.** Chitra talks only to Apple.
+- **No telemetry and no Chitra account.** Chitra talks only to Apple, and
+  downloads the models and software for search once, from Hugging Face and PyPI, unless you
+  [turn that off](docs/guide.md#getting-search-ready).
 - **Your password goes only to Apple** and is never saved to disk.
 - **iCloud stays the home of your photos.** Chitra is a cache, and an expired sign-in,
   or an outage never wipes it: you can keep browsing offline. Signing out keeps it too,

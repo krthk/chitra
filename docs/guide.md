@@ -52,13 +52,13 @@ opens Chitra's sign-in.
   Remove one with its `×`, or press `Backspace` before the text to turn the last one back
   into words; a name or date turned back this way counts as a plain word from then on.
   `Esc` ends the search and goes back to where you were. Everything but dates needs
-  Chitra to look at your photos first, on this computer: the first search offers
-  [**Set up search…**](#set-up-search). Nothing you search for leaves this computer.
+  Chitra to look at your photos first, on this computer. It does that
+  [by itself](#getting-search-ready). Nothing you search for leaves this computer.
 - **People** in the sidebar: everyone you named in iCloud Photos, with their picture and in how
   many photos Chitra finds them, most first. Move with the arrow keys; `Enter` or a click shows
   someone's photos, and `Esc` comes back to the same place.
   - The photos are [found by likeness](#search-by-who-is-in-photos), so a few may be someone else,
-    and the numbers differ from Apple Photos. They need [search to be set up](#set-up-search); until then People
+    and the numbers differ from Apple Photos. They need [search to be ready](#getting-search-ready); until then People
     shows names and pictures only.
   - The row appears once someone has a name. Name, merge or rename people in Apple Photos on
     your phone or Mac: Chitra changes nothing here. Pets are left out.
@@ -99,7 +99,7 @@ across restarts; photos you open can still download. Connection and sign-in prob
 show a prominent recovery action in the same menu.
 
 The cloud also shows when Chitra works in the background, and its menu says at what: syncing, adding photos,
-[getting search ready](#set-up-search), or, after a sync, getting media types, photo details and people. The
+[getting search ready](#getting-search-ready), or, after a sync, getting media types, photo details and people. The
 arrows turn while Chitra syncs or adds photos. They stand still for the rest, which can take hours: you can go on using
 Chitra, and **Check now** doesn't wait for it.
 
@@ -264,22 +264,35 @@ The exit code is 0 on success, 1 when a command can't answer (no library yet, an
 id or album) and 2 for a mistake in the arguments. After an update that changes the
 catalog, open the Chitra window once before using these commands.
 
-### Set up search
+### Getting search ready
 
-A search that needs it, and People, offer **Set up search…**. A sheet says what is downloaded and how
-much, and whether your graphics card is used; nothing starts before you choose **Start**. It needs
+While Chitra is open, it gets search ready by itself, and keeps it so as photos arrive: it looks at the photos
+on this computer first, then downloads what it still needs from iCloud: thumbnails to find faces in (about 100 kB
+each), then larger images to read text in (a few MB each). The first time, it also downloads the models and the
+software, about 1.2 GB and with an NVIDIA graphics card up to 2.4 GB more. A notice above your photos says so, once. It needs
 [uv](https://docs.astral.sh/uv/) (on Arch: `sudo pacman -S uv`). It does what
 [`chitra index`](#search-by-what-a-photo-shows) does in a terminal.
 
 - **The [iCloud menu](#syncing-with-icloud) says how far it is** while it runs, about how long it still takes, and lets you **Stop** it.
-  What is done is kept, and the next time goes on from there. Closing Chitra stops it as well.
+  What is done is kept, and the next time goes on from there. Closing Chitra stops it as well. After **Stop**, it
+  goes on when you start Chitra the next time, or when you choose **Continue** there, in Search or in People.
+- **It keeps out of the way.** It runs at the lowest priority, and doesn't start on battery: the next sync or start
+  with the computer plugged in does. If something goes wrong, the iCloud menu, Search and People say what, and it
+  isn't tried again before the next start unless you choose **Try again**.
+- **It keeps to the [cache limit](#settings).** Larger images downloaded for this are the first to go when the cache is
+  full, before any photo you opened, and none are downloaded when what you opened leaves no room.
+- **Decide how much it may do** in **Preferences → Search**: *Automatic*, *Automatic, without downloading photos* (only
+  photos already on this computer; the models and software are still downloaded) or *Only when I start it*.
+
+With *Only when I start it*, a search that needs it and People offer **Set up search…** instead. A sheet says what is
+downloaded and how much, and whether your graphics card is used; nothing starts before you choose **Start**.
+
 - **Look at more photos…** appears where only a part of your library was looked at: in People, and in a search
   for a person or `"quoted words"` that found nothing. It looks at new photos, then downloads what
   is missing from iCloud: at most 5,000 thumbnails to find faces in (about 100 kB each), or 500 larger images to
   read text in (a few MB each). The sheet says how many this time and how many are left. While
   iCloud is offline, it only looks at the new photos on this computer.
-- **It never starts by itself**, so photos that arrive later can't be found by what is in them until you run
-  `chitra index`, or look at more photos.
+- Photos that arrive later can't be found by what is in them until you run `chitra index`, or look at more photos.
 
 ### Search by what a photo shows
 
@@ -296,7 +309,7 @@ $ chitra search --like AbC123 --kind photo
 It needs [uv](https://docs.astral.sh/uv/) (on Arch: `sudo pacman -S uv`). The first run
 downloads the models (794 MB) and the software that runs it: 380 MB, and with an NVIDIA GPU
 (driver 580 or newer) another 2.4 GB. **Your photos and what you search for never leave
-this computer**, and Chitra never starts indexing by itself.
+this computer**. The app does [the same by itself](#getting-search-ready) while it is open, unless you turn that off.
 
 | Command | What it does |
 |---|---|
@@ -591,7 +604,7 @@ limit_gb = 20
 
 - **Precedence:** an environment variable wins over the file, and the file wins over
   the default. A setting an environment variable sets can't be changed in Preferences.
-- **When changes apply:** the cache limit and the slideshow interval apply as soon as
+- **When changes apply:** the cache limit, the slideshow interval and how search gets ready apply as soon as
   you save; the other settings take effect at the next start.
 - **Mistakes:** a setting Chitra can't use is listed in Diagnostics (`D`) and keeps its
   default. A file with a TOML syntax error isn't used until it's fixed, and the settings
@@ -620,6 +633,7 @@ and uncomment only what you change: the rest keeps following Chitra's defaults.
 | `[viewer]` `videos_start_muted = true` | `CHITRA_VIDEOS_START_MUTED=1` | Start videos and Live Photos muted. If you mute or unmute in the viewer (`M`), that choice lasts until you quit |
 | `[grid]` `default_view = "months"` | `CHITRA_GRID_VIEW=months` | The grid view Chitra opens in: `years`, `months`, `days` (default) or `all`. Keys `1`-`4` switch views afterwards without changing it. Applies at the next start |
 | `[drag]` `format = "jpeg"` | `CHITRA_DRAG_FORMAT=jpeg` | The file other apps get when you drag a photo out: `auto` (default: the original when browsers and chat apps accept it, else a JPEG), `jpeg` (always iCloud's JPEG rendition, with edits) or `original` (always the original file, without edits). Videos always go out as they are |
+| `[search]` `index = "manual"` | `CHITRA_SEARCH_INDEX=manual` | How [search gets ready](#getting-search-ready): `auto` (default: by itself while Chitra is open, downloading the photos it needs for it from iCloud), `local` (by itself, without downloading photos) or `manual` (only when you start it) |
 | | `CHITRA_OFFLINE=1` | Start offline without launching `chitra-sync` |
 | | `CHITRA_SYNC_BIN=/path/to/chitra-sync` | Override the path to the `chitra-sync` sidecar binary |
 
@@ -629,6 +643,10 @@ Chitra has no telemetry and requires no Chitra account. Network requests go only
 Apple, through the `chitra-sync` sidecar, which uses Apple's private web services via
 [pyicloud](https://github.com/timlaing/pyicloud). Apple can change or block them
 without notice, so keep an independent backup of your photos.
+
+The exception is [getting search ready](#getting-search-ready), which downloads the models from Hugging Face and
+the software that runs them from PyPI. Nothing about you or your photos is sent to either.
+**Preferences → Search → Only when I start it** turns that off.
 
 - Your password is sent only to Apple and is not saved to disk. The sync process can
   retain it in memory until it exits.

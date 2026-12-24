@@ -26,6 +26,7 @@
 #include <memory>
 #include <optional>
 
+#include "autoindex.h"
 #include "cachelimit.h"
 #include "cachemanager.h"
 #include "catalogloader.h"
@@ -67,6 +68,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     // Setting up search and looking at more photos (IndexJob). Reading it creates it; indexRunning doesn't.
     Q_PROPERTY(QObject *indexJob READ indexJobObject CONSTANT)
     Q_PROPERTY(bool indexRunning READ isIndexRunning NOTIFY indexRunningChanged)
+    // Runs it by itself (AutoIndex).
+    Q_PROPERTY(QObject *autoIndex READ autoIndexObject CONSTANT)
     Q_PROPERTY(bool peopleOpening READ isPeopleOpening NOTIFY peopleOpeningChanged)
     // Adding photos to iCloud (F3.7): drop, Import, paste, Undo, and the upload queue's state.
     Q_PROPERTY(QObject *uploads READ uploadsObject CONSTANT)
@@ -223,6 +226,10 @@ public:
         bool openSignIn = false;
         // This program, to run `chitra index`; empty: it can't be (tests).
         QStringList program;
+        // Lets search.index = "auto" and "local" run it without being asked. Off for tests, unless
+        // they are about that; the real app has it on.
+        bool autoIndex = false;
+        QString powerSupplies = QStringLiteral("/sys/class/power_supply");
         // The desktop portal's bus name, asked to hold off idle during a slideshow and to
         // choose an app for Open with. Empty: never asked (tests, unless they give a fake
         // portal's name).
@@ -266,6 +273,8 @@ public:
     QObject *searchObject();
     PeopleController *people();
     IndexJob *indexJob();
+    AutoIndex *autoIndex() { return m_autoIndex.get(); }
+    QObject *autoIndexObject() const;
     void startSignOut(bool removeLibrary);
     // Runs `then` once no index run is left that could write to the library's files.
     void whenIndexStopped(std::function<void()> then);
@@ -825,6 +834,10 @@ private:
     std::unique_ptr<InfoPanel> m_info;
     std::unique_ptr<SearchController> m_search; // null until the field is used
     std::unique_ptr<IndexJob> m_indexJob; // null until its state is read
+    void updateAutoIndex();
+    void doubtIndex(const QString &problem);
+    std::unique_ptr<AutoIndex> m_autoIndex;
+    bool m_autoIndexStarted = false; // the first catalog load is over
     std::unique_ptr<PeopleController> m_people; // null until People is opened
     QVector<NamedPerson> m_namedPeople;
     std::unique_ptr<UploadController> m_uploads;
