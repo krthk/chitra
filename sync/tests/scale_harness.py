@@ -46,6 +46,8 @@ sys.path.insert(0, os.environ.get("CHITRA_SYNC_SRC") or str(HERE.parent / "src")
 
 from fake_cloudkit import FakeService, FakeZone, build_zone_at_epoch  # noqa: E402
 
+from chitra_sync import downloader as downloader_mod  # noqa: E402
+from chitra_sync import records as records_mod  # noqa: E402
 from chitra_sync import server as server_mod  # noqa: E402
 from chitra_sync.server import SyncServer  # noqa: E402
 
@@ -540,6 +542,12 @@ SCENARIOS = {
 }
 
 
+def tuning_constants() -> dict[str, int]:
+    """The sidecar's integer settings, so two reports show what differed between them."""
+    return {k: v for mod in (records_mod, downloader_mod, server_mod)
+            for k, v in vars(mod).items() if k.isupper() and isinstance(v, int)}
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--assets", type=int, default=300_000)
@@ -572,7 +580,7 @@ def main(argv: list[str] | None = None) -> int:
         "python": sys.version.split()[0],
         "sqlite": sqlite3.sqlite_version,
         "load_start": load_avg(),
-        "constants": {k: getattr(server_mod, k) for k in dir(server_mod) if k.isupper() and isinstance(getattr(server_mod, k), int)},
+        "constants": tuning_constants(),
         "results": [],
     }
     root = Path(tempfile.mkdtemp(prefix="chitra-sync-scale-"))

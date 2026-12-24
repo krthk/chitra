@@ -24,7 +24,7 @@ import requests
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 
 from fake_cloudkit import Fault, FakeZone, build_zone_at_epoch
-from scale_harness import EventSink, db_active_names, make_server
+from scale_harness import EventSink, db_active_names, make_server, tuning_constants
 
 from chitra_sync import db as db_mod
 from chitra_sync import downloader as downloader_mod
@@ -73,6 +73,17 @@ class _Tmp(unittest.TestCase):
         self.assertEqual(sorted(names - live)[:5], [], f"{len(names - live)} local assets not in iCloud")
         rows = _all_rows(self.db)
         self.assertEqual(len(rows), len({r[0] for r in rows}))
+
+
+class ReportTests(unittest.TestCase):
+    def test_a_report_names_the_settings_of_every_sidecar_module(self) -> None:
+        constants = tuning_constants()
+        for name, value in (("CRAWL_PAGE_SIZE", server_mod.CRAWL_PAGE_SIZE),
+                            ("DOWNLOAD_WORKERS", downloader_mod.DOWNLOAD_WORKERS),
+                            ("QUEUE_COMPACT_MIN_STALE", downloader_mod.QUEUE_COMPACT_MIN_STALE),
+                            ("READ_AHEAD_DOWNLOADS", downloader_mod.READ_AHEAD_DOWNLOADS),
+                            ("STREAM_CHUNK_BYTES", downloader_mod.STREAM_CHUNK_BYTES)):
+            self.assertEqual(constants.get(name), value, name)
 
 
 class CrawlResumeTests(_Tmp):
