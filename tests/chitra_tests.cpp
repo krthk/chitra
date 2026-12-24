@@ -1647,6 +1647,15 @@ struct AutoIndexed {
         backend.reset();
         backend = std::make_unique<chitra::Backend>(opts, nullptr);
     }
+    // For a test of what is downloaded: without iCloud the first pass ends early, and uses up an answer of
+    // the worker's. So that waits until iCloud is connected.
+    bool startConnected() {
+        worker->hold(true);
+        start();
+        const bool connected = QTest::qWaitFor([&] { return backend->authState() == "authenticated"; }, kWorkerMs);
+        worker->hold(false);
+        return connected;
+    }
     QString state() const { return backend->autoIndex()->state(); }
     QStringList asked() const { return worker->asked().replaceInStrings(QRegularExpression("^status .*"), "status"); }
     // Through the next sync, and what it leads to.
@@ -7047,7 +7056,7 @@ private slots:
         lib.worker->statuses({QJsonObject{{"index", "missing"}, {"provider", "cpu"},
                                           {"missing_bytes", QJsonObject{{"model", 755'000'000}, {"face_model", 39'000'000}}}},
                               lib.status(6000, 30), lib.status(1000, 30), lib.status(0, 30), lib.status(0, 0)});
-        lib.start();
+        QVERIFY(lib.startConnected());
         QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() >= 9 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
         const QString status = "status";
         const QStringList all{status, "index --json", status, "index --json --fetch-thumbnails --fetch-limit 5000",
@@ -7213,7 +7222,7 @@ private slots:
         lib.worker->status(lib.status(70, 30));
         // Of the first thumbnails some helped, although as many photos wait as before.
         lib.worker->builds({{lib.fetched(5)}, {lib.fetched(0)}});
-        lib.start();
+        QVERIFY(lib.startConnected());
         QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 7, kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
         QCOMPARE(lib.asked().filter("--fetch-thumbnails").size(), 2);
@@ -7245,7 +7254,7 @@ private slots:
         lib.worker->statuses({lib.status(70, 0), lib.status(70, 0), lib.status(0, 0)});
         lib.worker->build({lib.fetched(0)});
         lib.opts.indexDownloadsAgainMs = 0; // it is later at once
-        lib.start();
+        QVERIFY(lib.startConnected());
         QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 5, kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
         QCOMPARE(lib.asked().filter("fetch").size(), 2);
@@ -7665,7 +7674,7 @@ private slots:
                         "('thumbs', 'thumb', 'thumbs/all', " + QByteArray::number(thumbs) + ", 1790000000000);"));
         lib.worker->makeIndex();
         lib.worker->statuses({lib.status(9000, 0), lib.status(0, 0)});
-        lib.start();
+        QVERIFY(lib.startConnected());
         QTRY_VERIFY_WITH_TIMEOUT(!lib.asked().isEmpty() && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
         const QStringList fetched = lib.asked().filter("--fetch-thumbnails");
         QCOMPARE(fetched.size(), asked.isEmpty() ? 0 : 1);
@@ -7693,7 +7702,7 @@ private slots:
                         "VALUES ('big', '" + tier + "', 'originals/big', 2000000000, " + lastOpened + ");"));
         lib.worker->makeIndex();
         lib.worker->statuses({lib.status(0, 30), lib.status(0, 0)});
-        lib.start();
+        QVERIFY(lib.startConnected());
         QTRY_COMPARE_WITH_TIMEOUT(lib.worker->asked().size(), 1 + 2 * downloads, kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
         QCOMPARE(lib.worker->asked().filter("--fetch ").size(), downloads);
