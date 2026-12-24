@@ -371,11 +371,11 @@ void InfoPanel::reformatDates() {
     }
 }
 
-void InfoPanel::setSelection(const QVector<GridAsset> &assets) {
+void InfoPanel::setSelection(const GridPhotos &photos) {
     m_subjectKey.clear();
-    size_t hash = qHash(assets.size());
-    for (const GridAsset &a : assets) {
-        const std::string_view source = a.field(GridAsset::SourceId), id = a.field(GridAsset::AssetId);
+    size_t hash = qHash(photos.items.size());
+    for (const GridAsset &a : photos.items) {
+        const std::string_view source = photos.text.source(a), id = photos.text.field(a, GridText::AssetId);
         hash = qHashMulti(hash, QByteArrayView(source.data(), qsizetype(source.size())),
                           QByteArrayView(id.data(), qsizetype(id.size())));
     }
@@ -387,7 +387,7 @@ void InfoPanel::setSelection(const QVector<GridAsset> &assets) {
     const quint64 generation = ++m_selectionGeneration;
     int videos = 0;
     int first = 0, last = 0;
-    for (const GridAsset &a : assets) {
+    for (const GridAsset &a : photos.items) {
         videos += a.isVideo() ? 1 : 0;
         if (a.captureEpochMs <= 0)
             continue;
@@ -400,20 +400,21 @@ void InfoPanel::setSelection(const QVector<GridAsset> &assets) {
         {QStringLiteral("key"), QString()},
         {QStringLiteral("multi"), true},
         {QStringLiteral("ready"), false},
-        {QStringLiteral("count"), int(assets.size())},
-        {QStringLiteral("photos"), int(assets.size()) - videos},
+        {QStringLiteral("count"), photos.size()},
+        {QStringLiteral("photos"), photos.size() - videos},
         {QStringLiteral("videos"), videos},
         {QStringLiteral("dateRange"), dayRangeText(first, last)},
     });
 
     // Places covered: the three most common, read on the worker.
     QPointer<InfoPanel> self(this);
-    m_pool.start([self, this, assets, generation] {
+    m_pool.start([self, this, photos, generation] {
         QHash<QString, int> counts;
         Basemap *bm = m_basemap.load();
-        for (const GridAsset &a : assets) {
+        for (int i = 0; i < photos.size(); ++i) {
             if (!m_db || !bm || m_selectionGeneration.load() != generation)
                 break;
+            const GridPhoto a = photos.photo(i);
             const CatalogDb::AssetExtras x = m_db->loadAssetExtras(a.sourceId(), a.assetId(), false);
             if (x.latitude && x.longitude && !(*x.latitude == 0 && *x.longitude == 0)) {
                 const QString place = bm->nearestPlaceName(*x.latitude, *x.longitude);

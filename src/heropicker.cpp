@@ -1,33 +1,10 @@
 #include "heropicker.h"
 
 #include <algorithm>
-#include <cctype>
-#include <string_view>
 
 namespace chitra {
 
 namespace {
-
-bool startsWithCaseInsensitive(std::string_view s, std::string_view prefix) {
-    if (s.size() < prefix.size())
-        return false;
-    for (size_t i = 0; i < prefix.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(s[i])) != std::tolower(static_cast<unsigned char>(prefix[i])))
-            return false;
-    }
-    return true;
-}
-
-bool endsWithCaseInsensitive(std::string_view s, std::string_view suffix) {
-    if (s.size() < suffix.size())
-        return false;
-    const size_t off = s.size() - suffix.size();
-    for (size_t i = 0; i < suffix.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(s[off + i])) != std::tolower(static_cast<unsigned char>(suffix[i])))
-            return false;
-    }
-    return true;
-}
 
 struct Candidate {
     int flatIndex = -1;
@@ -142,16 +119,10 @@ int scoreHeroAsset(const GridAsset &asset, int dayCount, bool preferLandscape) {
     if (asset.isShared())
         score += 35;
 
-    const std::string_view fname = asset.field(GridAsset::Filename);
-    if (!fname.empty()) {
-        if (startsWithCaseInsensitive(fname, "screenshot")
-            || startsWithCaseInsensitive(fname, "screen shot")
-            || startsWithCaseInsensitive(fname, "rpreplay")) {
-            score -= 300;
-        }
-        if (endsWithCaseInsensitive(fname, ".png") && !asset.isLivePhoto())
-            score -= 260;
-    }
+    if (asset.flags & FlagScreenshotName)
+        score -= 300;
+    if ((asset.flags & FlagPngName) && !asset.isLivePhoto())
+        score -= 260;
 
     if (asset.width > 0 && asset.height > 0) {
         const int longEdge = std::max(asset.width, asset.height);

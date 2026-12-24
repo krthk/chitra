@@ -4,6 +4,7 @@
 #include <QMetaObject>
 
 #include <climits>
+#include <utility>
 
 #include "catalogdb.h"
 
@@ -13,10 +14,8 @@ CatalogLoader::CatalogLoader(const QString &dbPath, QObject *parent)
     : QObject(parent), m_dbPath(dbPath) {
     // One thread, so jobs run in order and the connection is never used concurrently.
     m_pool.setMaxThreadCount(1);
-    // Kept for the loader's life. A snapshot's text is ~300k small blocks in the malloc
-    // arena of the thread that read it; a pool thread retires after 30 s idle, and a new
-    // one can be handed another arena, so the next snapshot grew the heap while the old
-    // one's ~38 MB stayed held (#138). The same thread reuses that memory.
+    // Kept for the loader's life. A pool thread retires after 30 s idle, and a new one can be
+    // handed another malloc arena, so what a load leaves there would be held twice (#138).
     m_pool.setExpiryTimeout(-1);
     m_albumPool.setMaxThreadCount(1);
 }
@@ -125,13 +124,14 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
         }
         m_db->beginRead();
         filter.library = m_db->effectiveLibrary(filter.library);
-        auto snap = std::make_shared<CatalogSnapshot>();
+        SnapshotPtr snap = makeSnapshot();
         if (filter.hits) { // no index counts them by day, and there are few: all in one part
             snap->ranked = filter.hits->ranked;
-            const bool read = m_db->streamGridAssets(filter, -1, [&](GridAsset &&g) {
-                snap->items.push_back(std::move(g));
+            const bool read = m_db->streamGridAssets(filter, -1, [&](const GridAssetRow &row) {
+                snap->add(row);
                 return !cancelled(generation);
             });
+            snap->text.squeeze();
             snap->rebuildDays();
             snap->loaded = snap->size();
             snap->maxRowid = m_db->maxAssetRowid();
@@ -163,8 +163,10 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
         bool firstSent = false;
         bool overflow = false;
         int chunkFrom = 0;
-        QVector<GridAsset> chunk;
+        SnapshotPtr chunk = makeSnapshot();
         auto sendFirst = [&] {
+            snap->text.startArena();
+            chunk->text = snap->text;
             snap->loaded = idx;
             Message m;
             m.kind = Message::Kind::FirstPart;
@@ -183,12 +185,14 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
             m.kind = Message::Kind::Chunk;
             m.generation = generation;
             m.from = chunkFrom;
-            m.chunk = std::move(chunk);
+            chunk->text.startArena(); // one arena per chunk, shared by the later ones
+            SnapshotPtr next = makeSnapshot();
+            next->text = chunk->text;
+            m.snapshot = std::exchange(chunk, std::move(next));
             post(std::move(m));
-            chunk = {};
             chunkFrom = idx;
         };
-        m_db->streamGridAssets(filter, -1, [&](GridAsset &&g) {
+        m_db->streamGridAssets(filter, -1, [&](const GridAssetRow &row) {
             if (cancelled(generation))
                 return false;
             if (idx >= total) {
@@ -196,13 +200,13 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
                 return false;
             }
             if (!firstSent) {
-                snap->items[idx++] = std::move(g);
+                snap->items[idx++] = snap->text.add(row);
                 if (idx >= kFirstPartRows)
                     sendFirst();
             } else {
-                chunk.push_back(std::move(g));
+                chunk->add(row);
                 ++idx;
-                if (chunk.size() >= kChunkRows)
+                if (chunk->size() >= kChunkRows)
                     sendChunk();
             }
             return true;
@@ -212,7 +216,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
             return;
         if (!firstSent)
             sendFirst();
-        if (!chunk.isEmpty())
+        if (!chunk->isEmpty())
             sendChunk();
         Message done;
         done.kind = Message::Kind::LoadDone;
@@ -248,12 +252,12 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         if (!verify) {
             // New rows only: the sidecar updates rows in place, and new rows get higher rowids
             // unless a deleted row's rowid is reused; a batch that deletes asks for verify.
-            QVector<GridAsset> inserted;
-            m_db->streamGridAssets(filter, base->maxRowid, [&](GridAsset &&g) {
-                inserted.push_back(std::move(g));
+            GridPhotos inserted;
+            m_db->streamGridAssets(filter, base->maxRowid, [&](const GridAssetRow &row) {
+                inserted.add(row);
                 return !cancelled(generation);
             });
-            next = inserted.isEmpty() ? std::make_shared<CatalogSnapshot>(*base)
+            next = inserted.isEmpty() ? makeSnapshot(*base)
                                       : mergeInserted(*base, std::move(inserted), &touched);
             // Updates, tombstones and hard deletes don't show up as new rowids; a count that
             // disagrees with the merged snapshot means one happened, so read everything.
@@ -264,13 +268,14 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
             }
         }
         if (verify && !cancelled(generation)) {
-            next = std::make_shared<CatalogSnapshot>();
+            next = makeSnapshot();
             next->ranked = base->ranked;
             next->items.reserve(base->items.size());
-            m_db->streamGridAssets(filter, -1, [&](GridAsset &&g) {
-                next->items.push_back(std::move(g));
+            m_db->streamGridAssets(filter, -1, [&](const GridAssetRow &row) {
+                next->add(row);
                 return !cancelled(generation);
             });
+            next->text.squeeze();
             next->rebuildDays();
             touched = changedDays(*base, *next);
         }

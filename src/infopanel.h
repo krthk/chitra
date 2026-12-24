@@ -56,9 +56,9 @@ public:
     // What to describe. `active` is false when nothing is on screen that needs details
     // (grid with the drawer closed, Places). Neighbours are read ahead into the cache.
     void setSubject(const LightAsset &asset, const QVector<LightAsset> &neighbours, bool active);
-    // A summary of several photos. GridAssets share their text with the snapshot, so a
+    // A summary of several photos. They share their text with the snapshot, so a
     // selection of the whole library is copied without building a string per photo.
-    void setSelection(const QVector<GridAsset> &assets);
+    void setSelection(const GridPhotos &photos);
     void clearSubject();
     // A photo's thumbnail (where its EXIF lives) just arrived: read it again if it was read without.
     void thumbnailArrived(const QString &compositeKey);

@@ -1255,7 +1255,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         break;
     }
     case CatalogLoader::Message::Kind::Chunk: {
-        m_rowModel.fillLoaded(msg.from, std::move(msg.chunk));
+        m_rowModel.fillLoaded(msg.from, *msg.snapshot);
         if (m_selectAll) { // the new photos are selected too
             ++m_selectionRevision;
             emit selectionChanged();
@@ -1780,11 +1780,12 @@ void Backend::updateInfoSubject() {
         if (summarised == m_selectionRevision)
             return;
         const QList<int> indices = selectedIndices();
-        QVector<GridAsset> assets;
-        assets.reserve(indices.size());
+        GridPhotos photos;
+        photos.text = m_rowModel.snapshot()->text;
+        photos.items.reserve(indices.size());
         for (int idx : indices)
-            assets.push_back(m_rowModel.assetRef(idx));
-        m_info->setSelection(assets);
+            photos.items.push_back(m_rowModel.assetRef(idx));
+        m_info->setSelection(photos);
         return;
     }
     describe(m_focusedIndex);
@@ -2275,7 +2276,7 @@ void Backend::applyGridView(const QString &view, const QString &sourceId, const 
     const bool ofSource = !m_activeSourceId.isEmpty(); // the sidebar has its numbers
     switchGridView(view, sourceId, albumSourceId, albumId, albumTitle, std::move(search));
     if (view == QLatin1String("people"))
-        showSnapshot(std::make_shared<CatalogSnapshot>(), m_counts,
+        showSnapshot(makeSnapshot(), m_counts,
                      std::max(missedByGrid(), ofSource ? ReloadKind::Delta : ReloadKind::None)); // there are no photos to read
     else if (!restoreParkedGrid())
         reloadCatalog(ReloadKind::Full);
@@ -2670,7 +2671,7 @@ void Backend::openViewerAt(int flatIndex) {
     m_viewerStepDirection = 1;
     m_focusedIndex = flatIndex;
 
-    const GridAsset &a = m_rowModel.assetRef(flatIndex);
+    const GridPhoto a = m_rowModel.assetRef(flatIndex);
     m_viewer = m_rowModel.locatorAt(flatIndex);
     m_focused = m_viewer;
 
@@ -3044,7 +3045,7 @@ void Backend::stepViewer(int delta) {
     m_viewerIndex = next;
     m_focusedIndex = next;
 
-    const GridAsset &a = m_rowModel.assetRef(next);
+    const GridPhoto a = m_rowModel.assetRef(next);
     m_viewer = m_rowModel.locatorAt(next);
     m_focused = m_viewer;
     if (canDownload())
@@ -3817,11 +3818,11 @@ void Backend::prioritizeViewport(int firstRow, int lastRow) {
             const int idx = row.startIndex + k;
             if (!m_rowModel.isLoaded(idx))
                 continue;
-            const GridAsset &a = m_rowModel.assetRef(idx);
-            const std::string_view srcId = a.field(GridAsset::SourceId);
+            const GridPhoto a = m_rowModel.assetRef(idx);
+            const std::string_view srcId = a.source();
             if (srcId != "icloud" && srcId != "icloud_shared")
                 continue;
-            const QString thumbChecksum = a.string(GridAsset::ThumbChecksum);
+            const QString thumbChecksum = a.string(GridText::ThumbChecksum);
             candidates.push_back({a.assetId(), thumbChecksum.isEmpty() ? a.compositeKey() : thumbChecksum});
         }
     }

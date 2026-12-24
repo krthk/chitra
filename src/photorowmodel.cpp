@@ -384,7 +384,7 @@ void PhotoRowModel::applyUpdate(SnapshotPtr next, const QVector<DayRun> &runs, b
 void PhotoRowModel::applyDenseUpdate(SnapshotPtr next, int firstChangedDay) {
     int first = firstChangedDay < next->days.size() ? next->days[firstChangedDay].first : next->size();
     const int common = qMin(m_snap->size(), next->size());
-    while (first < common && m_snap->items[first] == next->items[first])
+    while (first < common && m_snap->photo(first) == next->photo(first))
         ++first;
     const int firstRow = first / m_columns;
     const int oldCount = structuralRowCount();
@@ -420,12 +420,12 @@ void PhotoRowModel::adoptEquivalentSnapshot(SnapshotPtr snap) {
     m_snap = std::move(snap);
 }
 
-void PhotoRowModel::fillLoaded(int from, QVector<GridAsset> &&chunk) {
-    if (!m_snap || chunk.isEmpty() || from < 0 || from + chunk.size() > m_snap->items.size())
+void PhotoRowModel::fillLoaded(int from, const GridPhotos &chunk) {
+    if (!m_snap || chunk.isEmpty() || from < 0 || from + chunk.size() > m_snap->size())
         return;
-    const int end = from + int(chunk.size());
-    for (int k = 0; k < chunk.size(); ++k)
-        m_snap->items[from + k] = std::move(chunk[k]);
+    const int end = from + chunk.size();
+    std::copy(chunk.items.cbegin(), chunk.items.cend(), m_snap->items.begin() + from);
+    m_snap->text = chunk.text;
     m_snap->loaded = qMax(m_snap->loaded, end);
     const int firstRow = qMax(0, rowForAssetIndex(from) - 1);
     const int lastRow = rowForAssetIndex(end - 1);
@@ -434,15 +434,19 @@ void PhotoRowModel::fillLoaded(int from, QVector<GridAsset> &&chunk) {
 }
 
 bool PhotoRowModel::setAssets(const QVector<LightAsset> &assets) {
-    auto next = std::make_shared<CatalogSnapshot>();
+    SnapshotPtr next = makeSnapshot();
     next->items.reserve(assets.size());
     for (const LightAsset &a : assets)
-        next->items.push_back(GridAsset::fromLightAsset(a));
+        next->add(a);
     next->loaded = next->size();
     next->rebuildDays();
     if (m_snap) {
         next->maxRowid = m_snap->maxRowid;
-        if (m_snap->items == next->items)
+        const auto same = [&](int i) { return m_snap->photo(i) == next->photo(i); };
+        int i = 0;
+        while (i < next->size() && m_snap->size() == next->size() && same(i))
+            ++i;
+        if (i == m_snap->size() && i == next->size())
             return false;
     } else if (next->items.isEmpty()) {
         return false;
@@ -473,7 +477,7 @@ void PhotoRowModel::reformatLabels() {
 LightAsset PhotoRowModel::assetDetail(int flatIndex) const {
     if (!m_snap || flatIndex < 0 || flatIndex >= m_snap->items.size())
         return {};
-    LightAsset asset = m_snap->items.at(flatIndex).toLightAsset();
+    LightAsset asset = m_snap->photo(flatIndex).toLightAsset();
     if (!m_favoriteOverrideKey.isEmpty()) {
         if (favoriteValue(asset.compositeKey(), asset.isFavorite()))
             asset.flags |= FlagFavorite;
@@ -500,13 +504,13 @@ void PhotoRowModel::setFavoriteOverride(const AssetLocator &asset, std::optional
 QString PhotoRowModel::compositeKeyAt(int flatIndex) const {
     if (!isLoaded(flatIndex))
         return {};
-    return m_snap->items.at(flatIndex).compositeKey();
+    return m_snap->photo(flatIndex).compositeKey();
 }
 
 AssetLocator PhotoRowModel::locatorAt(int flatIndex) const {
     if (!isLoaded(flatIndex))
         return {};
-    const GridAsset &a = m_snap->items.at(flatIndex);
+    const GridPhoto a = m_snap->photo(flatIndex);
     return AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs};
 }
 
@@ -525,12 +529,12 @@ int PhotoRowModel::findAsset(const AssetLocator &locator) const {
         return a.captureEpochMs > l.captureEpochMs;
     });
     for (; it != end && it->localDay == locator.localDay && it->captureEpochMs == locator.captureEpochMs; ++it) {
-        if (it->hasKey(view(src), view(id)))
+        if (GridPhoto(*it, m_snap->text).hasKey(view(src), view(id)))
             return int(it - begin);
     }
     // The photo's date changed (or it is gone): look everywhere.
     for (auto scan = begin; scan != end; ++scan) {
-        if (scan->hasKey(view(src), view(id)))
+        if (GridPhoto(*scan, m_snap->text).hasKey(view(src), view(id)))
             return int(scan - begin);
     }
     return -1;
@@ -602,7 +606,7 @@ int PhotoRowModel::indexForKey(const QString &compositeKey) const {
     if (!m_snap || !splitKey(compositeKey, &src, &id))
         return -1;
     for (int i = 0; i < m_snap->loaded; ++i) {
-        if (m_snap->items[i].hasKey(view(src), view(id)))
+        if (m_snap->photo(i).hasKey(view(src), view(id)))
             return i;
     }
     return -1;
@@ -1036,7 +1040,7 @@ QString PhotoRowModel::formatMonthLabel(int year, int month) const {
 }
 
 QVariantMap PhotoRowModel::lightAssetToMap(const CatalogSnapshot &snap, int flatIndex, bool includeDateText) const {
-    const GridAsset &a = snap.items.at(flatIndex);
+    const GridPhoto a = snap.photo(flatIndex);
     if (!a.isLoaded()) {
         // Not read yet (startup fill): an empty tile in the right place, filled in shortly.
         return QVariantMap{
@@ -1048,7 +1052,7 @@ QVariantMap PhotoRowModel::lightAssetToMap(const CatalogSnapshot &snap, int flat
     }
     const QString key = a.compositeKey();
     const QString encodedKey = QString::fromUtf8(QUrl::toPercentEncoding(key));
-    const QString thumbChecksum = a.string(GridAsset::ThumbChecksum);
+    const QString thumbChecksum = a.string(GridText::ThumbChecksum);
     const QString revPart = thumbChecksum.isEmpty() ? QStringLiteral("0") : QString::fromUtf8(QUrl::toPercentEncoding(thumbChecksum.left(16)));
     const QString thumbUrl = QStringLiteral("image://chitra/thumb/%1?r=%2").arg(encodedKey, revPart);
     const QString displayUrl = QStringLiteral("image://chitra/display/%1?r=%2").arg(encodedKey, revPart);
@@ -1060,7 +1064,7 @@ QVariantMap PhotoRowModel::lightAssetToMap(const CatalogSnapshot &snap, int flat
         {QStringLiteral("sourceId"), a.sourceId()},
         {QStringLiteral("assetId"), a.assetId()},
         {QStringLiteral("compositeKey"), key},
-        {QStringLiteral("filename"), a.string(GridAsset::Filename)},
+        {QStringLiteral("filename"), a.string(GridText::Filename)},
         {QStringLiteral("localDay"), a.localDay},
         {QStringLiteral("width"), a.width},
         {QStringLiteral("height"), a.height},

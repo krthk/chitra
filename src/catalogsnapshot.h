@@ -18,43 +18,42 @@
 
 #include <memory>
 #include <string_view>
+#include <type_traits>
 
 #include "types.h"
 
 namespace chitra {
 
-// One photo as the grid needs it. All text lives in one UTF-8 buffer (one allocation per
-// photo instead of eight QStrings), so loading, copying and merging stay cheap at 300k.
+// One photo as the grid needs it: 32 bytes of numbers. Its text lives in the GridText of the
+// GridPhotos that holds it, so 300k photos are a few large blocks instead of 300k small ones, and
+// copying them for the next snapshot is a memcpy.
 struct GridAsset {
-    enum Field {
-        SourceId,
-        AssetId,
-        Filename,
-        ThumbChecksum,
-        EditedChecksum,
-        OriginalChecksum,
-        FieldCount,
-    };
+    GridAsset()
+        : captureEpochMs(0), addedEpochMs(0), arena(0), source(0), textOffset(0), localDay(0), width(0), height(0),
+          durationSec(0), flags(FlagNone), tzQuarterHours(0) {}
 
-    QByteArray text; // the fields above in order, each followed by '\0'; empty until loaded
-    qint64 captureEpochMs = 0;
-    qint64 addedEpochMs = 0;
-    int localDay = 0;
-    int width = 0;
-    int height = 0;
-    quint8 flags = FlagNone;
-    qint8 tzQuarterHours = 0; // the capture's UTC offset (modern zones are whole quarter hours); was padding
-    quint16 durationSec = 0; // see LightAsset::durationSec; sits in what was tail padding
+    static constexpr int kMaxArenas = (1 << 13) - 1;
+    static constexpr int kMaxSources = 1 << 8;
 
-    bool isLoaded() const { return !text.isEmpty(); }
-    std::string_view field(Field f) const;
-    QString string(Field f) const;
-    QString sourceId() const { return string(SourceId); }
-    QString assetId() const { return string(AssetId); }
-    QString compositeKey() const;
-    // sourceId + '|' + assetId compared without building the key.
-    bool hasKey(std::string_view sourceId, std::string_view assetId) const;
+    qint64 captureEpochMs;
+    // Exact, because "new since" compares it with the catalog's milliseconds. Set with setAddedEpochMs().
+    qint64 addedEpochMs : 43;
+    quint64 arena : 13; // GridText's arenas, from 1; 0: not loaded yet
+    quint64 source : 8; // GridText's sources
+    quint32 textOffset;
+    int localDay;
+    quint16 width; // set with setSize()
+    quint16 height;
+    quint16 durationSec; // see LightAsset::durationSec
+    quint8 flags;        // AssetFlag, with the two that only the grid keeps
+    qint8 tzQuarterHours; // the capture's UTC offset (modern zones are whole quarter hours)
 
+    bool isLoaded() const { return arena != 0; }
+
+    // Times before 1970 or after 2109 are held to those years.
+    void setAddedEpochMs(qint64 ms) { addedEpochMs = qBound<qint64>(0, ms, (qint64(1) << 42) - 1); }
+    // An image with a side past 65,535 pixels keeps its shape at a smaller size.
+    void setSize(int w, int h);
     int tzOffsetSec() const { return tzQuarterHours * 900; }
     void setTzOffsetSec(int sec) { tzQuarterHours = qint8(qBound(-127, qRound(sec / 900.0), 127)); }
 
@@ -63,21 +62,92 @@ struct GridAsset {
     bool isLivePhoto() const { return (flags & FlagLivePhoto) != 0; }
     bool isEdited() const { return (flags & FlagEdited) != 0; }
     bool isShared() const { return (flags & FlagShared) != 0; }
+};
+static_assert(std::is_trivially_copyable_v<GridAsset> && sizeof(GridAsset) == 32);
 
-    // Packs the text fields; strings are taken as UTF-8.
-    static QByteArray packText(std::string_view sourceId, std::string_view assetId, std::string_view filename,
-                               std::string_view thumbChecksum, std::string_view editedChecksum,
-                               std::string_view originalChecksum);
-    static GridAsset fromLightAsset(const LightAsset &a);
+// A photo on its way into GridPhotos: its numbers, and its text wherever the reader has it.
+struct GridAssetRow {
+    GridAsset asset;
+    std::string_view sourceId;
+    std::string_view assetId;
+    std::string_view filename;
+    std::string_view thumbChecksum;
+    std::string_view editedChecksum;
+    std::string_view originalChecksum;
+};
+
+// The text of many photos, in blocks (arenas) that hold each photo's fields one after the other,
+// each followed by '\0'. Copies share the arenas, and adding to a copy leaves the original as it
+// was: at most its last, partly filled arena is copied.
+class GridText {
+public:
+    enum Field { AssetId, Filename, ThumbChecksum, EditedChecksum, OriginalChecksum, FieldCount };
+
+    // A photo's text goes to the last arena until that one is this big.
+    static constexpr qsizetype kArenaBytes = 4 * 1024 * 1024;
+
+    // Stores row's text, and returns its numbers with the place of that text.
+    GridAsset add(const GridAssetRow &row);
+    // The next photo starts an arena, so the present ones stay shared with copies made now.
+    void startArena();
+    // Gives back what the last arena reserved to grow. Call after adding the last photo.
+    void squeeze();
+
+    std::string_view field(const GridAsset &a, Field f) const;
+    std::string_view source(const GridAsset &a) const;
+    // Whether a's text is the same as b's, which is in other.
+    bool same(const GridAsset &a, const GridText &other, const GridAsset &b) const;
+
+    const QVector<QByteArray> &arenas() const { return m_arenas; }
+
+private:
+    std::string_view from(const GridAsset &a) const; // a's text and whatever follows it in its arena
+
+    QVector<QByteArray> m_arenas;
+    QVector<QByteArray> m_sources; // "icloud", "icloud_shared", "upload"
+    bool m_startArena = false;
+};
+
+// One photo together with its text. Valid as long as the GridText is, and unchanged.
+class GridPhoto : public GridAsset {
+public:
+    GridPhoto(const GridAsset &a, const GridText &text) : GridAsset(a), m_text(&text) {}
+
+    std::string_view field(GridText::Field f) const { return m_text->field(*this, f); }
+    QString string(GridText::Field f) const;
+    std::string_view source() const { return m_text->source(*this); }
+    QString sourceId() const;
+    QString assetId() const { return string(GridText::AssetId); }
+    QString compositeKey() const;
+    // sourceId + '|' + assetId compared without building the key.
+    bool hasKey(std::string_view sourceId, std::string_view assetId) const {
+        return field(GridText::AssetId) == assetId && source() == sourceId;
+    }
+    GridAssetRow row() const; // its views are into the GridText
     LightAsset toLightAsset() const;
 
-    bool operator==(const GridAsset &o) const;
-    bool operator!=(const GridAsset &o) const { return !(*this == o); }
+    bool operator==(const GridPhoto &o) const;
+    bool operator!=(const GridPhoto &o) const { return !(*this == o); }
+
+private:
+    const GridText *m_text;
 };
 
 // True when a sorts before b in grid order: local_day DESC, capture_epoch_ms DESC, asset_id DESC
 // (asset_id compared bytewise, as SQLite's BINARY collation does).
-bool gridOrderBefore(const GridAsset &a, const GridAsset &b);
+bool gridOrderBefore(const GridPhoto &a, const GridPhoto &b);
+
+// Photos and their text. Copying shares both.
+struct GridPhotos {
+    QVector<GridAsset> items;
+    GridText text;
+
+    int size() const { return int(items.size()); }
+    bool isEmpty() const { return items.isEmpty(); }
+    GridPhoto photo(int i) const { return GridPhoto(items.at(i), text); }
+    void add(const GridAssetRow &row) { items.push_back(text.add(row)); }
+    void add(const LightAsset &a); // without the flags only the grid keeps
+};
 
 struct DayGroup {
     int localDay = 0;
@@ -189,14 +259,13 @@ struct CatalogCounts {
     QVector<NamedPerson> people; // everyone with a name, pets too; the same in every library
 };
 
-struct CatalogSnapshot {
-    QVector<GridAsset> items; // size == total photos; entries at >= loaded are placeholders
+// items' size is the total of photos; those at >= loaded are placeholders.
+struct CatalogSnapshot : GridPhotos {
     QVector<DayGroup> days;   // strictly decreasing localDay; a ranked snapshot is one group, of day 0
     bool ranked = false;      // items are in a search's order (complete from the start), not by date
     int loaded = 0;           // items[0, loaded) carry data (startup fills the rest in chunks)
     qint64 maxRowid = 0;      // assets.rowid high-water mark this snapshot was read at
 
-    int size() const { return int(items.size()); }
     bool fullyLoaded() const { return loaded >= items.size(); }
 
     // Rebuilds days from items' localDay (items must already be grouped by day, unless ranked).
@@ -211,6 +280,9 @@ struct CatalogSnapshot {
 
 using SnapshotPtr = std::shared_ptr<CatalogSnapshot>;
 
+// A new snapshot, empty or a copy.
+SnapshotPtr makeSnapshot(const CatalogSnapshot &from = {});
+
 // A stretch of days replaced between two snapshots: old days [oldBegin, oldEnd) become new
 // days [newBegin, newEnd). Days between runs are identical in both snapshots.
 struct DayRun {
@@ -224,8 +296,8 @@ struct DayRun {
 QSet<int> changedDays(const CatalogSnapshot &oldSnap, const CatalogSnapshot &newSnap);
 // Groups the touched days into runs. Both snapshots' days must be monotonic.
 QVector<DayRun> dayRuns(const QVector<DayGroup> &oldDays, const QVector<DayGroup> &newDays, const QSet<int> &touched);
-// base plus newly inserted photos (any order), as a new snapshot. Days that received photos
-// are added to touched.
-SnapshotPtr mergeInserted(const CatalogSnapshot &base, QVector<GridAsset> inserted, QSet<int> *touched);
+// base plus newly inserted photos (any order), as a new snapshot that shares base's text. Days
+// that received photos are added to touched.
+SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet<int> *touched);
 
 } // namespace chitra
