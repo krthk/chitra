@@ -1492,7 +1492,6 @@ private slots:
         pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
         auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
         QTRY_VERIFY(dialog && dialog->property("opened").toBool());
-        auto *sheet = named(ui.root, "preferencesSheet");
         auto *sections = named(ui.root, "preferencesSections");
         QTRY_VERIFY(sections->hasActiveFocus());
         settle(ui.window);
