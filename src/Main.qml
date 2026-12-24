@@ -4482,14 +4482,61 @@ ApplicationWindow {
                                                     }
                                                 }
 
-                                                // What kind of media it is; a plain photo says nothing.
-                                                TileMediaBadge {
-                                                    media: tile.tileData
-                                                    active: Boolean(tile.tileData && (tile.tileData.isVideo || tile.tileData.isLivePhoto))
+                                                // What kind of media it is; a plain photo says nothing. The items stay with the tile,
+                                                // hidden and empty on a plain photo: made on demand, they were created anew for every
+                                                // video and Live Photo a recycled tile came to show.
+                                                Rectangle {
+                                                    id: mediaOverlay
+                                                    objectName: "tileMediaOverlay"
+                                                    readonly property bool isVideo: Boolean(tile.tileData && tile.tileData.isVideo)
+                                                    readonly property bool isLive: Boolean(tile.tileData && tile.tileData.isLivePhoto)
+                                                    readonly property int hPad: gridArea.chromeTier === 2 ? 5 : 3
+                                                    visible: isVideo || isLive
                                                     anchors.bottom: parent.bottom
                                                     anchors.left: parent.left
                                                     anchors.margins: gridArea.chromeTier === 2 ? 5 : (gridArea.chromeTier === 1 ? 4 : 3)
-                                                    sourceComponent: tileMediaOverlay
+                                                    radius: Math.min(gridArea.tileRadius, theme.radius)
+                                                    color: "#B3000000"
+                                                    width: mediaGlyph.width + hPad * 2 + (kindLbl.visible ? kindLbl.implicitWidth + 4 : 0)
+                                                    height: gridArea.chromeTier === 2 ? 18 : (gridArea.chromeTier === 1 ? 16 : 14)
+                                                    // At compact/dense tile sizes it hides text so it never clips or collides with
+                                                    // the corner heart.
+                                                    Text {
+                                                        id: mediaGlyph
+                                                        objectName: "tileMediaGlyph"
+                                                        anchors.left: parent.left
+                                                        anchors.leftMargin: parent.hPad
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        width: gridArea.chromeTier === 2 ? 14 : (gridArea.chromeTier === 1 ? 12 : 10)
+                                                        height: width
+                                                        text: mediaOverlay.isVideo ? "\ue001" : mediaOverlay.isLive ? "\ue000" : ""
+                                                        font.family: mediaGlyphFont.name
+                                                        font.pixelSize: width
+                                                        color: "#FFFFFF"
+                                                        horizontalAlignment: Text.AlignHCenter
+                                                        verticalAlignment: Text.AlignVCenter
+                                                        Accessible.ignored: true
+                                                    }
+                                                    Text {
+                                                        id: kindLbl
+                                                        objectName: "tileKindBadge"
+                                                        // Compact tiles keep LIVE: the glyph alone only says "photo". Empty when not
+                                                        // shown: every tile re-evaluates this on a column change, and hidden text is
+                                                        // still laid out.
+                                                        readonly property string badgeText: mediaOverlay.isVideo
+                                                            ? (gridArea.chromeTier === 2 ? tile.tileData.durationText || "" : "")
+                                                            : mediaOverlay.isLive && gridArea.chromeTier >= 1 ? gridArea.liveBadgeText : ""
+                                                        visible: text.length > 0
+                                                        anchors.left: mediaGlyph.right
+                                                        anchors.leftMargin: 4
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        text: badgeText
+                                                        font.pixelSize: 10
+                                                        font.bold: true
+                                                        font.features: { "tnum": 1 }
+                                                        color: "#FFFFFF"
+                                                        Accessible.ignored: true
+                                                    }
                                                 }
 
                                                 // One corner badge: a placeholder's upload state, or a favorite's heart
@@ -7588,60 +7635,6 @@ ApplicationWindow {
             style: Text.Outline
             styleColor: "#B3000000"
             Accessible.ignored: true
-        }
-    }
-
-    // A video's or Live Photo's badge. At compact/dense tile sizes it hides text so it never
-    // clips or collides with the corner heart.
-    component TileMediaBadge: Loader {
-        property var media: null
-    }
-    Component {
-        id: tileMediaOverlay
-        Rectangle {
-            id: mediaOverlay
-            objectName: "tileMediaOverlay"
-            readonly property var media: (parent as TileMediaBadge)?.media ?? null
-            readonly property bool isVideo: Boolean(media && media.isVideo)
-            readonly property int hPad: gridArea.chromeTier === 2 ? 5 : 3
-            radius: Math.min(gridArea.tileRadius, theme.radius)
-            color: "#B3000000"
-            width: mediaGlyph.width + hPad * 2 + (kindLbl.visible ? kindLbl.implicitWidth + 4 : 0)
-            height: gridArea.chromeTier === 2 ? 18 : (gridArea.chromeTier === 1 ? 16 : 14)
-            Text {
-                id: mediaGlyph
-                objectName: "tileMediaGlyph"
-                anchors.left: parent.left
-                anchors.leftMargin: parent.hPad
-                anchors.verticalCenter: parent.verticalCenter
-                width: gridArea.chromeTier === 2 ? 14 : (gridArea.chromeTier === 1 ? 12 : 10)
-                height: width
-                text: mediaOverlay.isVideo ? "\ue001" : "\ue000"
-                font.family: mediaGlyphFont.name
-                font.pixelSize: width
-                color: "#FFFFFF"
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                Accessible.ignored: true
-            }
-            Text {
-                id: kindLbl
-                objectName: "tileKindBadge"
-                // Compact tiles keep LIVE: the glyph alone only says "photo".
-                readonly property string badgeText: !mediaOverlay.media ? ""
-                    : mediaOverlay.isVideo ? (gridArea.chromeTier === 2 ? mediaOverlay.media.durationText || "" : "")
-                    : gridArea.chromeTier >= 1 ? gridArea.liveBadgeText : ""
-                visible: text.length > 0
-                anchors.left: mediaGlyph.right
-                anchors.leftMargin: 4
-                anchors.verticalCenter: parent.verticalCenter
-                text: badgeText
-                font.pixelSize: 10
-                font.bold: true
-                font.features: { "tnum": 1 }
-                color: "#FFFFFF"
-                Accessible.ignored: true
-            }
         }
     }
 

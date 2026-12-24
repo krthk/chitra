@@ -6759,7 +6759,8 @@ for line in sys.stdin:
         ui.verifyTileRenderedColor("icloud|photo-1", [](const QColor &c) { return c.green() > c.red() * 2; }, "still photo");
         auto *photoTile = ui.visibleTile("icloud|photo-1");
         QVERIFY(photoTile);
-        QVERIFY(!named(photoTile, "tileMediaOverlay"));
+        QVERIFY(named(photoTile, "tileMediaOverlay") && !named(photoTile, "tileMediaOverlay")->isVisible());
+        QCOMPARE(named(photoTile, "tileMediaGlyph")->property("text").toString(), QString());
         QVERIFY(!named(photoTile, "tileFavoriteBadge"));
         const QString liveLabel = QCoreApplication::translate("Main", "LIVE");
         QVERIFY(findItem(liveTile, [&](QQuickItem *i) { return i->isVisible() && i->property("text").toString() == liveLabel; }));
@@ -6833,7 +6834,7 @@ for line in sys.stdin:
             QTRY_VERIFY(findItem(ui.visibleTile("icloud|live-1"), [&](QQuickItem *i) {
                 return i->isVisible() && i->property("text").toString() == liveLabel;
             }));
-            QVERIFY(!named(ui.visibleTile("icloud|photo-1"), "tileMediaOverlay"));
+            QVERIFY(!named(ui.visibleTile("icloud|photo-1"), "tileMediaOverlay")->isVisible());
             pressChar(ui.window, '0');
             QTRY_COMPARE(gridArea->property("currentTileZoom").toReal(), 1.0);
         }
