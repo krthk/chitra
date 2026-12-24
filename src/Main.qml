@@ -1448,8 +1448,9 @@ ApplicationWindow {
         property int itemCount: 0
         // The sidebar album under the pointer, if any: {albumId, title, kind}.
         property var sidebarTarget: null
-        readonly property bool openAlbumShared: backend.activeView === "album"
-                                                && backend.sharedAlbums.some(a => a.albumId === backend.activeAlbumId)
+        function openAlbumShared(): bool {
+            return backend.activeView === "album" && backend.sharedAlbums.contains(backend.activeAlbumId)
+        }
         function albumAt(x, y) {
             if (newAlbumDropRow.visible) {
                 const p = newAlbumDropRow.mapFromItem(uploadDrop, x, y)
@@ -1553,7 +1554,7 @@ ApplicationWindow {
                         const t = uploadDrop.sidebarTarget
                         if (!backend.canUpload)
                             return qsTr("Adding to iCloud is unavailable")
-                        if ((t && t.kind === "shared") || (!t && uploadDrop.openAlbumShared))
+                        if ((t && t.kind === "shared") || (!t && uploadDrop.openAlbumShared()))
                             return qsTr("Shared albums can’t take photos from Chitra yet.")
                         if (t && t.kind === "folder")
                             return qsTr("Folders hold albums, not photos. Drop on an album inside it.")
@@ -1893,7 +1894,7 @@ ApplicationWindow {
                             RowLayout {
                                 id: albumSortRow
                                 objectName: "albumSortRow"
-                                visible: backend.userAlbums.length > 0 || backend.sharedAlbums.length > 0
+                                visible: backend.userAlbums.count > 0 || backend.sharedAlbums.count > 0
                                 Layout.fillWidth: true
                                 Layout.topMargin: 10
                                 spacing: 6
@@ -1928,7 +1929,7 @@ ApplicationWindow {
                             // My Albums section (iCloud user albums & nested folders)
                             Label {
                                 objectName: "myAlbumsHeading"
-                                visible: backend.userAlbums.length > 0 || newAlbumDropRow.visible
+                                visible: backend.userAlbums.count > 0 || newAlbumDropRow.visible
                                 Layout.topMargin: 6
                                 text: qsTr("My Albums")
                                 font.pixelSize: 11
@@ -1939,7 +1940,7 @@ ApplicationWindow {
                             ListView {
                                 id: userAlbumsListView
                                 objectName: "userAlbumsList"
-                                visible: backend.userAlbums.length > 0
+                                visible: backend.userAlbums.count > 0
                                 interactive: false
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: contentHeight
@@ -2103,7 +2104,7 @@ ApplicationWindow {
                             // Shared Albums section (iCloud Shared Albums)
                             Label {
                                 objectName: "sharedAlbumsHeading"
-                                visible: backend.sharedAlbums.length > 0
+                                visible: backend.sharedAlbums.count > 0
                                 Layout.topMargin: 10
                                 text: qsTr("Shared Albums")
                                 font.pixelSize: 11
@@ -2114,7 +2115,7 @@ ApplicationWindow {
                             ListView {
                                 id: sharedAlbumsListView
                                 objectName: "sharedAlbumsList"
-                                visible: backend.sharedAlbums.length > 0
+                                visible: backend.sharedAlbums.count > 0
                                 interactive: false
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: contentHeight

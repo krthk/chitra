@@ -26,6 +26,7 @@
 #include <memory>
 #include <optional>
 
+#include "albumsmodel.h"
 #include "autoindex.h"
 #include "cachelimit.h"
 #include "cachemanager.h"
@@ -89,8 +90,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QString activeAlbumSourceId READ activeAlbumSourceId NOTIFY viewChanged)
     Q_PROPERTY(QString activeAlbumTitle READ activeAlbumTitle NOTIFY viewChanged)
     Q_PROPERTY(QVariantList sources READ sources NOTIFY sourcesChanged)
-    Q_PROPERTY(QVariantList userAlbums READ userAlbums NOTIFY albumsChanged)
-    Q_PROPERTY(QVariantList sharedAlbums READ sharedAlbums NOTIFY albumsChanged)
+    Q_PROPERTY(QObject *userAlbums READ userAlbumsObject CONSTANT)
+    Q_PROPERTY(QObject *sharedAlbums READ sharedAlbumsObject CONSTANT)
     Q_PROPERTY(QString albumSortOrder READ albumSortOrder WRITE setAlbumSortOrder NOTIFY albumSortOrderChanged)
     // Sync Protocol v2 capabilities (F0.6): which iCloud writes the UI may offer right now.
     // Bind write actions to these instead of hard-coding them; all false until the sidecar
@@ -298,8 +299,11 @@ public:
     QString activeAlbumSourceId() const { return m_activeAlbumSourceId; }
     QString activeAlbumTitle() const { return m_activeAlbumTitle; }
     QVariantList sources() const { return m_sourcesList; }
-    QVariantList userAlbums() const { return m_userAlbumsList; }
-    QVariantList sharedAlbums() const { return m_sharedAlbumsList; }
+    QObject *userAlbumsObject() { return &m_userAlbums; }
+    QObject *sharedAlbumsObject() { return &m_sharedAlbums; }
+    // The same rows as a list, for C++ readers.
+    QVariantList userAlbums() const { return m_userAlbums.rows(); }
+    QVariantList sharedAlbums() const { return m_sharedAlbums.rows(); }
     QString albumSortOrder() const { return m_albumSortOrder; }
     Q_INVOKABLE void setAlbumSortOrder(const QString &order);
     bool canFavorite() const { return syncCapabilities().favorite; }
@@ -592,7 +596,6 @@ signals:
     void viewChanged();
     void libraryChanged();
     void sourcesChanged();
-    void albumsChanged();
     void albumSortOrderChanged();
     void catalogUpdated();
     void peopleOpeningChanged();
@@ -874,8 +877,8 @@ private:
     QVector<AlbumInfo> m_albums; // last CatalogLoader::startAlbumsRead result
     bool m_albumsRead = false;
     ThumbWatchers m_thumbWatchers;
-    QVariantList m_userAlbumsList;
-    QVariantList m_sharedAlbumsList;
+    AlbumsModel m_userAlbums;
+    AlbumsModel m_sharedAlbums;
     QString m_albumSortOrder = QStringLiteral("recent");
     QSet<QString> m_collapsedFolders;
     Library m_library = Library::Both; // the user's choice, kept while there is no Shared Library

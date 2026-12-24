@@ -105,6 +105,7 @@
 #include "search_worker.h"
 #include "indexjob.h"
 #include "thumbwatchers.h"
+#include "albumsmodel.h"
 
 #include <sqlite3.h>
 
@@ -17108,6 +17109,88 @@ private slots:
         watchers.arrived("b");
         watchers.arrived(QString());
         QCOMPARE(QList<int>({one.arrivals, two.arrivals}), QList<int>({3, 1}));
+    }
+
+    // Any change of the album list becomes moves, inserts, removes and updates of the rows that
+    // differ, and ends at exactly the wanted rows.
+    void albumsModelTurnsChangesIntoRowSignals() {
+        const auto row = [](const QString &id, int count = 1) {
+            chitra::AlbumRow out;
+            out.sourceId = QStringLiteral("icloud");
+            out.albumId = id;
+            out.itemCount = count;
+            return out;
+        };
+        const auto rowsOf = [&](const QString &ids) {
+            QVector<chitra::AlbumRow> out;
+            for (const QChar id : ids)
+                out.push_back(row(id));
+            return out;
+        };
+        const auto idsOf = [](const chitra::AlbumsModel &m) {
+            QString out;
+            for (int i = 0; i < m.count(); ++i)
+                out += m.data(m.index(i), chitra::AlbumsModel::ModelDataRole).toMap().value("albumId").toString();
+            return out;
+        };
+        chitra::AlbumsModel model;
+        QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+        QSignalSpy inserted(&model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy removed(&model, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy moved(&model, &QAbstractItemModel::rowsMoved);
+        QSignalSpy changed(&model, &QAbstractItemModel::dataChanged);
+        QSignalSpy resets(&model, &QAbstractItemModel::modelReset);
+        QSignalSpy counts(&model, &chitra::AlbumsModel::countChanged);
+        const auto signalled = [&] {
+            const QList<qsizetype> out{inserted.count(), removed.count(), moved.count(), changed.count(), counts.count()};
+            for (QSignalSpy *spy : {&inserted, &removed, &moved, &changed, &counts})
+                spy->clear();
+            return out;
+        };
+        using Counts = QList<qsizetype>; // inserts, removes, moves, updates, count changes
+
+        model.setRows(rowsOf("abcdef"));
+        QCOMPARE(signalled(), Counts({1, 0, 0, 0, 1}));
+        model.setRows(rowsOf("abcdef"));
+        QCOMPARE(signalled(), Counts({0, 0, 0, 0, 0}));
+        model.setRows(rowsOf("eabcdf")); // one album moves to the top
+        QCOMPARE(signalled(), Counts({0, 0, 1, 0, 0}));
+        auto recounted = rowsOf("eabcdf");
+        recounted[2] = row("b", 7);
+        model.setRows(recounted);
+        QCOMPARE(changed.first().at(0).toModelIndex().row(), 2);
+        QCOMPARE(signalled(), Counts({0, 0, 0, 1, 0}));
+        model.setRows(rowsOf("eadf")); // a folder of two closes, and opens again
+        QCOMPARE(signalled(), Counts({0, 1, 0, 0, 1}));
+        model.setRows(rowsOf("eabcdf"));
+        QCOMPARE(signalled(), Counts({1, 0, 0, 0, 1}));
+        QVERIFY(model.contains("c") && !model.contains("z"));
+
+        const QStringList lists{"fdcbae", "", "xyz", "zaxby", "a", "bacdefghij", "jihgfedcab", "kjxhgy", "ghk", "hgka"};
+        for (const QString &ids : lists) {
+            model.setRows(rowsOf(ids));
+            QCOMPARE(idsOf(model), ids);
+            QCOMPARE(model.rows().size(), ids.size());
+        }
+        QCOMPARE(resets.count(), 0);
+
+        // One album of many still moves alone. Reordering hundreds is one reset: a view would
+        // take longer to follow that many moves.
+        QVector<chitra::AlbumRow> many;
+        for (int i = 0; i < 600; ++i)
+            many.push_back(row(QString::number(i)));
+        model.setRows(many);
+        signalled();
+        many.move(599, 0);
+        model.setRows(many);
+        QCOMPARE(signalled(), Counts({0, 0, 1, 0, 0}));
+        QCOMPARE(resets.count(), 0);
+        std::reverse(many.begin(), many.end());
+        model.setRows(many);
+        QCOMPARE(resets.count(), 1);
+        QCOMPARE(signalled(), Counts({0, 0, 0, 0, 0}));
+        QCOMPARE(model.rows().first().toMap(), many.first().toMap());
+        QCOMPARE(model.rows().last().toMap(), many.last().toMap());
     }
 
     void backendPersistsTimelineStyleAndLazySummaries() {

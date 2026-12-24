@@ -1617,19 +1617,20 @@ void Backend::rebuildAlbumsLists() {
             SortMetrics{b.itemCount, b.lastUpdatedEpochMs, b.remoteUpdatedEpochMs, b.position, b.title, b.albumId});
     });
 
-    QVariantList sharedList;
+    QVector<AlbumRow> sharedList;
     sharedList.reserve(sharedInfos.size());
     for (const AlbumInfo &a : sharedInfos) {
-        sharedList.push_back(QVariantMap{
-            {QStringLiteral("sourceId"), a.sourceId},
-            {QStringLiteral("albumId"), a.albumId},
-            {QStringLiteral("kind"), QStringLiteral("shared")},
-            {QStringLiteral("title"), a.title},
-            {QStringLiteral("itemCount"), a.itemCount},
-            {QStringLiteral("lastUpdatedEpochMs"), a.lastUpdatedEpochMs},
-            {QStringLiteral("coverKey"), a.coverAssetId.isEmpty() ? QString() : (a.sourceId + QLatin1Char('|') + a.coverAssetId)},
-            {QStringLiteral("coverUrl"), makeCoverUrl(a.sourceId, a.coverAssetId)},
-        });
+        AlbumRow row;
+        row.sourceId = a.sourceId;
+        row.albumId = a.albumId;
+        row.kind = QStringLiteral("shared");
+        row.title = a.title;
+        row.itemCount = a.itemCount;
+        row.lastUpdatedEpochMs = a.lastUpdatedEpochMs;
+        if (!a.coverAssetId.isEmpty())
+            row.coverKey = a.sourceId + QLatin1Char('|') + a.coverAssetId;
+        row.coverUrl = makeCoverUrl(a.sourceId, a.coverAssetId);
+        sharedList.push_back(std::move(row));
     }
 
     QVector<QString> roots;
@@ -1675,7 +1676,7 @@ void Backend::rebuildAlbumsLists() {
     for (auto it = childrenByParent.begin(); it != childrenByParent.end(); ++it)
         sortIdList(it.value());
 
-    QVariantList userList;
+    QVector<AlbumRow> userList;
     QSet<QString> visited;
     std::function<void(const QString &, int)> visit = [&](const QString &id, int depth) {
         if (visited.contains(id) || depth > 16)
@@ -1685,20 +1686,21 @@ void Backend::rebuildAlbumsLists() {
         const QVector<QString> &kids = childrenByParent[id];
         const bool isFolder = (a.kind == QLatin1String("folder"));
         const bool expanded = isFolder && !m_collapsedFolders.contains(id);
-        userList.push_back(QVariantMap{
-            {QStringLiteral("sourceId"), a.sourceId},
-            {QStringLiteral("albumId"), a.albumId},
-            {QStringLiteral("kind"), a.kind},
-            {QStringLiteral("title"), a.title},
-            {QStringLiteral("parentId"), a.parentId},
-            {QStringLiteral("depth"), depth},
-            {QStringLiteral("itemCount"), a.itemCount},
-            {QStringLiteral("lastUpdatedEpochMs"), a.lastUpdatedEpochMs},
-            {QStringLiteral("coverKey"), a.coverAssetId.isEmpty() ? QString() : (a.sourceId + QLatin1Char('|') + a.coverAssetId)},
-            {QStringLiteral("coverUrl"), makeCoverUrl(a.sourceId, a.coverAssetId)},
-            {QStringLiteral("expanded"), expanded},
-            {QStringLiteral("hasChildren"), !kids.isEmpty()},
-        });
+        AlbumRow row;
+        row.sourceId = a.sourceId;
+        row.albumId = a.albumId;
+        row.kind = a.kind;
+        row.title = a.title;
+        row.parentId = a.parentId;
+        row.depth = depth;
+        row.itemCount = a.itemCount;
+        row.lastUpdatedEpochMs = a.lastUpdatedEpochMs;
+        if (!a.coverAssetId.isEmpty())
+            row.coverKey = a.sourceId + QLatin1Char('|') + a.coverAssetId;
+        row.coverUrl = makeCoverUrl(a.sourceId, a.coverAssetId);
+        row.expanded = expanded;
+        row.hasChildren = !kids.isEmpty();
+        userList.push_back(std::move(row));
         if (!isFolder || expanded) {
             for (const QString &childId : kids)
                 visit(childId, depth + 1);
@@ -1707,11 +1709,8 @@ void Backend::rebuildAlbumsLists() {
     for (const QString &rootId : roots)
         visit(rootId, 0);
 
-    if (userList == m_userAlbumsList && sharedList == m_sharedAlbumsList)
-        return;
-    m_userAlbumsList = std::move(userList);
-    m_sharedAlbumsList = std::move(sharedList);
-    emit albumsChanged();
+    m_userAlbums.setRows(userList);
+    m_sharedAlbums.setRows(sharedList);
 }
 
 std::optional<LightAsset> Backend::currentViewerLightAsset() const {

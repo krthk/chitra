@@ -7124,6 +7124,69 @@ for line in sys.stdin:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // A sort moves the sidebar's rows: every album keeps its row item and its decoded cover, and
+    // only the names the rows go by follow the new order.
+    void albumSortMovesRowsAndKeepsTheirCovers() {
+        UiHarness ui;
+        const QStringList ids{"delta", "alpha", "charlie", "bravo"};
+        QVERIFY(ui.init("album-rows", "en", false, [&](const QString &data, const QString &root) {
+            if (!seedMultiYearCatalog(data, root))
+                return false;
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            for (int i = 0; i < ids.size(); ++i) {
+                const QString cover = QStringLiteral("2026-%1-0").arg(12 - i, 2, 10, QLatin1Char('0'));
+                if (!db.upsertAlbum({"icloud", ids[i], "PrimarySync", "album", ids[i], "", i, true, cover, 1})
+                    || !db.replaceAlbumAssets("icloud", ids[i], {cover}))
+                    return false;
+            }
+            return true;
+        }));
+        ui.backend->setAlbumSortOrder("custom");
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 4);
+        const auto rowOf = [&](const QString &id) {
+            auto *list = named(ui.root, "userAlbumsList");
+            return findItem(list, [&](QQuickItem *i) { return mapProperty(i, "modelData").value("albumId") == id; });
+        };
+        const auto coverOf = [&](QQuickItem *row) {
+            return findItem(row, [](QQuickItem *i) {
+                return i->property("source").isValid() && i->property("status").isValid();
+            });
+        };
+        QHash<QString, QQuickItem *> rows;
+        QHash<QString, std::shared_ptr<QSignalSpy>> covers;
+        for (const QString &id : ids) {
+            rows[id] = rowOf(id);
+            QVERIFY(rows[id]);
+            QTRY_COMPARE(coverOf(rows[id])->property("status").toInt(), 1);
+            covers[id] = std::make_shared<QSignalSpy>(coverOf(rows[id]), SIGNAL(statusChanged(QQuickImageBase::Status)));
+            QVERIFY(covers[id]->isValid());
+        }
+        for (const QString &order : {QString("name_asc"), QString("name_desc"), QString("custom")}) {
+            ui.backend->setAlbumSortOrder(order);
+            settle(ui.window);
+            QStringList expected = ids;
+            if (order != "custom")
+                std::sort(expected.begin(), expected.end());
+            if (order == "name_desc")
+                std::reverse(expected.begin(), expected.end());
+            qreal y = -1;
+            for (int i = 0; i < expected.size(); ++i) {
+                QQuickItem *row = named(ui.root, "userAlbum_" + QString::number(i));
+                QVERIFY(row);
+                QCOMPARE(row, rows[expected[i]]);
+                QVERIFY2(row->y() > y && row->height() == 34, qPrintable(order));
+                y = row->y();
+                QCOMPARE(covers[expected[i]]->count(), 0);
+            }
+        }
+        // The rows still open what they name.
+        click(ui.window, named(ui.root, "userAlbum_1"));
+        QTRY_COMPARE(ui.backend->activeAlbumId(), ids[1]);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void gridPreviewSurvivesCorruptThumbnailAndRecovers() {
         UiHarness ui;
         QString corrupt;
