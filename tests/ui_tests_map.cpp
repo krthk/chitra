@@ -96,8 +96,6 @@ private slots:
             return count > 0;
         };
         QTRY_VERIFY(settled());
-        // Off the centre column: an odd-width map centres a tile edge exactly on x = width / 2, where
-        // adjacent tiles round apart and leave a one-pixel seam (#298) that this test is not about.
         const QPointF sampleLocal(surface->width() / 3, surface->height() / 3);
         const QPointF sampleScene = surface->mapToScene(sampleLocal);
         const auto pixel = [&] {
@@ -155,6 +153,101 @@ private slots:
         QCOMPARE(transition.pixelColor((rightEdge * transition.devicePixelRatio()).toPoint()), QColor("#208050"));
         tiles->release();
         QTRY_VERIFY(settled());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // An odd-sized map centred on (0, 0) puts shared tile edges exactly on half pixels. The two
+    // tiles compute that edge separately, and must not round apart and show the map behind (#298).
+    void mapTilesLeaveNoSeamOnHalfPixelEdges() {
+        if (!isOffscreenPlatform())
+            QSKIP("Window sizes are owned by the compositor on a live session");
+        UiHarness ui;
+        QVERIFY(ui.init("map-tile-seam", "en", false, seedInfoCatalog));
+        ui.backend->detachMapTileProvider();
+        ui.engine.removeImageProvider("maptile");
+        ui.engine.addImageProvider("maptile", new HeldMapTiles);
+        click(ui.window, named(ui.root, "navMap"));
+        auto *map = ui.backend->mapController();
+        QTRY_VERIFY(!map->loading());
+        auto *layer = named(ui.root, "mapTileLayer");
+        auto *surface = named(ui.root, "mapPanArea");
+        QVERIFY(layer && surface);
+        ui.window->resize(ui.window->width() + 899 - qRound(surface->width()),
+                          ui.window->height() + 599 - qRound(surface->height()));
+        QTRY_COMPARE(qRound(surface->width()), 899);
+        QTRY_COMPARE(qRound(surface->height()), 599);
+        map->setCenterAndZoom(0, 0, 4.4);
+        QList<QQuickItem *> tiles;
+        const auto settled = [&] {
+            tiles.clear();
+            for (auto *child : layer->childItems()) {
+                if (!child->inherits("QQuickImage"))
+                    continue;
+                if (child->property("tileRetained").toBool() || child->property("status").toInt() != 1)
+                    return false;
+                tiles << child;
+            }
+            return !tiles.isEmpty();
+        };
+        QTRY_VERIFY(settled());
+
+        const auto onHalfPixel = [&](const char *property) {
+            return std::any_of(tiles.cbegin(), tiles.cend(), [&](QQuickItem *tile) {
+                const double v = tile->property(property).toDouble();
+                return std::abs(v - std::floor(v) - 0.5) < 1e-6;
+            });
+        };
+        QVERIFY(onHalfPixel("screenX"));
+        QVERIFY(onHalfPixel("screenY"));
+
+        // Every tile reaches its right and lower neighbour.
+        int pairs = 0;
+        for (QQuickItem *a : tiles) {
+            for (QQuickItem *b : tiles) {
+                const int dx = qRound((b->property("screenX").toDouble() - a->property("screenX").toDouble())
+                                      / a->property("tileSize").toDouble());
+                const int dy = qRound((b->property("screenY").toDouble() - a->property("screenY").toDouble())
+                                      / a->property("tileSize").toDouble());
+                const bool right = dx == 1 && dy == 0;
+                if (!right && !(dx == 0 && dy == 1))
+                    continue;
+                ++pairs;
+                const qreal end = right ? a->x() + a->width() : a->y() + a->height();
+                const qreal start = right ? b->x() : b->y();
+                QVERIFY2(end >= start, qPrintable(QStringLiteral("%1 ends at %2, %3 starts at %4")
+                                                      .arg(a->objectName()).arg(end).arg(b->objectName()).arg(start)));
+            }
+        }
+        QVERIFY(pairs > 0);
+
+        // Rendered pixels along one row and one column of the whole surface. Labels and pins may
+        // cover some, so look for the colour behind the tiles rather than for tile colour only.
+        settle(ui.window);
+        const QImage frame = grabScene(ui.window);
+        const qreal dpr = frame.devicePixelRatio();
+        auto *view = surface->parentItem();
+        while (view && !view->property("oceanColor").isValid())
+            view = view->parentItem();
+        QVERIFY(view);
+        const QColor behind = view->property("oceanColor").value<QColor>();
+        const QPointF origin = surface->mapToScene(QPointF(0, 0)) * dpr;
+        const QSize size = (QSizeF(surface->width(), surface->height()) * dpr).toSize();
+        const auto scan = [&](const QPoint &start, const QPoint &step, int length) {
+            int tile = 0;
+            for (int i = 0; i < length; ++i) {
+                const QPoint p = start + step * i;
+                const QColor c = frame.pixelColor(p);
+                QVERIFY2(c != behind, qPrintable(QStringLiteral("map background at device pixel %1,%2")
+                                                     .arg(p.x()).arg(p.y())));
+                tile += c == QColor("#208050");
+            }
+            qInfo("scan: %d of %d pixels are tile colour", tile, length);
+            QVERIFY(tile > length * 3 / 4);
+        };
+        scan(QPoint(qRound(origin.x()), qRound(origin.y()) + size.height() / 3), QPoint(1, 0), size.width());
+        if (QTest::currentTestFailed())
+            return;
+        scan(QPoint(qRound(origin.x()) + size.width() / 3, qRound(origin.y())), QPoint(0, 1), size.height());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
