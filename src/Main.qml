@@ -5143,6 +5143,7 @@ ApplicationWindow {
 
                                 Timer {
                                     id: detailTimer
+                                    objectName: "viewerDetailTimer"
                                     interval: 90
                                     repeat: false
                                     onTriggered: viewerZoom.publishDetail()

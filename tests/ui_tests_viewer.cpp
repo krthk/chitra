@@ -1411,25 +1411,29 @@ private slots:
         QTRY_VERIFY(zoom->property("zoomScale").toReal() > fit * 1.2);
         for (int i = 0; i < 4; ++i)
             wheelAt(ui.window, anchor, -240);
-        QTRY_VERIFY(!zoom->property("userZoomed").toBool());
+        QTRY_VERIFY(!zoom->property("userZoomed").toBool() && !zoom->property("zoomAnimating").toBool());
 
+        // Wait for each glide to settle before sampling zoomScale: userZoomed turns true
+        // as soon as zoomScale passes fitScale * 1.01, mid-animation (#346).
         pressChar(ui.window, '+');
-        QTRY_VERIFY(zoom->property("userZoomed").toBool());
+        QTRY_VERIFY(zoom->property("userZoomed").toBool() && !zoom->property("zoomAnimating").toBool());
         const qreal plus = zoom->property("zoomScale").toReal();
         pressChar(ui.window, '-');
-        QTRY_VERIFY(zoom->property("zoomScale").toReal() < plus - 0.01);
+        QTRY_VERIFY(!zoom->property("zoomAnimating").toBool());
+        QVERIFY(zoom->property("zoomScale").toReal() < plus - 0.01);
         pressKey(ui.window, Qt::Key_1);
         const qreal one = zoom->property("oneToOne").toReal();
-        QTRY_VERIFY(std::abs(zoom->property("zoomScale").toReal() - one) < 0.05);
+        QTRY_VERIFY(!zoom->property("zoomAnimating").toBool()
+                    && std::abs(zoom->property("zoomScale").toReal() - one) < 0.05);
         pressKey(ui.window, Qt::Key_0);
-        QTRY_VERIFY(!zoom->property("userZoomed").toBool());
+        QTRY_VERIFY(!zoom->property("userZoomed").toBool() && !zoom->property("zoomAnimating").toBool());
         QVERIFY(std::abs(zoom->property("zoomScale").toReal() - zoom->property("fitScale").toReal()) < 0.02);
 
         const QPoint dbl = sceneFor(300, 300);
         QTest::mouseDClick(ui.window, Qt::LeftButton, Qt::NoModifier, dbl);
-        QTRY_VERIFY(zoom->property("userZoomed").toBool());
+        QTRY_VERIFY(zoom->property("userZoomed").toBool() && !zoom->property("zoomAnimating").toBool());
         QTest::mouseDClick(ui.window, Qt::LeftButton, Qt::NoModifier, dbl);
-        QTRY_VERIFY(!zoom->property("userZoomed").toBool());
+        QTRY_VERIFY(!zoom->property("userZoomed").toBool() && !zoom->property("zoomAnimating").toBool());
 
         pressKey(ui.window, Qt::Key_1);
         QTRY_VERIFY(zoom->property("userZoomed").toBool());
@@ -1480,7 +1484,32 @@ private slots:
             checker = sceneFor(1000.5, 800.5);
         }
         QVERIFY2(zoom->property("zoomScale").toReal() >= oneToOne * 2.5, "zoom did not reach the checker");
-        QTRY_VERIFY_WITH_TIMEOUT(zoom->property("detailReady").toBool(), 5000);
+        auto *detailTimer = zoom->findChild<QObject *>("viewerDetailTimer");
+        auto *detailA = named(ui.root, "viewerDetailA");
+        auto *detailB = named(ui.root, "viewerDetailB");
+        QVERIFY(detailTimer && detailA && detailB);
+        const auto expectedDetailUrl = [&] {
+            QVariant rect;
+            QMetaObject::invokeMethod(zoom, "visibleRect", Q_RETURN_ARG(QVariant, rect),
+                                      Q_ARG(QVariant, ui.backend->viewerContentWidth()),
+                                      Q_ARG(QVariant, ui.backend->viewerContentHeight()));
+            QVariant url;
+            QMetaObject::invokeMethod(zoom, "regionUrl", Q_RETURN_ARG(QVariant, url),
+                                      Q_ARG(QVariant, QStringLiteral("original")),
+                                      Q_ARG(QVariant, rect));
+            return QUrl(url.toString());
+        };
+        const QUrl zoomedUrl = expectedDetailUrl();
+        QVERIFY(zoomedUrl.isValid());
+        // Wait for the final zoomed region (and original tier) to finish loading with no
+        // pending detailTimer or hidden-slot decode left over from an earlier wheel step (#346).
+        QTRY_VERIFY_WITH_TIMEOUT(
+            zoom->property("detailReady").toBool()
+                && !detailTimer->property("running").toBool()
+                && (zoom->property("detailSlot").toInt() == 0 ? detailA : detailB)->property("source").toUrl() == zoomedUrl
+                && (zoom->property("detailSlot").toInt() == 0 ? detailA : detailB)->property("status").toInt() == 1
+                && (zoom->property("detailSlot").toInt() == 0 ? detailB : detailA)->property("wanted").toString().isEmpty(),
+            5000);
         {
             QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
             ui.window->update();
@@ -1496,7 +1525,7 @@ private slots:
         {
             // The decoded region sits on whole pixels of the file, which is what the provider
             // decodes; a fractional rect would be stretched over it and shift the detail.
-            auto *detail = named(ui.root, zoom->property("detailSlot").toInt() == 0 ? "viewerDetailA" : "viewerDetailB");
+            auto *detail = zoom->property("detailSlot").toInt() == 0 ? detailA : detailB;
             QVERIFY(detail);
             for (const char *p : {"cx", "cy", "cw", "ch"}) {
                 const qreal v = detail->property(p).toReal();
@@ -1509,11 +1538,16 @@ private slots:
         // so only one screen-sized detail image stays decoded.
         const int slotBefore = zoom->property("detailSlot").toInt();
         pressKey(ui.window, Qt::Key_Right);
+        const QUrl pannedUrl = expectedDetailUrl();
+        QVERIFY(pannedUrl.isValid() && pannedUrl != zoomedUrl);
+        auto *stale = slotBefore == 0 ? detailA : detailB;
+        auto *shown = slotBefore == 0 ? detailB : detailA;
         QTRY_VERIFY_WITH_TIMEOUT(zoom->property("detailSlot").toInt() != slotBefore
-                                     && zoom->property("detailReady").toBool(), 5000);
-        auto *stale = named(ui.root, slotBefore == 0 ? "viewerDetailA" : "viewerDetailB");
-        auto *shown = named(ui.root, slotBefore == 0 ? "viewerDetailB" : "viewerDetailA");
-        QVERIFY(stale && shown);
+                                     && zoom->property("detailReady").toBool()
+                                     && !detailTimer->property("running").toBool()
+                                     && shown->property("source").toUrl() == pannedUrl
+                                     && shown->property("status").toInt() == 1,
+                                 5000);
         QCOMPARE(stale->property("source").toUrl(), QUrl());
         QCOMPARE(shown->property("status").toInt(), 1);
 
