@@ -1177,7 +1177,9 @@ def text_known(rows: dict[tuple[str, str], ReadRow], ocr, photos: list[Photo], c
             count_waiting(counts, cache, photo, row)
         else:
             counts[row.state] += 1
-            counts["thumbnail_only"] += improvable(row)
+            if improvable(row):
+                counts["thumbnail_only"] += 1
+                counts["larger_here"] += bool(files_to_read(cache, photo, row, False))
     return counts
 
 
@@ -1399,7 +1401,7 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
         # What it can run on needs nothing more, or it is there.
         "gpu_runtime_downloaded": not problem and (not model.gpu_runtime or GPU_ENV_MARKER in os.environ
                                                    or gpu_runtime_downloaded()),
-        "text": {key: text[key] for key in ("read", "skipped", "failed", *WAITING, "thumbnail_only")},
+        "text": {key: text[key] for key in ("read", "skipped", "failed", *WAITING, "thumbnail_only", "larger_here")},
         "text_model": ocr.name,
         "faces": {"found": sum(found.get(row.id, 0) for p in photos if current(row := seen.get(p.id), faces, p)),
                   **{key: looked_at[key] for key in ("read", "failed", *WAITING)}},

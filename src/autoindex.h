@@ -86,6 +86,8 @@ public:
     double gpuBytes() const { return m_gpuBytes; }
     bool downloadsPhotos() const { return m_mode == QLatin1String("auto"); }
 
+    // The job was created: follows its runs, also those the user starts.
+    void watch(IndexJob *job);
     // The setting search.index: "auto", "local" or "manual". A change applies at once.
     void setMode(const QString &mode);
     // There may be work. Cheap when there is none.
@@ -149,7 +151,6 @@ private:
     qint64 m_softwareBytes = 0;
     qint64 m_gpuBytes = 0;
 
-    bool m_connected = false; // to the job
     bool m_busy = false;      // from consider() until rest()
     bool m_again = false;     // there may be more work since
     bool m_planning = false;  // the job was asked what there is to do

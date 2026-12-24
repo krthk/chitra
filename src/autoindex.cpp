@@ -157,6 +157,16 @@ void AutoIndex::yieldImage(const QString &dbPath, const QString &sourceId, const
     sqlite3_finalize(stmt);
 }
 
+void AutoIndex::watch(IndexJob *job) {
+    connect(job, &IndexJob::planChanged, this, &AutoIndex::planned);
+    connect(job, &IndexJob::ended, this, &AutoIndex::ended);
+    connect(job, &IndexJob::statusChanged, this, &AutoIndex::progressed);
+    connect(job, &IndexJob::abandoned, this, [this] {
+        if (m_stepping)
+            waitFor(QStringLiteral("checking"));
+    });
+}
+
 void AutoIndex::setState(const QString &state) {
     m_state = state;
     if (state != QLatin1String("failed"))
@@ -174,7 +184,8 @@ void AutoIndex::setMode(const QString &mode) {
     m_mode = mode;
     m_waitingFor = QStringLiteral("checking");
     if (m_stepping) {
-        m_restart = true;
+        // Unless the user just stopped it: that holds.
+        m_restart = m_restart || m_unplugged || !m_host.job()->isStopping();
         m_host.job()->stop(); // ended() goes on from there
         return;
     }
@@ -256,7 +267,7 @@ void AutoIndex::resume() {
 }
 
 void AutoIndex::stop() {
-    m_unplugged = false; // the user's word counts
+    m_restart = m_unplugged = false; // the user's word counts
     if (m_stepping)
         m_host.job()->stop(); // ended() goes on from there
     else if (isWorking()) // between two steps
@@ -290,8 +301,10 @@ void AutoIndex::looked(const Look &look) {
         return;
     }
     // Only before the first step: one can end without a trace in the fingerprint, and others remain.
-    if (!m_recheck && m_lastStep.isEmpty() && look.settled && look.settledLevel >= reach()) {
-        waitFor(waitingStill());
+    const QString waiting = waitingStill();
+    const bool otherReason = waiting == QLatin1String("offline") && m_host.canDownload(); // no room, for one
+    if (!m_recheck && m_lastStep.isEmpty() && look.settled && look.settledLevel >= reach() && !otherReason) {
+        waitFor(waiting);
         return;
     }
     if (look.battery && !m_wanted) {
@@ -299,15 +312,6 @@ void AutoIndex::looked(const Look &look) {
         return;
     }
     IndexJob *job = m_host.job();
-    if (!std::exchange(m_connected, true)) {
-        connect(job, &IndexJob::planChanged, this, &AutoIndex::planned);
-        connect(job, &IndexJob::ended, this, &AutoIndex::ended);
-        connect(job, &IndexJob::statusChanged, this, &AutoIndex::progressed);
-        connect(job, &IndexJob::abandoned, this, [this] {
-            if (m_stepping)
-                waitFor(QStringLiteral("checking"));
-        });
-    }
     // The sheet's run, or its open plan: ended() or planned() goes on after it.
     if (job->isRunning() || (!job->plan().isEmpty() && job->kind() != QLatin1String("all"))) {
         waitFor(QStringLiteral("checking"));
@@ -428,7 +432,8 @@ void AutoIndex::ended(const QString &message, bool failed) {
         return;
     }
     if (job->wasStopped()) {
-        rest(unplugged ? QStringLiteral("battery") : QStringLiteral("stopped"));
+        rest(m_mode == QLatin1String("manual") ? QStringLiteral("off")
+             : unplugged                       ? QStringLiteral("battery") : QStringLiteral("stopped"));
         return;
     }
     if (job->errorCode() == QLatin1String("locked")) { // `chitra index` runs in a terminal: it does the work

@@ -7297,7 +7297,12 @@ private slots:
         AutoIndexed lib;
         QVERIFY(lib.init() && writeConfig(lib.opts, "[search]\nindex = \"local\"\n"));
         lib.worker->makeIndex();
-        lib.worker->statuses({lib.status(0, 30), lib.status(0, 0)});
+        // Read from its thumbnail so far.
+        const auto read = [](int thumbnailOnly, int largerHere) {
+            return QJsonObject{{"index", "ok"}, {"provider", "cpu"},
+                               {"text", QJsonObject{{"read", 9}, {"thumbnail_only", thumbnailOnly}, {"larger_here", largerHere}}}};
+        };
+        lib.worker->statuses({read(1, 0), read(1, 1), read(0, 0)});
         lib.start();
         QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() == 1 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
         QCOMPARE(lib.backend->autoIndex()->waitingFor(), QString("setting"));
@@ -7308,10 +7313,101 @@ private slots:
                            "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('" + key + "', 'display', 'display/" + key + "');");
         };
         QVERIFY(open("a") && lib.sync());
-        QCOMPARE(lib.asked().size(), 2);
+        QCOMPARE(lib.asked(), (QStringList{"status", "status", "index --json", "status"}));
         QCOMPARE(lib.backend->autoIndex()->waitingFor(), QString()); // none waits now
         QVERIFY(open("b") && lib.sync());
+        QCOMPARE(lib.asked().size(), 4);
+    }
+
+    // Nothing was left to do at the start; a run of the sheet that the user stops holds all the same.
+    void autoIndexSeesTheSheetStoppedAfterAQuietStart() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        lib.worker->status(lib.status(0, 0));
+        lib.start();
+        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() == 1 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.backend->authState(), QString("authenticated"), kWorkerMs);
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.backend->authState(), QString("authenticated"), kWorkerMs);
+        QVERIFY(lib.sync());
+        QCOMPARE(lib.asked().size(), 1);
+        lib.worker->status(lib.status(70, 0, 3));
+        lib.worker->holdBuild(true);
+        chitra::IndexJob *job = lib.backend->indexJob();
+        job->check("faces");
+        QTRY_VERIFY_WITH_TIMEOUT(job->plan().value("ready").toBool(), kWorkerMs);
+        QVERIFY(job->start());
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 3, kWorkerMs);
+        job->cancelCheck();
+        job->stop();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("stopped"), kWorkerMs);
+        QVERIFY(execSql(QDir(lib.opts.dataDir).filePath("catalog.db"),
+                        "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('more', 'thumb', 'thumbs/more');"));
+        QVERIFY(lib.sync());
+        QCOMPARE(lib.asked().size(), 3);
+    }
+
+    // Stop and a changed setting while the run is still ending: Stop counts, whichever came first.
+    void autoIndexStopCountsWhileTheSettingChanges_data() {
+        QTest::addColumn<bool>("stopFirst");
+        QTest::addColumn<QString>("setting");
+        QTest::addColumn<QString>("state");
+        QTest::newRow("the setting, then Stop") << false << "local" << "stopped";
+        QTest::newRow("Stop, then the setting") << true << "local" << "stopped";
+        QTest::newRow("turned off, then Stop") << false << "manual" << "off";
+        QTest::newRow("Stop, then turned off") << true << "manual" << "off";
+    }
+    void autoIndexStopCountsWhileTheSettingChanges() {
+        QFETCH(bool, stopFirst);
+        QFETCH(QString, setting);
+        QFETCH(QString, state);
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        lib.worker->status(lib.status(0, 0, 3));
+        lib.worker->holdBuild(true);
+        lib.worker->holdStop(true);
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 2, kWorkerMs);
+        if (stopFirst)
+            lib.backend->autoIndex()->stop();
+        lib.backend->setSetting("search.index", setting);
+        if (!stopFirst)
+            lib.backend->autoIndex()->stop();
+        QVERIFY(lib.backend->isIndexRunning());
+        lib.worker->holdStop(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->isIndexRunning(), kWorkerMs);
+        QCOMPARE(lib.state(), state);
+        QVERIFY(lib.sync());
         QCOMPARE(lib.asked().size(), 2);
+    }
+
+    // What was remembered with downloads turned off, or offline, isn't why it waits once they could run.
+    void autoIndexSaysThereIsNoRoom_data() {
+        QTest::addColumn<bool>("offline");
+        QTest::newRow("downloads were turned off") << false;
+        QTest::newRow("iCloud was offline") << true;
+    }
+    void autoIndexSaysThereIsNoRoom() {
+        QFETCH(bool, offline);
+        AutoIndexed lib;
+        QVERIFY(lib.init(!offline) && writeConfig(lib.opts, QByteArray("[cache]\nlimit_gb = 2\n") + (offline ? "" : "[search]\nindex = \"local\"\n")));
+        QVERIFY(execSql(QDir(lib.opts.dataDir).filePath("catalog.db"),
+                        "INSERT INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) "
+                        "VALUES ('big', 'original', 'originals/big', 2140000000, 1790000000000);"));
+        lib.worker->makeIndex();
+        lib.worker->status(lib.status(0, 30));
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.backend->autoIndex()->waitingFor(), QString(offline ? "offline" : "setting"), kWorkerMs);
+        if (offline) {
+            lib.opts.autoStartICloud = true;
+            lib.start();
+        } else {
+            QTRY_COMPARE_WITH_TIMEOUT(lib.backend->authState(), QString("authenticated"), kWorkerMs);
+            lib.backend->setSetting("search.index", "auto");
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(lib.backend->autoIndex()->waitingFor(), QString("room"), kWorkerMs);
     }
 
     // "Continue" on battery counts also while it looks again by itself, as after a sync.

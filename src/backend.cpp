@@ -2391,6 +2391,7 @@ IndexJob *Backend::indexJob() {
             if (m_people)
                 m_people->refresh(); // also for Esc from one of them
         });
+        m_autoIndex->watch(m_indexJob.get());
         QQmlEngine::setObjectOwnership(m_indexJob.get(), QQmlEngine::CppOwnership);
     }
     return m_indexJob.get();
