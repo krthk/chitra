@@ -15,7 +15,12 @@ namespace {
 bool isSharedUserRoot(const QString &path) {
     const QString clean = QDir::cleanPath(path);
     const QString home = QDir::cleanPath(QDir::homePath());
-    return clean == "/" || clean == home || clean == home + "/.config"
+    const QString temp = QDir::cleanPath(QDir::tempPath());
+    const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    return clean == "/" || clean == "/tmp" || clean == "/var/tmp" || clean == "/var"
+        || clean == "/home" || clean == "/run" || clean == temp
+        || (!runtime.isEmpty() && clean == QDir::cleanPath(runtime))
+        || clean == home || clean == home + "/.config"
         || clean == home + "/.local" || clean == home + "/.local/state";
 }
 
@@ -112,8 +117,14 @@ Translator::Translator(const QString &languageFile, const QString &catalogDirect
       m_catalogDirectory(catalogDirectory) {
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
-    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
-    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_debounce.start(); });
+    // Don't restart an armed timer: continuous churn in a watched parent directory
+    // must not starve reload() indefinitely (#515).
+    const auto scheduleReload = [this] {
+        if (!m_debounce.isActive())
+            m_debounce.start();
+    };
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, scheduleReload);
+    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, scheduleReload);
     connect(&m_debounce, &QTimer::timeout, this, &Translator::reload);
     reload();
 }

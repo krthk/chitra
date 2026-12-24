@@ -804,6 +804,57 @@ private slots:
         QCOMPARE(first.value("accent").value<QColor>(), QColor("#112233")); // old copies are untouched
     }
 
+    // #515: Theme must not watch shared temp roots (/tmp) or starve its debounce
+    // when unrelated files churn continuously in a watched parent directory.
+    void themeReloadsDespiteTempAndParentChurn() {
+        // 1. Churn in QDir::tempPath() while Theme watches a direct child temp dir.
+        {
+            QTemporaryDir dir;
+            QVERIFY(QDir(dir.path()).mkpath("theme"));
+            QVERIFY(write(dir.path() + "/theme/colors.toml", "accent = \"#112233\"\nbackground = \"#101010\"\n"));
+            Theme theme(dir.path());
+            QSignalSpy changed(&theme, &Theme::changed);
+
+            const QString noise = QDir(QDir::tempPath()).filePath(
+                QStringLiteral("chitra-theme-churn-%1").arg(QCoreApplication::applicationPid()));
+            const auto cleanup = qScopeGuard([&] { QFile::remove(noise); });
+            QTimer churn;
+            churn.setInterval(15);
+            connect(&churn, &QTimer::timeout, this, [&] {
+                write(noise, "x");
+                QFile::remove(noise);
+            });
+            churn.start();
+
+            QVERIFY(write(dir.path() + "/theme/colors.toml", "accent = \"#445566\"\nbackground = \"#fafafa\"\n"));
+            QTRY_VERIFY(changed.count() >= 1);
+            QCOMPARE(theme.accent(), QColor("#445566"));
+        }
+
+        // 2. Churn in a legitimately watched parent (like ~/.local/state/omarchy).
+        {
+            QTemporaryDir dir;
+            QVERIFY(QDir(dir.path()).mkpath("omarchy/current/theme"));
+            const QString colors = dir.filePath("omarchy/current/theme/colors.toml");
+            QVERIFY(write(colors, "accent = \"#112233\"\nbackground = \"#101010\"\n"));
+            Theme theme(dir.filePath("omarchy/current"));
+            QSignalSpy changed(&theme, &Theme::changed);
+
+            const QString noise = dir.filePath("omarchy/unrelated");
+            QTimer churn;
+            churn.setInterval(15);
+            connect(&churn, &QTimer::timeout, this, [&] {
+                write(noise, "x");
+                QFile::remove(noise);
+            });
+            churn.start();
+
+            QVERIFY(write(colors, "accent = \"#778899\"\nbackground = \"#fafafa\"\n"));
+            QTRY_VERIFY(changed.count() >= 1);
+            QCOMPARE(theme.accent(), QColor("#778899"));
+        }
+    }
+
     void themeAsksHyprlandAgainOnlyWhenItReloads() {
         QTemporaryDir dir, hypr;
         const QString command = fakeHyprctl(hypr.path());
