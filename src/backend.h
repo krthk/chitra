@@ -103,7 +103,6 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QVariantMap deleteTarget READ deleteTarget NOTIFY deleteChanged)
     Q_PROPERTY(bool canUpload READ canUpload NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool canAlbums READ canAlbums NOTIFY capabilitiesChanged)
-    Q_PROPERTY(QVariantList dateBuckets READ dateBuckets NOTIFY catalogUpdated)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY catalogUpdated)
     // The library switcher (#22): "both", "personal" or "shared". Every view but Shared
     // Albums and every count follows it. Always "both", and not offered, without any
@@ -315,7 +314,6 @@ public:
     Q_INVOKABLE void deleteAsset(const QString &sourceId, const QString &assetId);
     bool canUpload() const { return syncCapabilities().upload; }
     bool canAlbums() const { return syncCapabilities().albums; }
-    QVariantList dateBuckets() const { return m_rowModel.dateBuckets(); }
     int totalCount() const { return m_rowModel.totalAssets(); }
     QString library() const;
     void setLibrary(const QString &key);

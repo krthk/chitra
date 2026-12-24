@@ -17193,6 +17193,31 @@ private slots:
         QCOMPARE(model.rows().last().toMap(), many.last().toMap());
     }
 
+    // The counts, the favorite and delete targets and the Info subject are about photos, not
+    // rows: another column count must not have them all read again.
+    void columnChangeLeavesCatalogBindingsAlone() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath("photos"));
+        QVERIFY(writeTestImage(dir.filePath("photos/p1.png"), Qt::blue, 96, 72));
+        QVERIFY(seedPhotoFiles(dir.filePath("data"), {dir.filePath("photos/p1.png")}));
+        FakeFilePicker picker;
+        chitra::Backend backend(backendOptions(dir), &picker);
+        QTRY_COMPARE(backend.totalCount(), 1);
+        QTRY_VERIFY(backend.rowModel()->isLoaded(0));
+
+        QSignalSpy columns(backend.rowModel(), &chitra::PhotoRowModel::columnsChanged);
+        QSignalSpy catalog(&backend, &chitra::Backend::catalogUpdated);
+        QSignalSpy favorite(&backend, &chitra::Backend::favoriteChanged);
+        QSignalSpy deletion(&backend, &chitra::Backend::deleteChanged);
+        backend.rowModel()->setColumns(backend.rowModel()->columns() + 1);
+        backend.rowModel()->setColumns(backend.rowModel()->columns() + 1);
+        QCOMPARE(columns.count(), 2);
+        QCOMPARE(catalog.count(), 0);
+        QCOMPARE(favorite.count(), 0);
+        QCOMPARE(deletion.count(), 0);
+    }
+
     void backendPersistsTimelineStyleAndLazySummaries() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

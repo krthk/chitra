@@ -266,9 +266,6 @@ void Backend::initialize(bool autoStartICloud) {
     connect(this, &Backend::catalogUpdated, this, &Backend::deleteChanged);
     connect(this, &Backend::viewChanged, this, &Backend::deleteChanged);
 
-    // Keep backend.dateBuckets in sync whenever PhotoRowModel recomputes rows for a new column count.
-    connect(&m_rowModel, &PhotoRowModel::columnsChanged, this, &Backend::catalogUpdated);
-
     // Coalesce high-frequency crawl batch notifications (~1.2s) so the grid appends smoothly
     // without hammering SQLite or flickering delegates. Each one reads only the new rows.
     m_reloadCoalesceTimer.setSingleShot(true);
