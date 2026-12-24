@@ -8056,6 +8056,42 @@ private slots:
         QVERIFY(lib.backend->indexJob()->timeLeft().contains('3')); // of what is left: 162 s
     }
 
+    // Photos looked at again, in a larger image, were counted already (#551): with nothing else to do the
+    // step counts only them.
+    void autoIndexCountsPhotosLookedAtAgainOnce_data() {
+        QTest::addColumn<QString>("stage");
+        QTest::addColumn<int>("again");
+        QTest::addColumn<int>("done");
+        QTest::addColumn<int>("total");
+        QTest::newRow("text, again only") << "text" << 40 << 10 << 40;
+        QTest::newRow("text, new ones too") << "text" << 30 << 5'980 << 6'010;
+        QTest::newRow("text, new ones only") << "text" << 0 << 6'010 << 6'040;
+        QTest::newRow("faces, again only") << "faces" << 40 << 10 << 40;
+    }
+    void autoIndexCountsPhotosLookedAtAgainOnce() {
+        QFETCH(QString, stage);
+        QFETCH(int, again);
+        QFETCH(int, done);
+        QFETCH(int, total);
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        QJsonObject status = lib.status(0, 0);
+        const QJsonObject looked{{"read", 5'990}, {"failed", 10}, {"larger_here", 40}};
+        status["text"] = looked;
+        status["faces"] = looked;
+        lib.worker->status(status);
+        lib.worker->build({QJsonObject{{"event", "start"}, {"stage", stage}, {"total", 40}, {"again", again}},
+                           QJsonObject{{"event", "progress"}, {"stage", stage}, {"done", 10}, {"total", 40}, {"rate", 20.0}}});
+        lib.worker->holdBuild(true);
+        lib.start();
+        const QLocale here;
+        QTRY_COMPARE_WITH_TIMEOUT(lib.backend->isIndexRunning() ? lib.backend->indexJob()->statusText() : QString(),
+                                  QString(stage == "text" ? "Getting search ready, reading text in photos: %1 of %2"
+                                                          : "Getting search ready, looking for faces: %1 of %2")
+                                      .arg(here.toString(done), here.toString(total)), kWorkerMs);
+    }
+
     // On a computer without any photo, neither a sync nor the previews have to end first: they may be off.
     void autoIndexStartsWithTheFirstImage() {
         AutoIndexed lib;

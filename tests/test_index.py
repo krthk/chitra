@@ -502,6 +502,60 @@ class IndexTest(WorkerTest):
             self.assertEqual(self.build()["text"]["read"], 1)
         self.assertEqual(self.query("--ocr", "unlucky"), ["unlucky"])
 
+    def test_reading_on_the_gpu_gives_its_memory_back_after_each_run(self):
+        """Every width of a line asks for blocks of another size; kept, they fill the GPU's limit (#551)."""
+        runs = []
+
+        class Ort:  # RapidOCR's and onnxruntime's part in it
+            class RunOptions(dict):
+                add_run_config_entry = dict.__setitem__
+
+            def __init__(self, provider: str):
+                self.provider = provider
+
+            def get_providers(self):
+                return [self.provider]
+
+            def run(self, outputs, inputs, run_options=None):
+                runs.append(run_options)
+
+        providers = ["CUDAExecutionProvider"] * 3
+
+        def engine(params):
+            engine = mock.Mock(side_effect=lambda image: [part.session.session.run(None, {}) for part in parts])
+            parts = [mock.Mock(session=mock.Mock(session=Ort(provider))) for provider in providers]
+            engine.text_det = parts[0]
+            engine._load_det_model.return_value, engine._load_cls_model.return_value, engine._load_rec_model.return_value = parts
+            return engine
+
+        onnxruntime = mock.Mock(RunOptions=Ort.RunOptions)
+        rapidocr = mock.Mock(RapidOCR=engine, __file__="/nowhere/__init__.py")
+        with mock.patch.dict(sys.modules, numpy=mock.Mock(), onnxruntime=onnxruntime, rapidocr=rapidocr):
+            reader = chitra_index.TextReader({}, True)
+            self.assertEqual((reader.provider, reader.warning), ("cuda", ""))
+            reader.engine("a photo")
+            self.assertEqual(runs, [{"memory.enable_memory_arena_shrinkage": "gpu:0"}] * 6)
+            for i in range(3):  # onnxruntime falls back without an error, each model by itself
+                with self.subTest(model=i):
+                    providers[:] = ["CPUExecutionProvider" if n == i else "CUDAExecutionProvider" for n in range(3)]
+                    self.assertEqual(chitra_index.TextReader({}, True).provider, "cpu")
+
+    def test_a_build_says_how_many_photos_it_looks_at_again(self):
+        self.add_text("new", "word")
+        for i in range(2):
+            self.add_text(f"p{i}", "blurry\nface 1 0 0 0")
+
+        def again() -> list:
+            lines = self.run_worker("build", "--json-progress")[1]
+            return [(e["stage"], e["total"], e["again"]) for e in lines if e["event"] == "start" and e["stage"] != "images"]
+
+        self.assertEqual(again(), [("text", 3, 0), ("faces", 3, 0)])
+        self.library.cache_image("icloud|p0", "display", b"0 0 0 1\nsharp")
+        self.add_text("newer", "word")
+        self.assertEqual(again(), [("text", 2, 1), ("faces", 2, 1)])
+        self.ocr.name = "newer-ocr"  # its photos wait, as in status
+        self.assertEqual(again(), [("text", 4, 0)])
+
     def test_few_images_are_decoded_ahead(self):
         for i in range(12):
             self.add_text(f"p{i}", f"word{i}")

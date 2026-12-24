@@ -55,10 +55,10 @@ PAGES = {
 RENDER = """
 import json, sys
 from PIL import Image, ImageDraw, ImageFont
-for path, text in json.load(sys.stdin).items():
+for path, (text, height) in json.load(sys.stdin).items():
     for size, name in ((2048, path + ".medium.jpg"), (480, path + ".thumb.jpg")):
         image = Image.new("RGB", (1536, 2048), "white")
-        ImageDraw.Draw(image).multiline_text((120, 300), text, "black", ImageFont.load_default(56), spacing=40)
+        ImageDraw.Draw(image).multiline_text((120, 300), text, "black", ImageFont.load_default(height), spacing=height * 0.7)
         image.thumbnail((size, size))
         image.save(name, quality=80)
 """
@@ -140,7 +140,7 @@ class ModelTest(unittest.TestCase):
             models.mkdir(parents=True, exist_ok=True)
             (library.data / "models").symlink_to(models)
             subprocess.run(["uv", "run", "--isolated", "--no-project", "--with", "pillow==13.0.0", "python", "-c", RENDER],
-                           input=json.dumps({f"{folder}/{name}": text for name, text in PAGES.items()}), text=True, check=True)
+                           input=json.dumps({f"{folder}/{name}": (text, 56) for name, text in PAGES.items()}), text=True, check=True)
             for name in PAGES:
                 library.add(name, Path(folder, f"{name}.thumb.jpg").read_bytes())
             for asset in cc0_assets()[:20]:
@@ -221,6 +221,26 @@ class ModelTest(unittest.TestCase):
     @unittest.skipIf(chitra_index.gpu_problem(), "no usable NVIDIA GPU")
     def test_text_on_the_gpu(self):
         self.check_text()
+
+    @unittest.skipIf(chitra_index.gpu_problem(), "no usable NVIDIA GPU")
+    def test_pages_full_of_text_stay_on_the_gpu(self):
+        """Each has lines of other widths, whose memory used to add up to the limit (#551)."""
+        with tempfile.TemporaryDirectory() as folder:
+            library = Library(Path(folder))
+            models = Path(MODELS).resolve()
+            models.mkdir(parents=True, exist_ok=True)
+            (library.data / "models").symlink_to(models)
+            words = " ".join(PAGES.values()).split()
+            pages = {f"page{n}": "\n".join(" ".join(words[(n * line + i) % len(words)] for i in range(10 + (n + line) % 12))
+                                           for line in range(65)) for n in range(1, 9)}
+            subprocess.run(["uv", "run", "--isolated", "--no-project", "--with", "pillow==13.0.0", "python", "-c", RENDER],
+                           input=json.dumps({f"{folder}/{name}": (text, 16) for name, text in pages.items()}), text=True, check=True)
+            for name in pages:
+                library.add(name, Path(folder, f"{name}.thumb.jpg").read_bytes(), media_kinds=chitra_index.SCREENSHOT)
+                library.cache_image(f"icloud|{name}", "display", Path(folder, f"{name}.medium.jpg").read_bytes())
+            events = self.worker(library, "build", "--json-progress")
+            self.assertEqual([e["message"] for e in events if e["event"] == "warning"], [])
+            self.assertEqual((events[-1]["text"]["provider"], events[-1]["text"]["read"]), ("cuda", len(pages)))
 
     def test_retrieval_on_the_cpu(self):
         self.assertEqual(self.check_retrieval("--cpu")["provider"], "cpu")
