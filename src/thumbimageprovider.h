@@ -45,11 +45,12 @@ public:
     // Decoded images are kept in memory so scrolling back or stepping back in the
     // viewer doesn't decode again. Grid thumbnails get a byte budget that the
     // grid sizes from what it shows (setThumbnailBudget); viewer images get a
-    // small separate one, dropped when the viewer closes.
+    // separate 96 MiB budget (48 MiB per image, keeping full-size 4K 16:9 and
+    // 4:3 photos — Q53, #545), dropped when the viewer closes.
     static constexpr qint64 kDefaultThumbBudgetBytes = 24 * 1024 * 1024;
     static constexpr qint64 kMinThumbBudgetBytes = 8 * 1024 * 1024;
     static constexpr qint64 kMaxThumbBudgetBytes = 128 * 1024 * 1024;
-    static constexpr qint64 kDisplayBudgetBytes = 48 * 1024 * 1024;
+    static constexpr qint64 kDisplayBudgetBytes = 96 * 1024 * 1024;
     void setThumbnailBudget(qint64 bytes);
     qint64 thumbnailBudget() const;
     // Drops thumbnails decoded for a square tile of this many device pixels.

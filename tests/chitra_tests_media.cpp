@@ -1499,6 +1499,71 @@ private slots:
         QCOMPARE(provider->memoryCacheBytes(), qint64(0));
     }
 
+    // Q53 (#545): at 4K (3840x2160), the display cache keeps both full-size 16:9 (3840x2160,
+    // 31.6 MiB) and 4:3 (4032x3024 decoded to cover -> 3840x2880, 42.2 MiB) photos, while
+    // rejecting images above half the budget and emptying on close.
+    void displayCacheKeepsFullSize4KPhotos() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QDir().mkpath(opts.dataDir);
+        const QString widePath = dir.filePath("wide4k.png");
+        const QString fourthreePath = dir.filePath("fourthree4k.png");
+        const QString hugePath = dir.filePath("huge.png");
+        QVERIFY(writeTestImage(widePath, Qt::darkBlue, 3840, 2160));
+        QVERIFY(writeTestImage(fourthreePath, Qt::darkGreen, 4032, 3024));
+        QVERIFY(writeTestImage(hugePath, Qt::darkRed, 4096, 3200)); // 50 MiB > 48 MiB per-image cap
+        {
+            chitra::CatalogDb db(QDir(opts.dataDir).filePath("catalog.db"));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            auto makeAsset = [](const char *id, int w, int h, qint64 ts) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QString::fromLatin1(id);
+                a.filename = a.assetId + ".png";
+                a.localDay = 20260301;
+                a.captureEpochMs = ts;
+                a.width = w;
+                a.height = h;
+                return a;
+            };
+            QVERIFY(fixtures::seedAssets(
+                db, "icloud",
+                {makeAsset("w4k", 3840, 2160, 1772366403000LL),
+                 makeAsset("f4k", 4032, 3024, 1772366402000LL),
+                 makeAsset("huge", 4096, 3200, 1772366401000LL)},
+                {{"w4k", widePath}, {"f4k", fourthreePath}, {"huge", hugePath}}));
+        }
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.totalCount(), 3);
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+
+        const QSize viewer4k(3840, 2160);
+        const qint64 wideBytes = qint64(3840) * 2160 * 4;
+        const qint64 fourthreeBytes = qint64(3840) * 2880 * 4;
+
+        backend.openViewer(0);
+        auto rWide = requestImage(provider.get(), "display/icloud%7Cw4k?r=0", viewer4k);
+        QVERIFY(rWide->errorString().isEmpty());
+        QCOMPARE(rWide->textureFactory()->textureSize(), QSize(3840, 2160));
+        QCOMPARE(provider->displayCacheBytes(), wideBytes);
+
+        auto r43 = requestImage(provider.get(), "display/icloud%7Cf4k?r=0", viewer4k);
+        QVERIFY(r43->errorString().isEmpty());
+        QCOMPARE(r43->textureFactory()->textureSize(), QSize(3840, 2880));
+        QCOMPARE(provider->displayCacheBytes(), wideBytes + fourthreeBytes);
+
+        // Over half the 96 MiB display budget (48 MiB) is still skipped so it won't evict the rest.
+        auto rHuge = requestImage(provider.get(), "display/icloud%7Chuge?r=0", QSize(4096, 3200));
+        QVERIFY(rHuge->errorString().isEmpty());
+        QCOMPARE(provider->displayCacheBytes(), wideBytes + fourthreeBytes);
+
+        backend.closeViewer();
+        QCOMPARE(provider->displayCacheBytes(), qint64(0));
+    }
+
     // F1.2: once the viewer settles, it reads the next and previous photos ahead, in the
     // order it steps through (library, album or filtered view), so
     // stepping onto one shows it from memory. Videos are skipped; a neighbour not on
@@ -1791,9 +1856,9 @@ private slots:
         QTemporaryDir dir;
         auto opts = backendOptions(dir);
         QDir().mkpath(opts.dataDir);
-        const QSize big(2600, 2000); // 20.8 MB decoded: under half the 48 MiB cache
+        const QSize big(3840, 2880); // 42.2 MiB decoded: under half the 96 MiB cache
         // b4 is a little taller, so the cache's size tells whether it is in memory.
-        const auto sizeOf = [&](int i) { return i == 4 ? QSize(2600, 2010) : big; };
+        const auto sizeOf = [&](int i) { return i == 4 ? QSize(3840, 2890) : big; };
         const auto colorOf = [](int i) { return QColor::fromHsv(i * 60, 220, 230); };
         {
             chitra::CatalogDb db(QDir(opts.dataDir).filePath("catalog.db"));
