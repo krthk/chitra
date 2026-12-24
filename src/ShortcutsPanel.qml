@@ -193,35 +193,6 @@ Item {
     LayoutMirroring.enabled: rightToLeft
     LayoutMirroring.childrenInherit: true
 
-    component KeyCap: Rectangle {
-        id: cap
-        required property string modelData
-        objectName: "keyCap"
-        implicitWidth: Math.max(implicitHeight, Math.ceil(capLabel.implicitWidth) + 12)
-        implicitHeight: 20
-        radius: Math.min(4, root.cornerRadius)
-        color: Qt.tint(root.bg, Qt.alpha(root.fg, 0.28))
-        // The border shows through as the outer rectangle, thicker at the bottom.
-        Rectangle {
-            anchors.fill: parent
-            anchors.margins: 1
-            anchors.bottomMargin: 2
-            radius: Math.max(0, cap.radius - 1)
-            color: Qt.tint(root.bg, Qt.alpha(root.fg, 0.08))
-        }
-        Label {
-            id: capLabel
-            anchors.centerIn: parent
-            anchors.verticalCenterOffset: -0.5
-            text: cap.modelData
-            textFormat: Text.PlainText
-            font.pixelSize: 11
-            font.bold: true
-            color: root.fg
-            Accessible.ignored: true // the row says its keys
-        }
-    }
-
     component ShortcutRow: Item {
         id: shortcutRow
         required property var modelData
@@ -250,7 +221,11 @@ Item {
                     LayoutMirroring.enabled: false
                     Repeater {
                         model: comboRow.modelData
-                        delegate: KeyCap {}
+                        delegate: KeyCap {
+                            bg: root.bg
+                            fg: root.fg
+                            cornerRadius: root.cornerRadius
+                        }
                     }
                 }
             }

@@ -204,21 +204,78 @@ def control(kind):
     return raw.glyph()
 
 
+def menu_icon(kind):
+    """The Chitra menu's icons (16-unit grid, y down), in the strokes of control()."""
+    import math
+    raw = TTGlyphPen(None)
+    pen = TransformPen(raw, (64, 0, 0, -64, 0, 1024))
+
+    def polygon(points):
+        pen.moveTo(points[0])
+        for point in points[1:]:
+            pen.lineTo(point)
+        pen.closePath()
+
+    def arc(cx, cy, r, start, end, n):
+        return [(cx + r * math.cos(math.radians(start + (end - start) * i / n)),
+                 cy + r * math.sin(math.radians(start + (end - start) * i / n))) for i in range(n + 1)]
+
+    def circle(cx, cy, r, n=16, hole=False):
+        pts = arc(cx, cy, r, 0, 360, n)[:-1]
+        polygon(pts[::-1] if hole else pts)
+
+    def stroke(*points, w=1.4):
+        for (x0, y0), (x1, y1) in zip(points, points[1:]):
+            length = math.hypot(x1 - x0, y1 - y0)
+            px, py = (y1 - y0) / length * w / 2, -(x1 - x0) / length * w / 2
+            polygon([(x0 + px, y0 + py), (x1 + px, y1 + py), (x1 - px, y1 - py), (x0 - px, y0 - py)])
+        for x, y in points:
+            circle(x, y, w / 2, n=8)
+
+    if kind == 'sliders':
+        for x0, x1, y in ((3, 8.5, 5), (12.5, 13, 5), (3, 4, 11), (7.5, 13, 11)):
+            stroke((x0, y), (x1, y))
+        for x, y in ((10.5, 5), (5.5, 11)):
+            circle(x, y, 2.3)
+            circle(x, y, 0.9, hole=True)
+    elif kind == 'keyboard':
+        r = 1.6
+        corners = ((14.2 - r, 4 + r, -90), (14.2 - r, 12 - r, 0), (1.8 + r, 12 - r, 90), (1.8 + r, 4 + r, 180))
+        outline = [p for cx, cy, a in corners for p in arc(cx, cy, r, a, a + 90, 3)]
+        stroke(*outline, outline[0])
+        for x in (4.5, 7, 9.5, 12):
+            circle(x, 6.8, 0.75, n=8)
+        stroke((5.5, 9.4), (10.5, 9.4))
+    elif kind == 'spark':
+        stroke((8, 2.2), (9.5, 6.5), (13.8, 8), (9.5, 9.5), (8, 13.8), (6.5, 9.5), (2.2, 8), (6.5, 6.5), (8, 2.2))
+    elif kind == 'pulse':
+        stroke((1.5, 8.5), (4.5, 8.5), (6.1, 4.5), (8.7, 12), (10.4, 8.5), (14.5, 8.5))
+    elif kind == 'power':  # a broken ring, from the upper right round to the upper left
+        stroke((8, 2), (8, 7.2))
+        stroke(*arc(8, 8.07, 5, -47.2, 227.2, 14))
+    return raw.glyph()
+
+
+MENU = ['sliders', 'keyboard', 'spark', 'pulse', 'power']
+
+
 CONTROLS = ['info', 'plus', 'close', 'check', 'chevron-down', 'chevron-right', 'chevron-left', 'copy', 'export',
             'more', 'search', 'trash']
 
 
 fb = FontBuilder(1024, isTTF=True)
-names = ['.notdef', 'photo', 'video'] + SIDEBAR + ['gear'] + CONTROLS
+names = ['.notdef', 'photo', 'video'] + SIDEBAR + ['gear'] + CONTROLS + MENU
 fb.setupGlyphOrder(names)
 # U+E000 photo, U+E001 video, then the sidebar's media types from U+E002 in SIDEBAR order,
 # then U+E00A the Preferences gear, then the buttons' icons from U+E00B in CONTROLS order
-# (Main.qml names them: win.glyphInfo and so on).
+# (Main.qml names them: win.glyphInfo and so on), and the Chitra menu's from U+E017 in MENU order.
 fb.setupCharacterMap({0xE000: 'photo', 0xE001: 'video', **{0xE002 + i: k for i, k in enumerate(SIDEBAR)},
-                      0xE00A: 'gear', **{0xE00B + i: k for i, k in enumerate(CONTROLS)}})
+                      0xE00A: 'gear', **{0xE00B + i: k for i, k in enumerate(CONTROLS)},
+                      **{0xE017 + i: k for i, k in enumerate(MENU)}})
 fb.setupGlyf({'.notdef': TTGlyphPen(None).glyph(), 'photo': icon(), 'video': icon(True),
               **{k: sidebar_icon(k) for k in SIDEBAR}, 'gear': gear(),
-              **{k: control(k) for k in CONTROLS}})
+              **{k: control(k) for k in CONTROLS},
+              **{k: menu_icon(k) for k in MENU}})
 fb.setupHorizontalMetrics({name: (1024, 0) for name in names})
 fb.setupHorizontalHeader(ascent=1024, descent=0)
 fb.setupNameTable({'familyName': 'Chitra Media', 'styleName': 'Regular',

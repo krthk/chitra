@@ -14,8 +14,10 @@ Popup {
 
     property var themeObj: null
     property bool rightToLeft: false
-    // Array of { id, text, shortcut?, enabled?, visible?, destructive?, separator? }.
+    // Array of { id, text, glyph?, shortcut?, trailing?, enabled?, visible?, destructive?,
+    // separator? }. A shortcut is drawn as key caps; trailing is plain text in its place.
     property var items: []
+    property string glyphFamily: "" // the font of the items' glyphs
     property string menuName: qsTr("Context menu")
 
     signal triggered(string actionId)
@@ -61,6 +63,9 @@ Popup {
         return out
     }
 
+    // With an icon on any item, every row keeps the column, so that the texts line up.
+    readonly property bool hasGlyphs: normalizedItems.some(entry => Boolean(entry.glyph))
+
     modal: false
     focus: true
     padding: 6
@@ -68,7 +73,7 @@ Popup {
     enter: null
     exit: null
 
-    width: Math.max(210, Math.min(320, Math.ceil(contentColumn.implicitWidth) + leftPadding + rightPadding))
+    width: Math.max(210, Math.min(400, Math.ceil(contentColumn.implicitWidth) + leftPadding + rightPadding))
 
     function clampPosition() {
         const p = root.parent
@@ -220,13 +225,15 @@ Popup {
             readonly property bool destructive: Boolean(!entryItem.isSeparator && entryItem.modelData.destructive)
             readonly property string shortcutText: (!entryItem.isSeparator && entryItem.modelData.shortcut)
                                                    ? String(entryItem.modelData.shortcut) : ""
+            readonly property string trailingText: (!entryItem.isSeparator && entryItem.modelData.trailing)
+                                                   ? String(entryItem.modelData.trailing) : ""
             readonly property string labelText: (!entryItem.isSeparator && entryItem.modelData.text)
                                                 ? String(entryItem.modelData.text) : ""
 
             text: labelText
             Accessible.role: Accessible.MenuItem
             Accessible.name: labelText
-            Accessible.description: shortcutText
+            Accessible.description: shortcutText || trailingText
 
             Keys.onUpPressed: root.moveFocus(-1)
             Keys.onDownPressed: root.moveFocus(1)
@@ -267,6 +274,20 @@ Popup {
                 spacing: 16
                 opacity: menuButton.enabled ? 1.0 : 0.45
 
+                Text {
+                    objectName: menuButton.objectName !== "" ? (menuButton.objectName + "Glyph") : ""
+                    visible: root.hasGlyphs
+                    Layout.preferredWidth: 16
+                    Layout.rightMargin: -6 // closer to its text than the shortcut is
+                    horizontalAlignment: Text.AlignHCenter
+                    textFormat: Text.PlainText
+                    text: (!entryItem.isSeparator && entryItem.modelData.glyph) || ""
+                    font.family: root.glyphFamily
+                    font.pixelSize: 14
+                    color: menuButton.destructive ? root.dangerColor : root.mutedColor
+                    Accessible.ignored: true
+                }
+
                 Label {
                     objectName: menuButton.objectName !== "" ? (menuButton.objectName + "Label") : ""
                     Layout.fillWidth: true
@@ -277,14 +298,31 @@ Popup {
                     elide: Text.ElideRight
                 }
 
-                Label {
+                Row {
                     objectName: menuButton.objectName !== "" ? (menuButton.objectName + "Shortcut") : ""
+                    visible: menuButton.shortcutText !== ""
+                    spacing: 3
+                    // Ctrl+S reads left to right in every language.
+                    LayoutMirroring.enabled: false
+
+                    Repeater {
+                        // Split a chord at each "+" but a final one, which is the key itself.
+                        model: menuButton.shortcutText ? menuButton.shortcutText.split(/\+(?=.)/) : []
+                        delegate: KeyCap {
+                            bg: root.bgColor
+                            fg: menuButton.destructive ? root.dangerColor : root.fgColor
+                            cornerRadius: root.cornerRadius
+                        }
+                    }
+                }
+
+                Label {
+                    objectName: menuButton.objectName !== "" ? (menuButton.objectName + "Trailing") : ""
                     visible: text !== ""
                     textFormat: Text.PlainText
-                    text: menuButton.shortcutText
-                    color: menuButton.destructive ? root.dangerColor : root.mutedColor
-                    opacity: 0.75
-                    font.pixelSize: 11
+                    text: menuButton.trailingText
+                    color: root.mutedColor
+                    font.pixelSize: 12
                 }
             }
         }
