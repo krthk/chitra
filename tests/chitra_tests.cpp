@@ -2930,7 +2930,9 @@ private slots:
         QCOMPARE(files.at(0).toObject().value("id").toString(), QString("a1"));
         QCOMPARE(McpClient::data(result).value("too_large").toArray(),
                  (QJsonArray{QJsonObject{{"id", "a4"}, {"size", "original"}, {"bytes", limit + 1},
-                                         {"name", "20220101-120000_IMG_4.JPG"}, {"no_link", "Chitra isn't running"}}}));
+                                         {"name", "20220101-120000_IMG_4.JPG"},
+                                         // No app, and no session bus here to look for one (#500).
+                                         {"no_link", "Chitra can't be asked for it: the session bus can't be reached"}}}));
         QStringList links;
         for (const QJsonValue &block : result.value("content").toArray()) {
             if (block.toObject().value("type").toString() == "resource_link")
