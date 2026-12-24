@@ -513,10 +513,13 @@ void Backend::initialize(bool autoStartICloud) {
                 else asset.flags &= ~FlagFavorite;
             }
         }
-        // They leave this view with the next read.
-        if (m_activeView == QLatin1String("favorites") && !m_favoriteValue)
-            deselect(stored.keys());
         const int failed = asked - int(stored.size());
+        // Where some of a selection couldn't be unfavorited, those stay selected by themselves: F
+        // again then tries them, where F on the whole selection would put the others back.
+        if (failed > 0 && !m_favoriteValue && m_favoriteSelection == m_selectionRevision)
+            deselectKept(stored);
+        else if (m_activeView == QLatin1String("favorites") && !m_favoriteValue)
+            deselect(stored.keys()); // they leave this view with the next read
         if (failed > 0) {
             // Those iCloud didn't confirm go back at once.
             m_favoriteAssets = stored;
@@ -545,9 +548,9 @@ void Backend::initialize(bool autoStartICloud) {
             deleted.insert(QStringLiteral("icloud|") + id);
         const int failed = asked - int(deleted.size());
         if (!deleted.isEmpty()) {
-            // The selection was what to delete: nothing of it is left to act on, unless some failed or
-            // the user selected others meanwhile.
-            if (m_selectAll || (failed == 0 && m_selectionRevision == m_deleteSelection))
+            // Where the selection was what to delete, nothing of it is left to act on, unless some
+            // failed or the user selected others meanwhile: those stay selected.
+            if (failed == 0 && m_selectionRevision == m_deleteSelection)
                 clearSelection();
             else
                 deselect(deleted.values());
@@ -1983,6 +1986,7 @@ void Backend::toggleFavorite() {
         m_favoriteAssets.insert(asset.key, asset);
     m_favoriteValue = favorite;
     m_favoriteAcknowledged = false;
+    m_favoriteSelection = ofSelection ? m_selectionRevision : -1;
     favoriteWriteChanged();
 }
 
@@ -2042,8 +2046,9 @@ void Backend::deleteAssets(const QStringList &assetIds) {
         else if (const int idx = m_rowModel.indexForKey(key); idx >= 0)
             m_deleteIsVideo = m_rowModel.assetRef(idx).isVideo();
     }
-    m_writeSkipped = m_viewerOpen ? 0 : qMax(0, selectedCount() - int(assetIds.size()));
-    m_deleteSelection = m_selectionRevision;
+    const bool ofSelection = !m_viewerOpen && selectedCount() > 0;
+    m_writeSkipped = ofSelection ? qMax(0, selectedCount() - int(assetIds.size())) : 0;
+    m_deleteSelection = ofSelection ? m_selectionRevision : -1;
     emit deleteChanged();
     emit favoriteChanged();
 }
@@ -3936,6 +3941,20 @@ void Backend::deselect(const QStringList &keys) {
     emit selectionChanged();
 }
 
+// For photos that stay in the view: after Select All they join the ones taken out.
+void Backend::deselectKept(const QHash<QString, AssetLocator> &assets) {
+    if (!m_selectAll) {
+        deselect(assets.keys());
+        return;
+    }
+    if (assets.isEmpty())
+        return;
+    m_selectedKeys.insert(assets);
+    dropEmptySelectAll();
+    ++m_selectionRevision;
+    emit selectionChanged();
+}
+
 bool Backend::isSelected(int flatIndex) const {
     if (!m_rowModel.isLoaded(flatIndex))
         return false;
@@ -4179,14 +4198,14 @@ void Backend::copyAssetToClipboard(int flatIndex) {
 void Backend::startAsyncClipboardCopy(const QString &localPath) {
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);
-    m_ioPool.start([self, localPath, locker] {
+    m_ioPool.start([self, localPath, locker, id = m_clipboardCopy.load()] {
         const QImage img = CacheManager::decodeImage(localPath);
         if (!self)
             return;
         QMetaObject::invokeMethod(
             self.data(),
-            [self, img, locker] {
-                if (!self)
+            [self, img, locker, id] {
+                if (!self || id != self->m_clipboardCopy) // a newer copy has the clipboard
                     return;
                 if (img.isNull()) {
                     self->setError(tr("Could not decode image for clipboard."));
@@ -4285,8 +4304,10 @@ void Backend::finishClipboardFiles(const QString &reason) {
     const std::atomic<int> *removals = &m_libraryRemovals; // ~Backend waits for m_ioPool
     const std::atomic<int> *newest = &m_clipboardCopy;
     m_ioPool.start([self, sources, isVideo, leftOut = m_clipboardLeftOut, root, locker, removals, before = removals->load(), newest,
-                    id = newest->load()] {
+                    id = newest->load(), staging = &m_clipboardStaging] {
         const auto outdated = [&] { return id != newest->load() || before != removals->load(); };
+        // One at a time: an older copy must not sweep away the files a newer one has just put down.
+        const QMutexLocker oneAtATime(staging);
         if (outdated())
             return;
         dragout::pruneStaging(root, 0);

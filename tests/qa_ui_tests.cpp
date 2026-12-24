@@ -18910,7 +18910,8 @@ for line in sys.stdin:
         click(ui.window, trash);
         QTRY_VERIFY(dialog->property("opened").toBool());
         QTRY_VERIFY(named(ui.root, "deleteCancelButton")->hasActiveFocus());
-        QVERIFY(named(ui.root, "deleteDialogText")->property("text").toString().contains("3"));
+        // The count as the language writes it: Arabic may use its own digits.
+        QVERIFY(named(ui.root, "deleteDialogText")->property("text").toString().contains(QLocale().toString(3)));
         pressKey(ui.window, Qt::Key_Return);
         QTRY_VERIFY(!dialog->property("opened").toBool());
         QCOMPARE(ui.backend->totalCount(), 30);

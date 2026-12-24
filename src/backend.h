@@ -10,6 +10,7 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
+#include <QMutex>
 #include <QObject>
 #include <QPointer>
 #include <QSet>
@@ -704,6 +705,7 @@ private:
     // The selected photos that have loaded, in grid order.
     QList<int> selectedIndices() const;
     void deselect(const QStringList &keys);
+    void deselectKept(const QHash<QString, AssetLocator> &assets);
     // Select All with every photo taken out again is no selection: later photos stay unselected.
     void dropEmptySelectAll();
     void openMapView(bool autoFit);
@@ -932,7 +934,8 @@ private:
     QSet<QString> m_deleteKeys; // composite keys of the delete under way
     bool m_deleteIsVideo = false;
     int m_writeSkipped = 0;         // selected photos the change under way left out
-    int m_deleteSelection = 0;      // m_selectionRevision when the delete was sent
+    int m_deleteSelection = -1;     // m_selectionRevision when a delete of the selection was sent, else -1
+    int m_favoriteSelection = -1;   // the same for a favorite change
     // The selected photos iCloud can change, in grid order: none when there are more than
     // kMaxAssetWrite. Worked out once per selection, as every focus move asks.
     struct SelectionWrite {
@@ -1038,6 +1041,7 @@ private:
     int m_clipboardLeftOut = 0;      // selected files still uploading
     QHash<QString, int> m_clipboardPending; // composite key of a file still downloading -> its index
     std::atomic<int> m_clipboardCopy = 0;   // only the newest copy reaches the clipboard
+    QMutex m_clipboardStaging;              // held by the copy writing its files
 
     struct OpenWith {
         std::atomic<int> id = 0; // the newest request; the copying worker drops older ones

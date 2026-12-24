@@ -17837,6 +17837,51 @@ private slots:
         QCOMPARE(backend.noticeMessage(), QString("Skipped 1 photos that can't be changed"));
         QCOMPARE(backend.selectedCount(), 0);
         QCOMPARE(model->compositeKeyAt(backend.focusedIndex()), QString("icloud|p500"));
+
+        // Unfavorite with one not confirmed: that one stays selected by itself, so that F again
+        // tries it and doesn't put the others back.
+        const auto favorite = [&](const char *id) { return model->assetAt(index(id)).value("isFavorite").toBool(); };
+        const auto settled = [&] { return backend.favoriteTarget().value("enabled").toBool(); };
+        for (const char *id : {"p4", "p5", "p6"})
+            backend.toggleSelected(index(id));
+        backend.toggleFavorite();
+        QTRY_VERIFY(settled() && favorite("p4") && favorite("p5") && favorite("p6"));
+        QVERIFY(mode("partial:p5"));
+        backend.toggleFavorite();
+        QTRY_COMPARE(backend.errorMessage(), QString("Couldn't unfavorite 1 photos"));
+        QTRY_VERIFY(settled());
+        QVERIFY(!favorite("p4") && favorite("p5") && !favorite("p6"));
+        QCOMPARE(backend.selectedCount(), 1);
+        QVERIFY(backend.isSelected(index("p5")));
+        QVERIFY(mode("success"));
+        backend.toggleFavorite();
+        QTRY_VERIFY(settled() && sent().last() == QStringList{"p5"});
+        QVERIFY(!favorite("p4") && !favorite("p5") && !favorite("p6"));
+
+        // A delete from the viewer leaves a selection made in the grid alone.
+        backend.toggleSelected(index("p4"));
+        backend.openViewer(index("p6"));
+        QCOMPARE(backend.deletableIds(), QStringList{"p6"});
+        backend.deleteAssets(backend.deletableIds());
+        QTRY_COMPARE(backend.totalCount(), 499);
+        backend.closeViewer();
+        QCOMPARE(backend.selectedCount(), 2);
+        QVERIFY(backend.isSelected(index("p4")) && backend.isSelected(index("p5")));
+
+        // After Select All too, a photo iCloud refused to delete stays selected.
+        backend.toggleFavorite();
+        QTRY_VERIFY(settled() && favorite("p4") && favorite("p5"));
+        backend.setView("favorites");
+        QTRY_COMPARE(backend.totalCount(), 2);
+        backend.selectAll();
+        QCOMPARE(backend.selectedCount(), 2);
+        QVERIFY(mode("partial:p5"));
+        backend.clearNotice();
+        backend.deleteAssets(backend.deletableIds());
+        QTRY_COMPARE(backend.errorMessage(), QString("Couldn't delete 1 photos"));
+        QTRY_COMPARE(backend.totalCount(), 1);
+        QCOMPARE(backend.selectedCount(), 1);
+        QVERIFY(backend.isSelected(index("p5")));
     }
 
     // #161: signed out, the sidecar holds downloads until the next sign-in. A drag, a copy or
