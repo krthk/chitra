@@ -82,6 +82,9 @@ WheelHandler {
     property real notchRate: 0
     property double lastNotchMs: 0
     property int lastDirection: 0
+    // Tests set this so that a stalled runner can't change a gesture's speed or age; the
+    // app never does, and reads the wall clock.
+    property double testClockMs: -1
 
     orientation: Qt.Vertical
     acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -91,6 +94,9 @@ WheelHandler {
             stop()
     }
 
+    function inputTime() {
+        return testClockMs >= 0 ? testClockMs : Date.now()
+    }
     function position() {
         return scrollOrientation === Qt.Horizontal ? flickable.contentX : flickable.contentY
     }
@@ -137,7 +143,7 @@ WheelHandler {
     function undoRecentTouchpadScroll(windowMs) {
         stop()
         const limit = windowMs > 0 ? windowMs : 120
-        const now = Date.now()
+        const now = inputTime()
         // Only if the view is still where the scroll (or its coast) left it: a jump made
         // since (the timeline, a key) is the user's choice, not stray input.
         if (flickable && recentTouchSamples.length > 0
@@ -168,7 +174,7 @@ WheelHandler {
 
     function touchpadScroll(event) {
         const f = flickable
-        const now = Date.now()
+        const now = inputTime()
         if (event.phase === Qt.ScrollEnd) {
             // Fingers lifted: coast if they were still moving in the last ~50 ms.
             // Keep recentTouchSamples: libinput ends the stray scroll right before the
@@ -259,7 +265,7 @@ WheelHandler {
         if (notches === 0)
             return
         const direction = notches > 0 ? 1 : -1
-        const now = Date.now()
+        const now = inputTime()
         const dt = now - lastNotchMs
         lastNotchMs = now
 
