@@ -1514,8 +1514,10 @@ struct McpClient {
     QProcess server;
     int lastId = 0;
 
-    bool start(const QString &home) {
+    bool start(const QString &home, const QStringList &args = {}, const QString &maxReadMb = {}) {
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        if (!maxReadMb.isEmpty())
+            env.insert("CHITRA_MCP_MAX_READ_MB", maxReadMb);
         env.insert("HOME", home);
         env.insert("XDG_DATA_HOME", home + "/data");
         env.insert("XDG_CACHE_HOME", home + "/cache");
@@ -1524,7 +1526,7 @@ struct McpClient {
         for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM", "DBUS_SESSION_BUS_ADDRESS"})
             env.remove(QLatin1String(name));
         server.setProcessEnvironment(env);
-        server.start(QCoreApplication::applicationDirPath() + "/chitra", {"mcp"});
+        server.start(QCoreApplication::applicationDirPath() + "/chitra", QStringList{"mcp"} + args);
         return server.waitForStarted();
     }
     // The next line the server wrote, which must be one JSON-RPC message.
@@ -1673,6 +1675,7 @@ private slots:
     void initTestCase() {
         QQuickStyle::setStyle("Material");
         letNewChildrenBeStopped();
+        qunsetenv("CHITRA_MCP_MAX_READ_MB"); // whoever runs the suite may have one: servers here don't
     }
 
     void appIconDrawsTheLotusWithQtSvg() {
@@ -2721,6 +2724,14 @@ private slots:
             mcp.ask("resources/templates/list").value("result").toObject().value("resourceTemplates").toArray();
         QCOMPARE(templates.size(), 1);
         QCOMPARE(templates.at(0).toObject().value("uriTemplate").toString(), QString("chitra://asset/{id}/{size}"));
+        const QString aboutReads = templates.at(0).toObject().value("description").toString();
+        QVERIFY2(aboutReads.contains("up to 50 MiB") && !aboutReads.contains("{max_read}"), qPrintable(aboutReads));
+        QString aboutGet;
+        for (const QJsonValue &tool : mcp.ask("tools/list").value("result").toObject().value("tools").toArray()) {
+            if (tool.toObject().value("name").toString() == "get")
+                aboutGet = tool.toObject().value("description").toString();
+        }
+        QVERIFY2(aboutGet.contains("over 50 MiB") && !aboutGet.contains("{max_read}"), qPrintable(aboutGet));
         QCOMPARE(mcp.ask("resources/list").value("result").toObject(), (QJsonObject{{"resources", QJsonArray()}}));
         QCOMPARE(McpClient::errorCode(mcp.ask("resources/list", {{"cursor", "x"}})), -32602);
 
@@ -2891,6 +2902,106 @@ private slots:
         QVERIFY(mcp.server.waitForFinished(30000));
         QCOMPARE(mcp.server.exitCode(), 0);
         QCOMPARE(mcp.server.readAllStandardOutput(), QByteArray());
+    }
+
+    // --max-read-mb (#504): for clients that accept less than 50 MiB in one message.
+    void mcpReadLimitCanBeLowered() {
+        QTemporaryDir home;
+        const QString dataDir = home.filePath("data/chitra"), cacheDir = home.filePath("cache/chitra");
+        QVERIFY(QDir().mkpath(dataDir) && QDir().mkpath(cacheDir + "/originals") && QDir().mkpath(home.filePath("run")));
+        QVERIFY(writeCliCatalog(dataDir));
+        const qint64 limit = 1024 * 1024;
+        const auto sparse = [&](const QString &name, qint64 size) {
+            QFile file(cacheDir + "/originals/" + name);
+            return file.open(QIODevice::WriteOnly) && file.resize(size);
+        };
+        QVERIFY(sparse("a1.heic", limit) && sparse("a4.jpg", limit + 1));
+        QVERIFY(execSql(dataDir + "/catalog.db",
+                        "INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path) VALUES "
+                        "('o-a1','original','originals/a1.heic'), ('o-a4','original','originals/a4.jpg');"));
+
+        McpClient mcp;
+        QVERIFY(mcp.start(home.path(), {"--max-read-mb", "1"}));
+        QVERIFY(!mcp.initialize().isEmpty());
+        const QJsonObject result = mcp.call("get", {{"ids", QJsonArray{"a1", "a4"}}, {"size", "original"}});
+        const QJsonArray files = McpClient::data(result).value("files").toArray();
+        QCOMPARE(files.size(), 1);
+        QCOMPARE(files.at(0).toObject().value("id").toString(), QString("a1"));
+        QCOMPARE(McpClient::data(result).value("too_large").toArray(),
+                 (QJsonArray{QJsonObject{{"id", "a4"}, {"size", "original"}, {"bytes", limit + 1},
+                                         {"name", "20220101-120000_IMG_4.JPG"}, {"no_link", "Chitra isn't running"}}}));
+        QStringList links;
+        for (const QJsonValue &block : result.value("content").toArray()) {
+            if (block.toObject().value("type").toString() == "resource_link")
+                links << block.toObject().value("uri").toString();
+        }
+        QCOMPARE(links, QStringList{files.at(0).toObject().value("uri").toString()});
+
+        const QJsonObject read = mcp.ask("resources/read", {{"uri", links.value(0)}});
+        const QString blob = read.value("result").toObject().value("contents").toArray().at(0).toObject()
+                                 .value("blob").toString();
+        QCOMPARE(QByteArray::fromBase64(blob.toLatin1()).size(), limit);
+        const QJsonObject refused = mcp.ask("resources/read", {{"uri", "chitra://asset/a4/original"}});
+        QCOMPARE(McpClient::errorCode(refused), -32602);
+        const QString message = refused.value("error").toObject().value("message").toString();
+        QVERIFY2(message.contains(QString::number(limit + 1)) && message.contains(QString::number(limit) + ' '),
+                 qPrintable(message));
+
+        QString aboutGet;
+        for (const QJsonValue &tool : mcp.ask("tools/list").value("result").toObject().value("tools").toArray()) {
+            if (tool.toObject().value("name").toString() == "get")
+                aboutGet = tool.toObject().value("description").toString();
+        }
+        QVERIFY2(aboutGet.contains("over 1 MiB") && !aboutGet.contains("50 MiB") && !aboutGet.contains("{max_read}"),
+                 qPrintable(aboutGet));
+        const QString aboutReads = mcp.ask("resources/templates/list").value("result").toObject()
+                                       .value("resourceTemplates").toArray().at(0).toObject()
+                                       .value("description").toString();
+        QVERIFY2(aboutReads.contains("up to 1 MiB") && !aboutReads.contains("{max_read}"), qPrintable(aboutReads));
+        mcp.server.closeWriteChannel();
+        QVERIFY(mcp.server.waitForFinished(30000));
+    }
+
+    // The flag wins over the variable; a bad variable is only reported, a bad flag refused.
+    void mcpReadLimitIsValidated() {
+        QTemporaryDir home;
+        QVERIFY(QDir().mkpath(home.filePath("run")));
+        QByteArray errors;
+        const auto limit = [&](const QStringList &args, const QString &variable = {}) {
+            McpClient mcp;
+            if (!mcp.start(home.path(), args, variable) || mcp.initialize().isEmpty())
+                return QString("no server");
+            const QString text = mcp.ask("resources/templates/list").value("result").toObject()
+                                     .value("resourceTemplates").toArray().at(0).toObject()
+                                     .value("description").toString();
+            mcp.server.closeWriteChannel();
+            if (!mcp.server.waitForFinished(30000))
+                return QString("still running");
+            errors = mcp.server.readAllStandardError();
+            return text.section("up to ", 1).chopped(1);
+        };
+        QCOMPARE(limit({}), QString("50 MiB"));
+        QCOMPARE(limit({}, "2"), QString("2 MiB"));
+        QCOMPARE(limit({"--max-read-mb", "1"}, "2"), QString("1 MiB"));
+        QCOMPARE(limit({"--max-read-mb", "7.5"}), QString("7.5 MiB"));
+        for (const char *bad : {"abc", "0", "51", "nan", "inf"}) {
+            QCOMPARE(limit({}, bad), QString("50 MiB"));
+            QVERIFY2(errors.contains("CHITRA_MCP_MAX_READ_MB") && errors.contains("from 1 to 50"), errors.constData());
+        }
+
+        const auto refused = [&](const QStringList &args, const char *named) {
+            McpClient mcp;
+            if (!mcp.start(home.path(), args))
+                return false;
+            mcp.server.closeWriteChannel();
+            return mcp.server.waitForFinished(30000) && mcp.server.exitStatus() == QProcess::NormalExit
+                && mcp.server.exitCode() == 2 && mcp.server.readAllStandardOutput().isEmpty()
+                && mcp.server.readAllStandardError().contains(named);
+        };
+        for (const char *bad : {"abc", "0", "0.5", "51", "nan", "inf", ""})
+            QVERIFY2(refused({"--max-read-mb", bad}, "--max-read-mb"), bad);
+        QVERIFY(refused({"--max-read-mb", "1", "--setup"}, "--max-read-mb"));
+        QVERIFY(refused({"--max-read-mb", "1", "--remove"}, "--max-read-mb"));
     }
 
     // The application menu's `mcp --setup` (#464): same registration, outcome in a notice.
