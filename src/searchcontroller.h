@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <functional>
+#include <optional>
 
 #include "catalogquery.h"
 #include "indexquestion.h"
@@ -48,6 +49,11 @@ public:
     ~SearchController() override;
 
     void setLibrary(Library library);
+    // The catalog's named people when the caller holds them as the catalog has them now, and
+    // nothing otherwise: a search then reads them from the catalog itself. Asked on the GUI
+    // thread as each search starts, so a name that sync just brought is never missed.
+    using Named = std::function<std::optional<QVector<NamedPerson>>()>;
+    void setNamedSource(Named named) { m_named = std::move(named); }
 
     QVariantList chips() const;
     QString text() const { return m_query.text; }
@@ -107,6 +113,7 @@ private:
 
     const IndexQuestion::Paths m_paths;
     Library m_library = Library::Both;
+    Named m_named;
     SearchQuery m_query;   // in the field
     QStringList m_plain;   // words turned back into text
     SearchResultPtr m_shown;

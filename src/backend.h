@@ -922,6 +922,7 @@ private:
     bool m_hasSharedLibrary = false;
     void saveLibrary(Library library);
     CatalogCounts m_counts; // as last read, for ParkedGrid
+    bool m_countsLoaded = false;
     int m_allCount = 0;
     int m_wholeLibraryCount = 0;
     int m_favoritesCount = 0;

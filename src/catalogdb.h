@@ -124,6 +124,9 @@ public:
     QVector<QPair<int, int>> loadDayCounts(const CatalogFilter &filter) const;
     // Highest assets.rowid; rows inserted later get a larger one.
     qint64 maxAssetRowid() const;
+    // PRAGMA data_version on this connection: changes whenever another connection commits.
+    // Call inside an active read snapshot so it reflects what that snapshot sees.
+    qint64 dataVersion() const;
     // Streams the filter's photos in grid order. afterRowid >= 0 limits it to rows inserted
     // after that rowid (a rowid range scan). The sink returns false to stop early.
     bool streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,

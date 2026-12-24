@@ -2733,6 +2733,162 @@ private slots:
         }
         QTRY_COMPARE_WITH_TIMEOUT(worker.stopped(), 1, kWorkerMs);
     }
+
+    // #558: in-RAM day slicing used by date-only search must match CatalogDb::viewFilterSql's
+    // boundaries (including undated localDay == 0 exclusion) while sharing GridText arenas.
+    void snapshotSliceDaysMatchesSqlBoundaries() {
+        chitra::SnapshotPtr base = chitra::makeSnapshot();
+        auto addPhoto = [&](const char *id, int localDay, qint64 ts) {
+            chitra::LightAsset a;
+            a.sourceId = QStringLiteral("icloud");
+            a.assetId = QString::fromLatin1(id);
+            a.filename = a.assetId + QStringLiteral(".jpg");
+            a.localDay = localDay;
+            a.captureEpochMs = ts;
+            base->add(a);
+        };
+        addPhoto("d25b", 20250102, 1735800002000LL);
+        addPhoto("d25a", 20250102, 1735800001000LL);
+        addPhoto("d24dec", 20241231, 1735600000000LL);
+        addPhoto("d24jun2", 20240615, 1718400002000LL);
+        addPhoto("d24jun1", 20240615, 1718400001000LL);
+        addPhoto("d24jan", 20240101, 1704067200000LL);
+        addPhoto("d23", 20231231, 1703980800000LL);
+        addPhoto("nodate", 0, 0);
+        base->text.squeeze();
+        base->rebuildDays();
+        base->loaded = base->size();
+        base->maxRowid = 42;
+
+        const auto ids = [](const chitra::SnapshotPtr &s) {
+            QStringList out;
+            for (int i = 0; i < s->size(); ++i)
+                out << s->photo(i).assetId();
+            return out;
+        };
+
+        // Full year 2024: exact inclusive bounds, rebased day offsets, shared text arena.
+        const chitra::SnapshotPtr y2024 = chitra::sliceDays(*base, 20240101, 20241231);
+        QCOMPARE(ids(y2024), (QStringList{"d24dec", "d24jun2", "d24jun1", "d24jan"}));
+        QVERIFY(y2024->fullyLoaded());
+        QCOMPARE(y2024->maxRowid, qint64(42));
+        QCOMPARE(y2024->days.size(), 3);
+        QCOMPARE(y2024->days[0].localDay, 20241231);
+        QCOMPARE(y2024->days[0].first, 0);
+        QCOMPARE(y2024->days[0].count, 1);
+        QCOMPARE(y2024->days[1].localDay, 20240615);
+        QCOMPARE(y2024->days[1].first, 1);
+        QCOMPARE(y2024->days[1].count, 2);
+        QCOMPARE(y2024->days[2].localDay, 20240101);
+        QCOMPARE(y2024->days[2].first, 3);
+        QCOMPARE(y2024->days[2].count, 1);
+        QCOMPARE(y2024->text.arenas().constFirst().constData(), base->text.arenas().constFirst().constData());
+
+        // Single day.
+        QCOMPARE(ids(chitra::sliceDays(*base, 20240615, 20240615)), (QStringList{"d24jun2", "d24jun1"}));
+        // Open-ended upper bound (firstDay only).
+        QCOMPARE(ids(chitra::sliceDays(*base, 20241231, 0)), (QStringList{"d25b", "d25a", "d24dec"}));
+        // Open-ended lower bound (lastDay only): must exclude undated localDay == 0.
+        QCOMPARE(ids(chitra::sliceDays(*base, 0, 20240101)), (QStringList{"d24jan", "d23"}));
+        // Gap with no matching photos, and inverted range.
+        QVERIFY(chitra::sliceDays(*base, 20240201, 20240501)->isEmpty());
+        QVERIFY(chitra::sliceDays(*base, 20241231, 20240101)->isEmpty());
+    }
+
+    // #558: date-only search slices an up-to-date library snapshot in RAM (including when
+    // refining from another search), falls back to SQLite from filtered views, and refreshes
+    // counts, snapshots and cached people when catalog.db changes.
+    void dateSearchFastPathMatchesSqlAndTracksCatalogChanges() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        // 3 days in Jan 2025 (Jan 1..3) + 3 days in Dec 2024 (Dec 29..31), 2 photos/day.
+        QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 6, 2);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath,
+                        "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id LIKE '%-001';"
+                        "UPDATE assets SET is_favorite = 1 WHERE asset_id = '" + rows[0].id.toUtf8() + "';"));
+        chitra::Backend backend(opts, nullptr);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_COMPARE_WITH_TIMEOUT(model->loadedCount(), 12, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.hasSharedLibrary(), kWorkerMs);
+        chitra::SearchController *search = backend.search();
+
+        const auto shown = [&] {
+            QStringList out;
+            for (int i = 0; i < model->totalAssets(); ++i)
+                out << model->compositeKeyAt(i).section('|', 1);
+            return out;
+        };
+
+        // 1. From All Photos (in-RAM slice) -> refine to another date (slices from parked All Photos).
+        search->run("2024");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.activeView() == QString("search") && !search->isRunning(), kWorkerMs);
+        QCOMPARE(model->totalAssets(), 6);
+        const QStringList inRam2024 = shown();
+
+        search->run("January 2025");
+        QTRY_VERIFY_WITH_TIMEOUT(!search->isRunning(), kWorkerMs);
+        QCOMPARE(model->totalAssets(), 6);
+        const QStringList inRamJan2025 = shown();
+        QVERIFY(inRamJan2025 != inRam2024);
+        QCOMPARE(inRamJan2025.first(), rows[0].id);
+
+        // Empty date range via in-RAM slice.
+        search->run("2019");
+        QTRY_VERIFY_WITH_TIMEOUT(!search->isRunning(), kWorkerMs);
+        QCOMPARE(model->totalAssets(), 0);
+        QCOMPARE(backend.allCount(), 12);
+        QCOMPARE(backend.favoritesCount(), 1);
+
+        // 2. From Favorites (SQLite fallback via CatalogLoader + data_version count cache):
+        // must match the in-RAM slice byte-for-byte.
+        backend.setView("favorites");
+        QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 1, kWorkerMs);
+        search->run("2024");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.activeView() == QString("search") && !search->isRunning(), kWorkerMs);
+        QCOMPARE(shown(), inRam2024);
+        QCOMPARE(backend.allCount(), 12);
+        QCOMPARE(backend.favoritesCount(), 1);
+
+        // 3. Library switcher (Personal only): half the 2024 photos.
+        backend.leaveSearch();
+        backend.setView("all");
+        QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 12, kWorkerMs);
+        backend.setLibrary("personal");
+        QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 6, kWorkerMs);
+        search->run("2024");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.activeView() == QString("search") && !search->isRunning(), kWorkerMs);
+        QCOMPARE(model->totalAssets(), 3);
+        backend.leaveSearch();
+        backend.setLibrary("both");
+        QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 12, kWorkerMs);
+
+        // 4. External DB write (favorite + delete + new named person) invalidates PRAGMA data_version
+        // counts cache, parked snapshot, and SearchController's cached people names.
+        QVERIFY(execSql(dbPath,
+                        "UPDATE assets SET is_favorite = 1 WHERE asset_id = '" + rows[6].id.toUtf8() + "';"
+                        "UPDATE assets SET is_deleted = 1 WHERE asset_id = '" + rows[7].id.toUtf8() + "';"
+                        "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Elena');"));
+        backend.setView("favorites"); // triggers CatalogLoader full load against updated data_version
+        QTRY_COMPARE_WITH_TIMEOUT(backend.favoritesCount(), 2, kWorkerMs);
+        QCOMPARE(backend.allCount(), 11);
+        QCOMPARE(backend.peopleCount(), 1);
+
+        // Searching "2024" now sees the deletion (5 instead of 6).
+        search->run("2024");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.activeView() == QString("search") && !search->isRunning(), kWorkerMs);
+        QCOMPARE(model->totalAssets(), 5);
+
+        // Newly synced person name is recognized by SearchController's updated named-people list.
+        SearchWorker worker(opts.dataDir);
+        worker.find({rows[0].id});
+        backend.leaveSearch();
+        search->run("Elena");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.activeView() == QString("search") && !search->isRunning(), kWorkerMs);
+        QVERIFY2(worker.asked().last().contains("--person=Elena"), qPrintable(worker.asked().last()));
+    }
 };
 
 CHITRA_TEST_CLASS(SearchTests)

@@ -522,6 +522,20 @@ qint64 CatalogDb::maxAssetRowid() const {
     return out;
 }
 
+qint64 CatalogDb::dataVersion() const {
+    QMutexLocker locker(&m_mutex);
+    if (!m_db)
+        return 0;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "PRAGMA data_version;", -1, &stmt, nullptr) != SQLITE_OK)
+        return 0;
+    qint64 version = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        version = sqlite3_column_int64(stmt, 0);
+    sqlite3_finalize(stmt);
+    return version;
+}
+
 bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
                                  const std::function<bool(const GridAssetRow &)> &sink) const {
     QMutexLocker locker(&m_mutex);

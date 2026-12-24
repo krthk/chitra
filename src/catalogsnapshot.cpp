@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
+#include <iterator>
 
 namespace chitra {
 
@@ -329,6 +331,33 @@ SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet
     next->maxRowid = base.maxRowid;
     next->rebuildDays();
     return next;
+}
+
+SnapshotPtr sliceDays(const CatalogSnapshot &source, int firstDay, int lastDay) {
+    SnapshotPtr out = makeSnapshot();
+    out->maxRowid = source.maxRowid;
+    if (!source.fullyLoaded() || !source.daysMonotonic() || source.days.isEmpty())
+        return out;
+    const int minDay = firstDay > 0 ? firstDay : (lastDay > 0 ? 1 : INT_MIN);
+    const int maxDay = lastDay > 0 ? lastDay : INT_MAX;
+    if (minDay > maxDay)
+        return out;
+    const auto begin = std::lower_bound(source.days.cbegin(), source.days.cend(), maxDay,
+                                        [](const DayGroup &g, int v) { return g.localDay > v; });
+    const auto end = std::lower_bound(begin, source.days.cend(), minDay,
+                                      [](const DayGroup &g, int v) { return g.localDay >= v; });
+    if (begin == end)
+        return out;
+    const int firstAsset = begin->first;
+    const int lastAsset = std::prev(end)->first + std::prev(end)->count;
+    out->items.resize(lastAsset - firstAsset);
+    std::copy(source.items.cbegin() + firstAsset, source.items.cbegin() + lastAsset, out->items.begin());
+    out->text = source.text;
+    out->days.reserve(int(end - begin));
+    for (auto it = begin; it != end; ++it)
+        out->days.push_back({it->localDay, it->first - firstAsset, it->count});
+    out->loaded = out->size();
+    return out;
 }
 
 } // namespace chitra

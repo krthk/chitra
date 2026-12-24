@@ -1349,6 +1349,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
 }
 
 void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
+    m_countsLoaded = true;
     m_counts = counts;
     const bool countsChanged = (counts.all != m_allCount) || (counts.wholeLibrary != m_wholeLibraryCount)
         || (counts.favorites != m_favoritesCount)
@@ -2438,6 +2439,7 @@ SearchController *Backend::search() {
     if (!m_search) {
         m_search = std::make_unique<SearchController>(IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo}, this);
         m_search->setLibrary(m_library);
+        m_search->setNamedSource([this] { return m_countsLoaded ? std::optional(m_namedPeople) : std::nullopt; });
         connect(m_search.get(), &SearchController::superseded, this, [this] {
             if (m_people)
                 m_people->cancelOpening(); // the last thing asked for counts
@@ -2571,6 +2573,45 @@ void Backend::showSearch(SearchResultPtr result) {
     m_pendingReload = ReloadKind::None;
     m_loadInFlight = true;
     m_pendingSearch = std::move(result);
+
+    // Date-only search over an already-loaded whole-library snapshot: slice its sorted days in
+    // RAM (sub-ms, zero SQLite queries, shared GridText arenas) while keeping the exact async
+    // delivery contract so callers that cancel during SearchController::found still supersede it.
+    if (!filter.hits && (filter.firstDay > 0 || filter.lastDay > 0) && m_parked.missed == ReloadKind::None) {
+        CatalogFilter whole;
+        whole.library = m_library;
+        SnapshotPtr base;
+        if (m_activeView == QLatin1String("all") && currentFilter() == whole
+            && m_snapshotComplete && m_rowModel.snapshot() && m_rowModel.snapshot()->fullyLoaded()) {
+            base = m_rowModel.snapshot();
+        } else if (m_parked.snapshot && m_parked.snapshot->fullyLoaded() && m_parked.filter == whole) {
+            base = m_parked.snapshot;
+        }
+        if (base && base->daysMonotonic()) {
+            SnapshotPtr sliced = sliceDays(*base, filter.firstDay, filter.lastDay);
+            CatalogCounts counts = m_counts;
+            const int generation = m_loadGeneration;
+            QMetaObject::invokeMethod(this, [this, generation, sliced = std::move(sliced), counts = std::move(counts)]() mutable {
+                if (generation != m_loadGeneration)
+                    return;
+                CatalogLoader::Message first;
+                first.kind = CatalogLoader::Message::Kind::FirstPart;
+                first.generation = generation;
+                first.snapshot = std::move(sliced);
+                first.counts = std::move(counts);
+                onLoaderMessage(std::move(first));
+                if (generation != m_loadGeneration)
+                    return;
+                CatalogLoader::Message done;
+                done.kind = CatalogLoader::Message::Kind::LoadDone;
+                done.generation = generation;
+                done.consistent = true;
+                onLoaderMessage(std::move(done));
+            }, Qt::QueuedConnection);
+            return;
+        }
+    }
+
     m_loader->startFullLoad(m_loadGeneration, filter, m_rowModel.newCutoffEpochMs(), m_recentSinceMs);
 }
 
