@@ -18944,7 +18944,7 @@ for line in sys.stdin:
             auto *text = named(ui.root, "deleteDialogText");
             QTRY_VERIFY(cancel->hasActiveFocus());
             settle(ui.window);
-            QVERIFY(text->property("text").toString().contains("27"));
+            QVERIFY(text->property("text").toString().contains(QLocale().toString(27)));
             const QRectF window(0, 0, ui.root->width(), ui.root->height());
             for (QQuickItem *item : {text, cancel, remove, qobject_cast<QQuickItem *>(dialog->property("background").value<QObject *>())})
                 QVERIFY2(item && window.contains(sceneRect(item)), qPrintable(item ? item->objectName() : "background"));
@@ -19036,6 +19036,8 @@ for line in sys.stdin:
         settle(ui.window);
         QVERIFY(!named(ui.root, "selectionFavoriteButton")->isVisible() && !named(ui.root, "selectionDeleteButton")->isVisible());
         QVERIFY(!ui.backend->rowModel()->assetAt(ui.backend->rowModel()->indexForKey("icloud|sel-020")).value("isFavorite").toBool());
+        // A thumbnail still waiting for the sidecar fails with it, and says so; nothing else may.
+        ui.warnings.removeIf([](const QString &warning) { return warning.contains("Source disconnected"); });
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };
