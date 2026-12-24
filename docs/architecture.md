@@ -938,7 +938,8 @@ reached again, and once when the first thumbnail arrives on a computer without a
   asset, each zone's sync token and the number of cached thumbnails and previews is compared with the one kept in
   `settings.ini` (`index/settled`) when nothing was left. While a photo waits for a larger image, the number of those counts too: the
   user may have opened it. That takes about 90 ms for 300k photos, at the lowest priority. The worker is asked for its
-  `status` only when they differ, or when less was allowed then (`index/settled_level`: iCloud offline, no room for larger images).
+  `status` only when they differ, or when photos were left waiting because less
+  was allowed then (`index/settled_level`: iCloud offline, no room for larger images).
   Search and People finding no usable index asks for one more look per start.
 - **Steps**: photos on this computer, then at most 5,000 thumbnails for faces, then at most 500 larger images for text,
   each followed by another look and `status`: photos that arrived meanwhile are looked at, too. A download step that
