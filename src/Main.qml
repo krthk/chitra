@@ -442,7 +442,7 @@ ApplicationWindow {
         }
     }
 
-    // The row that folds a sidebar section (Q45): click or Return opens and closes it in place.
+    // The row that folds a sidebar section (Q46): click or Return opens and closes it in place.
     component SidebarFoldRow: Rectangle {
         id: foldRow
         required property string label
@@ -1284,7 +1284,7 @@ ApplicationWindow {
             gridArea.updateActiveMonthFromFocus()
         }
     }
-    // Select Day (Q46) without the pointer: the day of the focused photo.
+    // Select Day (Q47) without the pointer: the day of the focused photo.
     Shortcut {
         sequence: "Shift+X"
         enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && backend.focusedIndex >= 0
@@ -2046,7 +2046,7 @@ ApplicationWindow {
                                 }
                             }
 
-                            // Media Types (Q28): one row per kind the library has. Folded (Q45), only
+                            // Media Types (Q28): one row per kind the library has. Folded (Q46), only
                             // the open view's row shows, so the sidebar still says where you are.
                             SidebarFoldRow {
                                 objectName: "mediaTypesHeading"
@@ -2124,7 +2124,7 @@ ApplicationWindow {
                                 }
 
                                 // The order of My Albums and Shared Albums, on whichever heading comes
-                                // first (Q45).
+                                // first (Q46).
                                 SidebarCombo {
                                     id: albumSortCombo
                                     objectName: "albumSortCombo"
@@ -5146,7 +5146,7 @@ ApplicationWindow {
                                     }
                                 }
 
-                                // What to do with the photo, as icons (Q47); More holds the rest.
+                                // What to do with the photo, as icons (Q48); More holds the rest.
                                 RowLayout {
                                     spacing: 4
 

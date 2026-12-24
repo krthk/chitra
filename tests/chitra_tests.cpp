@@ -16779,7 +16779,7 @@ private slots:
             backend.setHeatmapPinned(false);
             QVERIFY(!backend.heatmapPinned());
 
-            // The sidebar's sections start folded (Q45).
+            // The sidebar's sections start folded (Q46).
             QVERIFY(!backend.mediaTypesOpen() && !backend.utilitiesOpen());
             backend.setMediaTypesOpen(true);
         }

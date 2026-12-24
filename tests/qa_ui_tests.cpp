@@ -2727,7 +2727,7 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // Q45: Media Types and Utilities fold to a row each. The open view's row stays, so the
+    // Q46: Media Types and Utilities fold to a row each. The open view's row stays, so the
     // sidebar says where you are, and what is open is remembered.
     void sidebarSectionsFoldAroundTheOpenView() {
         UiHarness ui;
@@ -2840,7 +2840,7 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // Q45: the Sources section only shows once there is something to choose between.
+    // Q46: the Sources section only shows once there is something to choose between.
     void sourcesShowOnlyWithASecondSource() {
         UiHarness ui;
         QVERIFY(ui.init("sidebar-sources", "en", false, seedMultiYearCatalog));
@@ -2859,7 +2859,7 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // Q45: the album order sits at the end of the first album heading there is.
+    // Q46: the album order sits at the end of the first album heading there is.
     void albumSortSitsOnTheAlbumHeading_data() {
         QTest::addColumn<QString>("language");
         QTest::addColumn<bool>("userAlbums");
@@ -4097,7 +4097,7 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // Q47: the viewer's controls are icons. Each does what its text button did, and More opens
+    // Q48: the viewer's controls are icons. Each does what its text button did, and More opens
     // the photo's context menu under itself, over nothing but the viewer.
     void viewerIconButtonsActOnThePhoto_data() {
         QTest::addColumn<QString>("language");

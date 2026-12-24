@@ -429,7 +429,7 @@ public:
     void setTimelineStyle(const QString &style);
     bool heatmapPinned() const { return m_heatmapPinned; }
     void setHeatmapPinned(bool pinned);
-    // Which of the sidebar's folding sections are open (Q45).
+    // Which of the sidebar's folding sections are open (Q46).
     bool mediaTypesOpen() const { return m_mediaTypesOpen; }
     void setMediaTypesOpen(bool open);
     bool utilitiesOpen() const { return m_utilitiesOpen; }
