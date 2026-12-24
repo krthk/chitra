@@ -389,21 +389,23 @@ for line in sys.stdin:
                     "tier": tier,
                     "reason": "Not cached in local showcase library",
                 }})
-    elif cmd == "set_favorite":
-        ok = can_write and auth_state == "authenticated" and db is not None
+    elif cmd in ("set_favorite", "delete_asset"):
+        ok = can_write and auth_state == "authenticated" and db is not None and message.get("source_id") == "icloud"
+        done = message["asset_ids"] if ok else []
+        favorite = {{"favorite": message["favorite"]}} if cmd == "set_favorite" else {{}}
         if ok:
+            change = f"is_favorite={{int(message['favorite'])}}" if favorite else "is_deleted=1, in_recently_deleted=1"
             with sqlite3.connect(db) as conn:
-                conn.execute(
-                    "UPDATE assets SET is_favorite=? WHERE source_id=? AND asset_id=?",
-                    (int(message["favorite"]), message["source_id"], message["asset_id"]),
-                )
+                conn.executemany(f"UPDATE assets SET {{change}} WHERE source_id='icloud' AND asset_id=?",
+                                 [(asset_id,) for asset_id in done])
         emit({{
-            "event": "favorite_result",
+            "event": "favorite_result" if favorite else "delete_result",
             "id": message["id"],
             "source_id": message["source_id"],
-            "asset_id": message["asset_id"],
-            "favorite": message["favorite"],
+            **favorite,
             "ok": ok,
+            "done": done,
+            "failed": [] if ok else [{{"asset_id": i, "code": "refused"}} for i in message["asset_ids"]],
         }})
     elif cmd == "deletions_apply" and db is not None:
         with sqlite3.connect(db) as conn:
@@ -412,21 +414,6 @@ for line in sys.stdin:
             conn.execute("DELETE FROM pending_deletions")
         emit({{"event": "catalog_batch", "inserted": 0, "updated": 0, "deleted": count}})
         announce_held()
-    elif cmd == "delete_asset":
-        ok = can_write and auth_state == "authenticated" and db is not None and message.get("source_id") == "icloud"
-        if ok:
-            with sqlite3.connect(db) as conn:
-                conn.execute(
-                    "UPDATE assets SET is_deleted=1, in_recently_deleted=1 WHERE source_id=? AND asset_id=?",
-                    (message["source_id"], message["asset_id"]),
-                )
-        emit({{
-            "event": "delete_result",
-            "id": message["id"],
-            "source_id": message["source_id"],
-            "asset_id": message["asset_id"],
-            "ok": ok,
-        }})
     elif cmd == "sign_out":
         auth_state = "needs_login"
         can_write = False

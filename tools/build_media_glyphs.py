@@ -195,11 +195,17 @@ def control(kind):
     elif kind == 'search':
         ring(6.8, 6.8, 5.6, 1.6)
         stroke((10.8, 10.8), (14.2, 14.2))
+    elif kind == 'trash':  # a can with a lid and two ribs
+        stroke((2, 4), (14, 4), w=1.5)
+        stroke((5.6, 4), (5.6, 1.8), (10.4, 1.8), (10.4, 4), w=1.5)
+        stroke((3.4, 4), (4.1, 14.2), (11.9, 14.2), (12.6, 4), w=1.5)
+        stroke((6.6, 6.9), (6.6, 11.4), w=1.3)
+        stroke((9.4, 6.9), (9.4, 11.4), w=1.3)
     return raw.glyph()
 
 
 CONTROLS = ['info', 'plus', 'close', 'check', 'chevron-down', 'chevron-right', 'chevron-left', 'copy', 'export',
-            'more', 'search']
+            'more', 'search', 'trash']
 
 
 fb = FontBuilder(1024, isTTF=True)

@@ -15,7 +15,8 @@ from pyicloud.services.photos.constants import PRIMARY_ZONE
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 
 from chitra_sync.server import SyncServer, _asset_to_row, _is_auth_error, _is_transient_error
-from chitra_sync.writes import busy_code, set_favorite
+from chitra_sync.writes import busy_code
+from test_libraries import CloudKitHosts
 from test_server import _FakeAsset, _parse_events
 
 # The zones as chitra_sync.probe._discover_libraries opens them.
@@ -55,7 +56,7 @@ class CloudKit:
         if self.conflicts:
             self.conflicts -= 1
             self.tag += 1
-            raise PhotosApiError("conflict", payload={"records": [{"serverErrorCode": "CONFLICT"}]})
+            raise PhotosApiError("conflict", payload={"records": [{"recordName": "photo", "serverErrorCode": "CONFLICT"}]})
         operation, = operations
         assert operation.record.recordChangeTag == str(self.tag)
         assert operation.operationType == "update"
@@ -121,10 +122,10 @@ class FavoriteWritesTests(unittest.TestCase):
 
     def send(self, **fields):
         self.server.handle_command({"cmd": "set_favorite", "id": 2, "source_id": "icloud",
-                                    "asset_id": "photo", "favorite": True, **fields})
-        if self.server._favorite_thread:
-            self.server._favorite_thread.join(timeout=3)
-            self.assertFalse(self.server._favorite_thread.is_alive())
+                                    "asset_ids": ["photo"], "favorite": True, **fields})
+        if self.server._asset_write_thread:
+            self.server._asset_write_thread.join(timeout=3)
+            self.assertFalse(self.server._asset_write_thread.is_alive())
         return [e for e in _parse_events(self.out) if e.get("event") == "favorite_result"][-1]
 
     def local_favorite(self):
@@ -185,8 +186,8 @@ class FavoriteWritesTests(unittest.TestCase):
         self.assertTrue(self.local_favorite())
 
     def test_unavailable_malformed_shared_album_and_unknown_targets_never_write(self):
-        cases = [{"source_id": "icloud_shared"}, {"source_id": "local:test"}, {"asset_id": "missing"},
-                 {"favorite": 1}, {"favorite": "true"}, {"asset_id": ["photo"]}]
+        cases = [{"source_id": "icloud_shared"}, {"source_id": "local:test"}, {"asset_ids": ["missing"]},
+                 {"favorite": 1}, {"favorite": "true"}, {"asset_ids": "photo"}, {"asset_ids": [["photo"]]}, {"asset_ids": []}]
         for fields in cases:
             self.assertFalse(self.send(**fields)["ok"])
         self.server._icloud_writes = False
@@ -225,14 +226,14 @@ class FavoriteWritesTests(unittest.TestCase):
             if message.get("event") == "favorite_result":
                 if message["id"] == 2:
                     self.server.handle_command({"cmd": "set_favorite", "id": 3, "source_id": "icloud",
-                                                "asset_id": "photo", "favorite": False})
+                                                "asset_ids": ["photo"], "favorite": False})
                 elif message["id"] == 3:
                     finished.set()
         with patch.object(self.server, "_emit", side_effect=reply_then_write):
             self.server.handle_command({"cmd": "set_favorite", "id": 2, "source_id": "icloud",
-                                        "asset_id": "photo", "favorite": True})
+                                        "asset_ids": ["photo"], "favorite": True})
             self.assertTrue(finished.wait(timeout=3))
-            self.server._favorite_thread.join(timeout=3)
+            self.server._asset_write_thread.join(timeout=3)
         replies = [e for e in _parse_events(self.out) if e.get("event") == "favorite_result"]
         self.assertEqual([(e["id"], e["ok"]) for e in replies], [(2, True), (3, True)])
         self.assertFalse(self.local_favorite())
@@ -263,15 +264,15 @@ class FavoriteWritesTests(unittest.TestCase):
         self.cloud.before_modify = hold
         try:
             self.server.handle_command({"cmd": "set_favorite", "id": 7, "source_id": "icloud",
-                                        "asset_id": "photo", "favorite": True})
+                                        "asset_ids": ["photo"], "favorite": True})
             self.assertTrue(entered.wait(timeout=3))
             self.server.handle_command({"cmd": "set_favorite", "id": 8, "source_id": "icloud",
-                                        "asset_id": "photo", "favorite": False})
+                                        "asset_ids": ["photo"], "favorite": False})
             result = [e for e in _parse_events(self.out) if e.get("id") == 8][-1]
             self.assertEqual(result["code"], "write_busy")
         finally:
             release.set()
-        self.server._favorite_thread.join(timeout=3)
+        self.server._asset_write_thread.join(timeout=3)
         self.assertTrue(self.local_favorite())
 
 
@@ -298,10 +299,10 @@ class DeleteWritesTests(unittest.TestCase):
 
     def send(self, **fields):
         self.server.handle_command({"cmd": "delete_asset", "id": 2, "source_id": "icloud",
-                                    "asset_id": "photo", **fields})
-        if self.server._delete_thread:
-            self.server._delete_thread.join(timeout=3)
-            self.assertFalse(self.server._delete_thread.is_alive())
+                                    "asset_ids": ["photo"], **fields})
+        if self.server._asset_write_thread:
+            self.server._asset_write_thread.join(timeout=3)
+            self.assertFalse(self.server._asset_write_thread.is_alive())
         return [e for e in _parse_events(self.out) if e.get("event") == "delete_result"][-1]
 
     def local_deleted(self):
@@ -372,8 +373,8 @@ class DeleteWritesTests(unittest.TestCase):
         self.assertTrue(self.local_deleted())
 
     def test_unavailable_malformed_shared_album_and_unknown_targets_never_delete(self):
-        cases = [{"source_id": "icloud_shared"}, {"source_id": "local:test"}, {"asset_id": "missing"},
-                 {"asset_id": ""}, {"asset_id": ["photo"]}]
+        cases = [{"source_id": "icloud_shared"}, {"source_id": "local:test"}, {"asset_ids": ["missing"]},
+                 {"asset_ids": [""]}, {"asset_ids": "photo"}, {"asset_ids": [["photo"]]}, {"asset_ids": []}]
         for fields in cases:
             self.assertFalse(self.send(**fields)["ok"])
         self.server._icloud_writes = False
@@ -429,19 +430,185 @@ class DeleteWritesTests(unittest.TestCase):
             release.wait(timeout=3)
         self.cloud.before_modify = hold
         try:
-            self.server.handle_command({"cmd": "delete_asset", "id": 7, "source_id": "icloud", "asset_id": "photo"})
+            self.server.handle_command({"cmd": "delete_asset", "id": 7, "source_id": "icloud", "asset_ids": ["photo"]})
             self.assertTrue(entered.wait(timeout=3))
-            self.server.handle_command({"cmd": "delete_asset", "id": 8, "source_id": "icloud", "asset_id": "photo"})
+            self.server.handle_command({"cmd": "delete_asset", "id": 8, "source_id": "icloud", "asset_ids": ["photo"]})
             self.server.handle_command({"cmd": "set_favorite", "id": 9, "source_id": "icloud",
-                                        "asset_id": "photo", "favorite": True})
+                                        "asset_ids": ["photo"], "favorite": True})
             res8 = [e for e in _parse_events(self.out) if e.get("id") == 8][-1]
             res9 = [e for e in _parse_events(self.out) if e.get("id") == 9][-1]
             self.assertEqual(res8["code"], "write_busy")
             self.assertEqual(res9["code"], "write_busy")
         finally:
             release.set()
-        self.server._delete_thread.join(timeout=3)
+        self.server._asset_write_thread.join(timeout=3)
         self.assertTrue(self.local_deleted())
+
+
+class BatchWritesTests(unittest.TestCase):
+    """Favorite and Delete for a selection (#501), with pyicloud's own library and client under
+    the sidecar: it raises for a whole batch when one record in it failed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.hosts = CloudKitHosts(str(root / "cookies"))
+        self.out = io.StringIO()
+        self.server = SyncServer(db_path=root / "catalog.db", cache_dir=root / "cache",
+                                 session_dir=root / "session", out_stream=self.out, err_stream=io.StringIO())
+        self.addCleanup(self.server.shutdown)
+        self.server.db.claim_library("", "synthetic")
+        self.server._api = SimpleNamespace(photos=self.hosts.photos)
+        self.server._auth_ready.set()
+        self.server.handle_command({"cmd": "hello", "id": 1, "icloud_writes": True})
+        self.server._ensure_libraries()
+        self.enterContext(patch("chitra_sync.writes.BUSY_BACKOFF_S", (0, 0, 0)))
+
+    def photos(self, *names, zone="PrimarySync"):
+        for name in names:
+            self.hosts.asset(name)
+        self.server.db.upsert_asset_batch([_asset_to_row(
+            _FakeAsset(n, f"{n}.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), zone) for n in names])
+        return list(names)
+
+    def write(self, ids, cmd="set_favorite", **fields):
+        self.hosts.requests.clear()
+        self.server.handle_command({"cmd": cmd, "id": 9, "source_id": "icloud", "asset_ids": ids,
+                                    **({"favorite": True} if cmd == "set_favorite" else {}), **fields})
+        if self.server._asset_write_thread:
+            self.server._asset_write_thread.join(timeout=10)
+        return [e for e in _parse_events(self.out) if e["event"] in ("favorite_result", "delete_result")][-1]
+
+    def sent(self):
+        """The photos of each modify request."""
+        return [[op["record"]["recordName"] for op in body["operations"]]
+                for _, body in self.hosts.sent("/records/modify")]
+
+    def catalog(self, column):
+        with self.server.db._lock:
+            return {r[0] for r in self.server.db._conn.execute(f"SELECT asset_id FROM assets WHERE {column} = 1")}
+
+    def fail_second_batch(self, *answer):
+        lookups = []
+
+        def on_lookup():
+            lookups.append(1)
+            if len(lookups) == 2:
+                self.hosts.modify_answers = [answer]
+        self.hosts.on_lookup = on_lookup
+
+    def test_a_batch_sets_one_field_on_exactly_the_photos_named(self):
+        mine = self.photos(*(f"P{n:03}" for n in range(250)))
+        shared = self.photos("S1", "S2", zone="SharedSync-A")
+        self.photos("BYSTANDER")
+        for cmd, field, column in (("set_favorite", "isFavorite", "is_favorite"), ("delete_asset", "isDeleted", "is_deleted")):
+            with self.subTest(cmd):
+                result = self.write([*mine, "S1", *mine[:5]], cmd)  # a repeated name is written once
+                self.assertTrue(result["ok"], result)
+                self.assertEqual((set(result["done"]), result["failed"]), ({*mine, "S1"}, []))
+                self.assertEqual(self.sent(), [mine[:100], mine[100:200], mine[200:], ["S1"]])
+                self.assertEqual([body["zoneID"]["zoneName"] for _, body in self.hosts.sent("/records/modify")],
+                                 ["PrimarySync"] * 3 + ["SharedSync-A"])
+                for _, body in self.hosts.sent("/records/modify"):
+                    for op in body["operations"]:
+                        self.assertEqual(op["operationType"], "update")
+                        self.assertEqual(op["record"]["recordType"], "CPLAsset")
+                        # Never isExpunged, never another field.
+                        self.assertEqual({k: v["value"] for k, v in op["record"]["fields"].items()}, {field: 1})
+                self.assertEqual(self.catalog(column), {*mine, "S1"})
+                untouched = [self.hosts.assets[n]["fields"][field]["value"] for n in ("BYSTANDER", *shared[1:])]
+                self.assertEqual(untouched, [0, 0])
+        self.assertEqual(self.catalog("in_recently_deleted"), {*mine, "S1"})
+
+    def test_each_photo_gets_its_own_result_and_only_conflicts_and_busy_ones_are_sent_again(self):
+        ids = self.photos("GOOD", "CHANGED", "CONTESTED", "BUSY", "REFUSED", "GONE")
+        del self.hosts.assets["GONE"]
+        self.hosts.record_errors = {"CHANGED": ["CONFLICT"], "CONTESTED": ["CONFLICT", "CONFLICT"],
+                                    "BUSY": ["ZONE_BUSY"], "REFUSED": ["BAD_REQUEST"]}
+        result = self.write([*ids, "UNKNOWN"])
+        self.assertEqual((result["ok"], result["code"]), (False, "favorite_failed"))
+        self.assertEqual(set(result["done"]), {"GOOD", "CHANGED", "BUSY"})
+        self.assertEqual({f["asset_id"]: f["code"] for f in result["failed"]},
+                         {"CONTESTED": "refused", "REFUSED": "refused", "GONE": "unavailable", "UNKNOWN": "unavailable"})
+        self.assertEqual([set(batch) for batch in self.sent()],
+                         [{"GOOD", "CHANGED", "CONTESTED", "BUSY", "REFUSED"}, {"CHANGED", "CONTESTED", "BUSY"}])
+        looked_up = [{r["recordName"] for r in body["records"]} for _, body in self.hosts.sent("/records/lookup")]
+        self.assertEqual(looked_up, [set(ids), {"CHANGED", "CONTESTED"}])  # a fresh change tag for the conflicts
+        self.assertEqual(self.catalog("is_favorite"), {"GOOD", "CHANGED", "BUSY"})
+
+    def test_a_photo_gone_by_the_second_look_is_not_sent_again(self):
+        ids = self.photos("GOOD", "VANISHED")
+        self.hosts.record_errors = {"VANISHED": ["CONFLICT"]}
+        lookups = []
+
+        def on_lookup():
+            lookups.append(1)
+            if len(lookups) == 2:  # the look for a fresh change tag, after the conflict
+                del self.hosts.assets["VANISHED"]
+        self.hosts.on_lookup = on_lookup
+        result = self.write(ids)
+        self.assertEqual(result["done"], ["GOOD"])
+        self.assertEqual({f["asset_id"]: f["code"] for f in result["failed"]}, {"VANISHED": "unavailable"})
+        self.assertEqual([set(batch) for batch in self.sent()], [{"GOOD", "VANISHED"}])
+
+    def test_a_failure_partway_sends_nothing_again_and_says_what_was_stored(self):
+        ids = self.photos(*(f"P{n:03}" for n in range(300)))
+        partial = {"records": [{"recordName": n, "recordType": "CPLAsset", "recordChangeTag": "t",
+                                "fields": {"isDeleted": {"type": "INT64", "value": 1}}} for n in ids[100:199]]}
+        for name, answer, stored, state in (
+                ("ambiguous", (500, {"serverErrorCode": "INTERNAL_ERROR"}), 100, []),
+                ("left out of the answer", (200, partial), 199, []),
+                ("expired", (401, {"reason": "Unauthorized"}), 100, ["session_expired"])):
+            with self.subTest(name):
+                self.photos(*ids)  # live again
+                with self.server.db._write() as cur:
+                    cur.execute("UPDATE assets SET is_deleted = 0, in_recently_deleted = 0")
+                self.fail_second_batch(*answer)
+                self.out.seek(0)
+                self.out.truncate()
+                result = self.write(ids, "delete_asset")
+                self.assertEqual(self.sent(), [ids[:100], ids[100:200]])  # each once, and no third
+                self.assertEqual(set(result["done"]), set(ids[:stored]))
+                self.assertEqual({f["asset_id"]: f["code"] for f in result["failed"]},
+                                 dict.fromkeys(ids[stored:], "not_confirmed"))
+                self.assertEqual(self.catalog("is_deleted"), set(ids[:stored]))
+                # The answer comes first: the UI drops a write that is open when the session ends.
+                ends = [e.get("state") or e["event"] for e in _parse_events(self.out)
+                        if e["event"] in ("auth_state", "delete_result")]
+                self.assertEqual(ends, ["delete_result", *state])
+
+    def test_a_timeout_is_not_sent_again(self):
+        ids = self.photos("A", "B")
+        client = self.server._ensure_libraries()["root"]._client
+        with patch.object(client, "modify", side_effect=TimeoutError("read timed out")) as modify:
+            result = self.write(ids)
+        self.assertEqual(modify.call_count, 1)
+        self.assertEqual({f["asset_id"]: f["code"] for f in result["failed"]}, dict.fromkeys(ids, "not_confirmed"))
+        self.assertEqual(self.catalog("is_favorite"), set())
+
+    def test_photos_accepted_without_their_field_are_read_again_not_sent_again(self):
+        ids = self.photos("A", "B")
+        self.hosts.asset_reply_omits_fields = True
+        self.assertEqual(set(self.write(ids, "delete_asset")["done"]), set(ids))
+        self.assertEqual(self.sent(), [ids])
+
+    def test_too_many_photos_are_refused_before_anything_is_sent(self):
+        ids = self.photos(*(f"P{n:03}" for n in range(501)))
+        for cmd in ("set_favorite", "delete_asset"):
+            self.assertEqual(self.write(ids, cmd)["code"], "invalid_request")
+            self.assertEqual(self.hosts.requests, [])
+        self.assertTrue(self.write(ids[:500])["ok"])
+
+    def test_a_sync_that_read_the_photos_before_cannot_undo_the_batch(self):
+        ids = self.photos("A", "B")
+        rows = [_asset_to_row(_FakeAsset(n, f"{n}.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")
+                for n in ids]
+        self.server._favorite_sync_active = True
+        self.assertTrue(self.write(ids)["ok"])
+        self.assertTrue(self.write(ids, "delete_asset")["ok"])
+        self.server._upsert_asset_batch(rows)
+        self.assertEqual((self.catalog("is_favorite"), self.catalog("is_deleted")), (set(ids), set(ids)))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Single-asset CloudKit writes. Never force-update a record or retry transport errors; only a
+"""CloudKit writes. Never force-update a record or retry transport errors; only a
 write CloudKit turned down as busy is sent again."""
 
 import base64
@@ -25,8 +25,11 @@ RETRYABLE_RECORD_ERRORS = frozenset({"THROTTLED", "TRY_AGAIN_LATER", "ZONE_BUSY"
 # nothing was written and nothing names a cause. Straight after an upload, a lone relation got
 # this where an earlier run got the busy 409 above (#274), so it is sent again the same way.
 ATOMIC_ERROR = "ATOMIC_ERROR"
+CONFLICTS = frozenset({"CONFLICT", "SERVER_RECORD_CHANGED"})
 NOT_ACKNOWLEDGED = "NOT_ACKNOWLEDGED"  # ours: the answer has no record for this write
+UNAVAILABLE = "UNAVAILABLE"  # ours: iCloud has no live photo by that name, so nothing was sent for it
 ALBUM_ADD_BATCH = 100  # photos per add_batch_to_album request; CloudKit takes at most 200 records
+ASSET_WRITE_BATCH = 100  # the same for update_assets
 BUSY_BACKOFF_S = (0.5, 1.0, 2.0)  # the waits between tries; the last try's failure stands
 
 _T = TypeVar("_T")
@@ -63,86 +66,124 @@ def _while_busy(write: Callable[[], _T], on_busy: Callable[[str], None]) -> _T:
     return write()
 
 
-def _lookup(client: Any, name: str, zone: CKZoneIDReq) -> Any:
-    """Look one record up. iCloud can answer 200 and mark the record itself busy: that raises
+def _lookup(client: Any, names: list[str], zone: CKZoneIDReq) -> Any:
+    """Look records up. iCloud can answer 200 and mark a record itself busy: that raises
     as busy, to be sent again like a busy 409."""
-    response = client.lookup(record_names=[name], zone_id=zone)
+    response = client.lookup(record_names=names, zone_id=zone)
     for record in response.records:
         code = getattr(record, "serverErrorCode", None)
         if code in RETRYABLE_RECORD_ERRORS:
             raise PhotosApiError(f"records/lookup: {code}",
-                                 payload={"records": [{"recordName": name, "serverErrorCode": code}]})
+                                 payload={"records": [{"recordName": getattr(record, "recordName", None),
+                                                       "serverErrorCode": code}]})
     return response
 
 
-def _record(client: Any, asset_id: str, zone: CKZoneIDReq, *, allow_deleted: bool = False) -> Any:
-    response = _lookup(client, asset_id, zone)
-    for record in response.records:
-        if (getattr(record, "recordName", None) == asset_id
-                and getattr(record, "recordType", None) == "CPLAsset"):
-            if not allow_deleted and (record_field_value(record, "isDeleted") or record_field_value(record, "isExpunged")):
-                raise ValueError("Cannot modify a deleted asset")
-            if not record.recordChangeTag:
-                raise ValueError("Asset has no CloudKit change tag")
-            return record
-    raise ValueError("Asset is unavailable in its iCloud library")
+def _photos(client: Any, asset_ids: list[str], zone: CKZoneIDReq, *, allow_deleted: bool = False) -> dict[str, Any]:
+    """The photos' records as iCloud has them now, by name; without those it can't change."""
+    response = _while_busy(lambda: _lookup(client, asset_ids, zone), _ignore)
+    return {record.recordName: record for record in response.records
+            if getattr(record, "recordName", None) in asset_ids
+            and getattr(record, "recordType", None) == "CPLAsset" and record.recordChangeTag
+            and (allow_deleted or not (record_field_value(record, "isDeleted")
+                                       or record_field_value(record, "isExpunged")))}
 
 
 def _conflict(payload: Any) -> bool:
     if not isinstance(payload, dict):
         return False
-    if payload.get("serverErrorCode") in ("CONFLICT", "SERVER_RECORD_CHANGED"):
+    if payload.get("serverErrorCode") in CONFLICTS:
         return True
     return any(_conflict(record) for record in payload.get("records", []))
 
 
-def _update_int_field(library: Any, asset_id: str, field_name: str, expected_value: int,
-                      *, authorize: Callable[[], bool] = lambda: True) -> None:
-    """Look up a fresh CPLAsset and update a single INT64 field in its actual library zone.
+def _send_updates(library: Any, tags: dict[str, str], field_name: str, value: int) -> dict[str, tuple[str, Any]]:
+    """One request setting one INT64 field of each photo in ``tags`` (record name -> change tag).
 
-    Each request CloudKit turns down as busy is sent again on its own: a read after an
-    accepted write must not start the write over (it may have deleted the record)."""
-    zone = CKZoneIDReq(**library.zone_id)
-    client = library._client
-    for attempt in range(2):
-        record = _while_busy(lambda: _record(client, asset_id, zone), _ignore)
-        operation = CKModifyOperation(
-            operationType="update",
-            record=CKWriteRecord(
-                recordName=asset_id,
-                recordType="CPLAsset",
-                recordChangeTag=record.recordChangeTag,
-                zoneID=CKZoneID(**library.zone_id),
-                fields={field_name: {"type": "INT64", "value": expected_value}},
-            ),
-        )
-
-        def write(operation: CKModifyOperation = operation) -> Any:
-            if not authorize():
-                raise ValueError("iCloud writes unavailable")
-            return client.modify(operations=[operation], zone_id=zone, atomic=True)
-        try:
-            response = _while_busy(write, _ignore)
-            # Typed clients raise PhotosApiError for per-record errors. Also reject a
-            # malformed/empty response rather than assuming the write reached iCloud.
-            records = [r for r in response.records
-                       if getattr(r, "recordName", None) == asset_id
-                       and getattr(r, "recordType", None) == "CPLAsset"]
-            if not records:
-                raise ValueError(f"iCloud did not acknowledge the {field_name} change")
-            confirmed = record_field_value(records[0], field_name)
-            if confirmed is None:
-                confirmed = record_field_value(
-                    _while_busy(lambda: _record(client, asset_id, zone, allow_deleted=(field_name == "isDeleted")),
-                                _ignore),
-                    field_name,
-                )
-            if confirmed != expected_value:
-                raise ValueError(f"iCloud did not confirm the {field_name} state")
-            return
-        except PhotosApiError as exc:
-            if attempt or not _conflict(exc.payload):
+    Returns iCloud's answer per photo: its error code or "", and the field as stored if the
+    answer says. Raises when iCloud gave no answer that settles anything.
+    """
+    operations = [CKModifyOperation(
+        operationType="update",
+        record=CKWriteRecord(
+            recordName=asset_id,
+            recordType="CPLAsset",
+            recordChangeTag=tag,
+            zoneID=CKZoneID(**library.zone_id),
+            fields={field_name: {"type": "INT64", "value": value}},
+        ),
+    ) for asset_id, tag in tags.items()]
+    whole = NOT_ACKNOWLEDGED  # what holds for a photo the answer leaves out
+    try:
+        # Several aren't atomic: one photo iCloud turns down doesn't stop the others.
+        response = library._client.modify(operations=operations, zone_id=CKZoneIDReq(**library.zone_id),
+                                          atomic=len(operations) == 1)
+        answers = {str(getattr(r, "recordName", None)): ("", record_field_value(r, field_name))
+                   for r in response.records if getattr(r, "recordType", None) == "CPLAsset"}
+    except PhotosApiError as exc:
+        # pyicloud raises if any record failed; the payload still has every record's answer.
+        payload = exc.payload if isinstance(exc.payload, dict) else {}
+        answers = {str(r.get("recordName")): (str(r.get("serverErrorCode") or ""),
+                                              ((r.get("fields") or {}).get(field_name) or {}).get("value"))
+                   for r in payload.get("records") or [] if isinstance(r, dict)}
+        if not answers:  # turned down as one, before any record was looked at
+            whole = busy_code(exc) or ("CONFLICT" if _conflict(payload) else "")
+            if not whole:
                 raise
+    return {asset_id: answers.get(asset_id, (whole, None)) for asset_id in tags}
+
+
+def update_assets(library: Any, asset_ids: list[str], field_name: str, value: int, *,
+                  on_done: Callable[[list[str]], None], authorize: Callable[[], bool] = lambda: True) -> dict[str, str]:
+    """Set one INT64 field, and nothing else, of up to ``ASSET_WRITE_BATCH`` photos of a library.
+
+    Returns the code of each photo that isn't confirmed: ``UNAVAILABLE`` for one iCloud has no
+    live record of, ``NOT_ACKNOWLEDGED`` for one an answer left out or didn't confirm, which
+    iCloud may have taken, else iCloud's refusal. ``on_done`` hears the confirmed photos after
+    every request: what is known survives a later one that raises.
+
+    Each write carries the change tag of a lookup made just before. A photo that changed in
+    between is looked up and sent once more; one turned down as busy is sent again. Any other
+    failure of a whole request raises and is never sent again: iCloud may have taken it.
+    """
+    client = library._client
+    zone = CKZoneIDReq(**library.zone_id)
+    failed: dict[str, str] = {}
+    tags: dict[str, str] = {}  # the photos still to send
+    look_up = list(asset_ids)
+    conflicted: set[str] = set()
+    delays = iter(BUSY_BACKOFF_S)
+    while True:
+        if look_up:
+            found = _photos(client, look_up, zone)
+            for gone in [i for i in look_up if i not in found]:
+                failed[gone] = UNAVAILABLE
+                tags.pop(gone, None)  # looked up again after a conflict: not sent with its old tag
+            tags.update({i: record.recordChangeTag for i, record in found.items()})
+        if not tags:
+            return failed
+        if not authorize():
+            raise ValueError("iCloud writes unavailable")
+        answers = _send_updates(library, tags, field_name, value)
+        busy = [i for i, (code, _) in answers.items() if code in RETRYABLE_RECORD_ERRORS or code == ATOMIC_ERROR]
+        delay = next(delays, None) if busy else None
+        look_up = [i for i, (code, _) in answers.items() if code in CONFLICTS and i not in conflicted]
+        conflicted.update(look_up)
+        again = {i for i in busy if delay is not None} | set(look_up)
+        tags = {i: tag for i, tag in tags.items() if i in again}
+        failed.update({i: code for i, (code, _) in answers.items() if code and i not in again})
+        stored = {i: saved for i, (code, saved) in answers.items() if not code}
+        if confirmed := [i for i, saved in stored.items() if saved == value]:
+            on_done(confirmed)
+        if unsaid := [i for i, saved in stored.items() if saved is None]:
+            # Accepted, but the answer leaves the field out. Only read again, never sent again.
+            now = _photos(client, unsaid, zone, allow_deleted=field_name == "isDeleted")
+            stored.update({i: record_field_value(record, field_name) for i, record in now.items()})
+            if confirmed := [i for i in unsaid if stored[i] == value]:
+                on_done(confirmed)
+        failed.update({i: NOT_ACKNOWLEDGED for i, saved in stored.items() if saved != value})
+        if delay is not None:
+            time.sleep(delay)
 
 
 def album_title_ok(title: Any) -> bool:
@@ -200,7 +241,7 @@ def create_album(library: Any, title: str, *, authorize: Callable[[], bool] = la
                   and getattr(r, "recordType", None) == "CPLAlbum"), None)
     gaps = _album_ack_gaps(reply, title) if reply is not None else ["recordName"]
     if gaps:
-        found = _while_busy(lambda: _lookup(library._client, album_id, zone), _ignore)
+        found = _while_busy(lambda: _lookup(library._client, [album_id], zone), _ignore)
         stored = next((r for r in found.records if getattr(r, "recordName", None) == album_id
                        and getattr(r, "recordType", None) == "CPLAlbum"), None)
         if (stored is None or decode_encrypted_text(stored, "albumNameEnc") != title
@@ -291,7 +332,7 @@ def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_
         added, again = [], {}
         for name, asset_id in pending.items():
             code = answers.get(name, whole or NOT_ACKNOWLEDGED)
-            if code in ("", "CONFLICT", "SERVER_RECORD_CHANGED"):  # a conflict: it was in the album
+            if not code or code in CONFLICTS:  # a conflict: it was in the album
                 added.append(asset_id)
             elif delay is not None and (code in RETRYABLE_RECORD_ERRORS or code == ATOMIC_ERROR):
                 again[name] = asset_id
@@ -306,15 +347,3 @@ def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_
         on_busy(busy)
         time.sleep(delay)
     return refused
-
-
-def set_favorite(library: Any, asset_id: str, favorite: bool,
-                 *, authorize: Callable[[], bool] = lambda: True) -> None:
-    """Look up a fresh CPLAsset and change only isFavorite in its actual library zone."""
-    _update_int_field(library, asset_id, "isFavorite", int(favorite), authorize=authorize)
-
-
-def delete_asset(library: Any, asset_id: str,
-                 *, authorize: Callable[[], bool] = lambda: True) -> None:
-    """Look up a fresh CPLAsset and set only isDeleted=1 (Recently Deleted, never expunged)."""
-    _update_int_field(library, asset_id, "isDeleted", 1, authorize=authorize)

@@ -219,6 +219,31 @@ bool placeFile(const QString &src, const QString &dest, QString *error) {
     return false;
 }
 
+QList<QUrl> stageFiles(const QVector<Source> &sources, const QString &dir, QString *error,
+                       const std::function<bool()> &stop) {
+    QList<QUrl> urls;
+    QSet<QString> claimed;
+    bool madeDir = false;
+    for (const Source &src : sources) {
+        if (stop())
+            break; // the copies would only be thrown away
+        if (src.path.isEmpty() || !QFileInfo::exists(src.path)) {
+            if (error->isEmpty())
+                *error = QStringLiteral("%1 is missing").arg(src.fileName);
+            continue;
+        }
+        if (!madeDir)
+            madeDir = QDir().mkpath(dir);
+        const QString dest = QDir(dir).filePath(uniqueName(nameMatchingContent(src.fileName, src.path), claimed));
+        QString err;
+        if (placeFile(src.path, dest, &err))
+            urls.push_back(QUrl::fromLocalFile(dest));
+        else if (error->isEmpty())
+            *error = err;
+    }
+    return urls;
+}
+
 int pruneStaging(const QString &root, qint64 maxAgeSecs) {
     const QDir dir(root);
     if (!dir.exists())

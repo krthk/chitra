@@ -532,7 +532,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                     self.out.seek(0)
                     self.out.truncate()
                     with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
-                        self.srv.handle_command({"cmd": cmd, "id": 4, "asset_id": "A1", "source_id": "icloud",
+                        self.srv.handle_command({"cmd": cmd, "id": 4, "asset_ids": ["A1"], "source_id": "icloud",
                                                  "favorite": True})
                         result = self.wait_for(event)
                     self.assertEqual(result["ok"], taken, result)
@@ -553,7 +553,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.hosts.asset_reply_omits_fields = True
         self.hosts.after_asset_change = lambda: self.hosts.lookup_errors.append("THROTTLED")
         with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
-            self.srv.handle_command({"cmd": "delete_asset", "id": 5, "asset_id": "A1", "source_id": "icloud"})
+            self.srv.handle_command({"cmd": "delete_asset", "id": 5, "asset_ids": ["A1"], "source_id": "icloud"})
             result = self.wait_for("delete_result")
         self.assertTrue(result["ok"], result)
         self.assertEqual([ep for _, ep, _ in self.hosts.requests],
@@ -584,9 +584,10 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 self.srv._auth_ready.set()
                 self.out.seek(0)
                 self.out.truncate()
-                self.srv.handle_command({"cmd": "set_favorite", "id": 4, "asset_id": "A1", "source_id": "icloud",
+                self.srv.handle_command({"cmd": "set_favorite", "id": 4, "asset_ids": ["A1"], "source_id": "icloud",
                                          "favorite": True})
                 self.assertFalse(self.wait_for("favorite_result")["ok"])
+                self.srv._asset_write_thread.join(10)  # the session ends after the answer
                 self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
                 self.assertEqual(self.hosts.modify_answers, [])  # sent once: never retried
 

@@ -10752,7 +10752,7 @@ private slots:
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 15);
+            QCOMPARE(sent.first().value("protocol").toInt(), 16);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -10774,7 +10774,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 15);
+            QCOMPARE(sent.first().value("protocol").toInt(), 16);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -11157,7 +11157,7 @@ private slots:
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(backend.totalCount(), 30);
-            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 15);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 16);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
             QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library
@@ -17656,6 +17656,187 @@ private slots:
         QVERIFY(!backend.viewerMediaLoading());
         QCOMPARE(backend.viewerMediaError(), video);
         backend.closeViewer();
+    }
+
+    // #501: a copy of several photos waits for the missing ones and puts files on the clipboard, apart
+    // from the cache. What can't be fetched is left out and said in one line.
+    void copyOfASelectionHandsOutFiles() {
+        DownloadHarness h;
+        QVERIFY(h.init("authenticated"));
+        chitra::Backend &backend = *h.backend;
+        const auto copied = [] {
+            const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
+            QStringList files;
+            for (const QUrl &url : mime ? mime->urls() : QList<QUrl>())
+                files << url.toLocalFile();
+            return files;
+        };
+        QGuiApplication::clipboard()->clear();
+        backend.selectAll();
+        QCOMPARE(backend.selectedCount(), 3);
+        backend.copyAssetToClipboard();
+        QCOMPARE(backend.noticeMessage(), QString("Downloading 2 photos…"));
+        QTRY_VERIFY(h.fetches().contains("original lib-photo") && h.fetches().contains("video lib-video"));
+        // All together, once they are here: not after the first one.
+        QSignalSpy thumb(&backend, &chitra::Backend::assetThumbReady);
+        QVERIFY(h.sidecar("ready icloud lib-photo original"));
+        QVERIFY(h.sidecar("ready icloud lib-photo thumb"));
+        QTRY_VERIFY(!thumb.isEmpty()); // the original came before it
+        QTest::qWait(100);
+        QVERIFY(copied().isEmpty());
+        QVERIFY(h.sidecar("ready icloud lib-video video"));
+        QTRY_COMPARE(copied().size(), 3);
+        QCOMPARE(backend.noticeMessage(), QString("Copied 3 photos"));
+        QStringList names;
+        for (const QString &file : copied())
+            names << QFileInfo(file).completeBaseName();
+        QCOMPARE(names, QStringList({"CACHED", "PHOTO", "CLIP"}));
+
+        // The pasting app may edit what it was handed.
+        const QByteArray pixel = readFile(h.dir.filePath("pixel.png"));
+        for (const QString &file : copied()) {
+            QCOMPARE(readFile(file), pixel);
+            QVERIFY(write(file, "edited"));
+        }
+        QCOMPARE(readFile(h.dir.filePath("cache/original/dd/ee/lib-photo.png")), pixel);
+        QCOMPARE(readFile(h.dir.filePath("cache/video/dd/ee/lib-video.png")), pixel);
+
+        // Signed out with nothing but the cached one here: that one goes, and one line says the rest didn't.
+        DownloadHarness offline;
+        QVERIFY(offline.init("needs_login"));
+        QGuiApplication::clipboard()->clear();
+        offline.backend->selectAll();
+        offline.backend->copyAssetToClipboard();
+        QTRY_COMPARE(copied().size(), 1);
+        QCOMPARE(QFileInfo(copied().first()).completeBaseName(), QString("CACHED"));
+        QCOMPARE(offline.backend->errorMessage(), QString("Couldn't copy 2 photos"));
+    }
+
+    // #501: Favorite and Delete of a selection change what iCloud confirmed for each photo, leave out
+    // what it can't change, and take at most 500. (No catalog is loaded here, hence "1 photos".)
+    void selectionFavoriteAndDeleteFollowEachPhotosAnswer() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")) && QDir().mkpath(dir.filePath("cache")));
+        const auto seed = [&](const QString &source, int from, int to) {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            if (!db.open() || !db.upsertSource({source, source, source, "{}", 0, 0}))
+                return false;
+            QVector<chitra::LightAsset> assets;
+            for (int i = from; i < to; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = source;
+                a.assetId = QString("p%1").arg(i);
+                a.filename = a.assetId + ".HEIC";
+                a.captureEpochMs = 1760000010000LL - i * 1000;
+                a.localDay = 20251009;
+                if (i == 1)
+                    a.flags |= chitra::FlagFavorite;
+                assets.push_back(a);
+            }
+            return fixtures::seedAssets(db, source, assets);
+        };
+        QVERIFY(seed("icloud", 0, 503));
+        QVERIFY(seed("upload", -1, 0)); // the newest: a file still on its way to iCloud
+        const QString script = dir.filePath("favorite.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto mode = [&](const char *value) { return write(dir.filePath("favorite.mode"), value); };
+        const auto sent = [&] {
+            QList<QStringList> ids;
+            for (const QByteArray &line : readFile(dir.filePath("favorite.commands")).split('\n')) {
+                if (!line.isEmpty())
+                    ids << QJsonDocument::fromJson(line).object().value("asset_ids").toVariant().toStringList();
+            }
+            return ids;
+        };
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_VERIFY(backend.canFavorite() && backend.canDelete());
+        QTRY_COMPARE(backend.totalCount(), 504);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        const auto index = [&](const QString &id) { return model->indexForKey("icloud|" + id); };
+        const auto hearts = [&] {
+            QStringList on;
+            for (int i = 0; i < 8; ++i) {
+                if (model->assetAt(index(QString("p%1").arg(i))).value("isFavorite").toBool())
+                    on << QString("p%1").arg(i);
+            }
+            return on;
+        };
+
+        // More than 500: known from the count alone, so nothing is worked out or sent.
+        backend.selectAll();
+        for (const QVariantMap &target : {backend.favoriteTarget(), backend.deleteTarget()}) {
+            QVERIFY(target.value("available").toBool() && target.value("tooMany").toBool());
+            QVERIFY(!target.value("enabled").toBool());
+            QCOMPARE(target.value("limit").toInt(), 500);
+        }
+        backend.toggleFavorite();
+        QCOMPARE(backend.deletableIds(), QStringList());
+        // Nor does a copy start hundreds of downloads.
+        backend.copyAssetToClipboard();
+        QCOMPARE(backend.noticeMessage(), QString("Too many photos to download for copying. Use Export."));
+        backend.clearSelection();
+
+        // Mixed: the ones that aren't favorites are sent, and shown at once.
+        for (int i = 0; i < 4; ++i)
+            backend.toggleSelected(index(QString("p%1").arg(i)));
+        QVERIFY(!backend.favoriteTarget().value("isFavorite").toBool());
+        QCOMPARE(backend.favoriteTarget().value("count").toInt(), 4);
+        QVERIFY(mode("partial:p2"));
+        backend.toggleFavorite();
+        QCOMPARE(hearts(), QStringList({"p0", "p1", "p2", "p3"}));
+        QVERIFY(backend.favoriteTarget().value("isFavorite").toBool());
+        QTRY_VERIFY(!sent().isEmpty() && sent().first() == QStringList({"p0", "p2", "p3"}));
+        QTRY_COMPARE(backend.errorMessage(), QString("Couldn't favorite 1 photos"));
+        QCOMPARE(hearts(), QStringList({"p0", "p1", "p3"}));
+        QTRY_VERIFY(backend.favoriteTarget().value("enabled").toBool());
+        QCOMPARE(hearts(), QStringList({"p0", "p1", "p3"})); // from the catalog now
+        QVERIFY(!backend.favoriteTarget().value("isFavorite").toBool());
+
+        // All of them are: off again, for all.
+        backend.toggleSelected(index("p2"));
+        QVERIFY(backend.favoriteTarget().value("isFavorite").toBool());
+        QVERIFY(mode("success"));
+        backend.toggleFavorite();
+        QCOMPARE(hearts(), QStringList());
+        QTRY_VERIFY(backend.favoriteTarget().value("enabled").toBool());
+        QCOMPARE(sent().last(), QStringList({"p0", "p1", "p3"}));
+        QCOMPARE(hearts(), QStringList());
+        QCOMPARE(backend.selectedCount(), 3);
+
+        // Delete: the refused photo stays, selected; the focus goes to the next photo left.
+        QVERIFY(mode("partial:p3"));
+        backend.setFocusedIndex(index("p1"));
+        backend.deleteAssets(backend.deletableIds());
+        QTRY_COMPARE(backend.errorMessage(), QString("Couldn't delete 1 photos"));
+        QTRY_COMPARE(backend.totalCount(), 502);
+        QCOMPARE(index("p0"), -1);
+        QCOMPARE(index("p1"), -1);
+        QCOMPARE(backend.selectedCount(), 1);
+        QVERIFY(backend.isSelected(index("p3")));
+        QCOMPARE(model->compositeKeyAt(backend.focusedIndex()), QString("icloud|p2"));
+
+        // Of a mixed selection the file still uploading is left out, in one line; with the last
+        // photos gone the focus falls back to the one before them.
+        QVERIFY(mode("success"));
+        backend.clearSelection();
+        const int upload = model->indexForKey("upload|p-1");
+        backend.toggleSelected(upload);
+        QVERIFY(!backend.favoriteTarget().value("enabled").toBool());
+        QCOMPARE(backend.deletableIds(), QStringList());
+        backend.toggleSelected(index("p501"));
+        backend.toggleSelected(index("p502"));
+        backend.setFocusedIndex(index("p502"));
+        QCOMPARE(backend.deletableIds(), QStringList({"p501", "p502"}));
+        backend.deleteAssets(backend.deletableIds());
+        QTRY_COMPARE(backend.totalCount(), 500);
+        QCOMPARE(backend.noticeMessage(), QString("Skipped 1 photos that can't be changed"));
+        QCOMPARE(backend.selectedCount(), 0);
+        QCOMPARE(model->compositeKeyAt(backend.focusedIndex()), QString("icloud|p500"));
     }
 
     // #161: signed out, the sidecar holds downloads until the next sign-in. A drag, a copy or

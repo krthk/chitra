@@ -258,6 +258,8 @@ void Backend::initialize(bool autoStartICloud) {
     // Internal state: what the last thumbnail pass kept, for Diagnostics across restarts.
     m_thumbKeptSinceDay = settings.value(QStringLiteral("cache/thumbnails_kept_since_day"), 0).toInt();
 
+    connect(this, &Backend::selectionChanged, this, &Backend::favoriteChanged);
+    connect(this, &Backend::selectionChanged, this, &Backend::deleteChanged);
     connect(this, &Backend::focusChanged, this, &Backend::favoriteChanged);
     connect(this, &Backend::viewerChanged, this, &Backend::favoriteChanged);
     connect(this, &Backend::capabilitiesChanged, this, &Backend::favoriteChanged);
@@ -495,36 +497,75 @@ void Backend::initialize(bool autoStartICloud) {
                 }
                 emit viewerMediaChanged();
             });
-    connect(m_icloudSource.get(), &ICloudSource::favoriteFinished, this, [this](bool ok) {
-        if (!m_favoriteAsset.isValid())
+    connect(m_icloudSource.get(), &ICloudSource::favoriteFinished, this, [this](const QStringList &done) {
+        if (m_favoriteAssets.isEmpty())
             return;
-        if (ok) {
-            // A map/detached viewer keeps its own small asset list.
-            for (LightAsset &asset : m_mapViewerAssets) {
-                if (asset.compositeKey() == m_favoriteAsset.key) {
-                    if (m_favoriteValue) asset.flags |= FlagFavorite;
-                    else asset.flags &= ~FlagFavorite;
-                }
-            }
-            m_favoriteAcknowledged = true;
-        } else {
-            clearFavoriteWrite();
-            setError(tr("Could not update favorite in iCloud. Try again."));
+        const int asked = int(m_favoriteAssets.size());
+        QHash<QString, AssetLocator> stored;
+        for (const QString &id : done) {
+            const QString key = QStringLiteral("icloud|") + id;
+            stored.insert(key, m_favoriteAssets.value(key));
         }
+        // A map/detached viewer keeps its own small asset list.
+        for (LightAsset &asset : m_mapViewerAssets) {
+            if (stored.contains(asset.compositeKey())) {
+                if (m_favoriteValue) asset.flags |= FlagFavorite;
+                else asset.flags &= ~FlagFavorite;
+            }
+        }
+        // They leave this view with the next read.
+        if (m_activeView == QLatin1String("favorites") && !m_favoriteValue)
+            deselect(stored.keys());
+        const int failed = asked - int(stored.size());
+        if (failed > 0) {
+            // Those iCloud didn't confirm go back at once.
+            m_favoriteAssets = stored;
+            favoriteWriteChanged();
+            setError(asked == 1 ? tr("Could not update favorite in iCloud. Try again.")
+                     : m_favoriteValue ? tr("Couldn't favorite %Ln photos", "", failed)
+                                       : tr("Couldn't unfavorite %Ln photos", "", failed));
+        } else if (m_writeSkipped > 0) {
+            setNotice(tr("Skipped %Ln photos that can't be changed", "", m_writeSkipped));
+        }
+        m_favoriteAcknowledged = !stored.isEmpty();
         // Favorite updates keep their SQLite rowid: a delta read cannot see them.
         reloadCatalog(ReloadKind::Verify);
     });
-    connect(m_icloudSource.get(), &ICloudSource::deleteFinished, this, [this](bool ok) {
-        if (m_deleteKey.isEmpty())
+    connect(m_icloudSource.get(), &ICloudSource::deleteFinished, this, [this](const QStringList &done) {
+        if (m_deleteKeys.isEmpty())
             return;
-        const QString deletedKey = m_deleteKey;
+        const int asked = int(m_deleteKeys.size());
         const bool wasVideo = m_deleteIsVideo;
-        m_deleteKey.clear();
+        m_deleteKeys.clear();
         m_deleteIsVideo = false;
         emit deleteChanged();
         emit favoriteChanged();
-        if (ok) {
-            m_nav.pruneAsset(deletedKey);
+        QSet<QString> deleted;
+        for (const QString &id : done)
+            deleted.insert(QStringLiteral("icloud|") + id);
+        const int failed = asked - int(deleted.size());
+        if (!deleted.isEmpty()) {
+            // The selection was what to delete: nothing of it is left to act on, unless some failed or
+            // the user selected others meanwhile.
+            if (m_selectAll || (failed == 0 && m_selectionRevision == m_deleteSelection))
+                clearSelection();
+            else
+                deselect(deleted.values());
+            // Focus moves to the next photo that stays, else the one before. (For one photo the
+            // reload does that.)
+            if (deleted.size() > 1 && deleted.contains(m_focused.key)) {
+                int next = m_focusedIndex;
+                while (m_rowModel.isLoaded(next) && deleted.contains(m_rowModel.compositeKeyAt(next)))
+                    ++next;
+                if (!m_rowModel.isLoaded(next)) {
+                    next = m_focusedIndex;
+                    while (next > 0 && deleted.contains(m_rowModel.compositeKeyAt(next)))
+                        --next;
+                }
+                setFocusedIndex(next);
+            }
+            for (const QString &key : std::as_const(deleted))
+                m_nav.pruneAsset(key);
             emit navigationChanged();
             if (!m_mapViewerAssets.isEmpty()) {
                 const QString currentKey = m_viewerOpen && m_viewerIndex >= 0 && m_viewerIndex < m_mapViewerAssets.size()
@@ -532,7 +573,7 @@ void Backend::initialize(bool autoStartICloud) {
                     : QString();
                 bool removedAny = false;
                 for (int i = m_mapViewerAssets.size() - 1; i >= 0; --i) {
-                    if (m_mapViewerAssets.at(i).compositeKey() == deletedKey) {
+                    if (deleted.contains(m_mapViewerAssets.at(i).compositeKey())) {
                         m_mapViewerAssets.removeAt(i);
                         removedAny = true;
                     }
@@ -542,7 +583,7 @@ void Backend::initialize(bool autoStartICloud) {
                         closeViewer();
                     } else {
                         int nextIndex = -1;
-                        if (!currentKey.isEmpty() && currentKey != deletedKey) {
+                        if (!currentKey.isEmpty() && !deleted.contains(currentKey)) {
                             for (int i = 0; i < m_mapViewerAssets.size(); ++i) {
                                 if (m_mapViewerAssets.at(i).compositeKey() == currentKey) {
                                     nextIndex = i;
@@ -567,17 +608,24 @@ void Backend::initialize(bool autoStartICloud) {
                 }
             }
             if (m_mapController) {
-                m_mapController->pruneDrawerAsset(deletedKey);
+                for (const QString &key : std::as_const(deleted))
+                    m_mapController->pruneDrawerAsset(key);
                 if (m_activeView == QLatin1String("map"))
                     m_mapController->loadFromCatalog(false, m_library);
             }
-            setNotice(wasVideo ? tr("Moved video to Recently Deleted") : tr("Moved photo to Recently Deleted"));
             if (m_loader)
                 m_loader->startAlbumsRead(m_library);
-        } else {
-            setError(wasVideo ? tr("Could not delete video from iCloud. Try again.")
-                              : tr("Could not delete photo from iCloud. Try again."));
         }
+        if (failed > 0)
+            setError(asked > 1  ? tr("Couldn't delete %Ln photos", "", failed)
+                     : wasVideo ? tr("Could not delete video from iCloud. Try again.")
+                                : tr("Could not delete photo from iCloud. Try again."));
+        else if (m_writeSkipped > 0)
+            setNotice(tr("Skipped %Ln photos that can't be changed", "", m_writeSkipped));
+        else
+            setNotice(asked > 1  ? tr("%Ln photos deleted", "", asked)
+                      : wasVideo ? tr("Moved video to Recently Deleted")
+                                 : tr("Moved photo to Recently Deleted"));
         reloadCatalog(ReloadKind::Verify);
     });
     connect(m_icloudSource.get(), &ICloudSource::capabilitiesChanged, this, &Backend::capabilitiesChanged);
@@ -773,18 +821,11 @@ void Backend::attachSource(ICloudSource *source) {
                 if (tier == CacheTier::Thumb && !deliveredToWaiter)
                     emit assetThumbReady(key);
 
-                if (tier == m_waitingClipboardSource.fetchTier && m_waitingClipboardKey == key) {
+                if (tier == CacheTier::Display && m_waitingClipboardKey == key) {
                     m_waitingClipboardKey.clear();
-                    if (tier == CacheTier::Video) {
-                        dragout::Source src = m_waitingClipboardSource;
-                        src.path = localPath;
-                        src.fileName = QFileInfo(src.fileName).completeBaseName() + QLatin1Char('.')
-                            + QFileInfo(localPath).suffix();
-                        startAsyncClipboardFileCopy(src);
-                    } else {
-                        startAsyncClipboardCopy(localPath);
-                    }
+                    startAsyncClipboardCopy(localPath);
                 }
+                onClipboardFile(key, tier, localPath, {});
 
                 if (tier == CacheTier::Original && m_openWith.waitingKey == key) {
                     m_openWith.waitingKey.clear();
@@ -965,12 +1006,11 @@ void Backend::onAssetFailed(const QString &sourceId, const QString &assetId, Cac
                        .arg(key, cacheTierName(tier),
                             reason.isEmpty() ? QStringLiteral("unknown error") : reason));
 
-    if (tier == m_waitingClipboardSource.fetchTier && m_waitingClipboardKey == key) {
+    if (tier == CacheTier::Display && m_waitingClipboardKey == key) {
         m_waitingClipboardKey.clear();
-        setError(!reason.isEmpty() ? reason
-                 : tier == CacheTier::Video ? tr("Download failed.")
-                                            : tr("Could not decode image for clipboard."));
+        setError(!reason.isEmpty() ? reason : tr("Could not decode image for clipboard."));
     }
+    onClipboardFile(key, tier, {}, reason.isEmpty() ? tr("Download failed.") : reason);
     if (tier == CacheTier::Original) {
         for (const WaitingExport &item : takeWaitingExports(key))
             finishExportFiles(item.run, {item.destPath}, 1, reason.isEmpty() ? tr("Download failed.") : reason);
@@ -1029,6 +1069,7 @@ void Backend::failPendingTransfersForSource(const QString &sourceId) {
         m_waitingClipboardKey.clear();
         setError(tr("Sync stopped before clipboard copy completed."));
     }
+    failClipboardFiles(prefix, tr("Sync stopped before clipboard copy completed."));
 
     if (m_dragOut.active) {
         for (auto it = m_dragOut.pending.cbegin(); it != m_dragOut.pending.cend(); ++it) {
@@ -1105,7 +1146,10 @@ bool Backend::downloadCanArrive(CacheTier tier) const {
 bool Backend::transferWaitsFor(const QString &key, CacheTier tier) const {
     if (tier == CacheTier::Original && (m_waitingExportFiles.contains(key) || m_openWith.waitingKey == key))
         return true;
-    if (key == m_waitingClipboardKey && tier == m_waitingClipboardSource.fetchTier)
+    if (key == m_waitingClipboardKey && tier == CacheTier::Display)
+        return true;
+    if (const auto file = m_clipboardPending.constFind(key);
+        file != m_clipboardPending.cend() && m_clipboardFiles.at(file.value()).fetchTier == tier)
         return true;
     for (const WaitingDownload &waiting : m_waitingDownloads) {
         if (waiting.key == key && waiting.tier == tier)
@@ -1860,91 +1904,146 @@ QVariantMap Backend::viewerAsset() const {
     return m_rowModel.assetAt(m_viewerIndex);
 }
 
-QVariantMap Backend::favoriteTarget() const {
-    QVariantMap asset = m_viewerOpen ? viewerAsset() : m_rowModel.assetAt(m_focusedIndex);
-    const bool available = m_icloudWrites && canFavorite() && asset.value(QStringLiteral("sourceId")).toString() == QLatin1String("icloud")
-        && (m_viewerOpen || m_activeView != QLatin1String("map"))
-        && m_activeView != QLatin1String("deleted"); // read-only: iCloud refuses changes to a deleted record
+const Backend::SelectionWrite &Backend::selectionWrite() const {
+    if (m_selectionWrite.revision == m_selectionRevision)
+        return m_selectionWrite;
+    m_selectionWrite = {};
+    m_selectionWrite.revision = m_selectionRevision;
+    if (selectedCount() > kMaxAssetWrite) // known from the count: never walks a whole library
+        return m_selectionWrite;
+    for (int idx : selectedIndices()) {
+        const GridAsset &asset = m_rowModel.assetRef(idx);
+        if (asset.sourceId() != QLatin1String("icloud")) // Shared Albums, files still uploading
+            continue;
+        const AssetLocator locator = m_rowModel.locatorAt(idx);
+        m_selectionWrite.assets.push_back(locator);
+        if (!m_rowModel.favoriteValue(locator.key, asset.isFavorite()))
+            m_selectionWrite.notFavorite.push_back(locator);
+    }
+    return m_selectionWrite;
+}
+
+QVariantMap Backend::writeTarget(bool capable) const {
+    const bool ofSelection = !m_viewerOpen && selectedCount() > 0;
+    QVariantMap asset;
+    int count = 0;
+    bool here = m_activeView != QLatin1String("deleted"); // read-only: iCloud refuses changes to a deleted record
+    if (ofSelection) {
+        const SelectionWrite &photos = selectionWrite();
+        count = int(photos.assets.size());
+        if (count > 0) {
+            asset = m_rowModel.assetAt(m_rowModel.findAsset(photos.assets.first()));
+            asset.insert(QStringLiteral("isFavorite"), photos.notFavorite.isEmpty());
+        }
+        here = here && !(m_activeView == QLatin1String("album") && m_activeAlbumSourceId == QLatin1String("icloud_shared"));
+    } else {
+        asset = m_viewerOpen ? viewerAsset() : m_rowModel.assetAt(m_focusedIndex);
+        here = here && asset.value(QStringLiteral("sourceId")).toString() == QLatin1String("icloud")
+            && !asset.value(QStringLiteral("assetId")).toString().isEmpty();
+        count = here ? 1 : 0;
+    }
+    const bool available = m_icloudWrites && capable && here && (m_viewerOpen || m_activeView != QLatin1String("map"));
     asset.insert(QStringLiteral("available"), available);
-    asset.insert(QStringLiteral("enabled"), available && !m_favoriteAsset.isValid() && m_deleteKey.isEmpty());
-    asset.insert(QStringLiteral("pending"), m_favoriteAsset.isValid()
-        && asset.value(QStringLiteral("compositeKey")).toString() == m_favoriteAsset.key);
+    asset.insert(QStringLiteral("enabled"), available && count > 0 && m_favoriteAssets.isEmpty() && m_deleteKeys.isEmpty());
+    asset.insert(QStringLiteral("count"), count);
+    asset.insert(QStringLiteral("tooMany"), ofSelection && selectedCount() > kMaxAssetWrite);
+    asset.insert(QStringLiteral("limit"), kMaxAssetWrite);
     return asset;
 }
 
+QVariantMap Backend::favoriteTarget() const {
+    QVariantMap asset = writeTarget(canFavorite());
+    asset.insert(QStringLiteral("pending"), m_favoriteAssets.contains(asset.value(QStringLiteral("compositeKey")).toString()));
+    return asset;
+}
+
+namespace {
+QStringList assetIds(const QVector<AssetLocator> &assets) {
+    QStringList ids;
+    for (const AssetLocator &asset : assets)
+        ids << asset.key.section(QLatin1Char('|'), 1);
+    return ids;
+}
+} // namespace
+
 void Backend::toggleFavorite() {
-    const QVariantMap asset = favoriteTarget();
-    if (!asset.value(QStringLiteral("enabled")).toBool() || !m_icloudSource)
+    const QVariantMap target = favoriteTarget();
+    if (!target.value(QStringLiteral("enabled")).toBool() || !m_icloudSource)
         return;
-    // Use the existing locator to keep lookup logarithmic in a 300k-item library.
-    if (m_viewerOpen) m_favoriteAsset = m_viewer;
-    else m_favoriteAsset = m_focused;
-    m_favoriteValue = !asset.value(QStringLiteral("isFavorite")).toBool();
+    const bool favorite = !target.value(QStringLiteral("isFavorite")).toBool();
+    const bool ofSelection = !m_viewerOpen && selectedCount() > 0;
+    // Of a mixed selection, only those that aren't favorites yet.
+    const QVector<AssetLocator> assets = !ofSelection ? QVector<AssetLocator>{m_viewerOpen ? m_viewer : m_focused}
+                                         : favorite   ? selectionWrite().notFavorite
+                                                      : selectionWrite().assets;
+    if (!m_icloudSource->setFavorite(assetIds(assets), favorite))
+        return;
+    m_writeSkipped = ofSelection ? selectedCount() - int(selectionWrite().assets.size()) : 0;
+    for (const AssetLocator &asset : assets)
+        m_favoriteAssets.insert(asset.key, asset);
+    m_favoriteValue = favorite;
     m_favoriteAcknowledged = false;
-    if (!m_icloudSource->setFavorite(asset.value(QStringLiteral("assetId")).toString(), m_favoriteValue)) {
-        m_favoriteAsset = {};
-        return;
-    }
-    m_rowModel.setFavoriteOverride(m_favoriteAsset, m_favoriteValue);
+    favoriteWriteChanged();
+}
+
+// Shows m_favoriteAssets as m_favoriteValue, and every other photo as the catalog has it.
+void Backend::favoriteWriteChanged() {
+    const QList<QString> keys = m_favoriteAssets.keys();
+    m_rowModel.setFavoriteOverrides(QSet<QString>(keys.cbegin(), keys.cend()), m_favoriteValue);
+    m_selectionWrite.revision = -1;
     emit viewerChanged();
     emit favoriteChanged();
     emit deleteChanged();
 }
 
 void Backend::clearFavoriteWrite() {
-    m_rowModel.setFavoriteOverride(m_favoriteAsset, std::nullopt);
-    m_favoriteAsset = {};
+    m_favoriteAssets.clear();
     m_favoriteAcknowledged = false;
-    emit viewerChanged();
-    emit favoriteChanged();
-    emit deleteChanged();
+    favoriteWriteChanged();
 }
 
 void Backend::reconcileFavoriteWrite() {
-    if (!m_favoriteAsset.isValid() || !m_favoriteAcknowledged)
+    if (m_favoriteAssets.isEmpty() || !m_favoriteAcknowledged)
         return;
-    const int i = m_rowModel.findAsset(m_favoriteAsset);
-    if ((i >= 0 && m_rowModel.assetRef(i).isFavorite() == m_favoriteValue)
-        || (i < 0 && m_snapshotComplete))
-        clearFavoriteWrite();
+    for (const AssetLocator &asset : std::as_const(m_favoriteAssets)) {
+        const int i = m_rowModel.findAsset(asset, m_favoriteAssets.size() == 1);
+        if (i >= 0 ? m_rowModel.assetRef(i).isFavorite() != m_favoriteValue : !m_snapshotComplete)
+            return;
+    }
+    clearFavoriteWrite();
 }
 
 QVariantMap Backend::deleteTarget() const {
-    QVariantMap asset = m_viewerOpen ? viewerAsset() : m_rowModel.assetAt(m_focusedIndex);
-    const bool available = m_icloudWrites && canDelete()
-        && asset.value(QStringLiteral("sourceId")).toString() == QLatin1String("icloud")
-        && !asset.value(QStringLiteral("assetId")).toString().isEmpty()
-        && (m_viewerOpen || m_activeView != QLatin1String("map"))
-        && m_activeView != QLatin1String("deleted"); // read-only: iCloud refuses changes to a deleted record
-    asset.insert(QStringLiteral("available"), available);
-    asset.insert(QStringLiteral("enabled"), available && m_deleteKey.isEmpty() && !m_favoriteAsset.isValid());
-    asset.insert(QStringLiteral("pending"), !m_deleteKey.isEmpty()
-        && asset.value(QStringLiteral("compositeKey")).toString() == m_deleteKey);
+    QVariantMap asset = writeTarget(canDelete());
+    asset.insert(QStringLiteral("pending"), m_deleteKeys.contains(asset.value(QStringLiteral("compositeKey")).toString()));
     return asset;
 }
 
-void Backend::deleteAsset(const QString &sourceId, const QString &assetId) {
-    if (!m_icloudWrites || !canDelete() || !m_icloudSource
-        || sourceId != QLatin1String("icloud") || assetId.isEmpty()
-        || !m_deleteKey.isEmpty() || m_favoriteAsset.isValid())
+QStringList Backend::deletableIds() const {
+    const QVariantMap target = deleteTarget();
+    if (!target.value(QStringLiteral("enabled")).toBool())
+        return {};
+    if (!m_viewerOpen && selectedCount() > 0)
+        return assetIds(selectionWrite().assets);
+    return {target.value(QStringLiteral("assetId")).toString()};
+}
+
+void Backend::deleteAssets(const QStringList &assetIds) {
+    if (!m_icloudSource || !m_deleteKeys.isEmpty() || !m_favoriteAssets.isEmpty()
+        || !m_icloudSource->deleteAssets(assetIds))
         return;
-    const QString key = sourceId + QLatin1Char('|') + assetId;
-    bool isVideo = false;
-    const QVariantMap cur = m_viewerOpen ? viewerAsset() : m_rowModel.assetAt(m_focusedIndex);
-    if (cur.value(QStringLiteral("compositeKey")).toString() == key) {
-        isVideo = cur.value(QStringLiteral("isVideo")).toBool();
-    } else {
-        const int idx = m_rowModel.indexForKey(key);
-        if (idx >= 0)
-            isVideo = m_rowModel.assetRef(idx).isVideo();
+    for (const QString &id : assetIds)
+        m_deleteKeys.insert(QStringLiteral("icloud|") + id);
+    if (assetIds.size() == 1) {
+        const QString key = QStringLiteral("icloud|") + assetIds.first();
+        const QVariantMap cur = m_viewerOpen ? viewerAsset() : m_rowModel.assetAt(m_focusedIndex);
+        if (cur.value(QStringLiteral("compositeKey")).toString() == key)
+            m_deleteIsVideo = cur.value(QStringLiteral("isVideo")).toBool();
+        else if (const int idx = m_rowModel.indexForKey(key); idx >= 0)
+            m_deleteIsVideo = m_rowModel.assetRef(idx).isVideo();
     }
-    m_deleteKey = key;
-    m_deleteIsVideo = isVideo;
-    if (!m_icloudSource->deleteAsset(assetId)) {
-        m_deleteKey.clear();
-        m_deleteIsVideo = false;
-        return;
-    }
+    m_writeSkipped = m_viewerOpen ? 0 : qMax(0, selectedCount() - int(assetIds.size()));
+    m_deleteSelection = m_selectionRevision;
     emit deleteChanged();
     emit favoriteChanged();
 }
@@ -3288,8 +3387,9 @@ void Backend::failUnavailableDownloads() {
     failWaitingDownloads();
     if (!m_waitingClipboardKey.isEmpty()) {
         m_waitingClipboardKey.clear();
-        setError(unavailableDownloadReason(m_waitingClipboardSource.fetchTier));
+        setError(unavailableDownloadReason(CacheTier::Display));
     }
+    failClipboardFiles({}, unavailableDownloadReason(CacheTier::Video));
     if (!m_openWith.waitingKey.isEmpty())
         failOpenWith(tr("iCloud is offline or signed out."));
     if (m_dragOut.active && !m_dragOut.pending.isEmpty()) {
@@ -3824,6 +3924,18 @@ void Backend::clearSelection() {
     emit selectionChanged();
 }
 
+void Backend::deselect(const QStringList &keys) {
+    if (m_selectAll) // its keys are the photos taken out; those gone from the view leave by themselves
+        return;
+    const auto before = m_selectedKeys.size();
+    for (const QString &key : keys)
+        m_selectedKeys.remove(key);
+    if (m_selectedKeys.size() == before)
+        return;
+    ++m_selectionRevision;
+    emit selectionChanged();
+}
+
 bool Backend::isSelected(int flatIndex) const {
     if (!m_rowModel.isLoaded(flatIndex))
         return false;
@@ -4008,7 +4120,23 @@ std::optional<LightAsset> Backend::actionTarget(int flatIndex) const {
     return m_rowModel.assetDetail(idx);
 }
 
+namespace {
+// More missing photos than this make a drag or a copy wait too long; Export suits them better.
+constexpr int kMaxHandoutDownloads = 50;
+} // namespace
+
 void Backend::copyAssetToClipboard(int flatIndex) {
+    ++m_clipboardCopy; // a newer copy replaces one still downloading or being written
+    m_waitingClipboardKey.clear();
+    m_clipboardPending.clear();
+    if (flatIndex < 0 && !m_viewerOpen && selectedCount() > 0) {
+        const QList<int> indices = selectedIndices();
+        if (indices.size() > 1) {
+            copySelectionToClipboard(indices);
+            return;
+        }
+        flatIndex = indices.value(0, -1);
+    }
     const std::optional<LightAsset> maybeAsset = actionTarget(flatIndex);
     if (!maybeAsset)
         return;
@@ -4016,19 +4144,18 @@ void Backend::copyAssetToClipboard(int flatIndex) {
         return;
 
     const LightAsset &a = *maybeAsset;
-    m_waitingClipboardKey.clear(); // a newer copy replaces one still downloading
 
     // A video goes out as a file, like a drag: its display image is only the poster frame.
     if (a.isVideo()) {
-        const dragout::Source src = dragout::resolveSource(a, m_cache);
-        if (!src.path.isEmpty()) {
-            startAsyncClipboardFileCopy(src);
-            return;
+        m_clipboardFiles.clear();
+        m_clipboardIsVideo = true;
+        m_clipboardLeftOut = 0;
+        if (addClipboardFile(a)) {
+            downloadClipboardFiles({});
+        } else {
+            setNotice(tr("Downloading video for clipboard…"));
+            downloadClipboardFiles({a});
         }
-        m_waitingClipboardKey = a.compositeKey();
-        m_waitingClipboardSource = src;
-        setNotice(tr("Downloading video for clipboard…"));
-        requestAssetFromSource(a.sourceId, a.assetId, src.fetchTier, true);
         return;
     }
 
@@ -4041,7 +4168,6 @@ void Backend::copyAssetToClipboard(int flatIndex) {
 
     if (path.isEmpty()) {
         m_waitingClipboardKey = a.compositeKey();
-        m_waitingClipboardSource = {};
         setNotice(tr("Downloading photo for clipboard…"));
         requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
         return;
@@ -4075,46 +4201,124 @@ void Backend::startAsyncClipboardCopy(const QString &localPath) {
     });
 }
 
-void Backend::startAsyncClipboardFileCopy(const dragout::Source &src) {
+void Backend::copySelectionToClipboard(const QList<int> &indices) {
+    m_clipboardFiles.clear();
+    m_clipboardIsVideo = false;
+    m_clipboardLeftOut = 0;
+    QVector<LightAsset> missing;
+    for (int idx : indices) {
+        const LightAsset a = m_rowModel.assetDetail(idx);
+        if (a.sourceId == QLatin1String("upload")) // see dropUploadPlaceholders()
+            ++m_clipboardLeftOut;
+        else if (!addClipboardFile(a))
+            missing.push_back(a);
+        // As for a drag; looking up the rest of a large selection would stall the window.
+        if (missing.size() > kMaxHandoutDownloads) {
+            m_clipboardPending.clear();
+            setNotice(tr("Too many photos to download for copying. Use Export."));
+            return;
+        }
+    }
+    if (m_clipboardFiles.isEmpty()) {
+        setNotice(tr("Left out %Ln files still on their way to iCloud.", "", m_clipboardLeftOut));
+        return;
+    }
+    if (!missing.isEmpty())
+        setNotice(tr("Downloading %Ln photos…", "", int(missing.size())));
+    downloadClipboardFiles(missing);
+}
+
+// Whether the photo's file is here already.
+bool Backend::addClipboardFile(const LightAsset &asset) {
+    m_clipboardFiles.push_back(dragout::resolveSource(asset, m_cache));
+    if (!m_clipboardFiles.last().path.isEmpty())
+        return true;
+    m_clipboardPending.insert(asset.compositeKey(), int(m_clipboardFiles.size()) - 1);
+    return false;
+}
+
+void Backend::downloadClipboardFiles(const QVector<LightAsset> &missing) {
+    if (missing.isEmpty())
+        finishClipboardFiles({});
+    for (const LightAsset &a : missing) {
+        // One that can't arrive ends in onClipboardFile() before this returns.
+        if (const auto it = m_clipboardPending.constFind(a.compositeKey()); it != m_clipboardPending.cend())
+            requestAssetFromSource(a.sourceId, a.assetId, m_clipboardFiles.at(it.value()).fetchTier, true);
+    }
+}
+
+// A download ended: with a file, or without one and the reason.
+void Backend::onClipboardFile(const QString &key, CacheTier tier, const QString &localPath, const QString &reason) {
+    const auto it = m_clipboardPending.constFind(key);
+    if (it == m_clipboardPending.cend() || m_clipboardFiles.at(it.value()).fetchTier != tier)
+        return;
+    dragout::Source &src = m_clipboardFiles[it.value()];
+    src.path = localPath;
+    if (tier == CacheTier::Video && !localPath.isEmpty())
+        src.fileName = QFileInfo(src.fileName).completeBaseName() + QLatin1Char('.') + QFileInfo(localPath).suffix();
+    m_clipboardPending.erase(it);
+    if (m_clipboardPending.isEmpty())
+        finishClipboardFiles(reason);
+}
+
+// Nothing more arrives for the photos whose keys start with prefix.
+void Backend::failClipboardFiles(const QString &prefix, const QString &reason) {
+    const auto waiting = m_clipboardPending.size();
+    m_clipboardPending.removeIf([&prefix](const auto &it) { return it.key().startsWith(prefix); });
+    if (waiting > 0 && m_clipboardPending.isEmpty())
+        finishClipboardFiles(reason);
+}
+
+// Puts the files there are on the clipboard and says in one line how it went.
+void Backend::finishClipboardFiles(const QString &reason) {
+    const QVector<dragout::Source> sources = std::exchange(m_clipboardFiles, {});
+    const bool isVideo = m_clipboardIsVideo;
+    if (std::all_of(sources.cbegin(), sources.cend(), [](const dragout::Source &s) { return s.path.isEmpty(); })) {
+        setError(isVideo ? reason : tr("Couldn't copy %Ln photos", "", int(sources.size())));
+        return;
+    }
     // Kept apart from drag staging, which is swept by age and at startup: a paste can come much
     // later. Only the latest copy is kept.
     const QString root = QDir(m_cache.cacheRoot()).filePath(QStringLiteral("clipboard"));
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);
     const std::atomic<int> *removals = &m_libraryRemovals; // ~Backend waits for m_ioPool
-    m_ioPool.start([self, src, root, locker, removals, before = removals->load()] {
-        QString path = src.path;
+    const std::atomic<int> *newest = &m_clipboardCopy;
+    m_ioPool.start([self, sources, isVideo, leftOut = m_clipboardLeftOut, root, locker, removals, before = removals->load(), newest,
+                    id = newest->load()] {
+        const auto outdated = [&] { return id != newest->load() || before != removals->load(); };
+        if (outdated())
+            return;
+        dragout::pruneStaging(root, 0);
+        const QString batchDir = QDir(root).filePath(
+            QStringLiteral("%1-%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(id));
         QString err;
-        if (!QFileInfo::exists(path)) {
-            err = QStringLiteral("%1 is missing").arg(src.fileName);
-        } else {
-            dragout::pruneStaging(root, 0);
-            const QString batchDir = QDir(root).filePath(QString::number(QDateTime::currentMSecsSinceEpoch()));
-            QDir().mkpath(batchDir);
-            path = QDir(batchDir).filePath(src.fileName);
-            dragout::placeFile(src.path, path, &err);
-            if (before != removals->load()) { // the sidecar may have emptied the folder already
-                QDir(batchDir).removeRecursively();
-                return;
-            }
+        const QList<QUrl> urls = dragout::stageFiles(sources, batchDir, &err, outdated);
+        if (outdated()) { // the sidecar may have emptied the folder already
+            QDir(batchDir).removeRecursively();
+            return;
         }
         if (!self)
             return;
         QMetaObject::invokeMethod(
             self.data(),
-            [self, path, err, locker] {
-                if (!self)
+            [self, urls, err, isVideo, leftOut, id, failed = int(sources.size() - urls.size()), locker] {
+                if (!self || id != self->m_clipboardCopy)
                     return;
-                if (!err.isEmpty()) {
-                    self->setError(err);
-                    return;
-                }
-                if (QGuiApplication::clipboard()) {
+                if (!err.isEmpty())
+                    self->appendDebugLog(QStringLiteral("Copy to clipboard: %1").arg(err));
+                if (!urls.isEmpty() && QGuiApplication::clipboard()) {
                     auto *mime = new QMimeData;
-                    mime->setUrls({QUrl::fromLocalFile(path)});
+                    mime->setUrls(urls);
                     QGuiApplication::clipboard()->setMimeData(mime);
-                    self->setNotice(tr("Copied video to clipboard"));
                 }
+                if (failed > 0)
+                    self->setError(isVideo ? err : tr("Couldn't copy %Ln photos", "", failed));
+                else if (leftOut > 0)
+                    self->setNotice(tr("Left out %Ln files still on their way to iCloud.", "", leftOut));
+                else
+                    self->setNotice(isVideo ? tr("Copied video to clipboard")
+                                            : tr("Copied %Ln photos", "", int(urls.size())));
             },
             Qt::QueuedConnection);
     });
@@ -4544,8 +4748,6 @@ void Backend::copyBytesAtomically(const QString &srcPath, const QString &destPat
 }
 
 namespace {
-// More missing photos than this make a drag wait too long; Export suits them better.
-constexpr int kMaxDragDownloads = 50;
 // Receiving apps may read a dropped file well after the drop (a browser reads it when the
 // page does), so staged batches stay for an hour and are swept on the next drag or start.
 constexpr qint64 kDragStagingMaxAgeSecs = 3600;
@@ -4587,10 +4789,10 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
         sources.push_back(dragout::resolveSource(a, m_cache, format));
         if (sources.last().path.isEmpty())
             pending.insert(a.compositeKey(), int(sources.size()) - 1);
-        if (pending.size() > kMaxDragDownloads)
+        if (pending.size() > kMaxHandoutDownloads)
             break; // refused below: looking up the rest of a large selection would stall the drag
     }
-    if (pending.size() > kMaxDragDownloads) {
+    if (pending.size() > kMaxHandoutDownloads) {
         setNotice(tr("Too many of these photos still need downloading to drag them. Drag fewer, or use Export."));
         return;
     }
@@ -4703,28 +4905,8 @@ void Backend::stageDragOut() {
                     released = m_dragOut.released] {
         dragout::pruneStaging(root, kDragStagingMaxAgeSecs);
 
-        QList<QUrl> urls;
         QString firstErr;
-        QSet<QString> claimed;
-        bool madeDir = false;
-        for (const dragout::Source &src : sources) {
-            if (released->load())
-                break; // the copies would only be thrown away
-            if (src.path.isEmpty() || !QFileInfo::exists(src.path)) {
-                if (firstErr.isEmpty())
-                    firstErr = QStringLiteral("%1 is missing").arg(src.fileName);
-                continue;
-            }
-            if (!madeDir)
-                madeDir = QDir().mkpath(batchDir);
-            const QString name = dragout::uniqueName(dragout::nameMatchingContent(src.fileName, src.path), claimed);
-            const QString dest = QDir(batchDir).filePath(name);
-            QString err;
-            if (dragout::placeFile(src.path, dest, &err))
-                urls.push_back(QUrl::fromLocalFile(dest));
-            else if (firstErr.isEmpty())
-                firstErr = err;
-        }
+        const QList<QUrl> urls = dragout::stageFiles(sources, batchDir, &firstErr, [&] { return released->load(); });
         const QImage preview = dragout::composePreview(thumbPath, int(sources.size()), accent, accentText, dpr);
         if (!self)
             return;
@@ -4960,10 +5142,10 @@ void Backend::onLibraryCleared() {
     m_namedPeople.clear();
     if (m_people)
         m_people->clear();
-    if (m_favoriteAsset.isValid())
+    if (!m_favoriteAssets.isEmpty())
         clearFavoriteWrite();
-    if (!m_deleteKey.isEmpty()) {
-        m_deleteKey.clear();
+    if (!m_deleteKeys.isEmpty()) {
+        m_deleteKeys.clear();
         m_deleteIsVideo = false;
         emit deleteChanged();
     }

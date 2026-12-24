@@ -812,7 +812,7 @@ class UploadProbe:
 
     def cleanup(self) -> dict[str, Any]:
         """Move this run's photos to Recently Deleted and delete its album. Never anything else."""
-        from .writes import delete_asset
+        from .writes import update_assets
 
         left: list[str] = []
         seen: set[str] = set()
@@ -822,7 +822,9 @@ class UploadProbe:
             seen.add(asset_id)
             started = self.clock()
             try:
-                delete_asset(self.lib, asset_id)
+                failed = update_assets(self.lib, [asset_id], "isDeleted", 1, on_done=lambda _: None)
+                if failed:
+                    raise ValueError(f"iCloud didn't delete it: {failed[asset_id]}")
             except Exception as exc:
                 self.step(f"cleanup:delete:{label}", started, False, error=self.scrub(exc))
                 left.append(label)

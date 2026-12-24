@@ -75,8 +75,8 @@ from .redact import redact_email, redact_text
 from .sessionguard import SessionGuard
 from .uploads import PERSONAL_ZONE, Uploader
 from .writes import (
-    ALBUM_ADD_BATCH, NOT_ACKNOWLEDGED, RETRYABLE_RECORD_ERRORS, add_batch_to_album, album_title_ok, busy_code, create_album,
-    delete_asset, set_favorite,
+    ALBUM_ADD_BATCH, ASSET_WRITE_BATCH, NOT_ACKNOWLEDGED, RETRYABLE_RECORD_ERRORS, UNAVAILABLE, add_batch_to_album,
+    album_title_ok, busy_code, create_album, update_assets,
 )
 
 # Immediately prefetch thumbnails for the newest items as the first crawl page arrives
@@ -105,12 +105,13 @@ SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 15
+PROTOCOL_VERSION = 16
 # All that `serve --downloads-only` does. No sign-in and no code: what needs the user waits for
 # the app. No sync and no write to iCloud either.
 DOWNLOADS_ONLY_COMMANDS = frozenset({"hello", "auth_resume", "fetch_assets", "cancel_fetches", "asset_link", "shutdown"})
 LINK_NO_SESSION = "offline or signed out of iCloud"  # why an asset_link has none
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
+ASSET_WRITE_MAX = 500  # photos one set_favorite or delete_asset takes; the UI offers no more
 ALBUM_ADD_MAX = 500  # photos one album_add takes; the UI never proposes more
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
@@ -1103,21 +1104,19 @@ class SyncServer:
         # The UI's `icloud.writes` switch, sent with `hello`. Off until the UI turns it on.
         self._icloud_writes = previous._icloud_writes if previous else False
         self._favorite_lock = threading.Lock()
-        self._favorite_thread: threading.Thread | None = None
+        self._asset_write_thread: threading.Thread | None = None
         self._discovery_thread: threading.Thread | None = None
         self._discovery_api: Any | None = None  # the session _discovery_thread was started for
         # A session opening and an older session's failure being reported take turns, so the
         # failure can't land after the new session's "authenticated" (see _discover_after_sign_in).
         self._session_lock = threading.Lock()
-        self._favorite_busy = False
-        self._delete_thread: threading.Thread | None = None
+        self._asset_write_busy = False
         self._apply_thread: threading.Thread | None = None
         self._applying = False  # between the user's Apply and its answer
         self._held_announced = previous._held_announced if previous else (0, 0)  # what the UI knows of
         self._delta_read_to_end = False
         self._album_create_busy = False  # under _favorite_lock, like the other writes
         self._album_add_busy = False
-        self._delete_busy = False
         self._uploader = Uploader(self)
         # Confirmed writes during this sync override records fetched before the write.
         # Cleared before the next sync, whose fresh server reads are authoritative.
@@ -1418,10 +1417,8 @@ class SyncServer:
             self._resolve_thread.join(timeout=1.0)
         for t in self._workers:
             t.join(timeout=0.5)
-        if self._favorite_thread:
-            self._favorite_thread.join(timeout=2.0)
-        if self._delete_thread:
-            self._delete_thread.join(timeout=2.0)
+        if self._asset_write_thread:
+            self._asset_write_thread.join(timeout=2.0)
         if self._apply_thread:
             self._apply_thread.join(timeout=2.0)
         self._uploader.join(timeout=2.0)
@@ -1497,11 +1494,8 @@ class SyncServer:
             code = str(msg.get("code") or "").strip()
             threading.Thread(target=self._do_auth_2fa, args=(code,), daemon=True).start()
             return
-        if cmd == "set_favorite":
-            self._start_favorite(msg)
-            return
-        if cmd == "delete_asset":
-            self._start_delete(msg)
+        if cmd in ("set_favorite", "delete_asset"):
+            self._start_asset_write(msg)
             return
         if cmd == "deletions_apply":
             self._apply_deletions(msg.get("revision"))
@@ -2588,59 +2582,114 @@ class SyncServer:
                         row.in_recently_deleted = True  # a delete iCloud just confirmed (#24)
             return self.db.upsert_asset_batch(rows, **kwargs)
 
-    def _start_favorite(self, msg: dict[str, Any]) -> None:
-        reply = {"event": "favorite_result", "id": msg.get("id"),
-                 "asset_id": msg.get("asset_id"), "source_id": msg.get("source_id"),
-                 "favorite": msg.get("favorite")}
-        if (msg.get("source_id") != "icloud" or not isinstance(msg.get("asset_id"), str)
-                or not msg["asset_id"] or type(msg.get("favorite")) is not bool):
-            self._emit({**reply, "ok": False, "code": "invalid_request"})
-            return
-        if not self.capabilities()["canFavorite"]:
-            self._emit({**reply, "ok": False, "code": "writes_unavailable"})
-            return
-        with self._favorite_lock:
-            if self._favorite_busy or self._delete_busy or self._stop_event.is_set():
-                self._emit({**reply, "ok": False, "code": "write_busy"})
-                return
-            self._favorite_busy = True
-            self._favorite_thread = threading.Thread(
-                target=self._write_favorite, args=(reply,), daemon=True, name="chitra-favorite")
-            self._favorite_thread.start()
+    def _start_asset_write(self, msg: dict[str, Any]) -> None:
+        """``set_favorite`` or ``delete_asset``, for one photo or many."""
+        deletion = msg["cmd"] == "delete_asset"
+        reply = {"event": "delete_result" if deletion else "favorite_result", "id": msg.get("id"),
+                 "source_id": msg.get("source_id"), **({} if deletion else {"favorite": msg.get("favorite")})}
+        ids = msg.get("asset_ids")
+        code = ""
+        if (msg.get("source_id") != "icloud" or not isinstance(ids, list) or not 0 < len(ids) <= ASSET_WRITE_MAX
+                or not all(isinstance(i, str) and i for i in ids)
+                or not (deletion or type(msg.get("favorite")) is bool)):
+            code = "invalid_request"
+        elif not self.capabilities()["canDelete" if deletion else "canFavorite"]:
+            code = "writes_unavailable"
+        else:
+            with self._favorite_lock:
+                if self._asset_write_busy or self._stop_event.is_set():
+                    code = "write_busy"
+                else:
+                    self._asset_write_busy = True
+                    self._asset_write_thread = threading.Thread(
+                        target=self._write_assets, args=(reply, list(dict.fromkeys(ids))), daemon=True,
+                        name="chitra-asset-write")
+                    self._asset_write_thread.start()
+        if code:
+            self._emit({**reply, "ok": False, "code": code, "done": [], "failed": []})
 
-    def _write_favorite(self, reply: dict[str, Any]) -> None:
-        result = {**reply, "ok": False, "code": "favorite_failed"}
+    def _write_assets(self, reply: dict[str, Any], ids: list[str]) -> None:
+        """Favorite, unfavorite or delete photos, a batch of one library at a time.
+
+        Every photo ends in ``done`` (iCloud confirmed it, and the catalog has it) or in
+        ``failed``. As with an album add, the first request that fails as a whole, or whose
+        answer leaves a photo out, ends the run: nothing iCloud may have taken is sent again.
+        """
+        deletion = reply["event"] == "delete_result"
+        field, value = ("isDeleted", 1) if deletion else ("isFavorite", int(reply["favorite"]))
+        capability = "canDelete" if deletion else "canFavorite"
+        what = "Delete" if deletion else "Favorite"
+        done: list[str] = []
+        failed: dict[str, str] = {}
+        refusal: Exception | None = None
         session = self._current_session()  # before any request
-        try:
-            info = self.db.lookup_asset_zone(reply["asset_id"], "icloud")
-            if not info:
-                raise ValueError("Unknown iCloud asset")
-            zone_name = info["zone_name"]
-            lib = next((lib for lib in self._ensure_libraries().values()
-                        if lib.zone_id.get("zoneName") == zone_name), None)
-            if lib is None:
-                raise ValueError("iCloud library unavailable")
-            if not self.capabilities()["canFavorite"] or self._stop_event.is_set():
-                raise ValueError("iCloud writes unavailable")
-            api = session[0]
-            set_favorite(lib, reply["asset_id"], reply["favorite"], authorize=lambda:
-                         self._api is api and self.capabilities()["canFavorite"] and not self._stop_event.is_set())
+        api = session[0]
+
+        def record(zone_name: str, confirmed: list[str]) -> None:
             with self._favorite_lock:
-                if self._stop_event.is_set():
+                if self._stop_event.is_set():  # shutting down, or this catalog is someone else's now
                     return
-                self.db.set_asset_favorite(reply["asset_id"], reply["favorite"])
+                if deletion:
+                    self.db.mark_assets_deleted(confirmed)
+                else:
+                    self.db.set_assets_favorite(confirmed, bool(value))
                 if self._favorite_sync_active:
-                    self._favorite_overrides[(zone_name, reply["asset_id"])] = reply["favorite"]
-            result = {**reply, "ok": True}
-            self._note_catalog_change(0, 1, 0)
-            self._flush_catalog_batch()
+                    keys = [(zone_name, i) for i in confirmed]
+                    if deletion:
+                        self._deleted_overrides.update(keys)
+                    else:
+                        self._favorite_overrides.update(dict.fromkeys(keys, bool(value)))
+            done.extend(confirmed)
+
+        try:
+            zones: dict[str, list[str]] = {}
+            for asset_id in ids:
+                if info := self.db.lookup_asset_zone(asset_id, "icloud"):
+                    zones.setdefault(info["zone_name"], []).append(asset_id)
+                else:
+                    failed[asset_id] = "unavailable"
+            libraries = {lib.zone_id.get("zoneName"): lib for lib in self._ensure_libraries().values()} if zones else {}
+            for zone_name in [z for z in zones if z not in libraries]:
+                self._log(f"{what} write: iCloud library unavailable")
+                failed.update(dict.fromkeys(zones.pop(zone_name), "unavailable"))
+            for zone_name, batch in [(z, wanted[at:at + ASSET_WRITE_BATCH]) for z, wanted in zones.items()
+                                     for at in range(0, len(wanted), ASSET_WRITE_BATCH)]:
+                refused = update_assets(
+                    libraries[zone_name], batch, field, value, on_done=lambda got, z=zone_name: record(z, got),
+                    authorize=lambda: self._api is api and self.capabilities()[capability]
+                    and not self._stop_event.is_set())
+                if refused:
+                    self._log(f"{what} write: iCloud didn't take {len(refused)} photos: "
+                              f"{', '.join(sorted(set(refused.values())))}")
+                codes = {NOT_ACKNOWLEDGED: "not_confirmed", UNAVAILABLE: "unavailable"}
+                failed.update({i: codes.get(code, "refused") for i, code in refused.items()})
+                if NOT_ACKNOWLEDGED in refused.values():
+                    break
         except Exception as exc:
-            self._report_refused(session, exc)  # a replaced session's: the write just failed
-            self._log(f"Favorite write failed: {exc}")
+            refusal = exc
+            self._log(f"{what} write failed: {exc}")
         finally:
+            confirmed = set(done)
+            for asset_id in ids:
+                if asset_id not in confirmed:
+                    failed.setdefault(asset_id, "not_confirmed")
+            try:
+                if done and not self._stop_event.is_set():
+                    self._note_catalog_change(0, 0 if deletion else len(done), len(done) if deletion else 0)
+                    self._flush_catalog_batch()
+                    if deletion and self.db.held_deletions() != self._held_announced:  # some were among them
+                        self._announce_held_deletions(notify=False)
+            except Exception as exc:  # iCloud and the catalog have them either way: still answer
+                self._log(f"{what} write: could not announce the change: {exc}")
             with self._favorite_lock:
-                self._favorite_busy = False
-            self._emit(result)
+                self._asset_write_busy = False
+            self._emit({**reply, "ok": not failed,
+                        **({"code": "delete_failed" if deletion else "favorite_failed"} if failed else {}),
+                        "done": done, "failed": [{"asset_id": i, "code": c} for i, c in failed.items()]})
+            if refusal:
+                # After the answer: the UI gives a write up when the session ends, and would
+                # call photos failed that iCloud took. A replaced session's: the write just failed.
+                self._report_refused(session, refusal)
 
     def _start_album_create(self, msg: dict[str, Any]) -> None:
         reply = {"event": "album_created", "id": msg.get("id"), "title": msg.get("title")}
@@ -2762,61 +2811,6 @@ class SyncServer:
                 self._log(f"Album add: could not refresh the album: {exc}")
             self._emit({**reply, "ok": not failed, **({"code": "album_add_failed"} if failed else {}),
                         "added": added, "failed": [{"asset_id": i, "code": c} for i, c in failed.items()]})
-
-    def _start_delete(self, msg: dict[str, Any]) -> None:
-        reply = {"event": "delete_result", "id": msg.get("id"),
-                 "asset_id": msg.get("asset_id"), "source_id": msg.get("source_id")}
-        if (msg.get("source_id") != "icloud" or not isinstance(msg.get("asset_id"), str)
-                or not msg["asset_id"]):
-            self._emit({**reply, "ok": False, "code": "invalid_request"})
-            return
-        if not self.capabilities()["canDelete"]:
-            self._emit({**reply, "ok": False, "code": "writes_unavailable"})
-            return
-        with self._favorite_lock:
-            if self._delete_busy or self._favorite_busy or self._stop_event.is_set():
-                self._emit({**reply, "ok": False, "code": "write_busy"})
-                return
-            self._delete_busy = True
-            self._delete_thread = threading.Thread(
-                target=self._write_delete, args=(reply,), daemon=True, name="chitra-delete")
-            self._delete_thread.start()
-
-    def _write_delete(self, reply: dict[str, Any]) -> None:
-        result = {**reply, "ok": False, "code": "delete_failed"}
-        session = self._current_session()  # before any request
-        try:
-            info = self.db.lookup_asset_zone(reply["asset_id"], "icloud")
-            if not info:
-                raise ValueError("Unknown iCloud asset")
-            zone_name = info["zone_name"]
-            lib = next((lib for lib in self._ensure_libraries().values()
-                        if lib.zone_id.get("zoneName") == zone_name), None)
-            if lib is None:
-                raise ValueError("iCloud library unavailable")
-            if not self.capabilities()["canDelete"] or self._stop_event.is_set():
-                raise ValueError("iCloud writes unavailable")
-            api = session[0]
-            delete_asset(lib, reply["asset_id"], authorize=lambda:
-                         self._api is api and self.capabilities()["canDelete"] and not self._stop_event.is_set())
-            with self._favorite_lock:
-                if self._stop_event.is_set():
-                    return
-                self.db.mark_asset_deleted(reply["asset_id"], "icloud")
-                if self._favorite_sync_active:
-                    self._deleted_overrides.add((zone_name, reply["asset_id"]))
-            result = {**reply, "ok": True}
-            self._note_catalog_change(0, 0, 1)
-            self._flush_catalog_batch()
-            if self.db.held_deletions() != self._held_announced:  # it was one of them
-                self._announce_held_deletions(notify=False)
-        except Exception as exc:
-            self._report_refused(session, exc)  # a replaced session's: the write just failed
-            self._log(f"Delete write failed: {exc}")
-        finally:
-            with self._favorite_lock:
-                self._delete_busy = False
-            self._emit(result)
 
     def _run_sync(self, mode: str) -> None:
         with self._favorite_lock:

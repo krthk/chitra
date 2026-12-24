@@ -1,4 +1,4 @@
-# Sync Protocol v15 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v16 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
@@ -42,8 +42,11 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 | 13 | `album_add`; correlated `album_added`; `libraries_failed` |
 | 14 | `background_progress` |
 | 15 | `asset_link`; correlated `asset_link` event; `hello.asset_links` |
+| 16 | `set_favorite` and `delete_asset` take `asset_ids`, and their results list each photo |
 
-Versions only **add** commands, events and fields. Both ends ignore events, commands'
+Except for v16, which changed two commands in place (the UI and the sidecar ship together, and
+an older sidecar refuses the new form as `invalid_request` without writing anything), versions
+only **add** commands, events and fields. Both ends ignore events, commands'
 extra fields and event fields they don't know, so either side can be older:
 
 - A v2 UI talking to a v1 sidecar gets no `capabilities` event and keeps every write
@@ -54,10 +57,10 @@ extra fields and event fields they don't know, so either side can be older:
 
 A change that would break an older peer (renaming or removing anything, changing a
 field's meaning) needs a new major design, not a version bump. Any change here must also
-update both ends' contract tests: `AccountMismatchTests` and `RemoveLibraryTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `AssetLinkTests` in `sync/tests/test_asset_links.py`, `DecisionTests` in `sync/tests/test_mass_delete.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
+update both ends' contract tests: `AccountMismatchTests` and `RemoveLibraryTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` and `BatchWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `AssetLinkTests` in `sync/tests/test_asset_links.py`, `DecisionTests` in `sync/tests/test_mass_delete.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
 `sync/tests/test_server.py`, and `syncProtocolV2CapabilitiesComeFromTheSidecar`,
-`pauseSyncStopsCatalogSyncAndSurvivesRestart`, `pausedFocusOpensTheLibrariesButNeverSyncs`, `heldDeletionsAreAskedAboutUntilDecided` and `uploadsShowAtOnceWaitForUndoAndRetryFailures` in
-`tests/chitra_tests.cpp`, and `favoritePhotoAndVideoWriteAndRollback`, `otherAccountKeepsOrClearsTheLibrary`
+`pauseSyncStopsCatalogSyncAndSurvivesRestart`, `pausedFocusOpensTheLibrariesButNeverSyncs`, `heldDeletionsAreAskedAboutUntilDecided` `uploadsShowAtOnceWaitForUndoAndRetryFailures` and `selectionFavoriteAndDeleteFollowEachPhotosAnswer` in
+`tests/chitra_tests.cpp`, and `favoritePhotoAndVideoWriteAndRollback`, `selectionActions`, `otherAccountKeepsOrClearsTheLibrary`
 and `uploadDropPasteImportAndUndoInTheWindow` in `tests/qa_ui_tests.cpp`.
 
 ## Commands (`chitra` → `chitra-sync`)
@@ -119,8 +122,8 @@ file-based paths. There is no adaptive quality.
 | `fetch_assets` | `tier`: `thumb` \| `preview_source` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` \| `export` | Queue downloads (see the download queue in architecture.md §6). `high`: the user waits for it (the viewer, an export, thumbnails on screen). `normal`: background thumbnails and the viewer's read-ahead of its neighbours. A `normal` `display`/`original`/`video` fetch starts only while another viewer worker stays free; a `normal` `display` fetch is dropped while two are already waiting or running. `export` (v12): `chitra export`. Its `display`/`original` fetches wait behind the read-ahead and also leave a viewer worker free, but are never dropped; its thumbnails wait behind those on screen only |
 | `cancel_fetches` | `tier`, `asset_ids` | Drop queued downloads the UI no longer needs |
 | `asset_link` | `asset_id`, `request_id` (int) | v15. Look up iCloud's own download link to the original; see [Links to originals](#links-to-originals-v15). Replies with the `asset_link` event |
-| `set_favorite` | `source_id`: `icloud`, `asset_id`, `favorite` (bool) | v5. Favorite/unfavorite one photo or video; see write rules below |
-| `delete_asset` | `source_id`: `icloud`, `asset_id` | v7. Soft-delete one photo or video to iCloud Recently Deleted (`CPLAsset.isDeleted = 1`, never expunged) |
+| `set_favorite` | `source_id`: `icloud`, `asset_ids` (1 to 500), `favorite` (bool) | v5; several photos since v16. Favorite/unfavorite photos and videos; see write rules below. Replies `favorite_result` |
+| `delete_asset` | `source_id`: `icloud`, `asset_ids` (1 to 500) | v7; several photos since v16. Soft-delete photos and videos to iCloud Recently Deleted (`CPLAsset.isDeleted = 1`, never expunged). Replies `delete_result` |
 | `deletions_apply` | `revision` (int) | v10. Follow the deletions the mass-delete guard holds. If it holds another set than `revision` by now, nothing is applied and `deletions_held` asks again. Changes only the catalog, so it works signed out; see [Held deletions](#held-deletions-v10) |
 | `album_create` | `title` (non-blank, no control characters, at most 4096 bytes) | v8. Create a user album at the top of the Personal library (needs `canAlbums`). Replies `album_created` |
 | `album_add` | `album_id`, `asset_ids` (1 to 500 distinct ids) | v13. Add photos already in the Personal library to a live user album of it (needs `canAlbums`); see [Adding photos to an album](#adding-photos-to-an-album-v13). Replies `album_added` |
@@ -130,19 +133,24 @@ file-based paths. There is no adaptive quality.
 | `upload_discard` | `upload_ids` | v8. Forget held, queued or failed uploads (Undo, Discard; never the one uploading). The files are untouched |
 | `shutdown` | — | Reply `shutdown`, finish in-flight work, checkpoint the WAL and exit 0 |
 
-The `set_favorite` (v5) and `delete_asset` (v7) writes take `source_id: "icloud"` and one
-`asset_id` (plus a strict boolean `favorite` for `set_favorite`). Each changes only its single
-`CPLAsset` field (`isFavorite` or `isDeleted = 1`) using a fresh lookup and its change tag in the
-asset’s actual PrimarySync or SharedSync library zone. Shared Albums (`icloud_shared`), local
-sources, already-deleted records and malformed requests are refused. Only one write request may be
+The `set_favorite` (v5) and `delete_asset` (v7) writes take `source_id: "icloud"` and
+`asset_ids`, 1 to 500 of them, repeats counting once (plus a strict boolean `favorite` for
+`set_favorite`). Each changes only its single
+`CPLAsset` field (`isFavorite` or `isDeleted = 1`) using a fresh lookup and the change tags in each
+asset’s actual PrimarySync or SharedSync library zone, up to 100 photos of a zone in one request
+that is not atomic: one photo iCloud turns down doesn't stop the others. Shared Albums (`icloud_shared`), local
+sources and malformed requests are refused as a whole; a photo that is gone or already deleted is
+`unavailable`, and the others go ahead. Only one write request may be
 in flight at a time; a concurrent write is rejected with `write_busy`. A record conflict is
 refetched and retried once; transport errors are never retried. A write CloudKit turns down as
 busy (`TRY_AGAIN_LATER`, `ZONE_BUSY` or `THROTTLED`, in a 409 or on the record) wrote nothing and
 is sent again after 0.5, 1 and 2 s. So is an atomic batch whose records all failed with only
 `ATOMIC_ERROR`, with no record at fault, as an album change can right after an upload. No 409 or 5xx counts as a refused session, although pyicloud words
 every 409 and 500 as "Authentication required"; either one to a sync's changes request is reported as a
-network error and keeps the sync token. The catalog is updated only after
-iCloud acknowledges the change. Confirmed writes override stale records already fetched by an
+network error and keeps the sync token. A photo iCloud turned down is `refused`. One whose answer
+is missing is `not_confirmed`, and ends the command after that batch: iCloud may have stored it, so
+it is never sent again, and the photos not sent yet are `not_confirmed` too. The catalog is updated
+only for the photos iCloud acknowledged. Confirmed writes override stale records already fetched by an
 in-flight sync; the next sync reads authoritative server state again. `delete_asset` never sets
 `isExpunged` and never removes local cached files (recovery stays in iCloud Recently Deleted until
 permanent removal).
@@ -196,8 +204,8 @@ requests, and stops requesting further batches while hidden, paused or offline.
 |---|---|---|
 | `hello` | `id`, `protocol` (the sidecar's version), `ok`, `video_streaming`, `asset_links` (v15) (bools) | Handshake reply |
 | `libraries_failed` | — | v13. Opening the libraries ended without a Personal library that takes albums (offline, a timeout, or only the shared ones opened), while the session stays signed in. `canAlbums` is off and no longer about to turn on by itself; a later sync or `libraries_open` may still open them, and `capabilities` then says so |
-| `favorite_result` | `id`, `source_id`, `asset_id`, `favorite`, `ok` (bool), `code` on failure | v5. One terminal result for `set_favorite`; replies echo the request identity and desired state |
-| `delete_result` | `id`, `source_id`, `asset_id`, `ok` (bool), `code` on failure | v7. One terminal result for `delete_asset`; replies echo the request identity |
+| `favorite_result` | `id`, `source_id`, `favorite`, `ok` (bool: every photo was changed), `done` (asset ids), `failed` (each: `asset_id`, `code`: `unavailable` \| `refused` \| `not_confirmed`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `write_busy`, `favorite_failed`) | v5; per photo since v16. One terminal result for `set_favorite`. Every photo is in `done` or `failed` once the command was accepted; those in `done` are already in the catalog |
+| `delete_result` | `id`, `source_id`, `ok`, `done`, `failed` and `code` as in `favorite_result` (`delete_failed` in place of `favorite_failed`) | v7; per photo since v16. One terminal result for `delete_asset` |
 | `album_created` | `id`, `title`, `ok`, `album_id` or `code` (`invalid_request`, `writes_unavailable`, `write_busy`, `album_create_failed`) | v8. Reply to `album_create`. On success the album is already in the catalog (`albums_updated` comes first), so an `upload` with this `album_id` is accepted at once. A failed create is never retried by the sidecar: iCloud may have made the album anyway, and the next album sync shows it if so. The sidecar sends the create pyicloud would send, under a record name it chooses. A reply that lacks something pyicloud checks (iCloud leaves `isDeleted` out of album records) is settled by looking that record up: a live album with the exact title is the new album, and anything else is `album_create_failed` |
 | `album_added` | `id`, `album_id`, `ok`, `added` (asset ids), `failed` (each: `asset_id`, `code`: `not_addable` \| `refused` \| `not_confirmed`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `album_add_failed`) | v13. Reply to `album_add`, once for the whole command. Every photo is in `added` or `failed` once the command was accepted. Photos in `added` are already in the catalog's album (`albums_updated` comes first) |
 | `upload_queued` | `id`, `ok`, `uploads` (`upload_id`, `path` each, in order) or `code` (`invalid_request`, `writes_unavailable`, `album_unavailable`) | v8. Reply to `upload`. Nothing is queued unless `ok` |
@@ -315,7 +323,7 @@ permanent, the sidecar applies none of them and everything else as usual.
   finishes, so a wave split into pages, zones or several attempts still counts as one.
 - **While some are held**, later deletions join them, whatever their number. A photo iCloud
   reports live again leaves the set.
-- **The user's own.** A `delete_asset` that iCloud confirmed marks its photo at once and is
+- **The user's own.** A `delete_asset` marks the photos iCloud confirmed at once, and they are
   never counted.
 - **Review** shows the held photos of both libraries, whichever one the user looks at: Apply
   takes them all.
@@ -330,13 +338,14 @@ deletions calls `record_deletions()` during a sync instead of writing `is_delete
 
 ## Favorite feedback and recovery (v5)
 
-The UI applies a small in-memory favorite override, leaving its shared catalog snapshot
+The UI applies a small in-memory favorite override for the photos of the request, leaving its shared catalog snapshot
 and SQLite untouched while the request runs. The viewer and grid heart agree even if
-navigation changes the subject. An `ok: true` result triggers a worker-thread verify
-read (a delta cannot see in-place flag updates); the override remains until that read
-agrees. Unhearting in Favorites removes the asset after confirmation. The UI matches
-results by command id, source, asset and desired flag. Failure, expired auth, sidecar
-exit or a 45-second response timeout removes the override and shows a translated error.
+navigation changes the subject. The result triggers a worker-thread verify
+read (a delta cannot see in-place flag updates); the override of the photos in `done` remains until
+that read agrees, and the others lose theirs at once, with one message saying how many. Unhearting in Favorites removes the asset after confirmation. The UI matches
+results by command id and takes only photos it asked for. Expired auth, sidecar
+exit or no response in time (45 seconds per 100 photos) removes the whole override and shows a
+translated error.
 No offline write queue is kept; retry is explicit. A timed-out write may still finish
 remotely; the next refresh reconciles the catalog.
 

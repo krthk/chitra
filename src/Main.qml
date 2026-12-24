@@ -297,6 +297,7 @@ ApplicationWindow {
     readonly property string glyphExport: "\ue013"
     readonly property string glyphMore: "\ue014"
     readonly property string glyphSearch: "\ue015"
+    readonly property string glyphTrash: "\ue016"
 
     // The grid tiles' top-left badges, shared so a tile holds one Loader for both (F0.8).
     Component {
@@ -965,7 +966,7 @@ ApplicationWindow {
         sequences: ["Del", "Backspace"]
         autoRepeat: false
         enabled: !win.typing && backend.deleteTarget.enabled
-                 && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView && backend.selectedCount <= 1))
+                 && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView))
         onActivated: win.promptDeleteCurrent()
     }
     // The demo (#178) has no iCloud library to refresh or pause.
@@ -1290,8 +1291,8 @@ ApplicationWindow {
         enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && backend.focusedIndex >= 0
         onActivated: backend.toggleDaySelected(backend.rowModel.localDayAt(backend.focusedIndex))
     }
-    // Selecting everything stores nothing per photo (Backend::selectAll). Delete stays a
-    // one-photo action with its own confirmation, so this never starts a mass delete.
+    // Selecting everything stores nothing per photo (Backend::selectAll). Favorite and Delete take
+    // at most 500 photos, and Delete always asks, so this never starts a mass change by itself.
     Shortcut {
         sequences: [StandardKey.SelectAll]
         enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && !backend.viewLoading && backend.totalCount > 0
@@ -1423,14 +1424,33 @@ ApplicationWindow {
     }
 
     function promptDeleteCurrent() {
-        const target = backend.deleteTarget
-        if (!target || !target.enabled)
+        const ids = backend.deletableIds()
+        if (ids.length === 0)
             return
-        deleteDialog.targetSourceId = target.sourceId || ""
-        deleteDialog.targetAssetId = target.assetId || ""
+        // Every delete asks first. Q41's delete-at-once for up to 20 photos waits for its Undo:
+        // until a delete can be taken back in Chitra, none happens on one key press.
+        const target = backend.deleteTarget
+        deleteDialog.targetIds = ids
         deleteDialog.targetFilename = target.filename || ""
         deleteDialog.targetIsVideo = Boolean(target.isVideo)
         deleteDialog.open()
+    }
+
+    // What Favorite and Delete say for a selection: what they would do to how many, or why they can't.
+    function selectionFavoriteText(target) {
+        const _lang = translator.language
+        if (target.tooMany)
+            return qsTr("Select up to %Ln photos at a time", "", target.limit)
+        if (target.count === 0)
+            return qsTr("Add to favorites")
+        return target.isFavorite ? qsTr("Remove %Ln photos from favorites", "", target.count)
+                                 : qsTr("Add %Ln photos to favorites", "", target.count)
+    }
+    function selectionDeleteText(target) {
+        const _lang = translator.language
+        if (target.tooMany)
+            return qsTr("Select up to %Ln photos at a time", "", target.limit)
+        return target.count === 0 ? qsTr("Delete") : qsTr("Delete %Ln photos", "", target.count)
     }
 
     function buildContextMenuItems() {
@@ -1440,12 +1460,32 @@ ApplicationWindow {
 
         if (photoContextMenu.contextKind === "grid") {
             if (photoContextMenu.multiCount > 1) {
+                const favs = backend.favoriteTarget
+                const dels = backend.deleteTarget
                 return [
                     { id: "info", text: infoText, shortcut: "I" },
                     { separator: true },
+                    {
+                        id: "favorite",
+                        visible: Boolean(favs.available),
+                        enabled: Boolean(favs.enabled),
+                        text: win.selectionFavoriteText(favs),
+                        shortcut: "F"
+                    },
+                    { separator: true },
+                    { id: "copy", text: qsTr("Copy %Ln photos", "", photoContextMenu.multiCount), shortcut: "Ctrl+C" },
                     { id: "export", text: qsTr("Export %Ln Originals…", "", photoContextMenu.multiCount), shortcut: "Ctrl+S" },
                     { separator: true },
-                    { id: "clearSelection", text: qsTr("Clear Selection"), shortcut: "Esc" }
+                    { id: "clearSelection", text: qsTr("Clear Selection"), shortcut: "Esc" },
+                    { separator: true },
+                    {
+                        id: "delete",
+                        visible: Boolean(dels.available),
+                        enabled: Boolean(dels.enabled),
+                        destructive: true,
+                        text: win.selectionDeleteText(dels),
+                        shortcut: "Del"
+                    }
                 ]
             }
             const importItems = [
@@ -1598,7 +1638,7 @@ ApplicationWindow {
             else if (resolvedIdx >= 0)
                 backend.openWith(resolvedIdx)
         } else if (actionId === "copy") {
-            if (photoContextMenu.contextKind === "grid") {
+            if (gridSingle) {
                 if (resolvedIdx >= 0)
                     backend.copyAssetToClipboard(resolvedIdx)
             } else {
@@ -2865,16 +2905,68 @@ ApplicationWindow {
                                     }
                                 }
 
-                                SecondaryButton {
+                                // What to do with the selection, in the viewer's order.
+                                IconButton {
+                                    id: selectionFavoriteButton
+                                    objectName: "selectionFavoriteButton"
+                                    readonly property var target: backend.favoriteTarget
+                                    visible: win.selecting && Boolean(target.available)
+                                    enabled: Boolean(target.enabled)
+                                    opacity: target.count > 0 ? 1 : 0.5 // no blink while a change is on its way to iCloud
+                                    tintChecked: false // the filled heart says it
+                                    checked: Boolean(target.isFavorite)
+                                    contentItem: Item {
+                                        HeartIcon {
+                                            anchors.centerIn: parent
+                                            filled: selectionFavoriteButton.checked
+                                        }
+                                    }
+                                    tip: win.selectionFavoriteText(target)
+                                    Accessible.checkable: true
+                                    Accessible.checked: checked
+                                    ToolTip.text: tip + " (F)"
+                                    ToolTip.visible: selectionFavoriteHover.hovered
+                                    HoverHandler { id: selectionFavoriteHover }
+                                    onClicked: backend.toggleFavorite()
+                                }
+
+                                IconButton {
+                                    objectName: "selectionCopyButton"
+                                    visible: win.selecting
+                                    glyph: win.glyphCopy
+                                    tip: {
+                                        const _lang = translator.language
+                                        return qsTr("Copy %Ln photos", "", backend.selectedCount)
+                                    }
+                                    ToolTip.text: tip + " (Ctrl+C)"
+                                    onClicked: backend.copyAssetToClipboard(-1)
+                                }
+
+                                IconButton {
                                     objectName: "exportButton"
                                     visible: win.selecting
                                     enabled: backend.totalCount > 0
-                                    opacity: enabled ? 1 : 0.5
-                                    text: {
+                                    glyph: win.glyphExport
+                                    tip: {
                                         const _lang = translator.language
                                         return qsTr("Export %Ln Originals…", "", backend.selectedCount)
                                     }
+                                    ToolTip.text: tip + " (Ctrl+S)"
                                     onClicked: backend.exportCurrentOrSelected()
+                                }
+
+                                IconButton {
+                                    objectName: "selectionDeleteButton"
+                                    readonly property var target: backend.deleteTarget
+                                    visible: win.selecting && Boolean(target.available)
+                                    enabled: Boolean(target.enabled)
+                                    opacity: target.count > 0 ? 1 : 0.5 // no blink while a change is on its way to iCloud
+                                    glyph: win.glyphTrash
+                                    tip: win.selectionDeleteText(target)
+                                    ToolTip.text: tip + " (Del)"
+                                    ToolTip.visible: selectionDeleteHover.hovered
+                                    HoverHandler { id: selectionDeleteHover }
+                                    onClicked: win.promptDeleteCurrent()
                                 }
 
                                 IconButton {
@@ -6875,7 +6967,7 @@ ApplicationWindow {
         }
     }
 
-    // Confirm moving one iCloud photo or video to Recently Deleted (F2.4).
+    // Confirm moving one iCloud photo or video, or a selection, to Recently Deleted (F2.4, Q41).
     Dialog {
         id: deleteDialog
         objectName: "deleteDialog"
@@ -6885,15 +6977,16 @@ ApplicationWindow {
         closePolicy: Popup.CloseOnEscape
         enter: null
         exit: null
-        title: targetIsVideo ? qsTr("Delete Video") : qsTr("Delete Photo")
+        title: several ? qsTr("Delete %Ln photos", "", targetIds.length)
+                       : targetIsVideo ? qsTr("Delete Video") : qsTr("Delete Photo")
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.selection
             radius: theme.radius
         }
-        property string targetSourceId: ""
-        property string targetAssetId: ""
+        property var targetIds: []
+        readonly property bool several: targetIds.length > 1
         property string targetFilename: ""
         property bool targetIsVideo: false
 
@@ -6909,7 +7002,7 @@ ApplicationWindow {
             deleteCancelButton.forceActiveFocus(Qt.TabFocusReason)
             deleteCancelButton.Accessible.announce(deleteDialogText.text, Accessible.Assertive)
         }
-        onAccepted: backend.deleteAsset(targetSourceId, targetAssetId)
+        onAccepted: backend.deleteAssets(targetIds)
 
         contentItem: ColumnLayout {
             spacing: 12
@@ -6924,7 +7017,9 @@ ApplicationWindow {
                 font.pixelSize: 13
                 font.bold: true
                 textFormat: Text.PlainText
-                text: deleteDialog.targetFilename !== ""
+                text: deleteDialog.several
+                      ? qsTr("Move %Ln photos to Recently Deleted?", "", deleteDialog.targetIds.length)
+                      : deleteDialog.targetFilename !== ""
                       ? qsTr("Move %1 to Recently Deleted?").arg(deleteDialog.targetFilename)
                       : (deleteDialog.targetIsVideo
                          ? qsTr("Move this video to Recently Deleted?")
@@ -6937,7 +7032,9 @@ ApplicationWindow {
                 font.pixelSize: 13
                 color: theme.colors.muted || theme.foreground
                 textFormat: Text.PlainText
-                text: qsTr("This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.")
+                text: deleteDialog.several
+                      ? qsTr("This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.")
+                      : qsTr("This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.")
             }
 
             RowLayout {
@@ -6951,7 +7048,7 @@ ApplicationWindow {
                     id: deleteConfirmButton
                     objectName: "deleteConfirmButton"
                     text: qsTr("Delete")
-                    Accessible.description: qsTr("Moves this item to iCloud Recently Deleted")
+                    Accessible.description: deleteDialog.several ? "" : qsTr("Moves this item to iCloud Recently Deleted")
                     focusPolicy: Qt.StrongFocus
                     contentItem: Label {
                         textFormat: Text.PlainText
@@ -6971,7 +7068,7 @@ ApplicationWindow {
                     id: deleteCancelButton
                     objectName: "deleteCancelButton"
                     text: qsTr("Cancel")
-                    Accessible.description: qsTr("Keeps this item in your library")
+                    Accessible.description: deleteDialog.several ? "" : qsTr("Keeps this item in your library")
                     focusPolicy: Qt.StrongFocus
                     Keys.onReturnPressed: clicked()
                     Keys.onEnterPressed: clicked()
@@ -7537,7 +7634,7 @@ ApplicationWindow {
                             { keys: "Shift+Space / Hold", action: qsTr("Play Live Photo") },
                             { keys: "← → / , .", action: qsTr("Seek video or step frames") },
                             { keys: "M", action: qsTr("Mute or unmute video") },
-                            { keys: "X / Shift+Click / Ctrl+Click", action: qsTr("Select photos for batch export") },
+                            { keys: "X / Shift+Click / Ctrl+Click", action: qsTr("Select several photos") },
                             { keys: "Shift+X", action: qsTr("Select or deselect the photo’s whole day") },
                             { keys: "Ctrl+A", action: qsTr("Select every photo in the view") },
                             { keys: "Ctrl+C", action: qsTr("Copy photo or video to clipboard") },
