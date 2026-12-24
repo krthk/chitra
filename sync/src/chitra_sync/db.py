@@ -333,6 +333,12 @@ class SyncDatabase:
             )
         return True
 
+    def library_open_to(self, account_id: str) -> bool:
+        """Whether ``claim_library`` would accept ``account_id``, without recording it."""
+        with self._lock:
+            row = self._conn.execute("SELECT account_id FROM sources WHERE source_id = 'icloud'").fetchone()
+        return not (row and row[0]) or row[0] == account_id
+
     def clear_icloud_library(self) -> None:
         """Delete every iCloud row, in short transactions, and the cache index of its files.
 

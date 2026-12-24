@@ -26,6 +26,9 @@ CacheTier parseTier(const QString &tierStr) {
     return CacheTier::Thumb;
 }
 
+// `chitra-sync serve --downloads-only` where the library can't be locked (cli.py).
+constexpr int kExitNotLockable = 4;
+
 } // namespace
 
 ICloudSource::ICloudSource(CatalogDb *db, CacheManager *cache,
@@ -53,6 +56,11 @@ ICloudSource::~ICloudSource() {
     stop();
 }
 
+void ICloudSource::setDownloadsOnly() {
+    m_downloadsOnly = true;
+    m_syncPaused = true; // no sync once signed in
+}
+
 void ICloudSource::start(bool autoResume) {
     if (m_process.state() != QProcess::NotRunning)
         return;
@@ -71,12 +79,14 @@ void ICloudSource::start(bool autoResume) {
     m_stdoutBuffer.clear();
     m_stderrBuffer.clear();
 
-    const QStringList args = {
+    QStringList args = {
         QStringLiteral("serve"),
         QStringLiteral("--db"), m_db->dbPath(),
         QStringLiteral("--cache-dir"), m_cache->cacheRoot(),
         QStringLiteral("--session-dir"), m_sessionDir,
     };
+    if (m_downloadsOnly)
+        args << QStringLiteral("--downloads-only");
 
     m_process.start(m_syncExecutable, args, QIODevice::ReadWrite);
     sendCommand(QStringLiteral("hello"), {
@@ -445,7 +455,8 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
 
     if (m_stopping)
         return;
-    m_authState = QStringLiteral("offline");
+    m_authState = m_downloadsOnly && exitCode == kExitNotLockable ? QStringLiteral("library_not_lockable")
+                                                                  : QStringLiteral("offline");
     clearAuthHint();
     emit authRequired(m_authState, m_authHint);
     emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));

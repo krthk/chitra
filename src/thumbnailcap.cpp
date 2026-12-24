@@ -157,7 +157,7 @@ ThumbnailDiskUsage ThumbnailCap::measure(const QString &dbPath) {
 }
 
 ThumbnailCapResult ThumbnailCap::enforce(const QString &dbPath, const QString &cacheRoot, qint64 capBytes,
-                                         const std::atomic<bool> *cancel) {
+                                         const std::atomic<bool> *cancel, const QSet<QString> &keep) {
     ThumbnailCapResult result;
     result.before = measure(dbPath);
     result.bytesAfter = result.before.thumbBytes;
@@ -246,7 +246,10 @@ ThumbnailCapResult ThumbnailCap::enforce(const QString &dbPath, const QString &c
             result.keptSinceDay = day;
             break;
         }
-        batch.push_back(Victim{columnText(scan.stmt, 0), columnText(scan.stmt, 1),
+        const QString relPath = columnText(scan.stmt, 1);
+        if (keep.contains(relPath))
+            continue;
+        batch.push_back(Victim{columnText(scan.stmt, 0), relPath,
                                sqlite3_column_int64(scan.stmt, 2), sqlite3_column_int64(scan.stmt, 3), day > 0});
         if (batch.size() >= kDeleteBatch) {
             if (!removeBatch(writer, previews, cacheRoot, batch, &result)) {

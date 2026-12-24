@@ -108,7 +108,7 @@ static void printUsage() {
         "\n"
         "Get photos out of the library:\n"
         "  chitra export <id>... --to <dir>\n"
-        "                             Copy photo files to a folder; the running app downloads missing ones\n"
+        "                             Copy photo files to a folder, downloading those that aren't here\n"
         "  chitra show <id>           Show a photo in the Chitra window\n"
         "\n"
         "Propose a change (you confirm it in the Chitra window; nothing is written before that):\n"

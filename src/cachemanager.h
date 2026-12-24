@@ -5,6 +5,7 @@
 #include <QByteArray>
 #include <QImage>
 #include <QSize>
+#include <QSet>
 #include <QString>
 
 #include <atomic>
@@ -51,9 +52,11 @@ public:
                                  const QString &relPath, bool enforceBudget = false);
 
     // Evicts oldest display/original entries if combined size exceeds budget; never evicts Tier 1 thumbs.
-    // Optional (excludeKey, excludeTier) protects a newly written entry even if larger than the budget.
+    // Optional (excludeKey, excludeTier) protects a newly written entry even if larger than the budget,
+    // and `keep` the files at these paths under the cache root.
     int enforceOriginalsBudget(const QString &excludeKey = QString(),
-                               std::optional<CacheTier> excludeTier = std::nullopt);
+                               std::optional<CacheTier> excludeTier = std::nullopt,
+                               const QSet<QString> &keep = {});
 
     // Removes all display and original cache entries from disk and DB; keeps Tier 1 thumbs pinned.
     int clearOriginalsTier();

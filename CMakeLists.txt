@@ -39,7 +39,7 @@ file(GLOB chitra_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
 list(REMOVE_ITEM chitra_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_library(chitra_core STATIC ${chitra_sources})
 # The command line runs once per call: small code matters there, speed doesn't.
-set_source_files_properties(src/cli.cpp src/clicatalog.cpp src/cliexport.cpp src/cliindex.cpp src/climcp.cpp src/clipropose.cpp
+set_source_files_properties(src/cli.cpp src/clicatalog.cpp src/cliexport.cpp src/clifetch.cpp src/cliindex.cpp src/climcp.cpp src/clipropose.cpp
                             PROPERTIES COMPILE_OPTIONS -Os)
 target_include_directories(chitra_core PUBLIC src)
 target_link_libraries(chitra_core PUBLIC

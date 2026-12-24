@@ -68,6 +68,9 @@ public:
     QString retranslateAuthHint();
     QString retranslateLastError() const;
 
+    // Before start(): chitra-sync only resumes the saved session and downloads (#500). It never
+    // signs in, syncs or writes to iCloud.
+    void setDownloadsOnly();
     void start(bool autoResume = true);
     void stop();
 
@@ -204,6 +207,7 @@ private:
     QString m_appleId;
     bool m_icloudWrites = false;
     bool m_syncPaused = false;
+    bool m_downloadsOnly = false;
     SyncCapabilities m_capabilities;
     bool m_librariesOpening = false;
 };

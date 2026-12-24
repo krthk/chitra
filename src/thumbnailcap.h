@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <QSet>
 #include <QString>
 #include <QtGlobal>
 
@@ -56,9 +57,10 @@ public:
     // are touched: never display images, originals, or any catalog table, and a
     // row rewritten since the scan (by chitra-sync refetching it) is left alone.
     // Does nothing when the thumbnails already fit in capBytes. Call off the GUI
-    // thread; it reads the whole cache_entries table (~1.3 s at 300k).
+    // thread; it reads the whole cache_entries table (~1.3 s at 300k). Files whose path under
+    // cacheRoot is in `keep` stay.
     static ThumbnailCapResult enforce(const QString &dbPath, const QString &cacheRoot, qint64 capBytes,
-                                      const std::atomic<bool> *cancel = nullptr);
+                                      const std::atomic<bool> *cancel = nullptr, const QSet<QString> &keep = {});
 };
 
 } // namespace chitra

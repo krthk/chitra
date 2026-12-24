@@ -106,6 +106,9 @@ ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
 PROTOCOL_VERSION = 15
+# All that `serve --downloads-only` does. No sign-in and no code: what needs the user waits for
+# the app. No sync and no write to iCloud either.
+DOWNLOADS_ONLY_COMMANDS = frozenset({"hello", "auth_resume", "fetch_assets", "cancel_fetches", "asset_link", "shutdown"})
 LINK_NO_SESSION = "offline or signed out of iCloud"  # why an asset_link has none
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 ALBUM_ADD_MAX = 500  # photos one album_add takes; the UI never proposes more
@@ -1058,7 +1061,10 @@ class SyncServer:
         save_apple_id_fn: Callable[[str], Any] | None = None,
         clear_apple_id_fn: Callable[[], Any] | None = None,
         previous: SyncServer | None = None,
+        downloads_only: bool = False,
     ) -> None:
+        # For a command while the app isn't running (#500): see DOWNLOADS_ONLY_COMMANDS.
+        self._downloads_only = downloads_only
         self.db = SyncDatabase(db_path)
         self.cache_dir = cache_dir
         self.cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1226,6 +1232,8 @@ class SyncServer:
                 f"Catalog schema v{mig.from_version} -> v{mig.to_version} "
                 f"(applied {list(mig.applied)}, backup {mig.backup_path})"
             )
+        if self._downloads_only:  # the walk takes seconds in a large cache: the app's next start does it
+            return
         try:
             swept = 0
             for root, _dirs, files in os.walk(self.cache_dir):
@@ -1425,6 +1433,15 @@ class SyncServer:
         cmd = str(msg.get("cmd", ""))
         req_id = msg.get("id")
 
+        if self._downloads_only and cmd not in DOWNLOADS_ONLY_COMMANDS:
+            self._emit({"event": "error", "id": req_id, "code": "downloads_only",
+                        "message": f"Not while only downloading: {cmd}"})
+            return
+        if cmd == "hello" and self._downloads_only:
+            # Nothing the app's start does: no upload is queued again, no removal finished, no
+            # deletion asked about.
+            self._emit({"event": "hello", "id": req_id, "protocol": PROTOCOL_VERSION, "ok": True, "asset_links": True})
+            return
         if cmd == "hello":
             # A v1 UI sends no icloud_writes, so writes stay off for it.
             self._icloud_writes = msg.get("icloud_writes") is True
@@ -1802,7 +1819,10 @@ class SyncServer:
             with self._state_lock:
                 if self._session_guard is not guard or self._retired:
                     return
-            mine = self.db.claim_library(_account_id(api), redact_email(self._apple_id), replace=replace_library)
+            if self._downloads_only:  # recording the owner is the app's
+                mine = self.db.library_open_to(_account_id(api))
+            else:
+                mine = self.db.claim_library(_account_id(api), redact_email(self._apple_id), replace=replace_library)
             if mine:
                 try:  # a removal that failed must not resume on the library this sign-in fills
                     self._removal_marker.unlink(missing_ok=True)
@@ -1826,7 +1846,7 @@ class SyncServer:
                 self._auth_ready.clear()
             self._emit_auth_state({"event": "auth_state", "state": "authenticated" if mine else "account_mismatch",
                                    "apple_id": self._apple_id, "hint": ""})
-        if mine:
+        if mine and not self._downloads_only:  # a download or link opens the libraries itself
             self._uploader.kick()
             # canAlbums waits for the libraries, which a paused library never syncs to open.
             self._start_discovery()
