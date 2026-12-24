@@ -548,6 +548,15 @@ bool PhotoRowModel::isLoadedThrough(const AssetLocator &locator) const {
         || (last.localDay == locator.localDay && last.captureEpochMs < locator.captureEpochMs);
 }
 
+int PhotoRowModel::indexInDay(int localDay, int n) const {
+    if (!m_snap)
+        return -1;
+    const auto &days = m_snap->days;
+    const auto day = std::lower_bound(days.cbegin(), days.cend(), localDay,
+                                      [](const DayGroup &d, int wanted) { return d.localDay > wanted; });
+    return day != days.cend() && day->localDay == localDay && n >= 0 && n < day->count ? day->first + n : -1;
+}
+
 int PhotoRowModel::indexNear(const AssetLocator &locator) const {
     if (!m_snap || m_snap->items.isEmpty())
         return -1;

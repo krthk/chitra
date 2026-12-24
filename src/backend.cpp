@@ -1183,6 +1183,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
             const NavEntry here = captureNav();
             m_navPending.active = true;
             m_navPending.top = here.top;
+            m_navPending.topInDay = here.topInDay;
             m_navPending.topIsHeader = here.topIsHeader;
             m_navPending.topOffset = here.topOffset;
             m_navPending.focus = here.focus;
@@ -2201,6 +2202,7 @@ void Backend::setLibrary(const QString &key) {
     // Land on the same date: the photo itself if this library has it, else the nearest.
     m_navPending.active = true;
     m_navPending.top = here.viewerInGrid ? here.viewer : here.top;
+    m_navPending.topInDay = here.viewerInGrid ? -1 : here.topInDay;
     m_navPending.topIsHeader = here.viewerInGrid || here.topIsHeader;
     m_navPending.topOffset = here.viewerInGrid ? 0 : here.topOffset;
     m_navPending.focus = here.viewerInGrid ? here.viewer : here.focus;
@@ -5153,7 +5155,7 @@ void Backend::setError(const QString &msg) {
 
 // ---- Back/Forward history ------------------------------------------------------------------
 
-AssetLocator Backend::viewportTopLocator() const {
+AssetLocator Backend::viewportTopLocator(int *inDay) const {
     const int rows = m_rowModel.rowCount();
     if (m_viewportTopRow < 0 || rows == 0)
         return {};
@@ -5163,6 +5165,8 @@ AssetLocator Backend::viewportTopLocator() const {
         r = m_rowModel.rowAt(++row);
     if (r.isHeader || r.count <= 0)
         return {};
+    if (inDay)
+        *inDay = r.startIndex - m_rowModel.indexInDay(m_rowModel.localDayAt(r.startIndex), 0);
     if (m_rowModel.isLoaded(r.startIndex))
         return m_rowModel.locatorAt(r.startIndex);
     // Not loaded yet: the start of its day is as close as we can say.
@@ -5186,7 +5190,7 @@ NavEntry Backend::captureNav() const {
             e.mapZoom = m_mapController->zoom();
         }
     } else {
-        e.top = viewportTopLocator();
+        e.top = viewportTopLocator(&e.topInDay);
         e.topIsHeader = m_viewportTopRow >= 0 && m_viewportTopRow < m_rowModel.rowCount()
                         && m_rowModel.rowAt(m_viewportTopRow).isHeader;
         e.topOffset = m_viewportTopOffset;
@@ -5198,8 +5202,9 @@ NavEntry Backend::captureNav() const {
         e.topMonth = m_viewportMonth;
         // Left again before the restored position landed: keep the one still on its way.
         if (m_navPending.active) {
-            if (!m_navPending.scrolled) {
+            if (!m_navPending.scrolled && (m_navPending.placedRow < 0 || m_navPending.placedRow == m_viewportTopRow)) {
                 e.top = m_navPending.top;
+                e.topInDay = m_navPending.topInDay;
                 e.topIsHeader = m_navPending.topIsHeader;
                 e.topOffset = m_navPending.topOffset;
                 e.topYear = m_navPending.topYear;
@@ -5310,6 +5315,7 @@ void Backend::restoreNav(const NavEntry &target, const NavEntry &leaving) {
     NavPending p;
     p.active = true;
     p.top = target.top;
+    p.topInDay = target.topInDay;
     p.topIsHeader = target.topIsHeader;
     p.topOffset = target.topOffset;
     p.focus = target.focus;
@@ -5368,8 +5374,13 @@ void Backend::resolveNavPending(bool loadDone) {
         } else {
             int row = 0;
             qreal offset = 0;
+            // Until the photo has loaded, its place in its day stands in for it: that is exact
+            // unless the day changed meanwhile, and then this comes by again.
+            const bool known = loadDone || p.top.localDay <= 0 || !p.top.isValid() || m_rowModel.isLoadedThrough(p.top);
             if (p.top.localDay > 0) {
-                int idx = (p.top.isValid() && m_rowModel.isLoadedThrough(p.top)) ? m_rowModel.findAsset(p.top) : -1;
+                int idx = p.top.isValid() && known ? m_rowModel.findAsset(p.top) : -1;
+                if (idx < 0 && (!known || !p.top.isValid()))
+                    idx = m_rowModel.indexInDay(p.top.localDay, p.topInDay);
                 const bool found = idx >= 0;
                 if (!found)
                     idx = m_rowModel.indexNear(p.top);
@@ -5380,8 +5391,11 @@ void Backend::resolveNavPending(bool loadDone) {
                 if (found && m_rowModel.rowAt(row).isHeader == p.topIsHeader)
                     offset = p.topOffset;
             }
-            emit navigationPositionRequested(row, 0, 0, false, offset);
-            p.scrolled = true;
+            if (row != p.placedRow || offset != p.placedOffset)
+                emit navigationPositionRequested(row, 0, 0, false, offset, p.placedRow >= 0);
+            p.placedRow = row;
+            p.placedOffset = offset;
+            p.scrolled = known;
         }
     }
 

@@ -16446,6 +16446,57 @@ for line in sys.stdin:
         QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString("dogs"));
     }
 
+    // The same with another search on its way, which clearing ends too.
+    void clearingTheSearchWhileAnotherRunsKeepsTheKeyboard() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-clear-running", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.makeIndex();
+        pressChar(ui.window, '/');
+        typeText(ui.window, "2019");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
+        settle(ui.window);
+        worker.hold(true);
+        pressChar(ui.window, '/');
+        typeText(ui.window, " dogs");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->search()->isRunning(), kWorkerMs);
+        click(ui.window, named(ui.root, "searchClearButton"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 648, kWorkerMs);
+        settle(ui.window);
+        typeText(ui.window, "cats");
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString("cats"));
+    }
+
+    // #478: the exact place, known only once its photo has loaded, doesn't pull back a grid that was
+    // scrolled in the meantime.
+    void aLatePlaceLeavesAScrolledGridAlone() {
+        UiHarness ui;
+        QVERIFY(ui.init("late-place", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        auto *grid = named(ui.root, "gridList");
+        const auto top = [&] {
+            int row = -1;
+            QMetaObject::invokeMethod(grid, "indexAt", Q_RETURN_ARG(int, row), Q_ARG(qreal, 16.0),
+                                      Q_ARG(qreal, grid->property("contentY").toReal() + 8));
+            return row;
+        };
+        emit ui.backend->navigationPositionRequested(20, 0, 0, false, 0);
+        settle(ui.window);
+        QCOMPARE(top(), 20);
+        emit ui.backend->navigationPositionRequested(22, 0, 0, false, 0, true);
+        settle(ui.window);
+        QCOMPARE(top(), 22);
+        wheel(ui.window, grid, 120);
+        QTRY_VERIFY(top() < 22);
+        emit ui.backend->navigationPositionRequested(24, 0, 0, false, 0, true);
+        settle(ui.window);
+        QVERIFY(top() < 22);
+    }
+
     // #478: Escape after a search puts the grid back to the pixel, also with a row half scrolled out.
     void escapeRestoresTheScrollOffset_data() {
         QTest::addColumn<QString>("view");

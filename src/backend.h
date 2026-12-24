@@ -616,7 +616,9 @@ signals:
     // Back/Forward restoring a grid position: put `row` at the top, or in Years/Months
     // (row -1) scroll to year/month. Go to date also sets dateJump: the timeline rail then
     // shows the focused photo's month, which a sparse final screen may not have at its top.
-    void navigationPositionRequested(int row, int year, int month, bool dateJump, qreal offset = 0);
+    // correction: of the position asked for before, now that its photo has loaded; not for a grid
+    // that was scrolled since.
+    void navigationPositionRequested(int row, int year, int month, bool dateJump, qreal offset = 0, bool correction = false);
 
 private:
     SyncCapabilities syncCapabilities() const {
@@ -694,7 +696,7 @@ private:
     // grid it belongs to is still loading after Back/Forward.
     void showViewerAssets(QVector<LightAsset> assets, int index, bool detached);
     NavEntry captureNav() const;
-    AssetLocator viewportTopLocator() const;
+    AssetLocator viewportTopLocator(int *inDay = nullptr) const;
     void commitNavigation(const NavEntry &leaving, bool jump = false);
     void stepHistory(int delta);
     bool navEntryReachable(const NavEntry &e) const;
@@ -1010,7 +1012,11 @@ private:
         bool scrolled = false;
         bool focusDone = false;
         bool viewerDone = false;
+        // Where the grid was put before the photo itself had loaded.
+        int placedRow = -1;
+        qreal placedOffset = 0;
         AssetLocator top;
+        int topInDay = -1;
         bool topIsHeader = false;
         qreal topOffset = 0;
         AssetLocator focus;

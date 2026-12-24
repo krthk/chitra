@@ -106,7 +106,10 @@ FocusScope {
             if (!root.clearing)
                 root.departed()
         }
-        function onSearchLeft() { root.departed() }
+        function onSearchLeft() {
+            if (!root.clearing)
+                root.departed()
+        }
         function onCatalogUpdated() {
             if (!root.arriving)
                 return

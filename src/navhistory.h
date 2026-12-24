@@ -29,6 +29,7 @@ struct NavEntry {
     // Grid position: the photo at the top of the grid (Days/All) and the focused photo, by
     // identity so photos synced in above them don't shift where Back lands.
     AssetLocator top;
+    int topInDay = -1;        // its place among the photos of its day, for while they load
     bool topIsHeader = false; // the heading of its day is at the top
     qreal topOffset = 0;      // how far that row was scrolled past the top, in pixels
     AssetLocator focus;

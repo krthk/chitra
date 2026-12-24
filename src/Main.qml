@@ -634,9 +634,12 @@ ApplicationWindow {
 
     Connections {
         target: backend
-        function onNavigationPositionRequested(row, year, month, dateJump, offset) {
+        function onNavigationPositionRequested(row, year, month, dateJump, offset, correction) {
+            if (correction && gridArea.jumpGeneration !== gridArea.restoreGeneration)
+                return // scrolled since
             gridArea.cancelTimelineJump()
             const generation = gridArea.jumpGeneration
+            gridArea.restoreGeneration = generation
             if (gridArea.isCompressedView) {
                 Qt.callLater(() => {
                     if (generation === gridArea.jumpGeneration && win.activeCompressedView)
@@ -2937,6 +2940,7 @@ ApplicationWindow {
                             // The row a jump positions again once laid out; -1 once focus moves on.
                             property int jumpRow: -1
                             property int jumpGeneration: 0
+                            property int restoreGeneration: -1 // jumpGeneration when a place was last returned to
 
                             function cancelTimelineJump() {
                                 ++jumpGeneration

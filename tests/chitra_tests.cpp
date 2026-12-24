@@ -5140,6 +5140,73 @@ private slots:
         QTRY_COMPARE(again.rowModel()->compositeKeyAt(again.focusedIndex()), QString("icloud|late-0988-000"));
     }
 
+    // #478: Back to a grid whose top photo comes after the first part of the load. Its place in
+    // its day puts it there at once, and the photo itself decides when it has loaded.
+    void backReturnsToAPhotoBeyondTheFirstPart_data() {
+        QTest::addColumn<QString>("change"); // while away
+        QTest::addColumn<bool>("moves");     // once the photo has loaded
+        QTest::addColumn<bool>("exact");
+        QTest::newRow("nothing changed") << "" << false << true;
+        QTest::newRow("a newer photo that day is gone") << "newer" << true << true;
+        QTest::newRow("the photo is gone") << "top" << true << false;
+    }
+    void backReturnsToAPhotoBeyondTheFirstPart() {
+        QFETCH(QString, change);
+        QFETCH(bool, moves);
+        QFETCH(bool, exact);
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("far", QDate(2026, 11, 30), 100, 30))); // 3,000 photos
+        QSemaphore rest;
+        std::atomic<bool> held = false;
+        opts.afterLoaderFirstPart = [&] { if (held) rest.acquire(); };
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        const auto release = qScopeGuard([&] { rest.release(100); });
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_COMPARE(model->loadedCount(), 3000);
+        model->setColumns(5);
+        const int top = 2500 + 15; // the fourth row of its day
+        const int row = model->rowForAssetIndex(top);
+        const QString key = model->compositeKeyAt(top);
+        QCOMPARE(model->rowAt(row).startIndex, top);
+        backend.noteViewportTop(row, 2026, 9, 37);
+        backend.setView("favorites");
+        QTRY_VERIFY(backend.activeView() == "favorites" && !backend.viewLoading());
+        if (!change.isEmpty()) {
+            const int gone = change == "top" ? top : top - 15; // read from the other view's catalog
+            const QString id = QString("far-%1-%2").arg(gone / 30, 4, 10, QChar('0')).arg(gone % 30, 3, 10, QChar('0'));
+            QVERIFY(execSql(dbPath, QString("DELETE FROM assets WHERE asset_id = '%1';").arg(id).toUtf8()));
+        }
+
+        held = true;
+        QSignalSpy positions(&backend, &chitra::Backend::navigationPositionRequested);
+        backend.goBack();
+        QTRY_VERIFY(backend.activeView() == "all" && !backend.viewLoading());
+        QVERIFY(!model->isLoaded(top));
+        QCOMPARE(positions.count(), 1);
+        QCOMPARE(positions.at(0).at(0).toInt(), row);
+        QCOMPARE(positions.at(0).at(4).toReal(), 37.0);
+        QCOMPARE(positions.at(0).at(5).toBool(), false);
+        backend.noteViewportTop(row, 2026, 9, 37); // as the window says once it is there
+        held = false;
+        rest.release(100);
+        QTRY_COMPARE(model->loadedCount(), change.isEmpty() ? 3000 : 2999);
+        QCoreApplication::processEvents();
+        QCOMPARE(positions.count(), moves ? 2 : 1);
+        if (exact) {
+            QCOMPARE(positions.last().at(0).toInt(), model->rowForAssetIndex(model->indexForKey(key)));
+            QCOMPARE(positions.last().at(4).toReal(), 37.0);
+        } else {
+            QVERIFY(model->rowAt(positions.last().at(0).toInt()).localDay == 20260908);
+            QCOMPARE(positions.last().at(4).toReal(), 0.0);
+        }
+        if (moves)
+            QCOMPARE(positions.last().at(5).toBool(), true);
+    }
+
     void searchReadsWhatWasTyped_data() {
         QTest::addColumn<QString>("typed");
         QTest::addColumn<QString>("expected");
