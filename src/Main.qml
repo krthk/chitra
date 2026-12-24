@@ -5560,6 +5560,7 @@ ApplicationWindow {
                 clip: true
 
                 Image {
+                    objectName: "dragOutGhostImage"
                     anchors.fill: parent
                     anchors.margins: 2
                     asynchronous: true

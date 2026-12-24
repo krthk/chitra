@@ -749,7 +749,11 @@ private slots:
         const QPointF ghostCenter = ghost->mapToScene(QPointF(ghost->width() / 2, ghost->height() / 2));
         QVERIFY2(QLineF(ghostCenter, end).length() < 2, qPrintable(QStringLiteral("ghost at %1,%2").arg(ghostCenter.x()).arg(ghostCenter.y())));
         {
-            // The cached thumbnail is blue: the placeholder shows it, not an empty card.
+            // The cached thumbnail is blue: the placeholder shows it, not an empty card. It
+            // loads off the GUI thread, so the card is empty until it arrives.
+            auto *ghostImage = named(ui.root, "dragOutGhostImage");
+            QVERIFY(ghostImage);
+            QTRY_COMPARE(ghostImage->property("status").toInt(), 1);
             const QImage frame = grabScene(ui.window);
             const qreal dpr = frame.devicePixelRatio();
             const QPointF probe = ghost->mapToScene(QPointF(22, 22)) * dpr;
