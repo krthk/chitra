@@ -584,6 +584,18 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
         }
     }
 
+    // A tile's URL carries the thumbnail's checksum, which is its cache key: one that is on disk
+    // needs nothing else from the catalog.
+    if (tier == CacheTier::Thumb && m_cache) {
+        const QString checksum = QUrlQuery(parsed.queryPart).queryItemValue(QStringLiteral("r"), QUrl::FullyDecoded);
+        if (checksum.size() > 1) { // "0": it has none
+            if (const QString path = m_cache->lookupPath(checksum, CacheTier::Thumb, false, reader()); !path.isEmpty()) {
+                m_pool.start(new DecodeRunnable(state, path, memKey, &m_memMutex, memCache, false, m_cache, reader(), checksum));
+                return response;
+            }
+        }
+    }
+
     const auto assetOpt = m_db ? reader()->getAsset(sourceId, assetId) : std::nullopt;
     if (tier == CacheTier::Preview) {
         const QString path = assetOpt ? resolveDiskPath(*assetOpt, tier) : QString();

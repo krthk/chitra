@@ -12438,6 +12438,61 @@ private slots:
         QVERIFY(written.load()); // had the image waited for it, it would have given up by the COMMIT
     }
 
+    // A tile's URL names the thumbnail by its whole checksum, so one on disk is drawn after one
+    // catalog read. One that isn't there is still asked for, under the photo it belongs to.
+    void tileUrlsFindTheCachedThumbnailByItself() {
+        QTemporaryDir dir;
+        const QString checksum = "AbCdEf+/0123456789==and-more";
+        QVERIFY(writeTestImage(dir.filePath("t.png"), QColor("#20a050")));
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+        QVector<chitra::LightAsset> assets(2);
+        for (int i = 0; i < 2; ++i) {
+            assets[i].sourceId = "icloud";
+            assets[i].assetId = QStringLiteral("p%1").arg(i);
+            assets[i].filename = "p.jpg";
+            assets[i].thumbChecksum = checksum + QString::number(i);
+            assets[i].localDay = 20260301;
+            assets[i].captureEpochMs = 1772366400000LL - i;
+        }
+        QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+        chitra::CacheManager cache(&db, dir.filePath("cache"));
+        QVERIFY(!cache.storeBytes(checksum + "0", chitra::CacheTier::Thumb, "png", readFile(dir.filePath("t.png"))).isEmpty());
+        chitra::PhotoRowModel model;
+        model.setAssets(assets);
+        const auto id = [&](int i) {
+            return QUrl(model.assetAt(i).value("thumbUrl").toString()).toString(QUrl::RemoveScheme | QUrl::RemoveAuthority).mid(1);
+        };
+
+        QStringList fetched;
+        chitra::ThumbImageProvider provider(&db, &cache, [&](const QString &source, const QString &asset, chitra::CacheTier, bool) {
+            fetched << source + "|" + asset;
+        }, {});
+        static std::atomic<int> assetReads;
+        assetReads = 0;
+        const auto trace = [](sqlite3 *conn, const char **, const void *) {
+            sqlite3_trace_v2(conn, SQLITE_TRACE_STMT, [](unsigned, void *, void *stmt, void *) {
+                assetReads += strstr(sqlite3_sql(static_cast<sqlite3_stmt *>(stmt)), "FROM assets") != nullptr;
+                return 0;
+            }, nullptr);
+            return SQLITE_OK;
+        };
+        // Also counts on the provider's own connection, which its first request opens.
+        const auto hook = reinterpret_cast<void (*)()>(+trace);
+        QCOMPARE(sqlite3_auto_extension(hook), SQLITE_OK);
+        const auto unhook = qScopeGuard([&] { sqlite3_cancel_auto_extension(hook); });
+        const auto cached = requestImage(&provider, id(0), QSize(32, 24));
+        QCOMPARE(assetReads.load(), 0);
+        QVERIFY(cached->errorString().isEmpty());
+        const std::unique_ptr<QQuickTextureFactory> pixels(cached->textureFactory());
+        QCOMPARE(pixels->image().pixelColor(5, 5), QColor("#20a050"));
+        QCOMPARE(fetched, QStringList());
+        const std::unique_ptr<QQuickImageResponse> missing(provider.requestImageResponse(id(1), QSize(32, 24)));
+        QCOMPARE(fetched, QStringList{"icloud|p1"});
+        QCOMPARE(assetReads.load(), 1);
+    }
+
     // The cache folder may be a link (a cache on another disk). Files are found through it, and
     // rows that point outside it, by path or by link, are not.
     void cacheRootMayBeALink() {
