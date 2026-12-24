@@ -292,6 +292,7 @@ public:
     QObject *albumProposalObject() { return m_albumProposal.get(); }
     CatalogDb *database() { return &m_db; }
     CacheManager *cacheManager() { return &m_cache; }
+    ICloudSource *icloudSource() { return m_icloudSource.get(); }
 
     QString activeView() const { return m_activeView; }
     QString activeSourceId() const { return m_activeSourceId; }

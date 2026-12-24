@@ -39,6 +39,18 @@ class InstrumentationTests(unittest.TestCase):
                     self.assertEqual(env["CHITRA_CACHE_DISK_GUARD"], "0")
             self.assertEqual((fixture / "data/settings.ini").read_text(), original)
 
+    def test_details_never_fail_the_bench(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            side = SimpleNamespace(run_dir=Path(tmp), run=Mock(side_effect=RuntimeError("crashed")))
+            samples, notes = {}, []
+            self.assertEqual(runner.run_details(side, "offscreen", samples, notes), {})
+            self.assertEqual(samples, {})
+            self.assertEqual(notes, ["details: not measured: crashed"])
+            # and a run that did work is not among the ones that are checked and compared
+            side.run = Mock(return_value={"mode": "details", "error": "timed out", "startup": {}})
+            runner.run_details(side, "offscreen", samples, notes)
+            self.assertTrue(all(call.kwargs == {"keep": False} for call in side.run.call_args_list))
+
     def test_comparison_fails_when_head_has_no_callgrind_measurements(self):
         with patch.object(runner, "run_callgrind", return_value={}):
             with self.assertRaisesRegex(RuntimeError, "required callgrind measurements unavailable"):

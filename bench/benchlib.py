@@ -228,8 +228,6 @@ def full_metrics(f: dict[str, Any]) -> dict[str, Any]:
         "album_sort_call_p50_ms": _get(f, "albums", "sort_call_ms", "p50"),
         "album_switch_call_max_ms": _get(f, "albums", "switch_call_ms", "max"),
         "album_sort_call_max_ms": _get(f, "albums", "sort_call_ms", "max"),
-        # Search doesn't exist yet (F1.7); the slot is here so the budget shows up.
-        "search_latency_ms": None,
         "rss_after_startup_mb": _get(f, "memory_mb", "after_startup", "VmRSS"),
         "rss_steady_mb": _get(f, "memory_mb", "steady", "VmRSS"),
         "rss_anon_mb": _get(f, "memory_mb", "steady", "RssAnon"),
@@ -239,6 +237,42 @@ def full_metrics(f: dict[str, Any]) -> dict[str, Any]:
         m[f"{stage}_qobjects"] = _get(f, "counts", stage, "qobjects")
         m[f"{stage}_sql_statements"] = _get(f, "counts", stage, "sql_statements")
     return {k: _round(v) for k, v in m.items()}
+
+
+def details_metrics(d: dict[str, Any]) -> dict[str, Any]:
+    """The head-only details run -> flat metrics (all reported, none gated)."""
+    return {"search_latency_ms": _round(_get(d, "search", "date_ms", "p50"))}
+
+
+def details_report(d: dict[str, Any], top: int = 25) -> dict[str, Any]:
+    """The details run without what the full scenario already reports. Objects are the ones
+    alive at the end of each stage; `added` is the growth since the stage before."""
+    objects: dict[str, Any] = {}
+    before: dict[str, int] = {}
+    stages = d.get("live_objects") or {}
+    for stage in COUNT_STAGES:
+        if stage not in stages:
+            continue
+        now = {k: int(v) for k, v in (_get(stages, stage, "by_class") or {}).items()}
+        added = {k: now.get(k, 0) - before.get(k, 0) for k in {*now, *before}}
+        objects[stage] = {
+            "total": int(_get(stages, stage, "total") or 0),
+            "largest": dict(sorted(now.items(), key=lambda kv: (-kv[1], kv[0]))[:top]),
+            "added": dict(sorted(((k, v) for k, v in added.items() if v), key=lambda kv: (-abs(kv[1]), kv[0]))[:top]),
+        }
+        before = now
+    return {"live_objects": objects, **{k: d[k] for k in ("search", "thumb_arrival", "display_cache_4k") if k in d}}
+
+
+def qml_cache_report(cold: list[dict[str, Any]], warm: list[dict[str, Any]], files: int) -> dict[str, Any]:
+    """Starts without and with Qt's compiled QML on disk, taken in turns."""
+    out: dict[str, Any] = {"files": files}
+    for state, docs in (("cold", cold), ("warm", warm)):
+        out[state] = {"first_grid_frame_ms": [startup_metrics(d)["cold_start_first_grid_ms"] for d in docs],
+                      "qml_loaded_ms": [_round(_get(d, "startup", "qml_loaded_ms")) for d in docs]}
+    pair = [median(out[s]["first_grid_frame_ms"]) for s in ("cold", "warm")]
+    out["cold_costs_ms"] = _round(pair[0] - pair[1]) if None not in pair else None
+    return out
 
 
 def idle_metrics(f: dict[str, Any]) -> dict[str, Any]:
