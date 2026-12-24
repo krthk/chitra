@@ -170,6 +170,7 @@ Item {
     function userScrolled() {
         jumpTarget = -1
         following = true
+        follow() // now, too: at the page's end a wheel turn moves nothing
     }
     // Marks the section at the top of the viewport, and the last one at the page's end.
     function follow() {

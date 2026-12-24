@@ -1181,6 +1181,14 @@ private slots:
         QVERIFY(search->hasActiveFocus());
         QCOMPARE(marked(), 2);
         QVERIFY(inViewport(search, page));
+        // With the page at its end and another section marked from the keyboard, a wheel turn that
+        // can't move the page still hands the mark back to what the page shows.
+        QCOMPARE(offset(), maximum());
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTRY_COMPARE(marked(), 1);
+        QCOMPARE(offset(), maximum());
+        wheel(ui.window, page, -120);
+        QTRY_COMPARE(marked(), 2);
         // And back up with Shift+Tab: a section's first setting brings its heading along.
         auto *autoBox = control("settingAuto_cache.limit_gb");
         for (int i = 0; i < 20 && !autoBox->hasActiveFocus(); ++i)
