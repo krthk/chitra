@@ -620,6 +620,22 @@ class CliIndexTest(unittest.TestCase):
         self.run_cli("search", "--text", "x", **env)
         self.assertEqual((self.root / "argv").read_text().split()[:5], ["run", "--offline", "--script", str(WORKER), "query"])
 
+    def test_index_status_needs_no_network(self):
+        # uv as it is without a network: it starts the worker only when told to stay offline.
+        uv = self.root / "bin/uv"
+        uv.parent.mkdir()
+        uv.write_text('#!/bin/sh\n[ "$2" = --offline ] || { echo "Failed to fetch" >&2; exit 2; }\n'
+                      "echo '{\"index\": \"missing\"}'\n")
+        uv.chmod(0o755)
+        env = {"CHITRA_INDEX_WORKER": "", "PATH": str(uv.parent)}
+        run = self.run_cli("index", "status", "--json", **env)
+        self.assertEqual((run.returncode, run.stdout), (0, '{"index": "missing"}\n'), run.stderr)
+        # Without the runtime in uv's cache, it says what installs it.
+        uv.write_text("#!/bin/sh\nexit 2\n")
+        run = self.run_cli("index", "status", **env)
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertIn("`chitra index` installs", run.stderr)
+
     def test_mistakes(self):
         for args in (["index", "stray"], ["index", "status", "--cpu"], ["index", "--limit", "0"], ["index", "build", "x"],
                      ["search", "--text", " "], ["search", "--like", ""], ["search", "--text", "a", "--like", "best"],
