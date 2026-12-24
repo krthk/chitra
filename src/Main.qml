@@ -7278,6 +7278,9 @@ ApplicationWindow {
         // Popup still draws its content in the window overlay.
         parent: syncHeaderControl.applicationMenuButton
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        // Where a plain open() puts it (a screenshot does that); the button's own says the same.
+        anchorX: win.rightToLeft ? parent.width : 0
+        anchorY: parent.height + 6
         function clampPosition() {
             x = win.rightToLeft ? anchorX - width : anchorX
             y = anchorY
