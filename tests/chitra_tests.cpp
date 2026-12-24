@@ -14989,19 +14989,20 @@ private slots:
         QTRY_VERIFY(lastUse("video") > 2);
         QCOMPARE(lastUse("other"), 2);
 
-        // A use not written yet already protects the file from eviction, though the catalog
-        // has it as the oldest.
+        // A use whose write gave up is written by the next eviction, before it chooses: the
+        // catalog has the photo as the oldest. From then on it goes like any other.
         QVERIFY(pool->waitForDone(10000));
         QVERIFY(execSql(dbPath, "UPDATE cache_entries SET last_access_epoch_ms = 1 WHERE cache_key = 'icloud|photo';"));
         chitra::CacheManager *cache = backend.cacheManager();
         bool writeDue = false;
         const QString photo = cache->lookupForUse("icloud|photo", chitra::CacheTier::Display, &writeDue);
         QVERIFY(writeDue);
-        cache->setOriginalsBudgetBytes(0);
+        cache->setOriginalsBudgetBytes(QFileInfo(photo).size());
         QCOMPARE(cache->enforceOriginalsBudget(), 2);
         QVERIFY(QFile::exists(photo));
-        cache->writeUses();
-        QCOMPARE(cache->enforceOriginalsBudget(), 1); // like any other from here on
+        QVERIFY(lastUse("photo") > 2);
+        cache->setOriginalsBudgetBytes(0);
+        QCOMPARE(cache->enforceOriginalsBudget(), 1);
         QVERIFY(!QFile::exists(photo));
     }
 

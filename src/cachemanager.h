@@ -45,8 +45,8 @@ public:
     // has a pool thread run writeUses(). Until then eviction leaves the file alone.
     QString lookupForUse(const QString &cacheKey, CacheTier tier, bool *writeDue);
     // Records the noted uses, waiting for chitra-sync's write lock on a connection of its own.
-    // A use that can't be written stays noted for the next call.
-    void writeUses();
+    // A use that can't be written stays noted for the next call, or the next eviction.
+    void writeUses(int waitMs = 5000);
     // The same lookup for a reader that must not change the cache or its database.
     // *error (if given) is set when the database can't be read, rather than has no entry.
     static QString findPath(const CatalogDb &db, const QString &cacheRoot, const QString &cacheKey, CacheTier tier,
@@ -66,7 +66,8 @@ public:
 
     // Evicts oldest display/original entries if combined size exceeds budget; never evicts Tier 1 thumbs.
     // Optional (excludeKey, excludeTier) protects a newly written entry even if larger than the budget,
-    // and `keep` the files at these paths under the cache root.
+    // and `keep` the files at these paths under the cache root. Not on the GUI thread: it first
+    // records the noted uses.
     int enforceOriginalsBudget(const QString &excludeKey = QString(),
                                std::optional<CacheTier> excludeTier = std::nullopt,
                                const QSet<QString> &keep = {});

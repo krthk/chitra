@@ -18,8 +18,8 @@ namespace chitra {
 
 namespace {
 
-// As long as the catalog's own connection waits for a write.
-constexpr int kUseLockWaitMs = 5000;
+// Eviction gives up as quickly when chitra-sync writes, and runs again after the next download.
+constexpr int kEvictUseWaitMs = 100;
 
 QString tierDirName(CacheTier tier) {
     switch (tier) {
@@ -142,18 +142,20 @@ QString CacheManager::lookupForUse(const QString &cacheKey, CacheTier tier, bool
     return abs;
 }
 
-void CacheManager::writeUses() {
+void CacheManager::writeUses(int waitMs) {
     QHash<QString, Use> uses;
     {
         QMutexLocker lock(&m_usesMutex);
         m_usesWriteQueued = false; // one noted from here on asks for a write of its own
         uses = m_uses;
     }
+    if (uses.isEmpty())
+        return;
     CatalogDb db(m_db->dbPath());
     if (!db.open())
         return;
     for (auto it = uses.cbegin(); it != uses.cend(); ++it) {
-        if (!db.touchCacheEntry(it->key, it->tier, it->epochMs, kUseLockWaitMs))
+        if (!db.touchCacheEntry(it->key, it->tier, it->epochMs, waitMs))
             return; // still locked: so would the others be
         QMutexLocker lock(&m_usesMutex);
         if (const auto now = m_uses.constFind(it.key()); now != m_uses.cend() && now->epochMs == it->epochMs)
@@ -220,6 +222,8 @@ int CacheManager::enforceOriginalsBudget(const QString &excludeKey,
     if (!m_db)
         return 0;
     const qint64 budget = m_originalsBudgetBytes.load(std::memory_order_relaxed);
+    // Also those an earlier write gave up on: nothing else would try them again.
+    writeUses(kEvictUseWaitMs);
     QSet<QString> kept = keep;
     {
         // The catalog doesn't know yet that these were just used.
