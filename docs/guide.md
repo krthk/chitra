@@ -271,8 +271,8 @@ much, and whether your graphics card is used; nothing starts before you choose *
 - **Look at more photos…** appears where only a part of your library was looked at: in People, and in a search
   for a person or `"quoted words"` that found nothing. It looks at new photos, then downloads what
   is missing from iCloud: at most 5,000 thumbnails to find faces in (about 100 kB each), or 500 larger images to
-  read text in (a few MB each). The sheet says how many this time and how many are left. It needs
-  iCloud to be connected.
+  read text in (a few MB each). The sheet says how many this time and how many are left. While
+  iCloud is offline, it only looks at the new photos on this computer.
 - **It never starts by itself**, so photos that arrive later can't be found by what is in them until you run
   `chitra index`, or look at more photos.
 

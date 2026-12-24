@@ -25,8 +25,8 @@ class IndexJob : public QObject {
     // What start() would do, asked for with check():
     //   ready: false while that is being found out; problem: "" | "no-uv" | "failed"
     //   setup: there is something to set up before everything can be searched; else more photos are looked at, for `kind`
-    //   download, gpuDownload: bytes of models and software; 0 when they are here. The second is at most: nothing
-    //   says whether the graphics card's are here. atMost: the first is, too
+    //   download, gpuDownload: bytes of models and software; 0 when they are here. The second is at most.
+    //   atMost: the first is, too
     //   gpu: "yes" | "no" | "unknown" (what would tell isn't installed yet)
     //   local: photos on this computer wait to be looked at
     //   fetch, fetchBytes, left: photos to download from iCloud, how much that is (0: not known), and
@@ -97,6 +97,7 @@ private:
     QString m_outcome; // of the downloads
     qint64 m_left = 0;
     int m_failed = 0; // of the downloads
+    bool m_downloadSkipped = false; // iCloud was offline from the start
     QThreadPool m_pool; // one thread
 };
 

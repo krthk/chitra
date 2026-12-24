@@ -92,7 +92,7 @@ VIEW_PRESETS: dict[str, dict] = {
     "index-setup": {"keys": "", "delay_ms": 2200, "info_open": False, "search": "sunset by the sea", "open": "indexDialog",
                     "index": {"index": "missing", "missing_bytes": {"model": 755142749, "face_model": 38928940}, "provider": "cuda"}},
     "index-more": {"keys": "", "delay_ms": 2200, "info_open": False, "view": "people", "people": True, "open": "indexDialog",
-                   "index": {"index": "ok", "provider": "cuda",
+                   "index": {"index": "ok", "provider": "cuda", "gpu_runtime_downloaded": True,
                              "faces": {"waiting": 7300, "needs_larger": 7300}}},
     "index-progress": {"keys": "", "delay_ms": 2600, "info_open": False, "search": "sunset by the sea",
                        "open": "syncDetailsPopup", "index_runs": True,

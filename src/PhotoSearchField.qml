@@ -23,7 +23,10 @@ FocusScope {
     property bool edited: false
     property bool arriving: false // the grid is about to show a search's photos
 
+    property bool clearing: false
+
     signal answered() // they are there, or why there are none
+    signal departed() // the user went elsewhere: the keyboard is for what is there
 
     function focusText() {
         input.forceActiveFocus(Qt.ShortcutFocusReason)
@@ -71,7 +74,9 @@ FocusScope {
     function clear() {
         edited = false
         input.text = ""
+        clearing = true // whoever clears it says where the keyboard goes
         backendRef.endSearch()
+        clearing = false
     }
 
     function chipName(chip) {
@@ -98,7 +103,10 @@ FocusScope {
                 return
             root.edited = false
             root.showQuery()
+            if (!root.clearing)
+                root.departed()
         }
+        function onSearchLeft() { root.departed() }
         function onCatalogUpdated() {
             if (!root.arriving)
                 return

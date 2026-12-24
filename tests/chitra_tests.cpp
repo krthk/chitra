@@ -6206,6 +6206,8 @@ private slots:
                              << QVariantMap{{"setup", true}, {"download", models}, {"gpu", "no"}};
         QTest::newRow("new, models here, GPU") << "" << false << status("missing", 0, 0, "cuda")
                                                << QVariantMap{{"setup", true}, {"gpu", "yes"}, {"gpuDownload", gpu}};
+        QTest::newRow("new, GPU software here too") << "" << false << status("missing", 0, 0, "cuda", {{"gpu_runtime_downloaded", true}})
+                                                    << QVariantMap{{"setup", true}, {"gpu", "yes"}};
         QTest::newRow("another version's") << "text" << true << status("mismatch", 0, 0, "cpu")
                                            << QVariantMap{{"setup", true}, {"gpu", "no"}};
         QTest::newRow("stopped before the faces") << "faces" << true << status("ok", 0, faceModel, "cpu", {{"pending", 3}})
@@ -6372,6 +6374,35 @@ private slots:
         QCOMPARE(ended[0][1].toBool(), failed);
         QVERIFY(!job.isRunning());
         QCOMPARE(job.statusText(), QString());
+    }
+
+    // #478: offline, it looks at what is here and leaves the download out, also when iCloud comes back.
+    void indexJobLooksAtLocalPhotosOffline() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.status({{"index", "ok"}, {"provider", "cpu"}, {"pending", 3},
+                       {"faces", QJsonObject{{"waiting", 70}, {"needs_larger", 70}}}});
+        worker.build({});
+        bool online = false;
+        chitra::IndexJob job({dir.path(), dir.path(), false}, SearchWorker::program(dir.path()), [&] { return online; });
+        QSignalSpy ended(&job, &chitra::IndexJob::ended);
+        const auto run = [&] {
+            job.check("faces");
+            QTRY_VERIFY_WITH_TIMEOUT(job.plan().value("ready").toBool(), kWorkerMs);
+            QVERIFY(job.start());
+            const bool wasOnline = std::exchange(online, true);
+            QTRY_COMPARE_WITH_TIMEOUT(ended.size(), 1, kWorkerMs);
+            online = wasOnline;
+        };
+        run();
+        QCOMPARE(worker.asked().last(), QString("index --json"));
+        QCOMPARE(ended[0][0].toString(), QString("Chitra looked at the photos on this computer, but iCloud is offline or signed out."));
+        QCOMPARE(ended[0][1].toBool(), false); // as it said it would
+        ended.clear();
+        online = true;
+        run();
+        QCOMPARE(worker.asked().last(), QString("index --json --fetch-thumbnails --fetch-limit 70"));
+        QCOMPARE(ended[0][0].toString(), QString("Chitra has looked at more photos"));
     }
 
     // #467: a removal of the library waits until the run is gone, which could make its files anew.
@@ -6730,14 +6761,11 @@ private slots:
         QVERIFY(!backend.canGoBack());
         QVERIFY(backend.canGoForward());
 
-        // The grid's position comes back by photo after a round trip through an album.
-        int topRow = model->rowForAssetIndex(1500);
-        backend.noteViewportTop(topRow, 2024, 6);
-        if (model->rowAt(topRow).isHeader)
-            ++topRow;
-        int expectedRow = model->rowForAssetIndex(model->rowAt(topRow).startIndex);
-        if (expectedRow > 0 && model->rowAt(expectedRow - 1).isHeader)
-            --expectedRow;
+        // The grid's position comes back by photo after a round trip through an album: the same row,
+        // not its day's heading above it, and as far scrolled past the top.
+        const int topRow = model->rowForAssetIndex(1500);
+        QVERIFY(!model->rowAt(topRow).isHeader && model->rowAt(topRow - 1).isHeader);
+        backend.noteViewportTop(topRow, 2024, 6, 12.5);
         backend.openAlbum("icloud", "al1");
         QVERIFY(!backend.canGoForward()); // a new step drops the forward ones
         QTRY_COMPARE(backend.totalCount(), 2);
@@ -6748,7 +6776,8 @@ private slots:
         QTRY_COMPARE(model->loadedCount(), 2500);
         QTRY_COMPARE(model->compositeKeyAt(backend.focusedIndex()), key(2400));
         QCOMPARE(positions.count(), 1);
-        QCOMPARE(positions.at(0).at(0).toInt(), expectedRow);
+        QCOMPARE(positions.at(0).at(0).toInt(), topRow);
+        QCOMPARE(positions.at(0).at(4).toReal(), 12.5);
         backend.goForward();
         QCOMPARE(backend.activeAlbumId(), QString("al1"));
         QTRY_COMPARE(backend.totalCount(), 2);

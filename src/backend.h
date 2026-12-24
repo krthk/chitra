@@ -197,6 +197,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY navigationChanged)
     Q_PROPERTY(QVariantMap backTarget READ backTarget NOTIFY navigationChanged)
     Q_PROPERTY(bool backOffered READ backOffered NOTIFY navigationChanged)
+    // Leaving the search on screen goes to People, not to photos.
+    Q_PROPERTY(bool searchFromPeople READ isSearchFromPeople NOTIFY navigationChanged)
 
 public:
     struct Options {
@@ -413,6 +415,7 @@ public:
     bool canGoForward() const { return m_nav.canGoForward(); }
     QVariantMap backTarget() const;
     bool backOffered() const { return m_nav.canGoBack() && m_nav.current() && m_nav.current()->jump; }
+    bool isSearchFromPeople() const;
     const NavHistory &navHistory() const { return m_nav; }
 
     // Navigation & views
@@ -426,7 +429,7 @@ public:
     Q_INVOKABLE void recordNavigation();
     // The grid reports what's at its top as it scrolls (row, or -1 in Years/Months, and the
     // date there), so the place can be saved when the user leaves it.
-    Q_INVOKABLE void noteViewportTop(int row, int year, int month);
+    Q_INVOKABLE void noteViewportTop(int row, int year, int month, qreal offset = 0);
     Q_INVOKABLE void openAlbum(const QString &sourceId, const QString &albumId);
     // Escape: stops a search, and goes back to where the user was before it. From People, to
     // where the user was before People.
@@ -609,10 +612,11 @@ signals:
     void dragOutChanged();
     void scrollToRowRequested(int rowIndex);
     void navigationChanged();
+    void searchLeft(); // for somewhere within the view on screen, or while a search ran
     // Back/Forward restoring a grid position: put `row` at the top, or in Years/Months
     // (row -1) scroll to year/month. Go to date also sets dateJump: the timeline rail then
     // shows the focused photo's month, which a sparse final screen may not have at its top.
-    void navigationPositionRequested(int row, int year, int month, bool dateJump);
+    void navigationPositionRequested(int row, int year, int month, bool dateJump, qreal offset = 0);
 
 private:
     SyncCapabilities syncCapabilities() const {
@@ -997,6 +1001,7 @@ private:
     bool m_budgetEnforcePending = false;
     NavHistory m_nav;
     int m_viewportTopRow = -1;
+    qreal m_viewportTopOffset = 0;
     int m_viewportYear = 0;
     int m_viewportMonth = 0;
     // A Back/Forward grid position waiting for its photos to load.
@@ -1006,6 +1011,8 @@ private:
         bool focusDone = false;
         bool viewerDone = false;
         AssetLocator top;
+        bool topIsHeader = false;
+        qreal topOffset = 0;
         AssetLocator focus;
         AssetLocator viewer;
         int topYear = 0;

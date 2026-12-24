@@ -135,6 +135,11 @@ ApplicationWindow {
         win.searchField.focusText()
     }
 
+    function takeKeyboardFromSearch() {
+        if (win.searchFocused)
+            win.focusVisibleContent()
+    }
+
     property bool applicationDialogFromMenu: false
     property bool applicationMenuFromKeyboard: false
     onSidebarOpenChanged: {
@@ -629,7 +634,7 @@ ApplicationWindow {
 
     Connections {
         target: backend
-        function onNavigationPositionRequested(row, year, month, dateJump) {
+        function onNavigationPositionRequested(row, year, month, dateJump, offset) {
             gridArea.cancelTimelineJump()
             const generation = gridArea.jumpGeneration
             if (gridArea.isCompressedView) {
@@ -641,15 +646,14 @@ ApplicationWindow {
             }
             gridWheelHandler.stop()
             gridList.cancelFlick()
-            if (row < gridList.count)
-                gridList.positionViewAtIndex(row, ListView.Beginning)
+            gridArea.positionRow(row, offset)
             // Again once delegates have laid out, as for a timeline jump.
             gridArea.jumpRow = row
             Qt.callLater(() => {
                 if (gridArea.jumpGeneration !== generation || gridArea.jumpRow !== row)
                     return // a newer navigation owns the position
-                if (!gridArea.isCompressedView && row < gridList.count)
-                    gridList.positionViewAtIndex(row, ListView.Beginning)
+                if (!gridArea.isCompressedView)
+                    gridArea.positionRow(row, offset)
                 gridArea.updateActiveMonth()
                 if (dateJump)
                     gridArea.updateActiveMonthFromFocus()
@@ -724,6 +728,8 @@ ApplicationWindow {
                 photoContextMenu.close()
             if (!backend.viewerOpen)
                 viewportPrioTimer.restart()
+            else
+                Qt.callLater(win.takeKeyboardFromSearch) // `chitra show` opens one also while someone types
         }
     }
 
@@ -2654,6 +2660,7 @@ ApplicationWindow {
                                                 placeholder: win.searchPlaceholder
                                                 // The photos take the keyboard, unless there are none or
                                                 // the user is typing the next search already.
+                                                onDeparted: Qt.callLater(win.takeKeyboardFromSearch)
                                                 onAnswered: {
                                                     if (backend.totalCount > 0 && activeFocus && !edited)
                                                         win.focusVisibleContent()
@@ -3723,7 +3730,18 @@ ApplicationWindow {
                                 activeMonthLabel = backend.rowModel.monthLabelForRow(first)
                                 activeYear = backend.rowModel.yearForRow(first)
                                 activeMonth = backend.rowModel.monthForRow(first)
-                                backend.noteViewportTop(first, activeYear, activeMonth)
+                                const item = gridList.itemAtIndex(first)
+                                backend.noteViewportTop(first, activeYear, activeMonth, item ? gridList.contentY - item.y : 0)
+                            }
+
+                            // At the top of the viewport, but for the offset scrolled past it.
+                            function positionRow(row, offset) {
+                                if (row >= gridList.count)
+                                    return
+                                gridList.positionViewAtIndex(row, ListView.Beginning)
+                                const item = offset !== 0 ? gridList.itemAtIndex(row) : null
+                                if (item)
+                                    gridWheelHandler.setPosition(item.y + offset)
                             }
 
                             function jumpGridToYearMonth(year, month, label) {
