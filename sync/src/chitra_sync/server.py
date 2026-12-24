@@ -21,7 +21,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, TextIO
+from typing import Any, Callable, Iterable, TextIO
 from urllib.parse import urlencode, urljoin, urlparse
 
 import requests
@@ -105,7 +105,7 @@ SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 13
+PROTOCOL_VERSION = 14
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 ALBUM_ADD_MAX = 500  # photos one album_add takes; the UI never proposes more
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
@@ -1138,6 +1138,9 @@ class SyncServer:
         self._last_progress_emit_mono: float = 0.0
         self._last_progress_phase: str = ""
         self._last_progress_zone: str = ""
+        # What runs after the sync's idle, as background_progress told it last: phase, done, total.
+        self._background: tuple[str, int, int] = ("", 0, 0)
+        self._background_emit_mono: float = 0.0
 
         # Startup maintenance & one-time migrations.
         if previous is None:
@@ -1241,6 +1244,32 @@ class SyncServer:
             "total": total,
             "phase": phase,
         })
+        if phase != "idle":  # after it, so that the UI doesn't show nothing running in between
+            self._end_background()
+
+    def _begin_background(self, phase: str, zones: Iterable[tuple[str, int]] = ()) -> None:
+        """Tell the UI that a pass after the sync starts. ``zones``: what it goes through, each
+        with the rowid it is at, for the count."""
+        if self._sync_stopping() or self._sync_next_mode is not None:
+            return
+        counts = [self.db.count_assets_to(zone_name, rowid) for zone_name, rowid in zones]
+        self._emit_background((phase, sum(done for done, _ in counts), sum(total for _, total in counts)))
+
+    def _step_background(self, count: int) -> None:
+        phase, done, total = self._background
+        self._background = (phase, min(done + count, total), total)
+        if count and time.monotonic() - self._background_emit_mono >= SYNC_PROGRESS_MIN_INTERVAL_SEC:
+            self._emit_background(self._background)
+
+    def _end_background(self) -> None:
+        if self._background[0]:
+            self._emit_background(("", 0, 0))
+
+    def _emit_background(self, background: tuple[str, int, int]) -> None:
+        self._background = background
+        self._background_emit_mono = time.monotonic()
+        phase, done, total = background
+        self._emit({"event": "background_progress", "phase": phase, "done": done, "total": total})
 
     def _emit_auth_state(self, payload: dict[str, Any]) -> None:
         """Emits an auth_state transition, then the capabilities it leaves the UI with."""
@@ -1667,6 +1696,7 @@ class SyncServer:
         )
         # The retired sync can't report its own end any more.
         successor._emit_sync_progress("", 0, 0, "idle", force=True)
+        successor._emit_background(("", 0, 0))
         # Nor what is left of an Apply that retiring cut short.
         if self._held_announced[0]:
             successor._announce_held_deletions(notify=self._applying)
@@ -2219,12 +2249,15 @@ class SyncServer:
                         next_mode = "full" if "full" in (rerun, next_mode) else rerun
                     # A run queued while the session is refused waits for the sign-in's sync.
                     if next_mode is None or self._stop_event.is_set() or not self._auth_ready.is_set():
+                        # Not before: with a run to follow, that one's first phase ends it.
+                        self._end_background()
                         self._sync_running = False
                         return
                     self._sync_cancel.clear()
                 mode = next_mode
         except BaseException:
             with self._state_lock:
+                self._end_background()
                 self._sync_running = False
                 self._sync_backfilling = False
                 # Not run now: what failed (the disk, say) would likely fail it too. The next
@@ -2828,16 +2861,27 @@ class SyncServer:
             if (owe_kinds or owe_details or owe_people) and not self._sync_stopping():
                 with self._state_lock:
                     self._sync_backfilling = True
-                # The library is up to date: the UI must not show it syncing for this.
+                # The library is up to date: the UI must not show it syncing for this. It hears
+                # first what goes on, so that it doesn't show nothing running in between.
                 self._flush_catalog_batch()
-                self._emit_sync_progress("", 0, 0, "idle", force=True)
-                for zname, zlib, zstate in owe_kinds:
-                    self._backfill_zone_media_kinds(zname, zlib, zstate)
-                self._flush_catalog_batch()  # the details pass reports nothing and can take hours
-                for zname, zlib, zstate in owe_details:
-                    self._backfill_zone_details(zname, zlib, zstate)
-                for zname, zlib, zstate in owe_people:
-                    self._backfill_people(zname, zlib, zstate)
+                passes = [
+                    ("media_types", self._backfill_zone_media_kinds, owe_kinds,
+                     [(name, state.media_kinds_backfill_rowid) for name, _, state in owe_kinds]),
+                    ("details", self._backfill_zone_details, owe_details,
+                     [(name, state.details_backfill_rowid) for name, _, state in owe_details]),
+                    ("people", self._backfill_people, owe_people, []),
+                ]
+                idle = False
+                for phase, backfill, owed, counted in passes:
+                    if not owed:
+                        continue
+                    self._begin_background(phase, counted)
+                    if not idle:
+                        self._emit_sync_progress("", 0, 0, "idle", force=True)
+                        idle = True
+                    for zone in owed:
+                        backfill(*zone)
+                    self._flush_catalog_batch()  # the details pass sends none and can take hours
         finally:
             with self._favorite_lock:
                 self._favorite_sync_active = False
@@ -4224,6 +4268,7 @@ class SyncServer:
             # with none, which sends changes held back earlier once they are due.
             self._note_catalog_change(0, updated, 0)
             total_updated += updated
+            self._step_background(len(batch))
             self.db.pace_bulk_write()
             cursor_rowid = last_rowid
             if done:
@@ -4279,6 +4324,7 @@ class SyncServer:
                        if aid in by_name and (not mid or mid in by_name)]
             done = len(batch) < LOOKUP_BATCH_ASSETS
             self.db.store_backfilled_details(updates, zone_name=zone_name, last_rowid=cursor_rowid, done=done)
+            self._step_background(len(batch))
             self.db.pace_bulk_write()
             stored += len(updates)
 

@@ -16,15 +16,17 @@ Item {
 
     readonly property bool needsAttention: ["needs_login", "session_expired", "needs_2fa", "adp_blocked", "account_mismatch", "sidecar_missing"].includes(backend.authState)
     // Library updates only: uploads run beside them and never hold up Check now or a pause.
+    // The other work goes on without them, in the background and maybe for hours (#483).
     readonly property bool working: backend.syncBusy && backend.syncPhase !== "scanning"
     readonly property string coreState: needsAttention ? "attention"
         : backend.authState === "offline" ? "unreachable"
         : backend.authState === "resuming" || backend.authState === "signing_in" || backend.authState === "verifying_2fa" || backend.authState === "clearing_library" ? "syncing"
         : backend.syncPaused ? (working || backend.uploads.uploading ? "syncing" : "paused")
-        : working || backend.uploads.uploading ? "syncing" : "connected"
+        : working || backend.uploads.uploading ? "syncing"
+        : indexText !== "" || backgroundText !== "" ? "background" : "connected"
     readonly property color stateColor: coreState === "attention"
         ? (theme.light ? Qt.darker(theme.colors.yellow || theme.accent, 1.7) : theme.colors.yellow || theme.accent)
-        : coreState === "syncing" ? theme.accent : theme.foreground
+        : coreState === "syncing" || coreState === "background" ? theme.accent : theme.foreground
     readonly property string statusText: {
         const _lang = translator.language
         if (needsAttention) {
@@ -48,8 +50,23 @@ Item {
         if (backend.syncPhase === "changes") return qsTr("Checking for new photos…")
         if (backend.syncPhase === "albums") return qsTr("Syncing albums…")
         if (backend.uploads.uploading) return backend.uploads.statusText
-        return qsTr("iCloud connected")
+        return indexText || backgroundText || qsTr("iCloud connected")
     }
+    readonly property string indexText: backend.indexRunning ? backend.indexJob.statusText : ""
+    readonly property string indexTime: backend.indexRunning ? backend.indexJob.timeLeft : ""
+    readonly property string backgroundText: {
+        const _lang = translator.language
+        const count = n => n.toLocaleString(Qt.locale(), 'f', 0)
+        switch (backend.backgroundPhase) {
+        case "media_types": return qsTr("Getting media types: %1 of %2").arg(count(backend.backgroundDone)).arg(count(backend.backgroundTotal))
+        case "details": return qsTr("Getting photo details: %1 of %2").arg(count(backend.backgroundDone)).arg(count(backend.backgroundTotal))
+        case "people": return qsTr("Syncing people…")
+        default: return ""
+        }
+    }
+    // Under the headline, in the menu's order.
+    readonly property var otherLines: [backend.uploads.statusText, indexText, indexTime, backgroundText]
+        .filter(line => line !== "" && line !== statusText)
     readonly property string detailText: needsAttention ? authMessage
         : coreState === "unreachable" ? qsTr("Photos already on this computer remain available.")
         : backend.authState === "clearing_library" ? ""
@@ -64,7 +81,6 @@ Item {
         : backend.authState === "sidecar_missing" ? qsTr("Diagnostics") : qsTr("Sign in to iCloud")
     readonly property bool controlFocused: appMenuButton.activeFocus || quickAction.activeFocus || statusButton.activeFocus || attentionAction.activeFocus
     readonly property bool detailsOpen: details.opened
-    readonly property string indexText: backend.indexRunning ? backend.indexJob.statusText : ""
     // Not only while connected: an expired session, or one iCloud can't be reached for, ends too.
     readonly property bool canSignOut: backend.authState === "authenticated"
         || (backend.appleId !== "" && ["session_expired", "offline", "needs_2fa", "adp_blocked"].includes(backend.authState))
@@ -75,6 +91,7 @@ Item {
         case "unreachable": return qsTr("Can’t reach iCloud")
         case "paused": return qsTr("Library updates paused")
         case "syncing": return qsTr("iCloud activity")
+        case "background": return qsTr("Working in the background")
         default: return qsTr("iCloud connected")
         }
     }
@@ -82,7 +99,7 @@ Item {
     Component.onCompleted: ready = true
     onVisibleChanged: if (!visible) details.close()
     onCoreStateChanged: {
-        // Progress counts change frequently. Announce only the five core-state transitions.
+        // Progress counts change frequently. Announce only the core-state transitions.
         if (ready) statusButton.Accessible.announce(coreLabel(coreState), Accessible.Polite)
     }
 
@@ -204,10 +221,11 @@ Item {
                 rightPadding: 0
                 down: pressed || details.opened
                 Accessible.name: qsTr("iCloud status: %1").arg(status.coreLabel(status.coreState))
-                Accessible.description: [status.indexText, qsTr("Show account and sync details")].filter(line => line !== "").join("\n")
+                Accessible.description: [status.statusText, ...status.otherLines, qsTr("Show account and sync details")]
+                    .filter(line => line !== status.coreLabel(status.coreState)).join("\n")
                 ToolTip.visible: hovered
                 ToolTip.delay: 400
-                ToolTip.text: [status.statusText, status.indexText, status.canSignOut ? backend.appleId : "", qsTr("Show account and sync details")]
+                ToolTip.text: [status.statusText, ...status.otherLines, status.canSignOut ? backend.appleId : "", qsTr("Show account and sync details")]
                     .filter(line => line !== "").join("\n")
                 onClicked: details.opened ? details.close() : details.open()
                 contentItem: Item {
@@ -216,21 +234,10 @@ Item {
                         anchors.centerIn: parent
                         width: 19
                         height: 19
-                        kind: status.coreState
+                        kind: status.coreState === "background" ? "syncing" : status.coreState
                         color: status.stateColor
+                        // Turning keeps the whole window drawing, so only for what ends soon.
                         animate: status.coreState === "syncing" && status.Window.active && status.visible
-                    }
-                    // Chitra is looking at photos (#467): that isn't iCloud's doing, so the cloud stays as it is.
-                    Rectangle {
-                        objectName: "syncIndexDot"
-                        visible: backend.indexRunning
-                        anchors { right: parent.right; bottom: parent.bottom; margins: 5 }
-                        width: 8
-                        height: 8
-                        radius: 4
-                        color: theme.accent
-                        border.width: 1
-                        border.color: theme.background
                     }
                 }
             }
@@ -377,6 +384,16 @@ Item {
                 wrapMode: Text.Wrap
             }
             Label {
+                objectName: "syncTimeLabel"
+                visible: text !== "" && status.statusText === status.indexText
+                textFormat: Text.PlainText
+                text: status.indexTime
+                Layout.fillWidth: true
+                color: theme.foreground
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            Label {
                 objectName: "syncAccountLabel"
                 visible: status.canSignOut && text !== ""
                 textFormat: Text.PlainText
@@ -453,7 +470,7 @@ Item {
             }
             Label {
                 objectName: "indexStatusLabel"
-                visible: backend.indexRunning
+                visible: text !== "" && text !== status.statusText
                 textFormat: Text.PlainText
                 text: status.indexText
                 Layout.fillWidth: true
@@ -463,9 +480,9 @@ Item {
             }
             Label {
                 objectName: "indexTimeLabel"
-                visible: text !== ""
+                visible: text !== "" && status.statusText !== status.indexText
                 textFormat: Text.PlainText
-                text: backend.indexRunning ? backend.indexJob.timeLeft : ""
+                text: status.indexTime
                 Layout.fillWidth: true
                 color: theme.colors.muted || theme.foreground
                 font.pixelSize: 11
@@ -481,6 +498,16 @@ Item {
                     details.close()
                     backend.indexJob.stop()
                 }
+            }
+            Label {
+                objectName: "backgroundStatusLabel"
+                visible: text !== "" && text !== status.statusText
+                textFormat: Text.PlainText
+                text: status.backgroundText
+                Layout.fillWidth: true
+                color: theme.foreground
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
             }
             MenuAction {
                 id: attentionAction

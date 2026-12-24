@@ -380,7 +380,8 @@ video and Live Photo bits. Fresh crawls store every bit directly and skip it.
 
 This pass, then the one for [asset details](#asset-details-migration-017), run last in a
 sync, after `idle`, and give way: a sync requested meanwhile is queued, the pass stops at its
-next batch with the cursor saved, and goes on at the end of that sync. Both ask only for the
+next batch with the cursor saved, and goes on at the end of that sync. The iCloud menu shows them
+(`background_progress`), but they never count as a sync. Both ask only for the
 fields they read. pyicloud rejects a whole response over one value it can't parse, so an
 unrelated field could otherwise fail the same batch at every sync. Media types show in the
 sidebar, so their pass still sends `catalog_batch`. The UI reads those like any other batch,
@@ -849,6 +850,10 @@ the running app over D-Bus as a terminal would, and the app's sidecar downloads.
    graphics card's software is listed unless `gpu_runtime_downloaded`. Offline, only what is on this computer is looked
    at, without `--fetch`.
 2. Start, and nothing else, starts the child. Each of its lines moves the status text in the iCloud menu; there is no timer.
+   `SyncStatus.qml` puts all work under the cloud: attention, no connection and a pause first, then sync, uploads, this
+   run and the sidecar's passes after a sync (`background_progress`). The first is the headline, the others are lines below. The arrows
+   turn only for sync and uploads: turning keeps the window and the compositor drawing at the display's rate, too
+   much for something that can take hours.
 3. Stop, quitting and removing the library send SIGTERM, which `chitra index` passes on. The worker keeps what it wrote.
    The sidecar is asked to remove the library only once the child is gone, and none starts before that is done: it would
    make `index.db` anew. Quitting, then or during any run, waits for the child, 3 seconds at most, then kills it and its worker; the window is gone by then.
@@ -922,13 +927,13 @@ parsing, validation and saving all read it. Precedence is **environment variable
 
 When launched in daemon mode (`chitra-sync serve --db <path> --cache-dir <path>`), `chitra-sync` reads one JSON object per line from `stdin` and writes one JSON event/response object per line to `stdout`. All stderr logs pass through `redact_text()`.
 
-The full contract, **Sync Protocol v13**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
+The full contract, **Sync Protocol v14**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
 - Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
 - **Favorite (v5) & Delete (v7).** Favorite overlays one pending heart without mutating the shared snapshot or writing SQLite; failure, auth loss, sidecar exit or timeout rolls it back. Delete asks for confirmation first, updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.
 - **Pause Sync (v3).** The UI keeps the pause (`icloud/sync_paused` in `settings.ini`): while paused it sends no `sync_start` (sign-in, focus, `R`), and pausing sends `sync_stop`, which ends the running sync at its next checkpoint. While paused with writes on and `canAlbums` off, focus and `R` send `libraries_open` (v9) instead, which only opens the libraries a failed discovery after sign-in left closed. On-demand downloads keep working, so the grid still fills in.
 - **Mass-delete guard (v10).** Deletions iCloud reports are recorded in `pending_deletions` before the sync token passes them, and decided once per sync, after every zone is read: up to max(500, 5% of the library) are applied, more are held until the user chooses Apply. `settle_deletions()` in `db.py` decides. See [Held deletions](sync-protocol.md#held-deletions-v10).
-- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `deletions_held`, `album_created`, `album_added`, `libraries_failed`, `asset_ready`, `asset_progress`, `asset_failed`, `library_cleared`, `library_removal`, `shutdown`, `error`.
+- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `background_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `deletions_held`, `album_created`, `album_added`, `libraries_failed`, `asset_ready`, `asset_progress`, `asset_failed`, `library_cleared`, `library_removal`, `shutdown`, `error`.
 - Video playback adds `open_video`/`close_video` and
   `video_stream_ready`/`video_stream_failed`, gated by `hello.video_streaming`.
   The sidecar downloads the video into the cache and an ephemeral loopback range

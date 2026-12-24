@@ -17,7 +17,7 @@
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 13;
+inline constexpr int kSyncProtocolVersion = 14;
 
 // The iCloud writes the sidecar says the UI may offer right now (`capabilities` event).
 // Everything is off until a v2 sidecar says otherwise, and again whenever it stops.
@@ -117,6 +117,8 @@ signals:
     void assetProgress(const QString &sourceId, const QString &assetId, chitra::CacheTier tier, qint64 receivedBytes, qint64 totalBytes);
     void assetFailed(const QString &sourceId, const QString &assetId, chitra::CacheTier tier, const QString &reason);
     void syncProgress(const QString &sourceId, int synced, int total, const QString &phase);
+    // What goes on after a sync's idle; "" when nothing does.
+    void backgroundProgress(const QString &phase, int done, int total);
     void authRequired(const QString &state, const QString &hint);
     void errorOccurred(const QString &message);
     void assetRequestsCancelled(const QStringList &assetIds, CacheTier tier);

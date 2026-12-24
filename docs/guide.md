@@ -98,6 +98,11 @@ background polling. The sidebar's iCloud menu offers **Check now** and
 across restarts; photos you open can still download. Connection and sign-in problems
 show a prominent recovery action in the same menu.
 
+The cloud also shows when Chitra works in the background, and its menu says at what: syncing, adding photos,
+[getting search ready](#set-up-search), or, after a sync, getting media types, photo details and people. The
+arrows turn while Chitra syncs or adds photos. They stand still for the rest, which can take hours: you can go on using
+Chitra, and **Check now** doesn't wait for it.
+
 **Sign Out…** is in that menu too. Chitra asks what to do with the library on this
 computer:
 
@@ -266,7 +271,7 @@ much, and whether your graphics card is used; nothing starts before you choose *
 [uv](https://docs.astral.sh/uv/) (on Arch: `sudo pacman -S uv`). It does what
 [`chitra index`](#search-by-what-a-photo-shows) does in a terminal.
 
-- **The cloud above the sidebar gets a dot** while it runs. Click it to see how far it is, and to **Stop**.
+- **The [iCloud menu](#syncing-with-icloud) says how far it is** while it runs, about how long it still takes, and lets you **Stop** it.
   What is done is kept, and the next time goes on from there. Closing Chitra stops it as well.
 - **Look at more photos…** appears where only a part of your library was looked at: in People, and in a search
   for a person or `"quoted words"` that found nothing. It looks at new photos, then downloads what

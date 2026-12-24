@@ -424,6 +424,7 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
     clearAuthHint();
     emit authRequired(m_authState, m_authHint);
     emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
+    emit backgroundProgress({}, 0, 0);
     emit workStopped();
     // A schema error event already explains why the sidecar quit; keep that message on screen.
     if ((exitStatus != QProcess::NormalExit || exitCode != 0) && !m_schemaErrorReported)
@@ -440,6 +441,7 @@ void ICloudSource::onProcessError(QProcess::ProcessError error) {
     clearAuthHint();
     emit authRequired(m_authState, m_authHint);
     emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
+    emit backgroundProgress({}, 0, 0);
     emit workStopped();
     if (error == QProcess::FailedToStart)
         emit errorOccurred(tr("Could not start chitra-sync. Reinstall Chitra or check CHITRA_SYNC_BIN."));
@@ -563,6 +565,12 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         const int total = obj.value(QStringLiteral("total")).toInt();
         const QString phase = obj.value(QStringLiteral("phase")).toString();
         emit syncProgress(sourceId(), synced, total, phase);
+        return;
+    }
+
+    if (event == QLatin1String("background_progress")) {
+        emit backgroundProgress(obj.value(QStringLiteral("phase")).toString(), obj.value(QStringLiteral("done")).toInt(),
+                                obj.value(QStringLiteral("total")).toInt());
         return;
     }
 

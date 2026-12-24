@@ -6431,7 +6431,7 @@ private slots:
         online = true;
         QVERIFY(job.start());
         QVERIFY(!job.start()); // one at a time
-        QTRY_COMPARE_WITH_TIMEOUT(job.statusText(), QString("Looking for faces: 1,000 of 4,000"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(job.statusText(), QString("Getting search ready, looking for faces: 1,000 of 4,000"), kWorkerMs);
         QCOMPARE(job.timeLeft(), QString("About 5 minutes left in this step"));
         QCOMPARE(worker.asked().mid(1), QStringList{"index --json --fetch-thumbnails --fetch-limit 70"});
         QCOMPARE(ended.size(), 0);
@@ -6511,7 +6511,7 @@ private slots:
             "    runs = stat.exists() and stat.read_text().rsplit(')')[-1].split()[0] != 'Z'\n"
             "    said = msg['cmd'] + (' while the build runs' if runs and msg['cmd'] != 'auth_resume' else '')\n"
             "    with Path(sys.argv[0]).with_name('commands').open('a') as log: log.write(said + '\\n')\n"
-            "    if msg['cmd'] == 'hello': print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True, 'protocol': 13}), flush=True)\n"
+            "    if msg['cmd'] == 'hello': print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True, 'protocol': 14}), flush=True)\n"
             "    if msg['cmd'] == 'auth_resume': print(json.dumps({'event': 'auth_state', 'state': '" + state.toUtf8() + "', 'apple_id': 'qa@example.com'}), flush=True)\n"
             "    if msg['cmd'] == 'shutdown': break\n"));
         QVERIFY(QFile::setPermissions(opts.syncExecutable, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
@@ -6735,7 +6735,7 @@ private slots:
         job->check("");
         QTRY_VERIFY_WITH_TIMEOUT(job->plan().value("ready").toBool(), kWorkerMs);
         QVERIFY(job->start());
-        QTRY_COMPARE_WITH_TIMEOUT(job->statusText(), QString("Looking at photos: 0 of 6"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(job->statusText(), QString("Getting search ready: 0 of 6"), kWorkerMs);
         QVERIFY(backend->isIndexRunning());
         QVERIFY2(worker.asked().last().startsWith("build --json-progress"), qPrintable(worker.asked().last()));
         if (how == "stop") {
@@ -9129,7 +9129,7 @@ private slots:
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 13);
+            QCOMPARE(sent.first().value("protocol").toInt(), 14);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -9151,7 +9151,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 13);
+            QCOMPARE(sent.first().value("protocol").toInt(), 14);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -9534,7 +9534,7 @@ private slots:
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(backend.totalCount(), 30);
-            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 13);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 14);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
             QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library

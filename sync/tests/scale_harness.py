@@ -100,6 +100,7 @@ class EventSink(io.TextIOBase):
         self.failed: list[dict[str, Any]] = []
         self.progress: list[dict[str, Any]] = []
         self.order: list[tuple[str, dict[str, Any]]] = []  # catalog, progress, auth and error events in arrival order
+        self.activity: list[tuple[str, dict[str, Any]]] = []  # sync_progress and background_progress
         self.keep_ready = keep_ready
         self.cond = threading.Condition()
 
@@ -120,6 +121,8 @@ class EventSink(io.TextIOBase):
             self.counts[name] = self.counts.get(name, 0) + 1
             if name in ("catalog_batch", "sync_progress", "auth_state", "error"):
                 self.order.append((name, ev))
+            if name in ("sync_progress", "background_progress"):
+                self.activity.append((name, ev))
             if name == "catalog_batch":
                 self.batches.append(ev)
             elif name == "asset_ready" and self.keep_ready:

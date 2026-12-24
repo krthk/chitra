@@ -23,6 +23,7 @@ from chitra_sync import server as S
 
 MEDIA, DETAILS = "media_kinds", "details"  # as in sync_zones' columns, in the order they run
 PASS_OF_KEYS = {tuple(S.MEDIA_KIND_KEYS): MEDIA, tuple(S.DETAIL_KEYS): DETAILS}
+SHOWN = {MEDIA: "media_types", DETAILS: "details"}  # in background_progress
 OWED = ((MEDIA,), (DETAILS,), (MEDIA, DETAILS))
 ALWAYS, NEVER = 0.0, float("inf")  # for CATALOG_BATCH_MIN_INTERVAL_SEC
 
@@ -112,6 +113,19 @@ class BackfillTests(unittest.TestCase):
         zone.fault_hook = None
         return run
 
+    def shown(self, run: Any) -> list[str]:
+        """What the UI shows as running, one entry per change: the sync, or else the pass."""
+        sync = background = ""
+        shown = [""]
+        for name, event in run.sink.activity:
+            if name == "sync_progress":
+                sync = "" if event["phase"] == "idle" else "sync"
+            else:
+                background = event["phase"]
+            if (now := sync or background) != shown[-1]:
+                shown.append(now)
+        return shown
+
     def start_and_join(self, srv: Any) -> None:
         with patch.object(S, "EAGER_THUMB_PREFETCH", 0):
             srv.handle_command(START)
@@ -152,6 +166,11 @@ class BackfillTests(unittest.TestCase):
                     self.assertEqual(len(asked), len(set(asked)), "a finished batch was looked up again")
                     self.assertGreaterEqual(len(asked), 150)
                 self.assertEqual(set(phases), {"idle"}, "the UI must not show a library sync meanwhile")
+                # Never nothing between two of them, also not where one gives way to the sync.
+                expected = ["", "sync"]
+                for name in owed:
+                    expected += [SHOWN[name], "sync", SHOWN[name]]
+                self.assertEqual(self.shown(run), expected + (["people", ""] if label == "full" else [""]))
                 run.srv.shutdown()
                 self.assert_complete(zone)  # the new photos included
 
@@ -196,6 +215,7 @@ class BackfillTests(unittest.TestCase):
                 run = self.run_sync_thread(zone, on_rpc)
                 self.assertEqual(run.syncs, [("incremental", 0)])
                 self.assertEqual([name for name, _ in run.batches], [owed[0]] * 2)
+                self.assertEqual(self.shown(run), ["", "sync", SHOWN[owed[0]], ""])
                 # A batch that was answered is kept, one that was refused is not.
                 kept = 50 if label == "pause" else 25
                 last = self.sql("SELECT rowid FROM assets ORDER BY rowid LIMIT 1 OFFSET ?", kept - 1)[0][0]
@@ -224,6 +244,18 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(media, sorted(set(media)), "every batch of this fixture changes something")
         events = [name for name, e in run.sink.order if name == "catalog_batch" or e.get("phase") == "idle"]
         self.assertEqual(events, ["sync_progress"] + ["catalog_batch"] * len(media) + ["sync_progress"])
+
+    def test_each_pass_says_how_far_it_is(self) -> None:
+        for interval, steps in ((ALWAYS, 6), (NEVER, 0)):
+            with self.subTest(interval=interval), patch.object(S, "SYNC_PROGRESS_MIN_INTERVAL_SEC", interval):
+                zone = self.upgraded_catalog(150, (MEDIA, DETAILS))
+                last = self.sql("SELECT rowid FROM assets ORDER BY rowid LIMIT 1 OFFSET 24")[0][0]
+                self.sql("UPDATE sync_zones SET details_backfill_rowid = ?", last)  # interrupted before
+                run = self.run_sync_thread(zone, lambda run, kind: None)
+                told = [(e["phase"], e["done"], e["total"]) for name, e in run.sink.activity
+                        if name == "background_progress"]
+                self.assertEqual(told, [("media_types", n * 25, 150) for n in range(steps + 1)]
+                                 + [("details", n * 25, 150) for n in range(1, max(steps, 1) + 1)] + [("", 0, 0)])
 
     def test_changes_held_back_go_out_with_a_later_batch_and_before_the_details_pass(self) -> None:
         for due in (True, False):
@@ -298,6 +330,7 @@ class BackfillTests(unittest.TestCase):
                 self.assertEqual([c.args[0].exc_type for c in crashed.call_args_list], [sqlite3.OperationalError])
                 self.assertEqual(run.syncs, [("incremental", 0)])
                 self.assertFalse(run.srv._sync_backfilling)
+                self.assertEqual(self.shown(run)[-1], "")
                 run.start()
                 self.assertEqual(run.syncs, [("incremental", 0), ("incremental", 1)])
                 run.srv.shutdown()
