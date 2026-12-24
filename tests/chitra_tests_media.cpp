@@ -1544,7 +1544,9 @@ private slots:
         const qint64 wideBytes = qint64(3840) * 2160 * 4;
         const qint64 fourthreeBytes = qint64(3840) * 2880 * 4;
 
-        backend.openViewer(0);
+        // One photo by its key: a viewer on the grid would read f4k ahead on its own, and what
+        // is in the cache when would depend on which thread got there first.
+        backend.openViewerForKeys({"icloud|w4k"});
         auto rWide = requestImage(provider.get(), "display/icloud%7Cw4k?r=0", viewer4k);
         QVERIFY(rWide->errorString().isEmpty());
         QCOMPARE(rWide->textureFactory()->textureSize(), QSize(3840, 2160));
@@ -1561,6 +1563,17 @@ private slots:
         QCOMPARE(provider->displayCacheBytes(), wideBytes + fourthreeBytes);
 
         backend.closeViewer();
+        QCOMPARE(provider->displayCacheBytes(), qint64(0));
+
+        // Closed while a photo is still being decoded: it is delivered, but not kept behind the
+        // grid, where nothing would drop it until the viewer next closes.
+        backend.openViewerForKeys({"icloud|f4k"});
+        std::unique_ptr<QQuickImageResponse> late(provider->requestImageResponse("display/icloud%7Cf4k?r=0", viewer4k));
+        QSignalSpy lateFinished(late.get(), &QQuickImageResponse::finished);
+        backend.closeViewer();
+        QVERIFY(!lateFinished.isEmpty() || lateFinished.wait(30000));
+        QVERIFY(late->errorString().isEmpty());
+        QCOMPARE(late->textureFactory()->textureSize(), QSize(3840, 2880));
         QCOMPARE(provider->displayCacheBytes(), qint64(0));
     }
 

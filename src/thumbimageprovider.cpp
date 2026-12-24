@@ -27,6 +27,10 @@ struct ThumbImageProvider::ResponseState {
     QAtomicInt cancelled{0};
     QAtomicInt remoteWaiter{0};
     QSize requestedSize;
+    // For a viewer image: the provider's count of emptied display caches (under its cache
+    // lock), and that count when this image was asked for.
+    const int *displayReleases = nullptr;
+    int displayReleasesAsked = 0;
     // The live response, set for its whole lifetime. Qt's image reader thread owns and
     // deletes it, so other threads reach it only through postToResponse(), which holds
     // this lock: the response can't be destroyed between the check and the post (#64).
@@ -194,7 +198,10 @@ public:
         if (decodedOk && m_memMutex && m_memCache) {
             const qint64 bytes = img.sizeInBytes();
             QMutexLocker lock(m_memMutex);
-            if (bytes > 0 && bytes <= m_memCache->maxCost() / 2)
+            // The viewer closed while this was read: delivered to whoever still wants it, but
+            // not kept, or tens of MB would stay behind the grid until the viewer next closes.
+            const bool released = m_state->displayReleases && *m_state->displayReleases != m_state->displayReleasesAsked;
+            if (!released && bytes > 0 && bytes <= m_memCache->maxCost() / 2)
                 m_memCache->insert(m_memKey, new QImage(img), bytes);
         }
 
@@ -372,6 +379,7 @@ void ThumbImageProvider::releaseDisplayCache() {
     {
         QMutexLocker lock(&m_memMutex);
         m_displayCache.clear();
+        ++m_displayReleases;
     }
     region::releaseCaches();
 }
@@ -380,6 +388,7 @@ void ThumbImageProvider::clearMemoryCache() {
     QMutexLocker lock(&m_memMutex);
     m_memCache.clear();
     m_displayCache.clear();
+    ++m_displayReleases;
 }
 
 qint64 ThumbImageProvider::memoryCacheBytes() const {
@@ -571,6 +580,10 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     QCache<QString, QImage> *memCache = tier == CacheTier::Display ? &m_displayCache : &m_memCache;
     {
         QMutexLocker lock(&m_memMutex);
+        if (tier == CacheTier::Display) {
+            state->displayReleases = &m_displayReleases;
+            state->displayReleasesAsked = m_displayReleases;
+        }
         if (const QImage *hit = memCache->object(memKey)) {
             QImage copy = *hit;
             postToResponse(state, [img = std::move(copy)](AsyncPhotoResponse *resp) mutable {

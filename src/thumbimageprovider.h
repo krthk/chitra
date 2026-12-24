@@ -125,6 +125,7 @@ private:
     mutable QMutex m_memMutex;
     QCache<QString, QImage> m_memCache;     // grid thumbnails
     QCache<QString, QImage> m_displayCache; // viewer images
+    int m_displayReleases = 0;              // times m_displayCache was emptied: what was asked for before isn't kept
 
     mutable QMutex m_waitMutex;
     QMultiHash<QString, WaiterEntry> m_waiters;
