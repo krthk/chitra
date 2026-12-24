@@ -1261,9 +1261,9 @@ private slots:
         QVERIFY(help);
         QTest::keyClick(window, '?');
         QTRY_VERIFY(help->property("opened").toBool());
-        auto *shortcutRows = item(qvariant_cast<QQuickItem *>(help->property("contentItem")), "shortcutRows");
-        QVERIFY(shortcutRows);
-        QVERIFY(shortcutKeys(shortcutRows).contains("F"));
+        const QStringList keys = shortcutKeys(qvariant_cast<QQuickItem *>(help->property("contentItem")));
+        // F needs iCloud writes, which nothing here offers.
+        QVERIFY2(keys.contains("Shift+X") && !keys.contains("F"), qPrintable(keys.join(", ")));
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 

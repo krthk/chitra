@@ -1476,6 +1476,323 @@ for line in sys.stdin:
         }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+
+    // #513: loaded on first use; in a normal window every group fits without scrolling, each
+    // key on a cap of its own. Rows that need iCloud writes or a Shared Library aren't there.
+    void shortcutsPanelLoadsOnFirstUseAndShowsEveryGroup() {
+        UiHarness ui;
+        ui.icloudWrites = false;
+        QVERIFY(ui.init("shortcuts-groups", "en", false, seedMultiYearCatalog));
+        ui.window->resize(1280, 800);
+        QTRY_COMPARE(ui.root->width(), 1280.0);
+        settle(ui.window);
+        auto *help = ui.window->findChild<QObject *>("help");
+        QVERIFY(help);
+        auto *loader = help->property("contentItem").value<QQuickItem *>();
+        QVERIFY(loader && loader->objectName() == "shortcutsLoader");
+        QVERIFY(!loader->property("item").value<QObject *>());
+        QVERIFY(!named(ui.root, "shortcutsPanel"));
+
+        pressChar(ui.window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        settle(ui.window);
+        const QList<QPair<QString, QStringList>> expected = {
+            {"move", {"← / → / ↑ / ↓ / H / J / K / L", "PgUp / PgDn", "Home / End", "g g / G", "[ / ]", "Ctrl+G", "Alt+← / Alt+→"}},
+            {"views", {"1 / 2 / 3 / 4", "+ / - / 0 / Ctrl+= / Ctrl+- / Ctrl+0", "Ctrl+wheel / pinch", "P", "+ / - / 0", "T", "S", "I"}},
+            {"select", {"X", "Shift+X", "Ctrl+A", "Shift+Click", "Ctrl+Click", "Esc"}},
+            {"photos", {"Enter / Space", "Ctrl+C", "Ctrl+S", "Ctrl+O", "Menu / Shift+F10"}},
+            {"viewer", {"← / →", "← / → / ↑ / ↓ / H / J / K / L", "+ / - / 0 / 1", "Space", "← / →", ", / .", "Shift+Space / Hold", "M", "Shift+S", "Esc"}},
+            {"search", {"/ / Ctrl+F", "Esc", "R", "Shift+R"}},
+            {"chitra", {"Ctrl+,", "D", "?", "Q"}},
+        };
+        auto *scroll = named(ui.root, "helpScroll");
+        QVERIFY(scroll);
+        QVERIFY2(scroll->property("contentHeight").toReal() <= scroll->height() + 0.5,
+                 qPrintable(QString("%1 in %2").arg(scroll->property("contentHeight").toReal()).arg(scroll->height())));
+        QList<QRectF> places;
+        QSet<int> columns;
+        for (const auto &[id, keys] : expected) {
+            auto *group = named(ui.root, "shortcutGroup_" + id);
+            QVERIFY2(group && group->isVisible(), qPrintable(id));
+            QCOMPARE(shortcutKeys(group), keys);
+            QVERIFY2(inViewport(group, scroll), qPrintable(id));
+            auto *heading = QAccessible::queryAccessibleInterface(named(group, "shortcutHeading"));
+            QVERIFY(heading);
+            QCOMPARE(heading->role(), QAccessible::Heading);
+            const QRectF place = group->mapRectToScene(group->boundingRect());
+            for (const QRectF &other : std::as_const(places))
+                QVERIFY2(!place.intersects(other), qPrintable(id));
+            places << place;
+            columns << qRound(place.x());
+        }
+        QCOMPARE(columns.size(), 3);
+
+        // Ctrl+G is two caps, and one name for a screen reader.
+        const auto rows = allNamed(ui.root, "shortcutRow");
+        const auto goToDate = std::find_if(rows.begin(), rows.end(),
+                                           [](QQuickItem *row) { return row->property("keys").toString() == "Ctrl+G"; });
+        QVERIFY(goToDate != rows.end());
+        const auto caps = allNamed(*goToDate, "keyCap");
+        QCOMPARE(caps.size(), 2);
+        QCOMPARE(caps.at(0)->property("modelData").toString(), QString("Ctrl"));
+        QCOMPARE(caps.at(1)->property("modelData").toString(), QString("G"));
+        QVERIFY(caps.at(0)->mapToScene(QPointF(caps.at(0)->width(), 0)).x() <= caps.at(1)->mapToScene(QPointF()).x());
+        auto *accessible = QAccessible::queryAccessibleInterface(*goToDate);
+        QVERIFY(accessible);
+        QCOMPARE(accessible->text(QAccessible::Name), QString("Ctrl+G, Go to a date"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Typing filters at once; Esc clears, then closes; ? closes only from an empty field.
+    void shortcutsPanelFiltersAsYouType() {
+        UiHarness ui;
+        QVERIFY(ui.init("shortcuts-filter", "en", false, seedMultiYearCatalog));
+        ui.window->resize(1280, 800);
+        QTRY_COMPARE(ui.root->width(), 1280.0);
+        auto *help = ui.window->findChild<QObject *>("help");
+        const auto type = [&](const char *text) {
+            for (const char *p = text; *p; ++p)
+                pressChar(ui.window, *p);
+            settle(ui.window);
+        };
+        const auto open = [&] {
+            pressChar(ui.window, '?');
+            QTRY_VERIFY(help->property("opened").toBool());
+            settle(ui.window);
+        };
+        open();
+        auto *field = named(ui.root, "shortcutFilter");
+        QVERIFY(field && field->hasActiveFocus());
+        const QStringList all = shortcutKeys(ui.root);
+        const qreal fieldY = field->mapToScene(QPointF()).y();
+        const qreal fullHeight = help->property("height").toReal();
+
+        // By what it does; letters that are shortcuts themselves only type.
+        type("video");
+        QCOMPARE(shortcutKeys(named(ui.root, "shortcutGroup_photos")), QStringList({"Ctrl+C", "Ctrl+O"}));
+        QVERIFY(!named(ui.root, "shortcutGroup_move")->isVisible());
+        // The panel gets shorter without moving the field being typed in.
+        QVERIFY(help->property("height").toReal() < fullHeight - 100);
+        QCOMPARE(field->mapToScene(QPointF()).y(), fieldY);
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(help->property("opened").toBool());
+        QCOMPARE(field->property("text").toString(), QString());
+        settle(ui.window);
+        QCOMPARE(shortcutKeys(ui.root), all);
+        QCOMPARE(help->property("height").toReal(), fullHeight);
+
+        // Every word counts, in any case, in keys and text alike.
+        type("CTRL date");
+        QCOMPARE(shortcutKeys(ui.root), QStringList({"Ctrl+G"}));
+        pressKey(ui.window, Qt::Key_Escape);
+
+        // A heading keeps its whole group, at the top of the first column.
+        type("move around");
+        QCOMPARE(shortcutKeys(ui.root).size(), 7);
+        QVERIFY(named(ui.root, "shortcutGroup_move")->isVisible());
+        pressKey(ui.window, Qt::Key_Escape);
+        type("chitra");
+        QCOMPARE(shortcutKeys(ui.root), QStringList({"Ctrl+,", "D", "?", "Q"}));
+        QCOMPARE(named(ui.root, "shortcutGroup_chitra")->position(), QPointF(0, 0));
+        pressKey(ui.window, Qt::Key_Escape);
+
+        // Nothing matches; ? after other text is text.
+        type("zzz?");
+        QVERIFY(help->property("opened").toBool());
+        QCOMPARE(field->property("text").toString(), QString("zzz?"));
+        QVERIFY(shortcutKeys(ui.root).isEmpty());
+        auto *nothing = named(ui.root, "shortcutsNoMatch");
+        QVERIFY(nothing->isVisible() && inViewport(nothing, ui.root));
+
+        // Closed with a filter, by a press outside, it opens without one.
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, QPoint(4, 4));
+        QTRY_VERIFY(!help->property("visible").toBool());
+        open();
+        QCOMPARE(shortcutKeys(ui.root), all);
+        QVERIFY(!nothing->isVisible());
+        QVERIFY(field->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Tab); // nothing else takes the keyboard
+        QVERIFY(field->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // In the smallest window the list scrolls inside the panel, by keyboard, to its last row.
+    void shortcutsPanelScrollsInTheSmallestWindow() {
+        UiHarness ui;
+        QVERIFY(ui.init("shortcuts-small", "en", false, seedMultiYearCatalog));
+        const QSize smallest(ui.window->minimumWidth(), ui.window->minimumHeight());
+        ui.window->resize(smallest);
+        QTRY_COMPARE(ui.window->size(), smallest);
+        settle(ui.window);
+        pressChar(ui.window, '?');
+        auto *help = ui.window->findChild<QObject *>("help");
+        QTRY_VERIFY(help->property("opened").toBool());
+        settle(ui.window);
+        QVERIFY(help->property("y").toReal() >= 0);
+        QVERIFY(help->property("y").toReal() + help->property("height").toReal() <= ui.root->height());
+        auto *scroll = named(ui.root, "helpScroll");
+        QVERIFY(scroll->property("contentHeight").toReal() > scroll->height() + 80);
+        const auto rows = allNamed(ui.root, "shortcutRow");
+        QCOMPARE(rows.last()->property("keys").toString(), QString("Q"));
+        const auto y = [&] { return scroll->property("contentY").toReal(); };
+        const qreal end = scroll->property("contentHeight").toReal() - scroll->height();
+        QVERIFY(!inViewport(rows.last(), scroll));
+        pressKey(ui.window, Qt::Key_Down);
+        const qreal step = y();
+        QVERIFY(step > 0);
+        pressKey(ui.window, Qt::Key_Up);
+        QCOMPARE(y(), 0.0);
+        pressKey(ui.window, Qt::Key_PageDown);
+        QVERIFY(y() > step);
+        for (int i = 0; i < 20; ++i)
+            pressKey(ui.window, Qt::Key_PageDown);
+        QCOMPARE(y(), end);
+        QVERIFY(inViewport(rows.last(), scroll));
+        for (int i = 0; i < 20; ++i)
+            pressKey(ui.window, Qt::Key_PageUp);
+        QCOMPARE(y(), 0.0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The heading for where the user is stands out: Select with photos selected, the
+    // viewer's while it is open, otherwise none.
+    void shortcutsPanelMarksWhereYouAre() {
+        UiHarness ui;
+        QVERIFY(ui.init("shortcuts-where", "en", false, seedMultiYearCatalog));
+        auto *help = ui.window->findChild<QObject *>("help");
+        const auto marked = [&] {
+            QStringList ids;
+            pressChar(ui.window, '?');
+            if (!QTest::qWaitFor([&] { return help->property("opened").toBool(); }))
+                return QStringList{"not opened"};
+            for (const char *id : {"move", "views", "select", "photos", "viewer", "search", "chitra"})
+                if (named(named(ui.root, QString("shortcutGroup_") + id), "shortcutHeading")->property("color").value<QColor>()
+                    == ui.theme->property("accent").value<QColor>())
+                    ids << id;
+            pressKey(ui.window, Qt::Key_Escape);
+            if (!QTest::qWaitFor([&] { return !help->property("visible").toBool(); }))
+                return QStringList{"not closed"};
+            return ids;
+        };
+        QCOMPARE(marked(), QStringList());
+        pressChar(ui.window, 'X');
+        QCOMPARE(ui.backend->selectedCount(), 1);
+        QCOMPARE(marked(), QStringList{"select"});
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(marked(), QStringList{"viewer"});
+        QVERIFY(ui.backend->viewerOpen()); // Esc closed the panel only
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Rows for iCloud writes follow what the sidecar can do; Shift+L needs a Shared Library.
+    void shortcutsPanelListsOnlyWhatWorks() {
+        const auto seed = [](const QString &dataDir, const QString &rootDir) {
+            return seedInfoCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id = 'info-0';");
+        };
+        const auto listed = [](UiHarness &ui, const QStringList &wanted) {
+            pressChar(ui.window, '?');
+            auto *help = ui.window->findChild<QObject *>("help");
+            QStringList found;
+            if (!QTest::qWaitFor([&] { return help->property("opened").toBool(); }))
+                return QStringList{"not opened"};
+            const QStringList keys = shortcutKeys(ui.root);
+            for (const QString &key : wanted)
+                if (keys.contains(key))
+                    found << key;
+            return found;
+        };
+        const QStringList favorite{"F"}, remove{"Del / Backspace"}, upload{"Ctrl+Shift+I", "Ctrl+V", "Ctrl+Z"};
+        const QStringList all = favorite + remove + upload + QStringList{"Shift+L"};
+        const auto sidecar = [](UiHarness &ui, const char *name) {
+            const QString script = ui.dir.filePath("sidecar.py");
+            return QFile::copy(QFINDTESTDATA(QString("../tests/") + name), script)
+                    && QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)
+                ? script : QString();
+        };
+        {
+            UiHarness ui; // no sidecar, one library
+            QVERIFY(ui.init("shortcuts-readonly", "en", false, seedInfoCatalog));
+            QVERIFY(!ui.backend->hasSharedLibrary());
+            QCOMPARE(listed(ui, all), QStringList());
+        }
+        {
+            // Everything on at once is the longest list: it still fits a normal window.
+            UiHarness ui;
+            const QString script = sidecar(ui, "favorite_sidecar.py");
+            QFile file(script);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QByteArray code = file.readAll();
+            file.close();
+            QVERIFY(code.contains("\"canDelete\": enabled"));
+            code.replace("\"canDelete\": enabled", "\"canDelete\": enabled, \"canUpload\": enabled");
+            QVERIFY(writeFile(script, code));
+            QVERIFY(ui.init("shortcuts-all", "en", false, seed, script, true));
+            ui.window->resize(1280, 800);
+            QTRY_COMPARE(ui.root->width(), 1280.0);
+            QTRY_VERIFY(ui.backend->canUpload() && ui.backend->canDelete() && ui.backend->hasSharedLibrary());
+            QCOMPARE(listed(ui, all), all);
+            settle(ui.window);
+            auto *scroll = named(ui.root, "helpScroll");
+            QVERIFY2(scroll->property("contentHeight").toReal() <= scroll->height() + 0.5,
+                     qPrintable(QString("%1 in %2").arg(scroll->property("contentHeight").toReal()).arg(scroll->height())));
+            QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+        }
+        {
+            UiHarness ui;
+            const QString script = sidecar(ui, "favorite_sidecar.py");
+            QVERIFY(!script.isEmpty());
+            QVERIFY(ui.init("shortcuts-favorite", "en", false, seed, script, true));
+            QTRY_VERIFY(ui.backend->canFavorite() && ui.backend->hasSharedLibrary());
+            QCOMPARE(listed(ui, all), favorite + remove + QStringList{"Shift+L"});
+            QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+        }
+        {
+            UiHarness ui;
+            const QString script = sidecar(ui, "upload_sidecar.py");
+            QVERIFY(!script.isEmpty());
+            qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+            QVERIFY(ui.init("shortcuts-upload", "en", false, {}, script, true));
+            QTRY_VERIFY(ui.backend->canUpload());
+            QCOMPARE(listed(ui, all), upload);
+            QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+        }
+    }
+
+    // Arabic: columns from the right, keys right of their text, nothing overlapping; a chord
+    // still reads left to right.
+    void shortcutsPanelMirrorsInArabic() {
+        UiHarness ui;
+        QVERIFY(ui.init("shortcuts-ar", "ar", true, seedMultiYearCatalog));
+        ui.window->resize(1280, 800);
+        QTRY_COMPARE(ui.root->width(), 1280.0);
+        settle(ui.window);
+        pressChar(ui.window, '?');
+        auto *help = ui.window->findChild<QObject *>("help");
+        QTRY_VERIFY(help->property("opened").toBool());
+        settle(ui.window);
+        const auto left = [](QQuickItem *item) { return item->mapToScene(QPointF()).x(); };
+        const auto right = [](QQuickItem *item) { return item->mapToScene(QPointF(item->width(), 0)).x(); };
+        QVERIFY(left(named(ui.root, "shortcutGroup_move")) > left(named(ui.root, "shortcutGroup_select")));
+        QVERIFY(left(named(ui.root, "shortcutGroup_select")) > left(named(ui.root, "shortcutGroup_viewer")));
+        const auto rows = allNamed(ui.root, "shortcutRow");
+        QVERIFY(rows.size() > 30);
+        for (QQuickItem *row : rows) {
+            const QString keys = row->property("keys").toString();
+            auto *action = named(row, "shortcutAction");
+            const auto caps = allNamed(row, "keyCap");
+            QVERIFY2(!caps.isEmpty(), qPrintable(keys));
+            for (QQuickItem *cap : caps)
+                QVERIFY2(left(cap) >= right(action) && right(cap) <= right(row) + 0.5, qPrintable(keys));
+            QVERIFY2(qAbs(right(caps.first()->parentItem()) - right(row)) <= 0.5, qPrintable(keys)); // from the edge
+            if (keys == "Ctrl+G")
+                QVERIFY(left(caps.at(0)) < left(caps.at(1)));
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS(AppUiTests)
