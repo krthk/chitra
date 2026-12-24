@@ -4751,6 +4751,19 @@ private slots:
         // Nothing selected: the focused photo again.
         backend.clearSelection();
         QTRY_COMPARE(info->details().value("key").toString(), focused);
+
+        // The same one photo, left over from Select All: the keys then name the photos taken out.
+        backend.selectAll();
+        backend.toggleDaySelected(20250510);
+        backend.toggleDaySelected(20250509);
+        QCOMPARE(backend.selectedCount(), 1);
+        QVERIFY(backend.isSelected(6));
+        QCOMPARE(backend.focusedIndex(), 0);
+        QTRY_COMPARE(info->details().value("key").toString(), single);
+        // Moving the focus among the photos taken out changes nothing.
+        backend.setFocusedIndex(2);
+        QTest::qWait(50);
+        QCOMPARE(info->details().value("key").toString(), single);
     }
 
     void toggleDaySelectsOneWholeDay() {

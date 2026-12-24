@@ -966,6 +966,8 @@ private:
     AssetLocator m_lastSelectedAnchor;
     int m_selectionRevision = 0;
     int m_infoSelectionRevision = -1; // selection the Info drawer last summarised, or -1
+    AssetLocator m_infoSole;          // the one photo left selected after Select All
+    int m_infoSoleRevision = -1;      // selection m_infoSole was found for, or -1
 
     QString m_authState = QStringLiteral("offline");
     QString m_authHint;

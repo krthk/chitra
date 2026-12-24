@@ -1791,8 +1791,15 @@ void Backend::updateInfoSubject() {
     }
     // One selected photo is the subject wherever the focus is: Select Day on a day of one
     // photo, or taking photos out again, leaves the focus on a photo that isn't selected.
-    if (selectedCount() == 1 && !m_selectAll) {
-        const int sole = m_rowModel.findAsset(*m_selectedKeys.cbegin());
+    if (selectedCount() == 1) {
+        // After Select All the keys are the photos taken out, and the one left is found by
+        // elimination: once per selection, not on every move of the focus.
+        if (m_selectAll && m_infoSoleRevision != m_selectionRevision) {
+            const QList<int> left = selectedIndices();
+            m_infoSole = left.size() == 1 ? m_rowModel.locatorAt(left.first()) : AssetLocator{};
+            m_infoSoleRevision = m_selectionRevision;
+        }
+        const int sole = m_rowModel.findAsset(m_selectAll ? m_infoSole : *m_selectedKeys.cbegin());
         if (sole >= 0 && m_rowModel.isLoaded(sole)) {
             describe(sole);
             return;
