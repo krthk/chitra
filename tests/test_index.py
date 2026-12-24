@@ -507,10 +507,11 @@ class IndexTest(WorkerTest):
         runs = []
 
         class Ort:  # RapidOCR's and onnxruntime's part in it
-            provider = "CUDAExecutionProvider"
-
             class RunOptions(dict):
                 add_run_config_entry = dict.__setitem__
+
+            def __init__(self, provider: str):
+                self.provider = provider
 
             def get_providers(self):
                 return [self.provider]
@@ -518,9 +519,11 @@ class IndexTest(WorkerTest):
             def run(self, outputs, inputs, run_options=None):
                 runs.append(run_options)
 
+        providers = ["CUDAExecutionProvider"] * 3
+
         def engine(params):
             engine = mock.Mock(side_effect=lambda image: [part.session.session.run(None, {}) for part in parts])
-            parts = [mock.Mock(session=mock.Mock(session=Ort())) for _ in range(3)]
+            parts = [mock.Mock(session=mock.Mock(session=Ort(provider))) for provider in providers]
             engine.text_det = parts[0]
             engine._load_det_model.return_value, engine._load_cls_model.return_value, engine._load_rec_model.return_value = parts
             return engine
@@ -532,8 +535,10 @@ class IndexTest(WorkerTest):
             self.assertEqual((reader.provider, reader.warning), ("cuda", ""))
             reader.engine("a photo")
             self.assertEqual(runs, [{"memory.enable_memory_arena_shrinkage": "gpu:0"}] * 6)
-            Ort.provider = "CPUExecutionProvider"  # onnxruntime falls back without an error
-            self.assertEqual(chitra_index.TextReader({}, True).provider, "cpu")
+            for i in range(3):  # onnxruntime falls back without an error, each model by itself
+                with self.subTest(model=i):
+                    providers[:] = ["CPUExecutionProvider" if n == i else "CUDAExecutionProvider" for n in range(3)]
+                    self.assertEqual(chitra_index.TextReader({}, True).provider, "cpu")
 
     def test_a_build_says_how_many_photos_it_looks_at_again(self):
         self.add_text("new", "word")
