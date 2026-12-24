@@ -138,8 +138,16 @@ If setup fails, the next step probes the archive and logs the HTTP status and ti
 
 Locally the image is built with podman (docker works too) from `ci/Containerfile` and
 tagged by the contents of `ci/`. The checkout is mounted at its own path, so
-container builds live in `build/container/` with their own sidecar venv and ccache,
-separate from host builds. ctest runs one suite per CPU, up to eight: the
+container builds live in `build/container/` with their own sidecar venv, ccache and
+fontconfig cache, separate from host builds. Rootless podman's `--userns=keep-id`
+copies the image layer to remap UIDs, which bumps `/usr/share/fonts/noto`'s `mtime`
+past the checksum that `pacman`'s `fontconfig` hook recorded in `/var/cache/fontconfig`
+at image-build time (CI runs `ci/setup-arch.sh` directly inside its live container, so
+the two match there). Without a valid system cache, fontconfig falls back to writing
+cache files into `$XDG_CACHE_HOME/fontconfig` on every Qt startup—breaking isolation
+checks such as `chitra_demo_tests`—so `bin/qa --container` bind-mounts
+`build/container/fontconfig` over `/var/cache/fontconfig` and runs `fc-cache -s`
+before starting `scripts/qa.py`. ctest runs one suite per CPU, up to eight: the
 Qt suites mostly wait for timers, animations and worker threads, so four at once fit a
 4-vCPU CI runner.
 

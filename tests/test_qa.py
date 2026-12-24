@@ -178,19 +178,30 @@ class QaGateTests(unittest.TestCase):
         cmd = qa.container_run_command("/usr/bin/podman", "img", root, common, ["true"], 1000, 1000)
         self.assertIn("--userns=keep-id", cmd)
         self.assertIn(f"{root}:{root}", cmd)
+        self.assertIn(f"{root / 'build/container/fontconfig'}:/var/cache/fontconfig", cmd)
         self.assertIn(f"{common}:{common}:ro", cmd)
         self.assertEqual(cmd[-2:], ["img", "true"])
         docker = qa.container_run_command("/usr/bin/docker", "img", root, root / ".git", ["true"], 1000, 1001)
         self.assertIn("1000:1001", docker)
+        self.assertIn(f"{root / 'build/container/fontconfig'}:/var/cache/fontconfig", docker)
         self.assertFalse(any(a.endswith(":ro") for a in docker), "a plain checkout's .git is already mounted")
 
-    def test_container_venv_reinstalls_the_sidecar_every_run(self):
+    def test_container_refreshes_fontconfig_cache_and_reinstalls_sidecar(self):
         # uv keeps an installed wheel whose version didn't change, so after a rebase that
         # adds a migration the reused container venv kept stale sidecar code (#74). A real
         # uv run isn't used here: tests run with a throwaway HOME, so CI's uv cache is out
         # of reach offline.
         self.assertIn("--reinstall-package chitra-sync", qa.CONTAINER_SIDECAR_SYNC)
         self.assertIn("--no-editable", qa.CONTAINER_SIDECAR_SYNC)
+        # Podman's --userns=keep-id layer copy updates /usr/share/fonts/noto's mtime past the
+        # image's /var/cache/fontconfig checksum (#556); fc-cache -s refreshes the bind-mounted
+        # cache before any Qt test starts, so fontconfig never writes into XDG_CACHE_HOME.
+        inner = qa.container_inner_command(["pr", "--jobs", "4"])
+        self.assertEqual(inner[:2], ["bash", "-c"])
+        script = inner[2]
+        self.assertLess(script.index(qa.CONTAINER_FONTCONFIG_SYNC), script.index("scripts/qa.py"))
+        self.assertIn("fc-cache -s", script)
+        self.assertIn(qa.CONTAINER_SIDECAR_SYNC, script)
 
     def test_failure_digest_names_the_failing_assertion_and_keeps_the_tail(self):
         log = "\n".join([f"noise {i}" for i in range(500)] + [
