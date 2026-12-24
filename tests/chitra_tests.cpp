@@ -7143,6 +7143,19 @@ private slots:
         QCOMPARE(lib.asked().size(), 1);
     }
 
+    // A photo here that couldn't be read does wait: it gets another try then.
+    void autoIndexTriesUnreadPhotosAgainOnceConnected() {
+        AutoIndexed lib;
+        QVERIFY(lib.init(false));
+        lib.worker->makeIndex();
+        lib.worker->status(lib.status(0, 0, 1));
+        lib.start();
+        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() == 3 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        lib.opts.autoStartICloud = true;
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), (QStringList{"status", "index --json", "status", "status", "index --json", "status"}), kWorkerMs);
+    }
+
     void autoIndexGoesOnOnceICloudIsThere() {
         AutoIndexed lib;
         QVERIFY(lib.init(false));

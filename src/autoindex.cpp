@@ -371,8 +371,10 @@ void AutoIndex::planned() {
             : !downloads                          ? QStringLiteral("offline")
             : (faces > 0 && faceRoom() == 0) || (text > 0 && !textRoom()) ? QStringLiteral("room")
                                                   : QStringLiteral("downloads");
+        // iCloud can't add to that. A photo here that couldn't be read does wait.
+        const bool nothingWaits = faces + text == 0 && !plan.value(QStringLiteral("local")).toBool();
         m_pool.start([path = settingsPath(m_host.paths.dataDir), fingerprint = m_look.fingerprint,
-                      level = waiting.isEmpty() ? int(Everything) : reach(), waiting] { // downloads can't add to nothing
+                      level = nothingWaits ? int(Everything) : reach(), waiting] {
             QSettings settings(path, QSettings::IniFormat);
             settings.setValue(kSettledKey, fingerprint);
             settings.setValue(kSettledLevelKey, level);
