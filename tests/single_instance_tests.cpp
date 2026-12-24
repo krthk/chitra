@@ -330,6 +330,24 @@ private slots:
             const QJsonObject contents = ask(read).value("contents").toArray().at(0).toObject();
             QCOMPARE(QByteArray::fromBase64(contents.value("blob").toString().toLatin1()),
                      QByteArray("downloaded original"));
+
+            // Hidden while `get` waits for another photo's download: nothing of it is listed.
+            chitra::CatalogDb db(options.dataDir + "/catalog.db");
+            QVERIFY(db.open());
+            const auto hide = connect(&running, &SingleInstance::downloadRequested, this, [&db] {
+                sqlite3_exec(db.handle(), "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'ok'", nullptr, nullptr, nullptr);
+            });
+            const QJsonObject later =
+                ask("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"get\","
+                    "\"arguments\":{\"ids\":[\"ok\",\"bad\"],\"size\":\"original\"}}}");
+            disconnect(hide);
+            QCOMPARE(wanted.size(), 3); // "ok" was in the cache: only "bad" was asked for
+            const QJsonObject listed = later.value("structuredContent").toObject();
+            QCOMPARE(listed.value("files").toArray(), QJsonArray());
+            QCOMPARE(listed.value("not_found").toArray(), QJsonArray{"ok"});
+            QCOMPARE(missing(listed), QStringList{"bad: record gone"});
+            QCOMPARE(later.value("content").toArray().size(), 1); // the list alone: no link, no picture
+            QCOMPARE(sqlite3_exec(db.handle(), "UPDATE assets SET is_hidden = 0 WHERE asset_id = 'ok'", nullptr, nullptr, nullptr), SQLITE_OK);
             mcp->closeWriteChannel();
             QTRY_VERIFY_WITH_TIMEOUT(ended(*mcp), 15000);
         }

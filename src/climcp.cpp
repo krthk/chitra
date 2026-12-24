@@ -267,13 +267,34 @@ QJsonObject getFiles(const QJsonObject &arguments) {
     const bool small = *tier == chitra::CacheTier::Thumb || *tier == chitra::CacheTier::Preview;
     QJsonArray files, missing, tooLarge, notFound, blocks;
     QSet<QString> names; // a client saves each file under its name: no two alike in one result
-    const auto found = [&](const chitra::query::CachedFile &file) {
+    const auto miss = [&missing](const QString &id, const QString &reason) {
+        missing << QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("reason"), reason}};
+    };
+    QStringList got; // listed only once the downloads are over: they take minutes
+    const int timeoutSec = arguments.value(QStringLiteral("timeout")).toInt(kDefaultTimeoutSec);
+    if (!fetchFiles(catalog, ids, {*tier}, timeoutSec,
+                    [&got](const chitra::query::CachedFile &file) { got << file.id; }, miss, &notFound, &error))
+        return toolError(error);
+    for (const QString &id : std::as_const(got)) {
+        // Looked up again: the user may have hidden or deleted the photo while get waited, and
+        // nothing of such a photo is sent.
+        const chitra::query::CachedFile file = catalog.find(id, {*tier}, &error);
+        if (!error.isEmpty())
+            return toolError(error);
+        if (file.source.isEmpty()) {
+            notFound << id;
+            continue;
+        }
+        if (file.path.isEmpty()) {
+            miss(id, QStringLiteral("no longer in Chitra's cache: call get again"));
+            continue;
+        }
         const qint64 bytes = QFileInfo(file.path).size();
         if (bytes > kMaxReadBytes) {
             tooLarge << QJsonObject{{QStringLiteral("id"), file.id},
                                     {QStringLiteral("size"), size},
                                     {QStringLiteral("bytes"), bytes}};
-            return;
+            continue;
         }
         const QString name = chitra::dragout::uniqueName(exportName(file), names);
         const QString type = mimeType(name), uri = assetUri(file.id, size, name);
@@ -295,13 +316,7 @@ QJsonObject getFiles(const QJsonObject &arguments) {
         files << QJsonObject{{QStringLiteral("id"), file.id},  {QStringLiteral("uri"), uri},
                              {QStringLiteral("name"), name},   {QStringLiteral("size"), size},
                              {QStringLiteral("bytes"), bytes}, {QStringLiteral("mime_type"), type}};
-    };
-    const auto miss = [&missing](const QString &id, const QString &reason) {
-        missing << QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("reason"), reason}};
-    };
-    const int timeoutSec = arguments.value(QStringLiteral("timeout")).toInt(kDefaultTimeoutSec);
-    if (!fetchFiles(catalog, ids, {*tier}, timeoutSec, found, miss, &notFound, &error))
-        return toolError(error);
+    }
 
     const QJsonObject data{{QStringLiteral("files"), files},
                            {QStringLiteral("missing"), missing},

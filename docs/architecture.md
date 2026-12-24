@@ -554,7 +554,9 @@ exclusion, the downloads through the running app and their timeout) and, where `
 copies each file, returns a `resource_link` to it, and for `thumb` and `preview` the first
 20 pictures inline as `image` blocks (none over 1 MiB). A link carries the file's name as a third path
 segment, because clients name the file they save after the URI's last segment; a read
-ignores it.
+ignores it. `get` lists the files only when its downloads are over, and looks each photo up
+once more then: the wait can take minutes, and one hidden or deleted meanwhile is reported as
+not found, with no link and no picture.
 
 `resources/read` looks the photo up again (`Catalog::find`), so one hidden or deleted since
 `get` is refused like an unknown id (`-32002`), and answers with the cached file as one
