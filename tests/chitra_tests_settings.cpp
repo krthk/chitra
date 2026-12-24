@@ -780,8 +780,12 @@ private slots:
     // F0.8c: QML reads theme.colors in many bindings, so the map is built once per
     // palette and shared, and a theme switch still replaces it.
     void themeColorMapIsCachedUntilTheThemeChanges() {
-        QTemporaryDir dir;
-        QVERIFY(QDir(dir.path()).mkpath("theme"));
+        // Theme also watches its directory's parent. Directly in the temp directory that is
+        // /tmp, where every file another build or test makes restarts the reload's wait: on a
+        // busy machine the change below was never read (#515). One level down, nothing else writes.
+        QTemporaryDir tmp;
+        const QDir dir(tmp.filePath("current"));
+        QVERIFY(dir.mkpath("theme"));
         QVERIFY(write(dir.path() + "/theme/colors.toml", "accent = \"#112233\"\nbackground = \"#101010\"\n"));
         Theme theme(dir.path());
         const QVariantMap first = theme.colors();
