@@ -17331,6 +17331,15 @@ for line in sys.stdin:
             return text->property("contentWidth").toReal() <= text->width() && text->property("contentHeight").toReal() <= text->height();
         };
 
+        // Preferences… goes only when the whole row, with its margins and gaps, has no room.
+        const auto goneTooSoon = [&] {
+            const auto wide = [&](const char *name) { return std::ceil(item(name)->implicitWidth()); };
+            return !shown("indexNoticePreferences") && !stacked()
+                && wide("indexNoticeText") + 12 + wide("indexNoticeStop") + 8 + wide("indexNoticePreferences") + 8
+                           + wide("indexNoticeDismiss") + 32
+                       <= item("indexNotice")->width();
+        };
+
         QTRY_VERIFY_WITH_TIMEOUT(shown("indexNoticeText"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(item("indexNoticeText")->property("text").toString(),
                                   QString("Getting search ready on this computer. Downloads up to 1.1 GB to start."), kWorkerMs);
@@ -17343,14 +17352,14 @@ for line in sys.stdin:
             resize(1280);
             qInfo() << "1280, info" << info << "notice" << item("indexNotice")->width() << "preferences" << shown("indexNoticePreferences");
             QVERIFY2(oneRow() && lines() == 1, info ? "info open" : "info closed");
-            QVERIFY(shown("indexNoticeStop") && shown("indexNoticeDismiss") && intact());
+            QVERIFY(shown("indexNoticeStop") && shown("indexNoticeDismiss") && intact() && !goneTooSoon());
             QCOMPARE(item("indexNoticeDismiss")->width(), item("indexNoticeDismiss")->height());
             QCOMPARE(item("indexNoticeDismiss")->height(), item("indexNoticeStop")->height());
         }
         ui.snapshot("notice-info");
         resize(1100);
         qInfo() << "1100 notice" << item("indexNotice")->width() << "preferences" << shown("indexNoticePreferences");
-        QVERIFY(oneRow() && lines() == 1 && intact());
+        QVERIFY(oneRow() && lines() == 1 && intact() && !goneTooSoon());
 
         // Every language: the text only wraps once Preferences… is gone or there is a row of buttons below.
         const QStringList catalogs = QDir(":/i18n").entryList({"*.json"});
@@ -17364,6 +17373,7 @@ for line in sys.stdin:
                 const QString where = QString("%1 at %2").arg(language).arg(width);
                 QVERIFY2(intact() && shown("indexNoticeStop") && shown("indexNoticeDismiss"), qPrintable(where));
                 QVERIFY2(!shown("indexNoticePreferences") || lines() == 1 || stacked(), qPrintable(where));
+                QVERIFY2(!goneTooSoon(), qPrintable(where));
             }
         }
         QVERIFY(writeFile(ui.dir.filePath("language"), "en"));
