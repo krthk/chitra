@@ -12321,6 +12321,145 @@ private slots:
         QCOMPARE(delivered.load(), 4 * 5);
     }
 
+    // #522: images are looked up through kept statements on a connection of their own. Several
+    // threads use it at once (Qt's reader, the decoders), here with chitra-sync's and the
+    // app's own writes going on and responses deleted while results are posted. Every image that
+    // arrives is the one asked for, and an image never waits for the app's shared connection.
+    void imageLookupsRunBesideCatalogWrites() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        constexpr int kPhotos = 24;
+        const auto colorOf = [](int n) { return qRgb(10 * n, 255 - 10 * n, n % 2 ? 200 : 40); };
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            chitra::CacheManager cache(&db, opts.cacheDir);
+            QVector<chitra::LightAsset> assets;
+            for (int n = 0; n < kPhotos; ++n) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QStringLiteral("p%1").arg(n);
+                a.filename = a.assetId + ".PNG";
+                a.thumbChecksum = QStringLiteral("t%1").arg(n);
+                a.localDay = 20260301;
+                a.captureEpochMs = 1772366400000LL + n;
+                assets.push_back(a);
+                QImage img(16, 16, QImage::Format_RGB32);
+                img.fill(colorOf(n));
+                QByteArray png;
+                QBuffer buffer(&png);
+                QVERIFY(buffer.open(QIODevice::WriteOnly) && img.save(&buffer, "PNG"));
+                QVERIFY(!cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", png).isEmpty());
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+        }
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.totalCount(), kPhotos);
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+
+        std::atomic<bool> stop{false};
+        std::atomic<int> writes{0}, wrong{0}, delivered{0};
+        const auto writer = [&](chitra::CatalogDb *db) {
+            for (int i = 0; !stop.load(); ++i) {
+                if (db->recordCacheEntry(QStringLiteral("w%1").arg(i % 50), chitra::CacheTier::Preview, "previews/w.jpg", i, i))
+                    ++writes;
+                QThread::usleep(200);
+            }
+        };
+        chitra::CatalogDb sync(dbPath);
+        QVERIFY(sync.open());
+        std::vector<std::unique_ptr<QThread>> writers, readers;
+        for (chitra::CatalogDb *db : {&sync, backend.database()})
+            writers.emplace_back(QThread::create(writer, db));
+        for (int seed = 0; seed < 4; ++seed) {
+            readers.emplace_back(QThread::create([&, seed] {
+                for (int i = 0; i < 100; ++i) {
+                    const auto request = [&](int n, int size) {
+                        return std::unique_ptr<QQuickImageResponse>(provider->requestImageResponse(
+                            QStringLiteral("thumb/icloud%7Cp%1").arg(n), QSize(size, 100 + seed)));
+                    };
+                    // A size of its own each time, so none comes from memory. These are deleted 0 to
+                    // 150 us later, about when a decoder is done and posts its result.
+                    for (int k = 0; k < 40; ++k) {
+                        const auto gone = request(k % kPhotos, 1000 + 40 * i + k);
+                        QElapsedTimer t;
+                        t.start();
+                        while (t.nsecsElapsed() < (i * 40 + k) * 7919 % 150000) { }
+                    }
+                    const int n = (i * 7 + seed * 5) % kPhotos;
+                    const auto resp = request(n, 100 + i);
+                    QSignalSpy done(resp.get(), &QQuickImageResponse::finished);
+                    const QDeadlineTimer deadline(10000);
+                    while (done.isEmpty() && !deadline.hasExpired())
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+                    const std::unique_ptr<QQuickTextureFactory> pixels(done.isEmpty() ? nullptr : resp->textureFactory());
+                    ++delivered;
+                    if (!pixels || pixels->image().pixel(8, 8) != colorOf(n))
+                        ++wrong;
+                }
+            }));
+        }
+        for (auto &t : writers)
+            t->start();
+        for (auto &t : readers)
+            t->start();
+        for (auto &t : readers)
+            QVERIFY(t->wait(120000));
+        stop = true;
+        for (auto &t : writers)
+            QVERIFY(t->wait(20000));
+        QCOMPARE(delivered.load(), 400);
+        QCOMPARE(wrong.load(), 0);
+        QVERIFY(writes.load() > 0);
+
+        // The app's connection is held by a write that waits for chitra-sync's lock.
+        QCOMPARE(sqlite3_exec(sync.handle(), "BEGIN IMMEDIATE;", nullptr, nullptr, nullptr), SQLITE_OK);
+        QSemaphore writing;
+        sqlite3 *shared = backend.database()->handle();
+        sqlite3_trace_v2(shared, SQLITE_TRACE_STMT, [](unsigned, void *ctx, void *stmt, void *) {
+            if (strstr(sqlite3_sql(static_cast<sqlite3_stmt *>(stmt)), "INSERT INTO sources"))
+                static_cast<QSemaphore *>(ctx)->release();
+            return 0;
+        }, &writing);
+        std::atomic<bool> written{false};
+        std::unique_ptr<QThread> blocked(QThread::create([&] {
+            written = backend.database()->upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+        }));
+        blocked->start();
+        QVERIFY(writing.tryAcquire(1, 10000));
+        std::unique_ptr<QQuickImageResponse> resp(provider->requestImageResponse("thumb/icloud%7Cp3", QSize(90, 90)));
+        QCOMPARE(sqlite3_exec(sync.handle(), "COMMIT;", nullptr, nullptr, nullptr), SQLITE_OK);
+        QVERIFY(blocked->wait(10000));
+        sqlite3_trace_v2(shared, 0, nullptr, nullptr);
+        QVERIFY(written.load()); // had the image waited for it, it would have given up by the COMMIT
+    }
+
+    // The cache folder may be a link (a cache on another disk). Files are found through it, and
+    // rows that point outside it, by path or by link, are not.
+    void cacheRootMayBeALink() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("disk/cache")));
+        QVERIFY(QFile::link(dir.filePath("disk/cache"), dir.filePath("cache")));
+        QVERIFY(write(dir.filePath("disk/outside.jpg"), "x"));
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        const chitra::CacheManager cache(&db, dir.filePath("cache"));
+        QVERIFY(!chitra::CacheManager(&db, dir.filePath("cache")).storeBytes("in", chitra::CacheTier::Thumb, "jpg", "x").isEmpty());
+        QVERIFY(QFile::link(dir.filePath("disk/outside.jpg"), dir.filePath("cache/link.jpg")));
+        QVERIFY(db.recordCacheEntry("out", chitra::CacheTier::Thumb, "../outside.jpg", 1, 1));
+        QVERIFY(db.recordCacheEntry("link", chitra::CacheTier::Thumb, "link.jpg", 1, 1));
+        const QString found = cache.lookupPath("in", chitra::CacheTier::Thumb);
+        QVERIFY2(found.startsWith(QDir(dir.filePath("disk/cache")).canonicalPath() + "/thumbs/"), qPrintable(found));
+        QCOMPARE(readFile(found), QByteArray("x"));
+        QCOMPARE(cache.lookupPath("out", chitra::CacheTier::Thumb), QString());
+        QCOMPARE(cache.lookupPath("link", chitra::CacheTier::Thumb), QString());
+        QCOMPARE(chitra::CacheManager::findPath(db, dir.filePath("cache"), "in", chitra::CacheTier::Thumb), found);
+    }
+
     // #115: the same race for map tiles. Many responses wait for one tile. Once the first
     // is delivered, the reader thread deletes the others from the far end while the render
     // thread is still posting its way towards them, so the two meet in every round.

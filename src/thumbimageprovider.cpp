@@ -11,6 +11,8 @@
 #include <QUrl>
 #include <QUrlQuery>
 
+#include <sqlite3.h>
+
 #include "cachemanager.h"
 #include "catalogdb.h"
 #include "regiondecoder.h"
@@ -145,6 +147,7 @@ public:
                    QCache<QString, QImage> *memCache,
                    bool isVideo,
                    CacheManager *cache = nullptr,
+                   const CatalogDb *reader = nullptr,
                    QString previewKey = QString(),
                    bool failOnDecodeError = false)
         : m_state(std::move(state)),
@@ -154,6 +157,7 @@ public:
           m_memCache(memCache),
           m_isVideo(isVideo),
           m_cache(cache),
+          m_reader(reader),
           m_previewKey(std::move(previewKey)),
           m_failOnDecodeError(failOnDecodeError) {
         setAutoDelete(true);
@@ -168,7 +172,7 @@ public:
         if (!decodedOk
             && (m_failOnDecodeError
                 || (m_cache && !m_previewKey.isEmpty()
-                    && !m_cache->lookupPath(m_previewKey, CacheTier::Preview, false).isEmpty()))) {
+                    && !m_cache->lookupPath(m_previewKey, CacheTier::Preview, false, m_reader).isEmpty()))) {
             // Leave the recognizable underlay visible instead of covering it
             // with a successful gray placeholder. A later asset_ready or Retry
             // recovers. That includes a thumb evicted right after arrival (#124)
@@ -207,6 +211,7 @@ private:
     QCache<QString, QImage> *m_memCache;
     bool m_isVideo = false;
     CacheManager *m_cache = nullptr;
+    const CatalogDb *m_reader = nullptr;
     QString m_previewKey;
     bool m_failOnDecodeError = false; // arrived download or viewer display image: fail instead of gray placeholder
 };
@@ -392,13 +397,31 @@ qint64 ThumbImageProvider::displayCacheBytes() const {
     return m_displayCache.totalCost();
 }
 
-QString ThumbImageProvider::resolveDiskPath(const LightAsset &asset, CacheTier tier) const {
+const CatalogDb *ThumbImageProvider::reader() {
+    std::call_once(m_readerOnce, [this] {
+        if (!m_db)
+            return;
+        auto db = std::make_unique<CatalogDb>(m_db->dbPath());
+        if (!db->openReadOnly())
+            return;
+        // Two indexed lookups per image: a small page cache serves them as well as SQLite's 2 MB.
+        sqlite3_exec(db->handle(), "PRAGMA cache_size = -512;", nullptr, nullptr, nullptr);
+        m_reader = std::move(db);
+    });
+    return m_reader ? m_reader.get() : m_db;
+}
+
+QString ThumbImageProvider::resolveDiskPath(const LightAsset &asset, CacheTier tier) {
     if (!m_cache)
         return {};
 
     for (const QString &key : CacheManager::lookupKeys(asset, tier)) {
-        if (const QString p = m_cache->lookupPath(key, tier); !p.isEmpty())
+        if (const QString p = m_cache->lookupPath(key, tier, false, reader()); !p.isEmpty()) {
+            // On the shared connection, so behind the images: it may have to wait for its turn.
+            if (tier == CacheTier::Display || tier == CacheTier::Original)
+                m_pool.start([cache = m_cache, key, tier] { cache->touch(key, tier); }, -2);
             return p;
+        }
     }
     if (tier == CacheTier::Display && !asset.isVideo())
         return resolveDiskPath(asset, CacheTier::Original);
@@ -490,7 +513,7 @@ void ThumbImageProvider::readAhead(const DisplayPrefetch &item, const QSize &req
     const bool upload = asset.sourceId == QLatin1String("upload");
     // Marks the file used in the disk cache's LRU, as showing it would: a step onto it
     // finds it in memory and never looks.
-    const QString path = upload ? (m_db ? m_db->uploadPath(asset.assetId) : QString())
+    const QString path = upload ? (m_db ? reader()->uploadPath(asset.assetId) : QString())
                                 : resolveDiskPath(asset, CacheTier::Display);
     if (path.isEmpty() || !QFileInfo::exists(path)) {
         // Downloaded behind everything the user waits for, and never cancelled: a step
@@ -561,7 +584,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
         }
     }
 
-    const auto assetOpt = m_db ? m_db->getAsset(sourceId, assetId) : std::nullopt;
+    const auto assetOpt = m_db ? reader()->getAsset(sourceId, assetId) : std::nullopt;
     if (tier == CacheTier::Preview) {
         const QString path = assetOpt ? resolveDiskPath(*assetOpt, tier) : QString();
         const QString previewKey = assetOpt
@@ -577,7 +600,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
                 // A stale row must not exclude this photo from later preparation.
                 // Only invalidate metadata here; never remove another worker's file.
                 if (m_db && !previewKey.isEmpty()) {
-                    const QString rel = m_db->lookupCacheRelPath(previewKey, CacheTier::Preview);
+                    const QString rel = reader()->lookupCacheRelPath(previewKey, CacheTier::Preview);
                     if (!rel.isEmpty()) {
                         // A busy sidecar writer must not hold the shared reader's
                         // mutex while invalidation waits for the WAL write lock.
@@ -617,7 +640,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     // A file waiting to upload is drawn from the file itself: nothing to fetch, nothing cached
     // on disk. A video, or a file that can't be read, shows the usual placeholder.
     if (asset.sourceId == QLatin1String("upload")) {
-        const QString path = asset.isVideo() ? QString() : m_db->uploadPath(asset.assetId);
+        const QString path = asset.isVideo() ? QString() : reader()->uploadPath(asset.assetId);
         if (path.isEmpty()) {
             postToResponse(state, [size = state->requestedSize, video = asset.isVideo(), photoOrNothing](AsyncPhotoResponse *resp) {
                 if (photoOrNothing)
@@ -626,7 +649,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
                     resp->deliver(makePlaceholder(size, video));
             });
         } else {
-            m_pool.start(new DecodeRunnable(state, path, memKey, &m_memMutex, memCache, false, nullptr, QString(),
+            m_pool.start(new DecodeRunnable(state, path, memKey, &m_memMutex, memCache, false, nullptr, nullptr, QString(),
                                             photoOrNothing),
                          tier == CacheTier::Display ? 2 : 0);
         }
@@ -638,7 +661,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     if (!diskPath.isEmpty() && QFileInfo::exists(diskPath)) {
         m_pool.start(
             new DecodeRunnable(state, diskPath, memKey, &m_memMutex, memCache,
-                               asset.isVideo(), tier == CacheTier::Thumb ? m_cache : nullptr,
+                               asset.isVideo(), tier == CacheTier::Thumb ? m_cache : nullptr, reader(),
                                tier == CacheTier::Thumb ? (asset.thumbChecksum.isEmpty() ? asset.compositeKey() : asset.thumbChecksum)
                                                         : QString(),
                                tier == CacheTier::Display),
@@ -700,7 +723,7 @@ bool ThumbImageProvider::onAssetReady(const QString &sourceId, const QString &as
             m_pool.start(
                 new DecodeRunnable(entry.state, localPath, entry.memKey, &m_memMutex,
                                    tier == CacheTier::Display ? &m_displayCache : &m_memCache, entry.isVideo,
-                                   nullptr, QString(),
+                                   nullptr, nullptr, QString(),
                                    tier == CacheTier::Thumb || tier == CacheTier::Display),
                 tier == CacheTier::Display ? 2 : 1);
         }
@@ -735,13 +758,13 @@ QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const
     if (w <= 1e-6 || h <= 1e-6)
         return failNow(QStringLiteral("Empty region"));
 
-    const auto assetOpt = m_db ? m_db->getAsset(sourceId, assetId) : std::nullopt;
+    const auto assetOpt = m_db ? reader()->getAsset(sourceId, assetId) : std::nullopt;
     if (!assetOpt || assetOpt->isVideo())
         return failNow(QStringLiteral("No still image"));
     const LightAsset asset = *assetOpt;
 
     const auto lookup = [this](const QString &cacheKey, CacheTier tier) {
-        return (m_cache && !cacheKey.isEmpty()) ? m_cache->lookupPath(cacheKey, tier, false) : QString();
+        return (m_cache && !cacheKey.isEmpty()) ? m_cache->lookupPath(cacheKey, tier, false, reader()) : QString();
     };
     const auto displayPath = [&]() {
         const QString primary = !asset.editedChecksum.isEmpty() ? asset.editedChecksum : asset.compositeKey();
@@ -780,14 +803,14 @@ QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const
         std::function<QString()> fallback;
         if (onOriginal) {
             // Runs later on the pool thread: capture by value.
-            fallback = [cache = m_cache, asset]() -> QString {
+            fallback = [cache = m_cache, reader = reader(), asset]() -> QString {
                 if (!cache)
                     return {};
                 const QString primary = !asset.editedChecksum.isEmpty() ? asset.editedChecksum : asset.compositeKey();
-                if (QString p = cache->lookupPath(primary, CacheTier::Display, false); !p.isEmpty())
+                if (QString p = cache->lookupPath(primary, CacheTier::Display, false, reader); !p.isEmpty())
                     return p;
                 return primary != asset.compositeKey()
-                    ? cache->lookupPath(asset.compositeKey(), CacheTier::Display, false)
+                    ? cache->lookupPath(asset.compositeKey(), CacheTier::Display, false, reader)
                     : QString();
             };
         }

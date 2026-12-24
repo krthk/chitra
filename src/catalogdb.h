@@ -19,6 +19,7 @@
 #include "types.h"
 
 struct sqlite3;
+struct sqlite3_stmt;
 
 namespace chitra {
 
@@ -161,12 +162,17 @@ public:
 private:
     bool execSql(const char *sql, QString *errorOut = nullptr);
     bool hasSharedAlbumsSourceLocked() const;
+    sqlite3_stmt *prepareKeptLocked(sqlite3_stmt *&kept, const char *sql) const;
     int countAlbumAssets(const CatalogFilter &filter) const;
 
     QString m_dbPath;
     QString m_migrationsDir;
     MigrationOutcome m_migration;
     sqlite3 *m_db = nullptr;
+    // Every image request runs these two: prepared once, used and reset under m_mutex, and
+    // finalized by close().
+    mutable sqlite3_stmt *m_assetStmt = nullptr;
+    mutable sqlite3_stmt *m_cachePathStmt = nullptr;
     mutable QMutex m_mutex;
 };
 

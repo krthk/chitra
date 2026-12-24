@@ -7,6 +7,9 @@
 
 #include <sqlite3.h>
 
+#include <memory>
+#include <utility>
+
 namespace chitra {
 
 // Holds asset rows to one library; prefix is the assets table alias ("a." or empty). The
@@ -116,6 +119,16 @@ public:
 private:
     sqlite3 *m_db;
 };
+
+// Ends one use of a kept statement. Left on its row it would hold its WAL snapshot open, and
+// chitra-sync's checkpoints with it.
+struct ResetStatement {
+    void operator()(sqlite3_stmt *stmt) const {
+        sqlite3_reset(stmt);
+        sqlite3_clear_bindings(stmt);
+    }
+};
+using StatementUse = std::unique_ptr<sqlite3_stmt, ResetStatement>;
 
 LightAsset rowToLightAsset(sqlite3_stmt *stmt) {
     LightAsset a;
@@ -273,9 +286,18 @@ bool CatalogDb::openReadOnly(QString *errorOut) {
 void CatalogDb::close() {
     QMutexLocker locker(&m_mutex);
     if (m_db) {
+        sqlite3_finalize(std::exchange(m_assetStmt, nullptr));
+        sqlite3_finalize(std::exchange(m_cachePathStmt, nullptr));
         sqlite3_close(m_db);
         m_db = nullptr;
     }
+}
+
+// Null on an error, which sqlite3_errmsg() then describes.
+sqlite3_stmt *CatalogDb::prepareKeptLocked(sqlite3_stmt *&kept, const char *sql) const {
+    if (!kept)
+        sqlite3_prepare_v3(m_db, sql, -1, SQLITE_PREPARE_PERSISTENT, &kept, nullptr);
+    return kept;
 }
 
 bool CatalogDb::execSql(const char *sql, QString *errorOut) {
@@ -635,9 +657,10 @@ std::optional<LightAsset> CatalogDb::getAsset(const QString &sourceId, const QSt
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
         "WHERE a.source_id = ?1 AND a.asset_id = ?2 LIMIT 1;";
 
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+    sqlite3_stmt *stmt = prepareKeptLocked(m_assetStmt, sql);
+    if (!stmt)
         return std::nullopt;
+    const StatementUse use(stmt);
 
     const QByteArray s = sourceId.toUtf8();
     const QByteArray a = assetId.toUtf8();
@@ -647,7 +670,6 @@ std::optional<LightAsset> CatalogDb::getAsset(const QString &sourceId, const QSt
     std::optional<LightAsset> result;
     if (sqlite3_step(stmt) == SQLITE_ROW)
         result = rowToLightAsset(stmt);
-    sqlite3_finalize(stmt);
     return result;
 }
 
@@ -1365,12 +1387,13 @@ QString CatalogDb::lookupCacheRelPath(const QString &cacheKey, CacheTier tier, Q
     if (!m_db)
         return {};
     const char *sql = "SELECT rel_path FROM cache_entries WHERE cache_key = ?1 AND tier = ?2 LIMIT 1;";
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+    sqlite3_stmt *stmt = prepareKeptLocked(m_cachePathStmt, sql);
+    if (!stmt) {
         if (error)
             *error = QString::fromUtf8(sqlite3_errmsg(m_db));
         return {};
     }
+    const StatementUse use(stmt);
 
     const QByteArray k = cacheKey.toUtf8();
     const QByteArray t = cacheTierName(tier).toUtf8();
@@ -1383,7 +1406,6 @@ QString CatalogDb::lookupCacheRelPath(const QString &cacheKey, CacheTier tier, Q
         rel = columnText(stmt, 0);
     else if (rc != SQLITE_DONE && error)
         *error = QString::fromUtf8(sqlite3_errmsg(m_db));
-    sqlite3_finalize(stmt);
     return rel;
 }
 

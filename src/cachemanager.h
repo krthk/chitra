@@ -36,7 +36,11 @@ public:
 
     // Returns the absolute path if present on disk and recorded in cache_entries (or at the deterministic location).
     // touchLru writes to the catalog: never on the GUI thread, which calls lookupForUse().
-    QString lookupPath(const QString &cacheKey, CacheTier tier, bool touchLru = true) const;
+    // `reader`: another connection to the same catalog to look in, not the shared one.
+    QString lookupPath(const QString &cacheKey, CacheTier tier, bool touchLru = true,
+                       const CatalogDb *reader = nullptr) const;
+    // Marks a larger cached file as just used; skipped while chitra-sync writes.
+    void touch(const QString &cacheKey, CacheTier tier) const;
     // For the GUI thread: a lookup that only notes the use. When *writeDue is set, the caller
     // has a pool thread run writeUses(). Until then eviction leaves the file alone.
     QString lookupForUse(const QString &cacheKey, CacheTier tier, bool *writeDue);
@@ -89,9 +93,14 @@ public:
 
 
 private:
-    // Resolves a relative path strictly inside cacheRoot (rejects absolute paths and escapes).
-    static QString resolveContainedPath(const QString &cacheRoot, const QString &relPath);
-    QString resolveContainedPath(const QString &relPath) const { return resolveContainedPath(m_cacheRoot, relPath); }
+    // Resolves a relative path strictly inside the cache root, given by its canonical path
+    // (rejects absolute paths and escapes).
+    static QString resolveContainedPath(const QString &canonicalRoot, const QString &relPath);
+    QString resolveContainedPath(const QString &relPath) const { return resolveContainedPath(canonicalRoot(), relPath); }
+    static QString findUnder(const CatalogDb &db, const QString &canonicalRoot, const QString &cacheKey,
+                             CacheTier tier, QString *error = nullptr);
+    // Resolved once: every lookup needs it, and it costs a system call per folder above the root.
+    QString canonicalRoot() const;
 
     struct Use {
         QString key;
@@ -101,6 +110,7 @@ private:
 
     CatalogDb *m_db = nullptr;
     QString m_cacheRoot;
+    QString m_canonicalRoot; // empty when the root couldn't be made at startup
     QMutex m_usesMutex;
     QHash<QString, Use> m_uses; // by path under the cache root
     bool m_usesWriteQueued = false;
