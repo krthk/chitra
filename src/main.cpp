@@ -4,6 +4,7 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
+#include <QLoggingCategory>
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -110,6 +111,11 @@ int main(int argc, char *argv[]) {
                 chitra::urisFromArguments(app.arguments().mid(1), QDir::currentPath()), activationToken))
             return 0;
     }
+
+    // Qt's ffmpeg plugin dumps every clip it opens to stderr, creation time and location
+    // included, while this category is at info (#479). A rule only: nothing of the video
+    // stack loads here, and QT_LOGGING_RULES still overrides it.
+    QLoggingCategory::setFilterRules(QStringLiteral("qt.multimedia.ffmpeg.mediadataholder.info=false"));
 
     QQuickStyle::setStyle("Material");
 
