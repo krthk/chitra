@@ -178,11 +178,14 @@ def container_image_tag(ci_dir: Path) -> str:
 def container_run_command(runtime: str, image: str, root: Path, git_common_dir: Path,
                           inner: list, uid: int, gid: int, extra_env: dict | None = None) -> list:
     """Run `inner` in the CI image as the calling user, with the checkout mounted at its
-    own path (CMake caches and evidence paths stay valid) and the git directory
-    read-only (a worktree's .git lives outside the checkout)."""
+    own path (CMake caches and evidence paths stay valid), a writable fontconfig cache at
+    /var/cache/fontconfig, and the git directory read-only (a worktree's .git lives outside
+    the checkout)."""
     container_build = root / "build/container"
     cmd = [runtime, "run", "--rm", "--init", "-w", str(root),
-           "-v", f"{root}:{root}", "-e", "HOME=/tmp", "-e", f"{CONTAINER_FLAG}=1",
+           "-v", f"{root}:{root}",
+           "-v", f"{container_build / 'fontconfig'}:/var/cache/fontconfig",
+           "-e", "HOME=/tmp", "-e", f"{CONTAINER_FLAG}=1",
            "-e", f"CCACHE_DIR={container_build / 'ccache'}",
            "-e", f"UV_CACHE_DIR={container_build / 'uv-cache'}",
            "-e", f"UV_PROJECT_ENVIRONMENT={container_build / 'sync-venv'}"]
@@ -194,10 +197,25 @@ def container_run_command(runtime: str, image: str, root: Path, git_common_dir: 
     return cmd + [image, *inner]
 
 
+# Rootless podman's `--userns=keep-id` copies the image layer to remap UIDs, which bumps
+# `/usr/share/fonts/noto`'s mtime past the checksum recorded in `/var/cache/fontconfig` at
+# build time (#556). Without a refreshed system cache, fontconfig falls back to writing into
+# `$XDG_CACHE_HOME/fontconfig` on every Qt startup (unlike CI, where `setup-arch.sh` runs in
+# the live container). Refreshing the bind-mounted `/var/cache/fontconfig` once keeps it valid.
+CONTAINER_FONTCONFIG_SYNC = "fc-cache -s"
+
 # The container installs the sidecar as a wheel, and uv keeps an installed wheel whose
 # version didn't change. Rebuild it every run, or the venv keeps stale code and
 # migrations after a rebase (CI starts from a fresh venv, so it never sees this).
 CONTAINER_SIDECAR_SYNC = "uv sync --frozen --no-editable --reinstall-package chitra-sync --quiet --project sync"
+
+
+def container_inner_command(qa_args: list[str]) -> list[str]:
+    return [
+        "bash", "-c",
+        f"{CONTAINER_FONTCONFIG_SYNC} && {CONTAINER_SIDECAR_SYNC} && exec python3 scripts/qa.py "
+        + shlex.join(qa_args),
+    ]
 
 
 def run_in_container(root: Path, profile: str, args) -> int:
@@ -215,11 +233,12 @@ def run_in_container(root: Path, profile: str, args) -> int:
         ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root, text=True).strip())
     container_build = root / "build/container"
     (container_build / "ccache").mkdir(parents=True, exist_ok=True)
+    (container_build / "fontconfig").mkdir(parents=True, exist_ok=True)
     qa_args = [profile, "--build-root", str(container_build), "--venv", str(container_build / "sync-venv/bin/python"),
                "--jobs", str(args.jobs)]
     if args.output:
         qa_args += ["--output", str(args.output.resolve())]
-    inner = ["bash", "-c", f"{CONTAINER_SIDECAR_SYNC} && exec python3 scripts/qa.py " + shlex.join(qa_args)]
+    inner = container_inner_command(qa_args)
     extra_env = {k: v for k, v in os.environ.items()
                  if k in ("CHITRA_BENCH_BASE", "CHITRA_BENCH_MODE", "CHITRA_BENCH_ROUNDS")}
     if profile in BENCH_PARTS:
