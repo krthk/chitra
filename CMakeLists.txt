@@ -130,57 +130,59 @@ file(MAKE_DIRECTORY "${CHITRA_TEST_REPORTS}")
 function(chitra_qt_test name)
   add_test(NAME ${name} COMMAND ${name} -o -,txt -o "${CHITRA_TEST_REPORTS}/${name}.xml,junitxml")
 endfunction()
-add_executable(chitra_tests tests/chitra_tests.cpp tests/throw_trace.cpp)
+# chitra_tests and chitra_ui_tests: one executable per suite, holding a test class per
+# domain (tests/<prefix>_<domain>.cpp) and one CTest entry per class, so the classes run side
+# by side and editing a test recompiles one domain. A new domain file needs no line here:
+# its CHITRA_TEST_CLASS(Name) line is what gives it an entry.
+function(chitra_test_suite name prefix support)
+  file(GLOB domain_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/${prefix}_*.cpp")
+  list(REMOVE_ITEM domain_files "${CMAKE_SOURCE_DIR}/tests/${prefix}_main.cpp")
+  set(support_files tests/${support}.h tests/test_runner.cpp tests/test_runner.h tests/throw_trace.cpp)
+  if(EXISTS "${CMAKE_SOURCE_DIR}/tests/${support}.cpp")
+    list(APPEND support_files tests/${support}.cpp)
+  endif()
+  add_executable(${name} tests/${prefix}_main.cpp ${support_files} ${domain_files})
+  # -rdynamic names our own frames in backtraces (tests/throw_trace.cpp prints one when an
+  # allocation fails, #345), in every build type: CI runs Release.
+  target_link_options(${name} PRIVATE -rdynamic)
+  target_compile_definitions(${name} PRIVATE CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+  # These are the longest compiles. By default their moc step, and so the compile, waits until
+  # chitra_core is fully built; nothing here needs anything it generates.
+  set_target_properties(${name} PROPERTIES AUTOGEN_ORIGIN_DEPENDS OFF)
+  foreach(file IN LISTS domain_files)
+    file(STRINGS "${file}" registration REGEX "^CHITRA_TEST_CLASS\\([A-Za-z0-9_]+\\)")
+    if(NOT registration MATCHES "^CHITRA_TEST_CLASS\\(([A-Za-z0-9_]+)\\)$")
+      message(FATAL_ERROR "${file} needs exactly one CHITRA_TEST_CLASS(Name) line")
+    endif()
+    set(class "${CMAKE_MATCH_1}")
+    get_filename_component(stem "${file}" NAME_WE)
+    string(REPLACE "${prefix}_" "" domain "${stem}")
+    # scripts/qa.py expects one report per domain file, under this name (domain_reports).
+    add_test(NAME ${name}_${domain}
+      COMMAND ${name} ${class} -o -,txt -o "${CHITRA_TEST_REPORTS}/${name}__${domain}.xml,junitxml")
+    set_tests_properties(${name}_${domain} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+  endforeach()
+endfunction()
+
+chitra_test_suite(chitra_tests chitra_tests chitra_test_support)
 target_link_libraries(chitra_tests PRIVATE chitra_core chitra_qml Qt6::Test)
 if(LIBHEIF_FOUND)
   # The HEIC grid fixtures are encoded with libheif; the app itself never links it.
   target_link_libraries(chitra_tests PRIVATE PkgConfig::LIBHEIF)
 endif()
-# -rdynamic names our own frames in backtraces (tests/throw_trace.cpp prints one when an
-# allocation fails, #345), in every build type: CI runs Release.
-target_link_options(chitra_tests PRIVATE -rdynamic)
-target_compile_definitions(chitra_tests PRIVATE CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 # Some tests run the built binary (the command line).
 add_dependencies(chitra_tests chitra_demo chitra)
-chitra_qt_test(chitra_tests)
-set_tests_properties(chitra_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
-add_executable(chitra_ui_tests tests/qa_ui_tests.cpp tests/throw_trace.cpp)
-target_link_options(chitra_ui_tests PRIVATE -rdynamic)
-target_compile_definitions(chitra_ui_tests PRIVATE CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+chitra_test_suite(chitra_ui_tests ui_tests ui_test_support)
 # QuickTest only for qWaitForPolish; the app doesn't link it.
 target_link_libraries(chitra_ui_tests PRIVATE chitra_core chitra_qml Qt6::Test Qt6::QuickTest)
 add_dependencies(chitra_ui_tests chitra_demo)
-# Split so the parts run side by side (the tests mostly wait, see ctest_parallelism in
-# scripts/qa.py) and each stays well below the per-process hang guard. Discover functions
-# from Qt itself so new tests and all their data rows are always included.
-# These replay wheel or touchpad input in real time and assert on the speed the app measured,
-# which a busy CPU distorts: they run alone, in chitra_ui_tests_gestures, not in a part.
-set(chitra_ui_gesture_tests
-  gridTouchpadPinchAndContinuousGranularityZoom helpOverlayTouchpadAndWheelScroll
-  infoPanelTouchpadScroll mapFilmstripTouchpadScroll mapTouchpadPinchZoomsAroundFingers
-  openingViewerCancelsWheelEase scrollUpToTopClampsWhenOriginRebases
-  sidebarTouchpadAndWheelScroll timelineFocusStopsRailMotion touchpadGainFollowsHyprlandScrollFactor
-  touchpadScrollIsPreciseAndCoasts wheelAfterNavigationKeepsJump wheelScrollsLikeAWebPage
-  wheelSpinPrioritizesVisibleThumbnails)
-set(chitra_ui_parts 6)
-math(EXPR chitra_ui_last_part "${chitra_ui_parts} - 1")
-foreach(part RANGE ${chitra_ui_last_part})
-  add_test(NAME chitra_ui_tests_part${part}
-    COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/scripts/qa_qt_partition.py"
-            $<TARGET_FILE:chitra_ui_tests> ${part} ${chitra_ui_parts}
-            "${CHITRA_TEST_REPORTS}/chitra_ui_tests__part${part}.xml" --except ${chitra_ui_gesture_tests})
-  set_tests_properties(chitra_ui_tests_part${part} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
-endforeach()
-add_test(NAME chitra_ui_tests_gestures
-  COMMAND chitra_ui_tests -o -,txt -o "${CHITRA_TEST_REPORTS}/chitra_ui_tests__part_gestures.xml,junitxml"
-    ${chitra_ui_gesture_tests})
-set_tests_properties(chitra_ui_tests_gestures PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen RUN_SERIAL ON)
-# These two are by far the longest compiles. By default their moc step, and so the compile,
-# waits until chitra_core is fully built; neither needs anything it generates.
-set_target_properties(chitra_tests chitra_ui_tests PROPERTIES AUTOGEN_ORIGIN_DEPENDS OFF)
+# The gesture tests replay wheel or touchpad input in real time and assert on the speed the
+# app measured, which a busy CPU distorts: they run alone.
+set_tests_properties(chitra_ui_tests_gestures PROPERTIES RUN_SERIAL ON)
 # The same suite's pixel-sampling tests on a 2x display (the whole suite takes ~2 min more than
-# this subset). Their capture-to-pixel maths must not assume a 1:1 backing buffer.
+# this subset). Their capture-to-pixel maths must not assume a 1:1 backing buffer. The binary
+# finds each function's class and writes one report per class (chitra_ui_tests_hidpi__Class.xml).
 add_test(NAME chitra_ui_tests_hidpi
   COMMAND chitra_ui_tests -o -,txt -o "${CHITRA_TEST_REPORTS}/chitra_ui_tests_hidpi.xml,junitxml"
     delayedGridThumbnailKeepsPlaceholderThenShowsCorrectPixels compressedYearKeepsPreviewOffline

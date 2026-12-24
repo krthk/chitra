@@ -33,10 +33,19 @@ EXPECTED_SKIPS = {
     "release": frozenset(),
 }
 
+
+
+def domain_reports(root: Path) -> set[str]:
+    """One report per class of the two split suites (chitra_test_suite in CMakeLists.txt):
+    tests/<prefix>_<domain>.cpp writes <suite>__<domain>.xml."""
+    return {f"{suite}__{source.stem.removeprefix(prefix + '_')}.xml"
+            for suite, prefix in (("chitra_tests", "chitra_tests"), ("chitra_ui_tests", "ui_tests"))
+            for source in (root / "tests").glob(f"{prefix}_*.cpp") if source.stem != f"{prefix}_main"}
+
+
 # Qt JUnit reports every test profile must produce so a missing bus or broken registration
 # cannot silently omit a suite from the unexpected-skip check.
-REQUIRED_QT_REPORTS = frozenset({
-    "chitra_tests.xml",
+REQUIRED_QT_REPORTS = frozenset(domain_reports(Path(__file__).resolve().parents[1])) | frozenset({
     "chitra_migration_tests.xml",
     "chitra_single_instance_tests.xml",
     "chitra_bench_tests.xml",
@@ -290,11 +299,10 @@ def check_unexpected_skips(report: dict, artifacts: Path, test_reports: Path,
         seen_names = {p.name for p in xml_paths}
         for missing in sorted(required - seen_names):
             problems.append(f"missing JUnit report {missing}")
-        if expected_reports is None:
-            if not any(name.startswith("chitra_ui_tests") for name in seen_names):
-                problems.append("missing JUnit report for chitra_ui_tests")
-            if report["profile"] != "sanitizer" and "chitra_ui_tests_hidpi.xml" not in seen_names:
-                problems.append("missing JUnit report chitra_ui_tests_hidpi.xml")
+        # The 2x run covers several classes, so it writes chitra_ui_tests_hidpi__<Class>.xml.
+        if expected_reports is None and report["profile"] != "sanitizer" \
+                and not any(name.startswith("chitra_ui_tests_hidpi__") for name in seen_names):
+            problems.append("missing JUnit report for chitra_ui_tests_hidpi")
     for xml_path in xml_paths:
         shutil.copyfile(xml_path, kept / xml_path.name)
         try:

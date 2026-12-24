@@ -57,8 +57,8 @@ field's meaning) needs a new major design, not a version bump. Any change here m
 update both ends' contract tests: `AccountMismatchTests` and `RemoveLibraryTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `AssetLinkTests` in `sync/tests/test_asset_links.py`, `DecisionTests` in `sync/tests/test_mass_delete.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
 `sync/tests/test_server.py`, and `syncProtocolV2CapabilitiesComeFromTheSidecar`,
 `pauseSyncStopsCatalogSyncAndSurvivesRestart`, `pausedFocusOpensTheLibrariesButNeverSyncs`, `heldDeletionsAreAskedAboutUntilDecided` and `uploadsShowAtOnceWaitForUndoAndRetryFailures` in
-`tests/chitra_tests.cpp`, and `favoritePhotoAndVideoWriteAndRollback`, `otherAccountKeepsOrClearsTheLibrary`
-and `uploadDropPasteImportAndUndoInTheWindow` in `tests/qa_ui_tests.cpp`.
+`tests/chitra_tests_sync.cpp`, and `favoritePhotoAndVideoWriteAndRollback` and `uploadDropPasteImportAndUndoInTheWindow`
+in `tests/ui_tests_library.cpp` and `otherAccountKeepsOrClearsTheLibrary` in `tests/ui_tests_sync.cpp`.
 
 ## Commands (`chitra` → `chitra-sync`)
 

@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import qa_scope  # noqa: E402
 
 FILES = ["README.md", "THIRD_PARTY_NOTICES.md", "docs/qa.md", "src/main.cpp", "sync/src/server.py",
-         "sync/tests/test_server.py", "tests/chitra_tests.cpp", "tests/test_qa.py",
+         "sync/tests/test_server.py", "tests/chitra_tests_catalog.cpp", "tests/test_qa.py",
          "share/migrations/001.sql", "bench/noise.json"]
 ENV = {"GITHUB_BASE_REF": "master"}
 
@@ -53,7 +53,7 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(self.skipped(), list(qa_scope.PROFILES))
 
     def test_sidecar_and_test_changes_skip_only_the_bench(self):
-        for name in ("sync/src/server.py", "tests/chitra_tests.cpp"):
+        for name in ("sync/src/server.py", "tests/chitra_tests_catalog.cpp", "tests/ui_test_support.h"):
             self.write(name, "new")
             self.commit()
             self.assertEqual(self.skipped(), ["bench-runtime", "bench-static"], name)

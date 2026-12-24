@@ -2,7 +2,7 @@
 
 Use this table for the affected behavior, rather than clicking every control.
 Record observable expectations and evidence in the feature plan/PR. Existing
-coverage is in `tests/chitra_tests.cpp`, `tests/qa_ui_tests.cpp` and `sync/tests/`.
+coverage is in `tests/chitra_tests_<domain>.cpp`, `tests/ui_tests_<domain>.cpp` ([which is which](../../../../docs/qa.md#qt-test-suites)) and `sync/tests/`.
 
 | Change | Required targeted evidence |
 |---|---|

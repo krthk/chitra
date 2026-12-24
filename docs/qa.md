@@ -115,7 +115,7 @@ real user data or contacting Apple). Pass `--desktop` to capture on the live
 Wayland/GPU display. `./bin/qa pr` and `./bin/qa release` also run a `showcase-shots`
 step automatically, saving verified `showcase-grid-dark.png`, `showcase-grid-light.png`,
 `showcase-info-dark.png`, and `showcase-map-dark.png` right into `build/qa/<run>/`
-(and PR CI artifacts). Keep solid-color pixel assertions in `tests/qa_ui_tests.cpp`
+(and PR CI artifacts). Keep solid-color pixel assertions in `tests/ui_tests_*.cpp`
 and the 300k benchmark fixture separate from the CC0 pack: neither replaces the other.
 
 ### Local runs match CI
@@ -223,7 +223,7 @@ Timing sensitivity, cost and acceptance evidence are in [qa-performance.md](qa-p
 Its 300k fixture (`build/chitra_bench_fixture`) is a performance workload: an iCloud
 source with realistic mix (video, Live Photos, shared zone, clustered dates) and
 pooled JPEG thumbnails. The release profile's 25k scale fixture in
-`tests/qa_ui_tests.cpp` is a correctness oracle instead: a synthetic iCloud source whose
+`tests/ui_tests_grid.cpp` is a correctness oracle instead: a synthetic iCloud source whose
 known months carry known colours, so scrubber jumps can be checked by pixel. Keep the two
 separate; neither can stand in for the other.
 
@@ -291,15 +291,8 @@ run 1.5–2× slower, so each test suite gets a 360 s hang guard instead of the 
 hangs, not slowness: if a suite's normal time on CI nears it, trim or split the
 suite rather than raising it again (#247). Suites queue when there
 are more of them than CPUs, so the whole `tests` step gets four times the guard (`step_timeout`).
-The UI binary runs as six CTest partitions (`chitra_ui_parts` in `CMakeLists.txt`), discovered
-from Qt's function list; every function and all its data rows run once. Each keeps the
-profile's original hang guard, and their separate JUnit reports fold into the same core
-journeys. Suites run side by side, so a test must not write a file that another suite also
-writes: the 2x run names its screenshots `…@2x.png`. Tests that replay wheel or touchpad input
-in real time and assert on the speed the app measured need a quiet CPU: list them in
-`chitra_ui_gesture_tests` (`CMakeLists.txt`), and they run alone. Direct focused invocations
-of `build/chitra_ui_tests <testFunction>` still work. This does not substitute for
-a leak investigation or a thread sanitizer. Run it separately from performance
+The two C++ suites run as one CTest entry per domain class ([Qt test suites](#qt-test-suites)).
+The sanitizer profile does not substitute for a leak investigation or a thread sanitizer. Run it separately from performance
 measurements. Debug builds (including `sanitizer`) also enable
 the >16 ms GUI-thread watchdog (F0.2), which logs a symbolized backtrace on
 blocking GUI dispatches and causes `bin/bench` (with `--require-watchdog` or
@@ -317,6 +310,56 @@ images, alongside Python sidecar tests. Keep external services behind controlled
 boundaries. `QAbstractItemModelTester` checks the row model during UI operations.
 If future exploration needs remote control, evaluate Qt automation tools such as
 Spix or Squish before maintaining a custom socket protocol.
+
+## Qt test suites
+
+`chitra_tests` (core) and `chitra_ui_tests` (window input against `Main.qml`) are one executable
+each, holding one test class per domain. A new test goes in the class for what it exercises:
+
+| File | Class | Domain |
+|---|---|---|
+| `tests/chitra_tests_browsing.cpp` | `BrowsingTests` | selection, go to date, history, info panel, EXIF |
+| `tests/chitra_tests_catalog.cpp` | `CatalogTests` | catalog queries, row model, loader, albums, library filter |
+| `tests/chitra_tests_cli.cpp` | `CliTests` | command line, MCP, regions |
+| `tests/chitra_tests_export.cpp` | `ExportTests` | export, drag out, Open with, portals |
+| `tests/chitra_tests_media.cpp` | `MediaTests` | images, caches, video, slideshow, map |
+| `tests/chitra_tests_search.cpp` | `SearchTests` | search, people, the image index |
+| `tests/chitra_tests_settings.cpp` | `SettingsTests` | config, theme, translations, app startup |
+| `tests/chitra_tests_sync.cpp` | `SyncTests` | sidecar protocol, sign-in and out, uploads, downloads, demo |
+| `tests/ui_tests_app.cpp` | `AppUiTests` | menus, Preferences, dialogs, Go to Date |
+| `tests/ui_tests_gestures.cpp` | `GestureUiTests` | real-time wheel and touchpad input |
+| `tests/ui_tests_grid.cpp` | `GridUiTests` | grid, scrubber, zoom, thumbnails, keyboard |
+| `tests/ui_tests_library.cpp` | `LibraryUiTests` | sidebar, albums, uploads, actions on photos |
+| `tests/ui_tests_map.cpp` | `MapUiTests` | Places |
+| `tests/ui_tests_search.cpp` | `SearchUiTests` | search, people, getting search ready |
+| `tests/ui_tests_sync.cpp` | `SyncUiTests` | sign-in and out, sync status, held deletions |
+| `tests/ui_tests_timeline.cpp` | `TimelineUiTests` | the timeline rail |
+| `tests/ui_tests_viewer.cpp` | `ViewerUiTests` | viewer, video, Info drawer, slideshow |
+
+Add the test as a private slot of that class, with its `name_data()` beside it. Helpers,
+harnesses and fake services that classes share are in `tests/chitra_test_support.h` and
+`tests/ui_test_support.h`, as is the base class that gives every class the same setup.
+
+```bash
+export QT_QPA_PLATFORM=offscreen
+build/chitra_ui_tests goToDateBox                 # a function, in whichever class has it
+build/chitra_ui_tests goToDateBox:escape          # one data row
+build/chitra_ui_tests AppUiTests                  # a class; Qt Test arguments follow it
+build/chitra_ui_tests -functions                  # every function
+ctest --test-dir build -R chitra_ui_tests_app     # a class as CTest runs it
+```
+
+CTest has one entry per class (`chitra_tests_<domain>`, `chitra_ui_tests_<domain>`), so they run
+side by side and each gets the whole hang guard; their JUnit reports
+(`build/test-reports/chitra_tests__<domain>.xml`) are what the unexpected-skip check reads; in the
+pinned environment it fails when a domain file's report is missing. When one run of a
+binary covers several classes, each writes its own report (`-o r.xml,junitxml` becomes
+`r__<Class>.xml`). A new domain is a new `tests/<prefix>_<domain>.cpp` with a
+`CHITRA_TEST_CLASS(Name)` line: CMake finds it. Because classes run side by side, a test must not
+write a file that another test also writes: the 2x run (`chitra_ui_tests_hidpi`, its function list
+in `CMakeLists.txt`) names its screenshots `…@2x.png`. Tests that replay wheel or touchpad input in
+real time and assert on the speed the app measured need a quiet CPU: put them in `GestureUiTests`,
+which runs alone.
 
 ## Shipping a Release
 

@@ -159,7 +159,7 @@ PR pass. Invariants:
 | `tools/demo/build_demo.py` | Builds `build/demo/`, the sample library `chitra --demo` opens (51 CC0 items with synthetic EXIF and a ready catalog), installed to `share/chitra/demo` |
 | `share/index/chitra_index.py` | The image index worker (search by description, likeness, the text in photos and the people in them): a standalone `uv run --script` program that the app starts to answer a search, and through `chitra index` to get search ready. Contract in [architecture.md](docs/architecture.md#image-index-435-445); tests in `tests/test_index*.py` |
 | `sync/` | `chitra-sync` sidecar (uv project): `server.py` (protocol + sync), `records.py` (stateless CloudKit record parsing), `downloader.py` (download queue and workers), `db.py`, `schema.py`, `probe.py`; tests in `sync/tests` with a fake CloudKit |
-| `tests/` | `chitra_tests.cpp` (backend/model), `qa_ui_tests.cpp` (real window input against `Main.qml`), `migration_tests.cpp`, `test_qa.py` |
+| `tests/` | `chitra_tests_<domain>.cpp` (backend/model) and `ui_tests_<domain>.cpp` (real window input against `Main.qml`), one test class each, with shared helpers in `*_test_support.h` ([which is which](docs/qa.md#qt-test-suites)); `migration_tests.cpp`, `test_qa.py` |
 | `fixtures/cc0/` | Curated 100-item CC0 1.0 media pack (92 photos, 4 Live Photos, 4 videos + `manifest.json`) used by `./bin/qa shot`, `./bin/qa try`, `./bin/qa pr`/`release` showcase PNGs, docs, and the build's demo sample library |
 | `fixtures/portraits/` | Twelve painted portraits of people long dead, with a manifest of sources, for the real-model test of `search --person`. Never add pictures of living people |
 | `bench/` | 300k synthetic fixture generator, callgrind hot paths, bench lib (base-vs-head gate), `noise.json` (A/A noise), `calibrate.py` |
@@ -191,7 +191,7 @@ owner's machine with a warm build; a profile's first run builds from scratch.
 | Tier | When | Run | Typical time |
 |---|---|---|---|
 | **1. Compile & lint** | After every meaningful edit | Build only what you touched: `cmake --build build --target chitra_core` (or `chitra_tests`, `chitra_ui_tests`). For QML: `python scripts/qa_lint.py /usr/lib/qt6/bin/qmllint src/<File>.qml` (the gate's check; bare `qmllint` exits 0 on warnings the gate fails). For Python: `python -m py_compile` on the file | seconds |
-| **2. Focused tests** | After each logical step, and before every WIP commit on your branch | Only the tests for the area you changed, including the new regression test. Qt: `QT_QPA_PLATFORM=offscreen build/chitra_tests <testFunction>` (list them with `-functions`; same for `build/chitra_ui_tests`). Sidecar: `cd sync && PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_server.py' -k <name>`. Migrations: `build/chitra_migration_tests` | < 15 s |
+| **2. Focused tests** | After each logical step, and before every WIP commit on your branch | Only the tests for the area you changed, including the new regression test. Qt: `QT_QPA_PLATFORM=offscreen build/chitra_tests <testFunction>`, or a whole domain with `build/chitra_tests <ClassName>` (list functions with `-functions`, classes with `-help`; same for `build/chitra_ui_tests`). Sidecar: `cd sync && PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_server.py' -k <name>`. Migrations: `build/chitra_migration_tests` | < 15 s |
 | **3. Full suite** | When a feature or fix is functionally complete, after a rebase/merge from `master`, and before asking for review | `./bin/test > build/test.log 2>&1; tail -15 build/test.log` | ~1.5 min |
 | **4. Gate** | Every push to a PR | CI runs `pr`, `sanitizer`, `bench-runtime` and `bench-static`; all four must pass before a merge. A job whose inputs the PR doesn't change passes without running its gate ([which](docs/qa.md#landing-changes)). Push once tier 3 and the extras below pass, then watch them (`gh pr checks --watch`) and act on failures. Avoid redundant runs: CI resources are finite, and local gates compete with other agents on the owner's machine | ~7 min, on CI |
 | **Nightly** | Automatic, when `master` changed | CI runs `release` and `bin/sync-scale` (`.github/workflows/nightly.yml`). A failure is a bug on `master`: open an issue or fix it | on CI |
@@ -346,7 +346,7 @@ handed to you by another agent):
    or handoff; do not wait for more optional feedback once the PR is ready.
    For any visible UI change, generate PR screenshots with `./bin/qa shot --view ... --theme both`
    (using the curated CC0 pack in `fixtures/cc0/`, or use the `showcase-*.png` captured
-   automatically by `./bin/qa pr` / `release`) rather than solid-color `qa_ui_tests` squares;
+   automatically by `./bin/qa pr` / `release`) rather than solid-color `chitra_ui_tests` squares;
    never use a real photo library.
    Finished work isn't done while it sits uncommitted in a worktree. If the suite
    fails or you are blocked on an owner decision, don't open the PR; hand off

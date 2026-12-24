@@ -1,0 +1,171 @@
+#include "test_runner.h"
+
+#include <QFileInfo>
+#include <QMetaMethod>
+#include <QtTest>
+
+#include <algorithm>
+#include <cstdio>
+#include <memory>
+
+namespace chitra_test_runner {
+namespace {
+
+// Qt Test's own rule for what is a test function: a private void() slot that is no fixture
+// or data function. Inherited ones count.
+QList<QByteArray> testFunctions(const QObject &object) {
+    QList<QByteArray> names;
+    const QMetaObject *meta = object.metaObject();
+    for (int i = 0; i < meta->methodCount(); ++i) {
+        const QMetaMethod method = meta->method(i);
+        const QByteArray name = method.name();
+        if (method.methodType() != QMetaMethod::Slot || method.access() != QMetaMethod::Private
+            || method.parameterCount() != 0 || method.returnMetaType() != QMetaType::fromType<void>()
+            || name.startsWith("_q_") || name.endsWith("_data") || name == "initTestCase"
+            || name == "cleanupTestCase" || name == "init" || name == "cleanup")
+            continue;
+        names << name;
+    }
+    return names;
+}
+
+// Qt Test options whose value is the next argument.
+bool takesValue(const QByteArray &option) {
+    static const QList<QByteArray> options{"-o", "-eventdelay", "-keydelay", "-mousedelay", "-maxwarnings",
+                                           "-repeat", "-perfcounter", "-minimumvalue", "-minimumtotal",
+                                           "-iterations", "-median"};
+    return options.contains(option);
+}
+
+// Each qExec overwrites its -o file, so with several classes each gets a file of its own:
+// report.xml,junitxml becomes report__ClassName.xml,junitxml.
+QByteArray reportFor(const QByteArray &argument, const char *className) {
+    const int comma = argument.lastIndexOf(',');
+    const QByteArray path = comma < 0 ? argument : argument.left(comma);
+    if (path == "-")
+        return argument;
+    const int slash = path.lastIndexOf('/');
+    int dot = path.lastIndexOf('.');
+    if (dot <= slash + 1)
+        dot = path.size();
+    return path.left(dot) + "__" + className + path.mid(dot) + (comma < 0 ? QByteArray() : argument.mid(comma));
+}
+
+int exec(const TestClass &testClass, QList<QByteArray> arguments) {
+    QList<char *> argv;
+    for (QByteArray &argument : arguments)
+        argv << argument.data();
+    argv << nullptr;
+    const std::unique_ptr<QObject> object(testClass.create());
+    return QTest::qExec(object.get(), int(arguments.size()), argv.data());
+}
+
+} // namespace
+
+int run(int argc, char *argv[]) {
+    QList<TestClass> classes = testClasses();
+    // Registration order is link order; names don't depend on it.
+    std::sort(classes.begin(), classes.end(),
+              [](const TestClass &a, const TestClass &b) { return qstrcmp(a.name, b.name) < 0; });
+    const QByteArray program = argv[0];
+
+    if (argc > 1) {
+        for (const TestClass &testClass : std::as_const(classes)) {
+            if (qstrcmp(argv[1], testClass.name) != 0)
+                continue;
+            QList<QByteArray> arguments{program};
+            for (int i = 2; i < argc; ++i)
+                arguments << argv[i];
+            return exec(testClass, arguments);
+        }
+    }
+
+    QList<QByteArray> options, wanted;
+    bool list = false, allTags = false, help = false;
+    for (int i = 1; i < argc; ++i) {
+        const QByteArray argument = argv[i];
+        if (!argument.startsWith('-')) {
+            wanted << argument;
+            continue;
+        }
+        list = list || argument == "-functions";
+        allTags = allTags || argument == "-datatags";
+        help = help || argument == "-help" || argument == "--help";
+        options << argument;
+        if (takesValue(argument) && i + 1 < argc)
+            options << argv[++i];
+    }
+
+    QList<QList<QByteArray>> available;
+    for (const TestClass &testClass : std::as_const(classes)) {
+        const std::unique_ptr<QObject> object(testClass.create());
+        available << testFunctions(*object);
+    }
+
+    // Qt's own -functions and -datatags exit after one class.
+    if (list) {
+        for (const QList<QByteArray> &names : std::as_const(available))
+            for (const QByteArray &name : names)
+                std::printf("%s()\n", name.constData());
+        return 0;
+    }
+    if (help) {
+        std::printf("Test classes (give one as the first argument to run only it):\n");
+        for (const TestClass &testClass : std::as_const(classes))
+            std::printf("  %s\n", testClass.name);
+        std::fflush(stdout);
+        return exec(classes.first(), {program, "-help"});
+    }
+    if (allTags) {
+        std::fprintf(stderr, "-datatags lists one class at a time: give a class name first\n");
+        return 1;
+    }
+
+    QList<QList<QByteArray>> selected(classes.size());
+    bool unknown = false;
+    for (const QByteArray &spec : std::as_const(wanted)) {
+        const int colon = spec.indexOf(':');
+        const QByteArray name = colon < 0 ? spec : spec.left(colon);
+        bool found = false;
+        for (int c = 0; c < classes.size(); ++c) {
+            if (available[c].contains(name)) {
+                selected[c] << spec;
+                found = true;
+            }
+        }
+        if (!found) {
+            std::fprintf(stderr, "No test class has a function %s (see -functions and -help)\n", name.constData());
+            unknown = true;
+        }
+    }
+    if (unknown)
+        return 1;
+
+    QList<int> running;
+    for (int c = 0; c < classes.size(); ++c)
+        if (wanted.isEmpty() || !selected[c].isEmpty())
+            running << c;
+
+    int failures = 0;
+    QByteArrayList failed;
+    for (int c : std::as_const(running)) {
+        QList<QByteArray> arguments{program};
+        for (int i = 0; i < options.size(); ++i) {
+            arguments << options[i];
+            if (running.size() > 1 && options[i] == "-o" && i + 1 < options.size())
+                arguments << reportFor(options[++i], classes[c].name);
+        }
+        arguments << selected[c];
+        if (const int result = exec(classes[c], arguments)) {
+            failures += result;
+            failed << classes[c].name;
+        }
+    }
+    if (running.size() > 1) {
+        std::printf("%d of %d test classes failed%s%s\n", int(failed.size()), int(running.size()),
+                    failed.isEmpty() ? "" : ": ", failed.join(", ").constData());
+    }
+    return std::min(failures, 127);
+}
+
+} // namespace chitra_test_runner
