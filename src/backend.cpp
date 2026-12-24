@@ -2439,7 +2439,7 @@ SearchController *Backend::search() {
     if (!m_search) {
         m_search = std::make_unique<SearchController>(IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo}, this);
         m_search->setLibrary(m_library);
-        m_search->setNamedSource([this] { return m_countsLoaded ? std::optional(m_namedPeople) : std::nullopt; });
+        m_search->setNamedSource([this] { return catalogSettled() ? std::optional(m_namedPeople) : std::nullopt; });
         connect(m_search.get(), &SearchController::superseded, this, [this] {
             if (m_people)
                 m_people->cancelOpening(); // the last thing asked for counts
@@ -2564,6 +2564,8 @@ void Backend::showSearch(SearchResultPtr result) {
     CatalogFilter filter;
     filter.library = m_library;
     applySearchFilter(&filter, result);
+    // Whether the photos in memory are the catalog's, the grid's and those parked for it.
+    const bool settled = catalogSettled() && m_parked.missed == ReloadKind::None;
     // The grid on screen stays as it is, and so does everything about the view, until these
     // photos arrive. A read for it is stopped: remember that it still needs one.
     if (m_loadInFlight || m_pendingReload != ReloadKind::None)
@@ -2577,7 +2579,8 @@ void Backend::showSearch(SearchResultPtr result) {
     // Date-only search over an already-loaded whole-library snapshot: slice its sorted days in
     // RAM (sub-ms, zero SQLite queries, shared GridText arenas) while keeping the exact async
     // delivery contract so callers that cancel during SearchController::found still supersede it.
-    if (!filter.hits && (filter.firstDay > 0 || filter.lastDay > 0) && m_parked.missed == ReloadKind::None) {
+    // Only while that snapshot is settled: otherwise the catalog has what it lacks, and is read.
+    if (settled && !filter.hits && (filter.firstDay > 0 || filter.lastDay > 0)) {
         CatalogFilter whole;
         whole.library = m_library;
         SnapshotPtr base;
@@ -2645,6 +2648,14 @@ void Backend::parkGrid() {
     m_parked.filter = filter;
     m_parked.counts = m_counts;
     m_parked.missed = std::max(m_parked.missed, m_pendingReload);
+}
+
+// Nothing the app was told of is still to be read into the grid and its counts: no batch from
+// sync waits for its reload or for the pass that follows a sync (rows that changed keep their
+// rowid, and only that pass reads them), and no read runs or is due.
+bool Backend::catalogSettled() const {
+    return m_countsLoaded && !m_loadInFlight && m_pendingReload == ReloadKind::None && !m_batchSinceIdle
+        && !m_reloadCoalesceTimer.isActive();
 }
 
 Backend::ReloadKind Backend::missedByGrid() const {

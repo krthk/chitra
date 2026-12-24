@@ -2889,6 +2889,83 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(backend.activeView() == QString("search") && !search->isRunning(), kWorkerMs);
         QVERIFY2(worker.asked().last().contains("--person=Elena"), qPrintable(worker.asked().last()));
     }
+
+    // #558: the photos in memory answer a date search only while they are the catalog's. From a
+    // batch of sync's until it has been read (its reload waits to gather more) and the pass after
+    // the sync has run, the catalog itself is read: for the photos, from the library and from
+    // another search, and for the name of someone who came with the batch.
+    void dateSearchReadsTheCatalogWhileABatchWaits() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        // January 2025, and enough of it that a batch waits for more instead of being read at once.
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 31), 31, 8);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        chitra::Backend backend(opts, nullptr);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_COMPARE_WITH_TIMEOUT(model->loadedCount(), 248, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::ICloudSource *sync = backend.icloudSource();
+        int added = 0;
+        const auto batch = [&](const QByteArray &also = {}) {
+            SyncRow row;
+            row.id = QStringLiteral("new-%1").arg(++added);
+            row.localDay = 20250110 + added;
+            row.captureMs = QDateTime(QDate(2025, 1, 10 + added), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+            const bool ok = execSql(dbPath, syncUpsertSql({row}) + also);
+            emit sync->syncProgress("icloud", 0, 0, "indexing");
+            emit sync->catalogChanged(false);
+            return ok;
+        };
+        // The pass after a sync, seen by a favorite that only it reads.
+        int favorites = 0;
+        const auto syncEnds = [&] {
+            const bool ok = execSql(dbPath, "UPDATE assets SET is_favorite = 1 WHERE asset_id = '" + rows[favorites++].id.toUtf8() + "';");
+            emit sync->syncProgress("icloud", 0, 0, "idle");
+            return ok;
+        };
+        // The text of the photos shown: a search answered from memory shares the library's.
+        const auto text = [&] { return model->snapshot()->text.arenas().constFirst().constData(); };
+
+        // The first batch is read at once. After the sync, memory is the catalog again.
+        QVERIFY(batch());
+        QTRY_COMPARE_WITH_TIMEOUT(model->loadedCount(), 249, kWorkerMs);
+        QVERIFY(syncEnds());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.favoritesCount(), 1, kWorkerMs);
+        const char *library = text();
+        search->run("January 2025");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.activeView() == QString("search") && !search->isRunning(), kWorkerMs);
+        QCOMPARE(model->totalAssets(), 249);
+        QCOMPARE(text(), library);
+
+        // A batch that waits, while the library is parked behind a search: its photo is found.
+        QVERIFY(batch());
+        search->run("2025");
+        QTRY_VERIFY_WITH_TIMEOUT(!search->isRunning(), kWorkerMs);
+        QCOMPARE(model->totalAssets(), 250);
+        QVERIFY(text() != library);
+
+        // Someone named in a batch is a person to the search that follows, not words.
+        SearchWorker worker(opts.dataDir);
+        worker.find({rows[0].id});
+        QVERIFY(batch("INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Elena');"));
+        search->run("Elena");
+        QTRY_VERIFY_WITH_TIMEOUT(!search->isRunning(), kWorkerMs);
+        QVERIFY2(worker.asked().last().contains("--person=Elena"), qPrintable(worker.asked().last()));
+
+        // And with the library on screen.
+        backend.leaveSearch();
+        QTRY_VERIFY_WITH_TIMEOUT(backend.activeView() == QString("all") && model->loadedCount() == 251, kWorkerMs);
+        QVERIFY(syncEnds());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.favoritesCount(), 2, kWorkerMs);
+        library = text();
+        QVERIFY(batch());
+        search->run("2025");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.activeView() == QString("search") && !search->isRunning(), kWorkerMs);
+        QCOMPARE(model->totalAssets(), 252);
+        QVERIFY(text() != library);
+    }
 };
 
 CHITRA_TEST_CLASS(SearchTests)
