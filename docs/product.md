@@ -547,6 +547,16 @@ About Chitra with the version beside it, and Quit. Each entry has an icon, and s
 are drawn as keys, here and in the photo and album menus. Not chosen: the same with a Go
 group (Go to Date, Places, Slideshow), and today's plain list.
 
+**Q51. How is Preferences laid out (#511)?** ✅ **Decided (2026-12-24):** One page with a
+jump list. Every setting is on one scrolling page under three headings (Library on this
+computer, Viewing, Search) with one line of help each; the longer explanations are in the
+guide. The headings stay listed on the left: choosing one scrolls to it, and the list
+follows as the page scrolls. A setting that differs from its default shows a small arrow
+that puts it back. A new feature adds a heading and an entry, and the filter Q31 foresaw
+joins the list at about 12 settings. This replaces Q31's one page per section. Not chosen:
+one page without the list (it stops scaling as settings are added), three sections with a
+page each, and today's seven sections.
+
 **Q52. Does deleting ever skip the confirmation (#501)?** ✅ **Decided (2026-12-24):** Never.
 Every delete asks first, whether it is one photo in the viewer or a selection of any size.
 Not chosen: deleting up to 20 selected photos at once without asking.
