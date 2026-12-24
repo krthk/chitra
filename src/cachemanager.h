@@ -3,7 +3,9 @@
 #pragma once
 
 #include <QByteArray>
+#include <QHash>
 #include <QImage>
+#include <QMutex>
 #include <QSize>
 #include <QSet>
 #include <QString>
@@ -33,7 +35,14 @@ public:
     static QString shardedRelPath(CacheTier tier, const QString &cacheKey, const QString &ext);
 
     // Returns the absolute path if present on disk and recorded in cache_entries (or at the deterministic location).
+    // touchLru writes to the catalog: never on the GUI thread, which calls lookupForUse().
     QString lookupPath(const QString &cacheKey, CacheTier tier, bool touchLru = true) const;
+    // For the GUI thread: a lookup that only notes the use. When *writeDue is set, the caller
+    // has a pool thread run writeUses(). Until then eviction leaves the file alone.
+    QString lookupForUse(const QString &cacheKey, CacheTier tier, bool *writeDue);
+    // Records the noted uses, waiting for chitra-sync's write lock on a connection of its own.
+    // A use that can't be written stays noted for the next call.
+    void writeUses();
     // The same lookup for a reader that must not change the cache or its database.
     // *error (if given) is set when the database can't be read, rather than has no entry.
     static QString findPath(const CatalogDb &db, const QString &cacheRoot, const QString &cacheKey, CacheTier tier,
@@ -84,8 +93,17 @@ private:
     static QString resolveContainedPath(const QString &cacheRoot, const QString &relPath);
     QString resolveContainedPath(const QString &relPath) const { return resolveContainedPath(m_cacheRoot, relPath); }
 
+    struct Use {
+        QString key;
+        CacheTier tier;
+        qint64 epochMs;
+    };
+
     CatalogDb *m_db = nullptr;
     QString m_cacheRoot;
+    QMutex m_usesMutex;
+    QHash<QString, Use> m_uses; // by path under the cache root
+    bool m_usesWriteQueued = false;
     std::atomic<qint64> m_originalsBudgetBytes{kDefaultOriginalsBudgetBytes};
 };
 

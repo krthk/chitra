@@ -10,11 +10,16 @@
 #include <QImageReader>
 #include <QSaveFile>
 
+#include <utility>
+
 #include "catalogdb.h"
 
 namespace chitra {
 
 namespace {
+
+// As long as the catalog's own connection waits for a write.
+constexpr int kUseLockWaitMs = 5000;
 
 QString tierDirName(CacheTier tier) {
     switch (tier) {
@@ -114,6 +119,37 @@ QString CacheManager::lookupPath(const QString &cacheKey, CacheTier tier, bool t
     return abs;
 }
 
+QString CacheManager::lookupForUse(const QString &cacheKey, CacheTier tier, bool *writeDue) {
+    const QString abs = lookupPath(cacheKey, tier, false);
+    if (abs.isEmpty())
+        return {};
+    const QString rel = QDir(QDir(m_cacheRoot).canonicalPath()).relativeFilePath(abs);
+    QMutexLocker lock(&m_usesMutex);
+    m_uses.insert(rel, {cacheKey, tier, QDateTime::currentMSecsSinceEpoch()});
+    if (!std::exchange(m_usesWriteQueued, true))
+        *writeDue = true;
+    return abs;
+}
+
+void CacheManager::writeUses() {
+    QHash<QString, Use> uses;
+    {
+        QMutexLocker lock(&m_usesMutex);
+        m_usesWriteQueued = false; // one noted from here on asks for a write of its own
+        uses = m_uses;
+    }
+    CatalogDb db(m_db->dbPath());
+    if (!db.open())
+        return;
+    for (auto it = uses.cbegin(); it != uses.cend(); ++it) {
+        if (!db.touchCacheEntry(it->key, it->tier, it->epochMs, kUseLockWaitMs))
+            return; // still locked: so would the others be
+        QMutexLocker lock(&m_usesMutex);
+        if (const auto now = m_uses.constFind(it.key()); now != m_uses.cend() && now->epochMs == it->epochMs)
+            m_uses.erase(now);
+    }
+}
+
 QString CacheManager::storeBytes(const QString &cacheKey, CacheTier tier,
                                  const QString &ext, const QByteArray &data, QString *errorOut) {
     if (!m_db || cacheKey.isEmpty()) {
@@ -173,8 +209,15 @@ int CacheManager::enforceOriginalsBudget(const QString &excludeKey,
     if (!m_db)
         return 0;
     const qint64 budget = m_originalsBudgetBytes.load(std::memory_order_relaxed);
+    QSet<QString> kept = keep;
+    {
+        // The catalog doesn't know yet that these were just used.
+        QMutexLocker lock(&m_usesMutex);
+        for (auto it = m_uses.cbegin(); it != m_uses.cend(); ++it)
+            kept.insert(it.key());
+    }
     const QStringList victims = m_db->evictTiersOverBudget(
-        {CacheTier::Display, CacheTier::Original, CacheTier::Video}, budget, excludeKey, excludeTier, keep);
+        {CacheTier::Display, CacheTier::Original, CacheTier::Video}, budget, excludeKey, excludeTier, kept);
     for (const QString &rel : victims) {
         const QString abs = resolveContainedPath(rel);
         if (!abs.isEmpty())

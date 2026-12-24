@@ -1406,13 +1406,13 @@ bool CatalogDb::hasCacheEntry(const QString &cacheKey, CacheTier tier) const {
     return exists;
 }
 
-bool CatalogDb::touchCacheEntry(const QString &cacheKey, CacheTier tier, qint64 nowEpochMs) {
+bool CatalogDb::touchCacheEntry(const QString &cacheKey, CacheTier tier, qint64 nowEpochMs, int waitMs) {
     QMutexLocker locker(&m_mutex);
     if (!m_db)
         return false;
-    // An LRU hint, written from the image loader: skip it rather than wait while
-    // chitra-sync writes (it used to stall every thumbnail behind it for up to 5 s).
-    const BusyTimeoutScope noWait(m_db, 0);
+    // An LRU hint. The image loader writes it on the shared connection: skip it there rather
+    // than wait while chitra-sync writes (it used to stall every thumbnail behind it for up to 5 s).
+    const BusyTimeoutScope wait(m_db, waitMs);
     const char *sql = "UPDATE cache_entries SET last_access_epoch_ms = ?1 WHERE cache_key = ?2 AND tier = ?3;";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
