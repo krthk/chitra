@@ -17505,11 +17505,18 @@ private slots:
                 asset.filename = "cover.jpg";
                 asset.captureEpochMs = 1700000000000LL;
                 asset.localDay = 20231114;
-                QVERIFY(fixtures::seedAssets(db, sid, {asset}));
+                chitra::LightAsset cached = asset;
+                cached.assetId = sid + "-cached";
+                QVERIFY(fixtures::seedAssets(db, sid, {asset, cached}));
                 const QString kind = sid == "icloud" ? "album" : "shared";
                 QVERIFY(db.upsertAlbum({sid, "album-1", "", kind, "Trip", "", 0, true, asset.assetId, 1}));
                 // Same cover in two albums should be requested only once.
                 QVERIFY(db.upsertAlbum({sid, "album-2", "", kind, "Other Trip", "", 1, true, asset.assetId, 1}));
+                // A cover that is cached, and one the catalog doesn't have, aren't requested.
+                chitra::CacheManager cache(&db, opts.cacheDir);
+                QVERIFY(!cache.storeBytes(cached.compositeKey(), chitra::CacheTier::Thumb, "jpg", "thumb").isEmpty());
+                QVERIFY(db.upsertAlbum({sid, "album-3", "", kind, "Cached", "", 2, true, cached.assetId, 1}));
+                QVERIFY(db.upsertAlbum({sid, "album-4", "", kind, "Unknown", "", 3, true, "gone", 1}));
             }
         }
         const QString logPath = dir.filePath("requests.jsonl");
@@ -17532,6 +17539,20 @@ private slots:
         opts.syncExecutable = mock;
         opts.autoStartICloud = true;
         chitra::Backend backend(opts, new FakeFilePicker);
+        // Which threads look photos up in the catalog.
+        struct Lookups {
+            QThread *gui = QThread::currentThread();
+            std::atomic<int> onGui{0}, onPool{0};
+        } lookups;
+        sqlite3 *shared = backend.database()->handle();
+        sqlite3_trace_v2(shared, SQLITE_TRACE_STMT, [](unsigned, void *ctx, void *stmt, void *) {
+            auto *l = static_cast<Lookups *>(ctx);
+            const char *sql = sqlite3_sql(static_cast<sqlite3_stmt *>(stmt));
+            if (strstr(sql, "a.asset_id = ?2") || strstr(sql, "SELECT rel_path FROM cache_entries"))
+                ++(QThread::currentThread() == l->gui ? l->onGui : l->onPool);
+            return 0;
+        }, &lookups);
+        const auto untrace = qScopeGuard([&] { sqlite3_trace_v2(shared, 0, nullptr, nullptr); });
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
         auto requested = [&] {
             QStringList ids;
@@ -17549,6 +17570,8 @@ private slots:
             return ids;
         };
         QTRY_COMPARE(requested(), QStringList({"icloud-cover", "icloud_shared-cover"}));
+        QCOMPARE(lookups.onGui.load(), 0);
+        QCOMPARE(lookups.onPool.load(), 10); // per source: three photos, and files for the two it has
     }
 
     void albumsSortingPersistenceAndFolderAggregation() {

@@ -683,6 +683,11 @@ private:
     // Sorts and nests m_albums (read by the loader) into the sidebar lists; no SQL.
     void rebuildAlbumsLists();
     void requestMissingAlbumCovers();
+    // Calls found() on the GUI thread with the asset ids, of these (source id, asset id) photos,
+    // whose thumbnail isn't cached; not at all when there are none.
+    void findMissingThumbs(QThreadPool &pool, QList<QPair<QString, QString>> photos,
+                           std::function<void(const QStringList &)> found);
+    int m_coverLookupGen = 0;
     std::optional<LightAsset> currentViewerLightAsset() const;
     // Points the info panel at the viewer photo, the focused photo or the selection.
     void updateInfoSubject();

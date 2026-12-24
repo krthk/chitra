@@ -1497,26 +1497,45 @@ void Backend::setAlbumSortOrder(const QString &order) {
 void Backend::requestMissingAlbumCovers() {
     if (!m_icloudSource || !m_icloudSource->isRunning() || m_authState != QLatin1String("authenticated"))
         return;
-    QStringList missing;
-    QSet<QString> seen;
+    QList<QPair<QString, QString>> covers;
     for (const AlbumInfo &a : std::as_const(m_albums)) {
         if (a.kind == QLatin1String("folder") || a.coverAssetId.isEmpty())
             continue;
         if (a.sourceId != QLatin1String("icloud") && a.sourceId != QLatin1String("icloud_shared"))
             continue;
-        if (seen.contains(a.coverAssetId))
-            continue;
-        const auto asset = m_db.getAsset(a.sourceId, a.coverAssetId);
-        if (!asset)
-            continue;
-        const QString thumbKey = asset->thumbChecksum.isEmpty() ? asset->compositeKey() : asset->thumbChecksum;
-        if (m_cache.lookupPath(thumbKey, CacheTier::Thumb, false).isEmpty()) {
-            seen.insert(a.coverAssetId);
-            missing.push_back(a.coverAssetId);
-        }
+        covers.push_back({a.sourceId, a.coverAssetId});
     }
-    if (!missing.isEmpty())
-        m_icloudSource->requestAssets(missing, CacheTier::Thumb, false);
+    findMissingThumbs(m_ioPool, std::move(covers), [this, gen = ++m_coverLookupGen](const QStringList &missing) {
+        // A newer list may have come, or the session gone, while this one was looked up.
+        if (gen == m_coverLookupGen && m_icloudSource && m_icloudSource->isRunning()
+            && m_authState == QLatin1String("authenticated"))
+            m_icloudSource->requestAssets(missing, CacheTier::Thumb, false);
+    });
+}
+
+// Each photo costs a catalog query and a file check.
+void Backend::findMissingThumbs(QThreadPool &pool, QList<QPair<QString, QString>> photos,
+                                std::function<void(const QStringList &)> found) {
+    if (photos.isEmpty())
+        return;
+    // ~Backend waits for both pools before anything used here goes, and drops what they posted.
+    pool.start([this, photos = std::move(photos), found = std::move(found)] {
+        QStringList missing;
+        for (const auto &[sourceId, assetId] : photos) {
+            if (m_stopping.load())
+                return;
+            if (missing.contains(assetId))
+                continue;
+            const auto asset = m_db.getAsset(sourceId, assetId);
+            if (!asset)
+                continue;
+            if (m_cache.lookupPath(asset->thumbChecksum.isEmpty() ? asset->compositeKey() : asset->thumbChecksum,
+                                   CacheTier::Thumb, false).isEmpty())
+                missing.push_back(assetId);
+        }
+        if (!missing.isEmpty())
+            QMetaObject::invokeMethod(this, [found, missing] { found(missing); }, Qt::QueuedConnection);
+    });
 }
 
 void Backend::rebuildAlbumsLists() {
@@ -2771,24 +2790,20 @@ void Backend::showViewerAssets(QVector<LightAsset> assets, int index, bool detac
 void Backend::requestMapThumbnails(const QStringList &compositeKeys) {
     if (!m_icloudSource || !m_icloudSource->isRunning() || compositeKeys.isEmpty())
         return;
-    QStringList missing;
+    QList<QPair<QString, QString>> photos;
     for (const QString &key : compositeKeys) {
         const int sep = key.indexOf(QLatin1Char('|'));
         if (sep <= 0)
             continue;
         const QString sid = key.left(sep);
-        const QString aid = key.mid(sep + 1);
-        if (sid != QLatin1String("icloud") && sid != QLatin1String("icloud_shared"))
-            continue;
-        const auto asset = m_db.getAsset(sid, aid);
-        if (!asset)
-            continue;
-        const QString thumbKey = asset->thumbChecksum.isEmpty() ? asset->compositeKey() : asset->thumbChecksum;
-        if (m_cache.lookupPath(thumbKey, CacheTier::Thumb, false).isEmpty())
-            missing.push_back(aid);
+        if (sid == QLatin1String("icloud") || sid == QLatin1String("icloud_shared"))
+            photos.push_back({sid, key.mid(sep + 1)});
     }
-    if (!missing.isEmpty())
-        m_icloudSource->requestAssets(missing, CacheTier::Thumb, true);
+    // On screen now, so not behind exports on m_ioPool.
+    findMissingThumbs(m_viewportPool, std::move(photos), [this](const QStringList &missing) {
+        if (m_icloudSource && m_icloudSource->isRunning())
+            m_icloudSource->requestAssets(missing, CacheTier::Thumb, true);
+    });
 }
 
 void Backend::closeViewer() {
