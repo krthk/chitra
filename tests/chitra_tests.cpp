@@ -6287,6 +6287,61 @@ private slots:
         QCOMPARE(backend.activeView(), QString("all"));
     }
 
+    // #475: a description shows only the photos that score as matches; other searches aren't cut.
+    void backendSearchByDescriptionHasAScoreFloor() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 250, 1);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        SearchWorker worker(opts.dataDir);
+        chitra::Backend backend(opts, nullptr);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_COMPARE_WITH_TIMEOUT(model->loadedCount(), 250, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        const auto shown = [&] {
+            QStringList ids;
+            for (int i = 0; i < model->totalAssets(); ++i)
+                ids << model->compositeKeyAt(i).section('|', 1);
+            return ids;
+        };
+        const auto run = [&](const QString &words) {
+            const qsizetype asked = worker.asked().size();
+            search->run(words);
+            return QTest::qWaitFor([&] { return worker.asked().size() > asked && !search->isRunning(); }, kWorkerMs);
+        };
+
+        const QStringList found{rows[7].id, rows[3].id, rows[9].id, rows[1].id, rows[5].id};
+        worker.find(found, {0.15, 0.1, 0.09, 0.0899, 0.01});
+        QVERIFY(run("dogs"));
+        QCOMPARE(shown(), found.mid(0, 3));
+        QVERIFY(!search->isCapped());
+
+        // Text in photos is found by the words, whatever the score.
+        QVERIFY(run("\"exit\""));
+        QCOMPARE(model->totalAssets(), 5);
+
+        worker.find(found, {0.0899, 0.05, 0.04, 0.02, 0.01});
+        QVERIFY(run("unicorns"));
+        QCOMPARE(backend.activeView(), QString("search"));
+        QCOMPARE(model->totalAssets(), 0);
+        QCOMPARE(search->problem(), QString());
+
+        // More matches than are shown: still capped. As many ranked photos but fewer matches: not.
+        QStringList many;
+        for (int i = 0; i < 250; ++i)
+            many << rows[i].id;
+        worker.find(many, QList<double>(250, 0.1));
+        QVERIFY(run("sky"));
+        QCOMPARE(model->totalAssets(), 200);
+        QVERIFY(search->isCapped());
+        worker.find(many, QList<double>(150, 0.1) + QList<double>(100, 0.08));
+        QVERIFY(run("sea"));
+        QCOMPARE(model->totalAssets(), 150);
+        QVERIFY(!search->isCapped());
+    }
+
     void backendSearchByChipsKeepsDays() {
         QTemporaryDir dir;
         const auto opts = backendOptions(dir);

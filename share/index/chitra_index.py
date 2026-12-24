@@ -177,6 +177,9 @@ class Siglip2(HubModel):
     The fp16 weights match the full-precision model; the int8 vision tower does not (it
     loses expected photos from the top results), so don't swap it in to save space."""
 
+    # Its scores are what the app's floor for descriptions was measured on: with another model,
+    # measure again (kMinDescriptionScore in src/searchcontroller.cpp, #475).
+
     name = "siglip2-base-patch16-224"
     repo = "onnx-community/siglip2-base-patch16-224-ONNX"
     revision = "dedd1e35000301332db9d8d769b3c0f9d5af72ad"

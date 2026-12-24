@@ -2464,7 +2464,7 @@ ApplicationWindow {
                                     visible: !win.inPeople && (!win.inSearch || (backend.search.problem === "" && !backend.search.outdated))
                                     text: {
                                         const _lang = translator.language
-                                        // Every photo matches a description somewhat: say that these are the best.
+                                        // More photos scored as matches than are shown: say that these are the best.
                                         return win.inSearch && backend.search.capped
                                             ? qsTr("Best %Ln matches", "", backend.totalCount)
                                             : qsTr("%Ln photos", "", backend.totalCount)

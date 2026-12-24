@@ -16284,6 +16284,36 @@ for line in sys.stdin:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #475: photos that don't score as matches for a description aren't shown.
+    void searchByDescriptionLeavesOutWeakScores() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-floor", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        const QStringList found{"2019-03-2", "2026-12-0", "2018-01-5"};
+        worker.find(found, {0.12, 0.09, 0.08});
+        pressChar(ui.window, '/');
+        typeText(ui.window, "dogs");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.visibleTile("icloud|2019-03-2") && ui.visibleTile("icloud|2026-12-0"), kWorkerMs);
+        QCOMPARE(ui.backend->totalCount(), 2);
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(0), QString("icloud|2019-03-2"));
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(1), QString("icloud|2026-12-0"));
+        QCOMPARE(named(ui.root, "photoCountLabel")->property("text").toString(), QString("2 photos"));
+
+        worker.find(found, {0.08, 0.05, 0.01});
+        pressChar(ui.window, '/');
+        pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+        typeText(ui.window, "unicorns");
+        pressKey(ui.window, Qt::Key_Return);
+        QQuickItem *title = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((title = named(ui.root, "searchStateTitle")) && title->isVisible(), kWorkerMs);
+        QCOMPARE(title->property("text").toString(), QString("No photos match"));
+        QCOMPARE(ui.backend->totalCount(), 0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // Escape stops the first search also once a click has taken the keyboard out of the field.
     void searchIsStoppedByEscapeFromTheGrid() {
         UiHarness ui;

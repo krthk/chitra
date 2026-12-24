@@ -144,8 +144,9 @@ constexpr Param kSearch[] = {
      "\"person_weak\": true means all of the person's matches are unsure. Pets can't be searched for.",
      nullptr, 1, 20},
     {"min_score", Type::Number,
-     "Leave out results scoring below this. With text or like it is about \"score\": text scores are low in "
-     "absolute terms (a good match is around 0.1 to 0.15), so look at a first page before using it. With "
+     "Leave out results scoring below this; no default. With text or like it is about \"score\": text scores are low "
+     "in absolute terms (a good match is around 0.1 to 0.15; below about 0.09 is mostly noise, and a score above "
+     "that is not proof of a match), so look at a first page before using it. With "
      "only person it is about \"person\", and 0.46 unless given; lower finds more, but never a face more like "
      "someone else with a name."},
     {"limit", Type::Integer, "Results per page, default 50.", nullptr, 1, kMaxSearch},
