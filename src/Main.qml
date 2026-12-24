@@ -3918,6 +3918,15 @@ ApplicationWindow {
                                     width: ListView.view ? ListView.view.width : 0
                                     height: isHeader ? 42 : gridArea.tileSize
 
+                                    // Read once per row: the wheel moves contentY every frame, and
+                                    // each tile reading it re-evaluated the whole screen (#524).
+                                    readonly property bool arrivalsFade: win.visible && !backend.viewerOpen && !gridList.moving
+                                        && y + height > gridList.contentY && y < gridList.contentY + gridList.height
+
+                                    // A day header has no tiles until the view reuses it as a tile
+                                    // row, which then keeps them.
+                                    property bool tilesBuilt: false
+
                                     // Date header row
                                     RowLayout {
                                         visible: rowDelegate.isHeader
@@ -3951,7 +3960,8 @@ ApplicationWindow {
                                         // Shared slots, not a column count: a column change then
                                         // creates or destroys only the tiles that differ (#367).
                                         Repeater {
-                                            model: backend.rowModel.tileSlots
+                                            model: !rowDelegate.isHeader || rowDelegate.tilesBuilt ? backend.rowModel.tileSlots : null
+                                            onCountChanged: if (count > 0) rowDelegate.tilesBuilt = true
 
                                             delegate: Rectangle {
                                                 id: tile
@@ -3973,6 +3983,16 @@ ApplicationWindow {
                                                 onCompositeKeyChanged: {
                                                     thumbRetryRev = 0
                                                     previewRetryRev = 0
+                                                    backend.watchThumb(tile, compositeKey)
+                                                }
+                                                // Called for this tile's own photo only (watchThumb).
+                                                function thumbArrived() {
+                                                    if (!visible)
+                                                        return
+                                                    if (tileImg.status === Image.Error || tileImg.status === Image.Null)
+                                                        thumbRetryRev += 1
+                                                    if (!tileFallback.hasPreview)
+                                                        previewRetryRev += 1
                                                 }
 
                                                 visible: tileData !== null
@@ -4004,19 +4024,6 @@ ApplicationWindow {
                                                     }
                                                 }
 
-                                                Connections {
-                                                    target: backend
-                                                    enabled: tile.visible && tile.tileData !== null
-                                                    function onAssetThumbReady(key) {
-                                                        if (tile.compositeKey === key) {
-                                                            if (tileImg.status === Image.Error || tileImg.status === Image.Null)
-                                                                tile.thumbRetryRev += 1
-                                                            if (!tileFallback.hasPreview)
-                                                                tile.previewRetryRev += 1
-                                                        }
-                                                    }
-                                                }
-
                                                 // Reuse the cue loader: cached loads create no preview image
                                                 // and issue no preview SQL while their sharp pixels arrive.
                                                 Loader {
@@ -4042,9 +4049,7 @@ ApplicationWindow {
                                                     contentKey: tile.compositeKey
                                                     holdOnKeyChange: gridArea.reassigningTiles
                                                     anchors.fill: parent
-                                                    animationAllowed: win.visible && !backend.viewerOpen && !gridList.moving
-                                                        && rowDelegate.y + rowDelegate.height > gridList.contentY
-                                                        && rowDelegate.y < gridList.contentY + gridList.height
+                                                    animationAllowed: rowDelegate.arrivalsFade
                                                     fillMode: Image.PreserveAspectCrop
                                                     source: tile.tileData
                                                             ? (tile.tileData.thumbUrl + (tile.thumbRetryRev > 0 ? "&v=" + tile.thumbRetryRev : ""))
@@ -4064,40 +4069,16 @@ ApplicationWindow {
                                                             && tileImg.status !== Image.Ready && !tileImg.retainTexture
                                                             && !tileFallback.hasPreview
                                                     anchors.centerIn: parent
-                                                    sourceComponent: Rectangle {
-                                                        width: 40
-                                                        height: 40
-                                                        radius: 20
-                                                        color: "#66000000"
-
-                                                        Label {
-                                                            anchors.centerIn: parent
-                                                            anchors.horizontalCenterOffset: 2
-                                                            text: "▶"
-                                                            font.pixelSize: 16
-                                                            color: "#CCFFFFFF"
-                                                        }
-                                                    }
+                                                    sourceComponent: tilePlayCue
                                                 }
 
-                                                // Dual-ring focus / selection frame (inner dark contrast ring + outer accent border)
-                                                Rectangle {
-                                                    visible: tile.isFocused || tile.isTileSelected
+                                                TileRings {
+                                                    selected: tile.isTileSelected
+                                                    tileRadius: tile.radius
+                                                    // Not behind the viewer, where the focus moves with every step.
+                                                    active: tile.visible && (tile.isFocused || selected)
                                                     anchors.fill: parent
-                                                    anchors.margins: tile.isTileSelected ? 3 : 2
-                                                    color: "transparent"
-                                                    radius: Math.max(0, tile.radius - (tile.isTileSelected ? 3 : 2))
-                                                    border.width: 1
-                                                    border.color: "#CC000000"
-                                                }
-
-                                                Rectangle {
-                                                    visible: tile.isFocused || tile.isTileSelected
-                                                    anchors.fill: parent
-                                                    color: "transparent"
-                                                    radius: tile.radius
-                                                    border.width: tile.isTileSelected ? 3 : 2
-                                                    border.color: theme.accent
+                                                    sourceComponent: tileRings
                                                 }
 
                                                 // Top-left corner: the accent dot on photos counted by the "new" badge, or in
@@ -4125,19 +4106,7 @@ ApplicationWindow {
                                                     anchors.top: parent.top
                                                     anchors.right: parent.right
                                                     anchors.margins: gridArea.chromeTier === 2 ? 6 : 4
-                                                    sourceComponent: Rectangle {
-                                                        width: gridArea.chromeTier === 2 ? 20 : 16
-                                                        height: width
-                                                        radius: width / 2
-                                                        color: theme.accent
-                                                        Label {
-                                                            anchors.centerIn: parent
-                                                            text: "✓"
-                                                            font.pixelSize: gridArea.chromeTier === 2 ? 12 : 10
-                                                            font.bold: true
-                                                            color: theme.accentForeground
-                                                        }
-                                                    }
+                                                    sourceComponent: tileCheckmark
                                                 }
 
                                                 // Two bundled font glyphs share the text renderer and its glyph cache.
@@ -6745,6 +6714,69 @@ ApplicationWindow {
         }
     }
 
+    // What a grid tile shows only now and then. The components are shared by every tile, so a
+    // tile without any costs one inactive Loader each.
+    Component {
+        id: tilePlayCue
+        Rectangle {
+            width: 40
+            height: 40
+            radius: 20
+            color: "#66000000"
+
+            Label {
+                anchors.centerIn: parent
+                anchors.horizontalCenterOffset: 2
+                text: "▶"
+                font.pixelSize: 16
+                color: "#CCFFFFFF"
+            }
+        }
+    }
+    Component {
+        id: tileCheckmark
+        Rectangle {
+            width: gridArea.chromeTier === 2 ? 20 : 16
+            height: width
+            radius: width / 2
+            color: theme.accent
+            Label {
+                anchors.centerIn: parent
+                text: "✓"
+                font.pixelSize: gridArea.chromeTier === 2 ? 12 : 10
+                font.bold: true
+                color: theme.accentForeground
+            }
+        }
+    }
+    // Dual-ring focus / selection frame (inner dark contrast ring + outer accent border)
+    component TileRings: Loader {
+        property bool selected: false
+        property real tileRadius: 0
+    }
+    Component {
+        id: tileRings
+        Item {
+            id: rings
+            readonly property bool selected: (parent as TileRings)?.selected ?? false
+            readonly property real tileRadius: (parent as TileRings)?.tileRadius ?? 0
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: rings.selected ? 3 : 2
+                color: "transparent"
+                radius: Math.max(0, rings.tileRadius - (rings.selected ? 3 : 2))
+                border.width: 1
+                border.color: "#CC000000"
+            }
+            Rectangle {
+                anchors.fill: parent
+                color: "transparent"
+                radius: rings.tileRadius
+                border.width: rings.selected ? 3 : 2
+                border.color: theme.accent
+            }
+        }
+    }
     // A grid tile's corner badge and the two badges it shows, shared by every tile.
     component TileCornerBadge: Loader {
         property string uploadState

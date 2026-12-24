@@ -6941,6 +6941,155 @@ for line in sys.stdin:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    void tileFocusAndSelectionRingsArePainted_data() {
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark") << false;
+        QTest::newRow("light") << true;
+    }
+
+    // The accent ring at a tile's edge, 2 px for the focus and 3 px for the selection, with a
+    // dark hairline inside it, and none of it on any other tile.
+    void tileFocusAndSelectionRingsArePainted() {
+        QFETCH(bool, light);
+        UiHarness ui;
+        QVERIFY(ui.init(QStringLiteral("tile-rings-") + (light ? "light" : "dark"), "en", light, seedMultiYearCatalog));
+        const QString first = QStringLiteral("icloud|2026-12-0"), second = QStringLiteral("icloud|2026-12-1");
+        const QColor photo("#208050");
+        ui.verifyTileRenderedColor(first, [&](const QColor &c) { return sameColor(c, photo); }, "the first photo");
+        ui.verifyTileRenderedColor(second, [&](const QColor &c) { return sameColor(c, photo); }, "the second photo");
+        // The colors from the tile's left edge inwards, halfway down.
+        const auto edge = [&](const QString &key) {
+            QStringList colors;
+            const QImage frame = grabScene(ui.window);
+            auto *tile = ui.visibleTile(key);
+            for (int x = 0; tile && x < 6; ++x) {
+                const QPointF at = tile->mapToScene(QPointF(x + 0.5, tile->height() / 2)) * frame.devicePixelRatio();
+                const QColor c = frame.pixelColor(int(at.x()), int(at.y()));
+                colors << (sameColor(c, ui.theme->accent()) ? "accent" : sameColor(c, photo) ? "photo"
+                           : c.lightness() < photo.lightness() / 2 ? "dark" : c.name());
+            }
+            return colors.join(' ');
+        };
+        const QString plain = "photo photo photo photo photo photo";
+        const QString focused = "accent accent dark photo photo photo";
+        const QString selected = "accent accent accent dark photo photo";
+        ui.backend->setFocusedIndex(0);
+        QTRY_COMPARE(edge(first), focused);
+        QCOMPARE(edge(second), plain);
+        ui.backend->toggleSelected(1);
+        QTRY_COMPARE(edge(second), selected);
+        QCOMPARE(edge(first), focused);
+        ui.backend->toggleSelected(0); // focused and selected: drawn as selected
+        QTRY_COMPARE(edge(first), selected);
+        ui.backend->clearSelection();
+        ui.backend->setFocusedIndex(1);
+        QTRY_COMPARE(edge(first), plain);
+        QCOMPARE(edge(second), focused);
+    }
+
+    // Day headers build no tiles, and a tile row reused as a header and back shows its own photos.
+    void dayHeadersBuildNoTiles() {
+        UiHarness ui;
+        QVERIFY(ui.init("day-headers", "en", false, seedMultiYearCatalog));
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        auto *grid = named(ui.root, "gridList");
+        const auto rows = [&] {
+            QList<QQuickItem *> out;
+            for (QQuickItem *row : grid->property("contentItem").value<QQuickItem *>()->childItems())
+                if (row->property("isHeader").isValid() && row->isVisible())
+                    out << row;
+            return out;
+        };
+        const auto tilesOf = [](QQuickItem *row) {
+            QList<QQuickItem *> out;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (item->property("compositeKey").isValid())
+                    out << item;
+                else
+                    for (QQuickItem *child : item->childItems())
+                        walk(child);
+            };
+            walk(row);
+            return out;
+        };
+        int headers = 0;
+        for (QQuickItem *row : rows()) {
+            const bool header = row->property("isHeader").toBool();
+            headers += header;
+            QCOMPARE(tilesOf(row).isEmpty(), header);
+        }
+        QVERIFY(headers > 0);
+
+        // Column changes and scrolling turn headers into tile rows and back.
+        auto *model = ui.backend->rowModel();
+        auto *area = named(ui.root, "gridArea");
+        QVERIFY(area);
+        const auto check = [&] {
+            settle(ui.window);
+            for (QQuickItem *row : rows()) {
+                const int shown = row->property("isHeader").toBool() ? 0 : row->property("rowTileCount").toInt();
+                int visible = 0;
+                for (QQuickItem *tile : tilesOf(row)) {
+                    if (!tile->isVisible())
+                        continue;
+                    ++visible;
+                    QCOMPARE(tile->property("compositeKey").toString(),
+                             model->compositeKeyAt(tile->property("flatIdx").toInt()));
+                }
+                QCOMPARE(visible, shown);
+            }
+        };
+        check();
+        for (const int width : {760, 1280, 980}) {
+            const int before = model->columns();
+            ui.window->resize(width, 740);
+            QTRY_VERIFY(model->columns() != before);
+            check();
+            for (const qreal y : {900.0, 2500.0, 0.0}) {
+                grid->setProperty("contentY", grid->property("originY").toReal() + y);
+                check();
+            }
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // An arriving thumbnail reaches the tile that shows its photo and no other, also after the
+    // view has handed that tile another photo.
+    void thumbnailArrivalsReachOnlyTheirTile() {
+        UiHarness ui;
+        QVERIFY(ui.init("thumb-arrivals", "en", false, seedMultiYearCatalog));
+        const QString key = QStringLiteral("icloud|2026-12-1");
+        QTRY_VERIFY(ui.visibleTile(key));
+        auto *grid = named(ui.root, "gridList");
+        const auto retries = [&] {
+            QStringList out;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (item->property("previewRetryRev").toInt() > 0)
+                    out << item->property("compositeKey").toString();
+                for (QQuickItem *child : item->childItems())
+                    walk(child);
+            };
+            walk(grid);
+            return out;
+        };
+        // Drawn sharp, a tile has no preview up, so an arrival asks for it again.
+        QTRY_COMPARE(named(ui.visibleTile(key), "tileThumbnail")->opacity(), 1.0);
+        QCOMPARE(retries(), QStringList());
+        emit ui.backend->assetThumbReady("icloud|not-on-screen");
+        QCOMPARE(retries(), QStringList());
+        emit ui.backend->assetThumbReady(key);
+        QCOMPARE(retries(), QStringList{key});
+
+        // Scrolled away: whichever photos its tile shows now, the old one's arrival is not theirs.
+        grid->setProperty("contentY", grid->property("originY").toReal() + 3000);
+        settle(ui.window);
+        QVERIFY(!ui.visibleTile(key));
+        const QStringList before = retries();
+        emit ui.backend->assetThumbReady(key);
+        QCOMPARE(retries(), before);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void gridPreviewSurvivesCorruptThumbnailAndRecovers() {
         UiHarness ui;
         QString corrupt;

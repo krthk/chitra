@@ -324,6 +324,7 @@ void Backend::initialize(bool autoStartICloud) {
     connect(this, &Backend::selectionChanged, this, &Backend::scheduleInfoUpdate);
     connect(this, &Backend::catalogUpdated, this, &Backend::scheduleInfoUpdate);
     connect(this, &Backend::assetThumbReady, m_info.get(), &InfoPanel::thumbnailArrived);
+    connect(this, &Backend::assetThumbReady, &m_thumbWatchers, &ThumbWatchers::arrived);
 
     // One cache-limit pass now that the database is open.
     runCacheLimitEnforce();

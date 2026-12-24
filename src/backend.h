@@ -50,6 +50,7 @@
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
 #include "thumbnailcap.h"
+#include "thumbwatchers.h"
 
 namespace chitra {
 
@@ -580,6 +581,8 @@ public:
     Q_INVOKABLE void clearOriginalsCache();
     // Re-reads cache disk use off the GUI thread; cacheChanged follows.
     Q_INVOKABLE void refreshCacheStats();
+    // A grid tile showing key: its thumbArrived() is called when that thumbnail lands.
+    Q_INVOKABLE void watchThumb(QObject *tile, const QString &key) { m_thumbWatchers.watch(tile, key); }
     Q_INVOKABLE void clearNotice();
     Q_INVOKABLE void copyDiagnostics();
     Q_INVOKABLE void reportPlaybackError(const QString &message);
@@ -870,6 +873,7 @@ private:
     QVariantList m_sourcesList;
     QVector<AlbumInfo> m_albums; // last CatalogLoader::startAlbumsRead result
     bool m_albumsRead = false;
+    ThumbWatchers m_thumbWatchers;
     QVariantList m_userAlbumsList;
     QVariantList m_sharedAlbumsList;
     QString m_albumSortOrder = QStringLiteral("recent");

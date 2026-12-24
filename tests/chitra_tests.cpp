@@ -104,6 +104,7 @@
 #include "fixture_assets.h"
 #include "search_worker.h"
 #include "indexjob.h"
+#include "thumbwatchers.h"
 
 #include <sqlite3.h>
 
@@ -1675,6 +1676,14 @@ struct AutoIndexed {
                 {"faces", QJsonObject{{"waiting", faces}, {"needs_larger", faces}}},
                 {"text", QJsonObject{{"waiting", text}, {"needs_larger", text}}}};
     }
+};
+
+// Stands in for a grid tile (see ThumbWatchers).
+class ThumbTile : public QObject {
+    Q_OBJECT
+public:
+    int arrivals = 0;
+    Q_INVOKABLE void thumbArrived() { ++arrivals; }
 };
 
 class ChitraTests : public QObject {
@@ -17079,6 +17088,27 @@ private slots:
                 QCOMPARE(yearBuckets.count() + bucketCounts.count() + resets.count(), 0);
             }
         }
+    }
+
+    void thumbWatchersTellOnlyTheTileShowingThePhoto() {
+        chitra::ThumbWatchers watchers;
+        ThumbTile one, two;
+        auto gone = std::make_unique<ThumbTile>();
+        watchers.watch(&one, "a");
+        watchers.watch(&two, "b");
+        watchers.watch(gone.get(), "a");
+        watchers.arrived("a");
+        QCOMPARE(QList<int>({one.arrivals, two.arrivals, gone->arrivals}), QList<int>({1, 0, 1}));
+        gone.reset();
+        watchers.watch(&one, "b"); // reused for another photo
+        watchers.arrived("a");
+        QCOMPARE(QList<int>({one.arrivals, two.arrivals}), QList<int>({1, 0}));
+        watchers.arrived("b");
+        QCOMPARE(QList<int>({one.arrivals, two.arrivals}), QList<int>({2, 1}));
+        watchers.watch(&two, QString());
+        watchers.arrived("b");
+        watchers.arrived(QString());
+        QCOMPARE(QList<int>({one.arrivals, two.arrivals}), QList<int>({3, 1}));
     }
 
     void backendPersistsTimelineStyleAndLazySummaries() {
