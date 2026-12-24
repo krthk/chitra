@@ -1761,9 +1761,13 @@ private slots:
 
         // A Ctrl+wheel notch that arrives while a zoom settle still scales the grid down
         // around its focal row must still zoom, even where the shrunken grid no longer
-        // covers the cursor (here: its top edge).
+        // covers the cursor (here: its top edge). Start the settle via a synchronous
+        // sendEvent (not QTest::keyClick, which pumps processEvents and can advance
+        // zoomSettleAnim past visualScale < 0.95 under slow sanitizer runs, #540).
         QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
-        pressChar(ui.window, '+');
+        const QPointF gridCenter = gridArea->mapToScene(QPointF(gridArea->width() * 0.5, gridArea->height() * 0.5));
+        sendCtrlWheelDelta(gridCenter, 120);
+        QVERIFY(gridArea->property("zoomBusy").toBool());
         QVERIFY(gridArea->property("computedColumns").toInt() < colsBeforeWheel);
         QVERIFY(gridArea->property("visualScale").toReal() < 0.95);
         const QPointF topEdge = gridArea->mapToScene(QPointF(gridArea->width() * 0.25, 3));
@@ -2090,8 +2094,16 @@ private slots:
         }
 
         // A pinch that interrupts a running settle carries on from the drawn scale instead of
-        // snapping to the unscaled layout on its first update.
-        pressChar(ui.window, '+');
+        // snapping to the unscaled layout on its first update. Start the settle synchronously
+        // so QTest::keyClick's processEvents cannot advance the animation first (#540).
+        {
+            QWheelEvent stepIn(center, globalCenter, QPoint(), QPoint(0, 120),
+                               Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false,
+                               Qt::MouseEventNotSynthesized, waylandSeatDevice());
+            stepIn.setTimestamp(QTest::lastMouseTimestamp += 10);
+            QCoreApplication::sendEvent(ui.window, &stepIn);
+        }
+        QVERIFY(gridArea->property("zoomBusy").toBool());
         const qreal drawn = scale();
         QVERIFY2(qAbs(drawn - 1.0) > 0.05, "the step must start a visible settle");
         sendGesture(Qt::BeginNativeGesture, 0);
