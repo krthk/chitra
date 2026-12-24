@@ -53,6 +53,9 @@ constexpr int kMaxInlineImages = 20; // that `get` puts in its result,
 constexpr qint64 kMaxInlineBytes = 1024 * 1024; // none larger than this: a thumbnail isn't always small
 // One read is one JSON-RPC message, base64, with no ranges; clients refuse larger blobs.
 constexpr qint64 kMaxReadBytes = 50 * 1024 * 1024;
+// Lowered by --max-read-mb or CHITRA_MCP_MAX_READ_MB, for clients that accept less.
+qint64 maxReadBytes = kMaxReadBytes;
+double maxReadMib = kMaxReadBytes / (1024 * 1024); // the same, as it was given: what an agent is told
 
 enum ErrorCode { ParseError = -32700, InvalidRequest = -32600, MethodNotFound = -32601, InvalidParams = -32602,
                  InternalError = -32603, ResourceNotFound = -32002 };
@@ -187,6 +190,25 @@ constexpr Param kProposeAlbum[] = {
 };
 constexpr Param kShow[] = {{"id", Type::String, "Id from search.", nullptr, 0, 0, true, true}};
 
+// Every digit that was given: rounded, 1.999999 would read "2 MiB", more than is sent.
+QString maxReadText() { return QString::number(maxReadMib, 'g', 15) + QLatin1String(" MiB"); }
+
+// A description with the limit in force in place of "{max_read}".
+QString describe(const QString &description) {
+    return QString(description).replace(QLatin1String("{max_read}"), maxReadText());
+}
+
+// Takes a number of MiB from 1 to 50 as the limit; false leaves it as it was.
+bool setMaxRead(const QString &mib) {
+    bool ok = false;
+    const double value = mib.toDouble(&ok);
+    if (!ok || !(value >= 1 && value <= kMaxReadBytes / (1024 * 1024))) // (false for NaN too)
+        return false;
+    maxReadBytes = qint64(value * 1024 * 1024);
+    maxReadMib = value;
+    return true;
+}
+
 QJsonObject textContent(const QString &text) {
     return {{QStringLiteral("type"), QStringLiteral("text")}, {QStringLiteral("text"), text}};
 }
@@ -310,7 +332,7 @@ QJsonObject getFiles(const QJsonObject &arguments) {
                 return toolError(error);
             if (!file.source.isEmpty() && file.path.isEmpty() && file.isVideo && file.hasOriginal) {
                 const QJsonObject link = linkTo(file);
-                if (const qint64 bytes = link.value(QStringLiteral("size")).toInteger(); bytes > kMaxReadBytes) {
+                if (const qint64 bytes = link.value(QStringLiteral("size")).toInteger(); bytes > maxReadBytes) {
                     large.append({file,
                                   {{QStringLiteral("id"), id},
                                    {QStringLiteral("size"), size},
@@ -351,7 +373,7 @@ QJsonObject getFiles(const QJsonObject &arguments) {
             continue;
         }
         const qint64 bytes = QFileInfo(file.path).size();
-        if (bytes > kMaxReadBytes) {
+        if (bytes > maxReadBytes) {
             QJsonObject entry{{QStringLiteral("id"), file.id},
                               {QStringLiteral("size"), size},
                               {QStringLiteral("bytes"), bytes}};
@@ -459,7 +481,7 @@ const Tool kTools[] = {
      "full size, without edits); a video is a still picture in every size but original. A file "
      "that isn't cached is first downloaded by the Chitra app if it is running and signed in, "
      "which can take minutes. A resource link can be read while the file is in "
-     "Chitra's cache; if a read says it isn't cached, call get again. A file over 50 MiB can't be "
+     "Chitra's cache; if a read says it isn't cached, call get again. A file over {max_read} can't be "
      "sent: it is listed in \"too_large\" with its size in bytes and, when it is an original and "
      "Chitra is running and signed in, a \"url\" to download it from directly with an ordinary HTTP "
      "client (else \"no_link\" says why not; a smaller size can still be had). The url works "
@@ -545,7 +567,7 @@ QJsonObject toolList() {
             {QStringLiteral("name"), QLatin1String(tool.name)},
             {QStringLiteral("title"), QLatin1String(tool.title)},
             {QStringLiteral("description"),
-             QString::fromUtf8(tool.description) + QLatin1String(tool.libraryData ? kUntrusted : "")},
+             describe(QString::fromUtf8(tool.description)) + QLatin1String(tool.libraryData ? kUntrusted : "")},
             {QStringLiteral("inputSchema"), inputSchema(tool)},
             {QStringLiteral("annotations"),
              QJsonObject{{QStringLiteral("readOnlyHint"), tool.readOnly},
@@ -701,9 +723,10 @@ QJsonObject resourceTemplates() {
                  {QStringLiteral("name"), QStringLiteral("photo")},
                  {QStringLiteral("title"), QStringLiteral("Photo file")},
                  {QStringLiteral("description"),
-                  QStringLiteral("The file of one photo or video: id from search; size thumb, preview, medium or "
-                                 "original. Only files that are cached on this computer, such as those the get "
-                                 "tool has returned a link for, can be read, up to 50 MiB.")},
+                  describe(QStringLiteral(
+                      "The file of one photo or video: id from search; size thumb, preview, medium or "
+                      "original. Only files that are cached on this computer, such as those the get "
+                      "tool has returned a link for, can be read, up to {max_read}."))},
              }}}};
 }
 
@@ -830,16 +853,16 @@ private:
         QByteArray bytes;
         const bool opened = !file.path.isEmpty() && input.open(QIODevice::ReadOnly);
         // Past the limit there is nothing to read; one more byte than it shows a file that grew.
-        if (opened && input.size() <= kMaxReadBytes)
-            bytes = input.read(kMaxReadBytes + 1);
+        if (opened && input.size() <= maxReadBytes)
+            bytes = input.read(maxReadBytes + 1);
         if (!opened || input.error() != QFileDevice::NoError)
             return fail(id, ResourceNotFound,
                         QStringLiteral("This file isn't cached on this computer: call the get tool for it first"),
                         data);
-        if (input.size() > kMaxReadBytes || bytes.size() > kMaxReadBytes)
+        if (input.size() > maxReadBytes || bytes.size() > maxReadBytes)
             return fail(id, InvalidParams,
                         QStringLiteral("The file is %1 bytes, over the limit of %2 for one read: ask get for a "
-                                       "smaller size").arg(input.size()).arg(kMaxReadBytes),
+                                       "smaller size").arg(input.size()).arg(maxReadBytes),
                         data);
         const QJsonObject contents{{QStringLiteral("uri"), uri},
                                    {QStringLiteral("mimeType"), mimeType(exportName(file))},
@@ -1083,19 +1106,24 @@ int runMcp(const QStringList &args) {
     QCommandLineParser parser;
     for (const char *name : {"help", "setup", "remove", "print"})
         parser.addOption(QCommandLineOption(QLatin1String(name)));
+    parser.addOption(QCommandLineOption(QStringLiteral("max-read-mb"), QString(), QStringLiteral("N")));
     QStringList rest = args;
     rest.removeAt(1);
     if (!parser.parse(rest))
         return usageError(command, parser.errorText());
     if (parser.isSet(QStringLiteral("help"))) {
         out(QStringLiteral(
-            "Usage: chitra mcp\n"
+            "Usage: chitra mcp [--max-read-mb N]\n"
             "       chitra mcp --setup [claude|codex|all] [--print]\n"
             "       chitra mcp --remove [claude|codex|all] [--print]\n"
             "\n"
             "Without options, a Model Context Protocol server on standard input and output, for an\n"
             "AI agent to search and export your photos. --setup registers it with Claude Code and\n"
-            "Codex (default: whichever are installed); --print only shows the commands."));
+            "Codex (default: whichever are installed); --print only shows the commands.\n"
+            "\n"
+            "--max-read-mb (or CHITRA_MCP_MAX_READ_MB) lowers the largest file sent through the\n"
+            "connection from 50 MiB to N (at least 1), for clients that accept less; larger originals\n"
+            "come as iCloud links."));
         return 0;
     }
     const bool setup = parser.isSet(QStringLiteral("setup")), remove = parser.isSet(QStringLiteral("remove"));
@@ -1103,9 +1131,17 @@ int runMcp(const QStringList &args) {
     const QStringList targets = parser.positionalArguments();
     if (setup && remove)
         return usageError(command, QStringLiteral("use --setup or --remove, not both"));
+    const bool capped = parser.isSet(QStringLiteral("max-read-mb"));
+    if (capped && (setup || remove))
+        return usageError(command, QStringLiteral("--max-read-mb is for the server, not --setup or --remove"));
     if (!setup && !remove) {
         if (!targets.isEmpty() || print)
             return usageError(command, QStringLiteral("that goes with --setup or --remove"));
+        if (capped && !setMaxRead(parser.value(QStringLiteral("max-read-mb"))))
+            return usageError(command, QStringLiteral("--max-read-mb takes a number of MiB from 1 to 50"));
+        const QString variable = capped ? QString() : qEnvironmentVariable("CHITRA_MCP_MAX_READ_MB");
+        if (!variable.isEmpty() && !setMaxRead(variable))
+            note(QStringLiteral("CHITRA_MCP_MAX_READ_MB takes a number of MiB from 1 to 50: keeping 50 MiB"));
         return serve();
     }
     const QString target = targets.value(0, QStringLiteral("all"));

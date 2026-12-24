@@ -107,6 +107,7 @@ class SingleInstanceTests : public QObject {
                              "            f.write(aid + '\\n')\n"
                              "        link = {'huge': dict(size=6000000000, expires=1798062180), 'clip': dict(size=19),\n"
                              "                'raw': dict(size=52428801), 'big': dict(size=7000000000),\n"
+                             "                'mid': dict(size=2097152),\n"
                              "                'late': dict(size=7000000000)}.get(aid)\n"
                              "        while aid == 'late' and not os.path.exists(\n"
                              "                os.path.join(os.environ['XDG_DATA_HOME'], 'link-release')):\n"
@@ -174,6 +175,7 @@ private slots:
         if (!qEnvironmentVariableIsSet("CHITRA_TEST_PRIVATE_BUS"))
             QSKIP("not on a private session bus (run it with ctest)");
         QVERIFY(m_dataHome.isValid());
+        qunsetenv("CHITRA_MCP_MAX_READ_MB"); // whoever runs the suite may have one: servers here don't
         // Children inherit this: all of them name the same catalog, apart from any real one.
         qputenv("XDG_DATA_HOME", m_dataHome.path().toUtf8());
     }
@@ -453,7 +455,8 @@ private slots:
             QVERIFY(add("huge", "IMG_2.MOV", chitra::MediaVideo) && add("clip", "IMG_3.MOV", chitra::MediaVideo)
                     && add("stuck", "IMG_4.MOV", chitra::MediaVideo) && add("raw", "IMG_5.DNG", 0)
                     && add("hid", "IMG_6.MOV", chitra::MediaVideo, 1) && add("del", "IMG_7.MOV", chitra::MediaVideo, 0, 1)
-                    && add("big", "IMG_8.MOV", chitra::MediaVideo) && add("late", "IMG_9.MOV", chitra::MediaVideo));
+                    && add("big", "IMG_8.MOV", chitra::MediaVideo) && add("late", "IMG_9.MOV", chitra::MediaVideo)
+                    && add("mid", "IMG_10.MOV", chitra::MediaVideo));
         }
         SingleInstance running;
         QVERIFY(running.claim());
@@ -565,6 +568,31 @@ private slots:
         QVERIFY(hidden("huge", 0));
         mcp->closeWriteChannel();
         QTRY_VERIFY_WITH_TIMEOUT(ended(*mcp), 15000);
+
+        // A lower limit (#504): a video under 50 MiB but over it comes as a link, not downloaded.
+        {
+            auto low = chitraCli({"mcp", "--max-read-mb", "1"});
+            const auto askLow = [&](const QByteArray &request) {
+                low->write(request + '\n');
+                if (!QTest::qWaitFor([&] { return low->canReadLine(); }, 30000))
+                    return QJsonObject();
+                return QJsonDocument::fromJson(low->readLine()).object().value("result").toObject();
+            };
+            QVERIFY(!askLow("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
+                            "\"params\":{\"protocolVersion\":\"2025-11-25\"}}").isEmpty());
+            const qsizetype downloadsBefore = requested.size();
+            const QJsonObject mid =
+                askLow("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"get\","
+                       "\"arguments\":{\"ids\":[\"mid\"],\"size\":\"original\"}}}");
+            QCOMPARE(mid.value("structuredContent").toObject().value("too_large").toArray(),
+                     (QJsonArray{QJsonObject{{"id", "mid"}, {"size", "original"}, {"bytes", 2097152},
+                                             {"name", "20260710-000000_IMG_10.MOV"},
+                                             {"url", "https://links.example/mid"}}}));
+            QCOMPARE(mid.value("content").toArray().size(), 1); // no resource_link
+            QCOMPARE(requested.size(), downloadsBefore);
+            low->closeWriteChannel();
+            QTRY_VERIFY_WITH_TIMEOUT(ended(*low), 15000);
+        }
 
         // Hidden while iCloud is asked: the app keeps the link that comes back.
         const QDBusPendingCall late = link("icloud", "late");

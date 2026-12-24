@@ -538,7 +538,8 @@ nothing unless you confirm. It can't edit, delete, hide or upload anything.
   agent small pictures directly (see [below](#an-agent-on-another-computer)). A file that
   isn't cached is downloaded by the running Chitra app, as with `chitra export`.
 - **For an original over 50 MiB, `get` gives the agent a download link from iCloud.** The link
-  appears in the agent's conversation. It works for about 15 minutes, for anyone who has it,
+  appears in the agent's conversation. So does one for a smaller original, if you
+  [lower that limit](#an-agent-on-another-computer). It works for about 15 minutes, for anyone who has it,
   and opens that one file only. Chitra can't make it end sooner.
 - Hidden and deleted photos are never listed, exported or sent.
 - The server itself uploads nothing and opens no network connection. `export` and `get` can
@@ -583,6 +584,14 @@ The agent needs a program that supports MCP resources.
   15 minutes; after that it asks `get` again. A large video isn't downloaded to your computer
   first. Without a link (Chitra is closed, or the photo is in a Shared Album) the agent is told
   the size and why, and can ask for `medium`.
+- Some agent programs accept less than 50 MiB in one message. A read above their limit fails
+  on their side, often with an error that doesn't say why, and the agent has no link to fall
+  back on. For such a program, start the server with a lower limit, in MiB from 1 to 50:
+  `chitra mcp --max-read-mb 7`, or `CHITRA_MCP_MAX_READ_MB=7` in the server's environment.
+  Files above it are then handled as files over 50 MiB are. A file grows by a third on its
+  way, so set about 70% of what the program accepts: Hermes Agent refuses a response over
+  10 MiB, which makes 7. The limit belongs to that one server, so an agent on this computer
+  keeps 50 MiB.
 - A link is read from Chitra's cache and never starts a download itself. If the file has
   left the cache since, the agent asks `get` again.
 - Chitra still opens no network connection: the bridge does, and it is yours to secure.
@@ -640,6 +649,7 @@ and uncomment only what you change: the rest keeps following Chitra's defaults.
 | `[grid]` `default_view = "months"` | `CHITRA_GRID_VIEW=months` | The grid view Chitra opens in: `years`, `months`, `days` (default) or `all`. Keys `1`-`4` switch views afterwards without changing it. Applies at the next start |
 | `[drag]` `format = "jpeg"` | `CHITRA_DRAG_FORMAT=jpeg` | The file other apps get when you drag a photo out: `auto` (default: the original when browsers and chat apps accept it, else a JPEG), `jpeg` (always iCloud's JPEG rendition, with edits) or `original` (always the original file, without edits). Videos always go out as they are |
 | `[search]` `index = "manual"` | `CHITRA_SEARCH_INDEX=manual` | How [search gets ready](#getting-search-ready): `auto` (default: by itself while Chitra is open, downloading the photos it needs for it from iCloud), `local` (by itself, without downloading photos) or `manual` (only when you start it) |
+| | `CHITRA_MCP_MAX_READ_MB=7` | The largest file, in MiB, that `chitra mcp` sends an agent through its connection: 50 by default, from 1 to 50. `chitra mcp --max-read-mb 7` sets it for one server and wins. See [An agent on another computer](#an-agent-on-another-computer) |
 | | `CHITRA_OFFLINE=1` | Start offline without launching `chitra-sync` |
 | | `CHITRA_SYNC_BIN=/path/to/chitra-sync` | Override the path to the `chitra-sync` sidecar binary |
 

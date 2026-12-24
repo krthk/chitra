@@ -562,15 +562,24 @@ not found, with no link and no picture.
 `get` is refused like an unknown id (`-32002`), and answers with the cached file as one
 base64 `blob`. It never downloads: the server handles one request at a time, so a file that
 isn't cached fails at once with "call get first" instead of holding up every later request.
-One read is one JSON-RPC message with no ranges, so a file over 50 MiB is refused, by `get`
-(`too_large`, with its size) and by a read. That is also the largest blob the client this
-was built against (Hermes Agent) accepts. The catalog does not record a file's size, so
-`get` learns that a photo's original is too large only once it is in the cache; for a video it
-asks iCloud first (below). The base64 is written into the reply as it is sent, not held as a
+One read is one JSON-RPC message with no ranges, so a file over the read limit is refused, by
+`get` (`too_large`, with its size) and by a read. The limit is 50 MiB, the largest blob the
+client this was built against (Hermes Agent) accepts. Whoever starts the server can lower it
+(#504): `chitra mcp --max-read-mb`, else `CHITRA_MCP_MAX_READ_MB`, in MiB from 1 to 50. The
+server can't know what its client accepts and MCP gives a client no way to say, yet a read
+that fails at the client leaves the agent with a link it can never read and no other route:
+over HTTP, Hermes refuses a response over 10 MiB, which base64 makes a file of about 7.5 MiB.
+With the limit lowered, those files are sorted into `too_large` here, where an iCloud link can
+be offered (below). The `get` and template descriptions state the limit in force. It is a flag
+and a variable, not a `config.toml` setting, because it belongs to one server and its client:
+the server behind a bridge gets less while an agent on this computer keeps 50 MiB.
+
+The catalog does not record a file's size, so `get` learns that a photo's original is too
+large only once it is in the cache; for a video it asks iCloud first (below). The base64 is written into the reply as it is sent, not held as a
 JSON value.
 
-**Links to files too large to send (#490).** For an original over 50 MiB, `too_large` carries
-the signed link iCloud itself issues, for the agent to download from directly: `url`, `expires`
+**Links to files too large to send (#490).** For an original over the read limit, `too_large`
+carries the signed link iCloud itself issues, for the agent to download from directly: `url`, `expires`
 when known, and the `name` to save it under, or `no_link` with the reason. `get` asks the
 running app (`org.chitra.Library.Link`), which checks `mayLeaveApp` and has the sidecar look the
 link up ([`asset_link`](sync-protocol.md#links-to-originals-v15)). An uncached video asked for
