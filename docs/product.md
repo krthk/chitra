@@ -544,8 +544,8 @@ single list.
 **Q50. What does the Chitra menu look like (#512)?** ✅ **Decided (2026-12-24):** Tidy. The
 same menu, in order: Preferences, Keyboard Shortcuts, Connect AI agents, Diagnostics, then
 About Chitra with the version beside it, and Quit. Each entry has an icon, and shortcuts
-are drawn as keys, here and in the photo and album menus. Not chosen: a wider menu that
-also shows the account and the state of iCloud, and today's plain list.
+are drawn as keys, here and in the photo and album menus. Not chosen: the same with a Go
+group (Go to Date, Places, Slideshow), and today's plain list.
 
 **Q52. Does deleting ever skip the confirmation (#501)?** ✅ **Decided (2026-12-24):** Never.
 Every delete asks first, whether it is one photo in the viewer or a selection of any size.
