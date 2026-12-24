@@ -5458,17 +5458,20 @@ private slots:
         QCOMPARE(backend.activeView(), QString("all"));
         QCOMPARE(model->totalAssets(), 12);
         // Escape, going somewhere else and searching each stop it.
+        int asked = 1, stopped = 1; // that one is, by the first of these
         for (const std::function<void()> &elsewhere : {std::function<void()>([&] { backend.leaveSearch(); }),
                                                        std::function<void()>([&] { backend.setView("all"); }),
                                                        std::function<void()>([&] { backend.goToDate("2025-01-01"); backend.setFocusedIndex(7); }),
                                                        std::function<void()>([&] { backend.goBack(); backend.setFocusedIndex(7); }),
                                                        std::function<void()>([&] { backend.search()->run("2025"); })}) {
             backend.setView("people");
-            QTRY_VERIFY_WITH_TIMEOUT(!worker.asked().isEmpty() && worker.asked().last() != "stopped", kWorkerMs);
+            ++asked; // out here: the macros look at what they are given more than once
+            QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), asked, kWorkerMs);
             QVERIFY(backend.isPeopleOpening());
             elsewhere();
             QVERIFY(!backend.isPeopleOpening());
-            QTRY_COMPARE_WITH_TIMEOUT(worker.asked().last(), QString("stopped"), kWorkerMs);
+            ++stopped;
+            QTRY_COMPARE_WITH_TIMEOUT(worker.stopped(), stopped, kWorkerMs);
         }
         QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
         backend.leaveSearch();
@@ -5501,7 +5504,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 1, kWorkerMs);
         QVERIFY(worker.asked().last().startsWith("query --json --person=p2 --ocr="));
         QCOMPARE(backend.search()->byFace(), QString("likely"));
-        const qsizetype asked = worker.asked().size();
+        asked = int(worker.asked().size());
         backend.leaveSearch();
         QCOMPARE(backend.activeView(), QString("people"));
         QCOMPARE(model->totalAssets(), 0);
@@ -5656,7 +5659,7 @@ private slots:
         QVERIFY(name(1, "p2", "Cy"));
         QTRY_COMPARE_WITH_TIMEOUT(backend.peopleCount(), 2, kWorkerMs);
         QVERIFY(backend.isPeopleOpening());
-        QTRY_VERIFY_WITH_TIMEOUT(worker.asked().size() >= 3, kWorkerMs); // that one stopped, and another
+        QTRY_VERIFY_WITH_TIMEOUT(worker.asked().size() >= 2, kWorkerMs); // another, for both
         worker.hold(false);
         QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("people"), kWorkerMs);
         QCOMPARE(listed(), QString("Cy:5 Ben:1"));
@@ -5768,24 +5771,25 @@ private slots:
         search->run("first");
         QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
         search->run("second");
-        QTRY_VERIFY_WITH_TIMEOUT(worker.asked().contains("stopped"), kWorkerMs);
-        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 3, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.stopped(), 1, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 2, kWorkerMs);
         // Escape stops it too, and what was there stays.
         backend.leaveSearch();
         QVERIFY(!search->isRunning());
-        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().count("stopped"), 2, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.stopped(), 2, kWorkerMs);
         QCOMPARE(backend.activeView(), QString("all"));
         // As do going somewhere else, staying and opening a photo.
         const QVector<std::function<void()>> elsewhere{[&] { backend.setView("favorites"); }, [&] { backend.setView("favorites"); },
                                                        [&] { backend.setView("all"); }, [&] { backend.openViewer(0); }};
         for (const auto &go : elsewhere) {
             const qsizetype before = worker.asked().size();
+            const int stopped = worker.stopped();
             search->run("third");
             QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), before + 1, kWorkerMs);
             go();
             QVERIFY(!search->isRunning());
             QVERIFY(search->text().isEmpty());
-            QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), before + 2, kWorkerMs);
+            QTRY_COMPARE_WITH_TIMEOUT(worker.stopped(), stopped + 1, kWorkerMs);
         }
         worker.hold(false);
         // Its photos being read already: the last moment to change one's mind.
@@ -6004,7 +6008,7 @@ private slots:
         worker.find({rows[4].id, rows[5].id});
         // It read its answer before that: ask again.
         search->run("third");
-        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 4, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 3, kWorkerMs);
         worker.hold(false);
         QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
         QCOMPARE(views.count(), 1);

@@ -41,11 +41,18 @@ public:
         else
             QFile::remove(m_dir.filePath("hold"));
     }
-    // Every question so far, as its arguments joined with spaces, without the paths.
+    // Every question so far, as its arguments joined with spaces, without the paths. Each comes from a
+    // process of its own, and one told to stop may say so after the next was asked: how many did is stopped().
     QStringList asked() const {
+        return entries(false);
+    }
+    int stopped() const { return int(entries(true).count("stopped")); }
+
+private:
+    QStringList entries(bool stops) const {
         QStringList out;
         for (const QByteArray &line : readAll(m_dir.filePath("asked.jsonl")).split('\n')) {
-            if (line.isEmpty())
+            if (line.isEmpty() || line.startsWith('"') != stops)
                 continue;
             const QJsonValue entry = QJsonDocument::fromJson('[' + line + ']').array().first();
             QStringList words;
@@ -55,8 +62,6 @@ public:
         }
         return out;
     }
-
-private:
     static void write(const QString &path, const QByteArray &contents) {
         QFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size())
