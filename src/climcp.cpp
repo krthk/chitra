@@ -43,7 +43,8 @@ constexpr const char *kProtocolVersions[] = {"2025-11-25", "2025-06-18"};
 constexpr int kMaxSearch = 200;
 constexpr int kMaxInfoIds = 100;
 constexpr int kMaxExportIds = 500;
-constexpr int kMaxInlineImages = 20; // that `get` puts in its result
+constexpr int kMaxInlineImages = 20; // that `get` puts in its result,
+constexpr qint64 kMaxInlineBytes = 1024 * 1024; // none larger than this: a thumbnail isn't always small
 // One read is one JSON-RPC message, base64, with no ranges; clients refuse larger blobs.
 constexpr qint64 kMaxReadBytes = 50 * 1024 * 1024;
 
@@ -200,6 +201,8 @@ QString mimeType(const QString &name) {
         {"gif", "image/gif"},         {"webp", "image/webp"}, {"heic", "image/heic"},
         {"heif", "image/heif"},       {"avif", "image/avif"}, {"tif", "image/tiff"},
         {"tiff", "image/tiff"},       {"dng", "image/x-adobe-dng"},
+        {"jxl", "image/jxl"},         {"bmp", "image/bmp"},   {"jp2", "image/jp2"},
+        {"psd", "image/vnd.adobe.photoshop"},
         {"mov", "video/quicktime"},   {"mp4", "video/mp4"},   {"m4v", "video/mp4"},
     };
     const QString suffix = QFileInfo(name).suffix().toLower();
@@ -277,7 +280,7 @@ QJsonObject getFiles(const QJsonObject &arguments) {
         // The kinds a model can look at.
         const bool viewable = type == QLatin1String("image/jpeg") || type == QLatin1String("image/png")
             || type == QLatin1String("image/gif") || type == QLatin1String("image/webp");
-        if (small && viewable && files.size() < kMaxInlineImages) {
+        if (small && viewable && bytes <= kMaxInlineBytes && files.size() < kMaxInlineImages) {
             if (QFile image(file.path); image.open(QIODevice::ReadOnly)) {
                 blocks << QJsonObject{{QStringLiteral("type"), QStringLiteral("image")},
                                       {QStringLiteral("data"), QString::fromLatin1(image.readAll().toBase64())},
@@ -703,13 +706,14 @@ private:
         QFile input(file.path);
         QByteArray bytes;
         const bool opened = !file.path.isEmpty() && input.open(QIODevice::ReadOnly);
-        if (opened)
+        // Past the limit there is nothing to read; one more byte than it shows a file that grew.
+        if (opened && input.size() <= kMaxReadBytes)
             bytes = input.read(kMaxReadBytes + 1);
         if (!opened || input.error() != QFileDevice::NoError)
             return fail(id, ResourceNotFound,
                         QStringLiteral("This file isn't cached on this computer: call the get tool for it first"),
                         data);
-        if (bytes.size() > kMaxReadBytes)
+        if (input.size() > kMaxReadBytes || bytes.size() > kMaxReadBytes)
             return fail(id, InvalidParams,
                         QStringLiteral("The file is %1 bytes, over the limit of %2 for one read: ask get for a "
                                        "smaller size").arg(input.size()).arg(kMaxReadBytes),

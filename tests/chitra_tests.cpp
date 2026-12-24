@@ -2582,6 +2582,12 @@ private slots:
                        .arg(key, id);
         };
         addAsset(special, "special");
+        // A thumbnail too big to put in a result (sparse).
+        addAsset("big", "big");
+        sql += QStringLiteral("INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('t-big','thumb','thumbs/big.jpg');");
+        QFile big(cacheDir + "/thumbs/big.jpg");
+        QVERIFY(big.open(QIODevice::WriteOnly) && big.resize(1024 * 1024 + 1));
+        big.close();
         QJsonArray many;
         for (int i = 0; i < 22; ++i) {
             const QString id = QStringLiteral("t%1").arg(i, 2, 10, QLatin1Char('0'));
@@ -2698,6 +2704,9 @@ private slots:
         for (int i = 0; i < 22; ++i)
             wantedTypes << (i < 20 ? QStringList{"resource_link", "image"} : QStringList{"resource_link"});
         QCOMPARE(types, wantedTypes);
+        content = get({"big", "a1"}, "thumb").value("content").toArray();
+        QCOMPARE(content.size(), 4); // the text, big's link, a1's link and picture
+        QCOMPARE(content.at(2).toObject().value("type").toString(), QString("resource_link"));
 
         // Each size's own bytes, by the link and by the form without the name.
         const struct {

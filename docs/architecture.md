@@ -551,7 +551,7 @@ large to list. The `get` tool is the one tool that is not a command line. It sha
 `export`'s first step (`cli::fetchFiles`: the cache lookup, the hidden and deleted
 exclusion, the downloads through the running app and their timeout) and, where `export`
 copies each file, returns a `resource_link` to it, and for `thumb` and `preview` the first
-20 pictures inline as `image` blocks. A link carries the file's name as a third path
+20 pictures inline as `image` blocks (none over 1 MiB). A link carries the file's name as a third path
 segment, because clients name the file they save after the URI's last segment; a read
 ignores it.
 
