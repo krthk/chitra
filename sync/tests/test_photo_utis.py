@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 from pyicloud.services.photos.service import PhotoAsset
 
-from chitra_sync import server as S
+from chitra_sync import records as records_mod
 
 
 def _token(name: str) -> dict:
@@ -55,10 +55,10 @@ def _asset(filename: str, uti: str, *, video: bool = False) -> PhotoAsset:
     return PhotoAsset(SimpleNamespace(), master, asset)
 
 
-def _url_for_tier(asset: PhotoAsset, row: S.AssetRow, tier: str) -> str | None:
+def _url_for_tier(asset: PhotoAsset, row: records_mod.AssetRow, tier: str) -> str | None:
     """The URL the download path would fetch for ``tier``: the first candidate version the asset offers."""
     info = {"filename": row.filename, "item_type": row.item_type}
-    _, _, candidates = S._cache_plan_for_info(row.asset_id, tier, info)
+    _, _, candidates = records_mod._cache_plan_for_info(row.asset_id, tier, info)
     return next((asset.download_url(v) for v in candidates if v in asset.versions), None)
 
 
@@ -75,9 +75,9 @@ class PhotoUtiTests(unittest.TestCase):
         for uti, filename, ext in self.PHOTOS:
             with self.subTest(uti=uti):
                 asset = _asset(filename, uti)
-                row = S._asset_to_row(asset, "PrimarySync")
+                row = records_mod._asset_to_row(asset, "PrimarySync")
                 self.assertEqual(row.item_type, "image")
-                self.assertFalse(row.media_kinds & S.MEDIA_VIDEO)
+                self.assertFalse(row.media_kinds & records_mod.MEDIA_VIDEO)
                 self.assertEqual(row.duration_ms, 0)
                 self.assertEqual(
                     (row.thumb_checksum, row.medium_checksum, row.edited_checksum, row.original_checksum),
@@ -95,9 +95,9 @@ class PhotoUtiTests(unittest.TestCase):
         for uti in ("com.apple.quicktime-movie", "public.mpeg-4"):
             with self.subTest(uti=uti):
                 asset = _asset("Clip.MOV", uti, video=True)
-                row = S._asset_to_row(asset, "PrimarySync")
+                row = records_mod._asset_to_row(asset, "PrimarySync")
                 self.assertEqual(row.item_type, "video")
-                self.assertTrue(row.media_kinds & S.MEDIA_VIDEO)
+                self.assertTrue(row.media_kinds & records_mod.MEDIA_VIDEO)
                 self.assertEqual(_url_for_tier(asset, row, "thumb"), "https://cvws.icloud-content.com/jpeg-thumb")
                 self.assertEqual(_url_for_tier(asset, row, "video"), "https://cvws.icloud-content.com/vid-med")
 

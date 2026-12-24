@@ -24,6 +24,7 @@ from unittest.mock import patch
 from pyicloud.services.photos.exceptions import PhotosAuthError
 from test_server import _FakeAsset, _FakeLibrary, _FakeService, _parse_events
 
+from chitra_sync import records as records_mod
 from chitra_sync import server as server_mod
 from chitra_sync.server import SyncServer
 
@@ -103,7 +104,7 @@ class ReplacedSessionTests(unittest.TestCase):
         self.assertFalse(self.srv._auth_ready.is_set())
 
     def _catalog(self) -> None:
-        self.srv.db.upsert_asset_batch([server_mod._asset_to_row(a, "PrimarySync") for a in self.assets])
+        self.srv.db.upsert_asset_batch([records_mod._asset_to_row(a, "PrimarySync") for a in self.assets])
 
     def _wait_for_fetches(self, done: Callable[[], bool]) -> None:
         with self.srv._dl_cond:

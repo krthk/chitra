@@ -21,6 +21,7 @@ from unittest.mock import patch
 from fake_cloudkit import Fault, FakeZone
 from scale_harness import EventSink, make_server
 
+from chitra_sync import records as records_mod
 from chitra_sync import server as S
 from chitra_sync.db import AssetDetails, SyncDatabase
 
@@ -60,7 +61,7 @@ FULL = AssetDetails(**CAMERA, view_count=7, play_count=3, share_count=2, last_vi
 
 class DetailParsingTests(unittest.TestCase):
     def test_known_records_give_every_column(self) -> None:
-        self.assertEqual(S._asset_details(_rec(**USAGE), _rec(**_meta())), FULL)
+        self.assertEqual(records_mod._asset_details(_rec(**USAGE), _rec(**_meta())), FULL)
         self.assertFalse([k for k, v in asdict(FULL).items() if v == getattr(NONE, k)], "a column the case leaves out")
 
     def test_values_pyicloud_already_decoded(self) -> None:
@@ -68,7 +69,7 @@ class DetailParsingTests(unittest.TestCase):
         asset = USAGE | {k: base64.b64decode(USAGE[k]) for k in ("keywordsEnc", "lastViewedDateEnc")}
         asset["lastSharedDate"] = dt.datetime.fromtimestamp(1_770_000_000, dt.timezone.utc)
         master = {"mediaMetaDataEnc": base64.b64decode(_meta()["mediaMetaDataEnc"])}
-        self.assertEqual(S._asset_details(_rec(**asset), _rec(**master)), FULL)
+        self.assertEqual(records_mod._asset_details(_rec(**asset), _rec(**master)), FULL)
 
     def test_fields_that_are_missing_or_not_as_expected_count_as_not_sent(self) -> None:
         for name in ("mediaMetaDataEnc", "keywordsEnc", "lastViewedDateEnc"):
@@ -76,19 +77,19 @@ class DetailParsingTests(unittest.TestCase):
                         _plist([]), _plist({}), _plist("text"), _plist(5), _plist([1, "a"]), _plist({"a": VIEWED})):
                 with self.subTest(name, raw=raw):
                     rec = _rec(**{name: raw})
-                    self.assertEqual(S._asset_details(rec, rec), NONE)
+                    self.assertEqual(records_mod._asset_details(rec, rec), NONE)
         for name in ("burstFlags", "viewCount", "playCount", "shareCount", "lastSharedDate"):
             for raw in (None, "", "junk", True, -4, 2**63, 10**400, float("inf"), float("nan"), [3], {"a": 1}):
                 with self.subTest(name, raw=str(raw)[:20]):
                     if name == "lastSharedDate" and raw in (True, 10**400):
                         continue  # not values a TIMESTAMP can carry
-                    self.assertEqual(S._asset_details(_rec(**{name: raw}), {}), NONE)
-        self.assertEqual(S._asset_details({}, {}), NONE)
-        self.assertEqual(S._asset_details({}, None), NONE)
+                    self.assertEqual(records_mod._asset_details(_rec(**{name: raw}), {}), NONE)
+        self.assertEqual(records_mod._asset_details({}, {}), NONE)
+        self.assertEqual(records_mod._asset_details({}, None), NONE)
 
     def test_one_bad_value_keeps_the_others(self) -> None:
         def details(**groups: Any) -> AssetDetails:
-            return S._asset_details({}, _rec(mediaMetaDataEnc=_plist(groups)))
+            return records_mod._asset_details({}, _rec(mediaMetaDataEnc=_plist(groups)))
 
         self.assertEqual(details(**{"{Exif}": "junk", "{TIFF}": {"Make": 5, "Model": "M"}, "{GPS}": []}),
                          AssetDetails(camera_model="M"))
@@ -100,15 +101,15 @@ class DetailParsingTests(unittest.TestCase):
                          AssetDetails(altitude=5.0))
 
     def test_text_loses_nuls_and_is_capped(self) -> None:
-        got = S._asset_details(_rec(keywordsEnc=_plist(["a\0b", "", "k" * 5000])),
+        got = records_mod._asset_details(_rec(keywordsEnc=_plist(["a\0b", "", "k" * 5000])),
                                _rec(mediaMetaDataEnc=_plist({"{TIFF}": {"Make": "Ac\0me\0", "Model": "m" * 5000}})))
-        self.assertEqual((got.camera_make, got.camera_model), ("Acme", "m" * S.MAX_DETAIL_TEXT))
-        self.assertEqual(json.loads(got.keywords), ["ab", "k" * S.MAX_DETAIL_TEXT])
+        self.assertEqual((got.camera_make, got.camera_model), ("Acme", "m" * records_mod.MAX_DETAIL_TEXT))
+        self.assertEqual(json.loads(got.keywords), ["ab", "k" * records_mod.MAX_DETAIL_TEXT])
 
     def test_shared_albums_have_no_details(self) -> None:
         asset = SimpleNamespace(asset_id="S1", asset_record=_rec(**USAGE), master_record=_rec(**_meta()))
-        self.assertIsNone(S._asset_to_row(asset, "SharedStream:x", source_id="icloud_shared").details)
-        self.assertEqual(S._asset_to_row(asset, "PrimarySync").details, FULL)
+        self.assertIsNone(records_mod._asset_to_row(asset, "SharedStream:x", source_id="icloud_shared").details)
+        self.assertEqual(records_mod._asset_to_row(asset, "PrimarySync").details, FULL)
 
 
 class DetailSyncTests(unittest.TestCase):
@@ -259,7 +260,7 @@ class DetailSyncTests(unittest.TestCase):
         client.lookup = lambda **kw: asked.append(kw.get("desired_keys")) or lookup(**kw)
         with patch.object(S, "EAGER_THUMB_PREFETCH", 0):
             srv._run_sync("incremental")
-        self.assertEqual(asked, [S.DETAIL_KEYS] * 2)  # 25 assets, then 5
+        self.assertEqual(asked, [records_mod.DETAIL_KEYS] * 2)  # 25 assets, then 5
         self.assertEqual(self.stored(), self.expected(zone))
 
     def test_backfill_retries_throttled_records_and_skips_failed_ones(self) -> None:

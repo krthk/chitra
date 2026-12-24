@@ -26,6 +26,7 @@ from pyicloud.services.photos.exceptions import PhotosAuthError
 from pyicloud.services.photos.models import PhotoChangeEvent
 from pyicloud.services.photos.service import BasePhotoAlbum, BasePhotoLibrary, PhotoAsset, PhotoLibrary
 
+from chitra_sync import records as records_mod
 from chitra_sync import server as server_mod
 from chitra_sync.db import compute_local_day, sharded_rel_path
 from chitra_sync.redact import redact_text
@@ -384,7 +385,7 @@ class SyncDbTests(unittest.TestCase):
 class SyncServerTests(unittest.TestCase):
     def test_preview_preparation_downloads_still_images_at_thumbnail_priority(self) -> None:
         for item_type, expected in (("image", ("thumb", "medium")), ("video", ("thumb_image", "medium_image"))):
-            _, ext, versions = server_mod._cache_plan_for_info("asset", "preview_source", {"item_type": item_type})
+            _, ext, versions = records_mod._cache_plan_for_info("asset", "preview_source", {"item_type": item_type})
             self.assertEqual(ext, "jpg")
             self.assertEqual(versions, expected)
         self.assertTrue(sharded_rel_path("preview_source", "asset", "jpg").startswith("preview-sources/"))
@@ -636,7 +637,7 @@ class SyncServerTests(unittest.TestCase):
             )
             try:
                 # Seed DB directly (simulating app restart with cold in-memory _live_assets).
-                rows = [server_mod._asset_to_row(a, "PrimarySync") for a in assets]
+                rows = [records_mod._asset_to_row(a, "PrimarySync") for a in assets]
                 srv.db.upsert_asset_batch(rows)
                 srv._do_auth_resume("alice@example.com")
 
@@ -685,7 +686,7 @@ class SyncServerTests(unittest.TestCase):
                 save_apple_id_fn=lambda _: True,
             )
             try:
-                srv.db.upsert_asset_batch([server_mod._asset_to_row(asset, "PrimarySync")])
+                srv.db.upsert_asset_batch([records_mod._asset_to_row(asset, "PrimarySync")])
                 # Enqueue BEFORE auth completes!
                 srv.handle_command({"cmd": "fetch_assets", "tier": "thumb", "priority": "high", "asset_ids": ["preauth-1"]})
                 time.sleep(0.25)
@@ -737,7 +738,7 @@ class SyncServerTests(unittest.TestCase):
             )
             try:
                 # Seed first 6 items as already crawled, with initial_crawl_done=False, crawl_offset=6.
-                srv.db.upsert_asset_batch([server_mod._asset_to_row(a, "PrimarySync") for a in assets[:6]])
+                srv.db.upsert_asset_batch([records_mod._asset_to_row(a, "PrimarySync") for a in assets[:6]])
                 srv.db.upsert_zone_state(
                     "PrimarySync",
                     sync_token="tok_initial_pre_crawl",
@@ -800,7 +801,7 @@ class SyncServerTests(unittest.TestCase):
                 save_apple_id_fn=lambda _: True,
             )
             try:
-                srv.db.upsert_asset_batch([server_mod._asset_to_row(a, "PrimarySync") for a in assets[:8]])
+                srv.db.upsert_asset_batch([records_mod._asset_to_row(a, "PrimarySync") for a in assets[:8]])
                 srv.db.upsert_zone_state(
                     "PrimarySync",
                     sync_token="tok_original_pre_upgrade",
@@ -855,7 +856,7 @@ class SyncServerTests(unittest.TestCase):
                 save_apple_id_fn=lambda _: True,
             )
             try:
-                rows_10 = [server_mod._asset_to_row(a, "PrimarySync") for a in assets[:10]]
+                rows_10 = [records_mod._asset_to_row(a, "PrimarySync") for a in assets[:10]]
                 self.assertEqual(srv.db.upsert_asset_batch(rows_10), (10, 0))
                 # Identical re-upsert must report (0, 0) actual changes!
                 self.assertEqual(srv.db.upsert_asset_batch(rows_10), (0, 0))
@@ -1335,7 +1336,7 @@ class SyncServerTests(unittest.TestCase):
             try:
                 srv._do_auth_resume("alice@example.com")
                 # Insert all rows directly in DB without populating in-memory _live_assets.
-                from chitra_sync.server import _asset_to_row
+                from chitra_sync.records import _asset_to_row
                 srv.db.upsert_asset_batch([_asset_to_row(a, "PrimarySync") for a in [*old_thumbs, target_vid]])
 
                 # Pause auth briefly to enqueue 40 thumbs, cancel 35 of them, and enqueue viewer video + display.
@@ -1486,7 +1487,7 @@ class SyncServerTests(unittest.TestCase):
             "https://user:pass@cvws.icloud-content.com/a.jpg",
             "file:///etc/passwd",
         ):
-            self.assertFalse(server_mod._is_safe_asset_url(bad), bad)
+            self.assertFalse(records_mod._is_safe_asset_url(bad), bad)
             session = _StubSession([])
             with self.assertRaises(ValueError):
                 srv._open_url_download_service(SimpleNamespace(session=session), bad)
@@ -1534,7 +1535,7 @@ class SyncServerTests(unittest.TestCase):
 
         # Direct latitude/longitude fields
         rec_direct = {"fields": {"locationLatitude": {"value": 37.7749}, "locationLongitude": {"value": -122.4194}}}
-        self.assertEqual(server_mod._extract_location(rec_direct, None), (37.7749, -122.4194))
+        self.assertEqual(records_mod._extract_location(rec_direct, None), (37.7749, -122.4194))
 
         # Apple NSKeyedArchiver bplist00 CLLocation in locationEnc
         archived = {
@@ -1550,26 +1551,26 @@ class SyncServerTests(unittest.TestCase):
         }
         bplist_b64 = base64.b64encode(plistlib.dumps(archived, fmt=plistlib.FMT_BINARY)).decode("ascii")
         rec_bplist = {"fields": {"locationEnc": {"value": bplist_b64}}}
-        lat, lon = server_mod._extract_location(rec_bplist, None)
+        lat, lon = records_mod._extract_location(rec_bplist, None)
         assert lat is not None and lon is not None
         self.assertAlmostEqual(lat, 35.6762, places=4)
         self.assertAlmostEqual(lon, 139.6503, places=4)
 
         # Zero sentinel, out-of-range, and corrupt bytes return (None, None)
         self.assertEqual(
-            server_mod._extract_location(
+            records_mod._extract_location(
                 {"fields": {"locationLatitude": {"value": 0.0}, "locationLongitude": {"value": 0.0}}}, None
             ),
             (None, None),
         )
         self.assertEqual(
-            server_mod._extract_location(
+            records_mod._extract_location(
                 {"fields": {"locationLatitude": {"value": 999.0}, "locationLongitude": {"value": 10.0}}}, None
             ),
             (None, None),
         )
         self.assertEqual(
-            server_mod._extract_location({"fields": {"locationEnc": {"value": "!!!not-valid-bplist!!!"}}}, None),
+            records_mod._extract_location({"fields": {"locationEnc": {"value": "!!!not-valid-bplist!!!"}}}, None),
             (None, None),
         )
 
@@ -2223,7 +2224,7 @@ class SyncServerTests(unittest.TestCase):
                 self.assertIn("sh-1", sync_queued)
                 covers = srv.db.list_album_cover_assets()
                 self.assertEqual([str(c.get("asset_id")) for c in covers], ["sh-1"])
-                cache_key, ext, _ = server_mod._cache_plan_for_info("sh-1", "thumb", covers[0])
+                cache_key, ext, _ = records_mod._cache_plan_for_info("sh-1", "thumb", covers[0])
                 cover_path = cache_dir / sharded_rel_path("thumb", cache_key, ext)
                 self.assertFalse(cover_path.exists())
 
@@ -2405,7 +2406,7 @@ class SyncServerTests(unittest.TestCase):
                         )
                     else:
                         srv._do_auth_resume("alice@example.com")
-                    srv.db.upsert_asset_batch([server_mod._asset_to_row(a, zone, source_id=source) for a in assets])
+                    srv.db.upsert_asset_batch([records_mod._asset_to_row(a, zone, source_id=source) for a in assets])
                     srv.db.sync_albums_metadata(source, [AlbumRow(
                         source_id=source, album_id="album", zone_name=zone,
                         kind="shared" if shared else "album", title="Trip",

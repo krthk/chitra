@@ -25,6 +25,7 @@ from pyicloud.services.photos.constants import DirectionEnum, SmartAlbumEnum
 from pyicloud.services.photos.exceptions import PhotosApiError
 from pyicloud.services.photos.service import PhotoLibrary
 
+from chitra_sync import records as records_mod
 from chitra_sync import server as server_mod
 from chitra_sync import writes as writes_mod
 from chitra_sync.probe import _discover_libraries
@@ -518,7 +519,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def test_favorite_and_delete_icloud_turns_down_as_busy_never_end_the_session(self) -> None:
         self.srv._ensure_libraries()
-        self.srv._upsert_asset_batch([server_mod._asset_to_row(
+        self.srv._upsert_asset_batch([records_mod._asset_to_row(
             _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
         per_record = (200, {"records": [{"recordName": "A1", "serverErrorCode": "ZONE_BUSY"}]})
         cases = [  # (what CloudKit answers the writes, whether the write goes through)
@@ -543,7 +544,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def test_a_lookup_busy_for_its_record_is_sent_again(self) -> None:
         self.srv._ensure_libraries()
-        self.srv._upsert_asset_batch([server_mod._asset_to_row(
+        self.srv._upsert_asset_batch([records_mod._asset_to_row(
             _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
         self.hosts.asset("A1")
         self.hosts.requests.clear()
@@ -575,7 +576,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def test_a_refused_session_still_ends_it(self) -> None:
         self.srv._ensure_libraries()
-        self.srv._upsert_asset_batch([server_mod._asset_to_row(
+        self.srv._upsert_asset_batch([records_mod._asset_to_row(
             _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
         for status in (401, 421):
             with self.subTest(status):
@@ -599,7 +600,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                              media_kinds_backfilled=True)
         db.upsert_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
                              initial_crawl_done=True)
-        self.srv._upsert_asset_batch([server_mod._asset_to_row(
+        self.srv._upsert_asset_batch([records_mod._asset_to_row(
             _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
         failed = (500, {"serverErrorCode": "INTERNAL_ERROR", "reason": "Internal Server Error"})
 
@@ -642,7 +643,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         db.upsert_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
                              initial_crawl_done=True)
         when = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
-        self.srv._upsert_asset_batch([server_mod._asset_to_row(_FakeAsset(a, f"{a}.jpg", when), "PrimarySync")
+        self.srv._upsert_asset_batch([records_mod._asset_to_row(_FakeAsset(a, f"{a}.jpg", when), "PrimarySync")
                                       for a in ("A1", "A2")])
         with db._write() as cur:
             cur.execute("UPDATE assets SET media_kinds = 0")
@@ -660,7 +661,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual((state.media_kinds_backfilled, state.details_backfilled), (True, True))
         with db._lock:
             kinds = dict(db._conn.execute("SELECT asset_id, media_kinds FROM assets").fetchall())
-        self.assertEqual(kinds, {"A1": 0, "A2": server_mod.MEDIA_SCREENSHOT})
+        self.assertEqual(kinds, {"A1": 0, "A2": records_mod.MEDIA_SCREENSHOT})
 
     def test_a_server_error_is_reported_as_icloud_s_problem_on_each_sync_path(self) -> None:
         # pyicloud words a 409 and a 500 as "Authentication required"; the user sees our wording.
@@ -671,7 +672,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                              media_kinds_backfilled=True)
         db.upsert_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
                              initial_crawl_done=True)
-        self.srv._upsert_asset_batch([server_mod._asset_to_row(
+        self.srv._upsert_asset_batch([records_mod._asset_to_row(
             _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
         self.srv._ensure_libraries()
 
@@ -730,7 +731,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(self.live_albums(), {"OLD": []})
 
     def test_a_download_that_meets_a_server_error_fails_alone(self) -> None:
-        self.srv._upsert_asset_batch([server_mod._asset_to_row(
+        self.srv._upsert_asset_batch([records_mod._asset_to_row(
             _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
         self.srv._ensure_libraries()
         self.hosts.asset("A1")
@@ -863,7 +864,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
     def seed_photos(self, *names: str, zone: str = "PrimarySync", **fields: Any) -> None:
         rows = []
         for name in names:
-            row = server_mod._asset_to_row(_FakeAsset(name, f"{name}.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)),
+            row = records_mod._asset_to_row(_FakeAsset(name, f"{name}.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)),
                                            zone)
             for key, value in fields.items():
                 setattr(row, key, value)
@@ -1359,7 +1360,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         for asset_id in added:
             self.hosts.member(asset_id, "TRIP")
             self.hosts.unlisted_members.add(f"{asset_id}-IN-TRIP")
-        self.srv.db.upsert_asset_batch([server_mod._asset_to_row(
+        self.srv.db.upsert_asset_batch([records_mod._asset_to_row(
             _FakeAsset(a, f"{a}.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync") for a in added])
         for asset_id in added:
             self.srv.db.add_album_member("TRIP", asset_id)
@@ -1395,7 +1396,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         (people,) = people_body["zones"]
         self.assertEqual(people["zoneID"], zone["zoneID"])
         self.assertEqual(people["desiredRecordTypes"], ["CPLPerson", "CPLFaceCrop"])
-        self.assertEqual(people["desiredKeys"], server_mod.PEOPLE_KEYS)
+        self.assertEqual(people["desiredKeys"], records_mod.PEOPLE_KEYS)
         self.assertNotIn("syncToken", people)
         # Changes only: no photo is listed (or downloaded) again.
         # (Its Recently Deleted is, once: an earlier sidecar never read it, #24.)

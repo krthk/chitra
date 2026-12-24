@@ -11,6 +11,7 @@ from unittest.mock import patch
 from fake_cloudkit import FakeZone
 from scale_harness import EventSink, make_server
 
+from chitra_sync import records as records_mod
 from chitra_sync import server as server_mod
 from chitra_sync.db import AssetRow, SyncDatabase
 
@@ -62,19 +63,19 @@ class DurationParsingTests(unittest.TestCase):
         ]
         for rec, want in cases:
             with self.subTest(rec=rec):
-                self.assertEqual(server_mod._extract_duration_ms(rec), want)
+                self.assertEqual(records_mod._extract_duration_ms(rec), want)
 
     def test_asset_to_row_keeps_runtime_for_videos_only(self) -> None:
         zone = FakeZone(count=30, video_every=12)
         from fake_cloudkit import FakeAsset
 
-        video = server_mod._asset_to_row(FakeAsset(zone, 24), "PrimarySync")
+        video = records_mod._asset_to_row(FakeAsset(zone, 24), "PrimarySync")
         self.assertEqual(video.item_type, "video")
         self.assertEqual(video.duration_ms, 24_400)
 
         photo_asset = FakeAsset(zone, 25)
         photo_asset.asset_record["fields"]["duration"] = {"value": 3}  # stray field on a photo
-        photo = server_mod._asset_to_row(photo_asset, "PrimarySync")
+        photo = records_mod._asset_to_row(photo_asset, "PrimarySync")
         self.assertEqual(photo.item_type, "image")
         self.assertEqual(photo.duration_ms, 0)
 

@@ -14,7 +14,8 @@ from pyicloud.common.cloudkit.models import CKRecord
 from pyicloud.services.photos.constants import PRIMARY_ZONE
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 
-from chitra_sync.server import SyncServer, _asset_to_row, _is_auth_error, _is_transient_error
+from chitra_sync.records import _asset_to_row
+from chitra_sync.server import SyncServer, _is_auth_error, _is_transient_error
 from chitra_sync.writes import busy_code, set_favorite
 from test_server import _FakeAsset, _parse_events
 
