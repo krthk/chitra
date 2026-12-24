@@ -888,6 +888,31 @@ private slots:
     }
 
     // 5. View-switch & reflow combinations: Favorites -> scrubber jump -> viewer step -> All Photos -> sidebar collapse -> scrubber jump.
+    // #498: a control shows its tooltip under a resting pointer without setting hoverEnabled itself,
+    // whatever the desktop's Qt theme says about hover. This platform's theme says no.
+    void tooltipsDoNotNeedADesktopThemeWithHover() {
+        UiHarness ui;
+        QVERIFY(ui.init("tooltip-hover", "en", false, seedMultiYearCatalog));
+        auto *button = named(ui.root, "showSidebarButton");
+        QVERIFY(button);
+        pressChar(ui.window, 'S');
+        QTRY_VERIFY(button->isVisible());
+        settle(ui.window);
+        const auto tooltip = [&]() -> QObject * {
+            QObject *tip = QQmlProperty(button, "ToolTip.toolTip", qmlContext(button)).read().value<QObject *>();
+            return tip && tip->property("visible").toBool() ? tip : nullptr;
+        };
+        QVERIFY(!tooltip());
+        QTest::mouseMove(ui.window, button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint());
+        QTRY_VERIFY(button->property("hovered").toBool());
+        QTRY_VERIFY(tooltip());
+        QCOMPARE(tooltip()->property("text").toString(), QString("Show sidebar (S)"));
+        // And it goes when the pointer leaves.
+        QTest::mouseMove(ui.window, QPoint(ui.window->width() / 2, ui.window->height() / 2));
+        QTRY_VERIFY(!tooltip() && !button->property("hovered").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void favoritesAndReflowScrubberCombinations() {
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
