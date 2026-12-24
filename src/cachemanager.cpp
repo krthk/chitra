@@ -9,12 +9,18 @@
 #include <QFileInfo>
 #include <QImageReader>
 #include <QSaveFile>
+#include <QScopeGuard>
+
+#include <utility>
 
 #include "catalogdb.h"
 
 namespace chitra {
 
 namespace {
+
+// Eviction gives up as quickly when chitra-sync writes, and runs again after the next download.
+constexpr int kEvictUseWaitMs = 100;
 
 QString tierDirName(CacheTier tier) {
     switch (tier) {
@@ -47,6 +53,13 @@ CacheManager::CacheManager(CatalogDb *db, const QString &cacheRoot, qint64 origi
     QDir().mkpath(m_cacheRoot);
     QFile::setPermissions(m_cacheRoot,
                           QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    m_canonicalRoot = QDir(m_cacheRoot).canonicalPath();
+}
+
+CacheManager::~CacheManager() = default;
+
+QString CacheManager::canonicalRoot() const {
+    return m_canonicalRoot.isEmpty() ? QDir(m_cacheRoot).canonicalPath() : m_canonicalRoot;
 }
 
 void CacheManager::setOriginalsBudgetBytes(qint64 bytes) {
@@ -60,14 +73,11 @@ QString CacheManager::shardedRelPath(CacheTier tier, const QString &cacheKey, co
         .arg(tierDirName(tier), hex.mid(0, 2), hex.mid(2, 2), hex, sanitizeExt(ext));
 }
 
-QString CacheManager::resolveContainedPath(const QString &cacheRoot, const QString &relPath) {
-    if (relPath.isEmpty() || QDir::isAbsolutePath(relPath))
+QString CacheManager::resolveContainedPath(const QString &canonicalRoot, const QString &relPath) {
+    if (relPath.isEmpty() || QDir::isAbsolutePath(relPath) || canonicalRoot.isEmpty())
         return {};
-    const QString root = QDir(cacheRoot).canonicalPath();
-    if (root.isEmpty())
-        return {};
-    const QString candidate = QDir::cleanPath(QDir(root).filePath(relPath));
-    const QString prefix = root + QLatin1Char('/');
+    const QString candidate = QDir::cleanPath(QDir(canonicalRoot).filePath(relPath));
+    const QString prefix = canonicalRoot + QLatin1Char('/');
     if (!candidate.startsWith(prefix))
         return {};
     const QFileInfo fi(candidate);
@@ -97,21 +107,58 @@ QStringList CacheManager::lookupKeys(const LightAsset &asset, CacheTier tier) {
 
 QString CacheManager::findPath(const CatalogDb &db, const QString &cacheRoot, const QString &cacheKey,
                                CacheTier tier, QString *error) {
+    return findUnder(db, QDir(cacheRoot).canonicalPath(), cacheKey, tier, error);
+}
+
+QString CacheManager::findUnder(const CatalogDb &db, const QString &canonicalRoot, const QString &cacheKey,
+                                CacheTier tier, QString *error) {
     if (cacheKey.isEmpty())
         return {};
-    const QString abs = resolveContainedPath(cacheRoot, db.lookupCacheRelPath(cacheKey, tier, error));
+    const QString abs = resolveContainedPath(canonicalRoot, db.lookupCacheRelPath(cacheKey, tier, error));
     return !abs.isEmpty() && QFileInfo::exists(abs) ? abs : QString();
 }
 
-QString CacheManager::lookupPath(const QString &cacheKey, CacheTier tier, bool touchLru) const {
+QString CacheManager::lookupPath(const QString &cacheKey, CacheTier tier, bool touchLru,
+                                 const CatalogDb *reader) const {
     if (!m_db)
         return {};
-    const QString abs = findPath(*m_db, m_cacheRoot, cacheKey, tier);
-    if (abs.isEmpty())
-        return {};
-    if (touchLru && tier != CacheTier::Thumb && tier != CacheTier::Preview && tier != CacheTier::PreviewSource)
-        m_db->touchCacheEntry(cacheKey, tier, QDateTime::currentMSecsSinceEpoch());
+    const QString abs = findUnder(reader ? *reader : *m_db, canonicalRoot(), cacheKey, tier);
+    if (abs.isEmpty() || !touchLru || tier == CacheTier::Thumb || tier == CacheTier::Preview
+        || tier == CacheTier::PreviewSource)
+        return abs;
+    {
+        QMutexLocker lock(&m_usesMutex);
+        m_uses.insert(QDir(canonicalRoot()).relativeFilePath(abs), {cacheKey, tier, QDateTime::currentMSecsSinceEpoch()});
+        if (std::exchange(m_usesWriteQueued, true))
+            return abs;
+    }
+    if (m_scheduleUseWrite)
+        m_scheduleUseWrite();
     return abs;
+}
+
+void CacheManager::writeUses(int waitMs) {
+    QHash<QString, Use> uses;
+    {
+        QMutexLocker lock(&m_usesMutex);
+        m_usesWriteQueued = false; // one noted from here on asks for a write of its own
+        uses = m_uses;
+    }
+    if (uses.isEmpty() || !m_useWriterMutex.tryLock(waitMs))
+        return;
+    const auto unlock = qScopeGuard([this] { m_useWriterMutex.unlock(); });
+    // Kept open: opening one checks the schema, which costs more than the writes.
+    if (!m_useWriter)
+        m_useWriter = std::make_unique<CatalogDb>(m_db->dbPath());
+    if (!m_useWriter->open())
+        return;
+    for (auto it = uses.cbegin(); it != uses.cend(); ++it) {
+        if (!m_useWriter->touchCacheEntry(it->key, it->tier, it->epochMs, waitMs))
+            return; // still locked: so would the others be
+        QMutexLocker lock(&m_usesMutex);
+        if (const auto now = m_uses.constFind(it.key()); now != m_uses.cend() && now->epochMs == it->epochMs)
+            m_uses.erase(now);
+    }
 }
 
 QString CacheManager::storeBytes(const QString &cacheKey, CacheTier tier,
@@ -173,8 +220,17 @@ int CacheManager::enforceOriginalsBudget(const QString &excludeKey,
     if (!m_db)
         return 0;
     const qint64 budget = m_originalsBudgetBytes.load(std::memory_order_relaxed);
+    // Also those an earlier write gave up on: nothing else would try them again.
+    writeUses(kEvictUseWaitMs);
+    QSet<QString> kept = keep;
+    {
+        // The catalog doesn't know yet that these were just used.
+        QMutexLocker lock(&m_usesMutex);
+        for (auto it = m_uses.cbegin(); it != m_uses.cend(); ++it)
+            kept.insert(it.key());
+    }
     const QStringList victims = m_db->evictTiersOverBudget(
-        {CacheTier::Display, CacheTier::Original, CacheTier::Video}, budget, excludeKey, excludeTier, keep);
+        {CacheTier::Display, CacheTier::Original, CacheTier::Video}, budget, excludeKey, excludeTier, kept);
     for (const QString &rel : victims) {
         const QString abs = resolveContainedPath(rel);
         if (!abs.isEmpty())
@@ -210,8 +266,7 @@ bool CacheManager::discardPreviewSource(const QString &cacheKey) {
     const QString path = QDir(m_cacheRoot).filePath(rel);
     // Never remove a path injected into cache_entries outside this working tier.
     const QString canonical = QFileInfo(path).canonicalFilePath();
-    const QString root = QDir(m_cacheRoot).canonicalPath();
-    if ((!canonical.isEmpty() && !canonical.startsWith(root + QLatin1Char('/')))
+    if ((!canonical.isEmpty() && !canonical.startsWith(canonicalRoot() + QLatin1Char('/')))
         || !m_db->removeCacheEntry(cacheKey, CacheTier::PreviewSource, rel))
         return false;
     return !QFileInfo::exists(path) || QFile::remove(path);

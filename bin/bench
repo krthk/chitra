@@ -15,7 +15,7 @@ difference. See docs/benchmarking.md.
 Parts (one CI job each, so each fits a hosted runner's time budget):
   runtime  warm-up starts, alternating cold-start pairs and alternating full
            scenario rounds without idle windows: timings, RSS, work counters,
-           startup modules
+           startup modules; then report-only details of the head
   static   binary size and callgrind instruction counts of hot paths for both
            builds, then one full run of the head with its idle windows
 
@@ -215,6 +215,32 @@ def run_runtime(sides: dict[str, Side], args, samples: dict, modules: dict) -> N
             f"steady RSS {benchlib._get(doc, 'memory_mb', 'steady', 'VmRSS')} MB")
 
 
+def run_details(head: Side, platform_name: str, samples: dict, notes: list[str]) -> dict:
+    """Report-only measurements of the head, in runs of their own so they can't disturb the
+    compared ones. A failure here is a note, never a failed bench."""
+    details: dict = {}
+    try:
+        log("head: details (objects by class, search, thumbnail arrival, viewer cache) ...")
+        doc = head.run(platform_name, "details", 0, 300, keep=False)
+        details = benchlib.details_report(doc)
+        if doc.get("error"):
+            notes.append(f"details: {doc['error']}")
+        for metric, value in benchlib.details_metrics(doc).items():
+            add_sample(samples, metric, "head", value)
+        # Qt keeps compiled QML on disk; the first start after an install has none.
+        starts: dict[str, list] = {"cold": [], "warm": []}
+        for _ in range(3):
+            for cache in list((head.run_dir / "xdg-cache").rglob("qmlcache")):
+                shutil.rmtree(cache)
+            for state, values in starts.items():
+                values.append(head.run(platform_name, "startup", 0, 120, keep=False))
+        files = sum(1 for cache in (head.run_dir / "xdg-cache").rglob("qmlcache") for p in cache.iterdir())
+        details["qml_disk_cache"] = benchlib.qml_cache_report(starts["cold"], starts["warm"], files)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        notes.append(f"details: not measured: {e}")
+    return details
+
+
 def two_cpus() -> None:
     """Pin the callgrind run to two CPUs, like a CI runner. Thread-pool sizes follow the
     CPU count, so this keeps instruction counts the same on every machine, and valgrind
@@ -348,6 +374,7 @@ def main() -> int:
     samples: dict = {}
     modules: dict = {}
     notes: list[str] = []
+    details: dict = {}
     tmp_root = Path(tempfile.mkdtemp(prefix="chitra-bench-"))
     for side in sides.values():
         side.crash_dir = args.out.parent / "crashes" if args.out else None
@@ -362,6 +389,7 @@ def main() -> int:
             return 0
         if "runtime" in parts:
             run_runtime(sides, args, samples, modules)
+            details = run_details(sides["head"], args.platform, samples, notes)
         if "static" in parts:
             run_static(sides, args, samples, notes)
     finally:
@@ -400,6 +428,7 @@ def main() -> int:
         "startup_modules": modules,
         "sanity_failures": sanity,
         "notes": notes,
+        "details": details,
         "runs": {name: [{k: v for k, v in d.items() if k != "startup_modules"} for d in s.docs]
                  for name, s in sides.items()},
     }

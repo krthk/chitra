@@ -73,6 +73,7 @@
 #include "catalogdb.h"
 #include "dragout.h"
 #include "gridlayout.h"
+#include "settingsstore.h"
 #include "handout.h"
 #include "cli.h"
 #include "catalogquery.h"
@@ -5400,9 +5401,10 @@ private slots:
 
     void infoPanelTapTogglesHoldPeeksAndRemembersTheDrawer() {
         QTemporaryDir dir;
-        const QString settings = dir.filePath("settings.ini");
+        QThreadPool pool;
         {
-            chitra::InfoPanel info(nullptr, nullptr, settings);
+            chitra::SettingsStore settings(dir.filePath("settings.ini"), &pool);
+            chitra::InfoPanel info(nullptr, nullptr, &settings);
             QVERIFY(!info.isOpen());
             info.setPeekHoldMs(60 * 60 * 1000); // every release is a tap
             info.keyPressed();
@@ -5426,8 +5428,73 @@ private slots:
             info.keyReleased();     // a stray release (no press seen) changes nothing
             QVERIFY(info.isOpen());
         }
-        chitra::InfoPanel again(nullptr, nullptr, settings);
+        chitra::SettingsStore settings(dir.filePath("settings.ini"), &pool);
+        chitra::InfoPanel again(nullptr, nullptr, &settings);
         QVERIFY(again.isOpen()); // remembered across launches
+    }
+
+    // #514: a choice in the UI shows at once and is saved on the I/O pool, never on the GUI
+    // thread; one made just before quitting is saved too. Keys other code keeps stay.
+    void appStateIsSavedOffTheGuiThread() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString path = QDir(opts.dataDir).filePath("settings.ini");
+        // A file an earlier version left.
+        QVERIFY(write(path, "[albums]\nsort_order=name_asc\n\n[index]\nsettled=abc\n\n[ui]\nheatmap_pinned=false\n"
+                            "timeline_style=heatmap\ndays_tile_zoom=1.25\n"));
+        QThreadPool *pool = nullptr;
+        opts.onIoPool = [&](QThreadPool *p) { pool = p; };
+        {
+            chitra::Backend backend(opts, new FakeFilePicker);
+            QCOMPARE(backend.albumSortOrder(), QString("name_asc"));
+            QCOMPARE(backend.timelineStyle(), QString("heatmap"));
+            QCOMPARE(backend.heatmapPinned(), false);
+            QCOMPARE(backend.daysTileZoom(), 1.25);
+
+            QVERIFY(pool->waitForDone(10000));
+            QSemaphore started, release;
+            const auto unpark = qScopeGuard([&] {
+                release.release(64);
+                pool->waitForDone(10000); // they use the semaphores
+            });
+            const int workers = pool->maxThreadCount();
+            for (int i = 0; i < workers; ++i)
+                pool->start([&] { started.release(); release.tryAcquire(1, 20000); });
+            QVERIFY(started.tryAcquire(workers, 10000));
+
+            const QByteArray before = readFile(path);
+            backend.setAlbumSortOrder("recent");
+            backend.setTimelineStyle("fisheye");
+            backend.setHeatmapPinned(true);
+            backend.setSyncPaused(true);
+            backend.setDaysTileZoom(1.5);
+            backend.info()->toggle();
+            QCOMPARE(backend.albumSortOrder(), QString("recent"));
+            QCOMPARE(backend.timelineStyle(), QString("fisheye"));
+            QTest::qWait(500); // past the save delay: with the pool busy, only this thread could write
+            QCOMPARE(readFile(path), before);
+
+            release.release(workers);
+            const auto saved = [&path](const char *key) {
+                return QSettings(path, QSettings::IniFormat).value(QLatin1String(key)).toString();
+            };
+            QTRY_COMPARE(saved("ui/timeline_style"), QString("fisheye"));
+            QCOMPARE(saved("albums/sort_order"), QString("recent"));
+            QCOMPARE(saved("ui/heatmap_pinned"), QString("true"));
+            QCOMPARE(saved("icloud/sync_paused"), QString("true"));
+            QCOMPARE(saved("ui/days_tile_zoom"), QString("1.5"));
+            QCOMPARE(saved("ui/info_panel_open"), QString("true"));
+            QCOMPARE(saved("index/settled"), QString("abc"));
+
+            backend.setTimelineStyle("heatmap"); // and quit
+        }
+        chitra::Backend again(opts, new FakeFilePicker);
+        QCOMPARE(again.timelineStyle(), QString("heatmap"));
+        QCOMPARE(again.albumSortOrder(), QString("recent"));
+        QVERIFY(again.syncPaused());
+        QVERIFY(again.info()->isOpen());
+        QCOMPARE(again.daysTileZoom(), 1.5);
     }
 
     // #455: a photo opened from the grid shows the wall clock where it was taken, the same as
@@ -11638,7 +11705,7 @@ private slots:
             QVERIFY(backend.syncPaused());
             QCOMPARE(changed.count(), 1);
             QTRY_COMPARE(commands("sync_stop").size(), 1);
-            QCOMPARE(QSettings(settingsPath, QSettings::IniFormat).value("icloud/sync_paused").toBool(), true);
+            QTRY_COMPARE(QSettings(settingsPath, QSettings::IniFormat).value("icloud/sync_paused").toBool(), true);
         }
 
         // Paused across a restart: nothing asks the sidecar for a catalog sync.
@@ -11654,7 +11721,7 @@ private slots:
             QVERIFY(!backend.syncPaused());
             QTRY_COMPARE(commands("sync_start").size(), 1);
             QCOMPARE(commands("sync_start").first().value("mode").toString(), QString("incremental"));
-            QCOMPARE(QSettings(settingsPath, QSettings::IniFormat).value("icloud/sync_paused").toBool(), false);
+            QTRY_COMPARE(QSettings(settingsPath, QSettings::IniFormat).value("icloud/sync_paused").toBool(), false);
         }
     }
 
@@ -12288,6 +12355,200 @@ private slots:
         for (auto &t : readers)
             QVERIFY(t->wait(120000));
         QCOMPARE(delivered.load(), 4 * 5);
+    }
+
+    // #522: images are looked up through kept statements on a connection of their own. Several
+    // threads use it at once (Qt's reader, the decoders), here with chitra-sync's and the
+    // app's own writes going on and responses deleted while results are posted. Every image that
+    // arrives is the one asked for, and an image never waits for the app's shared connection.
+    void imageLookupsRunBesideCatalogWrites() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        constexpr int kPhotos = 24;
+        const auto colorOf = [](int n) { return qRgb(10 * n, 255 - 10 * n, n % 2 ? 200 : 40); };
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            chitra::CacheManager cache(&db, opts.cacheDir);
+            QVector<chitra::LightAsset> assets;
+            for (int n = 0; n < kPhotos; ++n) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QStringLiteral("p%1").arg(n);
+                a.filename = a.assetId + ".PNG";
+                a.thumbChecksum = QStringLiteral("t%1").arg(n);
+                a.localDay = 20260301;
+                a.captureEpochMs = 1772366400000LL + n;
+                assets.push_back(a);
+                QImage img(16, 16, QImage::Format_RGB32);
+                img.fill(colorOf(n));
+                QByteArray png;
+                QBuffer buffer(&png);
+                QVERIFY(buffer.open(QIODevice::WriteOnly) && img.save(&buffer, "PNG"));
+                QVERIFY(!cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", png).isEmpty());
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+        }
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.totalCount(), kPhotos);
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+
+        std::atomic<bool> stop{false};
+        std::atomic<int> writes{0}, wrong{0}, delivered{0};
+        const auto writer = [&](chitra::CatalogDb *db) {
+            for (int i = 0; !stop.load(); ++i) {
+                if (db->recordCacheEntry(QStringLiteral("w%1").arg(i % 50), chitra::CacheTier::Preview, "previews/w.jpg", i, i))
+                    ++writes;
+                QThread::usleep(200);
+            }
+        };
+        chitra::CatalogDb sync(dbPath);
+        QVERIFY(sync.open());
+        std::vector<std::unique_ptr<QThread>> writers, readers;
+        for (chitra::CatalogDb *db : {&sync, backend.database()})
+            writers.emplace_back(QThread::create(writer, db));
+        for (int seed = 0; seed < 4; ++seed) {
+            readers.emplace_back(QThread::create([&, seed] {
+                for (int i = 0; i < 100; ++i) {
+                    const auto request = [&](int n, int size) {
+                        return std::unique_ptr<QQuickImageResponse>(provider->requestImageResponse(
+                            QStringLiteral("thumb/icloud%7Cp%1").arg(n), QSize(size, 100 + seed)));
+                    };
+                    // A size of its own each time, so none comes from memory. These are deleted 0 to
+                    // 150 us later, about when a decoder is done and posts its result.
+                    for (int k = 0; k < 40; ++k) {
+                        const auto gone = request(k % kPhotos, 1000 + 40 * i + k);
+                        QElapsedTimer t;
+                        t.start();
+                        while (t.nsecsElapsed() < (i * 40 + k) * 7919 % 150000) { }
+                    }
+                    const int n = (i * 7 + seed * 5) % kPhotos;
+                    const auto resp = request(n, 100 + i);
+                    QSignalSpy done(resp.get(), &QQuickImageResponse::finished);
+                    const QDeadlineTimer deadline(10000);
+                    while (done.isEmpty() && !deadline.hasExpired())
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+                    const std::unique_ptr<QQuickTextureFactory> pixels(done.isEmpty() ? nullptr : resp->textureFactory());
+                    ++delivered;
+                    if (!pixels || pixels->image().pixel(8, 8) != colorOf(n))
+                        ++wrong;
+                }
+            }));
+        }
+        for (auto &t : writers)
+            t->start();
+        for (auto &t : readers)
+            t->start();
+        for (auto &t : readers)
+            QVERIFY(t->wait(120000));
+        stop = true;
+        for (auto &t : writers)
+            QVERIFY(t->wait(20000));
+        QCOMPARE(delivered.load(), 400);
+        QCOMPARE(wrong.load(), 0);
+        QVERIFY(writes.load() > 0);
+
+        // The app's connection is held by a write that waits for chitra-sync's lock.
+        QCOMPARE(sqlite3_exec(sync.handle(), "BEGIN IMMEDIATE;", nullptr, nullptr, nullptr), SQLITE_OK);
+        QSemaphore writing;
+        sqlite3 *shared = backend.database()->handle();
+        sqlite3_trace_v2(shared, SQLITE_TRACE_STMT, [](unsigned, void *ctx, void *stmt, void *) {
+            if (strstr(sqlite3_sql(static_cast<sqlite3_stmt *>(stmt)), "INSERT INTO sources"))
+                static_cast<QSemaphore *>(ctx)->release();
+            return 0;
+        }, &writing);
+        std::atomic<bool> written{false};
+        std::unique_ptr<QThread> blocked(QThread::create([&] {
+            written = backend.database()->upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+        }));
+        blocked->start();
+        QVERIFY(writing.tryAcquire(1, 10000));
+        std::unique_ptr<QQuickImageResponse> resp(provider->requestImageResponse("thumb/icloud%7Cp3", QSize(90, 90)));
+        QCOMPARE(sqlite3_exec(sync.handle(), "COMMIT;", nullptr, nullptr, nullptr), SQLITE_OK);
+        QVERIFY(blocked->wait(10000));
+        sqlite3_trace_v2(shared, 0, nullptr, nullptr);
+        QVERIFY(written.load()); // had the image waited for it, it would have given up by the COMMIT
+    }
+
+    // A tile's URL names the thumbnail by its whole checksum, so one on disk is drawn after one
+    // catalog read. One that isn't there is still asked for, under the photo it belongs to.
+    void tileUrlsFindTheCachedThumbnailByItself() {
+        QTemporaryDir dir;
+        const QString checksum = "AbCdEf+/0123456789==and-more";
+        QVERIFY(writeTestImage(dir.filePath("t.png"), QColor("#20a050")));
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+        QVector<chitra::LightAsset> assets(2);
+        for (int i = 0; i < 2; ++i) {
+            assets[i].sourceId = "icloud";
+            assets[i].assetId = QStringLiteral("p%1").arg(i);
+            assets[i].filename = "p.jpg";
+            assets[i].thumbChecksum = checksum + QString::number(i);
+            assets[i].localDay = 20260301;
+            assets[i].captureEpochMs = 1772366400000LL - i;
+        }
+        QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+        chitra::CacheManager cache(&db, dir.filePath("cache"));
+        QVERIFY(!cache.storeBytes(checksum + "0", chitra::CacheTier::Thumb, "png", readFile(dir.filePath("t.png"))).isEmpty());
+        chitra::PhotoRowModel model;
+        model.setAssets(assets);
+        const auto id = [&](int i) {
+            return QUrl(model.assetAt(i).value("thumbUrl").toString()).toString(QUrl::RemoveScheme | QUrl::RemoveAuthority).mid(1);
+        };
+
+        QStringList fetched;
+        chitra::ThumbImageProvider provider(&db, &cache, [&](const QString &source, const QString &asset, chitra::CacheTier, bool) {
+            fetched << source + "|" + asset;
+        }, {});
+        static std::atomic<int> assetReads;
+        assetReads = 0;
+        const auto trace = [](sqlite3 *conn, const char **, const void *) {
+            sqlite3_trace_v2(conn, SQLITE_TRACE_STMT, [](unsigned, void *, void *stmt, void *) {
+                assetReads += strstr(sqlite3_sql(static_cast<sqlite3_stmt *>(stmt)), "FROM assets") != nullptr;
+                return 0;
+            }, nullptr);
+            return SQLITE_OK;
+        };
+        // Also counts on the provider's own connection, which its first request opens.
+        const auto hook = reinterpret_cast<void (*)()>(+trace);
+        QCOMPARE(sqlite3_auto_extension(hook), SQLITE_OK);
+        const auto unhook = qScopeGuard([&] { sqlite3_cancel_auto_extension(hook); });
+        const auto cached = requestImage(&provider, id(0), QSize(32, 24));
+        QCOMPARE(assetReads.load(), 0);
+        QVERIFY(cached->errorString().isEmpty());
+        const std::unique_ptr<QQuickTextureFactory> pixels(cached->textureFactory());
+        QCOMPARE(pixels->image().pixelColor(5, 5), QColor("#20a050"));
+        QCOMPARE(fetched, QStringList());
+        const std::unique_ptr<QQuickImageResponse> missing(provider.requestImageResponse(id(1), QSize(32, 24)));
+        QCOMPARE(fetched, QStringList{"icloud|p1"});
+        QCOMPARE(assetReads.load(), 1);
+    }
+
+    // The cache folder may be a link (a cache on another disk). Files are found through it, and
+    // rows that point outside it, by path or by link, are not.
+    void cacheRootMayBeALink() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("disk/cache")));
+        QVERIFY(QFile::link(dir.filePath("disk/cache"), dir.filePath("cache")));
+        QVERIFY(write(dir.filePath("disk/outside.jpg"), "x"));
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        const chitra::CacheManager cache(&db, dir.filePath("cache"));
+        QVERIFY(!chitra::CacheManager(&db, dir.filePath("cache")).storeBytes("in", chitra::CacheTier::Thumb, "jpg", "x").isEmpty());
+        QVERIFY(QFile::link(dir.filePath("disk/outside.jpg"), dir.filePath("cache/link.jpg")));
+        QVERIFY(db.recordCacheEntry("out", chitra::CacheTier::Thumb, "../outside.jpg", 1, 1));
+        QVERIFY(db.recordCacheEntry("link", chitra::CacheTier::Thumb, "link.jpg", 1, 1));
+        const QString found = cache.lookupPath("in", chitra::CacheTier::Thumb);
+        QVERIFY2(found.startsWith(QDir(dir.filePath("disk/cache")).canonicalPath() + "/thumbs/"), qPrintable(found));
+        QCOMPARE(readFile(found), QByteArray("x"));
+        QCOMPARE(cache.lookupPath("out", chitra::CacheTier::Thumb), QString());
+        QCOMPARE(cache.lookupPath("link", chitra::CacheTier::Thumb), QString());
+        QCOMPARE(chitra::CacheManager::findPath(db, dir.filePath("cache"), "in", chitra::CacheTier::Thumb), found);
     }
 
     // #115: the same race for map tiles. Many responses wait for one tile. Once the first
@@ -14678,6 +14939,137 @@ private slots:
         QCOMPARE(backend.cacheManager()->enforceOriginalsBudget(), 1);
         QVERIFY(!QFile::exists(opts.cacheDir + "/display/d1.jpg"));
         QVERIFY(QFile::exists(opts.cacheDir + "/thumbs/t1.jpg"));
+    }
+
+    // #522: copying a photo or opening a video while chitra-sync holds the write lock never
+    // writes on the GUI thread. The use is still recorded, once the lock is free, and
+    // eviction spares the file until then.
+    void cachedFilesInUseAreRecordedOffTheGuiThread() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            // "other" isn't beside the video: the viewer reads its neighbours ahead, which is a use.
+            for (const QString &id : {QString("photo"), QString("video"), QString("shown"), QString("other")}) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = id;
+                a.filename = id;
+                a.flags = id == "video" ? chitra::FlagVideo : chitra::FlagNone;
+                a.captureEpochMs = 1760000010000LL - assets.size();
+                a.localDay = 20251009;
+                assets.push_back(a);
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+            QVERIFY(writeTestImage(dir.filePath("photo.png"), QColor("#a05020"), 64, 48));
+            chitra::CacheManager cache(&db, opts.cacheDir);
+            const QByteArray png = readFile(dir.filePath("photo.png"));
+            QVERIFY(!cache.storeBytes("icloud|photo", chitra::CacheTier::Display, "png", png).isEmpty());
+            QVERIFY(!cache.storeBytes("icloud|other", chitra::CacheTier::Display, "png", png).isEmpty());
+            QVERIFY(!cache.storeBytes("icloud|shown", chitra::CacheTier::Display, "png", png).isEmpty());
+            QVERIFY(!cache.storeBytes("icloud|video", chitra::CacheTier::Video, "mp4", "clip").isEmpty());
+        }
+        QVERIFY(execSql(dbPath, "UPDATE cache_entries SET last_access_epoch_ms = CASE cache_key WHEN 'icloud|other' THEN 2 ELSE 1 END;"));
+        const auto lastUse = [&dbPath](const QByteArray &key) {
+            qint64 ms = -1;
+            sqlite3 *db = nullptr;
+            sqlite3_open(dbPath.toUtf8().constData(), &db);
+            const QByteArray sql = "SELECT last_access_epoch_ms FROM cache_entries WHERE cache_key = 'icloud|" + key + "';";
+            sqlite3_exec(db, sql.constData(), [](void *out, int, char **v, char **) {
+                *static_cast<qint64 *>(out) = QByteArray(v[0]).toLongLong();
+                return 0;
+            }, &ms, nullptr);
+            sqlite3_close(db);
+            return ms;
+        };
+
+        QThreadPool *pool = nullptr;
+        opts.onIoPool = [&](QThreadPool *p) { pool = p; };
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.totalCount(), 4);
+        QVERIFY(pool->waitForDone(10000));
+
+        // Every statement this thread runs on the backend's connection that isn't a read, and
+        // from any thread those that record a use: the image loader's reads would wait for them.
+        struct Writes {
+            QThread *gui = QThread::currentThread();
+            QStringList sql;
+            std::atomic<int> uses{0};
+        } writes;
+        sqlite3 *shared = backend.database()->handle();
+        sqlite3_trace_v2(shared, SQLITE_TRACE_STMT, [](unsigned, void *ctx, void *stmt, void *) {
+            auto *w = static_cast<Writes *>(ctx);
+            w->uses += strstr(sqlite3_sql(static_cast<sqlite3_stmt *>(stmt)), "SET last_access_epoch_ms") != nullptr;
+            if (QThread::currentThread() == w->gui && !sqlite3_stmt_readonly(static_cast<sqlite3_stmt *>(stmt)))
+                w->sql << QString::fromUtf8(sqlite3_sql(static_cast<sqlite3_stmt *>(stmt)));
+            return 0;
+        }, &writes);
+        const auto untrace = qScopeGuard([&] { sqlite3_trace_v2(shared, 0, nullptr, nullptr); });
+
+        sqlite3 *sync = nullptr;
+        QCOMPARE(sqlite3_open(dbPath.toUtf8().constData(), &sync), SQLITE_OK);
+        const auto closeSync = qScopeGuard([&] { sqlite3_close(sync); });
+        QCOMPARE(sqlite3_exec(sync, "BEGIN IMMEDIATE; UPDATE assets SET added_epoch_ms = 1;", nullptr, nullptr, nullptr),
+                 SQLITE_OK);
+
+        backend.copyAssetToClipboard(0);
+        backend.openViewer(1);
+        QCOMPARE(readFile(QUrl(backend.viewerMediaUrl()).toLocalFile()), QByteArray("clip"));
+        QTRY_COMPARE(backend.noticeMessage(), QString("Copied photo to clipboard")); // the right file, decoded
+        const std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+        const auto shown = requestImage(provider.get(), "display/icloud%7Cshown?r=0", QSize(64, 48));
+        QVERIFY(shown->errorString().isEmpty());
+        QCOMPARE(writes.sql, QStringList());
+        QCOMPARE(lastUse("photo"), 1);
+        QCOMPARE(lastUse("video"), 1);
+        QCOMPARE(lastUse("shown"), 1);
+
+        QCOMPARE(sqlite3_exec(sync, "COMMIT;", nullptr, nullptr, nullptr), SQLITE_OK);
+        QTRY_VERIFY(lastUse("photo") > 2);
+        QTRY_VERIFY(lastUse("video") > 2);
+        QTRY_VERIFY(lastUse("shown") > 2);
+        QCOMPARE(lastUse("other"), 2);
+        QCOMPARE(writes.uses.load(), 0);
+
+        // A use whose write gave up is written by the next eviction, before it chooses: the
+        // catalog has the photo as the oldest. From then on it goes like any other.
+        QTRY_VERIFY(!backend.viewerReadAheadPending());
+        QVERIFY(pool->waitForDone(10000));
+        QVERIFY(execSql(dbPath, "UPDATE cache_entries SET last_access_epoch_ms = 1 WHERE cache_key = 'icloud|photo';"));
+        chitra::CacheManager *cache = backend.cacheManager();
+        cache->setUseWriteScheduler({}); // so that nothing else writes it
+        const QString photo = cache->lookupPath("icloud|photo", chitra::CacheTier::Display);
+        cache->setOriginalsBudgetBytes(QFileInfo(photo).size());
+        QCOMPARE(cache->enforceOriginalsBudget(), 3);
+        QVERIFY(QFile::exists(photo));
+        QVERIFY(lastUse("photo") > 2);
+        cache->setOriginalsBudgetBytes(0);
+        QCOMPARE(cache->enforceOriginalsBudget(), 1);
+        QVERIFY(!QFile::exists(photo));
+    }
+
+    // Uses of one file can reach the catalog out of order; the latest one counts.
+    void lastUseOfACachedFileNeverGoesBack() {
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, dir.filePath("cache"));
+        const QString first = cache.storeBytes("first", chitra::CacheTier::Display, "jpg", QByteArray(100, 'a'));
+        const QString second = cache.storeBytes("second", chitra::CacheTier::Display, "jpg", QByteArray(100, 'b'));
+        const qint64 later = QDateTime::currentMSecsSinceEpoch() + 60'000;
+        QVERIFY(db.touchCacheEntry("first", chitra::CacheTier::Display, later + 2, 0));
+        QVERIFY(db.touchCacheEntry("second", chitra::CacheTier::Display, later + 1, 0));
+        QVERIFY(db.touchCacheEntry("first", chitra::CacheTier::Display, later, 0)); // written late
+        cache.setOriginalsBudgetBytes(100);
+        QCOMPARE(cache.enforceOriginalsBudget(), 1);
+        QVERIFY(QFile::exists(first));
+        QVERIFY(!QFile::exists(second));
     }
 
     void albumsTreeFilteringAndSharedIsolation() {
@@ -17441,11 +17833,18 @@ private slots:
                 asset.filename = "cover.jpg";
                 asset.captureEpochMs = 1700000000000LL;
                 asset.localDay = 20231114;
-                QVERIFY(fixtures::seedAssets(db, sid, {asset}));
+                chitra::LightAsset cached = asset;
+                cached.assetId = sid + "-cached";
+                QVERIFY(fixtures::seedAssets(db, sid, {asset, cached}));
                 const QString kind = sid == "icloud" ? "album" : "shared";
                 QVERIFY(db.upsertAlbum({sid, "album-1", "", kind, "Trip", "", 0, true, asset.assetId, 1}));
                 // Same cover in two albums should be requested only once.
                 QVERIFY(db.upsertAlbum({sid, "album-2", "", kind, "Other Trip", "", 1, true, asset.assetId, 1}));
+                // A cover that is cached, and one the catalog doesn't have, aren't requested.
+                chitra::CacheManager cache(&db, opts.cacheDir);
+                QVERIFY(!cache.storeBytes(cached.compositeKey(), chitra::CacheTier::Thumb, "jpg", "thumb").isEmpty());
+                QVERIFY(db.upsertAlbum({sid, "album-3", "", kind, "Cached", "", 2, true, cached.assetId, 1}));
+                QVERIFY(db.upsertAlbum({sid, "album-4", "", kind, "Unknown", "", 3, true, "gone", 1}));
             }
         }
         const QString logPath = dir.filePath("requests.jsonl");
@@ -17468,6 +17867,20 @@ private slots:
         opts.syncExecutable = mock;
         opts.autoStartICloud = true;
         chitra::Backend backend(opts, new FakeFilePicker);
+        // Which threads look photos up in the catalog.
+        struct Lookups {
+            QThread *gui = QThread::currentThread();
+            std::atomic<int> onGui{0}, onPool{0};
+        } lookups;
+        sqlite3 *shared = backend.database()->handle();
+        sqlite3_trace_v2(shared, SQLITE_TRACE_STMT, [](unsigned, void *ctx, void *stmt, void *) {
+            auto *l = static_cast<Lookups *>(ctx);
+            const char *sql = sqlite3_sql(static_cast<sqlite3_stmt *>(stmt));
+            if (strstr(sql, "a.asset_id = ?2") || strstr(sql, "SELECT rel_path FROM cache_entries"))
+                ++(QThread::currentThread() == l->gui ? l->onGui : l->onPool);
+            return 0;
+        }, &lookups);
+        const auto untrace = qScopeGuard([&] { sqlite3_trace_v2(shared, 0, nullptr, nullptr); });
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
         auto requested = [&] {
             QStringList ids;
@@ -17485,6 +17898,128 @@ private slots:
             return ids;
         };
         QTRY_COMPARE(requested(), QStringList({"icloud-cover", "icloud_shared-cover"}));
+        QCOMPARE(lookups.onGui.load(), 0);
+        QCOMPARE(lookups.onPool.load(), 10); // per source: three photos, and files for the two it has
+    }
+
+    // A lookup of missing thumbnails still under way when it is no longer wanted asks the sidecar
+    // for nothing: the map moved on, the album list was replaced, or the session ended.
+    void outdatedThumbnailLookupsAskForNothing() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QDir().mkpath(opts.dataDir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            for (const QString id : {"cover", "cover2", "a", "b1", "b2", "c", "drawer", "signedout", "mark1", "mark2", "mark3"}) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = id;
+                a.filename = id + ".jpg";
+                a.captureEpochMs = 1700000000000LL - assets.size();
+                a.localDay = 20231114;
+                assets.push_back(a);
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+            QVERIFY(db.upsertAlbum({"icloud", "album", "", "album", "Before", "", 0, true, "cover", 1}));
+        }
+        const QString logPath = dir.filePath("requests.jsonl");
+        opts.syncExecutable = dir.filePath("mock-sync");
+        QVERIFY(write(opts.syncExecutable, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "log = Path(args[args.index('--db') + 1]).parent.parent / 'requests.jsonl'\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if msg.get('cmd') == 'auth_resume':\n"
+            "        print(json.dumps({'event':'auth_state','state':'needs_login'}), flush=True)\n"
+            "    elif msg.get('cmd') == 'fetch_assets':\n"
+            "        with log.open('a') as f: f.write(json.dumps(msg) + '\\n')\n"
+            "    elif msg.get('cmd') == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(opts.syncExecutable, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.autoStartICloud = true;
+        QThreadPool *pool = nullptr;
+        opts.onIoPool = [&](QThreadPool *p) { pool = p; };
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.authState(), QString("needs_login"));
+        QTRY_COMPARE(backend.userAlbums().size(), 1);
+        const auto asked = [&] {
+            QStringList ids;
+            for (const QByteArray &line : readFile(logPath).split('\n')) {
+                const QJsonObject msg = QJsonDocument::fromJson(line).object();
+                if (msg.value("tier").toString() != "thumb") // previews are prepared meanwhile
+                    continue;
+                for (const auto &id : msg.value("asset_ids").toArray())
+                    ids << id.toString();
+            }
+            return ids;
+        };
+        const auto session = [&](const QString &state) { emit backend.icloudSource()->authRequired(state, {}); };
+
+        // The album list is replaced while its covers wait for a thread: only the new list's
+        // cover is asked for.
+        QVERIFY(pool->waitForDone(10000));
+        QSemaphore busy;
+        for (int i = 0; i < 2; ++i)
+            pool->start([&busy] { busy.acquire(); });
+        auto freePool = qScopeGuard([&] { busy.release(2); });
+        session("authenticated");
+        QVERIFY(execSql(dbPath, "UPDATE albums SET title = 'After', cover_asset_id = 'cover2';"));
+        emit backend.icloudSource()->syncProgress("icloud", 0, 0, "indexing");
+        emit backend.icloudSource()->catalogChanged(false);
+        emit backend.icloudSource()->syncProgress("icloud", 0, 0, "idle");
+        QTRY_COMPARE(backend.userAlbums().first().toMap().value("title").toString(), QString("After"));
+        freePool.dismiss();
+        busy.release(2);
+        QVERIFY(pool->waitForDone(10000));
+        backend.requestMapThumbnails({"icloud|mark1"}); // asked for after what the covers' lookup posted
+        QTRY_COMPARE(asked(), QStringList({"cover2", "mark1"}));
+
+        // The map moves twice while its first lookup is held at its first read.
+        struct Held {
+            std::atomic<int> reads{0};
+            QSemaphore started, go;
+        } held;
+        sqlite3 *shared = backend.database()->handle();
+        sqlite3_trace_v2(shared, SQLITE_TRACE_STMT, [](unsigned, void *ctx, void *stmt, void *) {
+            auto *h = static_cast<Held *>(ctx);
+            if (strstr(sqlite3_sql(static_cast<sqlite3_stmt *>(stmt)), "a.asset_id = ?2") && ++h->reads == 1) {
+                h->started.release();
+                h->go.tryAcquire(1, 10000);
+            }
+            return 0;
+        }, &held);
+        backend.requestMapThumbnails({"icloud|a"});
+        QVERIFY(held.started.tryAcquire(1, 10000));
+        backend.requestMapThumbnails({"icloud|b1", "icloud|b2"});
+        backend.requestMapThumbnails({"icloud|drawer"}, true); // beside the markers: takes nothing's place
+        backend.requestMapThumbnails({"icloud|c"});
+        held.go.release();
+        QTRY_COMPARE(asked(), QStringList({"cover2", "mark1", "drawer", "c"}));
+        QCOMPARE(held.reads.load(), 3); // a, drawer and c: b1 and b2 weren't even looked up
+
+        // Signed out after the lookup, before its answer reaches this thread. That thread takes
+        // one lookup at a time, so the answer is posted once the next one reads.
+        backend.requestMapThumbnails({"icloud|signedout"}, true);
+        backend.requestMapThumbnails({"icloud|mark3"});
+        for (int i = 0; i < 1000 && held.reads.load() < 5; ++i)
+            QThread::msleep(10); // without running this thread's events
+        QCOMPARE(held.reads.load(), 5);
+        session("needs_login");
+        QCoreApplication::processEvents();
+        session("authenticated");
+        backend.requestMapThumbnails({"icloud|mark2"});
+        QTRY_VERIFY(asked().contains("mark2"));
+        QStringList map = asked();
+        map.removeAll("cover2"); // signing in again looks the cover up again, on the other pool
+        QCOMPARE(map, QStringList({"mark1", "drawer", "c", "mark2"}));
+        sqlite3_trace_v2(shared, 0, nullptr, nullptr);
     }
 
     void albumsSortingPersistenceAndFolderAggregation() {

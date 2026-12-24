@@ -10,6 +10,7 @@
 
 #include <functional>
 #include <memory>
+#include <mutex>
 
 #include "types.h"
 
@@ -102,7 +103,10 @@ private:
                                        const QString &assetId, const QString &query,
                                        const QSize &requestedSize);
 
-    QString resolveDiskPath(const LightAsset &asset, CacheTier tier) const;
+    QString resolveDiskPath(const LightAsset &asset, CacheTier tier);
+    // Where images are looked up: a read-only connection of their own, so they never wait for
+    // what the GUI thread or a write does on the shared one. That one if it can't be opened.
+    const CatalogDb *reader();
     void startPrefetchLocked();
     void runPrefetch();
     void readAhead(const DisplayPrefetch &item, const QSize &requested, quint64 gen);
@@ -110,6 +114,8 @@ private:
 
     CatalogDb *m_db = nullptr;
     CacheManager *m_cache = nullptr;
+    std::once_flag m_readerOnce; // opened by the first request, not at startup on the GUI thread
+    std::unique_ptr<CatalogDb> m_reader;
     FetchCallback m_fetchCb;
     CancelCallback m_cancelCb;
     QThreadPool m_pool;

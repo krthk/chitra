@@ -55,6 +55,7 @@
 
 namespace chitra {
 
+class SettingsStore;
 class SingleInstance;
 
 class Backend : public QObject, private QAccessible::ActivationObserver {
@@ -291,6 +292,7 @@ public:
     QObject *albumProposalObject() { return m_albumProposal.get(); }
     CatalogDb *database() { return &m_db; }
     CacheManager *cacheManager() { return &m_cache; }
+    ICloudSource *icloudSource() { return m_icloudSource.get(); }
 
     QString activeView() const { return m_activeView; }
     QString activeSourceId() const { return m_activeSourceId; }
@@ -470,7 +472,8 @@ public:
     void serve(SingleInstance *instance);
     // Shows the photo a "chitra:show/" URI names; other URIs are ignored.
     void openUris(const QStringList &uris);
-    Q_INVOKABLE void requestMapThumbnails(const QStringList &compositeKeys);
+    // The photos the map's markers show now, or those of its drawer.
+    Q_INVOKABLE void requestMapThumbnails(const QStringList &compositeKeys, bool drawer = false);
     Q_INVOKABLE void closeViewer();
     Q_INVOKABLE void stepViewer(int delta);
     // Whether the photos either side are still to be read ahead. The bench steps once they are.
@@ -683,6 +686,14 @@ private:
     // Sorts and nests m_albums (read by the loader) into the sidebar lists; no SQL.
     void rebuildAlbumsLists();
     void requestMissingAlbumCovers();
+    // Looks on `pool` for the thumbnails of these (source id, asset id) photos and asks the
+    // sidecar for those not cached. A change of `latest`, as by the next call with it, drops
+    // the lookup, and so does the end of the session.
+    void requestMissingThumbs(QThreadPool &pool, std::atomic<int> &latest, QList<QPair<QString, QString>> photos,
+                              bool highPriority);
+    std::atomic<int> m_coverLookup{0};
+    std::atomic<int> m_mapLookup{0};
+    std::atomic<int> m_mapDrawerLookup{0}; // open beside the markers, so neither replaces the other
     std::optional<LightAsset> currentViewerLightAsset() const;
     // Points the info panel at the viewer photo, the focused photo or the selection.
     void updateInfoSubject();
@@ -732,7 +743,7 @@ private:
     void attachSource(ICloudSource *source);
     ICloudSource *sourceForId(const QString &sourceId) const;
     QString resolveExportableFile(const LightAsset &asset) const;
-    QString resolveVideoFile(const LightAsset &asset) const;
+    QString resolveVideoFile(const LightAsset &asset);
     void prepareViewerMedia();
     void noteViewerPhoto(bool userStep = true);
     void readViewerNeighboursAhead();
@@ -1069,10 +1080,7 @@ private:
     QString m_gridGranularity = QStringLiteral("days");
     double m_daysTileZoom = 1.0;
     double m_allTileZoom = 1.0;
-    QTimer m_tileZoomSaveTimer;
-    bool m_tileZoomDirty = false;
-    bool m_tileZoomSaveInFlight = false;
-    void flushTileZoomAsync();
+    std::unique_ptr<SettingsStore> m_settings; // settings.ini
     QString m_timelineStyle = QStringLiteral("fisheye");
     bool m_heatmapPinned = true;
     QVariantList m_yearSummaries;

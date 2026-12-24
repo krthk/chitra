@@ -21,7 +21,6 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QScopedValueRollback>
-#include <QSettings>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QUrl>
@@ -44,6 +43,7 @@
 #include "handout.h"
 #include "portalfilepicker.h"
 #include "regiondecoder.h"
+#include "settingsstore.h"
 #include "singleinstance.h"
 
 namespace chitra {
@@ -158,7 +158,6 @@ Backend::~Backend() {
     m_previews.reset(); // joins preview reads/decodes before storage or the sidecar goes
     m_budgetTimer.stop();
     m_noticeTimer.stop();
-    m_tileZoomSaveTimer.stop();
     if (m_icloudSource) {
         // Stopping resets its capabilities; nothing here should react to that any more.
         disconnect(m_icloudSource.get(), nullptr, this, nullptr);
@@ -168,13 +167,7 @@ Backend::~Backend() {
     }
     m_ioPool.waitForDone();
     m_viewportPool.waitForDone();
-    if (m_tileZoomDirty) {
-        QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-        settings.setValue(QStringLiteral("ui/days_tile_zoom"), m_daysTileZoom);
-        settings.setValue(QStringLiteral("ui/all_tile_zoom"), m_allTileZoom);
-        settings.sync();
-        m_tileZoomDirty = false;
-    }
+    m_settings.reset(); // saves what is still unsaved
 }
 
 // Why a link request got none, as its JSON answer.
@@ -186,6 +179,7 @@ void Backend::initialize(bool autoStartICloud) {
     m_ioPool.setMaxThreadCount(2);
     if (m_opts.onIoPool)
         m_opts.onIoPool(&m_ioPool);
+    m_cache.setUseWriteScheduler([this] { m_ioPool.start([this] { m_cache.writeUses(); }); }); // ~Backend waits for it
     // Viewport lookups never queue behind exports or cache eviction on m_ioPool; the thread
     // starts on first use and exits when idle.
     m_viewportPool.setMaxThreadCount(1);
@@ -240,21 +234,18 @@ void Backend::initialize(bool autoStartICloud) {
         connect(&m_configDebounce, &QTimer::timeout, this, &Backend::reloadConfig);
         watchConfig();
     }
-    QSettings settings(iniPath, QSettings::IniFormat);
-    const QString savedStyle = settings.value(QStringLiteral("ui/timeline_style"), QStringLiteral("fisheye")).toString();
+    m_settings = std::make_unique<SettingsStore>(iniPath, &m_ioPool);
+    const QString savedStyle = m_settings->value(QStringLiteral("ui/timeline_style"), QStringLiteral("fisheye")).toString();
     m_timelineStyle = (savedStyle == QLatin1String("heatmap")) ? QStringLiteral("heatmap") : QStringLiteral("fisheye");
-    m_heatmapPinned = settings.value(QStringLiteral("ui/heatmap_pinned"), true).toBool();
-    m_daysTileZoom = grid::clampZoom(settings.value(QStringLiteral("ui/days_tile_zoom"), 1.0).toDouble());
-    m_allTileZoom = grid::clampZoom(settings.value(QStringLiteral("ui/all_tile_zoom"), 1.0).toDouble());
-    m_tileZoomSaveTimer.setSingleShot(true);
-    m_tileZoomSaveTimer.setInterval(250);
-    connect(&m_tileZoomSaveTimer, &QTimer::timeout, this, &Backend::flushTileZoomAsync);
-    m_syncPaused = settings.value(QStringLiteral("icloud/sync_paused"), false).toBool();
-    m_library = libraryFromKey(settings.value(QStringLiteral("ui/library")).toString());
+    m_heatmapPinned = m_settings->value(QStringLiteral("ui/heatmap_pinned"), true).toBool();
+    m_daysTileZoom = grid::clampZoom(m_settings->value(QStringLiteral("ui/days_tile_zoom"), 1.0).toDouble());
+    m_allTileZoom = grid::clampZoom(m_settings->value(QStringLiteral("ui/all_tile_zoom"), 1.0).toDouble());
+    m_syncPaused = m_settings->value(QStringLiteral("icloud/sync_paused"), false).toBool();
+    m_library = libraryFromKey(m_settings->value(QStringLiteral("ui/library")).toString());
     m_albumSortOrder = normalizeAlbumSortOrder(
-        settings.value(QStringLiteral("albums/sort_order"), QStringLiteral("recent")).toString());
+        m_settings->value(QStringLiteral("albums/sort_order"), QStringLiteral("recent")).toString());
     // Internal state: what the last thumbnail pass kept, for Diagnostics across restarts.
-    m_thumbKeptSinceDay = settings.value(QStringLiteral("cache/thumbnails_kept_since_day"), 0).toInt();
+    m_thumbKeptSinceDay = m_settings->value(QStringLiteral("cache/thumbnails_kept_since_day"), 0).toInt();
 
     connect(this, &Backend::focusChanged, this, &Backend::favoriteChanged);
     connect(this, &Backend::viewerChanged, this, &Backend::favoriteChanged);
@@ -310,8 +301,7 @@ void Backend::initialize(bool autoStartICloud) {
     connect(m_mapController.get(), &MapController::mapThumbnailsNeeded,
             this, &Backend::requestMapThumbnails);
 
-    m_info = std::make_unique<InfoPanel>(&m_db, &m_cache,
-                                         QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")));
+    m_info = std::make_unique<InfoPanel>(&m_db, &m_cache, m_settings.get());
     // The viewer header shows the place, so the subject follows a step at once (no frame with
     // stale text); selections can be large, so their summary is coalesced.
     connect(this, &Backend::viewerChanged, this, &Backend::updateInfoSubject);
@@ -1213,13 +1203,12 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
             appendDebugLog(QStringLiteral("Album list read failed: %1").arg(msg.error));
             return;
         }
-        const bool first = !m_albumsRead;
         m_albumsRead = true;
         m_albums = std::move(msg.albums);
+        ++m_coverLookup; // what is still being looked up is for the list before
         rebuildAlbumsLists();
-        // Signed in before the first list arrived: covers weren't checked then.
-        if (first)
-            requestMissingAlbumCovers();
+        // Also for the first list: when the session came before it, covers weren't checked then.
+        requestMissingAlbumCovers();
         return;
     }
     if (msg.generation != m_loadGeneration)
@@ -1487,9 +1476,7 @@ void Backend::setAlbumSortOrder(const QString &order) {
     if (m_albumSortOrder == normalized)
         return;
     m_albumSortOrder = normalized;
-    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    settings.setValue(QStringLiteral("albums/sort_order"), m_albumSortOrder);
-    settings.sync();
+    m_settings->setValue(QStringLiteral("albums/sort_order"), m_albumSortOrder);
     rebuildAlbumsLists();
     emit albumSortOrderChanged();
 }
@@ -1497,26 +1484,46 @@ void Backend::setAlbumSortOrder(const QString &order) {
 void Backend::requestMissingAlbumCovers() {
     if (!m_icloudSource || !m_icloudSource->isRunning() || m_authState != QLatin1String("authenticated"))
         return;
-    QStringList missing;
-    QSet<QString> seen;
+    QList<QPair<QString, QString>> covers;
     for (const AlbumInfo &a : std::as_const(m_albums)) {
         if (a.kind == QLatin1String("folder") || a.coverAssetId.isEmpty())
             continue;
         if (a.sourceId != QLatin1String("icloud") && a.sourceId != QLatin1String("icloud_shared"))
             continue;
-        if (seen.contains(a.coverAssetId))
-            continue;
-        const auto asset = m_db.getAsset(a.sourceId, a.coverAssetId);
-        if (!asset)
-            continue;
-        const QString thumbKey = asset->thumbChecksum.isEmpty() ? asset->compositeKey() : asset->thumbChecksum;
-        if (m_cache.lookupPath(thumbKey, CacheTier::Thumb, false).isEmpty()) {
-            seen.insert(a.coverAssetId);
-            missing.push_back(a.coverAssetId);
-        }
+        covers.push_back({a.sourceId, a.coverAssetId});
     }
-    if (!missing.isEmpty())
-        m_icloudSource->requestAssets(missing, CacheTier::Thumb, false);
+    requestMissingThumbs(m_ioPool, m_coverLookup, std::move(covers), false);
+}
+
+// Each photo costs a catalog query and a file check.
+void Backend::requestMissingThumbs(QThreadPool &pool, std::atomic<int> &latest,
+                                   QList<QPair<QString, QString>> photos, bool highPriority) {
+    const int lookup = ++latest;
+    if (photos.isEmpty())
+        return;
+    // ~Backend waits for both pools before anything used here goes, and drops what they posted.
+    pool.start([this, &latest, lookup, photos = std::move(photos), highPriority] {
+        QStringList missing;
+        for (const auto &[sourceId, assetId] : photos) {
+            if (m_stopping.load() || latest.load() != lookup)
+                return;
+            if (missing.contains(assetId))
+                continue;
+            const auto asset = m_db.getAsset(sourceId, assetId);
+            if (!asset)
+                continue;
+            if (m_cache.lookupPath(asset->thumbChecksum.isEmpty() ? asset->compositeKey() : asset->thumbChecksum,
+                                   CacheTier::Thumb, false).isEmpty())
+                missing.push_back(assetId);
+        }
+        if (!missing.isEmpty())
+            QMetaObject::invokeMethod(this, [this, &latest, lookup, missing, highPriority] {
+                // The session may have gone too while they were looked up.
+                if (latest.load() == lookup && m_icloudSource && m_icloudSource->isRunning()
+                    && m_authState == QLatin1String("authenticated"))
+                    m_icloudSource->requestAssets(missing, CacheTier::Thumb, highPriority);
+            }, Qt::QueuedConnection);
+    });
 }
 
 void Backend::rebuildAlbumsLists() {
@@ -1793,7 +1800,8 @@ QString viewerImageUrl(const LightAsset &a, const QString &tier) {
     const QString encodedKey = QString::fromUtf8(QUrl::toPercentEncoding(a.compositeKey()));
     const QString revPart = a.thumbChecksum.isEmpty()
         ? QStringLiteral("0")
-        : QString::fromUtf8(QUrl::toPercentEncoding(a.thumbChecksum.left(16)));
+        : QString::fromUtf8(QUrl::toPercentEncoding(tier == QLatin1String("thumb") ? a.thumbChecksum
+                                                                                   : a.thumbChecksum.left(16)));
     return QStringLiteral("image://chitra/%1/%2?r=%3").arg(tier, encodedKey, revPart);
 }
 } // namespace
@@ -2178,8 +2186,7 @@ void Backend::saveLibrary(Library library) {
     if (m_people)
         m_people->setLibrary(library, m_activeView == QLatin1String("people"));
     endRunningSearch();
-    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    settings.setValue(QStringLiteral("ui/library"), libraryKey(library));
+    m_settings->setValue(QStringLiteral("ui/library"), libraryKey(library));
     emit libraryChanged();
 }
 
@@ -2768,27 +2775,20 @@ void Backend::showViewerAssets(QVector<LightAsset> assets, int index, bool detac
     emit viewerChanged();
 }
 
-void Backend::requestMapThumbnails(const QStringList &compositeKeys) {
+void Backend::requestMapThumbnails(const QStringList &compositeKeys, bool drawer) {
     if (!m_icloudSource || !m_icloudSource->isRunning() || compositeKeys.isEmpty())
         return;
-    QStringList missing;
+    QList<QPair<QString, QString>> photos;
     for (const QString &key : compositeKeys) {
         const int sep = key.indexOf(QLatin1Char('|'));
         if (sep <= 0)
             continue;
         const QString sid = key.left(sep);
-        const QString aid = key.mid(sep + 1);
-        if (sid != QLatin1String("icloud") && sid != QLatin1String("icloud_shared"))
-            continue;
-        const auto asset = m_db.getAsset(sid, aid);
-        if (!asset)
-            continue;
-        const QString thumbKey = asset->thumbChecksum.isEmpty() ? asset->compositeKey() : asset->thumbChecksum;
-        if (m_cache.lookupPath(thumbKey, CacheTier::Thumb, false).isEmpty())
-            missing.push_back(aid);
+        if (sid == QLatin1String("icloud") || sid == QLatin1String("icloud_shared"))
+            photos.push_back({sid, key.mid(sep + 1)});
     }
-    if (!missing.isEmpty())
-        m_icloudSource->requestAssets(missing, CacheTier::Thumb, true);
+    // On screen now, so not behind exports on m_ioPool.
+    requestMissingThumbs(m_viewportPool, drawer ? m_mapDrawerLookup : m_mapLookup, std::move(photos), true);
 }
 
 void Backend::closeViewer() {
@@ -3123,17 +3123,17 @@ void Backend::endSlideshow() {
     emit slideshowChanged();
 }
 
-QString Backend::resolveVideoFile(const LightAsset &asset) const {
+QString Backend::resolveVideoFile(const LightAsset &asset) {
     if (asset.sourceId == QLatin1String("upload")) // still waiting to upload: play the file itself
         return m_uploads->pathForAsset(asset.assetId);
-    if (const QString cached = m_cache.lookupPath(asset.compositeKey(), CacheTier::Video, true); !cached.isEmpty())
+    if (const QString cached = m_cache.lookupPath(asset.compositeKey(), CacheTier::Video); !cached.isEmpty())
         return cached;
     if (asset.isVideo()) {
         if (!asset.originalChecksum.isEmpty()) {
-            if (const QString orig = m_cache.lookupPath(asset.originalChecksum, CacheTier::Original, true); !orig.isEmpty())
+            if (const QString orig = m_cache.lookupPath(asset.originalChecksum, CacheTier::Original); !orig.isEmpty())
                 return orig;
         }
-        if (const QString orig = m_cache.lookupPath(asset.compositeKey(), CacheTier::Original, true); !orig.isEmpty())
+        if (const QString orig = m_cache.lookupPath(asset.compositeKey(), CacheTier::Original); !orig.isEmpty())
             return orig;
     }
     return {};
@@ -3569,39 +3569,12 @@ void Backend::applyGridGranularity(const QString &granularity) {
     emit gridGranularityChanged();
 }
 
-void Backend::flushTileZoomAsync() {
-    if (!m_tileZoomDirty || m_tileZoomSaveInFlight || m_stopping.load())
-        return;
-    const QString iniPath = QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini"));
-    const double daysZoom = m_daysTileZoom;
-    const double allZoom = m_allTileZoom;
-    m_tileZoomDirty = false;
-    m_tileZoomSaveInFlight = true;
-    const QPointer<Backend> self(this);
-    m_ioPool.start([self, iniPath, daysZoom, allZoom] {
-        QSettings settings(iniPath, QSettings::IniFormat);
-        settings.setValue(QStringLiteral("ui/days_tile_zoom"), daysZoom);
-        settings.setValue(QStringLiteral("ui/all_tile_zoom"), allZoom);
-        settings.sync();
-        if (!self)
-            return;
-        QMetaObject::invokeMethod(self, [self] {
-            if (!self)
-                return;
-            self->m_tileZoomSaveInFlight = false;
-            if (self->m_tileZoomDirty && !self->m_tileZoomSaveTimer.isActive())
-                self->flushTileZoomAsync();
-        }, Qt::QueuedConnection);
-    });
-}
-
 void Backend::setDaysTileZoom(double zoom) {
     const double clamped = grid::clampZoom(zoom);
     if (std::abs(m_daysTileZoom - clamped) < 1e-4)
         return;
     m_daysTileZoom = clamped;
-    m_tileZoomDirty = true;
-    m_tileZoomSaveTimer.start();
+    m_settings->setValue(QStringLiteral("ui/days_tile_zoom"), clamped);
     emit tileZoomChanged();
 }
 
@@ -3610,8 +3583,7 @@ void Backend::setAllTileZoom(double zoom) {
     if (std::abs(m_allTileZoom - clamped) < 1e-4)
         return;
     m_allTileZoom = clamped;
-    m_tileZoomDirty = true;
-    m_tileZoomSaveTimer.start();
+    m_settings->setValue(QStringLiteral("ui/all_tile_zoom"), clamped);
     emit tileZoomChanged();
 }
 
@@ -3650,8 +3622,7 @@ void Backend::setTimelineStyle(const QString &style) {
     if (m_timelineStyle == norm)
         return;
     m_timelineStyle = norm;
-    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    settings.setValue(QStringLiteral("ui/timeline_style"), norm);
+    m_settings->setValue(QStringLiteral("ui/timeline_style"), norm);
     emit timelineStyleChanged();
 }
 
@@ -3663,8 +3634,7 @@ void Backend::setHeatmapPinned(bool pinned) {
     if (m_heatmapPinned == pinned)
         return;
     m_heatmapPinned = pinned;
-    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    settings.setValue(QStringLiteral("ui/heatmap_pinned"), pinned);
+    m_settings->setValue(QStringLiteral("ui/heatmap_pinned"), pinned);
     emit heatmapPinnedChanged();
 }
 
@@ -3962,11 +3932,11 @@ void Backend::copyAssetToClipboard(int flatIndex) {
     }
 
     const QString displayKey = !a.editedChecksum.isEmpty() ? a.editedChecksum : a.compositeKey();
-    QString path = m_cache.lookupPath(displayKey, CacheTier::Display, true);
+    QString path = m_cache.lookupPath(displayKey, CacheTier::Display);
     if (path.isEmpty())
-        path = m_cache.lookupPath(a.compositeKey(), CacheTier::Display, true);
+        path = m_cache.lookupPath(a.compositeKey(), CacheTier::Display);
     if (path.isEmpty() && !a.originalChecksum.isEmpty())
-        path = m_cache.lookupPath(a.originalChecksum, CacheTier::Original, true);
+        path = m_cache.lookupPath(a.originalChecksum, CacheTier::Original);
 
     if (path.isEmpty()) {
         m_waitingClipboardKey = a.compositeKey();
@@ -4716,8 +4686,7 @@ void Backend::setSyncPaused(bool paused) {
     if (m_syncPaused == paused || m_opts.demo)
         return;
     m_syncPaused = paused;
-    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-    settings.setValue(QStringLiteral("icloud/sync_paused"), paused);
+    m_settings->setValue(QStringLiteral("icloud/sync_paused"), paused);
     appendDebugLog(paused ? QStringLiteral("iCloud sync paused.") : QStringLiteral("iCloud sync resumed."));
     if (m_icloudSource)
         m_icloudSource->setSyncPaused(paused);

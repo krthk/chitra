@@ -93,9 +93,30 @@ class FlattenTests(unittest.TestCase):
         self.assertEqual(idle["idle_unfocused_wakeups"], 2.0)
         self.assertIsNone(idle["gui_watchdog_stalls"])  # Release build: watchdog compiled out
 
+    def test_details_report_objects_by_class_and_stage(self):
+        doc = {"mode": "details", "search": {"date_ms": {"p50": 41.23456}}, "display_cache_4k": {"photos": []},
+               "live_objects": {"browse": {"total": 9, "by_class": {"QQuickItem": 6, "Tile": 2, "QTimer": 1}},
+                                "startup": {"total": 5, "by_class": {"QQuickItem": 4, "QTimer": 1}}}}
+        report = benchlib.details_report(doc, top=2)
+        self.assertEqual(list(report["live_objects"]), ["startup", "browse"])  # in the order they ran
+        self.assertEqual(report["live_objects"]["browse"],
+                         {"total": 9, "largest": {"QQuickItem": 6, "Tile": 2}, "added": {"QQuickItem": 2, "Tile": 2}})
+        self.assertEqual(report["display_cache_4k"], {"photos": []})
+        self.assertNotIn("thumb_arrival", report)  # the run ended before it
+        self.assertEqual(benchlib.details_metrics(doc), {"search_latency_ms": 41.235})
+        self.assertEqual(benchlib.details_report({}), {"live_objects": {}})
+
+    def test_qml_cache_report_compares_medians(self):
+        start = lambda ms: {"startup": {"first_grid_frame_ms": ms, "qml_loaded_ms": ms / 2}}  # noqa: E731
+        report = benchlib.qml_cache_report([start(500.0), start(520.0), start(900.0)],
+                                           [start(300.0), start(310.0), start(290.0)], 12)
+        self.assertEqual(report["cold_costs_ms"], 220.0)
+        self.assertEqual(report["files"], 12)
+        self.assertIsNone(benchlib.qml_cache_report([start(-1)], [start(300.0)], 0)["cold_costs_ms"])
+
     def test_every_metric_has_a_policy_part_and_class(self):
         produced = set(benchlib.full_metrics(self.FULL)) | set(benchlib.startup_metrics({})) \
-            | set(benchlib.idle_metrics(self.FULL)) | {f"{p}_instructions" for p in benchlib.HOT_PATHS} \
+            | set(benchlib.idle_metrics(self.FULL)) | set(benchlib.details_metrics({})) | {f"{p}_instructions" for p in benchlib.HOT_PATHS} \
             | {"binary_size_bytes"}
         self.assertEqual(produced, set(benchlib.POLICY))
         for name, pol in benchlib.POLICY.items():

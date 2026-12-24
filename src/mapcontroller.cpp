@@ -889,7 +889,7 @@ void MapController::recomputeClusters() {
 
     emit clustersChanged();
     if (!coverKeys.isEmpty())
-        emit mapThumbnailsNeeded(coverKeys);
+        emit mapThumbnailsNeeded(coverKeys, false);
 }
 
 QString MapController::formatDateSpan(const QVector<int> &indices) const {
@@ -948,7 +948,7 @@ void MapController::openDrawerWithIndices(const QVector<int> &indices, const QSt
     m_drawerOpen = !m_drawerKeys.isEmpty();
     emit drawerChanged();
     if (!m_drawerKeys.isEmpty())
-        emit mapThumbnailsNeeded(m_drawerKeys.mid(0, std::min(int(m_drawerKeys.size()), 40)));
+        emit mapThumbnailsNeeded(m_drawerKeys.mid(0, std::min(int(m_drawerKeys.size()), 40)), true);
 }
 
 void MapController::activateCluster(int clusterIndex) {

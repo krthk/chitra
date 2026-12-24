@@ -1027,6 +1027,14 @@ QString PhotoRowModel::formatMonthLabel(int year, int month) const {
     return label;
 }
 
+// A tile's picture, for both forms of its data. The whole checksum: ThumbImageProvider finds the
+// cached file by it, without the catalog row.
+static QString thumbUrl(const QString &compositeKey, const QString &thumbChecksum) {
+    return QStringLiteral("image://chitra/thumb/%1?r=%2")
+        .arg(QString::fromUtf8(QUrl::toPercentEncoding(compositeKey)),
+             thumbChecksum.isEmpty() ? QStringLiteral("0") : QString::fromUtf8(QUrl::toPercentEncoding(thumbChecksum)));
+}
+
 GridTile PhotoRowModel::gridTile(const CatalogSnapshot &snap, int flatIndex) const {
     const GridPhoto a = snap.photo(flatIndex);
     GridTile tile;
@@ -1036,12 +1044,7 @@ GridTile PhotoRowModel::gridTile(const CatalogSnapshot &snap, int flatIndex) con
     tile.sourceId = a.sourceId();
     tile.assetId = a.assetId();
     tile.compositeKey = a.compositeKey();
-    // The URL lightAssetToMap gives the same photo.
-    const QString thumbChecksum = a.string(GridText::ThumbChecksum);
-    tile.thumbUrl = QStringLiteral("image://chitra/thumb/%1?r=%2")
-                        .arg(QString::fromUtf8(QUrl::toPercentEncoding(tile.compositeKey)),
-                             thumbChecksum.isEmpty() ? QStringLiteral("0")
-                                                     : QString::fromUtf8(QUrl::toPercentEncoding(thumbChecksum.left(16))));
+    tile.thumbUrl = thumbUrl(tile.compositeKey, a.string(GridText::ThumbChecksum));
     tile.localDay = a.localDay;
     tile.isFavorite = favoriteValue(tile.compositeKey, a.isFavorite());
     tile.isVideo = a.isVideo();
@@ -1075,7 +1078,7 @@ QVariantMap PhotoRowModel::lightAssetToMap(const CatalogSnapshot &snap, int flat
     const QString encodedKey = QString::fromUtf8(QUrl::toPercentEncoding(key));
     const QString thumbChecksum = a.string(GridText::ThumbChecksum);
     const QString revPart = thumbChecksum.isEmpty() ? QStringLiteral("0") : QString::fromUtf8(QUrl::toPercentEncoding(thumbChecksum.left(16)));
-    const QString thumbUrl = QStringLiteral("image://chitra/thumb/%1?r=%2").arg(encodedKey, revPart);
+    const QString thumbUrl = chitra::thumbUrl(key, thumbChecksum);
     const QString displayUrl = QStringLiteral("image://chitra/display/%1?r=%2").arg(encodedKey, revPart);
 
     const bool isNew = m_newCutoffEpochMs > 0 && a.addedEpochMs > m_newCutoffEpochMs;

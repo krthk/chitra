@@ -10723,9 +10723,11 @@ for line in sys.stdin:
         QTRY_COMPARE(ui.backend->timelineStyle(), QString("heatmap"));
 
         // Verify persistence in settings.ini.
-        QSettings saved(QDir(ui.dir.filePath("data")).filePath("settings.ini"), QSettings::IniFormat);
-        QCOMPARE(saved.value("ui/timeline_style").toString(), QString("heatmap"));
-        QCOMPARE(saved.value("ui/heatmap_pinned").toBool(), false);
+        const auto saved = [&ui](const char *key) {
+            return QSettings(ui.dir.filePath("data/settings.ini"), QSettings::IniFormat).value(QLatin1String(key)).toString();
+        };
+        QTRY_COMPARE(saved("ui/timeline_style"), QString("heatmap"));
+        QTRY_COMPARE(saved("ui/heatmap_pinned"), QString("false"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

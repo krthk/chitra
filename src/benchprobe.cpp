@@ -1,7 +1,10 @@
 #include "benchprobe.h"
 
+#include <QBuffer>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QGuiApplication>
 #include <QHash>
@@ -14,7 +17,9 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+#include <QRegularExpression>
 #include <QSet>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
@@ -37,7 +42,12 @@
 #include <unistd.h>
 
 #include "backend.h"
+#include "cachemanager.h"
+#include "catalogdb.h"
 #include "guiwatchdog.h"
+#include "searchcontroller.h"
+#include "syncbridge.h"
+#include "thumbimageprovider.h"
 
 // Qt's hook table for tools such as GammaRay (QtCore/private/qhooks_p.h), declared
 // here so the bench needs no private headers. Slot 3 is QHooks::AddQObject.
@@ -342,11 +352,96 @@ QJsonArray childProcesses() {
     return out;
 }
 
+// The QObjects alive now, by class: the QObject and item trees under `roots`. AddQObject
+// can't tell, as it runs in QObject's own constructor, before the object has its class. Objects
+// in neither tree (without a parent) are missed, and one created and deleted within a stage
+// never shows.
+QJsonObject liveObjects(const QList<QObject *> &roots) {
+    static const QRegularExpression generated(QStringLiteral("_QML(TYPE)?_\\d+"));
+    QHash<const QMetaObject *, int> byMeta;
+    QSet<const QObject *> seen;
+    QList<QObject *> todo = roots;
+    while (!todo.isEmpty()) {
+        QObject *object = todo.takeLast();
+        if (!object || seen.contains(object))
+            continue;
+        seen.insert(object);
+        ++byMeta[object->metaObject()];
+        todo += object->children();
+        if (auto *window = qobject_cast<QQuickWindow *>(object))
+            todo << window->contentItem();
+        if (auto *item = qobject_cast<QQuickItem *>(object)) {
+            for (QQuickItem *child : item->childItems())
+                todo << child;
+        }
+    }
+    QHash<QString, int> byClass;
+    for (auto it = byMeta.cbegin(); it != byMeta.cend(); ++it)
+        byClass[QString::fromLatin1(it.key()->className()).remove(generated)] += it.value();
+    QJsonObject classes;
+    for (auto it = byClass.cbegin(); it != byClass.cend(); ++it)
+        classes.insert(it.key(), it.value());
+    return QJsonObject{{QStringLiteral("total"), int(seen.size())}, {QStringLiteral("by_class"), classes}};
+}
+
+// Whether the viewer's cache keeps photos of these sizes when the viewer fills a 4K screen:
+// the real image provider, on a throwaway catalog. A photo is decoded to cover the viewer, so
+// one of another shape comes out bigger than the screen.
+QJsonObject displayCacheAdmission() {
+    constexpr QSize viewer(3840, 2160);
+    QJsonArray photos;
+    QTemporaryDir dir;
+    CatalogDb db(dir.filePath(QStringLiteral("catalog.db")));
+    if (!dir.isValid() || !db.open())
+        return {};
+    CacheManager cache(&db, dir.filePath(QStringLiteral("cache")));
+    for (const QSize &size : {QSize(2048, 1536), QSize(2880, 2160), QSize(4032, 3024), QSize(3840, 2160)}) {
+        const QString id = QStringLiteral("%1x%2").arg(size.width()).arg(size.height());
+        const QByteArray sql = QStringLiteral(
+            "INSERT OR IGNORE INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud');"
+            "INSERT INTO masters (source_id, master_id, filename, width, height) VALUES ('icloud', '%1', '%1.jpg', %2, %3);"
+            "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day) "
+            "VALUES ('icloud', '%1', 'PrimarySync', '%1', 1, 20260101);").arg(id).arg(size.width()).arg(size.height()).toUtf8();
+        QImage image(size, QImage::Format_RGB32);
+        image.fill(Qt::darkCyan);
+        QByteArray jpeg;
+        QBuffer buffer(&jpeg);
+        if (sqlite3_exec(db.handle(), sql.constData(), nullptr, nullptr, nullptr) != SQLITE_OK
+            || !buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "JPEG")
+            || cache.storeBytes(QStringLiteral("icloud|") + id, CacheTier::Display, QStringLiteral("jpg"), jpeg).isEmpty())
+            return {};
+        ThumbImageProvider provider(&db, &cache, {}, {});
+        const std::unique_ptr<QQuickImageResponse> response(
+            provider.requestImageResponse(QStringLiteral("display/icloud%7C") + id, viewer));
+        QEventLoop wait;
+        QObject::connect(response.get(), &QQuickImageResponse::finished, &wait, &QEventLoop::quit);
+        QTimer::singleShot(10000, &wait, &QEventLoop::quit);
+        wait.exec();
+        const std::unique_ptr<QQuickTextureFactory> pixels(response->textureFactory());
+        const QSize decoded = pixels ? pixels->textureSize() : QSize();
+        photos.append(QJsonObject{
+            {QStringLiteral("photo"), id},
+            {QStringLiteral("decoded"), QStringLiteral("%1x%2").arg(decoded.width()).arg(decoded.height())},
+            {QStringLiteral("decoded_mb"), pixels ? double(pixels->textureByteCount()) / (1024.0 * 1024.0) : 0.0},
+            {QStringLiteral("kept"), provider.displayCacheBytes() > 0},
+        });
+    }
+    return QJsonObject{
+        {QStringLiteral("viewer"), QStringLiteral("%1x%2").arg(viewer.width()).arg(viewer.height())},
+        {QStringLiteral("largest_kept_mb"), double(ThumbImageProvider::kDisplayBudgetBytes) / 2 / (1024.0 * 1024.0)},
+        {QStringLiteral("photos"), photos},
+    };
+}
+
 class Probe : public QObject {
     Q_OBJECT
 public:
-    Probe(QQuickWindow *window, Backend *backend, bool full, QString outPath)
-        : QObject(window), m_window(window), m_backend(backend), m_full(full), m_outPath(std::move(outPath)) {
+    // mode: "startup", "full", or "details": the full scenario with the per-class object counts,
+    // then the report-only measurements that would disturb the compared runs.
+    Probe(QQmlEngine *engine, QQuickWindow *window, Backend *backend, const QString &mode, QString outPath)
+        : QObject(window), m_engine(engine), m_window(window), m_backend(backend),
+          m_full(mode == QLatin1String("full") || mode == QLatin1String("details")),
+          m_details(mode == QLatin1String("details")), m_outPath(std::move(outPath)) {
         m_installNs = nowNs();
         bool ok = false;
         m_t0Ns = qEnvironmentVariable("CHITRA_BENCH_T0_NS").toLongLong(&ok);
@@ -396,13 +491,14 @@ private slots:
     }
 
 private:
-    enum class Stage { Startup, Settle, Fling, Scroll, Albums, Viewer, Layout, Steady, Idle, Done };
+    enum class Stage { Startup, Settle, Fling, Scroll, Albums, Viewer, Layout, Steady, Search, Arrival, Idle, Done };
     enum class StepKind { Open, Next, Prev };
 
     struct Frame {
         qint64 startNs = 0;
         qint64 swapNs = 0;
         bool gridReady = false;
+        int thumbErrors = 0; // of the visible thumbnails, when gridReady
         bool viewerReady = false;
         bool viewerError = false;
         int flick = 0; // 1-based flick the list was moving in, 0 when still
@@ -415,6 +511,8 @@ private:
                                      Counters{g_guiObjects.load(std::memory_order_relaxed),
                                               g_sqlStatements.load(std::memory_order_relaxed), nowNs()}});
         memoryCheckpoint(stage);
+        if (m_details)
+            m_liveObjects.insert(QString::fromLatin1(stage), liveObjects({m_window, m_engine, m_backend, qApp}));
     }
 
     // RSS, peak RSS and malloc's view at the end of each stage, so a stage that grows
@@ -443,7 +541,7 @@ private:
             viewerReady = status == kImageReady;
             viewerError = status == kImageError;
         }
-        m_syncFrame = Frame{m_pendingStartNs > 0 ? m_pendingStartNs : now, 0, gridReady, viewerReady, viewerError, flick};
+        m_syncFrame = Frame{m_pendingStartNs > 0 ? m_pendingStartNs : now, 0, gridReady, errors, viewerReady, viewerError, flick};
         m_pendingStartNs = 0;
         if (gridReady) {
             m_visibleThumbs = total;
@@ -513,6 +611,20 @@ private:
                     (m_stepKind == StepKind::Next ? m_viewerNextMs : m_viewerPrevMs).push_back(latency);
                 m_stepStartNs = 0;
                 QTimer::singleShot(120, this, &Probe::nextViewerStep);
+            } else if (m_stage == Stage::Search && m_searchStartNs > 0 && m_searchShownNs > 0
+                       && f.startNs > m_searchShownNs && f.gridReady) {
+                m_searchMs.push_back(ms(f.swapNs - m_searchStartNs));
+                m_searchStartNs = 0;
+                m_wantGrid.storeRelease(0);
+                QTimer::singleShot(200, this, &Probe::nextSearch);
+            } else if (m_stage == Stage::Arrival && m_arrivalStartNs > 0 && f.startNs > m_arrivalStartNs
+                       && f.gridReady && f.thumbErrors == 0) {
+                m_arrivalReadyMs.push_back(ms(f.swapNs - m_arrivalStartNs));
+                m_arrivalObjects.push_back(double(g_guiObjects.load(std::memory_order_relaxed) - m_arrivalBefore.qobjects));
+                m_arrivalSql.push_back(double(g_sqlStatements.load(std::memory_order_relaxed) - m_arrivalBefore.sql));
+                m_arrivalStartNs = 0;
+                m_wantGrid.storeRelease(0);
+                QTimer::singleShot(300, this, &Probe::nextArrival);
             }
         }
     }
@@ -598,7 +710,7 @@ private:
         // previous one decoded; the start row is reached first, untimed.
         const double frac = (sample % 2 == 0 ? 0.1 : 0.55) + 0.05 * (sample / 2);
         const int row = qBound(0, int(frac * maxRow), maxRow - 1);
-        QMetaObject::invokeMethod(m_grid, "positionViewAtIndex", Q_ARG(int, row), Q_ARG(int, 1 /* Beginning */));
+        QMetaObject::invokeMethod(m_grid, "positionViewAtIndex", Q_ARG(int, row), Q_ARG(int, 1 /* Center */));
         m_backend->releaseMemory();
         auto step = std::make_shared<std::function<void(int)>>();
         *step = [this, step, sample](int left) {
@@ -791,6 +903,107 @@ private:
         QTimer::singleShot(600, this, &Probe::nextResize);
     }
 
+    // Search: a year or a month, typed and entered, timed to the first frame with the photos
+    // found. Words need the index worker and its model, which a bench run doesn't have.
+    void startSearch() {
+        m_stage = Stage::Search;
+        connect(m_backend->search(), &SearchController::resultChanged, this, [this] { m_searchShownNs = nowNs(); });
+        nextSearch();
+    }
+
+    void nextSearch() {
+        if (m_stage != Stage::Search)
+            return;
+        if (m_backend->activeView() == QLatin1String("search")) {
+            m_backend->setView(QStringLiteral("all"));
+            QTimer::singleShot(500, this, &Probe::nextSearch); // the library reads its rows again
+            return;
+        }
+        static const char *const queries[] = {"2024", "March 2023", "2021", "July 2020", "2018", "October 2017", "2016", "May 2022"};
+        const int sample = m_searchSample++;
+        if (sample >= int(std::size(queries))) {
+            m_stage = Stage::Arrival;
+            nextArrival();
+            return;
+        }
+        m_backend->releaseMemory();
+        m_searchShownNs = 0;
+        m_searchStartNs = nowNs();
+        m_wantGrid.storeRelease(1);
+        m_backend->search()->run(QString::fromLatin1(queries[sample]));
+        QTimer::singleShot(5000, this, [this, sample] {
+            if (m_stage == Stage::Search && m_searchSample == sample + 1 && m_searchStartNs > 0) {
+                ++m_searchTimeouts;
+                m_searchStartNs = 0;
+                m_wantGrid.storeRelease(0);
+                nextSearch();
+            }
+        });
+    }
+
+    // Arrival: a first sync. The grid shows rows whose thumbnails aren't cached, then all of them
+    // arrive at once, announced as the sidecar's asset_ready lines are. Timed to the first
+    // frame with every visible one drawn. Without a sidecar the tiles were told that nothing can
+    // come, so each asks again when its thumbnail does, as after an offline spell.
+    void nextArrival() {
+        if (m_stage != Stage::Arrival)
+            return;
+        constexpr int kSamples = 4;
+        constexpr int kRows = 20; // more than the window shows
+        const PhotoRowModel *model = m_backend->rowModel();
+        const int sample = m_arrivalSample++;
+        const int first = model->rowCount() * (sample + 1) / (kSamples + 2);
+        if (sample >= kSamples || !m_grid || model->rowCount() < kSamples * 3 * kRows) {
+            m_displayCache = displayCacheAdmission();
+            finish();
+            return;
+        }
+        struct Arrived {
+            LightAsset asset;
+            QString key, relPath;
+        };
+        auto arriving = std::make_shared<QList<Arrived>>();
+        auto db = std::make_shared<CatalogDb>(m_backend->database()->dbPath());
+        if (!db->open())
+            return fail(QStringLiteral("arrival: can't open the catalog"));
+        for (int r = first; r < first + kRows; ++r) {
+            const PhotoRowModel::GridRow row = model->rowAt(r);
+            for (int i = row.startIndex; !row.isHeader && i < row.startIndex + row.count; ++i) {
+                const LightAsset asset = model->assetDetail(i);
+                for (const QString &key : CacheManager::lookupKeys(asset, CacheTier::Thumb)) {
+                    const QString rel = db->lookupCacheRelPath(key, CacheTier::Thumb);
+                    if (!rel.isEmpty() && db->removeCacheEntry(key, CacheTier::Thumb, rel))
+                        arriving->push_back({asset, key, rel});
+                }
+            }
+        }
+        m_backend->releaseMemory();
+        QMetaObject::invokeMethod(m_grid, "positionViewAtIndex", Q_ARG(int, first), Q_ARG(int, 0 /* Beginning */));
+        QTimer::singleShot(1000, this, [this, arriving, db, sample] {
+            const QString root = m_backend->cacheManager()->cacheRoot();
+            for (const Arrived &a : std::as_const(*arriving)) // the sidecar's part, before it says so
+                db->recordCacheEntry(a.key, CacheTier::Thumb, a.relPath, 1, QDateTime::currentMSecsSinceEpoch());
+            m_arrivalBefore = Counters{g_guiObjects.load(std::memory_order_relaxed),
+                                       g_sqlStatements.load(std::memory_order_relaxed), 0};
+            m_arrivalStartNs = nowNs();
+            m_wantGrid.storeRelease(1);
+            for (const Arrived &a : std::as_const(*arriving))
+                emit m_backend->icloudSource()->assetReady(a.asset.sourceId, a.asset.assetId, CacheTier::Thumb,
+                                                           QDir(root).filePath(a.relPath));
+            m_arrivalCallMs.push_back(ms(nowNs() - m_arrivalStartNs));
+            m_arrivalThumbs.push_back(double(arriving->size()));
+            m_window->update();
+            QTimer::singleShot(5000, this, [this, sample] {
+                if (m_stage == Stage::Arrival && m_arrivalSample == sample + 1 && m_arrivalStartNs > 0) {
+                    ++m_arrivalTimeouts;
+                    m_arrivalStartNs = 0;
+                    m_wantGrid.storeRelease(0);
+                    nextArrival();
+                }
+            });
+        });
+    }
+
     // Idle: the window loses focus, then is hidden. Each window just waits;
     // CPU time and context switches show any timers or polling left running.
     void startIdle() {
@@ -819,6 +1032,10 @@ private:
                 breakdown.insert(QStringLiteral("malloc_after_trim"), mallocStats());
             }
             m_memory.insert(QStringLiteral("steady_breakdown"), breakdown);
+        }
+        if (m_details) {
+            startSearch();
+            return;
         }
         if (m_idleMs <= 0) {
             finish(); // alternating base/head rounds measure idle separately
@@ -886,7 +1103,7 @@ private:
         };
         QJsonObject doc{
             {QStringLiteral("probe_version"), 1},
-            {QStringLiteral("mode"), m_full ? QStringLiteral("full") : QStringLiteral("startup")},
+            {QStringLiteral("mode"), m_details ? QStringLiteral("details") : m_full ? QStringLiteral("full") : QStringLiteral("startup")},
             {QStringLiteral("qt_version"), QString::fromLatin1(qVersion())},
             {QStringLiteral("platform"), QGuiApplication::platformName()},
             {QStringLiteral("scene_graph_backend"), QQuickWindow::sceneGraphBackend()},
@@ -984,6 +1201,22 @@ private:
         });
         doc.insert(QStringLiteral("memory_mb"), m_memory);
         doc.insert(QStringLiteral("idle"), m_idle);
+        if (!m_details)
+            return doc;
+        doc.insert(QStringLiteral("live_objects"), m_liveObjects);
+        doc.insert(QStringLiteral("search"), QJsonObject{
+            {QStringLiteral("date_ms"), distribution(m_searchMs)},
+            {QStringLiteral("timeouts"), m_searchTimeouts},
+        });
+        doc.insert(QStringLiteral("thumb_arrival"), QJsonObject{
+            {QStringLiteral("thumbs"), distribution(m_arrivalThumbs)},
+            {QStringLiteral("gui_thread_ms"), distribution(m_arrivalCallMs)},
+            {QStringLiteral("all_drawn_ms"), distribution(m_arrivalReadyMs)},
+            {QStringLiteral("qobjects"), distribution(m_arrivalObjects)},
+            {QStringLiteral("sql_statements"), distribution(m_arrivalSql)},
+            {QStringLiteral("timeouts"), m_arrivalTimeouts},
+        });
+        doc.insert(QStringLiteral("display_cache_4k"), m_displayCache);
         return doc;
     }
 
@@ -1012,9 +1245,11 @@ private:
         QCoreApplication::exit(code);
     }
 
+    QQmlEngine *m_engine;
     QQuickWindow *m_window;
     Backend *m_backend;
     bool m_full;
+    bool m_details;
     QString m_outPath;
     QQuickItem *m_grid = nullptr;
     QQuickItem *m_viewerImage = nullptr;
@@ -1080,6 +1315,24 @@ private:
     QVector<double> m_layoutMs;
     QVector<double> m_resizeFrameMs;
 
+    int m_searchSample = 0;
+    qint64 m_searchStartNs = 0;
+    qint64 m_searchShownNs = 0;
+    QVector<double> m_searchMs;
+    int m_searchTimeouts = 0;
+
+    int m_arrivalSample = 0;
+    qint64 m_arrivalStartNs = 0;
+    Counters m_arrivalBefore;
+    QVector<double> m_arrivalThumbs;
+    QVector<double> m_arrivalCallMs;
+    QVector<double> m_arrivalReadyMs;
+    QVector<double> m_arrivalObjects;
+    QVector<double> m_arrivalSql;
+    int m_arrivalTimeouts = 0;
+
+    QJsonObject m_liveObjects;
+    QJsonObject m_displayCache;
     QJsonObject m_memory;
     QJsonObject m_stageMemory;
     QJsonObject m_idle;
@@ -1112,8 +1365,7 @@ void install(QQmlApplicationEngine &engine, Backend &backend) {
         QTimer::singleShot(0, qApp, [] { QCoreApplication::exit(3); });
         return;
     }
-    const QString mode = qEnvironmentVariable("CHITRA_BENCH");
-    new Probe(window, &backend, mode == QLatin1String("full"), qEnvironmentVariable("CHITRA_BENCH_OUT"));
+    new Probe(&engine, window, &backend, qEnvironmentVariable("CHITRA_BENCH"), qEnvironmentVariable("CHITRA_BENCH_OUT"));
 }
 
 } // namespace chitra::bench

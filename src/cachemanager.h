@@ -3,12 +3,16 @@
 #pragma once
 
 #include <QByteArray>
+#include <QHash>
 #include <QImage>
+#include <QMutex>
 #include <QSize>
 #include <QSet>
 #include <QString>
 
 #include <atomic>
+#include <functional>
+#include <memory>
 #include <optional>
 
 #include "types.h"
@@ -24,6 +28,8 @@ public:
     CacheManager(CatalogDb *db, const QString &cacheRoot,
                  qint64 originalsBudgetBytes = kDefaultOriginalsBudgetBytes);
 
+    ~CacheManager();
+
     QString cacheRoot() const { return m_cacheRoot; }
     qint64 originalsBudgetBytes() const { return m_originalsBudgetBytes.load(std::memory_order_relaxed); }
     // Takes effect at the next enforceOriginalsBudget(); Backend's cache-limit pass sets it.
@@ -33,7 +39,17 @@ public:
     static QString shardedRelPath(CacheTier tier, const QString &cacheKey, const QString &ext);
 
     // Returns the absolute path if present on disk and recorded in cache_entries (or at the deterministic location).
-    QString lookupPath(const QString &cacheKey, CacheTier tier, bool touchLru = true) const;
+    // touchLru notes a larger file as just used, on any thread: writeUses() records it, and until
+    // then eviction leaves the file alone.
+    // `reader`: another connection to the same catalog to look in, not the shared one.
+    QString lookupPath(const QString &cacheKey, CacheTier tier, bool touchLru = true,
+                       const CatalogDb *reader = nullptr) const;
+    // Called, on the thread that noted a use, when writeUses() should run on a pool thread. Set
+    // before other threads look files up; without it uses are recorded by the next eviction.
+    void setUseWriteScheduler(std::function<void()> schedule) { m_scheduleUseWrite = std::move(schedule); }
+    // Records the noted uses, waiting for chitra-sync's write lock on a connection of its own.
+    // A use that can't be written stays noted for the next call, or the next eviction.
+    void writeUses(int waitMs = 5000);
     // The same lookup for a reader that must not change the cache or its database.
     // *error (if given) is set when the database can't be read, rather than has no entry.
     static QString findPath(const CatalogDb &db, const QString &cacheRoot, const QString &cacheKey, CacheTier tier,
@@ -53,7 +69,8 @@ public:
 
     // Evicts oldest display/original entries if combined size exceeds budget; never evicts Tier 1 thumbs.
     // Optional (excludeKey, excludeTier) protects a newly written entry even if larger than the budget,
-    // and `keep` the files at these paths under the cache root.
+    // and `keep` the files at these paths under the cache root. Not on the GUI thread: it first
+    // records the noted uses.
     int enforceOriginalsBudget(const QString &excludeKey = QString(),
                                std::optional<CacheTier> excludeTier = std::nullopt,
                                const QSet<QString> &keep = {});
@@ -80,12 +97,30 @@ public:
 
 
 private:
-    // Resolves a relative path strictly inside cacheRoot (rejects absolute paths and escapes).
-    static QString resolveContainedPath(const QString &cacheRoot, const QString &relPath);
-    QString resolveContainedPath(const QString &relPath) const { return resolveContainedPath(m_cacheRoot, relPath); }
+    // Resolves a relative path strictly inside the cache root, given by its canonical path
+    // (rejects absolute paths and escapes).
+    static QString resolveContainedPath(const QString &canonicalRoot, const QString &relPath);
+    QString resolveContainedPath(const QString &relPath) const { return resolveContainedPath(canonicalRoot(), relPath); }
+    static QString findUnder(const CatalogDb &db, const QString &canonicalRoot, const QString &cacheKey,
+                             CacheTier tier, QString *error = nullptr);
+    // Resolved once: every lookup needs it, and it costs a system call per folder above the root.
+    QString canonicalRoot() const;
+
+    struct Use {
+        QString key;
+        CacheTier tier;
+        qint64 epochMs;
+    };
 
     CatalogDb *m_db = nullptr;
     QString m_cacheRoot;
+    QString m_canonicalRoot; // empty when the root couldn't be made at startup
+    std::function<void()> m_scheduleUseWrite;
+    QMutex m_useWriterMutex; // one writer at a time, on the connection below
+    std::unique_ptr<CatalogDb> m_useWriter;
+    mutable QMutex m_usesMutex;
+    mutable QHash<QString, Use> m_uses; // by path under the cache root
+    mutable bool m_usesWriteQueued = false;
     std::atomic<qint64> m_originalsBudgetBytes{kDefaultOriginalsBudgetBytes};
 };
 

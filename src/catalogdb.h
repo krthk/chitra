@@ -19,6 +19,7 @@
 #include "types.h"
 
 struct sqlite3;
+struct sqlite3_stmt;
 
 namespace chitra {
 
@@ -142,7 +143,9 @@ public:
     bool removeCacheEntry(const QString &cacheKey, CacheTier tier, const QString &expectedRelPath);
     // Whether any photo still has this thumbnail. Reads the whole table: for rare checks only.
     bool thumbnailInUse(const QString &cacheKey) const;
-    bool touchCacheEntry(const QString &cacheKey, CacheTier tier, qint64 nowEpochMs);
+    // An older use never replaces a newer one: two threads may be writing noted uses.
+    // waitMs: how long to wait for chitra-sync's write lock.
+    bool touchCacheEntry(const QString &cacheKey, CacheTier tier, qint64 nowEpochMs, int waitMs);
     qint64 tierTotalBytes(CacheTier tier) const;
     qint64 tierTotalBytes(const QVector<CacheTier> &tiers) const;
     // Longest wait for the write lock before an eviction pass gives up (it is retried).
@@ -159,12 +162,17 @@ public:
 private:
     bool execSql(const char *sql, QString *errorOut = nullptr);
     bool hasSharedAlbumsSourceLocked() const;
+    sqlite3_stmt *prepareKeptLocked(sqlite3_stmt *&kept, const char *sql) const;
     int countAlbumAssets(const CatalogFilter &filter) const;
 
     QString m_dbPath;
     QString m_migrationsDir;
     MigrationOutcome m_migration;
     sqlite3 *m_db = nullptr;
+    // Every image request runs these two: prepared once, used and reset under m_mutex, and
+    // finalized by close().
+    mutable sqlite3_stmt *m_assetStmt = nullptr;
+    mutable sqlite3_stmt *m_cachePathStmt = nullptr;
     mutable QMutex m_mutex;
 };
 
