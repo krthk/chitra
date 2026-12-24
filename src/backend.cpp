@@ -244,6 +244,8 @@ void Backend::initialize(bool autoStartICloud) {
     const QString savedStyle = settings.value(QStringLiteral("ui/timeline_style"), QStringLiteral("fisheye")).toString();
     m_timelineStyle = (savedStyle == QLatin1String("heatmap")) ? QStringLiteral("heatmap") : QStringLiteral("fisheye");
     m_heatmapPinned = settings.value(QStringLiteral("ui/heatmap_pinned"), true).toBool();
+    m_mediaTypesOpen = settings.value(QStringLiteral("ui/media_types_open"), false).toBool();
+    m_utilitiesOpen = settings.value(QStringLiteral("ui/utilities_open"), false).toBool();
     m_daysTileZoom = grid::clampZoom(settings.value(QStringLiteral("ui/days_tile_zoom"), 1.0).toDouble());
     m_allTileZoom = grid::clampZoom(settings.value(QStringLiteral("ui/all_tile_zoom"), 1.0).toDouble());
     m_tileZoomSaveTimer.setSingleShot(true);
@@ -3668,6 +3670,24 @@ void Backend::setHeatmapPinned(bool pinned) {
     QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
     settings.setValue(QStringLiteral("ui/heatmap_pinned"), pinned);
     emit heatmapPinnedChanged();
+}
+
+void Backend::setMediaTypesOpen(bool open) {
+    if (m_mediaTypesOpen == open)
+        return;
+    m_mediaTypesOpen = open;
+    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+    settings.setValue(QStringLiteral("ui/media_types_open"), open);
+    emit sidebarSectionsChanged();
+}
+
+void Backend::setUtilitiesOpen(bool open) {
+    if (m_utilitiesOpen == open)
+        return;
+    m_utilitiesOpen = open;
+    QSettings settings(QDir(m_opts.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+    settings.setValue(QStringLiteral("ui/utilities_open"), open);
+    emit sidebarSectionsChanged();
 }
 
 void Backend::rebuildSummariesIfActive() {

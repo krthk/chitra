@@ -196,6 +196,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(double allTileZoom READ allTileZoom WRITE setAllTileZoom NOTIFY tileZoomChanged)
     Q_PROPERTY(QString timelineStyle READ timelineStyle WRITE setTimelineStyle NOTIFY timelineStyleChanged)
     Q_PROPERTY(bool heatmapPinned READ heatmapPinned WRITE setHeatmapPinned NOTIFY heatmapPinnedChanged)
+    Q_PROPERTY(bool mediaTypesOpen READ mediaTypesOpen WRITE setMediaTypesOpen NOTIFY sidebarSectionsChanged)
+    Q_PROPERTY(bool utilitiesOpen READ utilitiesOpen WRITE setUtilitiesOpen NOTIFY sidebarSectionsChanged)
     Q_PROPERTY(QVariantList yearSummaries READ yearSummaries NOTIFY summariesChanged)
     Q_PROPERTY(QVariantList monthSummaries READ monthSummaries NOTIFY summariesChanged)
     // Browser-style history (Alt+←/→, mouse side buttons). backTarget describes where Back
@@ -427,6 +429,11 @@ public:
     void setTimelineStyle(const QString &style);
     bool heatmapPinned() const { return m_heatmapPinned; }
     void setHeatmapPinned(bool pinned);
+    // Which of the sidebar's folding sections are open (Q45).
+    bool mediaTypesOpen() const { return m_mediaTypesOpen; }
+    void setMediaTypesOpen(bool open);
+    bool utilitiesOpen() const { return m_utilitiesOpen; }
+    void setUtilitiesOpen(bool open);
     QVariantList yearSummaries() const { return m_yearSummaries; }
     QVariantList monthSummaries() const { return m_monthSummaries; }
     bool canGoBack() const { return m_nav.canGoBack(); }
@@ -626,6 +633,7 @@ signals:
     void tileZoomChanged();
     void timelineStyleChanged();
     void heatmapPinnedChanged();
+    void sidebarSectionsChanged();
     void summariesChanged();
     void assetThumbReady(const QString &compositeKey);
     void dragOutChanged();
@@ -1070,6 +1078,8 @@ private:
     void flushTileZoomAsync();
     QString m_timelineStyle = QStringLiteral("fisheye");
     bool m_heatmapPinned = true;
+    bool m_mediaTypesOpen = false;
+    bool m_utilitiesOpen = false;
     QVariantList m_yearSummaries;
     QVariantList m_monthSummaries;
     qint64 m_lastThumbBytes = -1;

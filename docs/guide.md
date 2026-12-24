@@ -33,6 +33,11 @@ opens Chitra's sign-in.
   into decades, and the rail scrolls when even the decades can't fit.
 - Albums, folders, Shared Albums and iCloud Shared Library in the sidebar. On first
   sync, album and folder titles appear first, then their photos and memberships fill in.
+  The order of the albums is at the end of the **My Albums** heading: Last Updated, Most
+  Photos, Name (A–Z or Z–A) or Apple Order.
+- The sidebar's **Media Types** and **Utilities** (Edited, Recently Deleted) are folded to
+  one row each. A click, or `Enter` with the row focused, opens one in place and Chitra
+  remembers it; the row of the view you are in shows even while its section is folded.
 - With an iCloud Shared Library, show both libraries, only the Personal Library or only
   the Shared Library (the Library heading in the sidebar, or `Shift+L`). Every view,
   album and count follows the choice, and Chitra remembers it.
@@ -81,14 +86,14 @@ opens Chitra's sign-in.
 - View HEIC images and zoom to full detail: mouse wheel or pinch to zoom, drag to pan,
   double-click to switch between fit and 100%.
 - Play videos and Live Photos.
+- The bar above a photo holds the way back, its place and date, and icons for favorite, copy,
+  export the original, photo info and **More**, which opens the same menu as a right-click on
+  the photo. The heart is there with [changes to iCloud](#making-changes-in-icloud) on.
 - Inspect camera, exposure, location and file information (`I`, or the **i** above the photos).
 - Play a fullscreen slideshow of the view, album or Places photos you're in with
   `Shift+S`, crossfading from one photo to the next. Chitra asks the desktop portal to
   keep the screen awake while it runs.
 
-- The bar above a photo holds the way back, its place and date, and icons for favorite, copy,
-  export the original, photo info and **More**, which opens the same menu as a right-click on
-  the photo. The heart is there with [changes to iCloud](#making-changes-in-icloud) on.
 ## Get photos out
 
 - Copy photos (`Ctrl+C`), drag them into other apps, or export originals (`Ctrl+S`).

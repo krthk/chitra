@@ -2666,11 +2666,13 @@ private slots:
                                             + QByteArray::number(chitra::MediaScreenshot)
                                             + " WHERE asset_id = '2020-01-0';");
         }));
+        QTRY_VERIFY(named(ui.root, "mediaTypesHeading")->isVisible());
+        click(ui.window, named(ui.root, "mediaTypesHeading"));
         QTRY_VERIFY(named(ui.root, "mediaType_panoramas")->isVisible());
         QVERIFY(named(ui.root, "mediaType_screenshots")->isVisible());
-        QVERIFY(named(ui.root, "mediaTypesHeading")->isVisible());
         QVERIFY(!named(ui.root, "mediaType_portrait")->isVisible()); // no Portrait photos, no row
         QVERIFY(!named(ui.root, "mediaType_videos")->isVisible());
+        settle(ui.window);
         QCOMPARE(named(ui.root, "mediaType_screenshots")->y() - named(ui.root, "mediaType_panoramas")->y(),
                  named(ui.root, "mediaType_panoramas")->height() + named(ui.root, "mediaType_panoramas")->parentItem()->property("spacing").toReal());
 
@@ -2725,6 +2727,198 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Q45: Media Types and Utilities fold to a row each. The open view's row stays, so the
+    // sidebar says where you are, and what is open is remembered.
+    void sidebarSectionsFoldAroundTheOpenView() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("sidebar-fold", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            if (!seedMultiYearCatalog(dataDir, rootDir))
+                return false;
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            for (int i = 0; i < 10; ++i) // enough for the sidebar to scroll at 480px
+                db.upsertAlbum({"icloud", QStringLiteral("alb-%1").arg(i), "PrimarySync", "album",
+                                QStringLiteral("Album %1").arg(i), "", i, true, "", 0});
+            return execCatalog(dataDir, "UPDATE assets SET media_kinds = "
+                                            + QByteArray::number(chitra::MediaPanorama | chitra::MediaScreenshot)
+                                            + " WHERE asset_id = '2019-03-1';"
+                                              "UPDATE assets SET has_adjustments = 1 WHERE asset_id = '2020-01-0';");
+        }));
+        auto *media = named(ui.root, "mediaTypesHeading");
+        auto *utilities = named(ui.root, "utilitiesHeading");
+        auto *albums = named(ui.root, "myAlbumsHeading");
+        auto *panoramas = named(ui.root, "mediaType_panoramas");
+        auto *screenshots = named(ui.root, "mediaType_screenshots");
+        auto *edited = named(ui.root, "navEdited");
+        QTRY_VERIFY(media->isVisible() && utilities->isVisible() && albums->isVisible());
+        QCOMPARE(media->property("count").toInt(), 2);
+        QCOMPARE(utilities->property("count").toInt(), 1);
+        QVERIFY(!panoramas->isVisible() && !screenshots->isVisible() && !edited->isVisible());
+        const auto albumsTop = [&] {
+            settle(ui.window);
+            return albums->mapToScene(QPointF()).y();
+        };
+        const qreal folded = albumsTop();
+
+        click(ui.window, media);
+        QTRY_VERIFY(panoramas->isVisible() && screenshots->isVisible());
+        QVERIFY(!edited->isVisible());
+        QVERIFY(albumsTop() > folded + 2 * panoramas->height());
+        QVERIFY(QAccessible::queryAccessibleInterface(media)->state().expanded);
+        click(ui.window, panoramas);
+        QCOMPARE(ui.backend->activeView(), QString("panoramas"));
+
+        // Folded while a view inside is open: exactly that row stays, and still works.
+        click(ui.window, media);
+        QTRY_VERIFY(!screenshots->isVisible());
+        QVERIFY(panoramas->isVisible());
+        QVERIFY(!QAccessible::queryAccessibleInterface(media)->state().expanded);
+        click(ui.window, named(ui.root, "navAll"));
+        QTRY_VERIFY(!panoramas->isVisible());
+        QTRY_COMPARE(albumsTop(), folded);
+
+        // The keyboard: Return opens and closes a heading, Tab passes hidden rows by.
+        media->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(utilities->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(edited->isVisible());
+        QVERIFY(!ui.backend->viewerOpen());
+        pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(edited->hasActiveFocus());
+
+        // Folding a section takes the focus off the row it hides.
+        click(ui.window, utilities);
+        QTRY_VERIFY(!edited->isVisible());
+        QVERIFY(named(ui.root, "gridArea")->hasActiveFocus());
+
+        click(ui.window, utilities);
+        QTRY_VERIFY(edited->isVisible());
+        click(ui.window, edited);
+        QCOMPARE(ui.backend->activeView(), QString("edited"));
+        click(ui.window, utilities);
+        settle(ui.window);
+        QVERIFY(edited->isVisible());
+
+        // A section opening below the top of the sidebar doesn't move it.
+        ui.window->resize(QSize(900, 480));
+        QTRY_COMPARE(ui.window->size(), QSize(900, 480));
+        auto *scroll = named(ui.root, "sidebarScroll");
+        settle(ui.window);
+        scroll->setProperty("contentY", 30);
+        QVERIFY(inViewport(media, scroll));
+        const qreal height = scroll->property("contentHeight").toReal();
+        QVERIFY(height > scroll->height());
+        click(ui.window, media);
+        QTRY_VERIFY(scroll->property("contentHeight").toReal() > height);
+        QCOMPARE(scroll->property("contentY").toReal(), 30.0);
+
+        QSettings saved(QDir(ui.dir.filePath("data")).filePath("settings.ini"), QSettings::IniFormat);
+        QCOMPARE(saved.value("ui/media_types_open").toBool(), true);
+        QCOMPARE(saved.value("ui/utilities_open").toBool(), false);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The next start opens what was left open.
+    void sidebarSectionsStayOpenAcrossStarts() {
+        UiHarness ui;
+        QVERIFY(ui.init("sidebar-remembered", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            QSettings(QDir(dataDir).filePath("settings.ini"), QSettings::IniFormat).setValue("ui/utilities_open", true);
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET has_adjustments = 1, media_kinds = "
+                                            + QByteArray::number(chitra::MediaPanorama)
+                                            + " WHERE asset_id = '2020-01-0';");
+        }));
+        QTRY_VERIFY(named(ui.root, "navEdited")->isVisible());
+        QVERIFY(named(ui.root, "mediaTypesHeading")->isVisible());
+        QVERIFY(!named(ui.root, "mediaType_panoramas")->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Q45: the Sources section only shows once there is something to choose between.
+    void sourcesShowOnlyWithASecondSource() {
+        UiHarness ui;
+        QVERIFY(ui.init("sidebar-sources", "en", false, seedMultiYearCatalog));
+        auto *heading = named(ui.root, "sourcesHeading");
+        auto *list = named(ui.root, "sourcesList");
+        QTRY_COMPARE(ui.backend->sources().size(), 1);
+        QVERIFY(!heading->isVisible() && !list->isVisible());
+
+        chitra::CatalogDb db(ui.dir.filePath("data/catalog.db"));
+        QVERIFY(db.open());
+        QVERIFY(db.upsertSource({"other", "other", "Other Source", "{}", 0, 0}));
+        ui.backend->setView("favorites");
+        ui.backend->setView("all");
+        QTRY_COMPARE(ui.backend->sources().size(), 2);
+        QTRY_VERIFY(heading->isVisible() && list->isVisible() && list->height() > 60);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Q45: the album order sits at the end of the first album heading there is.
+    void albumSortSitsOnTheAlbumHeading_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("userAlbums");
+        QTest::newRow("en") << "en" << true;
+        QTest::newRow("de") << "de" << true;
+        QTest::newRow("ru") << "ru" << true;
+        QTest::newRow("ar") << "ar" << true;
+        QTest::newRow("shared-only") << "en" << false;
+    }
+
+    void albumSortSitsOnTheAlbumHeading() {
+        QFETCH(QString, language);
+        QFETCH(bool, userAlbums);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("album-sort-heading", language, false, [userAlbums](const QString &dataDir, const QString &rootDir) {
+            if (!seedMultiYearCatalog(dataDir, rootDir))
+                return false;
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0}))
+                return false;
+            db.upsertAlbum({"icloud_shared", "sh", "SharedStream:sh", "shared", "Shared", "", 0, true, "", 0});
+            if (userAlbums)
+                db.upsertAlbum({"icloud", "alb", "PrimarySync", "album", "Mine", "", 0, true, "", 0});
+            return true;
+        }));
+        auto *heading = named(ui.root, userAlbums ? "myAlbumsHeading" : "sharedAlbumsHeading");
+        auto *combo = named(ui.root, "albumSortCombo");
+        auto *scroll = named(ui.root, "sidebarScroll");
+        QTRY_VERIFY(heading->isVisible() && combo->isVisible());
+        QCOMPARE(named(ui.root, "myAlbumsHeading")->isVisible(), userAlbums);
+        settle(ui.window);
+        const QRectF label = heading->mapRectToItem(scroll, QRectF(0, 0, heading->width(), heading->height()));
+        const QRectF sort = combo->mapRectToItem(scroll, QRectF(0, 0, combo->width(), combo->height()));
+        QVERIFY(sort.top() < label.bottom() && sort.bottom() > label.top()); // one line
+        QVERIFY(heading->width() >= heading->implicitWidth());               // the heading keeps its text
+        QVERIFY(sort.width() >= 40 && sort.left() >= 0 && sort.right() <= scroll->width());
+        if (language == "ar") // mirrored: the order is at the left
+            QVERIFY(sort.right() <= label.left() && sort.left() < 2);
+        else
+            QVERIFY(sort.left() >= label.right() && sort.right() > scroll->width() - 2);
+
+        auto *popup = combo->property("popup").value<QObject *>();
+        click(ui.window, combo);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QTRY_VERIFY(named(ui.root, "albumSortOption_name_desc"));
+        auto *option = named(ui.root, "albumSortOption_name_desc");
+        settle(ui.window);
+        const QRectF entry = option->mapRectToScene(QRectF(0, 0, option->width(), option->height()));
+        QVERIFY(entry.left() >= 0 && entry.right() <= ui.window->width() && entry.bottom() <= ui.window->height());
+        QVERIFY(ui.snapshot("album-sort-menu"));
+        click(ui.window, option);
+        QTRY_COMPARE(ui.backend->albumSortOrder(), QString("name_desc"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void focusedSidebarRowScrollsIntoView() {
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
@@ -2732,13 +2926,21 @@ private slots:
                 ui.snapshot("failure");
         });
         QVERIFY(ui.init("sidebar-reveal", "en", false, [](const QString &dataDir, const QString &rootDir) {
-            return seedMultiYearCatalog(dataDir, rootDir)
-                && execCatalog(dataDir, "UPDATE assets SET media_kinds = 511;"); // every type
+            if (!seedMultiYearCatalog(dataDir, rootDir))
+                return false;
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            for (int i = 0; i < 10; ++i) // enough below the media types to scroll them away
+                db.upsertAlbum({"icloud", QStringLiteral("alb-%1").arg(i), "PrimarySync", "album",
+                                QStringLiteral("Album %1").arg(i), "", i, true, "", 0});
+            return execCatalog(dataDir, "UPDATE assets SET media_kinds = 511;"); // every type
         }));
         ui.window->resize(QSize(900, 480)); // the supported minimum height
         QTRY_COMPARE(ui.window->size(), QSize(900, 480));
         auto *scroll = named(ui.root, "sidebarScroll");
         QTRY_VERIFY(scroll->height() < 400);
+        ui.backend->setMediaTypesOpen(true);
         auto *first = named(ui.root, "mediaType_videos");
         auto *last = named(ui.root, "mediaType_animated");
         QTRY_VERIFY(last->isVisible());
@@ -2747,6 +2949,7 @@ private slots:
             const QRectF r = row->mapRectToItem(scroll, QRectF(0, 0, row->width(), row->height()));
             return r.top() >= 0 && r.bottom() <= scroll->height();
         };
+        settle(ui.window);
         scroll->setProperty("contentY", 0);
         QVERIFY(!onScreen(last));
         last->forceActiveFocus(Qt::TabFocusReason);
@@ -2777,7 +2980,9 @@ private slots:
         auto *edited = named(ui.root, "navEdited");
         QVERIFY(recent && edited);
         QTRY_COMPARE(recent->property("count").toInt(), 3);
-        QVERIFY(edited->isVisible() && named(ui.root, "utilitiesHeading")->isVisible());
+        QTRY_VERIFY(named(ui.root, "utilitiesHeading")->isVisible());
+        click(ui.window, named(ui.root, "utilitiesHeading"));
+        QTRY_VERIFY(edited->isVisible());
 
         click(ui.window, recent);
         QCOMPARE(ui.backend->activeView(), QString("recent"));
@@ -2824,7 +3029,9 @@ private slots:
         auto *row = named(ui.root, "navRecentlyDeleted");
         QVERIFY(row);
         QTRY_COMPARE(row->property("count").toInt(), 3);
-        QVERIFY(row->isVisible() && named(ui.root, "utilitiesHeading")->isVisible());
+        QTRY_VERIFY(named(ui.root, "utilitiesHeading")->isVisible());
+        click(ui.window, named(ui.root, "utilitiesHeading"));
+        QTRY_VERIFY(row->isVisible());
         const int allPhotos = ui.backend->totalCount();
         QVERIFY(allPhotos > 600);
 
@@ -3890,6 +4097,135 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Q47: the viewer's controls are icons. Each does what its text button did, and More opens
+    // the photo's context menu under itself, over nothing but the viewer.
+    void viewerIconButtonsActOnThePhoto_data() {
+        QTest::addColumn<QString>("language");
+        QTest::newRow("en") << "en";
+        QTest::newRow("ar") << "ar";
+    }
+
+    void viewerIconButtonsActOnThePhoto() {
+        QFETCH(QString, language);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("viewer-icons-" + language, language, false, seedMultiYearCatalog));
+        QTRY_VERIFY(ui.backend->totalCount() > 0);
+        ui.backend->openViewer(ui.backend->rowModel()->indexForKey("icloud|2019-03-0"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        const QString key = ui.backend->viewerAsset().value("compositeKey").toString();
+        auto *canvas = named(ui.root, "viewerCanvas");
+        auto *copy = named(ui.root, "viewerCopyButton");
+        auto *exportButton = named(ui.root, "viewerExportButton");
+        auto *info = named(ui.root, "viewerInfoButton");
+        auto *more = named(ui.root, "viewerMoreButton");
+        auto *menu = ui.window->findChild<QObject *>("contextMenu");
+        QVERIFY(canvas && copy && exportButton && info && more && menu);
+        QTRY_VERIFY(more->isVisible() && more->width() > 0);
+        settle(ui.window);
+        for (auto *button : {copy, exportButton, info, more}) {
+            QVERIFY(!QAccessible::queryAccessibleInterface(button)->text(QAccessible::Name).isEmpty());
+            // The icon has the whole button, so it sits in its middle.
+            auto *glyph = button->property("contentItem").value<QQuickItem *>();
+            QVERIFY(glyph);
+            QCOMPARE(glyph->mapRectToItem(button, QRectF(0, 0, glyph->width(), glyph->height())), button->boundingRect());
+        }
+
+        QGuiApplication::clipboard()->clear();
+        click(ui.window, copy);
+        QTRY_VERIFY(!QGuiApplication::clipboard()->image().isNull());
+        const QColor photo = QGuiApplication::clipboard()->image().pixelColor(48, 36);
+        QCOMPARE(photo, QColor("#d02040"));
+
+        const QString exported = ui.dir.filePath("from-icon.png");
+        ui.picker.enqueueSaveFile(exported);
+        click(ui.window, exportButton);
+        QTRY_VERIFY(QFileInfo::exists(exported));
+        QTRY_COMPARE(QImage(exported).pixelColor(48, 36), photo);
+
+        QVERIFY(!info->property("checked").toBool());
+        click(ui.window, info);
+        QTRY_VERIFY(ui.backend->info()->isOpen());
+        QVERIFY(info->property("checked").toBool());
+        click(ui.window, info);
+        QTRY_VERIFY(!ui.backend->info()->isOpen());
+
+        // More: under its button, ending where it ends, inside the window, moving nothing.
+        settle(ui.window);
+        const QRectF photoBefore = canvas->mapRectToScene(canvas->boundingRect());
+        const QRectF button = more->mapRectToScene(more->boundingRect());
+        click(ui.window, more);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        settle(ui.window);
+        auto *surface = menu->property("contentItem").value<QQuickItem *>();
+        QVERIFY(surface);
+        const QRectF menuRect = surface->mapRectToScene(surface->boundingRect());
+        QVERIFY(QRectF(0, 0, ui.window->width(), ui.window->height()).contains(menuRect));
+        QVERIFY(menuRect.top() >= button.bottom());
+        const qreal padding = menu->property("padding").toReal();
+        if (language == "ar")
+            QVERIFY(qAbs(menuRect.left() - padding - qMax(8.0, button.left())) <= 1);
+        else
+            QVERIFY(qAbs(menuRect.right() + padding - qMin(ui.window->width() - 8.0, button.right())) <= 1);
+        QCOMPARE(canvas->mapRectToScene(canvas->boundingRect()), photoBefore);
+        QVERIFY(ui.snapshot("menu"));
+
+        const auto entries = [&] {
+            QStringList ids;
+            const QVariant value = menu->property("normalizedItems");
+            const QVariantList list = value.canConvert<QJSValue>() ? value.value<QJSValue>().toVariant().toList() : value.toList();
+            for (const QVariant &entry : list)
+                ids << entry.toMap().value("id").toString();
+            return ids;
+        };
+        const QStringList fromMore = entries();
+        QVERIFY(fromMore.contains("export") && fromMore.contains("openWith"));
+
+        // The button toggles it; Escape and a click elsewhere close it, leaving the viewer open.
+        for (const char *route : {"button", "escape", "outside"}) {
+            if (!menu->property("opened").toBool())
+                click(ui.window, more);
+            QTRY_VERIFY2(menu->property("opened").toBool(), route);
+            if (qstrcmp(route, "button") == 0)
+                click(ui.window, more);
+            else if (qstrcmp(route, "escape") == 0)
+                pressKey(ui.window, Qt::Key_Escape);
+            else
+                clickPlaced(ui.window, canvas);
+            QTRY_VERIFY2(!menu->property("visible").toBool(), route);
+            settle(ui.window);
+            QVERIFY2(!menu->property("visible").toBool(), route);
+            QVERIFY2(ui.backend->viewerOpen(), route);
+        }
+
+        // Its entries act on the photo, as from a right-click.
+        click(ui.window, more);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        clickNamed(ui.window, ui.root->window()->contentItem(), "contextMenuItem_info");
+        QTRY_VERIFY(ui.backend->info()->isOpen());
+        QGuiApplication::clipboard()->clear();
+        click(ui.window, more);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        clickNamed(ui.window, ui.root->window()->contentItem(), "contextMenuItem_copy");
+        QTRY_VERIFY(!QGuiApplication::clipboard()->image().isNull());
+        QCOMPARE(QGuiApplication::clipboard()->image().pixelColor(48, 36), photo);
+        QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), key);
+
+        // A right-click still opens it at the pointer.
+        rightClick(ui.window, canvas);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        settle(ui.window);
+        QCOMPARE(entries(), fromMore); // the menu More opens is this one
+        const QRectF atPointer = surface->mapRectToScene(surface->boundingRect());
+        const QPointF centre = canvas->mapRectToScene(canvas->boundingRect()).center();
+        QVERIFY(qAbs((language == "ar" ? atPointer.right() + padding : atPointer.left() - padding) - centre.x()) <= 2);
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // #2: a plain mouse drag on a tile drags it out (no modifier), a selected tile drags the
     // selection, a drag is not a click and never scrolls the grid, and the viewer drags its photo.
     void plainDragOnTileDragsPhotosOut() {
@@ -4097,135 +4433,6 @@ private slots:
         QFETCH(bool, light);
         QFETCH(QString, typed);
         const bool rtl = language == "ar";
-    // Q47: the viewer's controls are icons. Each does what its text button did, and More opens
-    // the photo's context menu under itself, over nothing but the viewer.
-    void viewerIconButtonsActOnThePhoto_data() {
-        QTest::addColumn<QString>("language");
-        QTest::newRow("en") << "en";
-        QTest::newRow("ar") << "ar";
-    }
-
-    void viewerIconButtonsActOnThePhoto() {
-        QFETCH(QString, language);
-        UiHarness ui;
-        const auto failureShot = qScopeGuard([&] {
-            if (QTest::currentTestFailed())
-                ui.snapshot("failure");
-        });
-        QVERIFY(ui.init("viewer-icons-" + language, language, false, seedMultiYearCatalog));
-        QTRY_VERIFY(ui.backend->totalCount() > 0);
-        ui.backend->openViewer(ui.backend->rowModel()->indexForKey("icloud|2019-03-0"));
-        QTRY_VERIFY(ui.backend->viewerOpen());
-        const QString key = ui.backend->viewerAsset().value("compositeKey").toString();
-        auto *canvas = named(ui.root, "viewerCanvas");
-        auto *copy = named(ui.root, "viewerCopyButton");
-        auto *exportButton = named(ui.root, "viewerExportButton");
-        auto *info = named(ui.root, "viewerInfoButton");
-        auto *more = named(ui.root, "viewerMoreButton");
-        auto *menu = ui.window->findChild<QObject *>("contextMenu");
-        QVERIFY(canvas && copy && exportButton && info && more && menu);
-        QTRY_VERIFY(more->isVisible() && more->width() > 0);
-        settle(ui.window);
-        for (auto *button : {copy, exportButton, info, more}) {
-            QVERIFY(!QAccessible::queryAccessibleInterface(button)->text(QAccessible::Name).isEmpty());
-            // The icon has the whole button, so it sits in its middle.
-            auto *glyph = button->property("contentItem").value<QQuickItem *>();
-            QVERIFY(glyph);
-            QCOMPARE(glyph->mapRectToItem(button, QRectF(0, 0, glyph->width(), glyph->height())), button->boundingRect());
-        }
-
-        QGuiApplication::clipboard()->clear();
-        click(ui.window, copy);
-        QTRY_VERIFY(!QGuiApplication::clipboard()->image().isNull());
-        const QColor photo = QGuiApplication::clipboard()->image().pixelColor(48, 36);
-        QCOMPARE(photo, QColor("#d02040"));
-
-        const QString exported = ui.dir.filePath("from-icon.png");
-        ui.picker.enqueueSaveFile(exported);
-        click(ui.window, exportButton);
-        QTRY_VERIFY(QFileInfo::exists(exported));
-        QTRY_COMPARE(QImage(exported).pixelColor(48, 36), photo);
-
-        QVERIFY(!info->property("checked").toBool());
-        click(ui.window, info);
-        QTRY_VERIFY(ui.backend->info()->isOpen());
-        QVERIFY(info->property("checked").toBool());
-        click(ui.window, info);
-        QTRY_VERIFY(!ui.backend->info()->isOpen());
-
-        // More: under its button, ending where it ends, inside the window, moving nothing.
-        settle(ui.window);
-        const QRectF photoBefore = canvas->mapRectToScene(canvas->boundingRect());
-        const QRectF button = more->mapRectToScene(more->boundingRect());
-        click(ui.window, more);
-        QTRY_VERIFY(menu->property("opened").toBool());
-        settle(ui.window);
-        auto *surface = menu->property("contentItem").value<QQuickItem *>();
-        QVERIFY(surface);
-        const QRectF menuRect = surface->mapRectToScene(surface->boundingRect());
-        QVERIFY(QRectF(0, 0, ui.window->width(), ui.window->height()).contains(menuRect));
-        QVERIFY(menuRect.top() >= button.bottom());
-        const qreal padding = menu->property("padding").toReal();
-        if (language == "ar")
-            QVERIFY(qAbs(menuRect.left() - padding - qMax(8.0, button.left())) <= 1);
-        else
-            QVERIFY(qAbs(menuRect.right() + padding - qMin(ui.window->width() - 8.0, button.right())) <= 1);
-        QCOMPARE(canvas->mapRectToScene(canvas->boundingRect()), photoBefore);
-        QVERIFY(ui.snapshot("menu"));
-
-        const auto entries = [&] {
-            QStringList ids;
-            const QVariant value = menu->property("normalizedItems");
-            const QVariantList list = value.canConvert<QJSValue>() ? value.value<QJSValue>().toVariant().toList() : value.toList();
-            for (const QVariant &entry : list)
-                ids << entry.toMap().value("id").toString();
-            return ids;
-        };
-        const QStringList fromMore = entries();
-        QVERIFY(fromMore.contains("export") && fromMore.contains("openWith"));
-
-        // The button toggles it; Escape and a click elsewhere close it, leaving the viewer open.
-        for (const char *route : {"button", "escape", "outside"}) {
-            if (!menu->property("opened").toBool())
-                click(ui.window, more);
-            QTRY_VERIFY2(menu->property("opened").toBool(), route);
-            if (qstrcmp(route, "button") == 0)
-                click(ui.window, more);
-            else if (qstrcmp(route, "escape") == 0)
-                pressKey(ui.window, Qt::Key_Escape);
-            else
-                clickPlaced(ui.window, canvas);
-            QTRY_VERIFY2(!menu->property("visible").toBool(), route);
-            settle(ui.window);
-            QVERIFY2(!menu->property("visible").toBool(), route);
-            QVERIFY2(ui.backend->viewerOpen(), route);
-        }
-
-        // Its entries act on the photo, as from a right-click.
-        click(ui.window, more);
-        QTRY_VERIFY(menu->property("opened").toBool());
-        clickNamed(ui.window, ui.root->window()->contentItem(), "contextMenuItem_info");
-        QTRY_VERIFY(ui.backend->info()->isOpen());
-        QGuiApplication::clipboard()->clear();
-        click(ui.window, more);
-        QTRY_VERIFY(menu->property("opened").toBool());
-        clickNamed(ui.window, ui.root->window()->contentItem(), "contextMenuItem_copy");
-        QTRY_VERIFY(!QGuiApplication::clipboard()->image().isNull());
-        QCOMPARE(QGuiApplication::clipboard()->image().pixelColor(48, 36), photo);
-        QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), key);
-
-        // A right-click still opens it at the pointer.
-        rightClick(ui.window, canvas);
-        QTRY_VERIFY(menu->property("opened").toBool());
-        settle(ui.window);
-        QCOMPARE(entries(), fromMore); // the menu More opens is this one
-        const QRectF atPointer = surface->mapRectToScene(surface->boundingRect());
-        const QPointF centre = canvas->mapRectToScene(canvas->boundingRect()).center();
-        QVERIFY(qAbs((language == "ar" ? atPointer.right() + padding : atPointer.left() - padding) - centre.x()) <= 2);
-        pressKey(ui.window, Qt::Key_Escape);
-        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
-    }
-
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
             if (QTest::currentTestFailed())
@@ -4588,6 +4795,7 @@ private slots:
         auto *button = named(ui.root, "applicationMenuButton");
         auto *menu = ui.window->findChild<QObject *>("applicationMenu");
         QVERIFY(button && menu);
+        ui.backend->setMediaTypesOpen(true); // a sidebar row to click below the menu
         const int last = ui.backend->totalCount() - 1;
         QVERIFY(last > 0);
         for (const char *route : {"button", "outside", "sidebar", "escape"}) {
@@ -11584,6 +11792,42 @@ for line in sys.stdin:
         };
         QTRY_VERIFY(coverImage("sharedAlbum_0") != nullptr);
         QTRY_COMPARE(coverImage("sharedAlbum_0")->property("status").toInt(), 1);
+
+        // Every entry orders both lists as it says; each step changes what comes first.
+        const struct { const char *key; const char *user; const char *shared; } orders[] = {
+            {"count", "alb-zebra", "sh-crowd"},    {"name_asc", "alb-alpha", "sh-latest"},
+            {"name_desc", "alb-zebra", "sh-crowd"}, {"recent", "alb-alpha", "sh-latest"},
+            {"custom", "alb-zebra", "sh-crowd"},    {"recent", "alb-alpha", "sh-latest"},
+        };
+        for (const auto &order : orders) {
+            click(ui.window, sortCombo);
+            QTRY_VERIFY2(popup->property("opened").toBool(), order.key);
+            const QString option = QStringLiteral("albumSortOption_") + QLatin1String(order.key);
+            QTRY_VERIFY2(named(ui.root, option) && named(ui.root, option)->isVisible(), order.key);
+            click(ui.window, named(ui.root, option));
+            QTRY_VERIFY2(!popup->property("visible").toBool(), order.key);
+            QCOMPARE(ui.backend->albumSortOrder(), QLatin1String(order.key));
+            QTRY_COMPARE(mapProperty(named(ui.root, "userAlbum_0"), "modelData").value("albumId").toString(),
+                         QLatin1String(order.user));
+            QTRY_COMPARE(mapProperty(named(ui.root, "sharedAlbum_0"), "modelData").value("albumId").toString(),
+                         QLatin1String(order.shared));
+        }
+        // The opener toggles; Escape and a click elsewhere close it, changing nothing.
+        for (const char *route : {"opener", "escape", "outside"}) {
+            click(ui.window, sortCombo);
+            QTRY_VERIFY2(popup->property("opened").toBool(), route);
+            if (qstrcmp(route, "opener") == 0)
+                click(ui.window, sortCombo);
+            else if (qstrcmp(route, "escape") == 0)
+                pressKey(ui.window, Qt::Key_Escape);
+            else
+                QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier,
+                                  QPoint(ui.window->width() - 8, ui.window->height() - 8));
+            QTRY_VERIFY2(!popup->property("visible").toBool(), route);
+            settle(ui.window);
+            QVERIFY2(!popup->property("visible").toBool(), route);
+            QCOMPARE(ui.backend->albumSortOrder(), QString("recent"));
+        }
 
         // Click the sort ComboBox via real window mouse input and choose "Most Photos"
         click(ui.window, sortCombo);

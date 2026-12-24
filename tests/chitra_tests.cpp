@@ -16590,6 +16590,10 @@ private slots:
             QCOMPARE(backend.timelineStyle(), QString("heatmap"));
             backend.setHeatmapPinned(false);
             QVERIFY(!backend.heatmapPinned());
+
+            // The sidebar's sections start folded (Q45).
+            QVERIFY(!backend.mediaTypesOpen() && !backend.utilitiesOpen());
+            backend.setMediaTypesOpen(true);
         }
 
         // Fresh Backend instance reloads persisted timeline style and pin state.
@@ -16597,6 +16601,8 @@ private slots:
         chitra::Backend reloaded(backendOptions(dir), &picker2);
         QCOMPARE(reloaded.timelineStyle(), QString("heatmap"));
         QVERIFY(!reloaded.heatmapPinned());
+        QVERIFY(reloaded.mediaTypesOpen());
+        QVERIFY(!reloaded.utilitiesOpen()); // each section on its own
     }
 
     void authenticatedSessionQueuesMissingAlbumCovers() {

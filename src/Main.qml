@@ -82,6 +82,7 @@ ApplicationWindow {
                                                  || demoSignInBtn.activeFocus || deletionsBanner.controlFocused
                                                  || Boolean(indexNotice.item && (indexNotice.item as IndexNotice).controlFocused)
                                                  || activeFocusItem instanceof SidebarViewRow
+                                                 || activeFocusItem instanceof SidebarFoldRow
                                                  || activeFocusItem instanceof SidebarCombo
                                                  || scrubberRail.activeFocus
     function focusVisibleContent() {
@@ -380,6 +381,7 @@ ApplicationWindow {
         property string glyph: ""
         property int count: 0
         property bool opening: false // it takes a moment, and the search icon may not be in sight
+        property int indent: 0 // under a SidebarFoldRow
         readonly property bool isActive: backend.activeView === view
         Layout.fillWidth: true
         Layout.preferredHeight: 34
@@ -407,7 +409,7 @@ ApplicationWindow {
 
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: 10
+            anchors.leftMargin: 10 + viewRow.indent
             anchors.rightMargin: 10
             spacing: 8
             Text {
@@ -440,9 +442,74 @@ ApplicationWindow {
         }
     }
 
+    // The row that folds a sidebar section (Q45): click or Return opens and closes it in place.
+    component SidebarFoldRow: Rectangle {
+        id: foldRow
+        required property string label
+        required property bool open
+        property int count: 0 // the rows the section holds
+        signal toggled()
+        Layout.fillWidth: true
+        Layout.preferredHeight: 34
+        radius: Math.min(4, theme.radius)
+        color: "transparent"
+        border.width: activeFocus ? 1 : 0
+        border.color: theme.accent
+        activeFocusOnTab: true
+
+        Accessible.role: Accessible.Button
+        Accessible.name: label
+        Accessible.expandable: true
+        Accessible.expanded: open
+        Accessible.onPressAction: toggled()
+
+        Keys.onReturnPressed: toggled()
+        Keys.onEnterPressed: toggled()
+        onActiveFocusChanged: if (activeFocus) win.revealSidebarItem(foldRow)
+        onVisibleChanged: if (!visible && activeFocus) win.focusVisibleContent()
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 10
+            anchors.rightMargin: 10
+            spacing: 8
+            Text {
+                objectName: "foldChevron"
+                text: foldRow.open ? win.glyphChevronDown
+                                   : win.rightToLeft ? win.glyphChevronLeft : win.glyphChevronRight
+                font.family: mediaGlyphFont.name
+                font.pixelSize: 12
+                color: theme.colors.muted || theme.foreground
+                horizontalAlignment: Text.AlignHCenter
+                Layout.preferredWidth: 12
+                Accessible.ignored: true
+            }
+            Label {
+                text: foldRow.label
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+            }
+            Label {
+                objectName: "foldCount"
+                text: {
+                    const _lang = translator.language
+                    return foldRow.count.toLocaleString(Qt.locale(), 'f', 0)
+                }
+                font.pixelSize: 12
+                color: theme.colors.muted || theme.foreground
+            }
+        }
+        MouseArea {
+            anchors.fill: parent
+            onClicked: foldRow.toggled()
+        }
+    }
+
     // A compact dropdown in the sidebar: the library switcher and the album sort order.
     component SidebarCombo: ComboBox {
         id: combo
+        // Only the current choice as muted text and a chevron, at the end of a heading.
+        property bool compact: false
         required property var options // [{ key, label }]
         required property string currentKey
         required property string optionPrefix // objectName of an option, less its key
@@ -476,21 +543,38 @@ ApplicationWindow {
         }
         onActiveFocusChanged: if (activeFocus) win.revealSidebarItem(combo)
 
-        contentItem: Label {
-            leftPadding: combo.mirrored ? 20 : 8 // the arrow's side
-            rightPadding: combo.mirrored ? 8 : 20
-            text: combo.displayText
+        // The width a compact one takes unless its heading leaves less.
+        readonly property real naturalWidth: Math.ceil(compactText.advanceWidth) + 28
+        TextMetrics {
+            id: compactText
             font.pixelSize: 11
-            color: theme.foreground
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
+            text: combo.displayText
+        }
+        leftPadding: 0
+        rightPadding: 0
+
+        contentItem: Item {
+            Label {
+                anchors.fill: parent
+                readonly property bool flipped: combo.compact ? win.rightToLeft : combo.mirrored
+                leftPadding: combo.compact ? (flipped ? 18 : 4) : flipped ? 20 : 8 // the arrow's side
+                rightPadding: combo.compact ? (flipped ? 4 : 18) : flipped ? 8 : 20
+                LayoutMirroring.enabled: false // the padding above says which side is which
+                horizontalAlignment: flipped ? Text.AlignRight : Text.AlignLeft
+                text: combo.displayText
+                font.pixelSize: 11
+                color: combo.compact ? (theme.colors.muted || theme.foreground) : theme.foreground
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
         }
 
-        indicator: Label {
+        indicator: Text {
             anchors.right: parent.right
             anchors.rightMargin: 6
             anchors.verticalCenter: parent.verticalCenter
-            text: "▾"
+            text: win.glyphChevronDown
+            font.family: mediaGlyphFont.name
             font.pixelSize: 10
             color: theme.colors.muted || theme.foreground
         }
@@ -500,8 +584,8 @@ ApplicationWindow {
             radius: Math.min(4, theme.radius)
             color: combo.hovered || combo.pressed
                    ? theme.colors.selection
-                   : (theme.colors.lighter_background || theme.background)
-            border.width: 1
+                   : combo.compact ? "transparent" : (theme.colors.lighter_background || theme.background)
+            border.width: combo.compact && !combo.activeFocus ? 0 : 1
             border.color: combo.activeFocus ? theme.accent : (theme.colors.selection || theme.foreground)
         }
 
@@ -532,9 +616,12 @@ ApplicationWindow {
         }
 
         popup: Popup {
+            // A compact one opens under the chevron, its trailing edge.
+            x: combo.compact && !win.rightToLeft ? combo.width - width : 0
             y: combo.height + 2
             width: Math.max(combo.width, 148)
             padding: 4
+            margins: combo.compact ? 4 : -1 // kept inside the window
             // Return and Space belong to the photos again once a choice is made or dismissed.
             onClosed: if (combo.activeFocus) win.focusVisibleContent()
             contentItem: ListView {
@@ -585,9 +672,14 @@ ApplicationWindow {
         property string glyph: ""
         property string tip: ""
         property int glyphSize: 16
+        property bool tintChecked: true
         implicitWidth: 32
         implicitHeight: 32
         padding: 0
+        leftPadding: 0 // Material sets these itself, which `padding` doesn't undo
+        rightPadding: 0
+        topPadding: 0
+        bottomPadding: 0
         topInset: 0
         bottomInset: 0
         focusPolicy: Qt.NoFocus
@@ -673,14 +765,9 @@ ApplicationWindow {
             signInDialog.open()
     }
     Component.onCompleted: openPendingSignIn()
-        property bool tintChecked: true
 
     function openAuthentication() {
         if (backend.authState === "adp_blocked")
-        leftPadding: 0 // Material sets these itself, which `padding` doesn't undo
-        rightPadding: 0
-        topPadding: 0
-        bottomPadding: 0
             backend.retryAuth()
         else if (backend.authState === "needs_2fa")
             twoFactorDialog.open()
@@ -1951,15 +2038,16 @@ ApplicationWindow {
                                 }
                             }
 
-                            // Media Types (Q28): one row per kind the library has.
-                            Label {
+                            // Media Types (Q28): one row per kind the library has. Folded (Q45), only
+                            // the open view's row shows, so the sidebar still says where you are.
+                            SidebarFoldRow {
                                 objectName: "mediaTypesHeading"
-                                visible: win.hasMediaTypes
-                                Layout.topMargin: 10
-                                text: qsTr("Media Types")
-                                font.pixelSize: 11
-                                font.bold: true
-                                color: theme.colors.muted || theme.foreground
+                                visible: count > 0
+                                Layout.topMargin: 6
+                                label: qsTr("Media Types")
+                                open: backend.mediaTypesOpen
+                                count: backend.mediaKindCounts.filter(n => n > 0).length
+                                onToggled: backend.mediaTypesOpen = !backend.mediaTypesOpen
                             }
 
                             // A fixed model, so a count changing during sync keeps rows (and focus) alive;
@@ -1973,58 +2061,70 @@ ApplicationWindow {
                                     view: modelData.view
                                     label: modelData.label
                                     glyph: modelData.glyph
+                                    indent: 20
                                     count: backend.mediaKindCounts[index] || 0
-                                    visible: count > 0
+                                    visible: count > 0 && (backend.mediaTypesOpen || isActive)
                                 }
                             }
 
                             // Utilities (Q28): Edited and Recently Deleted (#24); Hidden and others join later.
-                            Label {
+                            SidebarFoldRow {
                                 objectName: "utilitiesHeading"
-                                visible: navEdited.visible || navRecentlyDeleted.visible
-                                Layout.topMargin: 10
-                                text: qsTr("Utilities")
-                                font.pixelSize: 11
-                                font.bold: true
-                                color: theme.colors.muted || theme.foreground
+                                // A row stays while it is open, so the last photo leaving doesn't take it away.
+                                readonly property bool hasDeleted: backend.deletedCount > 0 || navRecentlyDeleted.isActive
+                                visible: count > 0
+                                label: qsTr("Utilities")
+                                open: backend.utilitiesOpen
+                                count: (backend.editedCount > 0 ? 1 : 0) + (hasDeleted ? 1 : 0)
+                                onToggled: backend.utilitiesOpen = !backend.utilitiesOpen
                             }
                             SidebarViewRow {
                                 id: navEdited
                                 objectName: "navEdited"
                                 view: "edited"
                                 label: qsTr("Edited")
+                                indent: 20
                                 count: backend.editedCount
-                                visible: count > 0
+                                visible: count > 0 && (backend.utilitiesOpen || isActive)
                             }
-                            // Stays while it is open, so the last photo leaving doesn't take the row away.
                             SidebarViewRow {
                                 id: navRecentlyDeleted
                                 objectName: "navRecentlyDeleted"
                                 view: "deleted"
                                 label: qsTr("Recently Deleted")
+                                indent: 20
                                 count: backend.deletedCount
-                                visible: count > 0 || isActive
+                                visible: isActive || (count > 0 && backend.utilitiesOpen)
                             }
 
-                            // Album sort dropdown (applies to My Albums & Shared Albums)
+                            // My Albums section (iCloud user albums & nested folders)
                             RowLayout {
-                                id: albumSortRow
-                                objectName: "albumSortRow"
-                                visible: backend.userAlbums.length > 0 || backend.sharedAlbums.length > 0
+                                id: myAlbumsHeadingRow
+                                visible: backend.userAlbums.length > 0 || newAlbumDropRow.visible
                                 Layout.fillWidth: true
-                                Layout.topMargin: 10
+                                Layout.topMargin: 6
                                 spacing: 6
 
                                 Label {
-                                    text: qsTr("Sort")
+                                    objectName: "myAlbumsHeading"
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: implicitWidth
+                                    text: qsTr("My Albums")
                                     font.pixelSize: 11
                                     font.bold: true
                                     color: theme.colors.muted || theme.foreground
                                 }
 
+                                // The order of My Albums and Shared Albums, on whichever heading comes
+                                // first (Q45).
                                 SidebarCombo {
                                     id: albumSortCombo
                                     objectName: "albumSortCombo"
+                                    parent: backend.userAlbums.length > 0 ? myAlbumsHeadingRow : sharedAlbumsHeadingRow
+                                    compact: true
+                                    Layout.maximumWidth: naturalWidth
+                                    Layout.preferredWidth: naturalWidth
+                                    implicitHeight: 22
                                     optionPrefix: "albumSortOption_"
                                     options: {
                                         const _lang = translator.language
@@ -2040,17 +2140,6 @@ ApplicationWindow {
                                     onChosen: key => backend.setAlbumSortOrder(key)
                                     Accessible.name: qsTr("Sort albums")
                                 }
-                            }
-
-                            // My Albums section (iCloud user albums & nested folders)
-                            Label {
-                                objectName: "myAlbumsHeading"
-                                visible: backend.userAlbums.length > 0 || newAlbumDropRow.visible
-                                Layout.topMargin: 6
-                                text: qsTr("My Albums")
-                                font.pixelSize: 11
-                                font.bold: true
-                                color: theme.colors.muted || theme.foreground
                             }
 
                             ListView {
@@ -2218,14 +2307,22 @@ ApplicationWindow {
                             }
 
                             // Shared Albums section (iCloud Shared Albums)
-                            Label {
-                                objectName: "sharedAlbumsHeading"
+                            RowLayout {
+                                id: sharedAlbumsHeadingRow
                                 visible: backend.sharedAlbums.length > 0
+                                Layout.fillWidth: true
                                 Layout.topMargin: 10
-                                text: qsTr("Shared Albums")
-                                font.pixelSize: 11
-                                font.bold: true
-                                color: theme.colors.muted || theme.foreground
+                                spacing: 6
+
+                                Label {
+                                    objectName: "sharedAlbumsHeading"
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: implicitWidth
+                                    text: qsTr("Shared Albums")
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    color: theme.colors.muted || theme.foreground
+                                }
                             }
 
                             ListView {
@@ -2321,7 +2418,10 @@ ApplicationWindow {
                                 }
                             }
 
+                            // Nothing to choose between while iCloud is the only source.
                             Label {
+                                objectName: "sourcesHeading"
+                                visible: backend.sources.length > 1
                                 Layout.topMargin: 10
                                 text: qsTr("Sources")
                                 font.pixelSize: 11
@@ -2331,6 +2431,7 @@ ApplicationWindow {
 
                             ListView {
                                 objectName: "sourcesList"
+                                visible: backend.sources.length > 1
                                 interactive: false
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: contentHeight
@@ -4853,6 +4954,7 @@ ApplicationWindow {
                                 spacing: 10
 
                                 SecondaryButton {
+                                    id: viewerBack
                                     objectName: "viewerBackButton"
                                     text: win.backText(backend.backTarget)
                                     // Elides once the title has no room left to give, so a narrow
@@ -4862,6 +4964,24 @@ ApplicationWindow {
                                     Layout.maximumWidth: Math.min(240, Math.ceil(implicitWidth))
                                     Accessible.name: text
                                     onClicked: win.leaveViewer()
+                                    contentItem: RowLayout {
+                                        spacing: 6
+                                        Text {
+                                            text: win.rightToLeft ? win.glyphChevronRight : win.glyphChevronLeft
+                                            font.family: mediaGlyphFont.name
+                                            font.pixelSize: 12
+                                            color: theme.foreground
+                                            Accessible.ignored: true
+                                        }
+                                        Label {
+                                            objectName: "viewerBackLabel"
+                                            Layout.fillWidth: true
+                                            textFormat: Text.PlainText
+                                            text: viewerBack.text
+                                            font: viewerBack.font
+                                            elide: Text.ElideRight
+                                        }
+                                    }
                                 }
 
                                 // When and where, for everyone; the rest is behind Info (I).
@@ -4910,6 +5030,13 @@ ApplicationWindow {
                                                 filled: viewerFavoriteButton.checked
                                             }
                                         }
+                                        checked: !!backend.viewerAsset.isFavorite
+                                        focusPolicy: Qt.StrongFocus
+                                        tip: checked ? qsTr("Remove from favorites") : qsTr("Add to favorites")
+                                        Accessible.checkable: true
+                                        Accessible.checked: checked
+                                        ToolTip.text: tip + " (F)"
+                                        onClicked: backend.toggleFavorite()
                                     }
 
                                     IconButton {
@@ -4967,7 +5094,6 @@ ApplicationWindow {
                             Item {
                                 id: viewerZoom
                                 objectName: "viewerZoom"
-                                    id: viewerBack
                                 anchors.fill: parent
                                 anchors.margins: 16
                                 clip: true
@@ -4977,24 +5103,6 @@ ApplicationWindow {
 
                                 readonly property int contentW: {
                                     const w = backend.viewerContentWidth
-                                    contentItem: RowLayout {
-                                        spacing: 6
-                                        Text {
-                                            text: win.rightToLeft ? win.glyphChevronRight : win.glyphChevronLeft
-                                            font.family: mediaGlyphFont.name
-                                            font.pixelSize: 12
-                                            color: theme.foreground
-                                            Accessible.ignored: true
-                                        }
-                                        Label {
-                                            objectName: "viewerBackLabel"
-                                            Layout.fillWidth: true
-                                            textFormat: Text.PlainText
-                                            text: viewerBack.text
-                                            font: viewerBack.font
-                                            elide: Text.ElideRight
-                                        }
-                                    }
                                     if (w > 0)
                                         return w
                                     const aw = backend.viewerAsset.width || 0
@@ -5037,13 +5145,6 @@ ApplicationWindow {
                                     return zoomScale * dpr > (dw / contentW) * 1.05
                                 }
 
-                                        checked: !!backend.viewerAsset.isFavorite
-                                        focusPolicy: Qt.StrongFocus
-                                        tip: checked ? qsTr("Remove from favorites") : qsTr("Add to favorites")
-                                        Accessible.checkable: true
-                                        Accessible.checked: checked
-                                        ToolTip.text: tip + " (F)"
-                                        onClicked: backend.toggleFavorite()
                                 onPhotoKeyChanged: {
                                     viewerImageRetryRev = 0
                                     viewerThumbRetryRev = 0
@@ -7455,7 +7556,9 @@ ApplicationWindow {
 
     PhotoContextMenu {
         id: photoContextMenu
-        parent: Overlay.overlay
+        parent: opener || Overlay.overlay
+        closePolicy: Popup.CloseOnEscape
+                     | (opener ? Popup.CloseOnPressOutsideParent : Popup.CloseOnPressOutside)
         themeObj: theme
         rightToLeft: win.rightToLeft
         property string contextKind: ""
@@ -7470,9 +7573,7 @@ ApplicationWindow {
     PhotoContextMenu {
         id: albumContextMenu
         objectName: "albumContextMenu"
-        parent: opener || Overlay.overlay
-        closePolicy: Popup.CloseOnEscape
-                     | (opener ? Popup.CloseOnPressOutsideParent : Popup.CloseOnPressOutside)
+        parent: Overlay.overlay
         themeObj: theme
         rightToLeft: win.rightToLeft
         property string albumId: ""
