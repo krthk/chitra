@@ -369,15 +369,13 @@ takes about 1.7 kB per photo.
   none unless you give it. For `--text`, below about 0.09 is mostly noise, and a score above it
   is not proof of a match. Chitra's window shows only 0.09 and higher for a description, except
   with quoted text: then every photo holding the text is ranked by the description, none hidden.
-- **`total` counts the photos ranked**, after the filters. A search ranks the best 5,000
-  matches in the library, or the best 50,000 when there are filters, which then apply to
-  those. In a bigger library `total_capped` is `true` when there could be more (in text:
-  "at least"), so a narrow filter can miss photos that match the description poorly. It is
-  `false` when every photo the filters allow is counted.
+- **`total` counts the photos ranked**: every indexed photo the filters allow, with at least
+  `--min-score`. The filters come first, so a narrow one finds its best matches however low they rank
+  in the whole library.
 - `--like` leaves out the photo itself. Shared Albums aren't indexed. A photo hidden or
   deleted since the last `chitra index` is never listed.
 
-With `--json`, `search` adds `"order": "content"`, `total_capped` and each photo's `score`;
+With `--json`, `search` adds `"order": "content"` and each photo's `score`;
 `chitra index --json` prints one JSON object per line as it goes. `chitra index` exits with
 0 when done (also when `--fetch` could download nothing), 1 when it can't start, 130 when stopped, and otherwise with
 [the worker's code](architecture.md#image-index-435-445).

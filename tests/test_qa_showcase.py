@@ -337,6 +337,8 @@ class ShowcaseTests(unittest.TestCase):
                 run = subprocess.run(shlex.split(env["CHITRA_INDEX_WORKER"]) + ["query"], capture_output=True, text=True, timeout=30)
                 ids = [hit["id"] for hit in json.loads(run.stdout)]
                 self.assertEqual(len(ids), len(found))
+                with closing(sqlite3.connect(session / "data/chitra/index.db")) as db:  # what the app ranks itself
+                    self.assertEqual([row[0] for row in db.execute("SELECT asset_id FROM embeddings ORDER BY rowid")], ids)
                 with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as db:
                     known = {row[0] for row in db.execute("SELECT asset_id FROM assets WHERE is_deleted = 0 AND is_hidden = 0")}
                 self.assertLessEqual(set(ids), known)

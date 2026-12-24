@@ -1215,11 +1215,13 @@ private slots:
             for (qsizetype i = 0; i < names.size(); ++i)
                 values.at(i).isNull() ? qunsetenv(names.at(i)) : qputenv(names.at(i), values.at(i));
             qunsetenv("CHITRA_INDEX_WORKER");
+            qunsetenv("CHITRA_INDEX_MODEL");
         });
         qputenv("XDG_DATA_HOME", home.path().toUtf8());
         qputenv("XDG_CACHE_HOME", home.filePath("cache").toUtf8());
         qputenv("XDG_CONFIG_HOME", home.filePath("config").toUtf8());
         qputenv("CHITRA_INDEX_WORKER", "python3 \"" CHITRA_SOURCE_DIR "/tests/index_worker.py\"");
+        qputenv("CHITRA_INDEX_MODEL", "fake 1 4");
         const QDir cache(home.filePath("cache/chitra"));
         QVERIFY(QDir().mkpath(home.filePath("chitra")) && cache.mkpath("files"));
         const auto writeFile = [](const QString &path, const QByteArray &data) {

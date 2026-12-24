@@ -13,6 +13,7 @@
 #include <optional>
 
 #include "catalogquery.h"
+#include "indexreader.h"
 
 namespace cli {
 
@@ -28,9 +29,11 @@ int runShow(const QStringList &args);
 int runPropose(const QStringList &args); // clipropose.cpp; 3 when the user cancelled, 4 when --timeout ran out
 int runIndex(const QStringList &args); // returns the worker's exit code when it ran
 
-// What the image index answers, as JSON: the worker's `query` or `text` command with its
+// What the image index worker answers, as JSON: its `query`, `embed`, `people` or `text` command with its
 // arguments. Empty when it can't answer, with the reason in *error.
 QByteArray askIndex(const QStringList &arguments, QString *error);
+// Why IndexReader has no answer, and what to do about it.
+QString indexError(const chitra::IndexFailure &failure);
 
 // Has one photo downloaded into the cache and calls `ended` when that has ended: with an empty
 // error, or why it failed. Not once `owner` is gone.

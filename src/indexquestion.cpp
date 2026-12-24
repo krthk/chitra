@@ -9,9 +9,7 @@
 
 namespace chitra {
 
-namespace {
-
-IndexProblem problemOf(const QString &code) {
+IndexProblem indexProblemOf(const QString &code) {
     if (code == QLatin1String("index_missing") || code == QLatin1String("model_missing"))
         return IndexProblem::NoIndex;
     if (code == QLatin1String("index_mismatch"))
@@ -26,8 +24,6 @@ IndexProblem problemOf(const QString &code) {
         return IndexProblem::None;
     return IndexProblem::Failed;
 }
-
-} // namespace
 
 QString indexProblemKey(IndexProblem problem) {
     switch (problem) {
@@ -104,7 +100,7 @@ void IndexQuestion::finished() {
     }
     const QJsonObject failure = QJsonDocument::fromJson(output).object().value(QStringLiteral("error")).toObject();
     if (!failure.isEmpty()) {
-        emit failed(problemOf(failure.value(QStringLiteral("code")).toString()), failure.value(QStringLiteral("message")).toString());
+        emit failed(indexProblemOf(failure.value(QStringLiteral("code")).toString()), failure.value(QStringLiteral("message")).toString());
         return;
     }
     // uv exits with 1 or 2 when it can't start the script: offline, for want of the runtime.

@@ -448,7 +448,7 @@ const Tool kTools[] = {
      "Search photos",
      "List photos and videos in the user's iCloud Photos library that match all the given "
      "filters, newest first, or, with text or like, ranked by what the photos show (\"order\": "
-     "\"content\"; \"total_capped\" true means more may match than total says). Person finds the photos "
+     "\"content\"). Person finds the photos "
      "someone named in iCloud Photos is in. Returns one page "
      "of \"assets\" and the \"total\" that match; use offset for the next page. Text and like "
      "combine with every filter, so a description plus place and dates narrows well; a result "

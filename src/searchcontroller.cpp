@@ -10,17 +10,12 @@
 #include <limits>
 #include <utility>
 
-#include "catalogquery.h"
+#include "indexreader.h"
+#include "indexworker.h"
 
 namespace chitra {
 
 namespace {
-
-// How many of the best photos to ask the index for. More than are shown, as some may have been
-// hidden or deleted since it was built; far more when only one library's count, which the
-// worker can't tell apart (as `chitra search` does).
-constexpr int kAsked = 1000;
-constexpr int kAskedForOneLibrary = 50000;
 
 // The least a photo must score for a description to show it here: a floor on the cosine similarity,
 // measured for the current model (SigLIP 2 base) in #475, and to be measured again if the model
@@ -33,28 +28,41 @@ QDate dateOf(int localDay) {
     return QDate(localDay / 10000, localDay / 100 % 100, localDay % 100);
 }
 
-// The index's part of the question; empty when a date alone answers it.
-QStringList question(const SearchQuery &query, int asked) {
-    QStringList phrases, args;
+bool has(const SearchQuery &query, SearchChip::Kind kind) {
+    return std::any_of(query.chips.begin(), query.chips.end(), [kind](const SearchChip &chip) { return chip.kind == kind; });
+}
+
+// The words to look for in photos, each part in quotes.
+QString quoted(const SearchQuery &query) {
+    QStringList phrases;
     for (const SearchChip &chip : query.chips) {
         if (chip.kind == SearchChip::Words)
             phrases << QLatin1Char('"') + chip.label + QLatin1Char('"');
-        else if (chip.kind == SearchChip::Person && chip.names.size() == 1)
+    }
+    return phrases.join(QLatin1Char(' '));
+}
+
+// What to ask the worker: for a description's vector, or, as only it can compare faces, for all of a
+// search with people. Empty when neither is needed.
+QStringList question(const SearchQuery &query) {
+    if (!has(query, SearchChip::Person))
+        return query.text.isEmpty() ? QStringList() : QStringList{QStringLiteral("embed"), QStringLiteral("--json"), QStringLiteral("--text=") + query.text};
+    QStringList args{QStringLiteral("query"), QStringLiteral("--json")};
+    for (const SearchChip &chip : query.chips) {
+        if (chip.kind == SearchChip::Person && chip.names.size() == 1)
             args << QStringLiteral("--person=") + chip.names.first();
         else if (chip.kind == SearchChip::Person)
             args << QStringLiteral("--person") << chip.names;
     }
-    if (!phrases.isEmpty())
-        args << QStringLiteral("--ocr=") + phrases.join(QLatin1Char(' '));
+    if (const QString words = quoted(query); !words.isEmpty())
+        args << QStringLiteral("--ocr=") + words;
     if (!query.text.isEmpty())
-        args << QStringLiteral("--text=") + query.text << QStringLiteral("--top") << QString::number(asked);
-    if (args.isEmpty())
-        return {};
+        args << QStringLiteral("--text=") + query.text << QStringLiteral("--top") << QString::number(indexworker::kEveryPhoto);
     if (const SearchChip *date = query.date()) {
         args << QStringLiteral("--from=") + dateOf(date->firstDay).toString(Qt::ISODate)
              << QStringLiteral("--to=") + dateOf(date->lastDay).toString(Qt::ISODate);
     }
-    return QStringList{QStringLiteral("query"), QStringLiteral("--json")} + args;
+    return args;
 }
 
 } // namespace
@@ -86,9 +94,7 @@ QString SearchController::problem() const {
 QString SearchController::byFace() const {
     if (!m_shown || m_shown->problem != IndexProblem::None || !m_shown->hits)
         return {};
-    const QVector<SearchChip> &chips = m_shown->query.chips;
-    const bool person = std::any_of(chips.begin(), chips.end(), [](const SearchChip &chip) { return chip.kind == SearchChip::Person; });
-    return !person ? QString() : m_shown->weak ? QStringLiteral("unsure") : QStringLiteral("likely");
+    return !has(m_shown->query, SearchChip::Person) ? QString() : m_shown->weak ? QStringLiteral("unsure") : QStringLiteral("likely");
 }
 
 void SearchController::setLibrary(Library library) {
@@ -136,7 +142,7 @@ void SearchController::show(SearchResultPtr result) {
     const bool again = m_again && result && result == m_found; // its photos were being read already
     stop();
     if (again) {
-        QMetaObject::invokeMethod(this, [this, generation = m_generation] {
+        QMetaObject::invokeMethod(this, [this, generation = m_generation.load()] {
             if (generation == m_generation) // nothing newer runs, or was stopped
                 rerun();
         }, Qt::QueuedConnection);
@@ -178,7 +184,7 @@ void SearchController::start(const QString &text, const QVector<SearchChip> &chi
     const int generation = m_generation;
     m_plain.removeIf([&](const QString &words) { return !text.contains(words); });
     setRunning(true);
-    m_pool.start([this, generation, text, chips, plain = m_plain, library = m_library, paths = m_paths] {
+    m_pool.start([this, generation, text, chips, plain = m_plain, paths = m_paths] {
         QStringList names;
         QString error;
         query::Catalog catalog(paths.dataDir, paths.cacheDir);
@@ -192,14 +198,21 @@ void SearchController::start(const QString &text, const QVector<SearchChip> &chi
         }
         const SearchQuery query = parseSearch(text, chips, names, QLocale(), QDate::currentDate().year(), plain);
 
-        const QStringList arguments = question(query, library == Library::Both ? kAsked : kAskedForOneLibrary);
+        const QStringList arguments = question(query);
+        const bool byWords = has(query, SearchChip::Words), indexed = byWords || !arguments.isEmpty();
         IndexQuestion::Prepared prepared;
         if (!error.isEmpty()) {
             prepared = {IndexProblem::Failed, error, {}};
-        } else if (!arguments.isEmpty()) {
-            prepared = IndexQuestion::prepare(arguments, paths);
+        } else if (indexed && paths.sampleLibrary) {
+            prepared.problem = IndexProblem::SampleLibrary;
+        } else if (indexed && !has(query, SearchChip::Person)) {
+            // Before the model is loaded for nothing.
+            if (IndexReader index(paths.dataDir); !index.open(byWords))
+                prepared = {indexProblemOf(index.failure().code), index.failure().message, {}};
         }
-        QMetaObject::invokeMethod(this, [this, generation, query, prepared, asks = !arguments.isEmpty()] {
+        if (prepared.problem == IndexProblem::None && !arguments.isEmpty())
+            prepared = IndexQuestion::prepare(arguments, paths);
+        QMetaObject::invokeMethod(this, [this, generation, query, prepared, indexed, asks = !arguments.isEmpty()] {
             if (generation != m_generation)
                 return;
             setQuery(query);
@@ -208,6 +221,8 @@ void SearchController::start(const QString &text, const QVector<SearchChip> &chi
                 emit emptied();
             } else if (prepared.problem != IndexProblem::None) {
                 end(prepared.problem, prepared.error);
+            } else if (indexed && !asks) {
+                findInIndex({});
             } else if (!asks) {
                 endWith({m_query, nullptr, false, IndexProblem::None, {}});
             } else {
@@ -217,47 +232,81 @@ void SearchController::start(const QString &text, const QVector<SearchChip> &chi
     });
 }
 
-void SearchController::answered(QByteArray output) {
-    const int generation = m_generation;
-    const bool ranked = !m_query.text.isEmpty();
+void SearchController::answered(const QByteArray &output) {
+    if (has(m_query, SearchChip::Person))
+        findRanked(output);
+    else
+        findInIndex(output);
+}
+
+query::Filters SearchController::filters() const {
     query::Filters filters;
     filters.library = m_library;
     if (const SearchChip *date = m_query.date()) {
         filters.from = dateOf(date->firstDay);
         filters.to = dateOf(date->lastDay);
     }
+    return filters;
+}
+
+void SearchController::findInIndex(const QByteArray &described) {
+    query::IndexSearch wanted;
+    wanted.words = quoted(m_query);
+    if (wanted.words.isEmpty())
+        wanted.minScore = kMinDescriptionScore;
+    const bool ranked = !m_query.text.isEmpty();
+    m_pool.start([this, generation = m_generation.load(), ranked, filters = filters(), wanted, described, paths = m_paths]() mutable {
+        QString error;
+        query::Matches matches;
+        IndexReader index(paths.dataDir);
+        index.setStop([this, generation] { return generation != m_generation; });
+        query::Catalog catalog(paths.dataDir, paths.cacheDir);
+        if (index.open(!wanted.words.isEmpty()) && (!ranked || index.describedVector(described, &wanted.vector)) && catalog.open(&error))
+            matches = catalog.match(filters, index, wanted, ranked ? kMaxRanked : std::numeric_limits<int>::max(), &error);
+        if (!index.failure().code.isEmpty()) {
+            QMetaObject::invokeMethod(this, [this, generation, failure = index.failure()] {
+                if (generation == m_generation)
+                    end(indexProblemOf(failure.code), failure.message);
+            }, Qt::QueuedConnection);
+            return;
+        }
+        showHits(generation, matches, ranked, false, error);
+    });
+}
+
+void SearchController::findRanked(const QByteArray &answer) {
+    const bool ranked = !m_query.text.isEmpty();
     query::Ranking ranking;
-    ranking.json = std::move(output);
+    ranking.json = answer;
     ranking.byDate = !ranked;
-    const bool quoted = std::any_of(m_query.chips.begin(), m_query.chips.end(),
-                                    [](const SearchChip &chip) { return chip.kind == SearchChip::Words; });
-    if (ranked && !quoted)
+    if (ranked && !has(m_query, SearchChip::Words))
         ranking.minScore = kMinDescriptionScore;
-    ranking.asked = !ranked ? std::numeric_limits<qint64>::max() : m_library == Library::Both ? kAsked : kAskedForOneLibrary;
-    m_pool.start([this, generation, ranked, filters, ranking, paths = m_paths] {
+    m_pool.start([this, generation = m_generation.load(), ranked, filters = filters(), ranking, paths = m_paths] {
         QString error;
         query::Matches matches;
         query::Catalog catalog(paths.dataDir, paths.cacheDir);
         if (catalog.open(&error))
             matches = catalog.match(filters, ranking, &error);
-        // On every photo, when it is so. A quote inside a string would have a backslash before it.
-        const bool weak = ranking.json.contains("\"person_weak\":");
-        const bool capped = ranked && (matches.capped || matches.photos.size() > kMaxRanked);
         if (ranked && matches.photos.size() > kMaxRanked)
             matches.photos.resize(kMaxRanked);
-        QJsonArray keys;
-        for (const query::Matches::Match &photo : std::as_const(matches.photos))
-            keys << QJsonArray{photo.source, photo.id};
-        const auto hits = std::make_shared<const SearchHits>(SearchHits{QJsonDocument(keys).toJson(QJsonDocument::Compact), ranked});
-        QMetaObject::invokeMethod(this, [this, generation, hits, capped, weak, error] {
-            if (generation != m_generation)
-                return;
-            if (!error.isEmpty())
-                end(IndexProblem::Failed, error);
-            else
-                endWith({m_query, hits, capped, IndexProblem::None, {}, weak});
-        }, Qt::QueuedConnection);
+        // On every photo, when it is so. A quote inside a string would have a backslash before it.
+        showHits(generation, matches, ranked, ranking.json.contains("\"person_weak\":"), error);
     });
+}
+
+void SearchController::showHits(int generation, const query::Matches &matches, bool ranked, bool weak, const QString &error) {
+    QJsonArray keys;
+    for (const query::Matches::Match &photo : matches.photos)
+        keys << QJsonArray{photo.source, photo.id};
+    const auto hits = std::make_shared<const SearchHits>(SearchHits{QJsonDocument(keys).toJson(QJsonDocument::Compact), ranked});
+    QMetaObject::invokeMethod(this, [this, generation, hits, capped = ranked && matches.total > kMaxRanked, weak, error] {
+        if (generation != m_generation)
+            return;
+        if (!error.isEmpty())
+            end(IndexProblem::Failed, error);
+        else
+            endWith({m_query, hits, capped, IndexProblem::None, {}, weak});
+    }, Qt::QueuedConnection);
 }
 
 void SearchController::end(IndexProblem problem, const QString &detail) {

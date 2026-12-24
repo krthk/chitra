@@ -764,11 +764,21 @@ def stage_search(root: Path, session: Path, found: tuple[int, ...] | None) -> di
         db.execute("INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p-anna', 'Anna')")
     if found is None:
         return {}
-    (data / "index.db").touch()
+    ids = [f"cc0-{number:03d}" for number in found]
+    # A description's vector is always (1, 0, 0, 0) in tests/search_worker.py; the app ranks the photos itself.
+    with closing(sqlite3.connect(data / "index.db")) as db, db:
+        db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.executemany("INSERT INTO meta VALUES (?, ?)", [("format_version", "1"), ("model", "fake"), ("revision", "1"),
+                                                         ("dim", "4"), ("dtype", "float16")])
+        db.execute("CREATE TABLE embeddings (source_id TEXT NOT NULL, asset_id TEXT NOT NULL, image_key INTEGER NOT NULL, "
+                   "vector BLOB NOT NULL, PRIMARY KEY (source_id, asset_id))")
+        db.executemany("INSERT INTO embeddings VALUES ('icloud', ?, 0, ?)",
+                       [(asset, struct.pack("<4e", 1 - rank / 100, 0, 0, 0)) for rank, asset in enumerate(ids)])
     worker = session / "index-worker"
     worker.mkdir()
-    (worker / "answer.json").write_text(json.dumps({"ids": [f"cc0-{number:03d}" for number in found]}))
-    return {"CHITRA_INDEX_WORKER": f'"{sys.executable}" "{root / "tests/search_worker.py"}" "{worker}"'}
+    (worker / "answer.json").write_text(json.dumps({"ids": ids}))
+    return {"CHITRA_INDEX_WORKER": f'"{sys.executable}" "{root / "tests/search_worker.py"}" "{worker}"',
+            "CHITRA_INDEX_MODEL": "fake 1 4"}
 
 
 def stage_index(root: Path, session: Path, status: dict) -> dict[str, str]:

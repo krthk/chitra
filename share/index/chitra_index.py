@@ -19,6 +19,7 @@ text in them or by who is in them.
     uv run --script chitra_index.py status [--json]
     uv run --script chitra_index.py query  [--text TEXT | --like [SOURCE:]ID] [--ocr WORDS]
                                                  [--person NAME [--min-person SCORE]] [--top N] [--json]
+    uv run --script chitra_index.py embed  --text TEXT [--json]
     uv run --script chitra_index.py text   ID... [--json]
     uv run --script chitra_index.py larger (medium | thumb) [--json]
     uv run --script chitra_index.py people [--json]
@@ -34,6 +35,7 @@ is quick and the tests run without the model or its runtime.
 from __future__ import annotations
 
 import argparse
+from base64 import b64encode
 from collections import Counter, deque, namedtuple
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -60,7 +62,7 @@ import time
 import unicodedata
 import urllib.request
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 1  # the app reads the index too: src/indexreader.cpp has this and the model below
 SOURCE = "icloud"
 VIDEO, SCREENSHOT = 1 << 0, 1 << 7  # their bits in assets.media_kinds
 # Originals to read text and faces from. Not HEIC, which Pillow can't open, nor RAW: of a DNG it opens a tiny preview.
@@ -178,7 +180,7 @@ class Siglip2(HubModel):
     loses expected photos from the top results), so don't swap it in to save space."""
 
     # Its scores are what the app's floor for descriptions was measured on: with another model,
-    # measure again (kMinDescriptionScore in src/searchcontroller.cpp, #475).
+    # measure again (kMinDescriptionScore in src/searchcontroller.cpp, #475), and name it in src/indexreader.cpp.
 
     name = "siglip2-base-patch16-224"
     repo = "onnx-community/siglip2-base-patch16-224-ONNX"
@@ -971,21 +973,18 @@ def face_matches(db: sqlite3.Connection, faces, people: dict[str, list[bytes]], 
 
 
 def rank(db: sqlite3.Connection, query: bytes, top: int, only: Iterable[tuple[str, str]] | None = None) -> list[dict]:
-    best: list[tuple[float, int]] = []
+    best: list[tuple[float, int, str, str]] = []
     if only is None:
-        rows = db.execute("SELECT rowid, vector FROM embeddings")
+        rows = db.execute("SELECT rowid, vector, source_id, asset_id FROM embeddings")
     else:  # in one statement: a word or a person can be in half the library
-        rows = db.execute("SELECT e.rowid, e.vector FROM json_each(?) j CROSS JOIN embeddings e "
+        rows = db.execute("SELECT e.rowid, e.vector, e.source_id, e.asset_id FROM json_each(?) j CROSS JOIN embeddings e "
                           "ON e.source_id = j.value ->> 0 AND e.asset_id = j.value ->> 1", (json.dumps([*only]),))
     while chunk := rows.fetchmany(8192):
-        scores = similarities(query, [vector for _, vector in chunk])
-        best = heapq.nlargest(top, [*best, *zip(scores, (-rowid for rowid, _ in chunk))])
-    results = []
-    for score, negative_rowid in best:
-        source, asset = db.execute("SELECT source_id, asset_id FROM embeddings WHERE rowid = ?",
-                                   (-negative_rowid,)).fetchone()
-        results.append({"source": source, "id": asset, "score": round(score, 6)})
-    return results
+        scores = similarities(query, [vector for _, vector, *_ in chunk])
+        best += ((score, -rowid, source, asset) for score, (rowid, _, source, asset) in zip(scores, chunk))
+        if len(best) > 2 * top:  # not before: the app asks for all, which are sorted once
+            best = heapq.nlargest(top, best)
+    return [{"source": source, "id": asset, "score": round(score, 6)} for score, _, source, asset in heapq.nlargest(top, best)]
 
 
 # --- commands --------------------------------------------------------------------------------
@@ -1543,6 +1542,15 @@ def query(args: argparse.Namespace, model, faces) -> list[dict]:
         return ranked if found is None else [result | found[result["source"], result["id"]] for result in ranked]
 
 
+def embed(args: argparse.Namespace, model) -> dict:
+    """The vector of a description, as the index stores those of photos, for the app to rank them by."""
+    models = args.data_dir / "models"
+    if not model.downloaded(models):
+        raise IndexFailure("model_missing", "The model isn't downloaded; build the index first")
+    [vector] = model.embed_texts(models, [args.text])
+    return {"model": model.name, "revision": model.revision, "vector": b64encode(vector).decode()}
+
+
 def shared_photos(catalog: Path) -> set[tuple[str, str]]:
     """Those in the Shared Library, by CatalogFilter.library's rule."""
     try:
@@ -1714,6 +1722,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
                          help="how alike a face must be, besides being most like theirs (default: 0.46)")
     command.add_argument("--top", type=positive, help="default: 20, or all without --text or --like")
     command.add_argument("--json", action="store_true")
+    command = commands.add_parser("embed", parents=[common], help="the vector of a description, in base64")
+    command.add_argument("--text", required=True)
+    command.add_argument("--json", action="store_true")
     command = commands.add_parser("text", parents=[common], help="the text read in photos")
     command.add_argument("ids", nargs="+", metavar="[SOURCE:]ID")
     command.add_argument("--json", action="store_true")
@@ -1748,9 +1759,10 @@ def main(argv: list[str], model=None, ocr=None, faces=None) -> int:
             print(json.dumps(result) if as_json else "\n".join(f"{k}: {v}" for k, v in result.items()))
         else:
             result = text(args, model) if args.command == "text" \
+                else embed(args, model) if args.command == "embed" \
                 else larger(args, model, ocr, faces) if args.command == "larger" \
                 else (query if args.command == "query" else people)(args, model, faces)
-            rows = result["people"] if args.command == "people" else result
+            rows = result["people"] if args.command == "people" else [result] if args.command == "embed" else result
             print(json.dumps(result) if as_json else "\n".join(
                 "  ".join(printable(value) for value in row.values() if value is not None) for row in rows))
         return 0

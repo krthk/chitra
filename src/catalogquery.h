@@ -21,6 +21,7 @@ namespace chitra {
 
 class Basemap;
 class CatalogDb;
+class IndexReader;
 class Regions;
 
 namespace query {
@@ -54,19 +55,26 @@ struct Page {
     bool withGps = false;
 };
 
-// The photos the image index found, for a search by content (#435), by the text in them (#445) or by
-// who is in them (#446).
+// What to find in the image index (IndexReader) among the photos the filters allow (#435, #445): those
+// with the words in them, ranked by how much they look like the vector, or newest first without one.
+struct IndexSearch {
+    QString words;     // empty: photos without them too
+    QByteArray vector; // of a description or another photo; empty: by date
+    std::optional<double> minScore;
+    QString withoutId; // the photo others are compared with; empty: none
+};
+
+// The photos the index worker found for a search that names a person (#446).
 struct Ranking {
     // [{"source", "id", "score", "ocr", "person"}]: best first, or in any order with byDate. "ocr" is
     // the text that matched and "person" how alike the face is, when those were asked for.
     QByteArray json;
     bool byDate = false; // newest first instead of in the order of json
-    qint64 asked = 0; // how many the index was asked for; as many in json: it may hold more
     std::optional<double> minScore;
     QString withoutId; // the photo others were compared with; empty: none
 };
 
-// The photos in a ranking that the filters allow, in the ranking's order (or by date).
+// The photos the index found that the filters allow, in the ranking's order (or by date).
 struct Matches {
     struct Match {
         qint64 rowid = 0; // in assets, only for as long as the read it came from
@@ -75,10 +83,10 @@ struct Matches {
         std::optional<double> score;
         std::optional<QString> ocr;
         std::optional<double> person;
+        qint64 textRow = 0; // of the words in it, for IndexReader::textAround()
     };
     QVector<Match> photos; // all of them, or the page that was asked for
     qsizetype total = 0;   // how many matched
-    bool capped = false;   // photos ranked below the list could match too
     QJsonObject area;    // what place or near turned out to mean
 };
 
@@ -113,9 +121,13 @@ public:
     // These return an empty value and set *error when they can't answer (an unknown
     // album or place, or a failed query).
     QJsonObject search(const Filters &filters, const Page &page, QString *error);
-    // Among the photos in the ranking, with their "score", "ocr" and "person".
+    // Those of the index search, with their "score" and "ocr". When it is the index that can't
+    // answer, its failure() says why.
+    QJsonObject search(const Filters &filters, const Page &page, IndexReader &index, const IndexSearch &wanted, QString *error);
+    // Those in the ranking, with their "score", "ocr" and "person".
     QJsonObject search(const Filters &filters, const Page &page, const Ranking &ranking, QString *error);
-    // All of them, without reading more about each photo.
+    // Without reading more about each photo, nor the text around the words: at most the first `most`, or all.
+    Matches match(const Filters &filters, IndexReader &index, const IndexSearch &wanted, int most, QString *error);
     Matches match(const Filters &filters, const Ranking &ranking, QString *error);
     QJsonObject stats(StatsBy by, const Filters &filters, QString *error);
     QJsonArray albums(QString *error);
@@ -130,10 +142,17 @@ public:
 
 private:
     struct Scope;
-    // ranked: over the CTE `ranked` (source_id, asset_id) instead of the whole library.
-    bool resolve(const Filters &filters, Scope *scope, QString *error, bool ranked = false);
+    // Which photos the filters are applied to.
+    enum class Among {
+        Library,
+        Indexed, // the library, for a search in the image index
+        Ranked,  // those in the CTE `ranked` (source_id, asset_id), which the index found
+    };
+    bool resolve(const Filters &filters, Scope *scope, QString *error, Among among = Among::Library);
     // With a page, only its photos are kept; the others are counted.
     Matches matchInRead(const Filters &filters, const Ranking &ranking, QString *error, const Page *page = nullptr);
+    Matches matchInRead(const Filters &filters, IndexReader &index, const IndexSearch &wanted, const Page &page, QString *error);
+    QJsonObject pageOf(const Matches &matches, const Page &page, bool byDate, QString *error);
     bool listAlbums(QVector<AlbumInfo> *albums, QString *error);
     bool resolvePlace(const QString &name, std::optional<LatLon> *center, int *region, QJsonObject *area);
     Basemap &basemap();

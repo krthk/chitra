@@ -107,6 +107,7 @@
 #include "fixture_assets.h"
 #include "search_worker.h"
 #include "indexjob.h"
+#include "indexreader.h"
 #include "thumbwatchers.h"
 #include "albumsmodel.h"
 

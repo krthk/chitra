@@ -107,7 +107,7 @@ private slots:
         search->run("  dogs  playing ");
         QVERIFY(search->isRunning());
         QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
-        QVERIFY2(worker.asked().first().startsWith("query --json --text=dogs playing --top 1000"), qPrintable(worker.asked().first()));
+        QVERIFY2(worker.asked().first().startsWith("embed --json --text=dogs playing --data-dir"), qPrintable(worker.asked().first()));
         QCOMPARE(viewChanged.count(), 0);
         QCOMPARE(model->snapshot(), library);
         QCOMPARE(backend.gridGranularity(), QString("days"));
@@ -187,9 +187,8 @@ private slots:
         };
         const auto run = [&](const QString &words) {
             backend.leaveSearch(); // a new search: without the chips of the last one
-            const qsizetype asked = worker.asked().size();
             search->run(words);
-            return QTest::qWaitFor([&] { return worker.asked().size() > asked && !search->isRunning(); }, kWorkerMs);
+            return QTest::qWaitFor([&] { return !search->isRunning(); }, kWorkerMs);
         };
 
         const QStringList found{rows[7].id, rows[3].id, rows[9].id, rows[1].id, rows[5].id};
@@ -198,13 +197,18 @@ private slots:
         QCOMPARE(shown(), found.mid(0, 3));
         QVERIFY(!search->isCapped());
 
-        // Text in photos is found by the words, whatever the score.
+        // Text in photos is found by the words, whatever the score, and without starting anything (#559).
+        const qsizetype asked = worker.asked().size();
         QVERIFY(run("\"exit\""));
         QCOMPARE(model->totalAssets(), 5);
+        QCOMPARE(worker.asked().size(), asked);
+        QVERIFY(run("\"nowhere\""));
+        QCOMPARE(model->totalAssets(), 0);
+        QCOMPARE(search->problem(), QString());
 
         // With a description too, those are ordered by it and none is hidden (#552), person or not.
         QVERIFY(run("\"exit\" dogs"));
-        QVERIFY2(worker.asked().last().contains("--ocr=\"exit\" --text=dogs"), qPrintable(worker.asked().last()));
+        QVERIFY2(worker.asked().last().startsWith("embed --json --text=dogs --data-dir"), qPrintable(worker.asked().last()));
         QCOMPARE(shown(), found);
         QVERIFY(!search->isCapped());
         QVERIFY(run("Anna \"exit\" dogs"));
@@ -1022,7 +1026,6 @@ private slots:
         backend.setView("all");
         QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 2, kWorkerMs);
         QCOMPARE(count("dogs"), 2);
-        QVERIFY(worker.asked().last().contains("--top 50000")); // the worker can't tell the libraries apart
 
         // Back to it from another library: its photos there, not what is left of the old ones.
         backend.setView("favorites");
@@ -1051,7 +1054,6 @@ private slots:
         QVERIFY(!search->isRunning());
         worker.hold(false);
         QCOMPARE(count("dogs"), 5);
-        QVERIFY(worker.asked().last().contains("--top 1000 "));
     }
 
     void backendSearchSaysWhyThereIsNothing_data() {
@@ -1131,6 +1133,197 @@ private slots:
     }
 
     // #467: what the sheet says it would do, from what the worker says is here.
+    // #559: nobody starts the worker to learn that the index can't answer.
+    void backendSearchLooksAtTheIndexFirst_data() {
+        QTest::addColumn<QString>("code");
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<QString>("problem");
+        for (const char *typed : {"\"exit\"", "\"exit\" dogs"}) {
+            QTest::addRow("no text read, %s", typed) << "ocr_missing" << typed << "no-text";
+            QTest::addRow("other version, %s", typed) << "index_mismatch" << typed << "other-version";
+        }
+        QTest::newRow("other version, dogs") << "index_mismatch" << "dogs" << "other-version";
+    }
+    void backendSearchLooksAtTheIndexFirst() {
+        QFETCH(QString, code);
+        QFETCH(QString, typed);
+        QFETCH(QString, problem);
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), syncRows("s", QDate(2025, 1, 3), 2, 2)));
+        SearchWorker worker(opts.dataDir);
+        worker.fail(code, 70);
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 4, kWorkerMs);
+        backend.search()->run(typed);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
+        QCOMPARE(backend.search()->problem(), problem);
+        QCOMPARE(worker.asked(), QStringList());
+    }
+
+    // Not every photo there is, as if no description had been given.
+    void backendSearchWithoutAVectorFails() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 2, 2);
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        SearchWorker worker(opts.dataDir);
+        worker.answer({{"ids", QJsonArray{rows[0].id}}, {"silent", true}});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 4, kWorkerMs);
+        for (const char *typed : {"dogs", "\"exit\" dogs"}) {
+            backend.leaveSearch();
+            backend.search()->run(typed);
+            QTRY_VERIFY_WITH_TIMEOUT(!backend.search()->isRunning(), kWorkerMs);
+            QCOMPARE(backend.search()->problem(), QString("failed"));
+            QCOMPARE(backend.rowModel()->totalAssets(), 0);
+        }
+        QCOMPARE(worker.asked().size(), 2);
+    }
+
+    // A search nobody waits for any more ends early, wherever it is.
+    void indexSearchStops() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 1000, 1);
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        SearchWorker worker(opts.dataDir);
+        QStringList ids;
+        for (const SyncRow &row : rows)
+            ids << row.id;
+        worker.find(ids, QList<double>(ids.size(), 0.5));
+        bool stop = false;
+        chitra::IndexReader index(opts.dataDir);
+        index.setStop([&stop] { return stop; });
+        QVERIFY(index.open(true));
+        QByteArray vector;
+        QVERIFY(index.storedVector("icloud", ids.first(), &vector));
+        QVector<chitra::IndexReader::TextMatch> texts;
+        QVERIFY(index.findText("exit", &texts));
+        QCOMPARE(texts.size(), ids.size());
+
+        QString error;
+        chitra::query::Catalog catalog(opts.dataDir, opts.cacheDir);
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        chitra::query::IndexSearch wanted;
+        wanted.vector = vector;
+        QCOMPARE(catalog.match({}, index, wanted, 10, &error).total, ids.size());
+        QCOMPARE(error, QString());
+        stop = true;
+        QCOMPARE(catalog.match({}, index, wanted, 10, &error).total, 0); // while it reads the catalog
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(index.failure().code, QString());
+        QVERIFY(!index.findText("exit", &texts));
+        QCOMPARE(index.failure().code, QString("cancelled"));
+        error.clear(); // the catalog is as it was
+        QVERIFY(!catalog.search({}, {}, &error).isEmpty());
+        QCOMPARE(error, QString());
+    }
+
+    // As the worker rounds: with halves to even.
+    void indexScoresRoundHalvesToEven() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.find({"tie"}, {0.1953125});
+        chitra::IndexReader index(dir.path());
+        QVERIFY(index.open(false));
+        const qfloat16 one[4] = {qfloat16(1.f), qfloat16(0.f), qfloat16(0.f), qfloat16(0.f)};
+        const QByteArray wanted(reinterpret_cast<const char *>(one), sizeof(one));
+        chitra::PhotoKeys photos;
+        photos.add("icloud", "tie");
+        chitra::IndexReader::Ranked ranked, none;
+        QVERIFY(index.rank(wanted, photos, {}, 1, &ranked));
+        QCOMPARE(ranked.total, 1);
+        QVERIFY(ranked.best[0].score == 0.195312);
+        QVERIFY(index.rank(wanted, photos, 0.195313, 1, &none));
+        QCOMPARE(none.total, 0);
+    }
+
+    // #559: the photos looked up one by one (few), and those found while reading the whole index (many),
+    // against sums of doubles in the plainest loop.
+    void indexReaderRanksAsAPlainLoopDoes() {
+        constexpr int kDim = 768, kPhotos = 12000;
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        qputenv("CHITRA_INDEX_MODEL", "fake 1 768");
+        QRandomGenerator random(559);
+        std::vector<std::vector<qfloat16>> vectors;
+        sqlite3 *db = nullptr;
+        sqlite3_stmt *insert = nullptr;
+        const auto closed = qScopeGuard([&] { sqlite3_finalize(insert); sqlite3_close(db); });
+        QCOMPARE(sqlite3_open(dir.filePath("index.db").toUtf8().constData(), &db), SQLITE_OK);
+        QCOMPARE(sqlite3_exec(db, "BEGIN; UPDATE meta SET value = '768' WHERE key = 'dim'", nullptr, nullptr, nullptr), SQLITE_OK);
+        QCOMPARE(sqlite3_prepare_v2(db, "INSERT INTO embeddings VALUES ('icloud', ?, 0, ?)", -1, &insert, nullptr), SQLITE_OK);
+        for (int i = 0; i < kPhotos; ++i) {
+            std::vector<qfloat16> vector(kDim);
+            for (qfloat16 &value : vector)
+                value = qfloat16(float((random.generateDouble() - 0.5) / 8));
+            if (i % 7 == 3) // the same picture as one before
+                vector = vectors[size_t(i / 2)];
+            const QByteArray id = "p" + QByteArray::number(i);
+            sqlite3_bind_text(insert, 1, id.constData(), int(id.size()), SQLITE_TRANSIENT);
+            sqlite3_bind_blob(insert, 2, vector.data(), kDim * int(sizeof(qfloat16)), SQLITE_TRANSIENT);
+            QCOMPARE(sqlite3_step(insert), SQLITE_DONE);
+            sqlite3_reset(insert);
+            vectors.push_back(std::move(vector));
+        }
+        QCOMPARE(sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr), SQLITE_OK);
+
+        chitra::IndexReader reader(dir.path());
+        QVERIFY(reader.open(false));
+        QByteArray wanted;
+        QVERIFY(reader.storedVector("icloud", "p5", &wanted));
+        const auto score = [&](int photo) {
+            double sum = 0;
+            for (int i = 0; i < kDim; ++i)
+                sum += double(float(vectors[5][size_t(i)])) * double(float(vectors[size_t(photo)][size_t(i)]));
+            return sum;
+        };
+        for (const int step : {1, 5}) { // 12,000 photos and 2,400
+            chitra::PhotoKeys photos;
+            std::vector<std::pair<double, int>> expected; // sorted: the best and of those the first
+            photos.add("icloud", "not indexed");
+            photos.add("elsewhere", "p1");
+            for (int photo = kPhotos - 1; photo >= 0; photo -= step) { // not in the order they were indexed in
+                photos.add("icloud", "p" + std::to_string(photo));
+                expected.push_back({-score(photo), photo});
+            }
+            std::sort(expected.begin(), expected.end());
+            chitra::IndexReader::Ranked all, best, good;
+            QVERIFY(reader.rank(wanted, photos, {}, kPhotos, &all));
+            QCOMPARE(all.total, qsizetype(expected.size()));
+            QCOMPARE(all.best.size(), all.total);
+            const auto id = [&](const chitra::IndexReader::Ranked::Photo &photo) { return std::stoi(std::string(photos.id(photo.at).substr(1))); };
+            for (qsizetype i = 0; i < all.total; ++i) {
+                const auto &photo = all.best[i];
+                QVERIFY(std::abs(photo.score + expected[size_t(i)].first) < 2e-6);
+                // In the same place, unless a float can't tell the two apart; equal pictures in the order of the index.
+                if (id(photo) != expected[size_t(i)].second)
+                    QVERIFY(expected[size_t(i)].first != -score(id(photo)));
+            }
+            QVERIFY(reader.rank(wanted, photos, {}, 10, &best));
+            QCOMPARE(best.total, all.total);
+            QCOMPARE(best.best.size(), 10);
+            const double least = all.best[20].score;
+            QVERIFY(reader.rank(wanted, photos, least, 10, &good));
+            QCOMPARE(good.total, std::count_if(all.best.begin(), all.best.end(), [&](const auto &photo) { return photo.score >= least; }));
+            for (int i = 0; i < 10; ++i) {
+                QCOMPARE(best.best[i].at, all.best[i].at);
+                QCOMPARE(good.best[i].at, all.best[i].at);
+            }
+        }
+        chitra::PhotoKeys photos; // reading the whole index stops too
+        for (int photo = 0; photo < kPhotos; ++photo)
+            photos.add("icloud", "p" + std::to_string(photo));
+        reader.setStop([] { return true; });
+        chitra::IndexReader::Ranked ranked;
+        QVERIFY(!reader.rank(wanted, photos, {}, 10, &ranked));
+        QCOMPARE(reader.failure().code, QString("cancelled"));
+    }
+
     void indexJobPlansWhatItWouldDo_data() {
         QTest::addColumn<QString>("kind");
         QTest::addColumn<bool>("index"); // there is one
