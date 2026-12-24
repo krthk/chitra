@@ -169,7 +169,10 @@ or `startup_modules.qt` measurement fails the bench.
 A GitHub ruleset on `master` rejects direct pushes and force-pushes, so every change
 lands through a PR (squash or rebase). It also requires all four QA jobs to pass on
 the PR's head. `bin/land <pr>` waits for the jobs, says what is missing, and merges
-(squash by default).
+(squash by default). A PR that is part of a stack (its base is, or was, another PR's
+branch) is one GitHub merges only in the background: `bin/land` asks for that and waits
+for the answer. GitHub then moves the PR above it onto `master` with new commits, so
+that one's jobs run again before it can land.
 
 The head may be behind `master`. Requiring an update would mean another full CI run for
 every open PR after each merge. The cost is that two PRs that pass alone can break

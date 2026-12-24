@@ -287,6 +287,11 @@ add_test(NAME chitra_installer_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" "${CMAKE_SOURCE_DIR}/tests/test_install.py" -v)
 set_tests_properties(chitra_installer_tests PROPERTIES LABELS "pure-python")
 
+# bin/land against a fake `gh`.
+add_test(NAME chitra_land_tests
+  COMMAND "${CHITRA_SYNC_PYTHON}" "${CMAKE_SOURCE_DIR}/tests/test_land.py" -v)
+set_tests_properties(chitra_land_tests PROPERTIES LABELS "pure-python")
+
 # Migration runner tests, including checks that C++ and chitra-sync agree.
 add_executable(chitra_migration_tests tests/migration_tests.cpp)
 target_link_libraries(chitra_migration_tests PRIVATE chitra_core Qt6::Test)
