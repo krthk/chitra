@@ -44,6 +44,12 @@ opens Chitra's sign-in.
 - The bar above the photos holds the view's title, the four views, the search field, and icons
   for photo info and, with [changes to iCloud](#making-changes-in-icloud) on, for adding photos.
   Select photos and it shows how many, with **Export** and a button that clears the selection.
+- Point at a photo and click the tick in its corner to select it. While photos are selected, a
+  click on another one adds it, or takes it out; a double-click still opens it. In Days, point
+  at a day's heading for **Select Day**, which becomes **Deselect Day** once the whole day is
+  selected. `Esc` ends selecting.
+- Photos carry a badge only when there is something to say: a video's length, **LIVE** on a
+  Live Photo, a heart on a favorite.
 - The new-photos badge jumps to newly added photos. Seen markers clear when you leave
   the view or return to the window.
 
@@ -202,6 +208,7 @@ between fit and full detail.
 | `←` `→` (while playing) / `,` `.` | Seek video (±5 s) or step frames |
 | `M` | Mute or unmute video |
 | `X` / `Shift+Click` / `Ctrl+Click` | Multi-select photos for batch export |
+| Click the tick on a photo | Select or deselect it; while photos are selected, a click anywhere on a photo does |
 | `Ctrl+A` | Select every photo in the view; `X` or `Ctrl+Click` takes one out again |
 | `Ctrl+C` | Copy photo to clipboard (a video is copied as a file) |
 | `Ctrl+S` | Export original photo(s) |

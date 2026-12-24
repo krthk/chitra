@@ -358,6 +358,8 @@
   },
   "Select": "选择",
   "Deselect": "取消选择",
+  "Select Day": "选择当天",
+  "Deselect Day": "取消选择当天",
   "Clear Selection": "清除选择",
   "Actual Size": "实际大小",
   "Zoom to Fit": "缩放以适合窗口",

@@ -358,6 +358,8 @@
   },
   "Select": "選取",
   "Deselect": "取消選取",
+  "Select Day": "選取當天",
+  "Deselect Day": "取消選取當天",
   "Clear Selection": "清除選取範圍",
   "Actual Size": "實際大小",
   "Zoom to Fit": "縮放至適當大小",

@@ -4271,10 +4271,12 @@ private slots:
         QCOMPARE(ui.backend->selectedCount(), 2);
         QCOMPARE(grid->property("contentY").toReal(), contentY);
 
-        // A plain click still clears the selection and focuses the tile.
+        // A plain click drags nothing: it takes the photo into the selection.
         click(ui.window, ui.visibleTile("icloud|2019-03-1"));
-        QCOMPARE(ui.backend->selectedCount(), 0);
+        QCOMPARE(ui.backend->selectedCount(), 3);
         QCOMPARE(launched.size(), 2);
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->selectedCount(), 0);
 
         doubleClick(ui.window, ui.visibleTile("icloud|2019-03-0"));
         QTRY_VERIFY(ui.backend->viewerOpen());
@@ -5951,6 +5953,16 @@ for line in sys.stdin:
         auto *toast = named(ui.root, "uploadUndoToast");
         QTRY_VERIFY(toast->isVisible());
         QTRY_VERIFY(named(ui.root, "tileUploadBadge") && named(ui.root, "tileUploadBadge")->isVisible());
+        // No tick to select it with: there is nothing to do with it yet.
+        auto *uploadGrid = named(ui.root, "gridArea");
+        const auto hoveredKey = [&] {
+            auto *tile = uploadGrid->property("hoverTile").value<QQuickItem *>();
+            return tile ? tile->property("compositeKey").toString() : QString();
+        };
+        settle(ui.window);
+        QTest::mouseMove(ui.window, sceneRect(named(ui.root, "tileUploadBadge")).center().toPoint());
+        QTRY_VERIFY(hoveredKey().startsWith("upload|"));
+        QVERIFY(!named(ui.root, "tileSelectTick"));
         // The tile shows the dropped file's pixels.
         QQuickItem *thumb = nullptr;
         QTRY_VERIFY((thumb = findItem(ui.root, [](QQuickItem *i) {
@@ -6711,7 +6723,7 @@ for line in sys.stdin:
         });
         QVERIFY(ui.init("workflow-icloud-" + QString::fromLatin1(QTest::currentDataTag()), language, light, seedBadges, mockPath, true));
 
-        // The same known assets must render different media glyphs; LIVE supplements the photo glyph.
+        // Videos and Live Photos render different media glyphs; a plain photo has no badge at all.
         auto *vidTile = ui.visibleTile("icloud|vid-1");
         auto *liveTile = ui.visibleTile("icloud|live-1");
         QTRY_VERIFY(ui.visibleTile("icloud|vid-1") && ui.visibleTile("icloud|live-1"));
@@ -6747,8 +6759,8 @@ for line in sys.stdin:
         ui.verifyTileRenderedColor("icloud|photo-1", [](const QColor &c) { return c.green() > c.red() * 2; }, "still photo");
         auto *photoTile = ui.visibleTile("icloud|photo-1");
         QVERIFY(photoTile);
-        QCOMPARE(named(photoTile, "tileMediaGlyph")->property("text").toString(), QString(QChar(0xe000)));
-        QVERIFY(!named(photoTile, "tileKindBadge")->isVisible());
+        QVERIFY(!named(photoTile, "tileMediaOverlay"));
+        QVERIFY(!named(photoTile, "tileFavoriteBadge"));
         const QString liveLabel = QCoreApplication::translate("Main", "LIVE");
         QVERIFY(findItem(liveTile, [&](QQuickItem *i) { return i->isVisible() && i->property("text").toString() == liveLabel; }));
 
@@ -6769,6 +6781,26 @@ for line in sys.stdin:
         auto *heart = findItem(timedTile, [](QQuickItem *i) { return i->isVisible() && i->property("text").toString() == QStringLiteral("♥"); });
         QVERIFY(heart);
         QVERIFY(!badgeRect.intersects(heart->mapRectToScene(heart->boundingRect())));
+
+        // The heart is white with a dark edge, on the photo itself: no disc fills its corners.
+        auto *liveHeart = named(liveTile, "tileFavoriteBadge");
+        QVERIFY(liveHeart);
+        const QRectF heartRect = liveHeart->mapRectToScene(QRectF(0, 0, liveHeart->width(), liveHeart->height()));
+        QVERIFY(liveTile->mapRectToScene(liveTile->boundingRect()).contains(heartRect));
+        const auto heartPixels = [&] {
+            const QImage pixels = cropScene(grabScene(ui.window), heartRect.toAlignedRect());
+            int white = 0, dark = 0, photo = 0;
+            for (int y = 0; y < pixels.height(); ++y) {
+                for (int x = 0; x < pixels.width(); ++x) {
+                    const QColor c = pixels.pixelColor(x, y);
+                    white += c.lightness() > 200;
+                    dark += c.green() < 0x60;
+                    photo += c.green() > 0x70 && c.red() < 0x40;
+                }
+            }
+            return white > 20 && dark > 10 && photo > 150;
+        };
+        QTRY_VERIFY(heartPixels());
         if (isOffscreenPlatform()) {
             QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
             ui.window->resize(QSize(760, 540));
@@ -6791,8 +6823,7 @@ for line in sys.stdin:
             ui.verifyTileRenderedColor("icloud|live-1", [](const QColor &c) { return c.green() > c.red() * 2; }, "Live Photo after resize");
             QTRY_VERIFY(ui.visibleTile("icloud|live-1") && glyphWhitePixels(ui.visibleTile("icloud|live-1")) > 10);
 
-            // Compact tiles drop runtime labels but keep LIVE: it is all that tells a Live
-            // Photo from a still, whose glyph is the same.
+            // Compact tiles drop runtime labels but keep LIVE: the glyph alone only says "photo".
             auto *gridArea = named(ui.root, "gridArea");
             QVERIFY(gridArea);
             for (int i = 0; i < 12 && gridArea->property("chromeTier").toInt() != 1; ++i)
@@ -6802,7 +6833,7 @@ for line in sys.stdin:
             QTRY_VERIFY(findItem(ui.visibleTile("icloud|live-1"), [&](QQuickItem *i) {
                 return i->isVisible() && i->property("text").toString() == liveLabel;
             }));
-            QVERIFY(!named(ui.visibleTile("icloud|photo-1"), "tileKindBadge")->isVisible());
+            QVERIFY(!named(ui.visibleTile("icloud|photo-1"), "tileMediaOverlay"));
             pressChar(ui.window, '0');
             QTRY_COMPARE(gridArea->property("currentTileZoom").toReal(), 1.0);
         }
@@ -18325,6 +18356,276 @@ for line in sys.stdin:
         QVERIFY(input->property("text").toString().isEmpty());
         pressKey(ui.window, Qt::Key_Escape);
         atRest();
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The keys of the selected photos in the view.
+    static QStringList selectedKeys(const std::unique_ptr<chitra::Backend> &backend) {
+        QStringList keys;
+        for (int i = 0; i < backend->rowModel()->loadedCount(); ++i)
+            if (backend->isSelected(i))
+                keys << backend->rowModel()->compositeKeyAt(i);
+        keys.sort();
+        return keys;
+    }
+
+    // #496: hovering a tile shows a tick; clicking it selects the photo and does nothing else.
+    void hoverTickSelects_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("en-dark") << QString("en") << false;
+        QTest::newRow("ar-light") << QString("ar") << true;
+    }
+    void hoverTickSelects() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        QVERIFY(ui.init("hover-tick-" + language, language, light, seedMultiYearCatalog));
+        const QString a = "icloud|2026-12-1", b = "icloud|2026-12-2";
+        QTRY_VERIFY(ui.visibleTile(a) && ui.visibleTile(b));
+        settle(ui.window);
+        auto *grid = named(ui.root, "gridList");
+        auto *gridArea = named(ui.root, "gridArea");
+        const auto center = [&](const QString &key) { return sceneRect(ui.visibleTile(key)).center().toPoint(); };
+        const auto tickOn = [&](const QString &key) { return named(ui.visibleTile(key), "tileSelectTick"); };
+        QVERIFY(!named(ui.root, "tileSelectTick"));
+
+        QTest::mouseMove(ui.window, center(a));
+        QTRY_VERIFY(tickOn(a));
+        const QRectF tile = sceneRect(ui.visibleTile(a));
+        const QRectF target = sceneRect(tickOn(a));
+        const QRectF drawn = sceneRect(named(ui.visibleTile(a), "tileHoverTick"));
+        QVERIFY(target.width() >= 24 && target.height() >= 24);
+        QVERIFY(tile.contains(target) && target.contains(drawn));
+        QCOMPARE(target.top(), tile.top());
+        QCOMPARE(language == "ar" ? target.left() : target.right(), language == "ar" ? tile.left() : tile.right());
+        QVERIFY(ui.snapshot("hover"));
+
+        // It goes with the pointer, and away with it.
+        QTest::mouseMove(ui.window, center(b));
+        QTRY_VERIFY(tickOn(b));
+        QVERIFY(!tickOn(a));
+        QTest::mouseMove(ui.window, sceneRect(named(ui.root, "gridBar")).center().toPoint());
+        QTRY_VERIFY(!named(ui.root, "tileSelectTick"));
+
+        // A click on it selects that photo; the ones already selected stay.
+        QTest::mouseMove(ui.window, center(a));
+        QTRY_VERIFY(tickOn(a));
+        click(ui.window, tickOn(a));
+        QCOMPARE(selectedKeys(ui.backend), QStringList{a});
+        QVERIFY(!named(ui.visibleTile(a), "tileHoverTick")->isVisible()); // the filled one is there now
+        QTest::mouseMove(ui.window, center(b));
+        QTRY_VERIFY(tickOn(b));
+        click(ui.window, tickOn(b));
+        QCOMPARE(selectedKeys(ui.backend), QStringList({a, b}));
+        QVERIFY(!ui.backend->viewerOpen());
+
+        // On a selected tile it deselects, and two fast clicks are two clicks, not "open".
+        click(ui.window, tickOn(b));
+        QCOMPARE(selectedKeys(ui.backend), QStringList{a});
+        doubleClick(ui.window, tickOn(b));
+        QCOMPARE(selectedKeys(ui.backend), QStringList{a});
+        QVERIFY(!ui.backend->viewerOpen());
+        // Shift+click means a range here, too.
+        click(ui.window, tickOn(b), Qt::ShiftModifier);
+        QCOMPARE(selectedKeys(ui.backend), QStringList({a, b}));
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->selectedCount(), 0);
+
+        // Nothing while tiles pass under the resting pointer; then the tile that stopped there.
+        const QPoint rest = center(b);
+        QTest::mouseMove(ui.window, rest);
+        QTRY_VERIFY(tickOn(b));
+        auto *scroller = ui.root->findChild<QObject *>("gridWheelScroller");
+        if (!scroller)
+            scroller = ui.window->findChild<QObject *>("gridWheelScroller");
+        QVERIFY(scroller);
+        bool shownWhileMoving = false;
+        const auto frames = connect(ui.window, &QQuickWindow::afterAnimating, ui.window, [&] {
+            shownWhileMoving |= !scrollStopped(scroller) && named(ui.root, "tileSelectTick");
+        });
+        const qreal before = grid->property("contentY").toReal();
+        wheelAt(ui.window, rest, -360);
+        QVERIFY(!scrollStopped(scroller));
+        QVERIFY(!named(ui.root, "tileSelectTick"));
+        QTRY_VERIFY(scrollStopped(scroller) && grid->property("contentY").toReal() > before);
+        disconnect(frames);
+        QVERIFY(!shownWhileMoving);
+        const auto hovered = [&](const char *what) { return gridArea->property(what).value<QQuickItem *>(); };
+        QTRY_VERIFY(hovered("hoverTile") || hovered("hoverHeading"));
+        QVERIFY(sceneRect(hovered("hoverTile") ? hovered("hoverTile") : hovered("hoverHeading")).contains(rest));
+        if (hovered("hoverTile"))
+            QVERIFY(named(hovered("hoverTile"), "tileSelectTick"));
+
+        // Keys that move the photos under it take the tick away, too.
+        pressKey(ui.window, Qt::Key_Home);
+        QTRY_VERIFY(grid->property("atYBeginning").toBool() && ui.visibleTile(b));
+        settle(ui.window);
+        QTest::mouseMove(ui.window, center(b));
+        QTRY_VERIFY(tickOn(b));
+        pressKey(ui.window, Qt::Key_End);
+        QTRY_VERIFY(grid->property("contentY").toReal() > 2000);
+        settle(ui.window);
+        QVERIFY(!hovered("hoverTile") || sceneRect(hovered("hoverTile")).contains(rest));
+        pressKey(ui.window, Qt::Key_Home);
+        QTRY_VERIFY(grid->property("atYBeginning").toBool());
+
+        // Another view under the resting pointer brings no tick from the last one.
+        ui.backend->setView("favorites");
+        QTRY_COMPARE(ui.backend->totalCount(), 108);
+        settle(ui.window);
+        if (hovered("hoverTile"))
+            QVERIFY(sceneRect(hovered("hoverTile")).contains(rest));
+        else
+            QVERIFY(!named(ui.root, "tileSelectTick"));
+        ui.backend->setView("all");
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+
+        // The smallest tiles have no room for it.
+        pressChar(ui.window, '4');
+        for (int i = 0; i < 12 && gridArea->property("chromeTier").toInt() > 0; ++i)
+            pressChar(ui.window, '-');
+        QCOMPARE(gridArea->property("chromeTier").toInt(), 0);
+        QTRY_VERIFY(gridArea->property("takesHover").toBool());
+        const QString small = "icloud|2026-12-3";
+        QTRY_VERIFY(ui.visibleTile(small));
+        settle(ui.window);
+        QTest::mouseMove(ui.window, center(small));
+        QTRY_COMPARE(gridArea->property("hoverTile").value<QQuickItem *>(), ui.visibleTile(small));
+        QVERIFY(!named(ui.root, "tileSelectTick"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #496: while photos are selected, a plain click takes a photo in or out.
+    void plainClickWhileSelecting() {
+        UiHarness ui;
+        QVERIFY(ui.init("click-selecting", "en", false, seedMultiYearCatalog));
+        const QString a = "icloud|2026-12-0", b = "icloud|2026-12-1", c = "icloud|2026-12-2", d = "icloud|2026-12-3";
+        QTRY_VERIFY(ui.visibleTile(a) && ui.visibleTile(d));
+        const auto focused = [&] { return ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()); };
+
+        // Nothing selected: it only focuses.
+        click(ui.window, ui.visibleTile(b));
+        QCOMPARE(focused(), b);
+        QCOMPARE(ui.backend->selectedCount(), 0);
+
+        click(ui.window, ui.visibleTile(a), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile(b), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile(d));
+        QCOMPARE(selectedKeys(ui.backend), QStringList({a, b, d}));
+        QCOMPARE(focused(), d); // the clicked photo is the one keys act on
+        click(ui.window, ui.visibleTile(d));
+        QCOMPARE(selectedKeys(ui.backend), QStringList({a, b}));
+        QCOMPARE(focused(), d);
+        pressChar(ui.window, 'X');
+        QCOMPARE(selectedKeys(ui.backend), QStringList({a, b, d}));
+        pressChar(ui.window, 'X');
+
+        // A double-click opens the photo, in the selection or not, and leaves the selection alone.
+        for (const QString &key : {c, a}) {
+            doubleClick(ui.window, ui.visibleTile(key));
+            QTRY_VERIFY(ui.backend->viewerOpen());
+            QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), key);
+            QCOMPARE(selectedKeys(ui.backend), QStringList({a, b}));
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!ui.backend->viewerOpen());
+            QCOMPARE(selectedKeys(ui.backend), QStringList({a, b}));
+            QTRY_VERIFY(ui.visibleTile(a) && ui.visibleTile(c));
+        }
+
+        // Shift+click ranges from the last photo clicked.
+        click(ui.window, ui.visibleTile(b)); // out
+        click(ui.window, ui.visibleTile(b)); // and in again
+        click(ui.window, ui.visibleTile(d), Qt::ShiftModifier);
+        QCOMPARE(selectedKeys(ui.backend), QStringList({a, b, c, d}));
+
+        // Deselecting the last photo ends selecting: the next click only focuses. Also when a
+        // double-click's first click did, which the second puts back.
+        for (const QString &key : {b, c, d})
+            click(ui.window, ui.visibleTile(key));
+        doubleClick(ui.window, ui.visibleTile(a));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(selectedKeys(ui.backend), QStringList{a});
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QTRY_VERIFY(ui.visibleTile(a));
+        click(ui.window, ui.visibleTile(a));
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        click(ui.window, ui.visibleTile(c));
+        QCOMPARE(focused(), c);
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        // With nothing selected a double-click selects nothing.
+        doubleClick(ui.window, ui.visibleTile(b));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #496: a day's heading selects the day.
+    void selectDayFromItsHeading_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("en-dark") << QString("en") << false;
+        QTest::newRow("ar-light") << QString("ar") << true;
+    }
+    void selectDayFromItsHeading() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        QVERIFY(ui.init("select-day-" + language, language, light, seedMultiYearCatalog));
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-11-0"));
+        settle(ui.window);
+        auto *grid = named(ui.root, "gridList");
+        // The heading row of November's photos: the row above its first tile.
+        const auto heading = [&] {
+            return findItem(grid, [&](QQuickItem *i) {
+                return i->property("isHeader").toBool() && i->property("localDay").toInt() == 20261115 && inViewport(i, grid);
+            });
+        };
+        const auto button = [&] { return named(heading(), "daySelectButton"); };
+        const QString select = QCoreApplication::translate("Main", "Select Day");
+        const QString deselect = QCoreApplication::translate("Main", "Deselect Day");
+        QStringList november;
+        for (int i = 0; i < 6; ++i)
+            november << QStringLiteral("icloud|2026-11-%1").arg(i);
+        QVERIFY(heading());
+        QVERIFY(!named(ui.root, "daySelectButton"));
+
+        click(ui.window, ui.visibleTile("icloud|2026-12-1"), Qt::ControlModifier);
+        const QRectF row = sceneRect(heading());
+        QTest::mouseMove(ui.window, row.center().toPoint());
+        QTRY_VERIFY(button());
+        QCOMPARE(button()->property("text").toString(), select);
+        settle(ui.window);
+        const QRectF at = sceneRect(button());
+        QVERIFY(row.contains(at));
+        QVERIFY2(qAbs(language == "ar" ? at.left() - row.left() : row.right() - at.right()) < 1, "not at the trailing end");
+
+        // One change for the whole day, next to what was selected; the bar counts them.
+        QSignalSpy changed(ui.backend.get(), &chitra::Backend::selectionChanged);
+        click(ui.window, button());
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(selectedKeys(ui.backend), november + QStringList{"icloud|2026-12-1"});
+        if (language == "en")
+            QVERIFY(named(ui.root, "selectionCountLabel")->property("text").toString().startsWith("7 "));
+        QCOMPARE(button()->property("text").toString(), deselect);
+        QVERIFY(ui.snapshot("day-selected"));
+
+        // It stays while the day is selected, wherever the pointer is, and no longer.
+        QTest::mouseMove(ui.window, sceneRect(named(ui.root, "gridBar")).center().toPoint());
+        QTRY_VERIFY(!named(ui.root, "gridArea")->property("hoverHeading").value<QQuickItem *>());
+        QVERIFY(button() && button()->isVisible());
+        click(ui.window, ui.visibleTile("icloud|2026-11-2"));
+        QTRY_VERIFY(!button());
+        click(ui.window, ui.visibleTile("icloud|2026-11-2"));
+        QTRY_VERIFY(button());
+        settle(ui.window);
+        click(ui.window, button());
+        QCOMPARE(selectedKeys(ui.backend), QStringList{"icloud|2026-12-1"});
+        QCOMPARE(button()->property("text").toString(), select); // still under the pointer
+        QTest::mouseMove(ui.window, sceneRect(named(ui.root, "gridBar")).center().toPoint());
+        QTRY_VERIFY(!button());
+        QVERIFY(!ui.backend->viewerOpen());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

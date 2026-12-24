@@ -3756,6 +3756,39 @@ void Backend::selectRangeTo(int flatIndex) {
     emit selectionChanged();
 }
 
+bool Backend::isDaySelected(int localDay) const {
+    const DayGroup day = m_rowModel.dayGroup(localDay);
+    if (localDay <= 0 || day.count == 0 || !m_rowModel.isLoaded(day.first + day.count - 1))
+        return false;
+    if (m_selectedKeys.isEmpty())
+        return m_selectAll;
+    if (!m_selectAll && m_selectedKeys.size() < day.count)
+        return false;
+    for (int i = day.first; i < day.first + day.count; ++i) {
+        if (!isSelected(i))
+            return false;
+    }
+    return true;
+}
+
+void Backend::toggleDaySelected(int localDay) {
+    const DayGroup day = m_rowModel.dayGroup(localDay);
+    if (localDay <= 0 || day.count == 0 || !m_rowModel.isLoaded(day.first + day.count - 1))
+        return;
+    const bool select = !isDaySelected(localDay);
+    for (int i = day.first; i < day.first + day.count; ++i) {
+        const AssetLocator locator = m_rowModel.locatorAt(i);
+        if (select != m_selectAll)
+            m_selectedKeys.insert(locator.key, locator);
+        else
+            m_selectedKeys.remove(locator.key);
+    }
+    m_lastSelectedAnchor = m_rowModel.locatorAt(day.first);
+    dropEmptySelectAll();
+    ++m_selectionRevision;
+    emit selectionChanged();
+}
+
 void Backend::selectAll() {
     if (m_rowModel.loadedCount() == 0 || (m_selectAll && m_selectedKeys.isEmpty()))
         return;

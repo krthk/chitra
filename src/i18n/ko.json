@@ -320,6 +320,8 @@
   "Export %Ln Originals…": { "other": "원본 %Ln개 내보내기…" },
   "Select": "선택",
   "Deselect": "선택 해제",
+  "Select Day": "이날 선택",
+  "Deselect Day": "이날 선택 해제",
   "Clear Selection": "선택 모두 해제",
   "Actual Size": "실제 크기",
   "Zoom to Fit": "화면에 맞추기",

@@ -323,6 +323,8 @@
   "Export %Ln Originals…": { "one": "Eksportér %Ln original…", "other": "Eksportér %Ln originaler…" },
   "Select": "Vælg",
   "Deselect": "Fravælg",
+  "Select Day": "Vælg dag",
+  "Deselect Day": "Fravælg dag",
   "Clear Selection": "Ryd markering",
   "Actual Size": "Faktisk størrelse",
   "Zoom to Fit": "Tilpas til vindue",

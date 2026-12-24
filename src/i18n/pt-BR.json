@@ -402,6 +402,8 @@
   },
   "Select": "Selecionar",
   "Deselect": "Desmarcar",
+  "Select Day": "Selecionar dia",
+  "Deselect Day": "Desmarcar dia",
   "Clear Selection": "Limpar Seleção",
   "Actual Size": "Tamanho Real",
   "Zoom to Fit": "Ajustar à Janela",

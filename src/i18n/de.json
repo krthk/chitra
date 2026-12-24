@@ -380,6 +380,8 @@
   },
   "Select": "Auswählen",
   "Deselect": "Auswahl aufheben",
+  "Select Day": "Tag auswählen",
+  "Deselect Day": "Tag abwählen",
   "Clear Selection": "Auswahl aufheben",
   "Actual Size": "Originalgröße",
   "Zoom to Fit": "Anpassen",

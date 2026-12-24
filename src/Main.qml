@@ -3172,6 +3172,47 @@ ApplicationWindow {
                                 const _lang = translator.language
                                 return qsTr("LIVE")
                             }
+                            // What the resting pointer is over: a day's heading row, or a tile. Kept here,
+                            // not in the tiles, so hovering costs them nothing while they scroll by.
+                            property Item hoverHeading: null
+                            property Item hoverTile: null
+                            // The photo a plain click just took in or out of the selection: a
+                            // double-click, whose first click that was, puts it back.
+                            property string clickToggledKey: ""
+                            readonly property bool takesHover: !isCompressedView && !backend.viewerOpen && !zoomBusy
+                                && !gridList.moving && !gridWheelHandler.easing && !gridWheelHandler.coasting
+                            onTakesHoverChanged: updateHover()
+
+                            function clearHover() {
+                                hoverHeading = null
+                                hoverTile = null
+                            }
+                            function updateHover() {
+                                if (!takesHover || !gridHover.hovered) {
+                                    clearHover()
+                                    return
+                                }
+                                const pos = gridViewportClip.mapToItem(gridList.contentItem, gridHover.point.position)
+                                const index = gridList.indexAt(pos.x, pos.y)
+                                const row = index >= 0 ? gridList.itemAtIndex(index) : null
+                                const strip = row ? row.childAt(pos.x - row.x, pos.y - row.y) : null
+                                const heading = row !== null && backend.rowModel.assetIndexAt(index, 0) < 0
+                                hoverHeading = heading ? row : null
+                                hoverTile = strip && !heading ? strip.childAt(pos.x - row.x - strip.x, pos.y - row.y - strip.y) : null
+                            }
+                            function toggleTile(flatIndex) {
+                                backend.toggleSelected(flatIndex)
+                                backend.setFocusedIndex(flatIndex)
+                                updateActiveMonthFromFocus()
+                            }
+
+                            // Other photos under a pointer that hasn't moved.
+                            Connections {
+                                target: backend.rowModel
+                                function onAssetsChanged() { gridArea.clearHover() }
+                                function onColumnsChanged() { gridArea.clearHover() }
+                            }
+
                             // True while a column change hands the live tiles their new photos.
                             property bool reassigningTiles: false
                             property real wheelAngleAccum: 0
@@ -4073,6 +4114,75 @@ ApplicationWindow {
                                 anchors.right: scrubberRail.visible ? scrubberRail.left : parent.right
                                 clip: true
 
+                            HoverHandler {
+                                id: gridHover
+                                onHoveredChanged: gridArea.updateHover()
+                                onPointChanged: gridArea.updateHover()
+                            }
+
+                            // The hovered tile's tick: one for the whole grid, moved into that tile. It
+                            // also takes the clicks on a selected tile's filled tick, which it covers.
+                            Loader {
+                                parent: gridArea.hoverTile
+                                x: parent && !win.rightToLeft ? parent.width - width : 0
+                                readonly property var tile: gridArea.hoverTile
+                                active: Boolean(tile && tile.tileData && tile.tileData.sourceId !== "upload")
+                                        && gridArea.chromeTier >= 1
+                                sourceComponent: MouseArea {
+                                    id: selectTick
+                                    objectName: "tileSelectTick"
+                                    readonly property var tile: gridArea.hoverTile
+                                    readonly property bool tileSelected: Boolean(tile && tile.isTileSelected)
+                                    width: gridArea.chromeTier === 2 ? 32 : 26
+                                    height: width
+                                    acceptedButtons: Qt.LeftButton
+                                    Accessible.role: Accessible.CheckBox
+                                    Accessible.name: qsTr("Select")
+                                    Accessible.checkable: true
+                                    Accessible.checked: tileSelected
+                                    Accessible.onPressAction: activate()
+                                    Accessible.onToggleAction: activate()
+                                    function activate() {
+                                        if (tile && tile.flatIdx >= 0)
+                                            gridArea.toggleTile(tile.flatIdx)
+                                    }
+                                    onPressed: function(mouse) {
+                                        // Shift+click and Ctrl+click mean the same here as on the tile.
+                                        if (mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier)) {
+                                            mouse.accepted = false
+                                            return
+                                        }
+                                        gridArea.forceActiveFocus(Qt.MouseFocusReason)
+                                    }
+                                    onClicked: {
+                                        gridArea.clickToggledKey = ""
+                                        activate()
+                                    }
+
+                                    Rectangle {
+                                        objectName: "tileHoverTick"
+                                        visible: !selectTick.tileSelected
+                                        readonly property int inset: gridArea.chromeTier === 2 ? 6 : 4
+                                        x: win.rightToLeft ? inset : parent.width - width - inset
+                                        y: inset
+                                        width: gridArea.chromeTier === 2 ? 20 : 16
+                                        height: width
+                                        radius: width / 2
+                                        color: "#66000000"
+                                        border.width: 1
+                                        border.color: "#FFFFFF"
+                                        Label {
+                                            anchors.centerIn: parent
+                                            text: "✓"
+                                            font.pixelSize: gridArea.chromeTier === 2 ? 12 : 10
+                                            font.bold: true
+                                            color: "#FFFFFF"
+                                            Accessible.ignored: true
+                                        }
+                                    }
+                                }
+                            }
+
                             ListView {
                                 id: gridList
                                 objectName: "gridList"
@@ -4099,6 +4209,7 @@ ApplicationWindow {
                                     origin.y: gridArea.visualOriginY - gridViewportClip.y - gridList.y
                                 }
                                 onContentYChanged: {
+                                    gridArea.clearHover()
                                     gridArea.updateActiveMonth()
                                     // Throttle, not debounce: a wheel ease moves the view every
                                     // frame, and the rows passing by need priority before it stops.
@@ -4129,6 +4240,7 @@ ApplicationWindow {
                                 delegate: Item {
                                     id: rowDelegate
                                     required property bool isHeader
+                                    required property int localDay
                                     required property string headerLabel
                                     required property int headerCount
                                     required property int rowTileCount
@@ -4159,6 +4271,17 @@ ApplicationWindow {
                                             color: theme.colors.muted || theme.foreground
                                         }
                                         Item { Layout.fillWidth: true }
+                                        DayToggle {
+                                            localDay: rowDelegate.localDay
+                                            daySelected: {
+                                                const _rev = backend.selectionRevision
+                                                return rowDelegate.isHeader && backend.selectedCount > 0
+                                                    && rowDelegate.headerCount > 0 && backend.isDaySelected(localDay)
+                                            }
+                                            active: rowDelegate.isHeader && localDay > 0
+                                                && (daySelected || gridArea.hoverHeading === rowDelegate || backend.accessibilityActive)
+                                            sourceComponent: dayToggleButton
+                                        }
                                     }
 
                                     // Fixed-slot N-tile thumbnail row (preserves delegate subtrees across ListView recycling)
@@ -4359,62 +4482,14 @@ ApplicationWindow {
                                                     }
                                                 }
 
-                                                // Two bundled font glyphs share the text renderer and its glyph cache.
-                                                // At compact/dense tile sizes, hide text (and generic photo glyph in dense
-                                                // mosaic) so badges never clip or collide with the corner heart.
-                                                Rectangle {
-                                                    objectName: "tileMediaOverlay"
-                                                    visible: Boolean(tile.tileData)
-                                                             && (gridArea.chromeTier >= 1
-                                                                 || tile.tileData.isVideo
-                                                                 || tile.tileData.isLivePhoto)
+                                                // What kind of media it is; a plain photo says nothing.
+                                                TileMediaBadge {
+                                                    media: tile.tileData
+                                                    active: Boolean(tile.tileData && (tile.tileData.isVideo || tile.tileData.isLivePhoto))
                                                     anchors.bottom: parent.bottom
                                                     anchors.left: parent.left
                                                     anchors.margins: gridArea.chromeTier === 2 ? 5 : (gridArea.chromeTier === 1 ? 4 : 3)
-                                                    radius: Math.min(gridArea.tileRadius, theme.radius)
-                                                    color: "#B3000000"
-                                                    readonly property int hPad: gridArea.chromeTier === 2 ? 5 : 3
-                                                    width: mediaGlyph.width + hPad * 2 + (kindLbl.visible ? kindLbl.implicitWidth + 4 : 0)
-                                                    height: gridArea.chromeTier === 2 ? 18 : (gridArea.chromeTier === 1 ? 16 : 14)
-                                                    Text {
-                                                        id: mediaGlyph
-                                                        objectName: "tileMediaGlyph"
-                                                        anchors.left: parent.left
-                                                        anchors.leftMargin: parent.hPad
-                                                        anchors.verticalCenter: parent.verticalCenter
-                                                        width: gridArea.chromeTier === 2 ? 14 : (gridArea.chromeTier === 1 ? 12 : 10)
-                                                        height: width
-                                                        text: tile.tileData && tile.tileData.isVideo ? "\ue001" : "\ue000"
-                                                        font.family: mediaGlyphFont.name
-                                                        font.pixelSize: width
-                                                        color: "#FFFFFF"
-                                                        horizontalAlignment: Text.AlignHCenter
-                                                        verticalAlignment: Text.AlignVCenter
-                                                        Accessible.ignored: true
-                                                    }
-                                                    Text {
-                                                        id: kindLbl
-                                                        objectName: "tileKindBadge"
-                                                        // Compact tiles keep LIVE: a Live Photo has no glyph of its
-                                                        // own (videos do), so it is the only thing telling it apart.
-                                                        // Empty when not shown: every tile re-evaluates this on a
-                                                        // column change, and hidden text is still laid out.
-                                                        readonly property bool shown: Boolean(tile.tileData) && (gridArea.chromeTier === 2
-                                                            || (gridArea.chromeTier === 1 && tile.tileData.isLivePhoto && !tile.tileData.isVideo))
-                                                        readonly property string badgeText: !shown ? ""
-                                                            : tile.tileData.isVideo ? (tile.tileData.durationText || "")
-                                                            : tile.tileData.isLivePhoto ? gridArea.liveBadgeText : ""
-                                                        visible: text.length > 0
-                                                        anchors.left: mediaGlyph.right
-                                                        anchors.leftMargin: 4
-                                                        anchors.verticalCenter: parent.verticalCenter
-                                                        text: badgeText
-                                                        font.pixelSize: 10
-                                                        font.bold: true
-                                                        font.features: { "tnum": 1 }
-                                                        color: "#FFFFFF"
-                                                        Accessible.ignored: true
-                                                    }
+                                                    sourceComponent: tileMediaOverlay
                                                 }
 
                                                 // One corner badge: a placeholder's upload state, or a favorite's heart
@@ -4468,24 +4543,27 @@ ApplicationWindow {
                                                     onClicked: function(mouse) {
                                                         if (mouse.button !== Qt.LeftButton || tile.flatIdx < 0)
                                                             return
+                                                        gridArea.clickToggledKey = ""
                                                         if (mouse.modifiers & Qt.ShiftModifier) {
                                                             backend.selectRangeTo(tile.flatIdx)
-                                                            backend.setFocusedIndex(tile.flatIdx)
                                                         } else if (mouse.modifiers & Qt.ControlModifier) {
                                                             backend.toggleSelected(tile.flatIdx)
-                                                            backend.setFocusedIndex(tile.flatIdx)
-                                                        } else {
-                                                            if (backend.selectedCount > 0)
-                                                                backend.clearSelection()
-                                                            backend.setFocusedIndex(tile.flatIdx)
+                                                        } else if (backend.selectedCount > 0) {
+                                                            backend.toggleSelected(tile.flatIdx)
+                                                            gridArea.clickToggledKey = tile.compositeKey
                                                         }
+                                                        backend.setFocusedIndex(tile.flatIdx)
                                                         // Clicking an already-focused tile after scrolling
                                                         // emits no focusChanged, but still selects its date.
                                                         gridArea.updateActiveMonthFromFocus()
                                                     }
                                                     onDoubleClicked: function(mouse) {
-                                                        if (mouse.button === Qt.LeftButton && tile.flatIdx >= 0)
-                                                            backend.openViewer(tile.flatIdx)
+                                                        if (mouse.button !== Qt.LeftButton || tile.flatIdx < 0)
+                                                            return
+                                                        if (gridArea.clickToggledKey === tile.compositeKey)
+                                                            backend.toggleSelected(tile.flatIdx)
+                                                        gridArea.clickToggledKey = ""
+                                                        backend.openViewer(tile.flatIdx)
                                                     }
                                                 }
                                             }
@@ -7496,17 +7574,117 @@ ApplicationWindow {
     }
     Component {
         id: tileFavoriteBadge
-        Rectangle {
+        // Outlined, so it reads on any photo without a disc behind it.
+        Text {
+            objectName: "tileFavoriteBadge"
             readonly property int sz: (parent as TileCornerBadge)?.badgeSize ?? 20
             width: sz
             height: sz
-            radius: sz / 2
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            text: "♥"
+            font.pixelSize: Math.round(sz * 0.8)
+            color: "#FFFFFF"
+            style: Text.Outline
+            styleColor: "#B3000000"
+            Accessible.ignored: true
+        }
+    }
+
+    // A video's or Live Photo's badge. At compact/dense tile sizes it hides text so it never
+    // clips or collides with the corner heart.
+    component TileMediaBadge: Loader {
+        property var media: null
+    }
+    Component {
+        id: tileMediaOverlay
+        Rectangle {
+            id: mediaOverlay
+            objectName: "tileMediaOverlay"
+            readonly property var media: (parent as TileMediaBadge)?.media ?? null
+            readonly property bool isVideo: Boolean(media && media.isVideo)
+            readonly property int hPad: gridArea.chromeTier === 2 ? 5 : 3
+            radius: Math.min(gridArea.tileRadius, theme.radius)
             color: "#B3000000"
-            Label {
-                anchors.centerIn: parent
-                text: "♥"
-                font.pixelSize: Math.max(8, Math.round(parent.sz * 0.55))
+            width: mediaGlyph.width + hPad * 2 + (kindLbl.visible ? kindLbl.implicitWidth + 4 : 0)
+            height: gridArea.chromeTier === 2 ? 18 : (gridArea.chromeTier === 1 ? 16 : 14)
+            Text {
+                id: mediaGlyph
+                objectName: "tileMediaGlyph"
+                anchors.left: parent.left
+                anchors.leftMargin: parent.hPad
+                anchors.verticalCenter: parent.verticalCenter
+                width: gridArea.chromeTier === 2 ? 14 : (gridArea.chromeTier === 1 ? 12 : 10)
+                height: width
+                text: mediaOverlay.isVideo ? "\ue001" : "\ue000"
+                font.family: mediaGlyphFont.name
+                font.pixelSize: width
                 color: "#FFFFFF"
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                Accessible.ignored: true
+            }
+            Text {
+                id: kindLbl
+                objectName: "tileKindBadge"
+                // Compact tiles keep LIVE: the glyph alone only says "photo".
+                readonly property string badgeText: !mediaOverlay.media ? ""
+                    : mediaOverlay.isVideo ? (gridArea.chromeTier === 2 ? mediaOverlay.media.durationText || "" : "")
+                    : gridArea.chromeTier >= 1 ? gridArea.liveBadgeText : ""
+                visible: text.length > 0
+                anchors.left: mediaGlyph.right
+                anchors.leftMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                text: badgeText
+                font.pixelSize: 10
+                font.bold: true
+                font.features: { "tnum": 1 }
+                color: "#FFFFFF"
+                Accessible.ignored: true
+            }
+        }
+    }
+
+    // A day heading's Select Day.
+    component DayToggle: Loader {
+        property int localDay: 0
+        property bool daySelected: false
+    }
+    Component {
+        id: dayToggleButton
+        Button {
+            id: dayBtn
+            objectName: "daySelectButton"
+            readonly property DayToggle day: parent as DayToggle
+            text: {
+                const _lang = translator.language
+                return day && day.daySelected ? qsTr("Deselect Day") : qsTr("Select Day")
+            }
+            implicitHeight: 26
+            topInset: 0
+            bottomInset: 0
+            topPadding: 0
+            bottomPadding: 0
+            leftPadding: 8
+            rightPadding: 8
+            focusPolicy: Qt.NoFocus
+            Accessible.role: Accessible.Button
+            Accessible.name: text
+            onClicked: {
+                gridArea.forceActiveFocus(Qt.MouseFocusReason)
+                backend.toggleDaySelected(day.localDay)
+            }
+            background: Rectangle {
+                radius: Math.min(6, theme.radius)
+                color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, dayBtn.down ? 0.25 : dayBtn.hovered ? 0.14 : 0)
+            }
+            contentItem: Label {
+                text: dayBtn.text
+                font.pixelSize: 12
+                color: theme.accent
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                Accessible.ignored: true
             }
         }
     }

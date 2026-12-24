@@ -468,6 +468,8 @@
   },
   "Select": "تحديد",
   "Deselect": "إلغاء التحديد",
+  "Select Day": "تحديد اليوم",
+  "Deselect Day": "إلغاء تحديد اليوم",
   "Clear Selection": "مسح التحديد",
   "Actual Size": "الحجم الفعلي",
   "Zoom to Fit": "ملاءمة للنافذة",

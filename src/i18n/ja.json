@@ -320,6 +320,8 @@
   "Export %Ln Originals…": { "other": "%Ln 件のオリジナルを書き出す…" },
   "Select": "選択",
   "Deselect": "選択解除",
+  "Select Day": "この日を選択",
+  "Deselect Day": "この日の選択を解除",
   "Clear Selection": "選択をすべて解除",
   "Actual Size": "実際のサイズ",
   "Zoom to Fit": "ウィンドウに合わせる",

@@ -326,6 +326,8 @@
   "Export %Ln Originals…": { "one": "Exportar %Ln original…", "many": "Exportar %Ln de originales…", "other": "Exportar %Ln originales…" },
   "Select": "Seleccionar",
   "Deselect": "Deseleccionar",
+  "Select Day": "Seleccionar día",
+  "Deselect Day": "Deseleccionar día",
   "Clear Selection": "Borrar selección",
   "Actual Size": "Tamaño real",
   "Zoom to Fit": "Ajustar a la ventana",

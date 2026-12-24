@@ -4722,6 +4722,103 @@ private slots:
         QCOMPARE(backend.selectedCount(), 0);
     }
 
+    // Select Day (#496) takes a whole day in or out in one change and touches no other day.
+    void toggleDaySelectsOneWholeDay() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        // 70 days over three months, newest first; then a day of one photo, and undated ones.
+        QVector<SyncRow> rows = syncRows("d", QDate(2025, 5, 10), 70, 3);
+        SyncRow single = syncRows("single", QDate(2024, 1, 2), 1, 1).first();
+        single.favorite = true;
+        rows.push_back(single);
+        for (SyncRow undated : syncRows("undated", QDate(2023, 1, 1), 1, 2)) {
+            undated.localDay = 0;
+            undated.captureMs = 0;
+            rows.push_back(undated);
+        }
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        const int total = 70 * 3 + 1 + 2;
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), total);
+        QSignalSpy changed(&backend, &chitra::Backend::selectionChanged);
+        // The selected photos, by the day the fixture gave them.
+        const auto selectedKeys = [&] {
+            QStringList keys;
+            for (int i = 0; i < backend.rowModel()->loadedCount(); ++i)
+                if (backend.isSelected(i))
+                    keys << backend.rowModel()->compositeKeyAt(i);
+            keys.sort();
+            return keys;
+        };
+        const auto keysOf = [&](const QList<int> &days) {
+            QStringList keys;
+            for (const SyncRow &r : rows)
+                if (days.contains(r.localDay))
+                    keys << "icloud|" + r.id;
+            keys.sort();
+            return keys;
+        };
+
+        const int middle = 20250410, first = 20250510, last = 20240102;
+        int changes = 0;
+        for (const int day : {middle, first, last}) {
+            QVERIFY(!backend.isDaySelected(day));
+            backend.toggleDaySelected(day);
+            QCOMPARE(changed.count(), ++changes);
+            QCOMPARE(selectedKeys(), keysOf({day}));
+            QCOMPARE(backend.selectedCount(), day == last ? 1 : 3);
+            QVERIFY(backend.isDaySelected(day));
+            backend.toggleDaySelected(day);
+            QCOMPARE(changed.count(), ++changes);
+            QCOMPARE(backend.selectedCount(), 0);
+        }
+
+        // Part of the day selected, and a photo of another day: the rest of the day joins them,
+        // and deselecting the day leaves the other one.
+        const int other = backend.rowModel()->indexInDay(20250509, 1);
+        const int part = backend.rowModel()->indexInDay(middle, 1);
+        const QString otherKey = backend.rowModel()->compositeKeyAt(other);
+        backend.toggleSelected(other);
+        backend.toggleSelected(part);
+        QVERIFY(!backend.isDaySelected(middle));
+        backend.toggleDaySelected(middle);
+        QCOMPARE(backend.selectedCount(), 4);
+        QVERIFY(backend.isDaySelected(middle) && backend.isSelected(other));
+        backend.toggleDaySelected(middle);
+        QCOMPARE(selectedKeys(), QStringList{otherKey});
+        backend.clearSelection();
+
+        // Against Select All, where the photos taken out are what is stored.
+        backend.selectAll();
+        QVERIFY(backend.isDaySelected(middle));
+        backend.toggleDaySelected(middle);
+        QCOMPARE(backend.selectedCount(), total - 3);
+        QVERIFY(!backend.isDaySelected(middle) && backend.isDaySelected(first));
+        backend.toggleSelected(part);
+        QVERIFY(!backend.isDaySelected(middle));
+        backend.toggleDaySelected(middle);
+        QCOMPARE(backend.selectedCount(), total);
+        backend.clearSelection();
+
+        // Undated photos are no day, and neither is a day the view doesn't have.
+        changed.clear();
+        backend.toggleDaySelected(0);
+        backend.toggleDaySelected(20200101);
+        QVERIFY(!backend.isDaySelected(0));
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(backend.selectedCount(), 0);
+        backend.setView("favorites");
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 1);
+        changed.clear();
+        backend.toggleDaySelected(middle); // a heading of the view before
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(backend.selectedCount(), 0);
+        backend.toggleDaySelected(last);
+        QCOMPARE(selectedKeys(), keysOf({last}));
+    }
+
     // #22: switching library keeps the view and the date, clears the selection, closes the
     // viewer, and takes every count and My Albums with it; the choice survives a restart.
     void librarySwitcherKeepsDateAndFollowsEveryView() {
@@ -8730,6 +8827,54 @@ private slots:
         QCOMPARE(portal.options(0).value("directory").toBool(), true);
     }
 
+    // The viewer's Export is for the photo on screen: a selection left in the grid behind it
+    // (a double-click while selecting keeps it) must not go out in its place.
+    void viewerExportTakesThePhotoOnScreenNotTheSelection() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("photos") && QDir(dir.path()).mkpath("exports"));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(QDir().mkpath(dir.filePath("data")) && db.open());
+            QVector<chitra::LightAsset> assets;
+            QHash<QString, QString> files;
+            qint64 taken = 1765000000000LL;
+            for (const char *id : {"red", "green", "blue"}) {
+                chitra::LightAsset a = lightAsset(id, 20261209, taken--); // newest first: red, green, blue
+                a.filename = QStringLiteral("%1.png").arg(id);
+                files.insert(a.assetId, dir.filePath("photos/" + a.filename));
+                QVERIFY(writeTestImage(files.value(a.assetId), QColor(id)));
+                assets << a;
+            }
+            QVERIFY(fixtures::seedAssets(db, QStringLiteral("icloud"), assets, files));
+        }
+        FakeFilePicker picker;
+        chitra::Backend backend(backendOptions(dir), &picker);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 3);
+
+        backend.toggleSelected(0);
+        backend.toggleSelected(1);
+        backend.openViewer(2);
+        QVERIFY(backend.viewerOpen());
+        QCOMPARE(backend.viewerAsset().value("assetId").toString(), QString("blue"));
+        QCOMPARE(backend.selectedCount(), 2);
+
+        picker.nextSavePath = dir.filePath("exports/out.png");
+        picker.nextDirectory = dir.filePath("exports"); // where a batch would go
+        backend.exportCurrentOrSelected();
+        QCOMPARE(picker.saveRequests, 1);
+        QCOMPARE(picker.directoryRequests, 0);
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("exports/out.png")));
+        QCOMPARE(QImage(dir.filePath("exports/out.png")).pixelColor(4, 4), QColor("blue"));
+        QCOMPARE(QDir(dir.filePath("exports")).entryList(QDir::Files), QStringList{"out.png"});
+
+        // Back in the grid, Export is the selection's again.
+        backend.closeViewer();
+        backend.exportCurrentOrSelected();
+        QCOMPARE(picker.directoryRequests, 1);
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("exports/red.png"))
+                    && QFileInfo::exists(dir.filePath("exports/green.png")));
+    }
+
     void backendBatchExportHandlesDuplicateFilenames() {
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("photos/sub1"));
@@ -8827,54 +8972,6 @@ private slots:
         QTRY_COMPARE(QDir(destDir).entryList(QDir::Files).size(), 2);
         QVERIFY(!QFileInfo::exists(dir.filePath("exports/evil.jpg")));
         QVERIFY(!QFileInfo::exists(dir.filePath("exports/nested/evil.jpg")));
-    // The viewer's Export is for the photo on screen: a selection left in the grid behind it
-    // (a double-click while selecting keeps it) must not go out in its place.
-    void viewerExportTakesThePhotoOnScreenNotTheSelection() {
-        QTemporaryDir dir;
-        QVERIFY(QDir(dir.path()).mkpath("photos") && QDir(dir.path()).mkpath("exports"));
-        {
-            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
-            QVERIFY(QDir().mkpath(dir.filePath("data")) && db.open());
-            QVector<chitra::LightAsset> assets;
-            QHash<QString, QString> files;
-            qint64 taken = 1765000000000LL;
-            for (const char *id : {"red", "green", "blue"}) {
-                chitra::LightAsset a = lightAsset(id, 20261209, taken--); // newest first: red, green, blue
-                a.filename = QStringLiteral("%1.png").arg(id);
-                files.insert(a.assetId, dir.filePath("photos/" + a.filename));
-                QVERIFY(writeTestImage(files.value(a.assetId), QColor(id)));
-                assets << a;
-            }
-            QVERIFY(fixtures::seedAssets(db, QStringLiteral("icloud"), assets, files));
-        }
-        FakeFilePicker picker;
-        chitra::Backend backend(backendOptions(dir), &picker);
-        QTRY_COMPARE(backend.rowModel()->loadedCount(), 3);
-
-        backend.toggleSelected(0);
-        backend.toggleSelected(1);
-        backend.openViewer(2);
-        QVERIFY(backend.viewerOpen());
-        QCOMPARE(backend.viewerAsset().value("assetId").toString(), QString("blue"));
-        QCOMPARE(backend.selectedCount(), 2);
-
-        picker.nextSavePath = dir.filePath("exports/out.png");
-        picker.nextDirectory = dir.filePath("exports"); // where a batch would go
-        backend.exportCurrentOrSelected();
-        QCOMPARE(picker.saveRequests, 1);
-        QCOMPARE(picker.directoryRequests, 0);
-        QTRY_VERIFY(QFileInfo::exists(dir.filePath("exports/out.png")));
-        QCOMPARE(QImage(dir.filePath("exports/out.png")).pixelColor(4, 4), QColor("blue"));
-        QCOMPARE(QDir(dir.filePath("exports")).entryList(QDir::Files), QStringList{"out.png"});
-
-        // Back in the grid, Export is the selection's again.
-        backend.closeViewer();
-        backend.exportCurrentOrSelected();
-        QCOMPARE(picker.directoryRequests, 1);
-        QTRY_VERIFY(QFileInfo::exists(dir.filePath("exports/red.png"))
-                    && QFileInfo::exists(dir.filePath("exports/green.png")));
-    }
-
     }
 
     // #2: what each kind of photo becomes when dragged out, and what is downloaded when missing.

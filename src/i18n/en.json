@@ -317,6 +317,8 @@
   "Export %Ln Originals…": { "one": "Export %Ln Original…", "other": "Export %Ln Originals…" },
   "Select": "Select",
   "Deselect": "Deselect",
+  "Select Day": "Select Day",
+  "Deselect Day": "Deselect Day",
   "Clear Selection": "Clear Selection",
   "Actual Size": "Actual Size",
   "Zoom to Fit": "Zoom to Fit",

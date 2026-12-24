@@ -517,6 +517,10 @@ public:
     // Multi-select (keyed by compositeKey so reloads never shift selection!)
     Q_INVOKABLE void toggleSelected(int flatIndex);
     Q_INVOKABLE void selectRangeTo(int flatIndex);
+    // A day heading's Select Day: selects all of the day (yyyymmdd), or deselects it when all
+    // of it is selected. Nothing for undated photos, or a day not in the view or still loading.
+    Q_INVOKABLE void toggleDaySelected(int localDay);
+    Q_INVOKABLE bool isDaySelected(int localDay) const;
     // Ctrl+A: every photo in the view, including any that arrive while it stays selected.
     Q_INVOKABLE void selectAll();
     Q_INVOKABLE void clearSelection();
