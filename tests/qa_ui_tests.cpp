@@ -16859,7 +16859,7 @@ for line in sys.stdin:
         QVERIFY(stop->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Return);
         QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->isIndexRunning(), kWorkerMs);
-        QVERIFY(worker.asked().contains("stopped"));
+        QCOMPARE(worker.stopped(), 1);
         QCOMPARE(ui.backend->noticeMessage(), QString("Stopped. What is done is kept."));
         QTRY_COMPARE_WITH_TIMEOUT(named(ui.root, "peopleNote")->property("text").toString(), QString("Faces checked in 620 of 648 photos so far"), kWorkerMs);
         ui.warnings.removeIf([](const QString &warning) { return warning.contains("crop-lost"); }); // the fixture's lost picture

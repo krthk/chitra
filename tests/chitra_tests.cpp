@@ -6457,12 +6457,12 @@ private slots:
                 later.join();
             QCOMPARE(sent(command + " while the build runs"), 0);
             QCOMPARE(sent(command), 1);
-            QCOMPARE(worker.asked().last(), stops ? QString("stopped") : QString("index --json"));
+            QCOMPARE(worker.stopped(), stops ? 1 : 0);
             return;
         }
         worker.holdStop(false);
         QTRY_COMPARE_WITH_TIMEOUT(sent(command), 1, kWorkerMs);
-        QCOMPARE(worker.asked().last(), QString("stopped"));
+        QCOMPARE(worker.stopped(), 1);
         QVERIFY(!backend.isIndexRunning());
         QCOMPARE(backend.authState(), QString("clearing_library"));
         QVERIFY(!job->start()); // nor while it is being removed
@@ -6586,7 +6586,7 @@ private slots:
             backend->signOut(true);
             QTRY_VERIFY_WITH_TIMEOUT(!backend->isIndexRunning(), kWorkerMs);
         }
-        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().last(), QString("stopped"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.stopped(), 1, kWorkerMs);
     }
 
     void backendHistoryReturnsToPhotosPlacesAndGridPositions() {

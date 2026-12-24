@@ -68,7 +68,7 @@ public:
             QFile::remove(m_dir.filePath("hold"));
     }
     // Every question so far, as its arguments joined with spaces, without the paths. Each comes from a
-    // process of its own, and one told to stop may say so after the next was asked: how many did is stopped().
+    // process of its own, and one told to stop may say so after the next was asked: stopped() counts those.
     QStringList asked() const {
         return entries(false);
     }
