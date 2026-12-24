@@ -203,7 +203,7 @@ signals:
     void clustersChanged();
     void drawerChanged();
     void openViewerRequested(const QStringList &compositeKeys, int startIndex);
-    void mapThumbnailsNeeded(const QStringList &compositeKeys);
+    void mapThumbnailsNeeded(const QStringList &compositeKeys, bool drawer);
 
 private:
     struct IndexedPoint {

@@ -1202,13 +1202,12 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
             appendDebugLog(QStringLiteral("Album list read failed: %1").arg(msg.error));
             return;
         }
-        const bool first = !m_albumsRead;
         m_albumsRead = true;
         m_albums = std::move(msg.albums);
+        ++m_coverLookup; // what is still being looked up is for the list before
         rebuildAlbumsLists();
-        // Signed in before the first list arrived: covers weren't checked then.
-        if (first)
-            requestMissingAlbumCovers();
+        // Also for the first list: when the session came before it, covers weren't checked then.
+        requestMissingAlbumCovers();
         return;
     }
     if (msg.generation != m_loadGeneration)
@@ -1492,24 +1491,20 @@ void Backend::requestMissingAlbumCovers() {
             continue;
         covers.push_back({a.sourceId, a.coverAssetId});
     }
-    findMissingThumbs(m_ioPool, std::move(covers), [this, gen = ++m_coverLookupGen](const QStringList &missing) {
-        // A newer list may have come, or the session gone, while this one was looked up.
-        if (gen == m_coverLookupGen && m_icloudSource && m_icloudSource->isRunning()
-            && m_authState == QLatin1String("authenticated"))
-            m_icloudSource->requestAssets(missing, CacheTier::Thumb, false);
-    });
+    requestMissingThumbs(m_ioPool, m_coverLookup, std::move(covers), false);
 }
 
 // Each photo costs a catalog query and a file check.
-void Backend::findMissingThumbs(QThreadPool &pool, QList<QPair<QString, QString>> photos,
-                                std::function<void(const QStringList &)> found) {
+void Backend::requestMissingThumbs(QThreadPool &pool, std::atomic<int> &latest,
+                                   QList<QPair<QString, QString>> photos, bool highPriority) {
+    const int lookup = ++latest;
     if (photos.isEmpty())
         return;
     // ~Backend waits for both pools before anything used here goes, and drops what they posted.
-    pool.start([this, photos = std::move(photos), found = std::move(found)] {
+    pool.start([this, &latest, lookup, photos = std::move(photos), highPriority] {
         QStringList missing;
         for (const auto &[sourceId, assetId] : photos) {
-            if (m_stopping.load())
+            if (m_stopping.load() || latest.load() != lookup)
                 return;
             if (missing.contains(assetId))
                 continue;
@@ -1521,7 +1516,12 @@ void Backend::findMissingThumbs(QThreadPool &pool, QList<QPair<QString, QString>
                 missing.push_back(assetId);
         }
         if (!missing.isEmpty())
-            QMetaObject::invokeMethod(this, [found, missing] { found(missing); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(this, [this, &latest, lookup, missing, highPriority] {
+                // The session may have gone too while they were looked up.
+                if (latest.load() == lookup && m_icloudSource && m_icloudSource->isRunning()
+                    && m_authState == QLatin1String("authenticated"))
+                    m_icloudSource->requestAssets(missing, CacheTier::Thumb, highPriority);
+            }, Qt::QueuedConnection);
     });
 }
 
@@ -2774,7 +2774,7 @@ void Backend::showViewerAssets(QVector<LightAsset> assets, int index, bool detac
     emit viewerChanged();
 }
 
-void Backend::requestMapThumbnails(const QStringList &compositeKeys) {
+void Backend::requestMapThumbnails(const QStringList &compositeKeys, bool drawer) {
     if (!m_icloudSource || !m_icloudSource->isRunning() || compositeKeys.isEmpty())
         return;
     QList<QPair<QString, QString>> photos;
@@ -2787,10 +2787,7 @@ void Backend::requestMapThumbnails(const QStringList &compositeKeys) {
             photos.push_back({sid, key.mid(sep + 1)});
     }
     // On screen now, so not behind exports on m_ioPool.
-    findMissingThumbs(m_viewportPool, std::move(photos), [this](const QStringList &missing) {
-        if (m_icloudSource && m_icloudSource->isRunning())
-            m_icloudSource->requestAssets(missing, CacheTier::Thumb, true);
-    });
+    requestMissingThumbs(m_viewportPool, drawer ? m_mapDrawerLookup : m_mapLookup, std::move(photos), true);
 }
 
 void Backend::closeViewer() {

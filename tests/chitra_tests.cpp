@@ -17835,6 +17835,126 @@ private slots:
         QCOMPARE(lookups.onPool.load(), 10); // per source: three photos, and files for the two it has
     }
 
+    // A lookup of missing thumbnails still under way when it is no longer wanted asks the sidecar
+    // for nothing: the map moved on, the album list was replaced, or the session ended.
+    void outdatedThumbnailLookupsAskForNothing() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QDir().mkpath(opts.dataDir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            for (const QString id : {"cover", "cover2", "a", "b1", "b2", "c", "drawer", "signedout", "mark1", "mark2", "mark3"}) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = id;
+                a.filename = id + ".jpg";
+                a.captureEpochMs = 1700000000000LL - assets.size();
+                a.localDay = 20231114;
+                assets.push_back(a);
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+            QVERIFY(db.upsertAlbum({"icloud", "album", "", "album", "Before", "", 0, true, "cover", 1}));
+        }
+        const QString logPath = dir.filePath("requests.jsonl");
+        opts.syncExecutable = dir.filePath("mock-sync");
+        QVERIFY(write(opts.syncExecutable, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "log = Path(args[args.index('--db') + 1]).parent.parent / 'requests.jsonl'\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if msg.get('cmd') == 'auth_resume':\n"
+            "        print(json.dumps({'event':'auth_state','state':'needs_login'}), flush=True)\n"
+            "    elif msg.get('cmd') == 'fetch_assets':\n"
+            "        with log.open('a') as f: f.write(json.dumps(msg) + '\\n')\n"
+            "    elif msg.get('cmd') == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(opts.syncExecutable, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.autoStartICloud = true;
+        QThreadPool *pool = nullptr;
+        opts.onIoPool = [&](QThreadPool *p) { pool = p; };
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.authState(), QString("needs_login"));
+        QTRY_COMPARE(backend.userAlbums().size(), 1);
+        const auto asked = [&] {
+            QStringList ids;
+            for (const QByteArray &line : readFile(logPath).split('\n')) {
+                const QJsonObject msg = QJsonDocument::fromJson(line).object();
+                if (msg.value("tier").toString() != "thumb") // previews are prepared meanwhile
+                    continue;
+                for (const auto &id : msg.value("asset_ids").toArray())
+                    ids << id.toString();
+            }
+            return ids;
+        };
+        const auto session = [&](const QString &state) { emit backend.icloudSource()->authRequired(state, {}); };
+
+        // The album list is replaced while its covers wait for a thread: only the new list's
+        // cover is asked for.
+        QVERIFY(pool->waitForDone(10000));
+        QSemaphore busy;
+        for (int i = 0; i < 2; ++i)
+            pool->start([&busy] { busy.acquire(); });
+        auto freePool = qScopeGuard([&] { busy.release(2); });
+        session("authenticated");
+        QVERIFY(execSql(dbPath, "UPDATE albums SET title = 'After', cover_asset_id = 'cover2';"));
+        emit backend.icloudSource()->syncProgress("icloud", 0, 0, "indexing");
+        emit backend.icloudSource()->catalogChanged(false);
+        emit backend.icloudSource()->syncProgress("icloud", 0, 0, "idle");
+        QTRY_COMPARE(backend.userAlbums().first().toMap().value("title").toString(), QString("After"));
+        freePool.dismiss();
+        busy.release(2);
+        QVERIFY(pool->waitForDone(10000));
+        backend.requestMapThumbnails({"icloud|mark1"}); // asked for after what the covers' lookup posted
+        QTRY_COMPARE(asked(), QStringList({"cover2", "mark1"}));
+
+        // The map moves twice while its first lookup is held at its first read.
+        struct Held {
+            std::atomic<int> reads{0};
+            QSemaphore started, go;
+        } held;
+        sqlite3 *shared = backend.database()->handle();
+        sqlite3_trace_v2(shared, SQLITE_TRACE_STMT, [](unsigned, void *ctx, void *stmt, void *) {
+            auto *h = static_cast<Held *>(ctx);
+            if (strstr(sqlite3_sql(static_cast<sqlite3_stmt *>(stmt)), "a.asset_id = ?2") && ++h->reads == 1) {
+                h->started.release();
+                h->go.tryAcquire(1, 10000);
+            }
+            return 0;
+        }, &held);
+        backend.requestMapThumbnails({"icloud|a"});
+        QVERIFY(held.started.tryAcquire(1, 10000));
+        backend.requestMapThumbnails({"icloud|b1", "icloud|b2"});
+        backend.requestMapThumbnails({"icloud|drawer"}, true); // beside the markers: takes nothing's place
+        backend.requestMapThumbnails({"icloud|c"});
+        held.go.release();
+        QTRY_COMPARE(asked(), QStringList({"cover2", "mark1", "drawer", "c"}));
+        QCOMPARE(held.reads.load(), 3); // a, drawer and c: b1 and b2 weren't even looked up
+
+        // Signed out after the lookup, before its answer reaches this thread. That thread takes
+        // one lookup at a time, so the answer is posted once the next one reads.
+        backend.requestMapThumbnails({"icloud|signedout"}, true);
+        backend.requestMapThumbnails({"icloud|mark3"});
+        for (int i = 0; i < 1000 && held.reads.load() < 5; ++i)
+            QThread::msleep(10); // without running this thread's events
+        QCOMPARE(held.reads.load(), 5);
+        session("needs_login");
+        QCoreApplication::processEvents();
+        session("authenticated");
+        backend.requestMapThumbnails({"icloud|mark2"});
+        QTRY_VERIFY(asked().contains("mark2"));
+        QStringList map = asked();
+        map.removeAll("cover2"); // signing in again looks the cover up again, on the other pool
+        QCOMPARE(map, QStringList({"mark1", "drawer", "c", "mark2"}));
+        sqlite3_trace_v2(shared, 0, nullptr, nullptr);
+    }
+
     void albumsSortingPersistenceAndFolderAggregation() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);

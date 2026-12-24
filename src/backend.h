@@ -472,7 +472,8 @@ public:
     void serve(SingleInstance *instance);
     // Shows the photo a "chitra:show/" URI names; other URIs are ignored.
     void openUris(const QStringList &uris);
-    Q_INVOKABLE void requestMapThumbnails(const QStringList &compositeKeys);
+    // The photos the map's markers show now, or those of its drawer.
+    Q_INVOKABLE void requestMapThumbnails(const QStringList &compositeKeys, bool drawer = false);
     Q_INVOKABLE void closeViewer();
     Q_INVOKABLE void stepViewer(int delta);
     // Whether the photos either side are still to be read ahead. The bench steps once they are.
@@ -685,11 +686,14 @@ private:
     // Sorts and nests m_albums (read by the loader) into the sidebar lists; no SQL.
     void rebuildAlbumsLists();
     void requestMissingAlbumCovers();
-    // Calls found() on the GUI thread with the asset ids, of these (source id, asset id) photos,
-    // whose thumbnail isn't cached; not at all when there are none.
-    void findMissingThumbs(QThreadPool &pool, QList<QPair<QString, QString>> photos,
-                           std::function<void(const QStringList &)> found);
-    int m_coverLookupGen = 0;
+    // Looks on `pool` for the thumbnails of these (source id, asset id) photos and asks the
+    // sidecar for those not cached. A change of `latest`, as by the next call with it, drops
+    // the lookup, and so does the end of the session.
+    void requestMissingThumbs(QThreadPool &pool, std::atomic<int> &latest, QList<QPair<QString, QString>> photos,
+                              bool highPriority);
+    std::atomic<int> m_coverLookup{0};
+    std::atomic<int> m_mapLookup{0};
+    std::atomic<int> m_mapDrawerLookup{0}; // open beside the markers, so neither replaces the other
     std::optional<LightAsset> currentViewerLightAsset() const;
     // Points the info panel at the viewer photo, the focused photo or the selection.
     void updateInfoSubject();
