@@ -601,6 +601,7 @@
   "Search is being prepared": "Søgningen bliver gjort klar",
   "Search isn’t ready yet": "Søgningen er ikke klar endnu",
   "Chitra looks at each photo once, on this computer. You can go on using it meanwhile, and nothing leaves it.": "Chitra ser på hvert foto én gang, på denne computer. Du kan bruge det imens, og intet forlader computeren.",
+  "Getting search ready was stopped.": "Klargøringen af søgningen blev stoppet.",
   "Getting search ready was stopped. It goes on the next time you start Chitra.": "Klargøringen af søgningen blev stoppet. Den fortsætter, næste gang du starter Chitra.",
   "Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then.": "Klargøringen af søgningen venter, til computeren er tilsluttet strøm. Så fortsætter den, næste gang Chitra starter eller synkroniserer.",
   "The rest of your photos waits until iCloud can be reached.": "Resten af dine fotos venter, til iCloud kan nås.",

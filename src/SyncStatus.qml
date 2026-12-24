@@ -66,7 +66,8 @@ Item {
     readonly property string indexHeld: {
         const _lang = translator.language
         switch (backend.autoIndex.state) {
-        case "stopped": return qsTr("Getting search ready was stopped. It goes on the next time you start Chitra.")
+        case "stopped": return backend.autoIndex.downloadsPhotos ? qsTr("Getting search ready was stopped. It goes on the next time you start Chitra.")
+                                                                  : qsTr("Getting search ready was stopped.") // nothing is downloaded at the next start
         case "battery": return qsTr("Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then.")
         case "failed": return backend.autoIndex.failure || qsTr("Search needs uv")
         case "working": return ""

@@ -715,6 +715,7 @@
   "Search is being prepared": "Zoeken wordt voorbereid",
   "Search isn’t ready yet": "Zoeken is nog niet klaar",
   "Chitra looks at each photo once, on this computer. You can go on using it meanwhile, and nothing leaves it.": "Chitra bekijkt elke foto één keer, op deze computer. Je kunt het intussen blijven gebruiken, en niets verlaat de computer.",
+  "Getting search ready was stopped.": "Het voorbereiden van zoeken is gestopt.",
   "Getting search ready was stopped. It goes on the next time you start Chitra.": "Het voorbereiden van zoeken is gestopt. Het gaat verder als je Chitra weer start.",
   "Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then.": "Het voorbereiden van zoeken wacht tot deze computer op netstroom is aangesloten. Daarna gaat het verder als Chitra weer start of synchroniseert.",
   "The rest of your photos waits until iCloud can be reached.": "De rest van je foto’s wacht tot iCloud bereikbaar is.",

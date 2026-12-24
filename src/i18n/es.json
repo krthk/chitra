@@ -609,6 +609,7 @@
   "Search is being prepared": "Se está preparando la búsqueda",
   "Search isn’t ready yet": "La búsqueda aún no está lista",
   "Chitra looks at each photo once, on this computer. You can go on using it meanwhile, and nothing leaves it.": "Chitra mira cada foto una vez, en este ordenador. Mientras tanto puedes seguir usándolo, y nada sale de él.",
+  "Getting search ready was stopped.": "Se detuvo la preparación de la búsqueda.",
   "Getting search ready was stopped. It goes on the next time you start Chitra.": "Se detuvo la preparación de la búsqueda. Continuará la próxima vez que inicies Chitra.",
   "Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then.": "La preparación de la búsqueda espera a que este ordenador esté enchufado. Entonces continuará la próxima vez que Chitra se inicie o sincronice.",
   "The rest of your photos waits until iCloud can be reached.": "El resto de tus fotos espera hasta que se pueda acceder a iCloud.",

@@ -17243,6 +17243,16 @@ for line in sys.stdin:
             QCOMPARE(textOf("searchStateTitle"), QString("Search isn’t ready yet"));
             QCOMPARE(textOf("searchStateText"), held);
             QCOMPARE(textOf("searchStateIndexButton"), QString("Continue"));
+            // #535: with search.index = local, the next start downloads nothing: nothing is promised.
+            const QString local = "Getting search ready was stopped.";
+            ui.backend->setSetting("search.index", "local");
+            QTRY_COMPARE_WITH_TIMEOUT(textOf("searchStateText"), local, kWorkerMs);
+            QVERIFY(openMenu());
+            QCOMPARE(named(menu, "indexHeldLabel")->property("text").toString(), local);
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY_WITH_TIMEOUT(!popup->property("visible").toBool(), kWorkerMs);
+            ui.backend->setSetting("search.index", "auto");
+            QTRY_COMPARE_WITH_TIMEOUT(textOf("searchStateText"), held, kWorkerMs);
         }
         QVERIFY(openMenu());
         if (english)

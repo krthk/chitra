@@ -669,6 +669,7 @@
   "Search is being prepared": "正在準備搜尋",
   "Search isn’t ready yet": "搜尋尚未就緒",
   "Chitra looks at each photo once, on this computer. You can go on using it meanwhile, and nothing leaves it.": "Chitra 會在這部電腦上將每張照片看過一次。這段期間你可以繼續使用，任何內容都不會離開這部電腦。",
+  "Getting search ready was stopped.": "搜尋的準備已停止。",
   "Getting search ready was stopped. It goes on the next time you start Chitra.": "搜尋的準備已停止。下次啟動 Chitra 時會繼續。",
   "Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then.": "搜尋的準備會等到這部電腦接上電源後進行。接上後，會在 Chitra 下次啟動或同步時繼續。",
   "The rest of your photos waits until iCloud can be reached.": "其餘照片會等到可以連線至 iCloud 時再處理。",

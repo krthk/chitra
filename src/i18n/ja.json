@@ -593,6 +593,7 @@
   "Search is being prepared": "検索を準備しています",
   "Search isn’t ready yet": "検索の準備がまだできていません",
   "Chitra looks at each photo once, on this computer. You can go on using it meanwhile, and nothing leaves it.": "Chitraはこのコンピュータ上で、写真を1枚ずつ一度だけ調べます。その間もそのままお使いいただけます。データが外に出ることはありません。",
+  "Getting search ready was stopped.": "検索の準備を停止しました。",
   "Getting search ready was stopped. It goes on the next time you start Chitra.": "検索の準備を停止しました。次にChitraを起動したときに続行します。",
   "Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then.": "このコンピュータが電源に接続されるまで、検索の準備を待っています。接続後、次にChitraが起動または同期したときに続行します。",
   "The rest of your photos waits until iCloud can be reached.": "残りの写真は、iCloudに接続できるようになるまで待っています。",

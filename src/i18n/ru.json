@@ -617,6 +617,7 @@
   "Search is being prepared": "Поиск подготавливается",
   "Search isn’t ready yet": "Поиск ещё не готов",
   "Chitra looks at each photo once, on this computer. You can go on using it meanwhile, and nothing leaves it.": "Chitra просматривает каждое фото один раз, на этом компьютере. Тем временем можно продолжать работу, и ничто его не покидает.",
+  "Getting search ready was stopped.": "Подготовка поиска остановлена.",
   "Getting search ready was stopped. It goes on the next time you start Chitra.": "Подготовка поиска остановлена. Она продолжится при следующем запуске Chitra.",
   "Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then.": "Подготовка поиска ждёт, пока компьютер не будет подключён к сети питания. После этого она продолжится при следующем запуске или синхронизации Chitra.",
   "The rest of your photos waits until iCloud can be reached.": "Остальные фото ждут, пока iCloud не станет доступен.",
