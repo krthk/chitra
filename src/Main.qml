@@ -71,6 +71,12 @@ ApplicationWindow {
     readonly property var goToDateSheet: goToDateLoader.item
     readonly property var signOutSheet: signOutLoader.item
     readonly property var indexSheet: indexSheetLoader.item
+    readonly property var signInSheet: signInSheetLoader.item
+    readonly property var twoFactorSheet: twoFactorSheetLoader.item
+    readonly property var accountSheet: accountSheetLoader.item
+    readonly property var uploadConfirmSheet: uploadConfirmSheetLoader.item
+    readonly property var deleteSheet: deleteSheetLoader.item
+    readonly property var debugSheet: debugSheetLoader.item
     readonly property var albumProposalSheet: albumProposalLoader.item
     readonly property var activeSlideshow: slideshowLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
@@ -533,60 +539,6 @@ ApplicationWindow {
                 border.width: 1
                 border.color: theme.colors.selection || theme.foreground
             }
-        }
-    }
-
-    component SecondaryButton: Button {
-        id: secBtn
-        implicitHeight: 34
-        leftPadding: 12
-        rightPadding: 12
-        topPadding: 0
-        bottomPadding: 0
-        focusPolicy: Qt.NoFocus
-        background: Rectangle {
-            implicitHeight: 34
-            radius: Math.min(6, theme.radius)
-            color: secBtn.down || secBtn.checked ? theme.colors.selection : theme.background
-            border.color: secBtn.activeFocus ? theme.accent : secBtn.hovered ? (theme.colors.muted || theme.foreground) : theme.colors.selection
-            border.width: 1
-        }
-        contentItem: Label {
-            textFormat: Text.PlainText
-            text: secBtn.text
-            font: secBtn.font
-            color: theme.foreground
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-        }
-    }
-
-    component PrimaryButton: Button {
-        id: priBtn
-        implicitHeight: 34
-        leftPadding: 14
-        rightPadding: 14
-        topPadding: 0
-        bottomPadding: 0
-        highlighted: true
-        focusPolicy: Qt.NoFocus
-        background: Rectangle {
-            implicitHeight: 34
-            radius: Math.min(6, theme.radius)
-            color: theme.accent
-            border.width: priBtn.activeFocus ? 2 : 0
-            border.color: theme.accentForeground
-            opacity: priBtn.down ? 0.85 : (priBtn.hovered ? 0.92 : 1.0)
-        }
-        contentItem: Label {
-            textFormat: Text.PlainText
-            text: priBtn.text
-            font: priBtn.font
-            color: theme.accentForeground
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
         }
     }
 
@@ -6156,92 +6108,22 @@ ApplicationWindow {
             border.color: theme.colors.selection
             radius: theme.radius
         }
-        property string validationError: ""
-        function submitIfValid() {
-            if (appleIdField.text.trim() === "" || passwordField.text === "") {
-                validationError = qsTr("Enter both your Apple Account email and password.")
-                return
-            }
-            validationError = ""
-            signInDialog.accept()
-        }
-        onOpened: {
-            validationError = ""
-            appleIdField.text = backend.appleId
-            passwordField.text = ""
-            if (appleIdField.text === "")
-                appleIdField.forceActiveFocus()
-            else
-                passwordField.forceActiveFocus()
-        }
-        onClosed: {
-            passwordField.text = ""
-            validationError = ""
-        }
-        onAccepted: {
-            if (appleIdField.text.trim() !== "" && passwordField.text !== "")
-                backend.signIn(appleIdField.text.trim(), passwordField.text)
-            passwordField.text = ""
-        }
+        property bool everOpened: false
+        onAboutToShow: everOpened = true
+        onOpened: win.signInSheet.reset()
+        onClosed: win.signInSheet.clear()
+        onAccepted: win.signInSheet.signIn()
 
-        contentItem: ColumnLayout {
-            spacing: 12
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-
-            Label {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                font.pixelSize: 12
-                color: theme.colors.muted || theme.foreground
-                text: qsTr("Your credentials go directly to Apple and your password is never stored on disk. Chitra collects no telemetry.")
-            }
-
-            TextField {
-                id: appleIdField
-                objectName: "appleIdField"
-                Layout.fillWidth: true
-                placeholderText: qsTr("Apple Account (email)")
-                onTextEdited: signInDialog.validationError = ""
-                onAccepted: passwordField.forceActiveFocus()
-            }
-
-            TextField {
-                id: passwordField
-                objectName: "passwordField"
-                Layout.fillWidth: true
-                placeholderText: qsTr("Password")
-                echoMode: TextInput.Password
-                onTextEdited: signInDialog.validationError = ""
-                onAccepted: signInDialog.submitIfValid()
-            }
-
-            Label {
-                visible: signInDialog.validationError !== ""
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                font.pixelSize: 12
-                color: theme.colors.red || theme.accent
-                textFormat: Text.PlainText
-                text: signInDialog.validationError
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-                spacing: 10
-                Item { Layout.fillWidth: true }
-                SecondaryButton {
-                    text: qsTr("Cancel")
-                    focusPolicy: Qt.StrongFocus
-                    onClicked: signInDialog.reject()
-                }
-                PrimaryButton {
-                    objectName: "signInSubmitButton"
-                    text: qsTr("Sign In")
-                    focusPolicy: Qt.StrongFocus
-                    onClicked: signInDialog.submitIfValid()
-                }
+        contentItem: Loader {
+            id: signInSheetLoader
+            objectName: "signInSheetLoader"
+            active: signInDialog.everOpened
+            source: "qrc:/SignInSheet.qml"
+            onLoaded: {
+                const sheet = win.signInSheet
+                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
+                sheet.submitted.connect(signInDialog.accept)
+                sheet.cancelled.connect(signInDialog.reject)
             }
         }
     }
@@ -6260,87 +6142,22 @@ ApplicationWindow {
             border.color: theme.colors.selection
             radius: theme.radius
         }
-        property bool showingEmptyCodeError: false
-        property bool showingBackendError: false
-        readonly property string validationError: showingEmptyCodeError
-            ? qsTr("Enter the 6-digit verification code.")
-            : (showingBackendError ? backend.errorMessage : "")
-        function submitIfValid() {
-            if (codeField.text.trim() === "") {
-                showingEmptyCodeError = true
-                showingBackendError = false
-                return
-            }
-            showingEmptyCodeError = false
-            showingBackendError = false
-            twoFactorDialog.accept()
-        }
-        onOpened: {
-            showingEmptyCodeError = false
-            showingBackendError = backend.errorMessage !== ""
-            codeField.text = ""
-            codeField.forceActiveFocus()
-        }
-        onClosed: {
-            codeField.text = ""
-            showingEmptyCodeError = false
-            showingBackendError = false
-        }
-        onAccepted: {
-            if (codeField.text.trim() !== "")
-                backend.submit2FA(codeField.text.trim())
-        }
+        property bool everOpened: false
+        onAboutToShow: everOpened = true
+        onOpened: win.twoFactorSheet.reset()
+        onClosed: win.twoFactorSheet.clear()
+        onAccepted: win.twoFactorSheet.verify()
 
-        contentItem: ColumnLayout {
-            spacing: 12
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-
-            Label {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                font.pixelSize: 13
-                text: qsTr("Enter the 6-digit verification code sent to your trusted Apple device.")
-            }
-
-            TextField {
-                id: codeField
-                objectName: "twoFactorCodeField"
-                Layout.fillWidth: true
-                placeholderText: qsTr("6-digit code")
-                onTextEdited: {
-                    twoFactorDialog.showingEmptyCodeError = false
-                    twoFactorDialog.showingBackendError = false
-                }
-                onAccepted: twoFactorDialog.submitIfValid()
-            }
-
-            Label {
-                visible: twoFactorDialog.validationError !== ""
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                font.pixelSize: 12
-                color: theme.colors.red || theme.accent
-                textFormat: Text.PlainText
-                text: twoFactorDialog.validationError
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-                spacing: 10
-                Item { Layout.fillWidth: true }
-                SecondaryButton {
-                    text: qsTr("Cancel")
-                    focusPolicy: Qt.StrongFocus
-                    onClicked: twoFactorDialog.reject()
-                }
-                PrimaryButton {
-                    objectName: "twoFactorSubmitButton"
-                    text: qsTr("Verify")
-                    focusPolicy: Qt.StrongFocus
-                    onClicked: twoFactorDialog.submitIfValid()
-                }
+        contentItem: Loader {
+            id: twoFactorSheetLoader
+            objectName: "twoFactorSheetLoader"
+            active: twoFactorDialog.everOpened
+            source: "qrc:/TwoFactorSheet.qml"
+            onLoaded: {
+                const sheet = win.twoFactorSheet
+                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
+                sheet.submitted.connect(twoFactorDialog.accept)
+                sheet.cancelled.connect(twoFactorDialog.reject)
             }
         }
     }
@@ -6362,71 +6179,26 @@ ApplicationWindow {
         }
         // Signing out clears the address while the dialog is still fading.
         property string appleId: ""
-        onAboutToShow: appleId = backend.appleId
-        onOpened: {
-            keepLibraryButton.forceActiveFocus(Qt.TabFocusReason)
-            keepLibraryButton.Accessible.announce(accountDialogText.text, Accessible.Assertive)
+        property bool everOpened: false
+        onAboutToShow: {
+            appleId = backend.appleId
+            everOpened = true
         }
+        onOpened: win.accountSheet.focusDefault()
         onAccepted: backend.clearLibrary()
         onRejected: backend.signOut()
 
-        contentItem: ColumnLayout {
-            spacing: 12
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-
-            Label {
-                id: accountDialogText
-                objectName: "accountDialogText"
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                font.pixelSize: 13
-                textFormat: Text.PlainText
-                text: qsTr("You signed in as %1, but the photos on this computer belong to another Apple Account. Chitra keeps one account per library.").arg(accountDialog.appleId)
-            }
-
-            Label {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                font.pixelSize: 13
-                text: qsTr("Clear and Continue removes the old library, with its downloaded photos and videos, from this computer. Nothing is deleted from iCloud.")
-            }
-
-            Label {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                font.pixelSize: 13
-                text: qsTr("Cancel signs you out and keeps the old library, so you can still browse it offline.")
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-                spacing: 10
-
-                Item { Layout.fillWidth: true }
-
-                SecondaryButton {
-                    id: clearLibraryButton
-                    objectName: "clearLibraryButton"
-                    text: qsTr("Clear and Continue")
-                    Accessible.description: qsTr("Removes the old library from this computer")
-                    focusPolicy: Qt.StrongFocus
-                    Keys.onReturnPressed: clicked()
-                    Keys.onEnterPressed: clicked()
-                    onClicked: accountDialog.accept()
-                }
-
-                PrimaryButton {
-                    id: keepLibraryButton
-                    objectName: "keepLibraryButton"
-                    text: qsTr("Cancel")
-                    Accessible.description: qsTr("Signs out and keeps the old library")
-                    focusPolicy: Qt.StrongFocus
-                    Keys.onReturnPressed: clicked()
-                    Keys.onEnterPressed: clicked()
-                    onClicked: accountDialog.reject()
-                }
+        contentItem: Loader {
+            id: accountSheetLoader
+            objectName: "accountSheetLoader"
+            active: accountDialog.everOpened
+            source: "qrc:/AccountMismatchSheet.qml"
+            onLoaded: {
+                const sheet = win.accountSheet
+                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
+                sheet.appleId = Qt.binding(() => accountDialog.appleId)
+                sheet.clearRequested.connect(accountDialog.accept)
+                sheet.keepRequested.connect(accountDialog.reject)
             }
         }
     }
@@ -6457,77 +6229,20 @@ ApplicationWindow {
                     uploadConfirmDialog.close()
             }
         }
-        onOpened: {
-            if (uploadConfirmAlbumName.visible) {
-                uploadConfirmAlbumName.text = backend.uploads.confirmAlbumName
-                uploadConfirmAlbumName.selectAll()
-                uploadConfirmAlbumName.forceActiveFocus(Qt.TabFocusReason)
-            } else {
-                uploadConfirmAddButton.forceActiveFocus(Qt.TabFocusReason)
-            }
-        }
+        property bool everOpened: false
+        onAboutToShow: everOpened = true
+        onOpened: win.uploadConfirmSheet.reset()
         onRejected: backend.uploads.confirm(false)
-        function add() {
-            if (uploadConfirmAddButton.enabled)
-                backend.uploads.confirm(true, uploadConfirmAlbumName.visible ? uploadConfirmAlbumName.text : "")
-        }
 
-        contentItem: ColumnLayout {
-            spacing: 12
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-            Label {
-                objectName: "uploadConfirmText"
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                font.pixelSize: 13
-                font.bold: true
-                textFormat: Text.PlainText
-                text: backend.uploads.confirmText
-            }
-            // A new album is named here, before anything is made in iCloud (#237).
-            TextField {
-                id: uploadConfirmAlbumName
-                objectName: "uploadConfirmAlbumName"
-                visible: backend.uploads.confirmAlbumName !== ""
-                Layout.fillWidth: true
-                placeholderText: qsTr("Album name")
-                maximumLength: 255
-                selectByMouse: true
-                Accessible.name: qsTr("Album name")
-                onAccepted: uploadConfirmDialog.add()
-            }
-            Label {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                font.pixelSize: 13
-                color: theme.colors.muted || theme.foreground
-                textFormat: Text.PlainText
-                text: qsTr("They upload to your iCloud Photos library and appear on your devices. The files on this computer stay where they are.")
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-                spacing: 10
-                Item { Layout.fillWidth: true }
-                SecondaryButton {
-                    objectName: "uploadConfirmCancelButton"
-                    text: qsTr("Cancel")
-                    focusPolicy: Qt.StrongFocus
-                    Keys.onReturnPressed: clicked()
-                    Keys.onEnterPressed: clicked()
-                    onClicked: uploadConfirmDialog.reject()
-                }
-                PrimaryButton {
-                    id: uploadConfirmAddButton
-                    objectName: "uploadConfirmAddButton"
-                    text: qsTr("Add")
-                    enabled: !uploadConfirmAlbumName.visible || uploadConfirmAlbumName.text.trim() !== ""
-                    focusPolicy: Qt.StrongFocus
-                    Keys.onReturnPressed: clicked()
-                    Keys.onEnterPressed: clicked()
-                    onClicked: uploadConfirmDialog.add()
-                }
+        contentItem: Loader {
+            id: uploadConfirmSheetLoader
+            objectName: "uploadConfirmSheetLoader"
+            active: uploadConfirmDialog.everOpened
+            source: "qrc:/UploadConfirmSheet.qml"
+            onLoaded: {
+                const sheet = win.uploadConfirmSheet
+                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
+                sheet.cancelled.connect(uploadConfirmDialog.reject)
             }
         }
     }
@@ -6562,78 +6277,23 @@ ApplicationWindow {
             }
         }
 
-        onOpened: {
-            deleteCancelButton.forceActiveFocus(Qt.TabFocusReason)
-            deleteCancelButton.Accessible.announce(deleteDialogText.text, Accessible.Assertive)
-        }
+        property bool everOpened: false
+        onAboutToShow: everOpened = true
+        onOpened: win.deleteSheet.focusDefault()
         onAccepted: backend.deleteAsset(targetSourceId, targetAssetId)
 
-        contentItem: ColumnLayout {
-            spacing: 12
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-
-            Label {
-                id: deleteDialogText
-                objectName: "deleteDialogText"
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                font.pixelSize: 13
-                font.bold: true
-                textFormat: Text.PlainText
-                text: deleteDialog.targetFilename !== ""
-                      ? qsTr("Move %1 to Recently Deleted?").arg(deleteDialog.targetFilename)
-                      : (deleteDialog.targetIsVideo
-                         ? qsTr("Move this video to Recently Deleted?")
-                         : qsTr("Move this photo to Recently Deleted?"))
-            }
-
-            Label {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                font.pixelSize: 13
-                color: theme.colors.muted || theme.foreground
-                textFormat: Text.PlainText
-                text: qsTr("This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.")
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-                spacing: 10
-
-                Item { Layout.fillWidth: true }
-
-                SecondaryButton {
-                    id: deleteConfirmButton
-                    objectName: "deleteConfirmButton"
-                    text: qsTr("Delete")
-                    Accessible.description: qsTr("Moves this item to iCloud Recently Deleted")
-                    focusPolicy: Qt.StrongFocus
-                    contentItem: Label {
-                        textFormat: Text.PlainText
-                        text: deleteConfirmButton.text
-                        font: deleteConfirmButton.font
-                        color: theme.colors.red || theme.accent
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                        elide: Text.ElideRight
-                    }
-                    Keys.onReturnPressed: clicked()
-                    Keys.onEnterPressed: clicked()
-                    onClicked: deleteDialog.accept()
-                }
-
-                PrimaryButton {
-                    id: deleteCancelButton
-                    objectName: "deleteCancelButton"
-                    text: qsTr("Cancel")
-                    Accessible.description: qsTr("Keeps this item in your library")
-                    focusPolicy: Qt.StrongFocus
-                    Keys.onReturnPressed: clicked()
-                    Keys.onEnterPressed: clicked()
-                    onClicked: deleteDialog.reject()
-                }
+        contentItem: Loader {
+            id: deleteSheetLoader
+            objectName: "deleteSheetLoader"
+            active: deleteDialog.everOpened
+            source: "qrc:/DeletePhotoSheet.qml"
+            onLoaded: {
+                const sheet = win.deleteSheet
+                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
+                sheet.filename = Qt.binding(() => deleteDialog.targetFilename)
+                sheet.isVideo = Qt.binding(() => deleteDialog.targetIsVideo)
+                sheet.confirmed.connect(deleteDialog.accept)
+                sheet.cancelled.connect(deleteDialog.reject)
             }
         }
     }
@@ -6655,190 +6315,23 @@ ApplicationWindow {
             border.color: theme.colors.selection
             radius: theme.radius
         }
-        onAboutToShow: backend.refreshCacheStats()
-        onOpened: {
-            debugLog.forceActiveFocus()
-            debugLog.showNewest()
+        property bool everOpened: false
+        onAboutToShow: {
+            everOpened = true
+            backend.refreshCacheStats()
         }
+        onOpened: win.debugSheet.reset()
 
-        // Tab, not a click, gives these the focus, so a click leaves no focus ring.
-        component DebugButton: SecondaryButton {
-            focusPolicy: Qt.TabFocus
-            Keys.onReturnPressed: clicked()
-            Keys.onEnterPressed: clicked()
-        }
-
-        contentItem: ColumnLayout {
-            spacing: 6
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-
-            Label {
-                objectName: "appVersionLabel"
-                Layout.fillWidth: true
-                font.pixelSize: 12
-                color: theme.colors.muted || theme.foreground
-                textFormat: Text.PlainText
-                text: qsTr("Chitra %1").arg(backend.appVersion)
-            }
-
-            Label {
-                objectName: "cacheUsageLabel"
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                font.pixelSize: 12
-                text: {
-                    const _lang = translator.language
-                    if (!debugDialog.visible)
-                        return ""
-                    const loc = Qt.locale()
-                    let lines = [qsTr("Cache: %1 GB of %2 GB (thumbnails %3 GB, opened photos and videos %4 GB)")
-                        .arg(((backend.cacheThumbMb + backend.cacheOriginalsMb) / 1024).toLocaleString(loc, 'f', 1))
-                        .arg(backend.cacheLimitInForceGb.toLocaleString(loc, 'f', 1))
-                        .arg((backend.cacheThumbMb / 1024).toLocaleString(loc, 'f', 1))
-                        .arg((backend.cacheOriginalsMb / 1024).toLocaleString(loc, 'f', 1))]
-                    if (backend.cacheLowDisk)
-                        lines.push(qsTr("Disk nearly full: the cache is held to %1 GB until space is freed")
-                            .arg(backend.cacheLimitInForceGb.toLocaleString(loc, 'f', 1)))
-                    return lines.join("\n")
-                }
-            }
-
-            // Thumbnail disk use (F0.8c): files on disk, the whole library at today's
-            // average size, and how far back the cache limit kept them.
-            Label {
-                objectName: "thumbnailDiskLabel"
-                visible: text !== ""
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                font.pixelSize: 12
-                color: theme.colors.muted || theme.foreground
-                text: {
-                    const _lang = translator.language
-                    if (!debugDialog.visible)
-                        return ""
-                    const loc = Qt.locale()
-                    let lines = []
-                    if (backend.thumbnailFiles > 0)
-                        lines.push(qsTr("%1 thumbnails on disk; all %2 photos would take about %3 GB")
-                            .arg(backend.thumbnailFiles.toLocaleString(loc, 'f', 0))
-                            .arg(Math.max(backend.wholeLibraryCount, backend.thumbnailFiles).toLocaleString(loc, 'f', 0))
-                            .arg((backend.thumbnailProjectedMb / 1024).toLocaleString(loc, 'f', 1)))
-                    if (!isNaN(backend.thumbnailsKeptSince.getTime()))
-                        lines.push(qsTr("Thumbnails from %1 on stay on disk; older ones download again when shown")
-                            .arg(translator.formatYearMonth(backend.thumbnailsKeptSince, true)))
-                    return lines.join("\n")
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.topMargin: 6
-                Layout.preferredHeight: 160
-                Layout.minimumHeight: 60
-                radius: Math.min(6, theme.radius)
-                color: "transparent"
-                border.color: debugLog.activeFocus ? (theme.colors.muted || theme.foreground) : theme.colors.selection
-
-                Flickable {
-                    id: debugLog
-                    objectName: "debugLog"
-                    anchors.fill: parent
-                    anchors.margins: 8
-                    contentWidth: width
-                    contentHeight: debugLogText.implicitHeight
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    activeFocusOnTab: true
-                    Accessible.role: Accessible.Pane
-                    Accessible.name: qsTr("Diagnostics")
-                    ScrollBar.vertical: ScrollBar { id: debugLogBar; policy: ScrollBar.AsNeeded }
-
-                    readonly property real maxY: Math.max(0, contentHeight - height)
-                    // Stays on the newest entry as more arrive, until scrolled away from it.
-                    property bool atNewest: true
-                    function showNewest() {
-                        atNewest = true
-                        contentY = maxY
-                    }
-                    function scrollTo(y: real) {
-                        contentY = Math.max(0, Math.min(maxY, y))
-                    }
-                    // Not maxY: Flickable moves contentY for a shorter content before maxY updates.
-                    onContentYChanged: atNewest = contentY >= contentHeight - height - 2
-                    onMaxYChanged: if (atNewest || contentY > maxY) contentY = maxY
-                    Keys.onUpPressed: scrollTo(contentY - 40)
-                    Keys.onDownPressed: scrollTo(contentY + 40)
-                    Keys.onPressed: event => {
-                        const page = height * 0.9
-                        if (event.key === Qt.Key_PageUp) scrollTo(contentY - page)
-                        else if (event.key === Qt.Key_PageDown) scrollTo(contentY + page)
-                        else if (event.key === Qt.Key_Home) scrollTo(0)
-                        else if (event.key === Qt.Key_End) scrollTo(maxY)
-                        else return
-                        event.accepted = true
-                    }
-
-                    WheelScroller {
-                        objectName: "debugLogWheelScroller"
-                        flickable: debugLog
-                    }
-
-                    TextEdit {
-                        id: debugLogText
-                        objectName: "debugLogText"
-                        // Clear of the scroll bar, which is on the left in RTL.
-                        x: win.rightToLeft ? debugLogBar.width : 0
-                        width: debugLog.width - debugLogBar.width
-                        readOnly: true
-                        selectByMouse: true
-                        textFormat: TextEdit.PlainText
-                        wrapMode: TextEdit.Wrap
-                        font.pixelSize: 11
-                        color: theme.foreground
-                        selectionColor: theme.accent
-                        selectedTextColor: theme.accentForeground
-                        text: !debugDialog.visible
-                              ? ""
-                              : (backend.debugLogs.length > 0
-                                 ? backend.debugLogs.join("\n")
-                                 : qsTr("No sidecar diagnostic messages yet."))
-                    }
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 8
-                spacing: 10
-
-                // Wraps where a language's labels don't fit on one line.
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 10
-
-                    DebugButton {
-                        objectName: "copyDiagnosticsButton"
-                        text: qsTr("Copy Diagnostics")
-                        onClicked: backend.copyDiagnostics()
-                    }
-
-                    DebugButton {
-                        objectName: "clearCacheButton"
-                        // The demo's sample media can't be downloaded again.
-                        visible: !backend.demoMode
-                        text: qsTr("Clear Cache")
-                        onClicked: backend.clearOriginalsCache()
-                    }
-                }
-
-                DebugButton {
-                    objectName: "debugCloseButton"
-                    Layout.alignment: Qt.AlignBottom
-                    text: qsTr("Close")
-                    onClicked: debugDialog.close()
-                }
+        contentItem: Loader {
+            id: debugSheetLoader
+            objectName: "debugSheetLoader"
+            active: debugDialog.everOpened
+            source: "qrc:/DiagnosticsSheet.qml"
+            onLoaded: {
+                const sheet = win.debugSheet
+                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
+                sheet.shown = Qt.binding(() => debugDialog.visible)
+                sheet.closeRequested.connect(debugDialog.close)
             }
         }
     }

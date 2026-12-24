@@ -24,6 +24,14 @@
         <file alias="GoToDateSheet.qml">GoToDateSheet.qml</file>
         <file alias="AlbumProposalSheet.qml">AlbumProposalSheet.qml</file>
         <file alias="SignOutSheet.qml">SignOutSheet.qml</file>
+        <file alias="SignInSheet.qml">SignInSheet.qml</file>
+        <file alias="TwoFactorSheet.qml">TwoFactorSheet.qml</file>
+        <file alias="AccountMismatchSheet.qml">AccountMismatchSheet.qml</file>
+        <file alias="UploadConfirmSheet.qml">UploadConfirmSheet.qml</file>
+        <file alias="DeletePhotoSheet.qml">DeletePhotoSheet.qml</file>
+        <file alias="DiagnosticsSheet.qml">DiagnosticsSheet.qml</file>
+        <file alias="PrimaryButton.qml">PrimaryButton.qml</file>
+        <file alias="SecondaryButton.qml">SecondaryButton.qml</file>
         <file alias="SlideshowView.qml">SlideshowView.qml</file>
         <file alias="slideshow.mjs">slideshow.mjs</file>
         <file>glyphs/media.ttf</file>

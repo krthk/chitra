@@ -5372,6 +5372,70 @@ for line in sys.stdin:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    void dialogContentLoadsOnFirstOpen_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark-en") << "en" << false;
+        QTest::newRow("light-ar") << "ar" << true;
+    }
+
+    // The occasional dialogs cost nothing until used. The first open must still be a whole
+    // dialog from its first frame, with the focus and the keys it has on every later one.
+    void dialogContentLoadsOnFirstOpen() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        QVERIFY(ui.init("dialogs-first-open-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
+                        seedMultiYearCatalog));
+        const QList<std::array<QString, 3>> dialogs = {
+            // dialog, its loader, the item focused on opening
+            {"signInDialog", "signInSheetLoader", "appleIdField"},
+            {"twoFactorDialog", "twoFactorSheetLoader", "twoFactorCodeField"},
+            {"accountDialog", "accountSheetLoader", "keepLibraryButton"},
+            {"uploadConfirmDialog", "uploadConfirmSheetLoader", "uploadConfirmAddButton"},
+            {"deleteDialog", "deleteSheetLoader", "deleteCancelButton"},
+            {"debugDialog", "debugSheetLoader", "debugLog"},
+        };
+        const auto loaderOf = [&](const std::array<QString, 3> &d) {
+            auto *dialog = ui.window->findChild<QObject *>(d[0]);
+            return dialog ? dialog->property("contentItem").value<QQuickItem *>() : nullptr;
+        };
+        for (const auto &d : dialogs) {
+            auto *loader = loaderOf(d);
+            QVERIFY2(loader && loader->objectName() == d[1], qPrintable(d[0]));
+            QVERIFY2(!loader->property("item").value<QObject *>(), qPrintable(d[0] + " loaded at startup"));
+        }
+
+        for (const auto &d : dialogs) {
+            auto *dialog = ui.window->findChild<QObject *>(d[0]);
+            QList<QSizeF> frames[2];
+            for (auto &sizes : frames) {
+                ui.root->forceActiveFocus();
+                const auto watch = connect(ui.window, &QQuickWindow::afterRendering, this, [&] {
+                    if (dialog->property("visible").toBool())
+                        sizes << QSizeF(dialog->property("width").toReal(), dialog->property("height").toReal());
+                });
+                QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+                // Before any event is handled: the content is already there.
+                QVERIFY2(loaderOf(d)->property("item").value<QObject *>(), qPrintable(d[0]));
+                QTRY_VERIFY(dialog->property("opened").toBool());
+                QTRY_VERIFY2(ui.window->activeFocusItem() && ui.window->activeFocusItem()->objectName() == d[2],
+                             qPrintable(d[0]));
+                QTRY_VERIFY(!sizes.isEmpty());
+                settle(ui.window);
+                QCOMPARE(sizes.first(), QSizeF(dialog->property("width").toReal(), dialog->property("height").toReal()));
+                ui.snapshot(d[0]);
+                pressKey(ui.window, Qt::Key_Escape);
+                QTRY_VERIFY2(!dialog->property("visible").toBool(), qPrintable(d[0]));
+                disconnect(watch);
+            }
+            // The Diagnostics text grows as cache numbers and log lines arrive.
+            if (d[0] != "debugDialog")
+                QCOMPARE(frames[0].first(), frames[1].first());
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void diagnosticsAndKeyboardCombinations() {
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
