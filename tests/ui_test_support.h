@@ -1705,6 +1705,36 @@ using namespace chitra_test;
 class UiTestBase : public QObject {
     Q_OBJECT
 
+protected:
+    static QRectF sceneRect(QQuickItem *item) { return item->mapRectToScene(QRectF(0, 0, item->width(), item->height())); }
+
+    // What the grid's bar shows is exactly `expected`, from its leading side to its trailing one,
+    // with nothing on top of anything else or past the bar's ends.
+    static void verifyBar(const UiHarness &ui, const QStringList &expected) {
+        settle(ui.window);
+        auto *bar = named(ui.root, "gridBar");
+        QVERIFY(bar && bar->isVisible());
+        const QRectF inside = sceneRect(bar);
+        const bool rtl = QGuiApplication::layoutDirection() == Qt::RightToLeft;
+        for (const char *name : {"selectionClearButton", "selectionCountLabel", "viewHeading", "photoCountLabel",
+                                 "viewLibraryLabel", "newPhotosBadge", "searchBox", "exportButton",
+                                 "gridInfoButton", "importButton"}) {
+            auto *item = named(ui.root, name);
+            QVERIFY2(item, name);
+            QVERIFY2(item->isVisible() == expected.contains(QLatin1String(name)), name);
+        }
+        qreal edge = 0; // how far the bar is taken, from its leading side
+        for (const QString &name : expected) {
+            auto *item = named(ui.root, name);
+            QVERIFY2(item && item->isVisible() && item->width() > 0, qPrintable(name));
+            const QRectF rect = sceneRect(item);
+            QVERIFY2(inside.contains(rect), qPrintable(name));
+            const qreal start = rtl ? inside.right() - rect.right() : rect.left() - inside.left();
+            QVERIFY2(start >= edge, qPrintable(QStringLiteral("%1 starts at %2, before %3").arg(name).arg(start).arg(edge)));
+            edge = start + rect.width();
+        }
+    }
+
 protected slots:
     // 1. Scrubber jump + reflow across window sizes (offscreen) or sidebar reflow (tiling Wayland),
     //    plus dark/light/Danish/Arabic-RTL matrix in full release mode.

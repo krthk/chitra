@@ -238,6 +238,8 @@ void Backend::initialize(bool autoStartICloud) {
     const QString savedStyle = m_settings->value(QStringLiteral("ui/timeline_style"), QStringLiteral("fisheye")).toString();
     m_timelineStyle = (savedStyle == QLatin1String("heatmap")) ? QStringLiteral("heatmap") : QStringLiteral("fisheye");
     m_heatmapPinned = m_settings->value(QStringLiteral("ui/heatmap_pinned"), true).toBool();
+    m_mediaTypesOpen = m_settings->value(QStringLiteral("ui/media_types_open"), false).toBool();
+    m_utilitiesOpen = m_settings->value(QStringLiteral("ui/utilities_open"), false).toBool();
     m_daysTileZoom = grid::clampZoom(m_settings->value(QStringLiteral("ui/days_tile_zoom"), 1.0).toDouble());
     m_allTileZoom = grid::clampZoom(m_settings->value(QStringLiteral("ui/all_tile_zoom"), 1.0).toDouble());
     m_syncPaused = m_settings->value(QStringLiteral("icloud/sync_paused"), false).toBool();
@@ -1791,6 +1793,22 @@ void Backend::updateInfoSubject() {
             photos.items.push_back(m_rowModel.assetRef(idx));
         m_info->setSelection(photos);
         return;
+    }
+    // One selected photo is the subject wherever the focus is: Select Day on a day of one
+    // photo, or taking photos out again, leaves the focus on a photo that isn't selected.
+    if (selectedCount() == 1) {
+        // After Select All the keys are the photos taken out, and the one left is found by
+        // elimination: once per selection, not on every move of the focus.
+        if (m_selectAll && m_infoSoleRevision != m_selectionRevision) {
+            const QList<int> left = selectedIndices();
+            m_infoSole = left.size() == 1 ? m_rowModel.locatorAt(left.first()) : AssetLocator{};
+            m_infoSoleRevision = m_selectionRevision;
+        }
+        const int sole = m_rowModel.findAsset(m_selectAll ? m_infoSole : *m_selectedKeys.cbegin());
+        if (sole >= 0 && m_rowModel.isLoaded(sole)) {
+            describe(sole);
+            return;
+        }
     }
     describe(m_focusedIndex);
 }
@@ -3638,6 +3656,22 @@ void Backend::setHeatmapPinned(bool pinned) {
     emit heatmapPinnedChanged();
 }
 
+void Backend::setMediaTypesOpen(bool open) {
+    if (m_mediaTypesOpen == open)
+        return;
+    m_mediaTypesOpen = open;
+    m_settings->setValue(QStringLiteral("ui/media_types_open"), open);
+    emit sidebarSectionsChanged();
+}
+
+void Backend::setUtilitiesOpen(bool open) {
+    if (m_utilitiesOpen == open)
+        return;
+    m_utilitiesOpen = open;
+    m_settings->setValue(QStringLiteral("ui/utilities_open"), open);
+    emit sidebarSectionsChanged();
+}
+
 void Backend::rebuildSummariesIfActive() {
     if (gridGranularity() == QLatin1String("years")) {
         m_yearSummaries = m_rowModel.buildYearSummaries();
@@ -3699,6 +3733,39 @@ void Backend::selectRangeTo(int flatIndex) {
         }
     }
     m_lastSelectedAnchor = m_rowModel.locatorAt(flatIndex);
+    dropEmptySelectAll();
+    ++m_selectionRevision;
+    emit selectionChanged();
+}
+
+bool Backend::isDaySelected(int localDay) const {
+    const DayGroup day = m_rowModel.dayGroup(localDay);
+    if (localDay <= 0 || day.count == 0 || !m_rowModel.isLoaded(day.first + day.count - 1))
+        return false;
+    if (m_selectedKeys.isEmpty())
+        return m_selectAll;
+    if (!m_selectAll && m_selectedKeys.size() < day.count)
+        return false;
+    for (int i = day.first; i < day.first + day.count; ++i) {
+        if (!isSelected(i))
+            return false;
+    }
+    return true;
+}
+
+void Backend::toggleDaySelected(int localDay) {
+    const DayGroup day = m_rowModel.dayGroup(localDay);
+    if (localDay <= 0 || day.count == 0 || !m_rowModel.isLoaded(day.first + day.count - 1))
+        return;
+    const bool select = !isDaySelected(localDay);
+    for (int i = day.first; i < day.first + day.count; ++i) {
+        const AssetLocator locator = m_rowModel.locatorAt(i);
+        if (select != m_selectAll)
+            m_selectedKeys.insert(locator.key, locator);
+        else
+            m_selectedKeys.remove(locator.key);
+    }
+    m_lastSelectedAnchor = m_rowModel.locatorAt(day.first);
     dropEmptySelectAll();
     ++m_selectionRevision;
     emit selectionChanged();
@@ -4341,7 +4408,8 @@ void Backend::exportViewerAsset() {
 
 void Backend::exportCurrentOrSelected() {
     QVector<LightAsset> targets;
-    if (m_viewerOpen && !m_mapViewerAssets.isEmpty()) {
+    if (m_viewerOpen) {
+        // The photo on screen, whatever is still selected in the grid behind it.
         if (auto a = currentViewerLightAsset())
             targets.push_back(*a);
     } else if (selectedCount() > 0) {
@@ -4349,10 +4417,8 @@ void Backend::exportCurrentOrSelected() {
         targets.reserve(indices.size());
         for (int idx : indices)
             targets.push_back(m_rowModel.assetDetail(idx));
-    } else {
-        const int idx = m_viewerOpen ? m_viewerIndex : m_focusedIndex;
-        if (m_rowModel.isLoaded(idx))
-            targets.push_back(m_rowModel.assetDetail(idx));
+    } else if (m_rowModel.isLoaded(m_focusedIndex)) {
+        targets.push_back(m_rowModel.assetDetail(m_focusedIndex));
     }
 
     if (targets.isEmpty() || dropUploadPlaceholders(targets))

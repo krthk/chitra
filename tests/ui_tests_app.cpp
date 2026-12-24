@@ -385,6 +385,7 @@ private slots:
         auto *button = named(ui.root, "applicationMenuButton");
         auto *menu = ui.window->findChild<QObject *>("applicationMenu");
         QVERIFY(button && menu);
+        ui.backend->setMediaTypesOpen(true); // a sidebar row to click below the menu
         const int last = ui.backend->totalCount() - 1;
         QVERIFY(last > 0);
         for (const char *route : {"button", "outside", "sidebar", "escape"}) {

@@ -33,15 +33,30 @@ opens Chitra's sign-in.
   into decades, and the rail scrolls when even the decades can't fit.
 - Albums, folders, Shared Albums and iCloud Shared Library in the sidebar. On first
   sync, album and folder titles appear first, then their photos and memberships fill in.
+  The order of the albums is at the end of the **My Albums** heading: Last Updated, Most
+  Photos, Name (A–Z or Z–A) or Apple Order.
+- The sidebar's **Media Types** and **Utilities** (Edited, Recently Deleted) are folded to
+  one row each. A click, or `Enter` with the row focused, opens one in place and Chitra
+  remembers it; the row of the view you are in shows even while its section is folded.
 - With an iCloud Shared Library, show both libraries, only the Personal Library or only
   the Shared Library (the Library heading in the sidebar, or `Shift+L`). Every view,
   album and count follows the choice, and Chitra remembers it.
+- The bar above the photos holds the view's title, the four views, the search field, and icons
+  for photo info and, with [changes to iCloud](#making-changes-in-icloud) on, for adding photos.
+  Select photos and it shows how many, with **Export** and a button that clears the selection.
+- Point at a photo and click the tick in its corner to select it. While photos are selected, a
+  click on another one adds it, or takes it out; a double-click still opens it. In Days, point
+  at a day's heading for **Select Day**, which becomes **Deselect Day** once the whole day is
+  selected. `Esc` ends selecting.
+- Photos carry a badge only when there is something to say: a video's length, **LIVE** on a
+  Live Photo, a heart on a favorite.
 - The new-photos badge jumps to newly added photos. Seen markers clear when you leave
   the view or return to the window.
 
 ## Find photos
 
-- **Search** with `/` or `Ctrl+F`: type what you are looking for and press `Enter`.
+- **Search** with `/`, `Ctrl+F` or a click in the search field, which widens while you use it:
+  type what you are looking for and press `Enter`.
   - Plain words describe the picture: `beach sunset` shows the photos that score as matches, best
     first, at most 200. In a small library nothing shows if nothing matches; in a large one some
     photos that only look alike still do.
@@ -80,7 +95,10 @@ opens Chitra's sign-in.
 - View HEIC images and zoom to full detail: mouse wheel or pinch to zoom, drag to pan,
   double-click to switch between fit and 100%.
 - Play videos and Live Photos.
-- Inspect camera, exposure, location and file information (`I`).
+- The bar above a photo holds the way back, its place and date, and icons for favorite, copy,
+  export the original, photo info and **More**, which opens the same menu as a right-click on
+  the photo. The heart is there with [changes to iCloud](#making-changes-in-icloud) on.
+- Inspect camera, exposure, location and file information (`I`, or the **i** above the photos).
 - Play a fullscreen slideshow of the view, album or Places photos you're in with
   `Shift+S`, crossfading from one photo to the next. Chitra asks the desktop portal to
   keep the screen awake while it runs.
@@ -88,6 +106,7 @@ opens Chitra's sign-in.
 ## Get photos out
 
 - Copy photos (`Ctrl+C`), drag them into other apps, or export originals (`Ctrl+S`).
+  With photos selected, **Export** in the bar above them does it, too.
 - **Open with…** (`Ctrl+O`) opens a photo or video in another app, downloading it first
   if needed. The app gets its own temporary copy of the original (as Export saves it,
   without edits made in Photos), so nothing it does changes your library. Chitra removes
@@ -142,7 +161,7 @@ effect at the next start. With writes on, you can:
   including in Shared Libraries.
 - **Delete**: move them to Recently Deleted (`Del`), after confirmation.
 - **Add photos and videos**: drop files or folders anywhere on the window, paste with
-  `Ctrl+V`, or choose **Import…** (`Ctrl+Shift+I`).
+  `Ctrl+V`, or use the **+** above the photos (`Ctrl+Shift+I`).
 
 New files go to the open album, otherwise the Library. To add them to a particular
 album, drop on it in the sidebar or use its right-click menu (**Add Photos…**,
@@ -192,6 +211,8 @@ between fit and full detail.
 | `←` `→` (while playing) / `,` `.` | Seek video (±5 s) or step frames |
 | `M` | Mute or unmute video |
 | `X` / `Shift+Click` / `Ctrl+Click` | Multi-select photos for batch export |
+| Click the tick on a photo | Select or deselect it; while photos are selected, a click anywhere on a photo does |
+| `Shift+X` | Select the whole day of the focused photo, or deselect it when all of it is selected |
 | `Ctrl+A` | Select every photo in the view; `X` or `Ctrl+Click` takes one out again |
 | `Ctrl+C` | Copy photo to clipboard (a video is copied as a file) |
 | `Ctrl+S` | Export original photo(s) |

@@ -232,10 +232,9 @@ private slots:
         QVERIFY(QFileInfo::exists(newest.at(0).second));
         QCOMPARE(QDir(ui.dir.filePath("cache/demo")).entryList(QDir::Files).size(), 54);
 
-        // Nothing to refresh or pause: no Refresh button, R and Shift+R start nothing, and the
+        // Nothing to refresh or pause: R and Shift+R start nothing, and the
         // shortcuts overlay doesn't list them.
         settle(ui.window);
-        QVERIFY(!named(ui.root, "refreshButton")->isVisible());
         const QStringList logBefore = ui.backend->debugLogs();
         pressKey(ui.window, Qt::Key_R);
         pressKey(ui.window, Qt::Key_R, Qt::ShiftModifier);
@@ -1578,7 +1577,7 @@ private slots:
         });
         QVERIFY(ui.init("workflow-icloud-" + QString::fromLatin1(QTest::currentDataTag()), language, light, seedBadges, mockPath, true));
 
-        // The same known assets must render different media glyphs; LIVE supplements the photo glyph.
+        // Videos and Live Photos render different media glyphs; a plain photo has no badge at all.
         auto *vidTile = ui.visibleTile("icloud|vid-1");
         auto *liveTile = ui.visibleTile("icloud|live-1");
         QTRY_VERIFY(ui.visibleTile("icloud|vid-1") && ui.visibleTile("icloud|live-1"));
@@ -1614,8 +1613,9 @@ private slots:
         ui.verifyTileRenderedColor("icloud|photo-1", [](const QColor &c) { return c.green() > c.red() * 2; }, "still photo");
         auto *photoTile = ui.visibleTile("icloud|photo-1");
         QVERIFY(photoTile);
-        QCOMPARE(named(photoTile, "tileMediaGlyph")->property("text").toString(), QString(QChar(0xe000)));
-        QVERIFY(!named(photoTile, "tileKindBadge")->isVisible());
+        QVERIFY(named(photoTile, "tileMediaOverlay") && !named(photoTile, "tileMediaOverlay")->isVisible());
+        QCOMPARE(named(photoTile, "tileMediaGlyph")->property("text").toString(), QString());
+        QVERIFY(!named(photoTile, "tileFavoriteBadge"));
         const QString liveLabel = QCoreApplication::translate("Main", "LIVE");
         QVERIFY(findItem(liveTile, [&](QQuickItem *i) { return i->isVisible() && i->property("text").toString() == liveLabel; }));
 
@@ -1636,6 +1636,26 @@ private slots:
         auto *heart = findItem(timedTile, [](QQuickItem *i) { return i->isVisible() && i->property("text").toString() == QStringLiteral("♥"); });
         QVERIFY(heart);
         QVERIFY(!badgeRect.intersects(heart->mapRectToScene(heart->boundingRect())));
+
+        // The heart is white with a dark edge, on the photo itself: no disc fills its corners.
+        auto *liveHeart = named(liveTile, "tileFavoriteBadge");
+        QVERIFY(liveHeart);
+        const QRectF heartRect = liveHeart->mapRectToScene(QRectF(0, 0, liveHeart->width(), liveHeart->height()));
+        QVERIFY(liveTile->mapRectToScene(liveTile->boundingRect()).contains(heartRect));
+        const auto heartPixels = [&] {
+            const QImage pixels = cropScene(grabScene(ui.window), heartRect.toAlignedRect());
+            int white = 0, dark = 0, photo = 0;
+            for (int y = 0; y < pixels.height(); ++y) {
+                for (int x = 0; x < pixels.width(); ++x) {
+                    const QColor c = pixels.pixelColor(x, y);
+                    white += c.lightness() > 200;
+                    dark += c.green() < 0x60;
+                    photo += c.green() > 0x70 && c.red() < 0x40;
+                }
+            }
+            return white > 20 && dark > 10 && photo > 150;
+        };
+        QTRY_VERIFY(heartPixels());
         if (isOffscreenPlatform()) {
             QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
             ui.window->resize(QSize(760, 540));
@@ -1658,8 +1678,7 @@ private slots:
             ui.verifyTileRenderedColor("icloud|live-1", [](const QColor &c) { return c.green() > c.red() * 2; }, "Live Photo after resize");
             QTRY_VERIFY(ui.visibleTile("icloud|live-1") && glyphWhitePixels(ui.visibleTile("icloud|live-1")) > 10);
 
-            // Compact tiles drop runtime labels but keep LIVE: it is all that tells a Live
-            // Photo from a still, whose glyph is the same.
+            // Compact tiles drop runtime labels but keep LIVE: the glyph alone only says "photo".
             auto *gridArea = named(ui.root, "gridArea");
             QVERIFY(gridArea);
             for (int i = 0; i < 12 && gridArea->property("chromeTier").toInt() != 1; ++i)
@@ -1669,7 +1688,7 @@ private slots:
             QTRY_VERIFY(findItem(ui.visibleTile("icloud|live-1"), [&](QQuickItem *i) {
                 return i->isVisible() && i->property("text").toString() == liveLabel;
             }));
-            QVERIFY(!named(ui.visibleTile("icloud|photo-1"), "tileKindBadge")->isVisible());
+            QVERIFY(!named(ui.visibleTile("icloud|photo-1"), "tileMediaOverlay")->isVisible());
             pressChar(ui.window, '0');
             QTRY_COMPARE(gridArea->property("currentTileZoom").toReal(), 1.0);
         }
