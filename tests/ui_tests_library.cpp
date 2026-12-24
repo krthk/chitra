@@ -444,7 +444,7 @@ private slots:
         auto *exportBtn = named(ui.root, "exportButton");
         QVERIFY(selLabel && selLabel->isVisible());
         QVERIFY(exportBtn && exportBtn->isVisible());
-        QCOMPARE(exportBtn->property("text").toString(), QString("Export 2 Originals…"));
+        QCOMPARE(exportBtn->property("tip").toString(), QString("Export 2 Originals…"));
 
         // Click it -> verify 2 actual PNG files written to disk with red pixels!
         const QString batchDir = ui.dir.filePath("exported-batch");
@@ -2420,8 +2420,9 @@ private slots:
         QTRY_VERIFY(menuOpen());
         QCOMPARE(ui.backend->selectedCount(), 2);
         QVERIFY(!named(ui.root, "contextMenuItem_open"));
-        QVERIFY(!named(ui.root, "contextMenuItem_favorite"));
-        QVERIFY(named(ui.root, "contextMenuItem_export"));
+        for (const char *action : {"contextMenuItem_favorite", "contextMenuItem_copy", "contextMenuItem_export",
+                                   "contextMenuItem_delete"})
+            QVERIFY2(named(ui.root, action), action);
         auto *clearSelItem = named(ui.root, "contextMenuItem_clearSelection");
         QVERIFY(clearSelItem && clearSelItem->isVisible());
         click(ui.window, clearSelItem);
@@ -2628,26 +2629,7 @@ private slots:
             return ui.visibleTile(key);
         };
 
-        // 0. Ctrl+A selects all three, and nothing then offers a delete: Del does nothing and the
-        //    menu for the selection has no Delete. Delete stays a one-photo, confirmed action.
-        QQuickItem *tile0 = waitTile("icloud|info-0");
-        QVERIFY(tile0);
-        pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
-        QTRY_COMPARE(ui.backend->selectedCount(), 3);
-        pressKey(ui.window, Qt::Key_Delete);
-        pressKey(ui.window, Qt::Key_Backspace);
-        QTest::qWait(100);
-        QVERIFY(!dialogOpen());
-        pressKey(ui.window, Qt::Key_Menu);
-        QTRY_VERIFY(menuOpen());
-        QTRY_VERIFY(named(ui.root, "contextMenuItem_clearSelection")); // the menu for the selection
-        QVERIFY(!named(ui.root, "contextMenuItem_delete") || !named(ui.root, "contextMenuItem_delete")->isVisible());
-        pressKey(ui.window, Qt::Key_Escape);
-        QTRY_VERIFY(!menuOpen());
-        pressKey(ui.window, Qt::Key_Escape);
-        QTRY_COMPARE(ui.backend->selectedCount(), 0);
-        QCOMPARE(ui.backend->totalCount(), 3);
-
+        QQuickItem *tile0 = nullptr;
         // 1. Right-click tile 0 -> Delete… -> Cancel is default focused; pressing Return aborts safely.
         tile0 = waitTile("icloud|info-0");
         QVERIFY(tile0);
@@ -3036,7 +3018,7 @@ private slots:
             return deleted;
         };
 
-        // Part A: Del blocked in Years & multi-select; Places viewer index/dimensions/drawer & history pruning.
+        // Part A: Del blocked in Years; Places viewer index/dimensions/drawer & history pruning.
         {
             UiHarness ui;
             const QString script = ui.dir.filePath("favorite.py");
@@ -3052,7 +3034,7 @@ private slots:
                 return d && d->property("opened").toBool();
             };
 
-            // 1. Del/Backspace shortcut is ignored in Years compressed view and during multi-selection.
+            // 1. Del/Backspace shortcut is ignored in Years compressed view.
             ui.backend->setGridGranularity("years");
             QTRY_COMPARE(ui.backend->gridGranularity(), QString("years"));
             pressKey(ui.window, Qt::Key_Delete);
@@ -3062,14 +3044,6 @@ private slots:
 
             ui.backend->setGridGranularity("days");
             QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
-            ui.backend->toggleSelected(0);
-            ui.backend->toggleSelected(1);
-            QCOMPARE(ui.backend->selectedCount(), 2);
-            pressKey(ui.window, Qt::Key_Delete);
-            pressKey(ui.window, Qt::Key_Backspace);
-            QTest::qWait(80);
-            QVERIFY(!dialogOpen());
-            ui.backend->clearSelection();
 
             // 1b. Clicking a gallery tile then pressing Backspace or Del opens the confirmation dialog;
             // same after double-clicking into the viewer.

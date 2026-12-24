@@ -378,7 +378,7 @@ class DecisionTests(GuardCase):
     def test_the_users_own_deletions_do_not_count(self) -> None:
         zone = self.library(1500)
         for key in range(300):
-            self.srv.db.mark_asset_deleted(zone.asset_name(key))  # confirmed by iCloud
+            self.srv.db.mark_assets_deleted([zone.asset_name(key)])  # confirmed by iCloud
         self.assertEqual(len(self.live()), 1200)
         zone.soft_delete(list(range(300)))  # what the next sync reads back
         zone.remove_permanently(list(range(1000, 1400)))
@@ -388,7 +388,7 @@ class DecisionTests(GuardCase):
 
     def test_deleting_a_held_photo_yourself_takes_it_out_of_the_set(self) -> None:
         zone = self.held_library()
-        self.srv.db.mark_asset_deleted(zone.asset_name(7))
+        self.srv.db.mark_assets_deleted([zone.asset_name(7)])
         self.assertEqual(len(self.live()), 1199)
         self.sync()
         self.assertEqual(self.sink.held(), [(599, False)])

@@ -1033,7 +1033,7 @@ private slots:
         model->reformatLabels(); // refreshes every row
         QCOMPARE(data.count(), 1);
         QCOMPARE(favorite.count(), 0);
-        model->setFavoriteOverride(model->locatorAt(tile->property("flatIdx").toInt()), true);
+        model->setFavoriteOverrides({model->locatorAt(tile->property("flatIdx").toInt()).key}, true);
         QCOMPARE(favorite.count(), 1);
         QVERIFY(tile->property("isFavorite").toBool());
         for (const auto &spy : quiet)
@@ -2791,6 +2791,32 @@ private slots:
         ui.backend->setView("all");
         QTRY_COMPARE(ui.backend->totalCount(), 648);
 
+        // A view still laying its rows out can move one after the hover was worked out, with
+        // the pointer at rest: the hover is worked out again, never left on a tile gone elsewhere.
+        QTRY_VERIFY(ui.visibleTile(b));
+        settle(ui.window);
+        const QPoint over = center(b);
+        QTest::mouseMove(ui.window, over);
+        QTRY_VERIFY(tickOn(b));
+        QQuickItem *row = hovered("hoverTile")->parentItem()->parentItem();
+        QCOMPARE(row->parentItem(), grid->property("contentItem").value<QQuickItem *>());
+        const qreal rowY = row->y();
+        row->setY(rowY + 2 * row->height());
+        settle(ui.window);
+        QVERIFY(!hovered("hoverTile") || sceneRect(hovered("hoverTile")).contains(over));
+        row->setY(rowY);
+        settle(ui.window);
+        QVERIFY(!hovered("hoverTile") || sceneRect(hovered("hoverTile")).contains(over));
+        // So can a tile within its row, as one does in a right-to-left row that gets fewer photos.
+        QTRY_VERIFY(tickOn(b));
+        QQuickItem *moved = hovered("hoverTile");
+        const qreal tileX = moved->x();
+        moved->setX(tileX + 2 * moved->width());
+        QVERIFY(!hovered("hoverTile") || sceneRect(hovered("hoverTile")).contains(over));
+        moved->setX(tileX);
+        settle(ui.window);
+        QTRY_COMPARE(hovered("hoverTile"), ui.visibleTile(b));
+
         // The smallest tiles have no room for it.
         pressChar(ui.window, '4');
         for (int i = 0; i < 12 && gridArea->property("chromeTier").toInt() > 0; ++i)
@@ -2967,7 +2993,9 @@ private slots:
         QTRY_COMPARE(ui.root->width(), qreal(width));
         settle(ui.window);
         const QStringList keys{"icloud|2026-12-0", "icloud|2026-12-1", "icloud|2026-12-2"};
-        const QStringList selection{"selectionClearButton", "selectionCountLabel", "exportButton", "gridInfoButton"};
+        // Without a sidecar that allows writes there is no Favorite and no Delete.
+        const QStringList selection{"selectionClearButton", "selectionCountLabel", "selectionCopyButton",
+                                    "exportButton", "gridInfoButton"};
         const QStringList rest{"viewHeading", "photoCountLabel", "newPhotosBadge", "searchBox", "gridInfoButton"};
         auto *switcher = named(ui.root, "granularitySwitcher");
         auto *badge = named(ui.root, "newPhotosBadge");
@@ -3036,6 +3064,296 @@ private slots:
         pressKey(ui.window, Qt::Key_Escape);
         QCOMPARE(ui.backend->selectedCount(), 0);
         verifyBar(ui, rest);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The sidecar of the write tests, for a window that then shows `count` seedSelectable photos.
+    static void openSelectable(UiHarness &ui, const QString &name, const QString &language, bool light, int count) {
+        const QString script = ui.dir.filePath("favorite.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init(name, language, light,
+                        [count](const QString &data, const QString &root) { return seedSelectable(data, root, count); },
+                        script, true));
+        QTRY_VERIFY(ui.backend->canFavorite() && ui.backend->canDelete());
+        QTRY_COMPARE(ui.backend->totalCount(), count);
+        QTRY_VERIFY(ui.visibleTile("icloud|sel-002"));
+    }
+    // The asset ids of every write the sidecar was sent.
+    static QList<QStringList> sentWrites(const UiHarness &ui) {
+        QFile log(ui.dir.filePath("favorite.commands"));
+        QList<QStringList> writes;
+        if (log.open(QIODevice::ReadOnly)) {
+            for (const QByteArray &line : log.readAll().split('\n')) {
+                if (!line.isEmpty())
+                    writes << QJsonDocument::fromJson(line).object().value("asset_ids").toVariant().toStringList();
+            }
+        }
+        return writes;
+    }
+    static QList<QUrl> copiedFiles() {
+        const QMimeData *data = QGuiApplication::clipboard()->mimeData();
+        return data ? data->urls() : QList<QUrl>();
+    }
+    static void selectTiles(UiHarness &ui, const QStringList &ids) {
+        for (const QString &id : ids) {
+            QTRY_VERIFY(ui.visibleTile("icloud|" + id));
+            click(ui.window, ui.visibleTile("icloud|" + id), Qt::ControlModifier);
+        }
+        QCOMPARE(ui.backend->selectedCount(), ids.size());
+        settle(ui.window);
+    }
+
+    // #501: Favorite, Copy, Export and Delete act on the whole selection.
+    void selectionActions_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<int>("width");
+        QTest::newRow("en-dark-wide") << QString("en") << false << 1500;
+        QTest::newRow("de-light-smallest") << QString("de") << true << 720;
+        QTest::newRow("ru-dark-smallest") << QString("ru") << false << 720;
+        QTest::newRow("ar-light-smallest") << QString("ar") << true << 720;
+    }
+    void selectionActions() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QFETCH(int, width);
+        UiHarness ui;
+        openSelectable(ui, QStringLiteral("selection-actions-%1").arg(language), language, light, 30);
+        if (QTest::currentTestFailed())
+            return;
+        const auto mode = [&](const char *value) { return writeFile(ui.dir.filePath("favorite.mode"), value); };
+        const auto idle = [&] { return ui.backend->favoriteTarget().value("enabled").toBool(); };
+        ui.window->resize(width, 700);
+        QTRY_COMPARE(ui.root->width(), qreal(width));
+        settle(ui.window);
+        const QStringList three{"sel-000", "sel-001", "sel-002"};
+        // What the tiles on screen show, not only the model behind them.
+        const auto hearts = [&] {
+            QString shown;
+            for (const QString &id : three) {
+                auto *tile = ui.visibleTile("icloud|" + id);
+                shown += tile && tile->property("isFavorite").toBool() ? "1" : "0";
+            }
+            return shown;
+        };
+        const auto stored = [&] {
+            QString in;
+            for (const QString &id : three)
+                in += ui.backend->database()->getAsset("icloud", id)->isFavorite() ? "1" : "0";
+            return in;
+        };
+        selectTiles(ui, three);
+        if (QTest::currentTestFailed())
+            return;
+        verifyBar(ui, {"selectionClearButton", "selectionCountLabel", "selectionFavoriteButton", "selectionCopyButton",
+                       "exportButton", "selectionDeleteButton", "gridInfoButton"});
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(!named(ui.root, "selectionCountLabel")->property("truncated").toBool());
+        QVERIFY(ui.snapshot("bar"));
+        auto *heart = named(ui.root, "selectionFavoriteButton");
+        auto *trash = named(ui.root, "selectionDeleteButton");
+        if (language == "en") {
+            for (const auto &[name, tip] : QList<QPair<const char *, QString>>{
+                     {"selectionFavoriteButton", "Add 3 photos to favorites (F)"}, {"selectionCopyButton", "Copy 3 photos (Ctrl+C)"},
+                     {"exportButton", "Export 3 Originals… (Ctrl+S)"}, {"selectionDeleteButton", "Delete 3 photos (Del)"}}) {
+                auto *button = named(ui.root, name);
+                QCOMPARE(QQmlProperty(button, "ToolTip.text", qmlContext(button)).read().toString(), tip);
+                QVERIFY(tip.startsWith(QAccessible::queryAccessibleInterface(button)->text(QAccessible::Name)));
+            }
+        }
+
+        // Mixed: only the two that aren't favorites are sent. They show it before iCloud answers.
+        QVERIFY(!heart->property("checked").toBool());
+        QCOMPARE(hearts(), QString("010"));
+        QVERIFY(mode("hold"));
+        click(ui.window, heart);
+        QTRY_COMPARE(hearts(), QString("111"));
+        QVERIFY(heart->property("checked").toBool());
+        QVERIFY(!heart->isEnabled() && !trash->isEnabled()); // one change at a time
+        QCOMPARE(stored(), QString("010"));
+        QVERIFY(writeFile(ui.dir.filePath("favorite.release"), "release"));
+        QTRY_VERIFY(idle());
+        QCOMPARE(stored(), QString("111"));
+        QCOMPARE(hearts(), QString("111"));
+        QCOMPARE(sentWrites(ui).last(), (QStringList{"sel-000", "sel-002"}));
+        QCOMPARE(ui.backend->selectedCount(), 3);
+
+        // All favorites: the shortcut takes it from all of them, wherever the focus is.
+        QVERIFY(mode("success"));
+        ui.backend->setFocusedIndex(5);
+        pressChar(ui.window, 'f');
+        QTRY_COMPARE(stored(), QString("000"));
+        QTRY_VERIFY(idle());
+        QCOMPARE(hearts(), QString("000"));
+        QCOMPARE(sentWrites(ui).last(), three);
+
+        // iCloud refuses one: that heart alone goes back.
+        QVERIFY(mode("partial:sel-001"));
+        click(ui.window, heart);
+        QTRY_VERIFY(!ui.backend->errorMessage().isEmpty());
+        QTRY_VERIFY(idle());
+        QCOMPARE(hearts(), QString("101"));
+        QCOMPARE(stored(), QString("101"));
+        if (language == "en")
+            QCOMPARE(ui.backend->errorMessage(), QString("Couldn't favorite 1 photo"));
+        ui.backend->clearNotice();
+        QVERIFY(mode("success"));
+
+        // Copy: files with their own names and bytes.
+        QGuiApplication::clipboard()->clear();
+        click(ui.window, named(ui.root, "selectionCopyButton"));
+        QTRY_COMPARE(copiedFiles().size(), 3);
+        for (int i = 0; i < 3; ++i) {
+            const QString path = copiedFiles().at(i).toLocalFile();
+            QCOMPARE(QFileInfo(path).fileName(), three[i] + ".PNG");
+            QCOMPARE(QImage(path).pixelColor(4, 4).name(), QColor::fromHsv(i * 9, 200, 200).name());
+        }
+        if (language == "en")
+            QTRY_COMPARE(ui.backend->noticeMessage(), QString("Copied 3 photos"));
+
+        const QString out = ui.dir.filePath("exported");
+        QVERIFY(QDir().mkpath(out));
+        ui.picker.enqueueDirectory(out);
+        pressKey(ui.window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_COMPARE(QDir(out).entryList(QDir::Files, QDir::Name), QStringList({"sel-000.PNG", "sel-001.PNG", "sel-002.PNG"}));
+
+        // A few ask too, while there is no Undo: Return keeps them, and nothing is sent.
+        auto *dialog = ui.window->findChild<QObject *>("deleteDialog");
+        ui.backend->setFocusedIndex(1);
+        const auto before = sentWrites(ui).size();
+        click(ui.window, trash);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(named(ui.root, "deleteCancelButton")->hasActiveFocus());
+        // The count as the language writes it: Arabic may use its own digits.
+        QVERIFY(named(ui.root, "deleteDialogText")->property("text").toString().contains(QLocale().toString(3)));
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QCOMPARE(ui.backend->totalCount(), 30);
+        QCOMPARE(ui.backend->selectedCount(), 3);
+        QCOMPARE(sentWrites(ui).size(), before);
+        // Confirmed: the grid, the selection and the focus follow.
+        click(ui.window, trash);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        click(ui.window, named(ui.root, "deleteConfirmButton"));
+        QTRY_COMPARE(ui.backend->totalCount(), 27);
+        QCOMPARE(sentWrites(ui).last(), three);
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        QVERIFY(!trash->isVisible());
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|sel-003"));
+        if (language == "en")
+            QCOMPARE(ui.backend->noticeMessage(), QString("3 photos deleted"));
+
+        // Many: the question still fits a small window, with its count.
+        ui.window->resize(width, 480);
+        QTRY_COMPARE(ui.root->height(), 480.0);
+        const auto writes = sentWrites(ui).size();
+        QTRY_VERIFY(idle());
+        for (const bool confirm : {false, true}) {
+            pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+            QCOMPARE(ui.backend->selectedCount(), 27);
+            pressKey(ui.window, Qt::Key_Delete);
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            auto *cancel = named(ui.root, "deleteCancelButton");
+            auto *remove = named(ui.root, "deleteConfirmButton");
+            auto *text = named(ui.root, "deleteDialogText");
+            QTRY_VERIFY(cancel->hasActiveFocus());
+            settle(ui.window);
+            QVERIFY(text->property("text").toString().contains(QLocale().toString(27)));
+            const QRectF window(0, 0, ui.root->width(), ui.root->height());
+            for (QQuickItem *item : {text, cancel, remove, qobject_cast<QQuickItem *>(dialog->property("background").value<QObject *>())})
+                QVERIFY2(item && window.contains(sceneRect(item)), qPrintable(item ? item->objectName() : "background"));
+            if (!confirm)
+                QVERIFY(ui.snapshot("dialog"));
+            if (confirm)
+                click(ui.window, remove);
+            else
+                pressKey(ui.window, Qt::Key_Return);
+            QTRY_VERIFY(!dialog->property("opened").toBool());
+            if (!confirm) {
+                QCOMPARE(ui.backend->totalCount(), 27);
+                QCOMPARE(sentWrites(ui).size(), writes);
+            }
+        }
+        QTRY_COMPARE(ui.backend->totalCount(), 0);
+        QCOMPARE(sentWrites(ui).last().size(), 27);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #501: the menu of a selection has the same actions, a refused delete keeps its photo selected,
+    // and a write takes at most 500 photos.
+    void selectionMenuAndLimit() {
+        UiHarness ui;
+        openSelectable(ui, "selection-menu", "en", false, 510);
+        if (QTest::currentTestFailed())
+            return;
+        auto *menu = ui.window->findChild<QObject *>("contextMenu");
+        const auto choose = [&](const QString &id) {
+            rightClick(ui.window, ui.visibleTile("icloud|sel-001"));
+            QTRY_VERIFY(menu->property("opened").toBool());
+            settle(ui.window);
+            auto *item = named(ui.root, "contextMenuItem_" + id.toUtf8());
+            QVERIFY2(item && item->isVisible() && item->isEnabled(), qPrintable(id));
+            click(ui.window, item);
+            QTRY_VERIFY(!menu->property("opened").toBool());
+        };
+        selectTiles(ui, {"sel-000", "sel-001"});
+        if (QTest::currentTestFailed())
+            return;
+        choose("favorite");
+        QTRY_VERIFY(ui.backend->database()->getAsset("icloud", "sel-000")->isFavorite());
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("enabled").toBool());
+        QGuiApplication::clipboard()->clear();
+        choose("copy");
+        QTRY_COMPARE(copiedFiles().size(), 2);
+        QVERIFY(writeFile(ui.dir.filePath("favorite.mode"), "partial:sel-001"));
+        choose("delete");
+        QTRY_VERIFY(ui.window->findChild<QObject *>("deleteDialog")->property("opened").toBool());
+        click(ui.window, named(ui.root, "deleteConfirmButton"));
+        QTRY_COMPARE(ui.backend->totalCount(), 509);
+        QCOMPARE(ui.backend->errorMessage(), QString("Couldn't delete 1 photo"));
+        QCOMPARE(ui.backend->rowModel()->indexForKey("icloud|sel-000"), -1);
+        QCOMPARE(ui.backend->selectedCount(), 1);
+        QVERIFY(ui.backend->isSelected(ui.backend->rowModel()->indexForKey("icloud|sel-001")));
+
+        // More than 500: neither button nor key does anything, and the buttons say why.
+        const auto writes = sentWrites(ui).size();
+        ui.backend->clearNotice();
+        pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+        QCOMPARE(ui.backend->selectedCount(), 509);
+        settle(ui.window);
+        for (const char *name : {"selectionFavoriteButton", "selectionDeleteButton"}) {
+            auto *button = named(ui.root, name);
+            QVERIFY2(button->isVisible() && !button->isEnabled(), name);
+            QTest::mouseMove(ui.window, sceneRect(button).center().toPoint());
+            const auto shown = [&] {
+                auto *tip = QQmlProperty(button, "ToolTip.toolTip", qmlContext(button)).read().value<QObject *>();
+                return tip && tip->property("visible").toBool() ? tip->property("text").toString() : QString();
+            };
+            QTRY_VERIFY2(shown().startsWith("Select up to 500 photos at a time"), qPrintable(shown()));
+            click(ui.window, button);
+        }
+        QVERIFY(named(ui.root, "selectionCopyButton")->isEnabled() && named(ui.root, "exportButton")->isEnabled());
+        pressChar(ui.window, 'f');
+        pressKey(ui.window, Qt::Key_Delete);
+        settle(ui.window);
+        QVERIFY(!ui.window->findChild<QObject *>("deleteDialog")->property("opened").toBool());
+        QCOMPARE(sentWrites(ui).size(), writes);
+        for (int i = 1; i < 10; ++i)
+            click(ui.window, ui.visibleTile(QString("icloud|sel-%1").arg(i, 3, 10, QLatin1Char('0'))), Qt::ControlModifier);
+        QCOMPARE(ui.backend->selectedCount(), 500);
+        QVERIFY(named(ui.root, "selectionFavoriteButton")->isEnabled() && named(ui.root, "selectionDeleteButton")->isEnabled());
+
+        // The sidecar goes, and with it what only it can do.
+        QVERIFY(writeFile(ui.dir.filePath("favorite.mode"), "crash"));
+        pressChar(ui.window, 'f');
+        QTRY_VERIFY(!ui.backend->canFavorite());
+        settle(ui.window);
+        QVERIFY(!named(ui.root, "selectionFavoriteButton")->isVisible() && !named(ui.root, "selectionDeleteButton")->isVisible());
+        QVERIFY(!ui.backend->rowModel()->assetAt(ui.backend->rowModel()->indexForKey("icloud|sel-020")).value("isFavorite").toBool());
+        // A thumbnail still waiting for the sidecar fails with it, and says so; nothing else may.
+        ui.warnings.removeIf([](const QString &warning) { return warning.contains("Source disconnected"); });
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

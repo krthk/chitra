@@ -279,7 +279,7 @@ class AccountMismatchTests(AccountTestCase):
         self.send("sync_start", mode="full")
         self.assertFalse(self.srv._sync_running)
         self.send("fetch_assets", tier="thumb", asset_ids=["alice-A0000001"], priority="high")
-        self.send("set_favorite", id=9, source_id="icloud", asset_id="alice-A0000001", favorite=True)
+        self.send("set_favorite", id=9, source_id="icloud", asset_ids=["alice-A0000001"], favorite=True)
         self.assertEqual(self.events("favorite_result")[-1]["code"], "writes_unavailable")
         time.sleep(0.2)
         self.assertEqual(sum(zone.rpc_counts.values()), 0)

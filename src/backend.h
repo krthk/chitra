@@ -10,6 +10,7 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
+#include <QMutex>
 #include <QObject>
 #include <QPointer>
 #include <QSet>
@@ -310,12 +311,19 @@ public:
     QString albumSortOrder() const { return m_albumSortOrder; }
     Q_INVOKABLE void setAlbumSortOrder(const QString &order);
     bool canFavorite() const { return syncCapabilities().favorite; }
+    // What Favorite and Delete act on: the viewer's photo, else the selection, else the focused
+    // photo, as that photo's map (of several, the first) with
+    //   available: iCloud takes the change here at all; enabled: it can be made now;
+    //   count: the photos it would change; tooMany: more are selected than one change takes (limit).
+    // isFavorite: every one of them is.
     QVariantMap favoriteTarget() const;
     Q_INVOKABLE void toggleFavorite();
     bool canHide() const { return syncCapabilities().hide; }
     bool canDelete() const { return syncCapabilities().remove; }
     QVariantMap deleteTarget() const;
-    Q_INVOKABLE void deleteAsset(const QString &sourceId, const QString &assetId);
+    // The asset ids Delete would move to Recently Deleted, for the window to ask about; empty when it can't.
+    Q_INVOKABLE QStringList deletableIds() const;
+    Q_INVOKABLE void deleteAssets(const QStringList &assetIds);
     bool canUpload() const { return syncCapabilities().upload; }
     bool canAlbums() const { return syncCapabilities().albums; }
     int totalCount() const { return m_rowModel.totalAssets(); }
@@ -711,6 +719,8 @@ private:
     void updateInfoSubject();
     // The selected photos that have loaded, in grid order.
     QList<int> selectedIndices() const;
+    void deselect(const QStringList &keys);
+    void deselectKept(const QHash<QString, AssetLocator> &assets);
     // Select All with every photo taken out again is no selection: later photos stay unselected.
     void dropEmptySelectAll();
     void openMapView(bool autoFit);
@@ -817,7 +827,13 @@ private:
     // the focused one.
     std::optional<LightAsset> actionTarget(int flatIndex) const;
     void startAsyncClipboardCopy(const QString &localPath);
-    void startAsyncClipboardFileCopy(const dragout::Source &src);
+    // Copies files (a video, or a selection) once every missing one has arrived or failed.
+    void copySelectionToClipboard(const QList<int> &indices);
+    bool addClipboardFile(const LightAsset &asset);
+    void downloadClipboardFiles(const QVector<LightAsset> &missing);
+    void onClipboardFile(const QString &key, CacheTier tier, const QString &localPath, const QString &reason);
+    void failClipboardFiles(const QString &prefix, const QString &reason);
+    void finishClipboardFiles(const QString &reason);
     void stageOpenWith(const QString &srcPath);
     void chooseAppForCopy(const QDBusUnixFileDescriptor &fd);
     void failOpenWith(const QString &reason);
@@ -928,11 +944,25 @@ private:
     bool m_slideshowRunning = false;
     bool m_slideshowOpenedViewer = false;  // started from the grid: stopping closes the viewer
     std::unique_ptr<IdleInhibitor> m_idleInhibitor; // only while a slideshow runs
-    AssetLocator m_favoriteAsset;
+    QHash<QString, AssetLocator> m_favoriteAssets; // by composite key, until the catalog has the change
     bool m_favoriteValue = false;
     bool m_favoriteAcknowledged = false;
-    QString m_deleteKey;
+    QSet<QString> m_deleteKeys; // composite keys of the delete under way
     bool m_deleteIsVideo = false;
+    int m_writeSkipped = 0;         // selected photos the change under way left out
+    int m_deleteSelection = -1;     // m_selectionRevision when a delete of the selection was sent, else -1
+    int m_favoriteSelection = -1;   // the same for a favorite change
+    // The selected photos iCloud can change, in grid order: none when there are more than
+    // kMaxAssetWrite. Worked out once per selection, as every focus move asks.
+    struct SelectionWrite {
+        int revision = -1;
+        QVector<AssetLocator> assets;
+        QVector<AssetLocator> notFavorite; // those of them that aren't
+    };
+    mutable SelectionWrite m_selectionWrite;
+    const SelectionWrite &selectionWrite() const;
+    QVariantMap writeTarget(bool capable) const;
+    void favoriteWriteChanged();
     QString m_viewerMediaUrl;
     bool m_viewerMediaLoading = false;
     QString m_viewerMediaError;
@@ -1022,7 +1052,12 @@ private:
     QSet<QString> m_exportDests;                             // destinations of unfinished exports
     QStringList m_exportFailures;                            // results still shown as an error
     QString m_waitingClipboardKey;
-    dragout::Source m_waitingClipboardSource; // its fetchTier: Display for a photo, Video for a video
+    QVector<dragout::Source> m_clipboardFiles;
+    bool m_clipboardIsVideo = false; // one video, not a selection: its messages say so
+    int m_clipboardLeftOut = 0;      // selected files still uploading
+    QHash<QString, int> m_clipboardPending; // composite key of a file still downloading -> its index
+    std::atomic<int> m_clipboardCopy = 0;   // only the newest copy reaches the clipboard
+    QMutex m_clipboardStaging;              // held by the copy writing its files
 
     struct OpenWith {
         std::atomic<int> id = 0; // the newest request; the copying worker drops older ones

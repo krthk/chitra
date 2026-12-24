@@ -397,7 +397,7 @@ private slots:
             QCOMPARE(ui.backend->authState(), QString(remove ? "clearing_library" : "needs_login"));
         }
         QTRY_COMPARE(sentToSignOutSidecar(script, "sign_out remove"), 1);
-        QVERIFY(writeFile(script.filePath("finish"), {}));
+        QVERIFY(finishSignOutRemoval(script));
         QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
         QTRY_COMPARE(ui.backend->totalCount(), 0);
         click(ui.window, cloud);
@@ -559,7 +559,7 @@ private slots:
         QVERIFY(progress->isVisible());
         ui.backend->setView("all");
         if (failing) {
-            QVERIFY(writeFile(script.filePath("finish"), "fail"));
+            QVERIFY(finishSignOutRemoval(script, "fail"));
             QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
             QCOMPARE(ui.backend->errorMessage(),
                      QCoreApplication::translate("chitra::ICloudSource", "Could not remove the whole library from this computer."
@@ -569,7 +569,7 @@ private slots:
             QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
             return;
         }
-        QVERIFY(writeFile(script.filePath("finish"), {}));
+        QVERIFY(finishSignOutRemoval(script));
         QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
         QTRY_VERIFY(named(ui.root, "emptySignInButton")->isVisible());
         QVERIFY(!progress->isVisible());

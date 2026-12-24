@@ -43,7 +43,7 @@ opens Chitra's sign-in.
   album and count follows the choice, and Chitra remembers it.
 - The bar above the photos holds the view's title, the four views, the search field, and icons
   for photo info and, with [changes to iCloud](#making-changes-in-icloud) on, for adding photos.
-  Select photos and it shows how many, with **Export** and a button that clears the selection.
+  Select photos and it shows how many, with **Favorite**, **Copy**, **Export**, **Delete** and a button that clears the selection.
 - Point at a photo and click the tick in its corner to select it. While photos are selected, a
   click on another one adds it, or takes it out; a double-click still opens it. In Days, point
   at a day's heading for **Select Day**, which becomes **Deselect Day** once the whole day is
@@ -106,7 +106,8 @@ opens Chitra's sign-in.
 ## Get photos out
 
 - Copy photos (`Ctrl+C`), drag them into other apps, or export originals (`Ctrl+S`).
-  With photos selected, **Export** in the bar above them does it, too.
+  With several photos selected, all of them go: a copy puts them on the clipboard as files. The
+  bar above them has the same actions.
 - **Open with…** (`Ctrl+O`) opens a photo or video in another app, downloading it first
   if needed. The app gets its own temporary copy of the original (as Export saves it,
   without edits made in Photos), so nothing it does changes your library. Chitra removes
@@ -160,6 +161,10 @@ effect at the next start. With writes on, you can:
 - **Favorite** or unfavorite photos and videos with `F` or the viewer's heart,
   including in Shared Libraries.
 - **Delete**: move them to Recently Deleted (`Del`), after confirmation.
+- With several photos selected, both act on all of them, up to 500 at a time. If some aren't
+  favorites yet, Favorite adds those; if all are, it removes them. Delete asks first, with the
+  number of photos. Chitra can't restore them yet: use Recently Deleted on iCloud.com or an Apple
+  device, within 30 days.
 - **Add photos and videos**: drop files or folders anywhere on the window, paste with
   `Ctrl+V`, or use the **+** above the photos (`Ctrl+Shift+I`).
 
@@ -210,15 +215,15 @@ between fit and full detail.
 | `Shift+Space` / press-and-hold | Play Live Photo motion clip in viewer |
 | `←` `→` (while playing) / `,` `.` | Seek video (±5 s) or step frames |
 | `M` | Mute or unmute video |
-| `X` / `Shift+Click` / `Ctrl+Click` | Multi-select photos for batch export |
+| `X` / `Shift+Click` / `Ctrl+Click` | Select several photos to favorite, copy, export or delete together |
 | Click the tick on a photo | Select or deselect it; while photos are selected, a click anywhere on a photo does |
 | `Shift+X` | Select the whole day of the focused photo, or deselect it when all of it is selected |
 | `Ctrl+A` | Select every photo in the view; `X` or `Ctrl+Click` takes one out again |
-| `Ctrl+C` | Copy photo to clipboard (a video is copied as a file) |
+| `Ctrl+C` | Copy photo to clipboard (a video, or several selected photos, are copied as files) |
 | `Ctrl+S` | Export original photo(s) |
 | `Ctrl+O` | Open the current photo or video with another app |
-| `F` | Favorite/unfavorite the current photo or video (iCloud writes enabled) |
-| `Del` / `Backspace` | Move the current photo or video to iCloud Recently Deleted after confirmation (iCloud writes enabled) |
+| `F` | Favorite/unfavorite the current photo or video, or the selected ones (iCloud writes enabled) |
+| `Del` / `Backspace` | Move the current photo or video to iCloud Recently Deleted after confirmation, or the selected ones (iCloud writes enabled) |
 | `Ctrl+Shift+I` / drop files on the window | Add photos and videos to iCloud (iCloud writes enabled) |
 | `Ctrl+V` | Add the copied photo or files to iCloud (iCloud writes enabled) |
 | `Ctrl+Z` | Take back the files just added, before they upload |

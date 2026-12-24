@@ -465,7 +465,7 @@ LightAsset PhotoRowModel::assetDetail(int flatIndex) const {
     if (!m_snap || flatIndex < 0 || flatIndex >= m_snap->items.size())
         return {};
     LightAsset asset = m_snap->photo(flatIndex).toLightAsset();
-    if (!m_favoriteOverrideKey.isEmpty()) {
+    if (!m_favoriteOverrides.isEmpty()) {
         if (favoriteValue(asset.compositeKey(), asset.isFavorite()))
             asset.flags |= FlagFavorite;
         else
@@ -474,18 +474,14 @@ LightAsset PhotoRowModel::assetDetail(int flatIndex) const {
     return asset;
 }
 
-void PhotoRowModel::setFavoriteOverride(const AssetLocator &asset, std::optional<bool> value) {
-    if (value) {
-        m_favoriteOverrideKey = asset.key;
-        m_favoriteOverrideValue = *value;
-    } else {
-        m_favoriteOverrideKey.clear();
-    }
-    const int i = findAsset(asset);
-    if (i >= 0) {
-        const QModelIndex row = index(rowForAssetIndex(i));
-        emit dataChanged(row, row, {RowTilesRole});
-    }
+void PhotoRowModel::setFavoriteOverrides(const QSet<QString> &keys, bool value) {
+    if (keys.isEmpty() && m_favoriteOverrides.isEmpty())
+        return;
+    m_favoriteOverrides = keys;
+    m_favoriteOverrideValue = value;
+    // Only the rows on screen read their tiles again: cheaper than finding the photos' rows.
+    if (rowCount() > 0)
+        emit dataChanged(index(0, 0), index(rowCount() - 1, 0), {RowTilesRole});
 }
 
 QString PhotoRowModel::compositeKeyAt(int flatIndex) const {
@@ -501,7 +497,7 @@ AssetLocator PhotoRowModel::locatorAt(int flatIndex) const {
     return AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs};
 }
 
-int PhotoRowModel::findAsset(const AssetLocator &locator) const {
+int PhotoRowModel::findAsset(const AssetLocator &locator, bool moved) const {
     QByteArray src, id;
     if (!m_snap || !locator.isValid() || !splitKey(locator.key, &src, &id))
         return -1;
@@ -519,6 +515,8 @@ int PhotoRowModel::findAsset(const AssetLocator &locator) const {
         if (GridPhoto(*it, m_snap->text).hasKey(view(src), view(id)))
             return int(it - begin);
     }
+    if (!moved && !m_snap->ranked)
+        return -1;
     // The photo's date changed (or it is gone): look everywhere.
     for (auto scan = begin; scan != end; ++scan) {
         if (GridPhoto(*scan, m_snap->text).hasKey(view(src), view(id)))

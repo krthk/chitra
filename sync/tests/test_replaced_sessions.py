@@ -310,10 +310,10 @@ class ReplacedSessionTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         return self._events(result)[-1]
 
-    FAVORITE = ({"id": 4, "cmd": "set_favorite", "source_id": "icloud", "asset_id": "a1", "favorite": True},
-                "_favorite_thread", "favorite_result", "favorite_failed")
-    DELETE = ({"id": 5, "cmd": "delete_asset", "source_id": "icloud", "asset_id": "a1"},
-              "_delete_thread", "delete_result", "delete_failed")
+    FAVORITE = ({"id": 4, "cmd": "set_favorite", "source_id": "icloud", "asset_ids": ["a1"], "favorite": True},
+                "_asset_write_thread", "favorite_result", "favorite_failed")
+    DELETE = ({"id": 5, "cmd": "delete_asset", "source_id": "icloud", "asset_ids": ["a1"]},
+              "_asset_write_thread", "delete_result", "delete_failed")
 
     def _check_replaced_write(self, cmd: dict[str, Any], thread_attr: str, result: str, code: str) -> None:
         self._refuse_lookups(self.old_lib, self._sign_in_again)

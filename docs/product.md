@@ -534,4 +534,8 @@ Icons with tooltips and shortcuts: Back, then the place and date, then the heart
 Export, Info and a More menu holding the rest of the photo's actions. The bar keeps its
 height and never covers the photo. Not chosen: dimming the bar while the pointer rests.
 
+**Q52. Does deleting ever skip the confirmation (#501)?** ✅ **Decided (2026-12-24):** Never.
+Every delete asks first, whether it is one photo in the viewer or a selection of any size.
+Not chosen: deleting up to 20 selected photos at once without asking.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

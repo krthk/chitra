@@ -95,6 +95,7 @@ class CloudKitHosts:
         self.on_lookup = lambda: None  # e.g. an album create lands while a lookup is in flight
         # serverErrorCodes for the next requests that write this record (by name), then it is taken.
         self.record_errors: dict[str, list[str]] = {}
+        self.left_out_of_answers: set[str] = set()  # record names records/modify stores and doesn't answer for
         self.modify_answers: list[tuple[int, dict[str, Any]]] = []  # for the next modifies, instead of taking them
         self.assets: dict[str, dict[str, Any]] = {}  # CPLAsset records, by name
         self.lookup_errors: list[str] = []  # serverErrorCodes for the records of the next lookups
@@ -175,7 +176,8 @@ class CloudKitHosts:
                     self.after_asset_change()
                     if self.asset_reply_omits_fields:
                         record = {**record, "fields": {}}
-                records.append(record)
+                if record["recordName"] not in self.left_out_of_answers:
+                    records.append(record)
             reply = {"records": records}
         elif endpoint == "changes/zone":
             reply = {"zones": [{"zoneID": z["zoneID"], "syncToken": "tok-next", "moreComing": False,
@@ -533,7 +535,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                     self.out.seek(0)
                     self.out.truncate()
                     with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
-                        self.srv.handle_command({"cmd": cmd, "id": 4, "asset_id": "A1", "source_id": "icloud",
+                        self.srv.handle_command({"cmd": cmd, "id": 4, "asset_ids": ["A1"], "source_id": "icloud",
                                                  "favorite": True})
                         result = self.wait_for(event)
                     self.assertEqual(result["ok"], taken, result)
@@ -554,7 +556,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.hosts.asset_reply_omits_fields = True
         self.hosts.after_asset_change = lambda: self.hosts.lookup_errors.append("THROTTLED")
         with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
-            self.srv.handle_command({"cmd": "delete_asset", "id": 5, "asset_id": "A1", "source_id": "icloud"})
+            self.srv.handle_command({"cmd": "delete_asset", "id": 5, "asset_ids": ["A1"], "source_id": "icloud"})
             result = self.wait_for("delete_result")
         self.assertTrue(result["ok"], result)
         self.assertEqual([ep for _, ep, _ in self.hosts.requests],
@@ -585,9 +587,10 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 self.srv._auth_ready.set()
                 self.out.seek(0)
                 self.out.truncate()
-                self.srv.handle_command({"cmd": "set_favorite", "id": 4, "asset_id": "A1", "source_id": "icloud",
+                self.srv.handle_command({"cmd": "set_favorite", "id": 4, "asset_ids": ["A1"], "source_id": "icloud",
                                          "favorite": True})
                 self.assertFalse(self.wait_for("favorite_result")["ok"])
+                self.srv._asset_write_thread.join(10)  # the session ends after the answer
                 self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
                 self.assertEqual(self.hosts.modify_answers, [])  # sent once: never retried
 

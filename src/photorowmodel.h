@@ -13,6 +13,7 @@
 #include <QHash>
 #include <QVariantList>
 #include <QVariantMap>
+#include <QSet>
 #include <QVector>
 
 #include <optional>
@@ -161,14 +162,16 @@ public:
 
     GridPhoto assetRef(int flatIndex) const { return m_snap->photo(flatIndex); }
     LightAsset assetDetail(int flatIndex) const;
-    void setFavoriteOverride(const AssetLocator &asset, std::optional<bool> value);
+    // The photos (composite keys) that show this value until the catalog has it; empty for none.
+    void setFavoriteOverrides(const QSet<QString> &keys, bool value);
     bool favoriteValue(const QString &key, bool stored) const {
-        return !m_favoriteOverrideKey.isEmpty() && m_favoriteOverrideKey == key ? m_favoriteOverrideValue : stored;
+        return m_favoriteOverrides.contains(key) ? m_favoriteOverrideValue : stored;
     }
     QString compositeKeyAt(int flatIndex) const;
     AssetLocator locatorAt(int flatIndex) const;
     // Binary search by the locator's grid position, then a linear scan if the photo moved.
-    int findAsset(const AssetLocator &locator) const;
+    // moved = false leaves out that scan: for many photos that may be gone from a dated view.
+    int findAsset(const AssetLocator &locator, bool moved = true) const;
     // True once every photo at or before the locator's date has loaded, so findAsset's
     // answer is final (a startup or view switch fills the snapshot in chunks).
     bool isLoadedThrough(const AssetLocator &locator) const;
@@ -275,7 +278,7 @@ private:
     bool m_denseMode = false;
     qint64 m_newCutoffEpochMs = 0;
     // Only one write can be in flight. Keep its override outside the immutable snapshot.
-    QString m_favoriteOverrideKey;
+    QSet<QString> m_favoriteOverrides;
     bool m_favoriteOverrideValue = false;
 };
 
