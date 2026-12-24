@@ -7119,6 +7119,21 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("idle"), kWorkerMs);
     }
 
+    // Nothing waits, so iCloud has nothing to add: the worker isn't asked again once it is connected.
+    void autoIndexAsksOnceWhenNothingWaits() {
+        AutoIndexed lib;
+        QVERIFY(lib.init(false));
+        lib.worker->makeIndex();
+        lib.worker->status(lib.status(0, 0));
+        lib.start();
+        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() == 1 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        lib.opts.autoStartICloud = true;
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.backend->authState(), QString("authenticated"), kWorkerMs);
+        QVERIFY(lib.sync());
+        QCOMPARE(lib.asked().size(), 1);
+    }
+
     void autoIndexGoesOnOnceICloudIsThere() {
         AutoIndexed lib;
         QVERIFY(lib.init(false));

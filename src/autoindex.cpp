@@ -371,7 +371,8 @@ void AutoIndex::planned() {
             : !downloads                          ? QStringLiteral("offline")
             : (faces > 0 && faceRoom() == 0) || (text > 0 && !textRoom()) ? QStringLiteral("room")
                                                   : QStringLiteral("downloads");
-        m_pool.start([path = settingsPath(m_host.paths.dataDir), fingerprint = m_look.fingerprint, level = reach(), waiting] {
+        m_pool.start([path = settingsPath(m_host.paths.dataDir), fingerprint = m_look.fingerprint,
+                      level = waiting.isEmpty() ? int(Everything) : reach(), waiting] { // downloads can't add to nothing
             QSettings settings(path, QSettings::IniFormat);
             settings.setValue(kSettledKey, fingerprint);
             settings.setValue(kSettledLevelKey, level);
