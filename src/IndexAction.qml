@@ -31,10 +31,10 @@ RowLayout {
         const _lang = root.languageKey
         switch (!automatic ? "" : waitingFor !== "" ? waitingFor : auto.state) {
         case "stopped": return qsTr("Getting search ready was stopped. It goes on the next time you start Chitra.")
-        case "battery": return qsTr("Getting search ready waits until this computer is plugged in.")
+        case "battery": return qsTr("Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then.")
         case "failed": return auto.failure || qsTr("Search needs uv")
         case "photos": return qsTr("No photos are on this computer yet. Chitra looks at them as they arrive.")
-        case "offline": return qsTr("Chitra looked at the photos on this computer, but iCloud is offline or signed out.")
+        case "offline": return qsTr("The rest of your photos waits until iCloud can be reached.")
         case "setting": return qsTr("This needs photos that aren’t on this computer, and Chitra is set not to download them by itself.")
         case "room": return qsTr("This needs more photos from iCloud, and the cache has no room for them next to those you opened. You can raise the cache limit in Preferences.")
         case "downloads": return qsTr("The photos this needs couldn’t be downloaded from iCloud. Chitra tries again later.")

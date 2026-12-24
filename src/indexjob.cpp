@@ -57,10 +57,6 @@ QString sized(qint64 bytes) {
     return QLocale().formattedDataSize(bytes, bytes < 1'000'000'000 ? 0 : 1, QLocale::DataSizeSIFormat);
 }
 
-QString counted(const QJsonObject &event, const char *name) {
-    return QLocale().toString(event.value(QLatin1String(name)).toInteger());
-}
-
 } // namespace
 
 IndexJob::IndexJob(const IndexQuestion::Paths &paths, const QStringList &command, std::function<bool()> canDownload,
@@ -186,6 +182,9 @@ void IndexJob::takeStatus(const QJsonObject &status) {
                      {QStringLiteral("gpu"), gpu ? QStringLiteral("yes") : QStringLiteral("no")},
                      // Also with an index: it may have been made with --cpu.
                      {QStringLiteral("gpuDownload"), gpu && !status.value(QStringLiteral("gpu_runtime_downloaded")).toBool() ? indexworker::kGpuRuntimeBytes : 0}};
+    plan.insert(QStringLiteral("looked"), QVariantMap{{QStringLiteral("images"), status.value(QStringLiteral("indexed")).toInteger()},
+                                                      {QStringLiteral("text"), of("text", "read") + of("text", "failed")},
+                                                      {QStringLiteral("faces"), of("faces", "read") + of("faces", "failed")}});
     const qint64 forText = of("text", "needs_larger") + of("text", "thumbnail_only"), forFaces = of("faces", "needs_larger");
     if (!setup) {
         const bool text = m_kind == QLatin1String("text");
@@ -243,6 +242,7 @@ void IndexJob::launch(const QString &kind, int fetch, bool makeWay) {
     m_outcome.clear();
     m_left = 0;
     m_failed = m_read = 0;
+    m_looked = m_plan.value(QStringLiteral("looked")).toMap();
     m_stopping = m_wasStopped = m_succeeded = false;
     m_process = new QProcess(this);
     indexworker::prepare(*m_process, command, /*background=*/true);
@@ -310,8 +310,13 @@ void IndexJob::show(const QJsonObject &event) {
                              : stage == QLatin1String("faces") ? tr("Getting search ready, looking for faces: %1 of %2")
                              : stage == QLatin1String("fetch") ? tr("Downloading photos for search: %1 of %2")
                                                                : tr("Getting search ready: %1 of %2");
+        if (stage == QLatin1String("fetch"))
+            m_looked.clear(); // what follows is about the downloaded ones
+        // Of the whole library: a run that goes on where another was stopped doesn't seem to start over.
+        const qint64 before = m_looked.value(stage).toLongLong();
+        const auto number = [&](const char *name) { return QLocale().toString(before + event.value(QLatin1String(name)).toInteger()); };
         const double rate = event.value(QStringLiteral("rate")).toDouble();
-        setStatus(text.arg(counted(event, "done"), counted(event, "total")),
+        setStatus(text.arg(number("done"), number("total")),
                   rate > 0 ? (event.value(QStringLiteral("total")).toDouble() - event.value(QStringLiteral("done")).toDouble()) / rate
                            : -1);
     }

@@ -207,7 +207,8 @@ void Backend::initialize(bool autoStartICloud) {
     m_icloudWrites = m_config.value(QStringLiteral("icloud.writes")).toBool();
     m_autoIndex = std::make_unique<AutoIndex>(AutoIndex::Host{
         IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo}, [this] { return indexJob(); },
-        [this] { return canDownload() && downloadCanArrive(CacheTier::Display); },
+        // Not while signing in again: that may fail, and it hears when it doesn't.
+        [this] { return m_authState == QLatin1String("authenticated") && downloadCanArrive(CacheTier::Display); },
         [this] { return m_authState != QLatin1String("clearing_library"); },
         [this] { // until the cache was measured, the least there can be
             return m_cacheLimit.limitBytes > 0 ? m_cacheLimit : cachelimit::compute(cachelimit::kFloorBytes, 0, -1, 0, 0);

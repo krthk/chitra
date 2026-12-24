@@ -997,7 +997,9 @@ QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath, bool 
         "for line in sys.stdin:\n"
         "    msg = json.loads(line or '{}')\n"
         "    cmd = msg.get('cmd')\n"
-        "    if cmd == 'auth_resume' and os.path.exists(os.path.join(batch_dir, 'signed-out')):\n"
+        "    if cmd == 'auth_resume' and os.path.exists(os.path.join(batch_dir, 'unreachable')):\n"
+        "        emit({'event': 'auth_state', 'state': 'offline'})\n"
+        "    elif cmd == 'auth_resume' and os.path.exists(os.path.join(batch_dir, 'signed-out')):\n"
         "        emit({'event': 'auth_state', 'state': 'needs_login'})\n"
         "    elif cmd in ('auth_resume', 'auth_login'):\n"
         "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})\n"
@@ -7240,6 +7242,39 @@ private slots:
         lib.worker->status(lib.status(0, 0));
         QVERIFY(lib.plugIn(true) && lib.sync());
         QCOMPARE(lib.state(), QString("idle"));
+    }
+
+    // While iCloud can't be reached there is nothing to ask the worker at each start: what waits, and for
+    // what, is known.
+    void autoIndexRemembersThatItWaitsForICloud() {
+        AutoIndexed lib;
+        QVERIFY(lib.init() && write(lib.dir.filePath("unreachable"), ""));
+        lib.worker->makeIndex();
+        lib.worker->status(lib.status(70, 0));
+        for (int start = 0; start < 3; ++start) {
+            lib.start();
+            QTRY_COMPARE_WITH_TIMEOUT(lib.backend->authState(), QString("offline"), kWorkerMs);
+            QTRY_COMPARE_WITH_TIMEOUT(lib.backend->totalCount(), 6, kWorkerMs);
+            QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy() && lib.backend->autoIndex()->waitingFor() == "offline", kWorkerMs);
+            QCOMPARE(lib.asked().size(), 1);
+        }
+    }
+
+    // A run that goes on where another was stopped counts what that one did.
+    void autoIndexCountsTheWholeLibrary() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        QJsonObject status = lib.status(0, 0, 3'344);
+        status["indexed"] = 61'158;
+        lib.worker->status(status);
+        lib.worker->build({QJsonObject{{"event", "progress"}, {"stage", "images"}, {"done", 100}, {"total", 3'344}, {"rate", 20.0}}});
+        lib.worker->holdBuild(true);
+        lib.start();
+        const QLocale here;
+        QTRY_COMPARE_WITH_TIMEOUT(lib.backend->isIndexRunning() ? lib.backend->indexJob()->statusText() : QString(),
+                                  QString("Getting search ready: %1 of %2").arg(here.toString(61'258), here.toString(64'502)), kWorkerMs);
+        QVERIFY(lib.backend->indexJob()->timeLeft().contains('3')); // of what is left: 162 s
     }
 
     // On a computer without any photo, neither a sync nor the previews have to end first: they may be off.

@@ -5036,8 +5036,12 @@ private slots:
         }
         QVERIFY(days->property("chosen").toBool());
         QVERIFY(named(ui.root, "settingRestartNote_grid.default_view")->isVisible());
+        const QPointF place = years->mapToScene({});
         click(ui.window, years);
         QTRY_COMPARE(saved(), QByteArray("[grid]\ndefault_view = \"years\"\n"));
+        settle(ui.window);
+        QVERIFY(reset->isVisible() && named(ui.root, "preferencesResetSection")->isVisible());
+        QCOMPARE(years->mapToScene({}), place); // the next click finds it where it was
         QVERIFY(years->property("chosen").toBool());
         QCOMPARE(ui.backend->gridGranularity(), QString("days")); // applies at the next start
         click(ui.window, reset);
@@ -17142,7 +17146,7 @@ for line in sys.stdin:
             QCOMPARE(textOf("indexNoticeText"),
                      QString("Chitra is getting search ready, so that you can find photos by what is in them. This happens on this computer, "
                              "and nothing leaves it. First it downloads what it needs for that, up to 1.1 GB. Then it downloads photos from "
-                             "iCloud that aren’t here: about 1.2 GB to find faces, and larger ones to read text, a few MB each. How many of those isn’t known yet."));
+                             "iCloud that aren’t here: about 1.2 GB to find faces in, and larger copies to read text in, a few MB each. How many of those isn’t known yet."));
         }
         ui.snapshot("notice");
         const auto focusOn = [&](const char *name) {
@@ -17230,7 +17234,7 @@ for line in sys.stdin:
         const QJsonObject missing{{"index", "missing"}, {"provider", "cpu"}}, ready{{"index", "ok"}, {"provider", "cpu"}, {"pending", 0},
             {"faces", QJsonObject{{"waiting", 12'000}, {"needs_larger", 12'000}}}, {"text", QJsonObject{{"waiting", 400}, {"needs_larger", 400}}}};
         QTest::newRow("known") << QJsonArray{missing, ready} << "Then it downloads photos from iCloud that aren’t here, to find faces and read text: about 2.4 GB in all.";
-        QTest::newRow("not yet") << QJsonArray{missing} << "small ones to find faces, about 100 kB each, and larger ones to read text, a few MB each. How many isn’t known yet.";
+        QTest::newRow("not yet") << QJsonArray{missing} << "small copies to find faces in, about 100 kB each, and larger copies to read text in, a few MB each. How many isn’t known yet.";
     }
     void searchNoticeAddsUpTheDownloads() {
         QFETCH(QJsonArray, statuses);
@@ -17258,6 +17262,59 @@ for line in sys.stdin:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Most of a library can wait for iCloud: People, a search that finds nothing and the cloud's menu say
+    // so, and promise nothing. The cloud also says it to a pointer that rests on it.
+    void whatWaitsForICloudIsSaid() {
+        std::unique_ptr<SearchWorker> worker;
+        UiHarness ui;
+        ui.autoIndex = true;
+        QVERIFY(ui.init("auto-index-icloud", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            worker = std::make_unique<SearchWorker>(dataDir);
+            worker->status({{"index", "ok"}, {"provider", "cpu"}, {"faces", QJsonObject{{"waiting", 48}, {"needs_larger", 48}}}});
+            worker->people(peopleCounts(), 600, 648);
+            worker->find({});
+            return seedPeopleCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "INSERT OR IGNORE INTO cache_entries (cache_key, tier, rel_path) VALUES ('t', 'thumb', 'thumbs/t');");
+        }));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->autoIndex()->property("waitingFor").toString(), QString("offline"), kWorkerMs);
+        const QString menuSays = "Search: the rest of your photos waits until iCloud can be reached.";
+        auto *cloud = named(ui.root, "syncStatusButton");
+        settle(ui.window);
+        QTest::mouseMove(ui.window, cloud->mapToScene(QPointF(cloud->width() / 2, cloud->height() / 2)).toPoint());
+        const auto tooltip = [&]() -> QObject * {
+            QObject *tip = QQmlProperty(cloud, "ToolTip.toolTip", qmlContext(cloud)).read().value<QObject *>();
+            return tip && tip->property("visible").toBool() ? tip : nullptr;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(tooltip(), kWorkerMs);
+        QVERIFY2(tooltip()->property("text").toString().contains(menuSays), qPrintable(tooltip()->property("text").toString()));
+
+        click(ui.window, cloud);
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        QTRY_VERIFY_WITH_TIMEOUT(popup->property("opened").toBool(), kWorkerMs);
+        auto *menu = popup->property("contentItem").value<QQuickItem *>();
+        QVERIFY(named(menu, "indexHeldLabel")->isVisible());
+        QCOMPARE(named(menu, "indexHeldLabel")->property("text").toString(), menuSays);
+        QVERIFY(!named(menu, "indexResumeAction")->isVisible()); // it couldn't do anything
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(!popup->property("visible").toBool(), kWorkerMs);
+
+        const QString rest = "The rest of your photos waits until iCloud can be reached.";
+        click(ui.window, named(ui.root, "navPeople"));
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "peopleNote") && named(ui.root, "peopleNote")->isVisible(), kWorkerMs);
+        QCOMPARE(named(ui.root, "peopleNote")->property("text").toString(), "Faces checked in 600 of 648 photos. " + rest);
+        settle(ui.window);
+        ui.snapshot("people");
+
+        pressChar(ui.window, '/');
+        typeText(ui.window, "\"invoice\"");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchStateTitle") && named(ui.root, "searchStateTitle")->isVisible(), kWorkerMs);
+        QCOMPARE(named(ui.root, "searchStateTitle")->property("text").toString(), QString("No photos match"));
+        QCOMPARE(named(ui.root, "searchStateText")->property("text").toString(), "Try other words, or remove a part of the search.\n" + rest);
+        ui.warnings.removeIf([](const QString &line) { return line.contains("image://face/crop-lost"); }); // its file is gone
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // #481: what needs the user is said, with what to do, in Search and People.
     void searchSaysWhatItWaitsFor_data() {
         QTest::addColumn<QByteArray>("mode");
@@ -17268,7 +17325,7 @@ for line in sys.stdin:
         QTest::newRow("no photo is here") << QByteArray("auto") << QByteArray("DELETE FROM cache_entries;")
             << "No photos are on this computer yet. Chitra looks at them as they arrive." << "";
         QTest::newRow("offline") << QByteArray("auto") << image
-            << "Chitra looked at the photos on this computer, but iCloud is offline or signed out." << "";
+            << "The rest of your photos waits until iCloud can be reached." << "";
         QTest::newRow("not allowed") << QByteArray("local") << image
             << "This needs photos that aren’t on this computer, and Chitra is set not to download them by itself." << "Look at more photos…";
     }
@@ -17313,7 +17370,7 @@ for line in sys.stdin:
         QTest::addColumn<QString>("title");
         QTest::addColumn<QString>("detail");
         QTest::addColumn<QString>("button");
-        QTest::newRow("on battery") << true << "" << "Search isn’t ready yet" << "Getting search ready waits until this computer is plugged in." << "Continue";
+        QTest::newRow("on battery") << true << "" << "Search isn’t ready yet" << "Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then." << "Continue";
         QTest::newRow("no network") << false << "download_failed" << "Search isn’t ready yet"
                                     << "Couldn’t download what search needs. Check your connection and try again." << "Try again";
     }
@@ -17531,14 +17588,17 @@ for line in sys.stdin:
         auto *dialog = ui.window->findChild<QObject *>("indexDialog");
         QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(), kWorkerMs);
         auto *sheet = dialog->property("contentItem").value<QQuickItem *>();
-        QTRY_VERIFY_WITH_TIMEOUT(named(sheet, "indexSheetFetch"), kWorkerMs);
-        QCOMPARE(named(sheet, "indexSheetFetch")->property("text").toString(),
-                 QString("It downloads thumbnails of 5,000 photos from iCloud, about 500 MB, and looks for faces in them."));
-        QCOMPARE(named(sheet, "indexSheetLeft")->property("text").toString(), QString("2,000 more are left for another time."));
+        QTRY_VERIFY_WITH_TIMEOUT(named(sheet, online ? "indexSheetFetch" : "indexSheetOffline"), kWorkerMs);
         QCOMPARE(bool(named(sheet, "indexSheetOffline")), !online);
-        // An index made with --cpu hasn't got what the graphics card needs.
-        QVERIFY(named(sheet, "indexSheetGpu"));
-        QVERIFY(named(sheet, "indexSheetGpu")->property("text").toString().endsWith("up to 2.4 GB."));
+        QCOMPARE(bool(named(sheet, "indexSheetFetch")), online); // no promise that can't be kept
+        if (online) {
+            QCOMPARE(named(sheet, "indexSheetFetch")->property("text").toString(),
+                     QString("It downloads thumbnails of 5,000 photos from iCloud, about 500 MB, and looks for faces in them."));
+            QCOMPARE(named(sheet, "indexSheetLeft")->property("text").toString(), QString("2,000 more are left for another time."));
+            // An index made with --cpu hasn't got what the graphics card needs.
+            QVERIFY(named(sheet, "indexSheetGpu"));
+            QVERIFY(named(sheet, "indexSheetGpu")->property("text").toString().endsWith("up to 2.4 GB."));
+        }
         QCOMPARE(named(sheet, "indexStartButton")->isEnabled(), online);
         QTRY_VERIFY_WITH_TIMEOUT(named(sheet, online ? "indexStartButton" : "indexCancelButton")->hasActiveFocus(), kWorkerMs);
         settle(ui.window);

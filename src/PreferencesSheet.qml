@@ -365,6 +365,7 @@ Item {
 
                     RowLayout {
                         Layout.fillWidth: true
+                        Layout.minimumHeight: 26 // the button's: it comes and goes
                         spacing: 10
 
                         Label {
@@ -416,6 +417,7 @@ Item {
 
                             RowLayout {
                                 Layout.fillWidth: true
+                                Layout.minimumHeight: 26 // as above
                                 spacing: 10
 
                                 Label {

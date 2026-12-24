@@ -32,6 +32,7 @@ constexpr qint64 kLongAgoMs = 100'000'000'000;
 
 const QString kSettledKey = QStringLiteral("index/settled");
 const QString kSettledLevelKey = QStringLiteral("index/settled_level");
+const QString kWaitingKey = QStringLiteral("index/waiting");
 const QString kIntroducedKey = QStringLiteral("index/introduced");
 
 QString settingsPath(const QString &dataDir) { return QDir(dataDir).filePath(QStringLiteral("settings.ini")); }
@@ -125,6 +126,7 @@ AutoIndex::Look AutoIndex::look(const IndexQuestion::Paths &paths, const QString
     const QSettings settings(settingsPath(paths.dataDir), QSettings::IniFormat);
     out.settled = settings.value(kSettledKey).toByteArray();
     out.settledLevel = settings.value(kSettledLevelKey, -1).toInt();
+    out.waitingFor = settings.value(kWaitingKey).toString();
     out.introduced = settings.value(kIntroducedKey).toBool();
     return out;
 }
@@ -165,6 +167,7 @@ void AutoIndex::setMode(const QString &mode) {
     if (mode == m_mode)
         return;
     m_mode = mode;
+    m_waitingFor = QStringLiteral("checking");
     if (m_stepping) {
         m_restart = true;
         m_host.job()->stop(); // ended() goes on from there
@@ -280,7 +283,7 @@ void AutoIndex::looked(const Look &look) {
     }
     // Only before the first step: one can end without a trace in the fingerprint, and others remain.
     if (!m_recheck && m_lastStep.isEmpty() && look.settled == look.fingerprint && look.settledLevel >= reach()) {
-        waitFor(m_waitingFor == QLatin1String("checking") ? QString() : m_waitingFor); // as before
+        waitFor(waitingStill());
         return;
     }
     if (look.battery && !m_wanted) {
@@ -350,16 +353,18 @@ void AutoIndex::planned() {
         step(QStringLiteral("text"), std::min(wantText, indexworker::kFetchLimit));
     } else {
         // Nothing left that can be done now: not asked again until something changes.
-        m_pool.start([path = settingsPath(m_host.paths.dataDir), fingerprint = m_look.fingerprint, level = reach()] {
+        const QString waiting = faces + text == 0 ? QString()
+            : !downloadsPhotos()                  ? QStringLiteral("setting")
+            : !downloads                          ? QStringLiteral("offline")
+            : (faces > 0 && faceRoom() == 0) || (text > 0 && !textRoom()) ? QStringLiteral("room")
+                                                  : QStringLiteral("downloads");
+        m_pool.start([path = settingsPath(m_host.paths.dataDir), fingerprint = m_look.fingerprint, level = reach(), waiting] {
             QSettings settings(path, QSettings::IniFormat);
             settings.setValue(kSettledKey, fingerprint);
             settings.setValue(kSettledLevelKey, level);
+            settings.setValue(kWaitingKey, waiting);
         });
-        waitFor(faces + text == 0        ? QString()
-                : !downloadsPhotos()     ? QStringLiteral("setting")
-                : !downloads             ? QStringLiteral("offline")
-                : (faces > 0 && faceRoom() == 0) || (text > 0 && !textRoom()) ? QStringLiteral("room")
-                                         : QStringLiteral("downloads"));
+        waitFor(waiting);
     }
 }
 
@@ -438,6 +443,13 @@ void AutoIndex::rest(const QString &state, const QString &failure) {
     setState(state);
     if (std::exchange(m_again, false))
         consider();
+}
+
+QString AutoIndex::waitingStill() const {
+    const QString before = m_waitingFor == QLatin1String("checking") ? m_look.waitingFor : m_waitingFor;
+    if (!before.isEmpty() && !downloadsPhotos())
+        return QStringLiteral("setting");
+    return before == QLatin1String("setting") ? QStringLiteral("offline") : before;
 }
 
 void AutoIndex::waitFor(const QString &what) {

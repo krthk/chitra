@@ -31,6 +31,7 @@ class IndexJob : public QObject {
     //   local: photos on this computer wait to be looked at
     //   fetch, fetchBytes, left: photos to download from iCloud, how much that is (0: not known), and
     //   how many are left for another time
+    //   looked: by stage, the photos that needn't be looked at any more
     //   Asked for "all" (AutoIndex): faces, text: photos to download for these, instead of the last three;
     //   also with setup, when the text isn't known yet
     Q_PROPERTY(QVariantMap plan READ plan NOTIFY planChanged)
@@ -115,6 +116,7 @@ private:
     qint64 m_left = 0;
     int m_failed = 0; // of the downloads
     int m_read = 0;
+    QVariantMap m_looked; // the plan's, while the run is at the photos here
     bool m_downloadSkipped = false; // iCloud was offline from the start
     QThreadPool m_pool; // one thread
 };

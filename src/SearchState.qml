@@ -62,8 +62,11 @@ ColumnLayout {
         switch (root.shownProblem) {
         case "auto-working": return qsTr("Chitra looks at each photo once, on this computer. You can go on using it meanwhile, and nothing leaves it.")
         case "auto-held": return action.why
-        case "": return root.onlyPerson !== "" ? qsTr("Chitra didn’t recognize %1 in any photo it has looked at.").arg(root.onlyPerson)
-                                               : qsTr("Try other words, or remove a part of the search.")
+        case "": {
+            const none = root.onlyPerson !== "" ? qsTr("Chitra didn’t recognize %1 in any photo it has looked at.").arg(root.onlyPerson)
+                                                : qsTr("Try other words, or remove a part of the search.")
+            return root.kind !== "" && action.why !== "" ? none + "\n" + action.why : none // not all were looked at
+        }
         case "no-index": return qsTr("To find photos by what is in them, Chitra looks at each one once, on this computer. Nothing leaves it.")
         case "other-version": return qsTr("Chitra has to look at your photos again, on this computer.")
         case "no-text":

@@ -65,6 +65,7 @@ public:
         QByteArray fingerprint;  // of everything that can give the index new work
         QByteArray settled;      // the fingerprint when there was none left…
         int settledLevel = -1;   // …and how far that went (Level)
+        QString waitingFor;      // …and what for, then
         bool introduced = false;
         qint64 thumbBytes = 0, previewBytes = 0;
         qint64 ownLargeBytes = 0; // larger images the user opened, not those downloaded for the index
@@ -129,6 +130,7 @@ private:
     void progressed();
     void rest(const QString &state, const QString &failure = {});
     void waitFor(const QString &what); // rests as "idle"
+    QString waitingStill() const; // what it waited for before, under the setting as it is now
     int faceRoom() const;  // thumbnails that can be downloaded without taking the user's images' place
     bool textRoom() const; // the same of a batch of larger images
     int reach() const;     // the Level that can be reached now

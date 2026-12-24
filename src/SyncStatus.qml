@@ -67,8 +67,14 @@ Item {
         const _lang = translator.language
         switch (backend.autoIndex.state) {
         case "stopped": return qsTr("Getting search ready was stopped. It goes on the next time you start Chitra.")
-        case "battery": return qsTr("Getting search ready waits until this computer is plugged in.")
+        case "battery": return qsTr("Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then.")
         case "failed": return backend.autoIndex.failure || qsTr("Search needs uv")
+        case "working": return ""
+        }
+        switch (backend.autoIndex.waitingFor) { // as in IndexAction; the setting is the user's own choice
+        case "offline": return qsTr("Search: the rest of your photos waits until iCloud can be reached.")
+        case "room": return qsTr("Search needs more photos from iCloud, and the cache has no room for them next to those you opened. You can raise the cache limit in Preferences.")
+        case "downloads": return qsTr("The photos search needs couldn’t be downloaded from iCloud. Chitra tries again later.")
         default: return ""
         }
     }
@@ -125,6 +131,7 @@ Item {
 
     component ActionButton: Button {
         id: control
+        hoverEnabled: true // for the tooltips: Qt's default is the desktop theme's, and many have none
         implicitHeight: 34
         leftPadding: 8
         rightPadding: 8
@@ -549,8 +556,9 @@ Item {
             MenuAction {
                 id: indexResumeAction
                 objectName: "indexResumeAction"
-                visible: status.indexHeld !== ""
-                text: backend.autoIndex.state === "failed" ? qsTr("Try again") : qsTr("Continue")
+                readonly property bool goesOn: ["stopped", "battery"].includes(backend.autoIndex.state)
+                visible: status.indexHeld !== "" && (backend.autoIndex.state !== "idle" || backend.autoIndex.waitingFor === "downloads")
+                text: goesOn ? qsTr("Continue") : qsTr("Try again")
                 onClicked: {
                     details.close()
                     backend.autoIndex.resume()

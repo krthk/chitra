@@ -32,9 +32,9 @@ Rectangle {
             if (auto.photoBytes > 0)
                 lines.push(qsTr("Then it downloads photos from iCloud that aren’t here, to find faces and read text: about %1 in all.").arg(sized(auto.photoBytes)))
         } else if (auto.downloadsPhotos && auto.photoBytes > 0) {
-            lines.push(qsTr("Then it downloads photos from iCloud that aren’t here: about %1 to find faces, and larger ones to read text, a few MB each. How many of those isn’t known yet.").arg(sized(auto.photoBytes)))
+            lines.push(qsTr("Then it downloads photos from iCloud that aren’t here: about %1 to find faces in, and larger copies to read text in, a few MB each. How many of those isn’t known yet.").arg(sized(auto.photoBytes)))
         } else if (auto.downloadsPhotos) {
-            lines.push(qsTr("Then it downloads photos from iCloud that aren’t here: small ones to find faces, about %1 each, and larger ones to read text, a few MB each. How many isn’t known yet.").arg(sized(1e5)))
+            lines.push(qsTr("Then it downloads photos from iCloud that aren’t here: small copies to find faces in, about %1 each, and larger copies to read text in, a few MB each. How many isn’t known yet.").arg(sized(1e5)))
         }
         return lines.join(" ")
     }

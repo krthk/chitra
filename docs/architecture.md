@@ -901,7 +901,9 @@ reached again, and once when the first thumbnail arrives on a computer without a
   hour or until the next start: a time compared the next time it looks. Nothing is remembered as done that wasn't: a
   dropped connection only ends the pass, and the next one goes on.
 - **`waitingFor`** says why it rests although photos may wait (none here yet, iCloud offline, the setting, no room in the
-  cache, downloads that didn't help, `chitra index` in a terminal), for Search and People. They offer what helps.
+  cache, downloads that didn't help, `chitra index` in a terminal), for Search, People and the iCloud menu. They offer
+  what helps. It is kept with `index/settled` (`index/waiting`), so a start without iCloud needn't ask the worker for it.
+- **Progress counts the library**, not the run: `IndexJob` adds what `status` said was looked at before.
 - **It holds** after Stop and after a failure until the next start (or Continue / Try again), and on battery
   (`/sys/class/power_supply`, read as part of the look) until the next one. While a step runs, its progress has the
   power supply read again, at most every 30 seconds; unplugged, the step is stopped, unless the user chose Continue. An index

@@ -29,7 +29,7 @@ Item {
         if (root.needsIndex && action.why !== "")
             return action.why
         if (root.needsIndex && root.autoState !== "" && (root.autoState !== "idle" || action.waitingFor !== ""))
-            return qsTr("Search is being prepared")
+            return qsTr("Faces are being looked for")
         switch (root.problem) {
         case "": break
         case "no-index":
@@ -42,6 +42,8 @@ Item {
         }
         if (!root.people || root.people.lookedAt >= root.people.lookedAtOf)
             return ""
+        if (action.why !== "") // it doesn't go on
+            return qsTr("Faces checked in %1 of %2 photos.").arg(root.number(root.people.lookedAt)).arg(root.number(root.people.lookedAtOf)) + " " + action.why
         return qsTr("Faces checked in %1 of %2 photos so far").arg(root.number(root.people.lookedAt))
                                                              .arg(root.number(root.people.lookedAtOf))
     }

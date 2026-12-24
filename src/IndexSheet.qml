@@ -49,6 +49,8 @@ Item {
             return [{ name: "Problem", text: qsTr("Looking at your photos didn’t work. The log says why.") }]
         if (nothing)
             return [{ name: "Nothing", text: qsTr("Chitra has looked at every photo it can.") }]
+        if (!setup && fetch > 0 && !connected && !plan.local) // nothing it could do now
+            return [{ name: "Offline", text: qsTr("Chitra looked at the photos on this computer, but iCloud is offline or signed out."), warns: true }]
         const out = []
         const graphicsCard = () => {
             if (plan.gpu === "yes" && plan.gpuDownload > 0)
@@ -68,7 +70,7 @@ Item {
             if (plan.local)
                 out.push({ name: "What", text: qsTr("Chitra looks at the photos on this computer that it hasn’t looked at yet.") })
             // What is on this computer can be looked at all the same.
-            const skipped = fetch > 0 && !connected && Boolean(plan.local)
+            const skipped = fetch > 0 && !connected
             if (skipped)
                 out.push({ name: "Offline", text: qsTr("It downloads no photos this time, because iCloud is offline or signed out."), warns: true })
             else if (fetch > 0 && root.kind === "text")
@@ -78,8 +80,6 @@ Item {
             graphicsCard()
             if (plan.left > 0 && !skipped)
                 out.push({ name: "Left", text: qsTr("%Ln more are left for another time.", "", plan.left) })
-            if (fetch > 0 && !connected && !skipped)
-                out.push({ name: "Offline", text: qsTr("iCloud is offline or signed out."), warns: true })
         }
         out.push({ name: "Private", text: qsTr("This happens on this computer, and nothing leaves it.") })
         out.push({ name: "Stop", text: qsTr("You can go on using Chitra, and stop at any time: what is done is kept. The cloud at the top shows how far it is.") })
