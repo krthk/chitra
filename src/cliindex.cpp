@@ -97,10 +97,14 @@ QString errorText(const QJsonObject &error) {
 }
 
 // What to say when the worker ended without the JSON it owes; uv's own message is on stderr.
-QString brokenText(const QProcess &worker) {
-    return worker.exitStatus() == QProcess::NormalExit
+// offline: as for startWorker(); uv may have lacked what it isn't allowed to download then.
+QString brokenText(const QProcess &worker, bool offline) {
+    const QString text = worker.exitStatus() == QProcess::NormalExit
         ? QStringLiteral("the image index worker failed (exit code %1)").arg(worker.exitCode())
         : QStringLiteral("the image index worker was killed");
+    return offline ? text + QStringLiteral("; if its runtime was never installed or uv's cache was cleaned, "
+                                           "`chitra index` installs it")
+                   : text;
 }
 
 QString number(const QJsonObject &event, const char *name) {
@@ -359,7 +363,7 @@ int runWorker(const QStringList &arguments, Progress &progress, const ShowLine &
     progress.end();
     if (g_stopped) // before the worker was up
         return kCancelled;
-    return runtimeError(brokenText(worker));
+    return runtimeError(brokenText(worker, offline));
 }
 
 // After a build: has the running app download a larger image of the photos that need one, and has
@@ -590,7 +594,8 @@ int runIndex(const QStringList &args) {
         }
     };
     QJsonObject last;
-    int code = runWorker(arguments, progress, show, &last);
+    // Only a build may download: status says what is here, also without a network.
+    int code = runWorker(arguments, progress, show, &last, /*offline=*/!isBuild);
     if (code == 0 && !isBuild && !json)
         printStatus(last);
     if (code == 0 && isBuild && !json)
@@ -622,10 +627,8 @@ QByteArray askIndex(const QStringList &arguments, QString *error) {
     if (worker.exitStatus() == QProcess::NormalExit && worker.exitCode() == 0)
         return result;
     const QJsonObject failure = QJsonDocument::fromJson(result).object().value(QStringLiteral("error")).toObject();
-    // No JSON: the worker never ran. Offline, that is uv without the runtime it once installed.
-    *error = failure.isEmpty()
-        ? brokenText(worker) + QStringLiteral("; if uv's cache was cleaned, `chitra index` installs the worker's runtime again")
-        : errorText(failure);
+    // No JSON: the worker never ran.
+    *error = failure.isEmpty() ? brokenText(worker, /*offline=*/true) : errorText(failure);
     return {};
 }
 

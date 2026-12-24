@@ -421,8 +421,9 @@ alone at about 25 and 10. The index takes about 0.4 kB more per face.
 
 To remove the index, delete `index.db` (and `index.db-wal`, `index.db-shm`, `index.lock` if
 they are there) and the `models` folder from `~/.local/share/chitra`. `uv cache clean`
-removes the software, along with everything else uv has cached. A search never downloads
-anything, so after that it fails until `chitra index` has installed the software again.
+removes the software, along with everything else uv has cached. A search and `chitra index
+status` never download anything, so after that they fail until `chitra index` has installed the
+software again.
 
 ### Export and show photos
 
