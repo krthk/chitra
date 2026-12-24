@@ -4181,8 +4181,8 @@ private slots:
         QCOMPARE(wrongRecord(), QString());
         // The new photos' text is in an arena of its own; the others are the very same.
         QCOMPARE(arenas().size(), 3);
-        QCOMPARE(arenas().at(0).constData(), loadedArenas.at(0).constData());
-        QCOMPARE(arenas().at(1).constData(), loadedArenas.at(1).constData());
+        QVERIFY(arenas().at(0).constData() == loadedArenas.at(0).constData()); // QCOMPARE would compare the text
+        QVERIFY(arenas().at(1).constData() == loadedArenas.at(1).constData());
 
         // An in-place update keeps its rowid and the count: the delta doesn't see it...
         SyncRow fav = seed.at(10);
@@ -4219,6 +4219,60 @@ private slots:
         QCOMPARE(modelRows(model), referenceRows(db.loadLightAssets(), 6));
         QCOMPARE(wrongRecord(), QString());
         QCOMPARE(resets.count(), 0);
+    }
+
+    // #523: each chunk of a full load replaces the text of the snapshot on screen with that of the
+    // whole load so far, so the photos already there must read the same after every one of them.
+    void chunksKeepTheTextOfPhotosAlreadyLoaded() {
+        constexpr int kSecondChunk = chitra::CatalogLoader::kFirstPartRows + chitra::CatalogLoader::kChunkRows;
+        constexpr int kPhotos = kSecondChunk + 100;
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, {}));
+        // Photo i of the grid, in SQL. Uploads, a source of their own, start in the second chunk.
+        const QByteArray photos = "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < "
+            + QByteArray::number(kPhotos) + "), p AS (SELECT i, printf('%05d', i) AS id, "
+            "CASE WHEN i > " + QByteArray::number(kSecondChunk) + " AND i % 2 THEN 'upload' ELSE 'icloud' END AS source FROM n) ";
+        QVERIFY(execSql(dbPath, "BEGIN;"
+            "INSERT INTO sources (source_id, kind, label) VALUES ('upload', 'upload', 'Uploads');"
+            + photos + "INSERT INTO masters (source_id, master_id, filename, item_type, width, height, original_checksum, thumb_checksum) "
+            "SELECT source, 'm' || id, 'IMG_' || id || '.HEIC', 'image', 4032, 3024, 'o' || id, 't' || id FROM p;"
+            + photos + "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, added_epoch_ms, "
+            "has_adjustments, edited_checksum) SELECT source, 'a' || id, 'PrimarySync', 'm' || id, 1765000000000 - i, "
+            "20261130 - i / 10000, 1, i % 3 = 0, CASE WHEN i % 3 = 0 THEN 'e' || id ELSE '' END FROM p;"
+            "COMMIT;"));
+
+        chitra::CatalogLoader loader(dbPath);
+        chitra::PhotoRowModel model;
+        QVector<int> starts; // of each delivery
+        bool done = false;
+        loader.setHandler([&](chitra::CatalogLoader::Message &&m) {
+            if (m.kind == chitra::CatalogLoader::Message::Kind::FirstPart)
+                model.resetSnapshot(m.snapshot);
+            else if (m.kind == chitra::CatalogLoader::Message::Kind::Chunk)
+                model.fillLoaded(m.from, *m.snapshot);
+            done = m.kind == chitra::CatalogLoader::Message::Kind::LoadDone;
+            if (!done)
+                starts << m.from;
+        });
+        loader.startFullLoad(1, {}, 0, 0);
+        while (!done) {
+            QVERIFY(loader.waitAndDeliver(10000)); // one message at a time
+            // Every photo loaded so far, so the first part and both sides of each boundary too.
+            for (int i = 0; i < model.loadedCount(); ++i) {
+                const QString id = QString("%1").arg(i, 5, 10, QLatin1Char('0'));
+                const QString source = i > kSecondChunk && i % 2 ? "upload" : "icloud";
+                const chitra::LightAsset a = model.assetDetail(i);
+                if (a.sourceId != source || a.assetId != "a" + id || a.filename != "IMG_" + id + ".HEIC"
+                    || a.thumbChecksum != "t" + id || a.originalChecksum != "o" + id
+                    || a.editedChecksum != (i % 3 ? QString() : "e" + id))
+                    QFAIL(qPrintable(QString("after delivery %1, photo %2 reads %3 %4 %5 %6 %7 %8").arg(starts.size()).arg(i)
+                                         .arg(a.sourceId, a.assetId, a.filename, a.thumbChecksum, a.editedChecksum, a.originalChecksum)));
+            }
+        }
+        QCOMPARE(starts, QVector<int>({0, chitra::CatalogLoader::kFirstPartRows, kSecondChunk}));
+        QCOMPARE(model.loadedCount(), kPhotos);
+        QCOMPARE(model.snapshot()->text.arenas().size(), 3);
     }
 
     // #523: snapshots share their photos' text; many small syncs must neither copy it all, nor
@@ -4259,7 +4313,7 @@ private slots:
             const auto &before = snap->text.arenas(), &after = next->text.arenas();
             QVERIFY(after.size() == before.size() || after.size() == before.size() + 1);
             for (int i = 0; i + 1 < before.size(); ++i)
-                QCOMPARE(after[i].constData(), before[i].constData());
+                QVERIFY(after[i].constData() == before[i].constData()); // QCOMPARE would compare the text
             QCOMPARE(chitra::changedDays(*snap, *next), touched);
             snap = next;
         }
@@ -4347,6 +4401,8 @@ private slots:
     // of a snapshot, another thread frees it.
     void snapshotsAreNotFreedOnTheGuiThread() {
         static std::atomic<int> freed{0}, onGui{0};
+        // The hook is read when a snapshot is freed: those of earlier tests must be gone first.
+        QThreadPool::globalInstance()->waitForDone();
         freed = onGui = 0;
         chitra::setSnapshotFreedHook([] {
             onGui += QThread::currentThread() == qApp->thread();
