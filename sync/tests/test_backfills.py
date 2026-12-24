@@ -8,6 +8,7 @@ import contextlib
 import itertools
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -114,7 +115,8 @@ class BackfillTests(unittest.TestCase):
     def start_and_join(self, srv: Any) -> None:
         with patch.object(S, "EAGER_THUMB_PREFETCH", 0):
             srv.handle_command(START)
-            srv._sync_thread.join(timeout=30)  # a guard against a hang
+            # The class's join: a test may stand in for the thread's own while shutdown() runs on it.
+            threading.Thread.join(srv._sync_thread, timeout=30)  # a guard against a hang
         self.assertFalse(srv._sync_thread.is_alive())
         self.assertFalse(srv._sync_running)
 
