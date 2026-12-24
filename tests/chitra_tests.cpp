@@ -4723,6 +4723,36 @@ private slots:
     }
 
     // Select Day (#496) takes a whole day in or out in one change and touches no other day.
+    // Info is about the selection. With one photo selected that is the photo it describes, even
+    // when the focus is on another: Select Day on a day of one photo leaves the focus alone.
+    void infoDescribesTheOneSelectedPhoto() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVector<SyncRow> rows = syncRows("d", QDate(2025, 5, 10), 2, 3);
+        rows.push_back(syncRows("single", QDate(2024, 1, 2), 1, 1).first());
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 7);
+        auto *info = backend.info();
+        info->setOpen(true);
+        backend.setFocusedIndex(0);
+        const QString focused = backend.rowModel()->compositeKeyAt(0);
+        const QString single = backend.rowModel()->compositeKeyAt(6);
+        QCOMPARE(backend.rowModel()->localDayAt(6), 20240102);
+        QTRY_COMPARE(info->details().value("key").toString(), focused);
+
+        backend.toggleDaySelected(20240102);
+        QCOMPARE(backend.selectedCount(), 1);
+        QCOMPARE(backend.focusedIndex(), 0);
+        QTRY_COMPARE(info->details().value("key").toString(), single);
+
+        // Nothing selected: the focused photo again.
+        backend.clearSelection();
+        QTRY_COMPARE(info->details().value("key").toString(), focused);
+    }
+
     void toggleDaySelectsOneWholeDay() {
         QTemporaryDir dir;
         const auto opts = backendOptions(dir);

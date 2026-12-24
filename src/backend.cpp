@@ -1789,6 +1789,15 @@ void Backend::updateInfoSubject() {
         m_info->setSelection(assets);
         return;
     }
+    // One selected photo is the subject wherever the focus is: Select Day on a day of one
+    // photo, or taking photos out again, leaves the focus on a photo that isn't selected.
+    if (selectedCount() == 1 && !m_selectAll) {
+        const int sole = m_rowModel.findAsset(*m_selectedKeys.cbegin());
+        if (sole >= 0 && m_rowModel.isLoaded(sole)) {
+            describe(sole);
+            return;
+        }
+    }
     describe(m_focusedIndex);
 }
 
