@@ -1,6 +1,6 @@
 """Stands in for the image index worker in the search field's tests (CHITRA_INDEX_WORKER).
 
-In the folder it is given: answers with answer.json ({"ids": [...], "scores": [...], "weak": true} or {"code": "...",
+In the folder it is given: answers with answer.json ({"ids": [...], "scores": [...], "weak": true, "silent": true: no vector} or {"code": "...",
 "exit": n} or {"exit": n}; asked for a description's vector, always with the same one, the index holding
 the photos: search_worker.h), or, asked for people, with people.json (the answer itself, or a "code"
 and "exit" as above), or, asked for its status, with status.json or, told to build (as the worker,
@@ -54,6 +54,8 @@ if "code" in answer:
     print(json.dumps({"error": {"code": answer["code"], "message": "as the test asked"}}))
 elif name == "status" or asks_people and "people" in answer:
     print(json.dumps(answer))
+elif arguments[0] == "embed" and answer.get("silent"):
+    pass
 elif arguments[0] == "embed" and "ids" in answer:
     print(json.dumps({"model": "fake", "revision": "1", "vector": b64encode(struct.pack("<4e", 1, 0, 0, 0)).decode()}))
 elif "ids" in answer:

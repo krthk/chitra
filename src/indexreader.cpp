@@ -26,7 +26,7 @@ constexpr const char *kModel = "siglip2-base-patch16-224 dedd1e35000301332db9d8d
 constexpr int kBusyTimeoutMs = 30000;
 // Up to this many photos are looked up one by one; for more, reading every vector in order is faster.
 constexpr qsizetype kLookUpAtMost = 10000;
-constexpr int kStopEvery = 4096; // vectors, a few milliseconds
+constexpr int kStopEvery = 1000; // steps of SQLite's, about a hundred rows
 
 struct Model {
     QString name, revision;
@@ -197,7 +197,26 @@ bool IndexReader::fail(const char *code, const QString &message) {
     return false;
 }
 
+void IndexReader::setStop(std::function<bool()> stop) {
+    m_stop = std::move(stop);
+    if (m_db)
+        watch(m_db);
+}
+
+void IndexReader::watch(sqlite3 *db) {
+    sqlite3_progress_handler(db, kStopEvery, [](void *self) {
+        const auto &stop = static_cast<IndexReader *>(self)->m_stop;
+        return int(stop && stop());
+    }, this);
+}
+
+void IndexReader::unwatch(sqlite3 *db) {
+    sqlite3_progress_handler(db, 0, nullptr, nullptr);
+}
+
 bool IndexReader::failRead() {
+    if (sqlite3_errcode(m_db) == SQLITE_INTERRUPT)
+        return fail("cancelled", QStringLiteral("Stopped"));
     return fail("internal", QStringLiteral("could not read the image index: %1").arg(QString::fromUtf8(sqlite3_errmsg(m_db))));
 }
 
@@ -218,6 +237,7 @@ bool IndexReader::open(bool needsText) {
     if (sqlite3_open_v2(m_path.toUtf8().constData(), &m_db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK)
         return failRead();
     sqlite3_busy_timeout(m_db, kBusyTimeoutMs);
+    watch(m_db);
     sqlite3_exec(m_db, "BEGIN", nullptr, nullptr, nullptr); // the first read takes the snapshot
 
     const auto mismatch = [this] {
@@ -288,6 +308,8 @@ bool IndexReader::storedVector(const QString &source, const QString &id, QByteAr
 
 bool IndexReader::describedVector(const QByteArray &json, QByteArray *vector) {
     const QJsonObject answer = QJsonDocument::fromJson(json).object();
+    if (answer.isEmpty())
+        return fail("internal", QStringLiteral("the image index worker gave no vector for the description"));
     const Model wanted = model(); // the index's too: open() compared them
     if (answer.value(QStringLiteral("model")).toString() != wanted.name || answer.value(QStringLiteral("revision")).toString() != wanted.revision)
         return fail("index_mismatch", QStringLiteral("The image index is from another version; build it again"));
@@ -315,9 +337,8 @@ bool IndexReader::rank(const QByteArray &vector, PhotoKeys &photos, std::optiona
         found.push_back({row.integer(0), qint32(at), score});
         return true;
     };
-    const auto rounded = [](float score) { return std::round(double(score) * 1e6) / 1e6; };
-    int looked = 0;
-    const auto stopped = [&] { return ++looked % kStopEvery == 0 && m_stop && m_stop(); };
+    // As Python's round(score, 6), halves to even: a float has few enough digits for an exact product.
+    const auto rounded = [](float score) { return std::nearbyint(double(score) * 1e6) / 1e6; };
 
     if (photos.size() <= kLookUpAtMost) {
         Statement row(m_db, "SELECT rowid, vector FROM embeddings WHERE source_id = ? AND asset_id = ?");
@@ -329,8 +350,6 @@ bool IndexReader::rank(const QByteArray &vector, PhotoKeys &photos, std::optiona
                 return false;
             if (row.failed())
                 return failRead();
-            if (stopped())
-                return fail("cancelled", QStringLiteral("Stopped"));
         }
     } else {
         photos.index();
@@ -339,8 +358,6 @@ bool IndexReader::rank(const QByteArray &vector, PhotoKeys &photos, std::optiona
             at = photos.find(rows.text(2), rows.text(3), at + 1);
             if (at >= 0 && !score(rows, at))
                 return false;
-            if (stopped())
-                return fail("cancelled", QStringLiteral("Stopped"));
         }
         if (rows.failed())
             return failRead();

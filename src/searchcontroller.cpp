@@ -254,13 +254,13 @@ void SearchController::findInIndex(const QByteArray &described) {
     wanted.words = quoted(m_query);
     if (wanted.words.isEmpty())
         wanted.minScore = kMinDescriptionScore;
-    m_pool.start([this, generation = m_generation.load(), filters = filters(), wanted, described, paths = m_paths]() mutable {
+    const bool ranked = !m_query.text.isEmpty();
+    m_pool.start([this, generation = m_generation.load(), ranked, filters = filters(), wanted, described, paths = m_paths]() mutable {
         QString error;
         query::Matches matches;
         IndexReader index(paths.dataDir);
         index.setStop([this, generation] { return generation != m_generation; });
         query::Catalog catalog(paths.dataDir, paths.cacheDir);
-        const bool ranked = !described.isEmpty();
         if (index.open(!wanted.words.isEmpty()) && (!ranked || index.describedVector(described, &wanted.vector)) && catalog.open(&error))
             matches = catalog.match(filters, index, wanted, ranked ? kMaxRanked : std::numeric_limits<int>::max(), &error);
         if (!index.failure().code.isEmpty()) {

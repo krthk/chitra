@@ -59,8 +59,11 @@ public:
     // False, as from all of these, when it can't answer: failure() says why.
     bool open(bool needsText);
     const IndexFailure &failure() const { return m_failure; }
-    // Looked at now and then in a long read, which fails when it says so.
-    void setStop(std::function<bool()> stop) { m_stop = std::move(stop); }
+    // Asked now and then during every read, which fails ("cancelled") when it says so.
+    void setStop(std::function<bool()> stop);
+    // The same for the reads of another connection, until this reader is gone or unwatch().
+    void watch(sqlite3 *db);
+    static void unwatch(sqlite3 *db);
 
     struct TextMatch {
         qint64 row = 0; // for textAround()

@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonDocument>
+#include <QScopeGuard>
 #include <QTimeZone>
 #include <QVariant>
 
@@ -579,6 +580,8 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
         *error = index.failure().message;
         return Matches();
     };
+    index.watch(m_db->handle());
+    const auto unwatch = qScopeGuard([this] { IndexReader::unwatch(m_db->handle()); });
     // The photos the filters allow come first, and only those are ranked: none is missed for ranking
     // low in the library, and none that is hidden or deleted by now takes part.
     const bool byWords = !wanted.words.isEmpty(), byDate = wanted.vector.isEmpty();
