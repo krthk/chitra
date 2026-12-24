@@ -36,6 +36,20 @@ Rectangle {
         return Qt.locale().formattedDataSize(bytes, bytes < 1e9 ? 0 : 1, Locale.DataSizeSIFormat)
     }
 
+    // The row gives way in order as it narrows, or the language gets longer: Preferences… goes, then
+    // the text wraps, and only a column too narrow to read puts the buttons below it (#531).
+    // Decided from implicit widths, which the choice itself does not change, rounded up as the layout does.
+    readonly property real room: width - 32
+    readonly property real textWidth: Math.ceil(messageLabel.implicitWidth)
+    readonly property real compactButtons: Math.ceil(stopButton.implicitWidth) + dismissButton.implicitWidth + 8
+    readonly property real fullButtons: compactButtons + Math.ceil(preferencesButton.implicitWidth) + 8
+    readonly property bool textFits: textWidth + 12 + compactButtons <= room
+    readonly property bool stacked: !textFits && room - 12 - compactButtons < 280
+    readonly property bool showPreferences: stacked ? fullButtons <= room
+                                                    : textWidth + 12 + fullButtons <= room
+    // A button that goes must not keep the keyboard.
+    onShowPreferencesChanged: if (!showPreferences && preferencesButton.activeFocus) stopButton.forceActiveFocus(Qt.TabFocusReason)
+
     implicitHeight: content.implicitHeight + 16
     color: themeObj ? (themeObj.colors.lighter_background || themeObj.colors.selection) : "#222"
     Accessible.role: Accessible.AlertMessage
@@ -45,9 +59,10 @@ Rectangle {
 
     component NoticeButton: AbstractButton {
         id: button
+        property string glyph: "" // shown instead of the text, on a square button
         focusPolicy: Qt.TabFocus
         implicitHeight: 32
-        implicitWidth: buttonLabel.implicitWidth + 24
+        implicitWidth: glyph ? implicitHeight : buttonLabel.implicitWidth + 24
         Accessible.role: Accessible.Button
         Accessible.name: text
         Keys.onReturnPressed: event => { if (!event.isAutoRepeat) clicked() }
@@ -60,9 +75,10 @@ Rectangle {
         }
         contentItem: Label {
             id: buttonLabel
-            text: button.text
+            text: button.glyph || button.text
             textFormat: Text.PlainText
-            font.pixelSize: 13
+            font.pixelSize: button.glyph ? 15 : 13
+            Accessible.ignored: true
             color: root.fg
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
@@ -76,11 +92,12 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         anchors.leftMargin: 16
         anchors.rightMargin: 16
-        columns: root.width < 760 ? 1 : 2
+        columns: root.stacked ? 1 : 2
         columnSpacing: 12
         rowSpacing: 8
 
         Label {
+            id: messageLabel
             objectName: "indexNoticeText"
             Layout.fillWidth: true
             wrapMode: Text.Wrap
@@ -102,6 +119,7 @@ Rectangle {
             NoticeButton {
                 id: preferencesButton
                 objectName: "indexNoticePreferences"
+                visible: root.showPreferences
                 text: qsTr("Preferences…")
                 onClicked: root.preferencesRequested()
             }
@@ -109,6 +127,10 @@ Rectangle {
                 id: dismissButton
                 objectName: "indexNoticeDismiss"
                 text: qsTr("Dismiss")
+                glyph: "×"
+                ToolTip.visible: hovered
+                ToolTip.delay: 400
+                ToolTip.text: text
                 onClicked: root.auto.dismissIntroduction()
             }
         }
