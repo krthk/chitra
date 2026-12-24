@@ -1,6 +1,6 @@
 """Stands in for the image index worker in the search field's tests (CHITRA_INDEX_WORKER).
 
-In the folder it is given: answers with answer.json ({"ids": [...], "weak": true} or {"code": "...",
+In the folder it is given: answers with answer.json ({"ids": [...], "scores": [...], "weak": true} or {"code": "...",
 "exit": n} or {"exit": n}), or, asked for people, with people.json (the answer itself, or a "code"
 and "exit" as above), or, asked for its status, with status.json or, told to build (as the worker,
 or as `chitra index`), with the lines in build.json (each from a list: with its first, until the last), and waits while "hold-build" exists; adds its arguments to asked.jsonl, and while the file "hold" exists doesn't
@@ -53,5 +53,7 @@ elif name == "status" or asks_people and "people" in answer:
     print(json.dumps(answer))
 elif "ids" in answer:
     weak = {"person_weak": ["Anna"]} if answer.get("weak") else {}
-    print(json.dumps([{"source": "icloud", "id": asset, "score": 1 - i / 1000, **weak} for i, asset in enumerate(answer["ids"])]))
+    ids = answer["ids"]
+    scores = answer.get("scores") or [1 - i / 1000 for i in range(len(ids))]
+    print(json.dumps([{"source": "icloud", "id": asset, "score": score, **weak} for asset, score in zip(ids, scores, strict=True)]))
 sys.exit(answer.get("exit", 0))

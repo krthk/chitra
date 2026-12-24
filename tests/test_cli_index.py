@@ -167,6 +167,18 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual(text[0].split("  ")[:2], ["best", f"{scores[0]:.4f}"])
         self.assertEqual(text[1], "1 of 5")
 
+    def test_scores_have_no_floor_unless_asked(self):
+        # The window leaves out what scores below 0.09 for a description (#475); this doesn't.
+        self.build()
+        ranked = [{"source": "icloud", "id": asset, "score": score}
+                  for asset, score in (("best", 0.12), ("paris", 0.08), ("weak", 0.01))]
+        env = {"CHITRA_INDEX_WORKER": self.fake_worker(json.dumps(ranked), 0)}
+        for by in (("--text", "a dog"), ("--like", "best")):
+            run = self.run_cli("search", "--json", *by, **env)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            expected = ["best", "paris", "weak"] if by[0] == "--text" else ["paris", "weak"]
+            self.assertEqual([a["id"] for a in json.loads(run.stdout)["assets"]], expected)
+
     def test_filters_and_paging_keep_the_ranking(self):
         self.build()
         text = ("--text", "1 0 0 0")

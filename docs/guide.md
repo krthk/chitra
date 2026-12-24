@@ -42,7 +42,9 @@ opens Chitra's sign-in.
 ## Find photos
 
 - **Search** with `/` or `Ctrl+F`: type what you are looking for and press `Enter`.
-  - Plain words describe the picture: `beach sunset` shows the best 200 matches, best first.
+  - Plain words describe the picture: `beach sunset` shows the photos that score as matches, best
+    first, at most 200. In a small library nothing shows if nothing matches; in a large one some
+    photos that only look alike still do.
   - The name of someone you named in iCloud Photos finds photos of them. A first name is
     enough; if several people share it, photos of any of them count.
   - A year, a month and year or a full date keeps to those days: `2019`, `June 2021`.
@@ -334,7 +336,9 @@ takes about 1.7 kB per photo.
 - **Results are the best matches first**, each with a `score`, and all other filters work
   too. Every photo has some score, so the list doesn't end where the good matches do. Compare
   scores only within one search: a good `--text` match is around 0.1 to 0.15, and photos
-  that look alike score far higher with `--like`. `--min-score <number>` cuts the list.
+  that look alike score far higher with `--like`. `--min-score <number>` cuts the list; there is
+  none unless you give it. For `--text`, below about 0.09 is mostly noise, and a score above it
+  is not proof of a match. Chitra's window shows only 0.09 and higher for a description.
 - **`total` counts the photos ranked**, after the filters. A search ranks the best 5,000
   matches in the library, or the best 50,000 when there are filters, which then apply to
   those. In a bigger library `total_capped` is `true` when there could be more (in text:

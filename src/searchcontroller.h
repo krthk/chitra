@@ -37,8 +37,8 @@ class SearchController : public QObject {
     Q_PROPERTY(QString byFace READ byFace NOTIFY resultChanged)
 
 public:
-    // How many ranked photos are shown: every indexed photo has a score, and further down they
-    // have little to do with the description.
+    // How many ranked photos are shown at most: every indexed photo has a score, and further down
+    // they have less to do with the description.
     static constexpr int kMaxRanked = 200;
 
     SearchController(const IndexQuestion::Paths &paths, QObject *parent = nullptr);

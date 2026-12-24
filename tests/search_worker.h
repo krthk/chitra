@@ -33,6 +33,13 @@ public:
         qunsetenv("CHITRA_INDEX_WORKER");
     }
     void find(const QStringList &ids) { answer({{"ids", QJsonArray::fromStringList(ids)}}); }
+    // With the score of each, best first; without, all score close to 1.
+    void find(const QStringList &ids, const QList<double> &scores) {
+        QJsonArray list;
+        for (double score : scores)
+            list << score;
+        answer({{"ids", QJsonArray::fromStringList(ids)}, {"scores", list}});
+    }
     void fail(const QString &code, int exit) { answer({{"code", code}, {"exit", exit}}); }
     void answer(const QJsonObject &answer) { write(m_dir.filePath("answer.json"), QJsonDocument(answer).toJson()); }
     // How many photos each person is in, by id; -1: nothing to go by.
