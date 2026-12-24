@@ -196,6 +196,54 @@ private slots:
         QCOMPARE(portal.options(0).value("directory").toBool(), true);
     }
 
+    // The viewer's Export is for the photo on screen: a selection left in the grid behind it
+    // (a double-click while selecting keeps it) must not go out in its place.
+    void viewerExportTakesThePhotoOnScreenNotTheSelection() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("photos") && QDir(dir.path()).mkpath("exports"));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(QDir().mkpath(dir.filePath("data")) && db.open());
+            QVector<chitra::LightAsset> assets;
+            QHash<QString, QString> files;
+            qint64 taken = 1765000000000LL;
+            for (const char *id : {"red", "green", "blue"}) {
+                chitra::LightAsset a = lightAsset(id, 20261209, taken--); // newest first: red, green, blue
+                a.filename = QStringLiteral("%1.png").arg(id);
+                files.insert(a.assetId, dir.filePath("photos/" + a.filename));
+                QVERIFY(writeTestImage(files.value(a.assetId), QColor(id)));
+                assets << a;
+            }
+            QVERIFY(fixtures::seedAssets(db, QStringLiteral("icloud"), assets, files));
+        }
+        FakeFilePicker picker;
+        chitra::Backend backend(backendOptions(dir), &picker);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 3);
+
+        backend.toggleSelected(0);
+        backend.toggleSelected(1);
+        backend.openViewer(2);
+        QVERIFY(backend.viewerOpen());
+        QCOMPARE(backend.viewerAsset().value("assetId").toString(), QString("blue"));
+        QCOMPARE(backend.selectedCount(), 2);
+
+        picker.nextSavePath = dir.filePath("exports/out.png");
+        picker.nextDirectory = dir.filePath("exports"); // where a batch would go
+        backend.exportCurrentOrSelected();
+        QCOMPARE(picker.saveRequests, 1);
+        QCOMPARE(picker.directoryRequests, 0);
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("exports/out.png")));
+        QCOMPARE(QImage(dir.filePath("exports/out.png")).pixelColor(4, 4), QColor("blue"));
+        QCOMPARE(QDir(dir.filePath("exports")).entryList(QDir::Files), QStringList{"out.png"});
+
+        // Back in the grid, Export is the selection's again.
+        backend.closeViewer();
+        backend.exportCurrentOrSelected();
+        QCOMPARE(picker.directoryRequests, 1);
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("exports/red.png"))
+                    && QFileInfo::exists(dir.filePath("exports/green.png")));
+    }
+
     void backendBatchExportHandlesDuplicateFilenames() {
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("photos/sub1"));

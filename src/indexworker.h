@@ -28,6 +28,10 @@ struct Command {
     QStringList arguments;
 };
 
+// Where share/index/chitra_index.py lives: installed beside the binary, in an ancestor
+// source checkout (at any build-tree depth), or under /usr/share/chitra. Empty if absent.
+QString findScript(const QString &appDir = {});
+
 // `arguments` (the worker's command and its options) for the library in these folders. offline: uv
 // never downloads, not even a runtime that was cleaned from its cache.
 Command command(const QStringList &arguments, const QString &dataDir, const QString &cacheDir, bool offline);

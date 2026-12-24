@@ -68,6 +68,7 @@ ApplicationWindow {
     readonly property var activeCompressedView: compressedViewsLoader.item
     readonly property var activePeopleView: peopleLoader.item
     readonly property var preferencesSheet: preferencesLoader.item
+    readonly property var shortcutsPanel: shortcutsLoader.item
     readonly property var goToDateSheet: goToDateLoader.item
     readonly property var signOutSheet: signOutLoader.item
     readonly property var indexSheet: indexSheetLoader.item
@@ -88,6 +89,7 @@ ApplicationWindow {
                                                  || demoSignInBtn.activeFocus || deletionsBanner.controlFocused
                                                  || Boolean(indexNotice.item && (indexNotice.item as IndexNotice).controlFocused)
                                                  || activeFocusItem instanceof SidebarViewRow
+                                                 || activeFocusItem instanceof SidebarFoldRow
                                                  || activeFocusItem instanceof SidebarCombo
                                                  || scrubberRail.activeFocus
     function focusVisibleContent() {
@@ -125,6 +127,11 @@ ApplicationWindow {
     readonly property bool rankedSearch: inSearch && backend.search.ranked
     readonly property var searchField: searchFieldLoader.item
     readonly property bool searchFocused: Boolean(searchField && searchField.activeFocus)
+
+    // The search field takes the bar's room while it is typed in or its search is on.
+    readonly property bool searchInUse: searchFocused || inSearch || Boolean(searchField && searchField.search.running)
+    // Selected photos turn the grid's bar into a selection bar, unless the user is typing in it.
+    readonly property bool selecting: backend.selectedCount > 0 && !searchFocused
 
     readonly property string searchPlaceholder: {
         const _lang = translator.language
@@ -285,6 +292,19 @@ ApplicationWindow {
         objectName: "mediaGlyphFont"
         source: "qrc:/glyphs/media.ttf"
     }
+    // Its icons for buttons (IconButton.glyph), as tools/build_media_glyphs.py numbers them.
+    readonly property string glyphInfo: "\ue00b"
+    readonly property string glyphPlus: "\ue00c"
+    readonly property string glyphClose: "\ue00d"
+    readonly property string glyphCheck: "\ue00e"
+    readonly property string glyphChevronDown: "\ue00f"
+    readonly property string glyphChevronRight: "\ue010"
+    readonly property string glyphChevronLeft: "\ue011"
+    readonly property string glyphCopy: "\ue012"
+    readonly property string glyphExport: "\ue013"
+    readonly property string glyphMore: "\ue014"
+    readonly property string glyphSearch: "\ue015"
+    readonly property string glyphTrash: "\ue016"
 
     // The grid tiles' top-left badges, shared so a tile holds one Loader for both (F0.8).
     Component {
@@ -369,6 +389,7 @@ ApplicationWindow {
         property string glyph: ""
         property int count: 0
         property bool opening: false // it takes a moment, and the search icon may not be in sight
+        property int indent: 0 // under a SidebarFoldRow
         readonly property bool isActive: backend.activeView === view
         Layout.fillWidth: true
         Layout.preferredHeight: 34
@@ -396,7 +417,7 @@ ApplicationWindow {
 
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: 10
+            anchors.leftMargin: 10 + viewRow.indent
             anchors.rightMargin: 10
             spacing: 8
             Text {
@@ -429,9 +450,74 @@ ApplicationWindow {
         }
     }
 
+    // The row that folds a sidebar section (Q46): click or Return opens and closes it in place.
+    component SidebarFoldRow: Rectangle {
+        id: foldRow
+        required property string label
+        required property bool open
+        property int count: 0 // the rows the section holds
+        signal toggled()
+        Layout.fillWidth: true
+        Layout.preferredHeight: 34
+        radius: Math.min(4, theme.radius)
+        color: "transparent"
+        border.width: activeFocus ? 1 : 0
+        border.color: theme.accent
+        activeFocusOnTab: true
+
+        Accessible.role: Accessible.Button
+        Accessible.name: label
+        Accessible.expandable: true
+        Accessible.expanded: open
+        Accessible.onPressAction: toggled()
+
+        Keys.onReturnPressed: toggled()
+        Keys.onEnterPressed: toggled()
+        onActiveFocusChanged: if (activeFocus) win.revealSidebarItem(foldRow)
+        onVisibleChanged: if (!visible && activeFocus) win.focusVisibleContent()
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 10
+            anchors.rightMargin: 10
+            spacing: 8
+            Text {
+                objectName: "foldChevron"
+                text: foldRow.open ? win.glyphChevronDown
+                                   : win.rightToLeft ? win.glyphChevronLeft : win.glyphChevronRight
+                font.family: mediaGlyphFont.name
+                font.pixelSize: 12
+                color: theme.colors.muted || theme.foreground
+                horizontalAlignment: Text.AlignHCenter
+                Layout.preferredWidth: 12
+                Accessible.ignored: true
+            }
+            Label {
+                text: foldRow.label
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+            }
+            Label {
+                objectName: "foldCount"
+                text: {
+                    const _lang = translator.language
+                    return foldRow.count.toLocaleString(Qt.locale(), 'f', 0)
+                }
+                font.pixelSize: 12
+                color: theme.colors.muted || theme.foreground
+            }
+        }
+        MouseArea {
+            anchors.fill: parent
+            onClicked: foldRow.toggled()
+        }
+    }
+
     // A compact dropdown in the sidebar: the library switcher and the album sort order.
     component SidebarCombo: ComboBox {
         id: combo
+        // Only the current choice as muted text and a chevron, at the end of a heading.
+        property bool compact: false
         required property var options // [{ key, label }]
         required property string currentKey
         required property string optionPrefix // objectName of an option, less its key
@@ -465,21 +551,38 @@ ApplicationWindow {
         }
         onActiveFocusChanged: if (activeFocus) win.revealSidebarItem(combo)
 
-        contentItem: Label {
-            leftPadding: combo.mirrored ? 20 : 8 // the arrow's side
-            rightPadding: combo.mirrored ? 8 : 20
-            text: combo.displayText
+        // The width a compact one takes unless its heading leaves less.
+        readonly property real naturalWidth: Math.ceil(compactText.advanceWidth) + 28
+        TextMetrics {
+            id: compactText
             font.pixelSize: 11
-            color: theme.foreground
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
+            text: combo.displayText
+        }
+        leftPadding: 0
+        rightPadding: 0
+
+        contentItem: Item {
+            Label {
+                anchors.fill: parent
+                readonly property bool flipped: combo.compact ? win.rightToLeft : combo.mirrored
+                leftPadding: combo.compact ? (flipped ? 18 : 4) : flipped ? 20 : 8 // the arrow's side
+                rightPadding: combo.compact ? (flipped ? 4 : 18) : flipped ? 8 : 20
+                LayoutMirroring.enabled: false // the padding above says which side is which
+                horizontalAlignment: flipped ? Text.AlignRight : Text.AlignLeft
+                text: combo.displayText
+                font.pixelSize: 11
+                color: combo.compact ? (theme.colors.muted || theme.foreground) : theme.foreground
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
         }
 
-        indicator: Label {
+        indicator: Text {
             anchors.right: parent.right
             anchors.rightMargin: 6
             anchors.verticalCenter: parent.verticalCenter
-            text: "▾"
+            text: win.glyphChevronDown
+            font.family: mediaGlyphFont.name
             font.pixelSize: 10
             color: theme.colors.muted || theme.foreground
         }
@@ -489,8 +592,8 @@ ApplicationWindow {
             radius: Math.min(4, theme.radius)
             color: combo.hovered || combo.pressed
                    ? theme.colors.selection
-                   : (theme.colors.lighter_background || theme.background)
-            border.width: 1
+                   : combo.compact ? "transparent" : (theme.colors.lighter_background || theme.background)
+            border.width: combo.compact && !combo.activeFocus ? 0 : 1
             border.color: combo.activeFocus ? theme.accent : (theme.colors.selection || theme.foreground)
         }
 
@@ -521,9 +624,12 @@ ApplicationWindow {
         }
 
         popup: Popup {
+            // A compact one opens under the chevron, its trailing edge.
+            x: combo.compact && !win.rightToLeft ? combo.width - width : 0
             y: combo.height + 2
             width: Math.max(combo.width, 148)
             padding: 4
+            margins: combo.compact ? 4 : -1 // kept inside the window
             // Return and Space belong to the photos again once a choice is made or dismissed.
             onClosed: if (combo.activeFocus) win.focusVisibleContent()
             contentItem: ListView {
@@ -539,6 +645,50 @@ ApplicationWindow {
                 border.width: 1
                 border.color: theme.colors.selection || theme.foreground
             }
+        }
+    }
+
+    // A button that is only an icon: `tip` says what it does, to the pointer and to a screen reader.
+    component IconButton: Button {
+        id: iconBtn
+        property string glyph: ""
+        property string tip: ""
+        property int glyphSize: 16
+        property bool tintChecked: true
+        // Its tooltip is its only visible name: not left to a desktop theme that turns hover on.
+        hoverEnabled: true
+        implicitWidth: 32
+        implicitHeight: 32
+        padding: 0
+        leftPadding: 0 // Material sets these itself, which `padding` doesn't undo
+        rightPadding: 0
+        topPadding: 0
+        bottomPadding: 0
+        topInset: 0
+        bottomInset: 0
+        focusPolicy: Qt.NoFocus
+        opacity: enabled ? 1 : 0.5
+        Accessible.role: Accessible.Button
+        Accessible.name: tip
+        ToolTip.visible: hovered && tip !== ""
+        ToolTip.delay: 400
+        ToolTip.text: tip
+        background: Rectangle {
+            radius: Math.min(6, theme.radius)
+            readonly property bool lit: iconBtn.checked && iconBtn.tintChecked
+            readonly property color tint: lit ? theme.accent : theme.foreground
+            color: Qt.rgba(tint.r, tint.g, tint.b, (lit ? 0.16 : 0) + (iconBtn.down ? 0.2 : iconBtn.hovered ? 0.1 : 0))
+            border.width: iconBtn.activeFocus ? 1 : 0
+            border.color: theme.accent
+        }
+        contentItem: Text {
+            text: iconBtn.glyph
+            font.family: mediaGlyphFont.name
+            font.pixelSize: iconBtn.glyphSize
+            color: iconBtn.checked ? theme.accent : theme.foreground
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            Accessible.ignored: true
         }
     }
 
@@ -769,7 +919,7 @@ ApplicationWindow {
         sequences: ["Del", "Backspace"]
         autoRepeat: false
         enabled: !win.typing && backend.deleteTarget.enabled
-                 && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView && backend.selectedCount <= 1))
+                 && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView))
         onActivated: win.promptDeleteCurrent()
     }
     // The demo (#178) has no iCloud library to refresh or pause.
@@ -1088,8 +1238,14 @@ ApplicationWindow {
             gridArea.updateActiveMonthFromFocus()
         }
     }
-    // Selecting everything stores nothing per photo (Backend::selectAll). Delete stays a
-    // one-photo action with its own confirmation, so this never starts a mass delete.
+    // Select Day (Q47) without the pointer: the day of the focused photo.
+    Shortcut {
+        sequence: "Shift+X"
+        enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && backend.focusedIndex >= 0
+        onActivated: backend.toggleDaySelected(backend.rowModel.localDayAt(backend.focusedIndex))
+    }
+    // Selecting everything stores nothing per photo (Backend::selectAll). Favorite and Delete take
+    // at most 500 photos, and Delete always asks, so this never starts a mass change by itself.
     Shortcut {
         sequences: [StandardKey.SelectAll]
         enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && !backend.viewLoading && backend.totalCount > 0
@@ -1177,14 +1333,24 @@ ApplicationWindow {
         photoContextMenu.openAt(sceneX, sceneY, fromKeyboard, gridArea)
     }
 
-    function openViewerContextMenu(sceneX, sceneY, fromKeyboard) {
+    function openViewerContextMenu(sceneX, sceneY, fromKeyboard, opener) {
         if (!backend.viewerOpen || !backend.viewerAsset.compositeKey)
             return
         photoContextMenu.contextKind = "viewer"
         photoContextMenu.targetFlatIndex = -1
         photoContextMenu.targetCompositeKey = String(backend.viewerAsset.compositeKey)
         photoContextMenu.multiCount = 0
-        photoContextMenu.openAt(sceneX, sceneY, fromKeyboard, viewerCanvas)
+        photoContextMenu.openAt(sceneX, sceneY, fromKeyboard, viewerCanvas, opener)
+    }
+
+    // The viewer's More button: the photo's context menu, under it and ending where it ends.
+    function toggleViewerMoreMenu(button) {
+        if (photoContextMenu.opened && photoContextMenu.opener === button) {
+            photoContextMenu.close()
+            return
+        }
+        const pt = button.mapToItem(null, win.rightToLeft ? 0 : button.width, button.height + 4)
+        openViewerContextMenu(pt.x, pt.y, false, button)
     }
 
     function openKeyboardContextMenu() {
@@ -1211,14 +1377,33 @@ ApplicationWindow {
     }
 
     function promptDeleteCurrent() {
-        const target = backend.deleteTarget
-        if (!target || !target.enabled)
+        const ids = backend.deletableIds()
+        if (ids.length === 0)
             return
-        deleteDialog.targetSourceId = target.sourceId || ""
-        deleteDialog.targetAssetId = target.assetId || ""
+        // Every delete asks first. Q41's delete-at-once for up to 20 photos waits for its Undo:
+        // until a delete can be taken back in Chitra, none happens on one key press.
+        const target = backend.deleteTarget
+        deleteDialog.targetIds = ids
         deleteDialog.targetFilename = target.filename || ""
         deleteDialog.targetIsVideo = Boolean(target.isVideo)
         deleteDialog.open()
+    }
+
+    // What Favorite and Delete say for a selection: what they would do to how many, or why they can't.
+    function selectionFavoriteText(target) {
+        const _lang = translator.language
+        if (target.tooMany)
+            return qsTr("Select up to %Ln photos at a time", "", target.limit)
+        if (target.count === 0)
+            return qsTr("Add to favorites")
+        return target.isFavorite ? qsTr("Remove %Ln photos from favorites", "", target.count)
+                                 : qsTr("Add %Ln photos to favorites", "", target.count)
+    }
+    function selectionDeleteText(target) {
+        const _lang = translator.language
+        if (target.tooMany)
+            return qsTr("Select up to %Ln photos at a time", "", target.limit)
+        return target.count === 0 ? qsTr("Delete") : qsTr("Delete %Ln photos", "", target.count)
     }
 
     function buildContextMenuItems() {
@@ -1228,12 +1413,32 @@ ApplicationWindow {
 
         if (photoContextMenu.contextKind === "grid") {
             if (photoContextMenu.multiCount > 1) {
+                const favs = backend.favoriteTarget
+                const dels = backend.deleteTarget
                 return [
                     { id: "info", text: infoText, shortcut: "I" },
                     { separator: true },
+                    {
+                        id: "favorite",
+                        visible: Boolean(favs.available),
+                        enabled: Boolean(favs.enabled),
+                        text: win.selectionFavoriteText(favs),
+                        shortcut: "F"
+                    },
+                    { separator: true },
+                    { id: "copy", text: qsTr("Copy %Ln photos", "", photoContextMenu.multiCount), shortcut: "Ctrl+C" },
                     { id: "export", text: qsTr("Export %Ln Originals…", "", photoContextMenu.multiCount), shortcut: "Ctrl+S" },
                     { separator: true },
-                    { id: "clearSelection", text: qsTr("Clear Selection"), shortcut: "Esc" }
+                    { id: "clearSelection", text: qsTr("Clear Selection"), shortcut: "Esc" },
+                    { separator: true },
+                    {
+                        id: "delete",
+                        visible: Boolean(dels.available),
+                        enabled: Boolean(dels.enabled),
+                        destructive: true,
+                        text: win.selectionDeleteText(dels),
+                        shortcut: "Del"
+                    }
                 ]
             }
             const importItems = [
@@ -1386,7 +1591,7 @@ ApplicationWindow {
             else if (resolvedIdx >= 0)
                 backend.openWith(resolvedIdx)
         } else if (actionId === "copy") {
-            if (photoContextMenu.contextKind === "grid") {
+            if (gridSingle) {
                 if (resolvedIdx >= 0)
                     backend.copyAssetToClipboard(resolvedIdx)
             } else {
@@ -1836,15 +2041,16 @@ ApplicationWindow {
                                 }
                             }
 
-                            // Media Types (Q28): one row per kind the library has.
-                            Label {
+                            // Media Types (Q28): one row per kind the library has. Folded (Q46), only
+                            // the open view's row shows, so the sidebar still says where you are.
+                            SidebarFoldRow {
                                 objectName: "mediaTypesHeading"
-                                visible: win.hasMediaTypes
-                                Layout.topMargin: 10
-                                text: qsTr("Media Types")
-                                font.pixelSize: 11
-                                font.bold: true
-                                color: theme.colors.muted || theme.foreground
+                                visible: count > 0
+                                Layout.topMargin: 6
+                                label: qsTr("Media Types")
+                                open: backend.mediaTypesOpen
+                                count: backend.mediaKindCounts.filter(n => n > 0).length
+                                onToggled: backend.mediaTypesOpen = !backend.mediaTypesOpen
                             }
 
                             // A fixed model, so a count changing during sync keeps rows (and focus) alive;
@@ -1858,58 +2064,70 @@ ApplicationWindow {
                                     view: modelData.view
                                     label: modelData.label
                                     glyph: modelData.glyph
+                                    indent: 20
                                     count: backend.mediaKindCounts[index] || 0
-                                    visible: count > 0
+                                    visible: count > 0 && (backend.mediaTypesOpen || isActive)
                                 }
                             }
 
                             // Utilities (Q28): Edited and Recently Deleted (#24); Hidden and others join later.
-                            Label {
+                            SidebarFoldRow {
                                 objectName: "utilitiesHeading"
-                                visible: navEdited.visible || navRecentlyDeleted.visible
-                                Layout.topMargin: 10
-                                text: qsTr("Utilities")
-                                font.pixelSize: 11
-                                font.bold: true
-                                color: theme.colors.muted || theme.foreground
+                                // A row stays while it is open, so the last photo leaving doesn't take it away.
+                                readonly property bool hasDeleted: backend.deletedCount > 0 || navRecentlyDeleted.isActive
+                                visible: count > 0
+                                label: qsTr("Utilities")
+                                open: backend.utilitiesOpen
+                                count: (backend.editedCount > 0 ? 1 : 0) + (hasDeleted ? 1 : 0)
+                                onToggled: backend.utilitiesOpen = !backend.utilitiesOpen
                             }
                             SidebarViewRow {
                                 id: navEdited
                                 objectName: "navEdited"
                                 view: "edited"
                                 label: qsTr("Edited")
+                                indent: 20
                                 count: backend.editedCount
-                                visible: count > 0
+                                visible: count > 0 && (backend.utilitiesOpen || isActive)
                             }
-                            // Stays while it is open, so the last photo leaving doesn't take the row away.
                             SidebarViewRow {
                                 id: navRecentlyDeleted
                                 objectName: "navRecentlyDeleted"
                                 view: "deleted"
                                 label: qsTr("Recently Deleted")
+                                indent: 20
                                 count: backend.deletedCount
-                                visible: count > 0 || isActive
+                                visible: isActive || (count > 0 && backend.utilitiesOpen)
                             }
 
-                            // Album sort dropdown (applies to My Albums & Shared Albums)
+                            // My Albums section (iCloud user albums & nested folders)
                             RowLayout {
-                                id: albumSortRow
-                                objectName: "albumSortRow"
-                                visible: backend.userAlbums.count > 0 || backend.sharedAlbums.count > 0
+                                id: myAlbumsHeadingRow
+                                visible: backend.userAlbums.count > 0 || newAlbumDropRow.visible
                                 Layout.fillWidth: true
-                                Layout.topMargin: 10
+                                Layout.topMargin: 6
                                 spacing: 6
 
                                 Label {
-                                    text: qsTr("Sort")
+                                    objectName: "myAlbumsHeading"
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: implicitWidth
+                                    text: qsTr("My Albums")
                                     font.pixelSize: 11
                                     font.bold: true
                                     color: theme.colors.muted || theme.foreground
                                 }
 
+                                // The order of My Albums and Shared Albums, on whichever heading comes
+                                // first (Q46).
                                 SidebarCombo {
                                     id: albumSortCombo
                                     objectName: "albumSortCombo"
+                                    parent: backend.userAlbums.count > 0 ? myAlbumsHeadingRow : sharedAlbumsHeadingRow
+                                    compact: true
+                                    Layout.maximumWidth: naturalWidth
+                                    Layout.preferredWidth: naturalWidth
+                                    implicitHeight: 22
                                     optionPrefix: "albumSortOption_"
                                     options: {
                                         const _lang = translator.language
@@ -1925,17 +2143,6 @@ ApplicationWindow {
                                     onChosen: key => backend.setAlbumSortOrder(key)
                                     Accessible.name: qsTr("Sort albums")
                                 }
-                            }
-
-                            // My Albums section (iCloud user albums & nested folders)
-                            Label {
-                                objectName: "myAlbumsHeading"
-                                visible: backend.userAlbums.count > 0 || newAlbumDropRow.visible
-                                Layout.topMargin: 6
-                                text: qsTr("My Albums")
-                                font.pixelSize: 11
-                                font.bold: true
-                                color: theme.colors.muted || theme.foreground
                             }
 
                             ListView {
@@ -2103,14 +2310,22 @@ ApplicationWindow {
                             }
 
                             // Shared Albums section (iCloud Shared Albums)
-                            Label {
-                                objectName: "sharedAlbumsHeading"
+                            RowLayout {
+                                id: sharedAlbumsHeadingRow
                                 visible: backend.sharedAlbums.count > 0
+                                Layout.fillWidth: true
                                 Layout.topMargin: 10
-                                text: qsTr("Shared Albums")
-                                font.pixelSize: 11
-                                font.bold: true
-                                color: theme.colors.muted || theme.foreground
+                                spacing: 6
+
+                                Label {
+                                    objectName: "sharedAlbumsHeading"
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: implicitWidth
+                                    text: qsTr("Shared Albums")
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    color: theme.colors.muted || theme.foreground
+                                }
                             }
 
                             ListView {
@@ -2206,7 +2421,10 @@ ApplicationWindow {
                                 }
                             }
 
+                            // Nothing to choose between while iCloud is the only source.
                             Label {
+                                objectName: "sourcesHeading"
+                                visible: backend.sources.length > 1
                                 Layout.topMargin: 10
                                 text: qsTr("Sources")
                                 font.pixelSize: 11
@@ -2216,6 +2434,7 @@ ApplicationWindow {
 
                             ListView {
                                 objectName: "sourcesList"
+                                visible: backend.sources.length > 1
                                 interactive: false
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: contentHeight
@@ -2294,10 +2513,10 @@ ApplicationWindow {
                 Item {
                     id: gridPage
                     readonly property bool wideToolbar: width >= 760
-                    // In a search it keeps its place where it has nothing to offer, so that
-                    // nothing moves from one search to the next.
+                    // It keeps its place where it has nothing to offer or makes way for the search
+                    // field or a selection, so that the photos never move for it.
                     readonly property bool showsGranularity: backend.totalCount > 0 || win.inSearch || win.inPeople
-                    readonly property bool offersGranularity: backend.totalCount > 0 && !win.rankedSearch
+                    readonly property bool offersGranularity: backend.totalCount > 0 && !win.searchInUse && !win.selecting
 
                     Component {
                         id: granularityControlComponent
@@ -2389,20 +2608,53 @@ ApplicationWindow {
                         anchors.fill: parent
                         spacing: 0
 
-                        // Top status / action bar
+                        // The bar: what is shown and how to look for more, or the selection and what to do with it.
                         Rectangle {
+                            objectName: "gridBar"
                             Layout.fillWidth: true
                             Layout.preferredHeight: 48
-                            color: theme.background
+                            // Of the accent, as a theme's selection color can be its background.
+                            color: win.selecting ? Qt.tint(theme.background, Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14))
+                                                 : theme.background
 
                             RowLayout {
+                                id: barRow
+                                // Where there is little room, what is typed needs it more than the count.
+                                readonly property bool typingInNarrow: win.searchFocused && !gridPage.wideToolbar
                                 anchors.fill: parent
                                 anchors.leftMargin: 16 + win.sidebarButtonInset
                                 anchors.rightMargin: 16
                                 spacing: 10
 
+                                IconButton {
+                                    objectName: "selectionClearButton"
+                                    visible: win.selecting
+                                    glyph: win.glyphClose
+                                    tip: qsTr("Clear Selection")
+                                    onClicked: backend.clearSelection()
+                                }
+
+                                Label {
+                                    objectName: "selectionCountLabel"
+                                    visible: win.selecting
+                                    Layout.fillWidth: true
+                                    horizontalAlignment: Text.AlignLeft
+                                    elide: Text.ElideRight
+                                    text: {
+                                        const _lang = translator.language
+                                        return qsTr("%Ln selected", "", backend.selectedCount)
+                                    }
+                                    color: theme.accent
+                                    font.bold: true
+                                }
+
+                                // A long album title gives way in a narrow window, and any title to typing in a tiny one.
                                 Label {
                                     objectName: "viewHeading"
+                                    visible: !win.selecting && !(win.searchFocused && gridPage.width < 480)
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: Math.min(160, Math.ceil(implicitWidth))
+                                    Layout.maximumWidth: Math.ceil(implicitWidth)
                                     textFormat: Text.PlainText
                                     text: backend.activeView === "album"
                                           ? backend.activeAlbumTitle
@@ -2417,7 +2669,8 @@ ApplicationWindow {
                                     objectName: "photoCountLabel"
                                     // These media types hold no videos; all other views can.
                                     readonly property bool photosOnly: ["live", "portrait", "panoramas", "bursts", "screenshots", "animated"].includes(backend.activeView)
-                                    visible: !win.inPeople && (!win.inSearch || (backend.search.problem === "" && !backend.search.outdated))
+                                    visible: !win.selecting && !barRow.typingInNarrow && !win.inPeople
+                                             && (!win.inSearch || (backend.search.problem === "" && !backend.search.outdated))
                                     text: {
                                         const _lang = translator.language
                                         // More photos scored as matches than are shown: say that these are the best.
@@ -2434,7 +2687,7 @@ ApplicationWindow {
                                 // Never let one library pass for all the photos there are.
                                 Label {
                                     objectName: "viewLibraryLabel"
-                                    visible: win.viewLibrary !== "both"
+                                    visible: !win.selecting && !barRow.typingInNarrow && win.viewLibrary !== "both"
                                     text: win.libraryName(win.viewLibrary)
                                     font.pixelSize: 13
                                     color: theme.colors.muted || theme.foreground
@@ -2443,7 +2696,9 @@ ApplicationWindow {
                                 Button {
                                     id: newPhotosBadge
                                     objectName: "newPhotosBadge"
-                                    visible: backend.newPhotoCount > 0
+                                    visible: backend.newPhotoCount > 0 && !win.selecting && !win.searchInUse
+                                    // Hidden items keep the focus, and with it Return and Space.
+                                    onVisibleChanged: if (!visible && activeFocus) win.focusVisibleContent()
                                     focusPolicy: Qt.TabFocus
                                     Layout.preferredHeight: 22
                                     Layout.preferredWidth: newBadgeLabel.implicitWidth + 14
@@ -2480,198 +2735,217 @@ ApplicationWindow {
                                     }
                                 }
 
-                                Item { id: toolbarSpacer; Layout.fillWidth: true }
+                                Item { visible: !win.selecting && !win.searchInUse; Layout.fillWidth: true }
 
                                 // Wide-layout Apple Photos-style granularity control (Years / Months / Days / All Photos)
                                 Loader {
                                     active: gridPage.wideToolbar && gridPage.showsGranularity
-                                    visible: active
-                                    opacity: gridPage.offersGranularity ? 1 : 0
-                                    enabled: gridPage.offersGranularity
+                                    visible: active && gridPage.offersGranularity
                                     sourceComponent: granularityControlComponent
                                 }
 
-                                Item { Layout.fillWidth: gridPage.wideToolbar && gridPage.showsGranularity }
-
-                                // Selection controls
-                                Label {
-                                    objectName: "selectionCountLabel"
-                                    visible: backend.selectedCount > 0
-                                    text: {
-                                        const _lang = translator.language
-                                        return qsTr("%Ln selected", "", backend.selectedCount)
-                                    }
-                                    color: theme.accent
-                                    font.bold: true
+                                Item {
+                                    visible: gridPage.wideToolbar && gridPage.offersGranularity
+                                    Layout.fillWidth: true
                                 }
 
-                                // The search field (#465). Its place in the bar shrinks with the window,
-                                // down to the icon; in use it grows over what is left of it.
-                                Item {
-                                    id: searchSlot
-                                    objectName: "searchSlot"
+                                // The search field (#465). At rest its place in the bar shrinks with the window,
+                                // down to the icon; in use it takes all the room between the title and the buttons.
+                                Rectangle {
+                                    id: searchBox
+                                    objectName: "searchBox"
+                                    readonly property bool compact: width < 90
+                                    visible: !win.selecting
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 34
-                                    Layout.preferredWidth: 260
-                                    Layout.maximumWidth: 260
+                                    Layout.preferredWidth: 240
+                                    Layout.maximumWidth: win.searchInUse ? Number.POSITIVE_INFINITY : 240
                                     Layout.preferredHeight: 34
-                                    z: 1
+                                    radius: Math.min(6, theme.radius)
+                                    color: theme.background
+                                    border.width: 1
+                                    border.color: win.searchFocused || (win.inSearch && searchBox.compact) ? theme.accent
+                                                  : searchArea.containsMouse ? (theme.colors.muted || theme.foreground)
+                                                                             : theme.colors.selection
+                                    clip: true
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("Search photos")
+                                    // The field speaks for itself where there is room for it.
+                                    Accessible.ignored: Boolean(win.searchField) && searchFieldLoader.visible
+                                    Accessible.onPressAction: win.focusSearch()
 
-                                    // Room up to the heading; more than that only to type in.
-                                    readonly property real room: LayoutMirroring.enabled
-                                        ? toolbarSpacer.x + toolbarSpacer.width - x : x + width - toolbarSpacer.x
-                                    readonly property bool compact: searchBox.width < 90
+                                    MouseArea {
+                                        id: searchArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.IBeamCursor
+                                        onClicked: win.focusSearch()
+                                        Accessible.ignored: true
+                                    }
 
-                                    Rectangle {
-                                        id: searchBox
-                                        objectName: "searchBox"
+                                    // A magnifying glass; it breathes while a search runs.
+                                    Item {
+                                        id: searchIcon
+                                        objectName: "searchIcon"
+                                        readonly property bool running: backend.peopleOpening || Boolean(win.searchField && win.searchField.search.running)
+                                        readonly property color tint: running ? theme.accent : (theme.colors.muted || theme.foreground)
+                                        width: 14
+                                        height: 14
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 10
+
+                                        Rectangle {
+                                            width: 10
+                                            height: 10
+                                            radius: 5
+                                            color: "transparent"
+                                            border.width: 1.5
+                                            border.color: searchIcon.tint
+                                        }
+                                        Rectangle {
+                                            x: 7.5
+                                            y: 10
+                                            width: 6
+                                            height: 1.5
+                                            radius: 0.75
+                                            rotation: 45
+                                            color: searchIcon.tint
+                                        }
+                                        SequentialAnimation on opacity {
+                                            running: searchIcon.running
+                                            loops: Animation.Infinite
+                                            onStopped: searchIcon.opacity = 1
+                                            NumberAnimation { to: 0.3; duration: 500; easing.type: Easing.InOutQuad }
+                                            NumberAnimation { to: 1; duration: 500; easing.type: Easing.InOutQuad }
+                                        }
+                                    }
+
+                                    Label {
+                                        objectName: "searchHint"
+                                        visible: !searchFieldLoader.active && !searchBox.compact
+                                        anchors.left: searchIcon.right
+                                        anchors.leftMargin: 8
                                         anchors.right: parent.right
-                                        height: parent.height
-                                        width: win.searchFocused
-                                               ? Math.max(searchSlot.width, Math.min(460, Math.max(searchSlot.room, 260)))
-                                               : win.inSearch && !(gridPage.wideToolbar && gridPage.offersGranularity)
-                                                 ? Math.max(searchSlot.width, Math.min(460, searchSlot.room)) : searchSlot.width
-                                        radius: Math.min(6, theme.radius)
-                                        color: theme.background
-                                        border.width: 1
-                                        border.color: win.searchFocused || (win.inSearch && searchSlot.compact) ? theme.accent
-                                                      : searchArea.containsMouse ? (theme.colors.muted || theme.foreground)
-                                                                                 : theme.colors.selection
-                                        clip: true
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: qsTr("Search photos")
-                                        // The field speaks for itself where there is room for it.
-                                        Accessible.ignored: Boolean(win.searchField) && searchFieldLoader.visible
-                                        Accessible.onPressAction: win.focusSearch()
+                                        anchors.rightMargin: 8
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: win.searchPlaceholder
+                                        font.pixelSize: 13
+                                        color: theme.colors.muted || theme.foreground
+                                        elide: Text.ElideRight
+                                        Accessible.ignored: true
+                                    }
 
-                                        MouseArea {
-                                            id: searchArea
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.IBeamCursor
-                                            onClicked: win.focusSearch()
-                                            Accessible.ignored: true
-                                        }
-
-                                        // A magnifying glass; it breathes while a search runs.
-                                        Item {
-                                            id: searchIcon
-                                            objectName: "searchIcon"
-                                            readonly property bool running: backend.peopleOpening || Boolean(win.searchField && win.searchField.search.running)
-                                            readonly property color tint: running ? theme.accent : (theme.colors.muted || theme.foreground)
-                                            width: 14
-                                            height: 14
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            anchors.left: parent.left
-                                            anchors.leftMargin: 10
-
-                                            Rectangle {
-                                                width: 10
-                                                height: 10
-                                                radius: 5
-                                                color: "transparent"
-                                                border.width: 1.5
-                                                border.color: searchIcon.tint
-                                            }
-                                            Rectangle {
-                                                x: 7.5
-                                                y: 10
-                                                width: 6
-                                                height: 1.5
-                                                radius: 0.75
-                                                rotation: 45
-                                                color: searchIcon.tint
-                                            }
-                                            SequentialAnimation on opacity {
-                                                running: searchIcon.running
-                                                loops: Animation.Infinite
-                                                onStopped: searchIcon.opacity = 1
-                                                NumberAnimation { to: 0.3; duration: 500; easing.type: Easing.InOutQuad }
-                                                NumberAnimation { to: 1; duration: 500; easing.type: Easing.InOutQuad }
-                                            }
-                                        }
-
-                                        Label {
-                                            objectName: "searchHint"
-                                            visible: !searchFieldLoader.active && !searchSlot.compact
-                                            anchors.left: searchIcon.right
-                                            anchors.leftMargin: 8
-                                            anchors.right: parent.right
-                                            anchors.rightMargin: 8
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: win.searchPlaceholder
-                                            font.pixelSize: 13
-                                            color: theme.colors.muted || theme.foreground
-                                            elide: Text.ElideRight
-                                            Accessible.ignored: true
-                                        }
-
-                                        Loader {
-                                            id: searchFieldLoader
-                                            objectName: "searchFieldLoader"
-                                            property bool used: false
-                                            active: used || win.inSearch || win.inPeople
-                                            visible: !searchSlot.compact || win.searchFocused
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 32
-                                            anchors.rightMargin: 8
-                                            sourceComponent: PhotoSearchField {
-                                                backendRef: backend
-                                                themeObj: theme
-                                                languageKey: translator.language
-                                                placeholder: win.searchPlaceholder
-                                                // The photos take the keyboard, unless there are none or
-                                                // the user is typing the next search already.
-                                                onDeparted: Qt.callLater(win.takeKeyboardFromSearch)
-                                                onAnswered: {
-                                                    if (backend.totalCount > 0 && activeFocus && !edited)
-                                                        win.focusVisibleContent()
-                                                    const state = searchStateLoader.item as SearchState
-                                                    searchBox.Accessible.announce(state ? state.heading : photoCountLabel.text,
-                                                                                  Accessible.Polite)
-                                                }
+                                    Loader {
+                                        id: searchFieldLoader
+                                        objectName: "searchFieldLoader"
+                                        property bool used: false
+                                        active: used || win.inSearch || win.inPeople
+                                        visible: !searchBox.compact || win.searchFocused
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 32
+                                        anchors.rightMargin: 8
+                                        sourceComponent: PhotoSearchField {
+                                            backendRef: backend
+                                            themeObj: theme
+                                            languageKey: translator.language
+                                            placeholder: win.searchPlaceholder
+                                            // The photos take the keyboard, unless there are none or
+                                            // the user is typing the next search already.
+                                            onDeparted: Qt.callLater(win.takeKeyboardFromSearch)
+                                            onAnswered: {
+                                                if (backend.totalCount > 0 && activeFocus && !edited)
+                                                    win.focusVisibleContent()
+                                                const state = searchStateLoader.item as SearchState
+                                                searchBox.Accessible.announce(state ? state.heading : photoCountLabel.text,
+                                                                              Accessible.Polite)
                                             }
                                         }
                                     }
                                 }
 
-                                SecondaryButton {
-                                    objectName: "gridInfoButton"
-                                    visible: backend.totalCount > 0 || win.inSearch || win.inPeople
-                                    enabled: backend.totalCount > 0
-                                    opacity: enabled ? 1 : 0.5
-                                    text: qsTr("Info")
-                                    checked: backend.info.open
-                                    Accessible.name: qsTr("Photo info")
-                                    onClicked: backend.info.toggle()
+                                // What to do with the selection, in the viewer's order.
+                                IconButton {
+                                    id: selectionFavoriteButton
+                                    objectName: "selectionFavoriteButton"
+                                    readonly property var target: backend.favoriteTarget
+                                    visible: win.selecting && Boolean(target.available)
+                                    enabled: Boolean(target.enabled)
+                                    opacity: target.count > 0 ? 1 : 0.5 // no blink while a change is on its way to iCloud
+                                    tintChecked: false // the filled heart says it
+                                    checked: Boolean(target.isFavorite)
+                                    contentItem: Item {
+                                        HeartIcon {
+                                            anchors.centerIn: parent
+                                            filled: selectionFavoriteButton.checked
+                                        }
+                                    }
+                                    tip: win.selectionFavoriteText(target)
+                                    Accessible.checkable: true
+                                    Accessible.checked: checked
+                                    ToolTip.text: tip + " (F)"
+                                    ToolTip.visible: selectionFavoriteHover.hovered
+                                    HoverHandler { id: selectionFavoriteHover }
+                                    onClicked: backend.toggleFavorite()
                                 }
 
-                                SecondaryButton {
-                                    id: exportBtn
+                                IconButton {
+                                    objectName: "selectionCopyButton"
+                                    visible: win.selecting
+                                    glyph: win.glyphCopy
+                                    tip: {
+                                        const _lang = translator.language
+                                        return qsTr("Copy %Ln photos", "", backend.selectedCount)
+                                    }
+                                    ToolTip.text: tip + " (Ctrl+C)"
+                                    onClicked: backend.copyAssetToClipboard(-1)
+                                }
+
+                                IconButton {
                                     objectName: "exportButton"
-                                    visible: backend.totalCount > 0 || win.inSearch || win.inPeople
+                                    visible: win.selecting
                                     enabled: backend.totalCount > 0
-                                    opacity: enabled ? 1 : 0.5
-                                    text: backend.selectedCount > 1 ? qsTr("Export Selected") : qsTr("Export")
+                                    glyph: win.glyphExport
+                                    tip: {
+                                        const _lang = translator.language
+                                        return qsTr("Export %Ln Originals…", "", backend.selectedCount)
+                                    }
+                                    ToolTip.text: tip + " (Ctrl+S)"
                                     onClicked: backend.exportCurrentOrSelected()
                                 }
 
-                                SecondaryButton {
-                                    objectName: "importButton"
-                                    visible: backend.canUpload
-                                    text: qsTr("Import…")
-                                    Accessible.description: qsTr("Add photos and videos from this computer to iCloud")
-                                    ToolTip.visible: hovered
-                                    ToolTip.delay: 400
-                                    ToolTip.text: qsTr("Add photos and videos to iCloud (Ctrl+Shift+I)")
-                                    onClicked: backend.uploads.importFiles(win.uploadAlbum())
+                                IconButton {
+                                    objectName: "selectionDeleteButton"
+                                    readonly property var target: backend.deleteTarget
+                                    visible: win.selecting && Boolean(target.available)
+                                    enabled: Boolean(target.enabled)
+                                    opacity: target.count > 0 ? 1 : 0.5 // no blink while a change is on its way to iCloud
+                                    glyph: win.glyphTrash
+                                    tip: win.selectionDeleteText(target)
+                                    ToolTip.text: tip + " (Del)"
+                                    ToolTip.visible: selectionDeleteHover.hovered
+                                    HoverHandler { id: selectionDeleteHover }
+                                    onClicked: win.promptDeleteCurrent()
                                 }
 
-                                SecondaryButton {
-                                    objectName: "refreshButton"
-                                    visible: !backend.demoMode
-                                    text: qsTr("Refresh")
-                                    onClicked: backend.refreshNow()
+                                IconButton {
+                                    objectName: "gridInfoButton"
+                                    visible: backend.totalCount > 0 || win.inSearch || win.inPeople
+                                    enabled: backend.totalCount > 0
+                                    glyph: win.glyphInfo
+                                    tip: backend.info.open ? qsTr("Hide Info") : qsTr("Get Info")
+                                    checked: backend.info.open
+                                    onClicked: backend.info.toggle()
+                                }
+
+                                IconButton {
+                                    objectName: "importButton"
+                                    visible: backend.canUpload && !win.selecting
+                                    glyph: win.glyphPlus
+                                    tip: qsTr("Add photos and videos to iCloud (Ctrl+Shift+I)")
+                                    Accessible.name: qsTr("Import…")
+                                    Accessible.description: qsTr("Add photos and videos from this computer to iCloud")
+                                    onClicked: backend.uploads.importFiles(win.uploadAlbum())
                                 }
                             }
 
@@ -2707,9 +2981,7 @@ ApplicationWindow {
                             Loader {
                                 anchors.centerIn: parent
                                 active: !gridPage.wideToolbar && gridPage.showsGranularity
-                                visible: active
-                                opacity: gridPage.offersGranularity ? 1 : 0
-                                enabled: gridPage.offersGranularity
+                                visible: active && gridPage.offersGranularity
                                 sourceComponent: granularityControlComponent
                             }
                         }
@@ -2959,6 +3231,59 @@ ApplicationWindow {
                                 const _lang = translator.language
                                 return qsTr("LIVE")
                             }
+                            // What the resting pointer is over: a day's heading row, or a tile. Kept here,
+                            // not in the tiles, so hovering costs them nothing while they scroll by.
+                            property Item hoverHeading: null
+                            property Item hoverTile: null
+                            // The photo a plain click just took in or out of the selection: a
+                            // double-click, whose first click that was, puts it back.
+                            property string clickToggledKey: ""
+                            readonly property bool takesHover: !isCompressedView && !backend.viewerOpen && !zoomBusy
+                                && !gridList.moving && !gridWheelHandler.easing && !gridWheelHandler.coasting
+                            onTakesHoverChanged: updateHover()
+
+                            function clearHover() {
+                                hoverHeading = null
+                                hoverTile = null
+                            }
+                            function updateHover() {
+                                if (!takesHover || !gridHover.hovered) {
+                                    clearHover()
+                                    return
+                                }
+                                const pos = gridViewportClip.mapToItem(gridList.contentItem, gridHover.point.position)
+                                const index = gridList.indexAt(pos.x, pos.y)
+                                const row = index >= 0 ? gridList.itemAtIndex(index) : null
+                                const strip = row ? row.childAt(pos.x - row.x, pos.y - row.y) : null
+                                const heading = row !== null && backend.rowModel.assetIndexAt(index, 0) < 0
+                                hoverHeading = heading ? row : null
+                                hoverTile = strip && !heading ? strip.childAt(pos.x - row.x - strip.x, pos.y - row.y - strip.y) : null
+                            }
+                            function toggleTile(flatIndex) {
+                                backend.toggleSelected(flatIndex)
+                                backend.setFocusedIndex(flatIndex)
+                                updateActiveMonthFromFocus()
+                            }
+
+                            // Other photos under a pointer that hasn't moved.
+                            Connections {
+                                target: backend.rowModel
+                                function onAssetsChanged() { gridArea.clearHover() }
+                                function onColumnsChanged() { gridArea.clearHover() }
+                            }
+                            // Its row moved under a pointer that hasn't, as a view still laying its rows
+                            // out can do: what is there now.
+                            Connections {
+                                target: gridArea.hoverTile && gridArea.hoverTile.parent ? gridArea.hoverTile.parent.parent : gridArea.hoverHeading
+                                function onYChanged() { gridArea.updateHover() }
+                            }
+                            // Or the tile moved along its row: a right-to-left row that gets fewer
+                            // photos puts the ones it keeps elsewhere, a frame after it has them.
+                            Connections {
+                                target: gridArea.hoverTile
+                                function onXChanged() { gridArea.updateHover() }
+                            }
+
                             // True while a column change hands the live tiles their new photos.
                             property bool reassigningTiles: false
                             property real wheelAngleAccum: 0
@@ -3860,6 +4185,75 @@ ApplicationWindow {
                                 anchors.right: scrubberRail.visible ? scrubberRail.left : parent.right
                                 clip: true
 
+                            HoverHandler {
+                                id: gridHover
+                                onHoveredChanged: gridArea.updateHover()
+                                onPointChanged: gridArea.updateHover()
+                            }
+
+                            // The hovered tile's tick: one for the whole grid, moved into that tile. It
+                            // also takes the clicks on a selected tile's filled tick, which it covers.
+                            Loader {
+                                parent: gridArea.hoverTile
+                                x: parent && !win.rightToLeft ? parent.width - width : 0
+                                readonly property var tile: gridArea.hoverTile
+                                active: Boolean(tile && tile.flatIdx >= 0 && tile.uploadId === "")
+                                        && gridArea.chromeTier >= 1
+                                sourceComponent: MouseArea {
+                                    id: selectTick
+                                    objectName: "tileSelectTick"
+                                    readonly property var tile: gridArea.hoverTile
+                                    readonly property bool tileSelected: Boolean(tile && tile.isTileSelected)
+                                    width: gridArea.chromeTier === 2 ? 32 : 26
+                                    height: width
+                                    acceptedButtons: Qt.LeftButton
+                                    Accessible.role: Accessible.CheckBox
+                                    Accessible.name: qsTr("Select")
+                                    Accessible.checkable: true
+                                    Accessible.checked: tileSelected
+                                    Accessible.onPressAction: activate()
+                                    Accessible.onToggleAction: activate()
+                                    function activate() {
+                                        if (tile && tile.flatIdx >= 0)
+                                            gridArea.toggleTile(tile.flatIdx)
+                                    }
+                                    onPressed: function(mouse) {
+                                        // Shift+click and Ctrl+click mean the same here as on the tile.
+                                        if (mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier)) {
+                                            mouse.accepted = false
+                                            return
+                                        }
+                                        gridArea.forceActiveFocus(Qt.MouseFocusReason)
+                                    }
+                                    onClicked: {
+                                        gridArea.clickToggledKey = ""
+                                        activate()
+                                    }
+
+                                    Rectangle {
+                                        objectName: "tileHoverTick"
+                                        visible: !selectTick.tileSelected
+                                        readonly property int inset: gridArea.chromeTier === 2 ? 6 : 4
+                                        x: win.rightToLeft ? inset : parent.width - width - inset
+                                        y: inset
+                                        width: gridArea.chromeTier === 2 ? 20 : 16
+                                        height: width
+                                        radius: width / 2
+                                        color: "#66000000"
+                                        border.width: 1
+                                        border.color: "#FFFFFF"
+                                        Label {
+                                            anchors.centerIn: parent
+                                            text: "✓"
+                                            font.pixelSize: gridArea.chromeTier === 2 ? 12 : 10
+                                            font.bold: true
+                                            color: "#FFFFFF"
+                                            Accessible.ignored: true
+                                        }
+                                    }
+                                }
+                            }
+
                             ListView {
                                 id: gridList
                                 objectName: "gridList"
@@ -3886,6 +4280,7 @@ ApplicationWindow {
                                     origin.y: gridArea.visualOriginY - gridViewportClip.y - gridList.y
                                 }
                                 onContentYChanged: {
+                                    gridArea.clearHover()
                                     gridArea.updateActiveMonth()
                                     // Throttle, not debounce: a wheel ease moves the view every
                                     // frame, and the rows passing by need priority before it stops.
@@ -3916,6 +4311,7 @@ ApplicationWindow {
                                 delegate: Item {
                                     id: rowDelegate
                                     required property bool isHeader
+                                    required property int localDay
                                     required property string headerLabel
                                     required property int headerCount
                                     required property int rowTileCount
@@ -3955,6 +4351,17 @@ ApplicationWindow {
                                             color: theme.colors.muted || theme.foreground
                                         }
                                         Item { Layout.fillWidth: true }
+                                        DayToggle {
+                                            localDay: rowDelegate.localDay
+                                            daySelected: {
+                                                const _rev = backend.selectionRevision
+                                                return rowDelegate.isHeader && backend.selectedCount > 0
+                                                    && rowDelegate.headerCount > 0 && backend.isDaySelected(localDay)
+                                            }
+                                            active: rowDelegate.isHeader && localDay > 0
+                                                && (daySelected || gridArea.hoverHeading === rowDelegate || backend.accessibilityActive)
+                                            sourceComponent: dayToggleButton
+                                        }
                                     }
 
                                     // Fixed-slot N-tile thumbnail row (preserves delegate subtrees across ListView recycling)
@@ -4124,21 +4531,25 @@ ApplicationWindow {
                                                     sourceComponent: tileCheckmark
                                                 }
 
-                                                // Two bundled font glyphs share the text renderer and its glyph cache.
-                                                // At compact/dense tile sizes, hide text (and generic photo glyph in dense
-                                                // mosaic) so badges never clip or collide with the corner heart.
+                                                // What kind of media it is; a plain photo says nothing. The items stay with the tile,
+                                                // hidden and empty on a plain photo: made on demand, they were created anew for every
+                                                // video and Live Photo a recycled tile came to show.
                                                 Rectangle {
+                                                    id: mediaOverlay
                                                     objectName: "tileMediaOverlay"
-                                                    visible: tile.flatIdx >= 0
-                                                             && (gridArea.chromeTier >= 1 || tile.isVideo || tile.isLivePhoto)
+                                                    readonly property bool isVideo: tile.isVideo
+                                                    readonly property bool isLive: tile.isLivePhoto
+                                                    readonly property int hPad: gridArea.chromeTier === 2 ? 5 : 3
+                                                    visible: isVideo || isLive
                                                     anchors.bottom: parent.bottom
                                                     anchors.left: parent.left
                                                     anchors.margins: gridArea.chromeTier === 2 ? 5 : (gridArea.chromeTier === 1 ? 4 : 3)
                                                     radius: Math.min(gridArea.tileRadius, theme.radius)
                                                     color: "#B3000000"
-                                                    readonly property int hPad: gridArea.chromeTier === 2 ? 5 : 3
                                                     width: mediaGlyph.width + hPad * 2 + (kindLbl.visible ? kindLbl.implicitWidth + 4 : 0)
                                                     height: gridArea.chromeTier === 2 ? 18 : (gridArea.chromeTier === 1 ? 16 : 14)
+                                                    // At compact/dense tile sizes it hides text so it never clips or collides with
+                                                    // the corner heart.
                                                     Text {
                                                         id: mediaGlyph
                                                         objectName: "tileMediaGlyph"
@@ -4147,7 +4558,7 @@ ApplicationWindow {
                                                         anchors.verticalCenter: parent.verticalCenter
                                                         width: gridArea.chromeTier === 2 ? 14 : (gridArea.chromeTier === 1 ? 12 : 10)
                                                         height: width
-                                                        text: tile.isVideo ? "\ue001" : "\ue000"
+                                                        text: mediaOverlay.isVideo ? "\ue001" : mediaOverlay.isLive ? "\ue000" : ""
                                                         font.family: mediaGlyphFont.name
                                                         font.pixelSize: width
                                                         color: "#FFFFFF"
@@ -4158,15 +4569,12 @@ ApplicationWindow {
                                                     Text {
                                                         id: kindLbl
                                                         objectName: "tileKindBadge"
-                                                        // Compact tiles keep LIVE: a Live Photo has no glyph of its
-                                                        // own (videos do), so it is the only thing telling it apart.
-                                                        // Empty when not shown: every tile re-evaluates this on a
-                                                        // column change, and hidden text is still laid out.
-                                                        readonly property bool shown: gridArea.chromeTier === 2
-                                                            || (gridArea.chromeTier === 1 && tile.isLivePhoto && !tile.isVideo)
-                                                        readonly property string badgeText: !shown ? ""
-                                                            : tile.isVideo ? tile.durationText
-                                                            : tile.isLivePhoto ? gridArea.liveBadgeText : ""
+                                                        // Compact tiles keep LIVE: the glyph alone only says "photo". Empty when not
+                                                        // shown: every tile re-evaluates this on a column change, and hidden text is
+                                                        // still laid out.
+                                                        readonly property string badgeText: mediaOverlay.isVideo
+                                                            ? (gridArea.chromeTier === 2 ? tile.durationText : "")
+                                                            : mediaOverlay.isLive && gridArea.chromeTier >= 1 ? gridArea.liveBadgeText : ""
                                                         visible: text.length > 0
                                                         anchors.left: mediaGlyph.right
                                                         anchors.leftMargin: 4
@@ -4231,24 +4639,27 @@ ApplicationWindow {
                                                     onClicked: function(mouse) {
                                                         if (mouse.button !== Qt.LeftButton || tile.flatIdx < 0)
                                                             return
+                                                        gridArea.clickToggledKey = ""
                                                         if (mouse.modifiers & Qt.ShiftModifier) {
                                                             backend.selectRangeTo(tile.flatIdx)
-                                                            backend.setFocusedIndex(tile.flatIdx)
                                                         } else if (mouse.modifiers & Qt.ControlModifier) {
                                                             backend.toggleSelected(tile.flatIdx)
-                                                            backend.setFocusedIndex(tile.flatIdx)
-                                                        } else {
-                                                            if (backend.selectedCount > 0)
-                                                                backend.clearSelection()
-                                                            backend.setFocusedIndex(tile.flatIdx)
+                                                        } else if (backend.selectedCount > 0) {
+                                                            backend.toggleSelected(tile.flatIdx)
+                                                            gridArea.clickToggledKey = tile.compositeKey
                                                         }
+                                                        backend.setFocusedIndex(tile.flatIdx)
                                                         // Clicking an already-focused tile after scrolling
                                                         // emits no focusChanged, but still selects its date.
                                                         gridArea.updateActiveMonthFromFocus()
                                                     }
                                                     onDoubleClicked: function(mouse) {
-                                                        if (mouse.button === Qt.LeftButton && tile.flatIdx >= 0)
-                                                            backend.openViewer(tile.flatIdx)
+                                                        if (mouse.button !== Qt.LeftButton || tile.flatIdx < 0)
+                                                            return
+                                                        if (gridArea.clickToggledKey === tile.compositeKey)
+                                                            backend.toggleSelected(tile.flatIdx)
+                                                        gridArea.clickToggledKey = ""
+                                                        backend.openViewer(tile.flatIdx)
                                                     }
                                                 }
                                             }
@@ -4717,6 +5128,7 @@ ApplicationWindow {
                                 spacing: 10
 
                                 SecondaryButton {
+                                    id: viewerBack
                                     objectName: "viewerBackButton"
                                     text: win.backText(backend.backTarget)
                                     // Elides once the title has no room left to give, so a narrow
@@ -4726,6 +5138,24 @@ ApplicationWindow {
                                     Layout.maximumWidth: Math.min(240, Math.ceil(implicitWidth))
                                     Accessible.name: text
                                     onClicked: win.leaveViewer()
+                                    contentItem: RowLayout {
+                                        spacing: 6
+                                        Text {
+                                            text: win.rightToLeft ? win.glyphChevronRight : win.glyphChevronLeft
+                                            font.family: mediaGlyphFont.name
+                                            font.pixelSize: 12
+                                            color: theme.foreground
+                                            Accessible.ignored: true
+                                        }
+                                        Label {
+                                            objectName: "viewerBackLabel"
+                                            Layout.fillWidth: true
+                                            textFormat: Text.PlainText
+                                            text: viewerBack.text
+                                            font: viewerBack.font
+                                            elide: Text.ElideRight
+                                        }
+                                    }
                                 }
 
                                 // When and where, for everyone; the rest is behind Info (I).
@@ -4757,47 +5187,67 @@ ApplicationWindow {
                                     }
                                 }
 
-                                SecondaryButton {
-                                    id: viewerFavoriteButton
-                                    objectName: "viewerFavoriteButton"
-                                    visible: backend.favoriteTarget.available
-                                    enabled: backend.favoriteTarget.enabled
-                                    implicitWidth: 42
-                                    contentItem: Item {
-                                        HeartIcon {
-                                            anchors.centerIn: parent
-                                            filled: viewerFavoriteButton.checked
+                                // What to do with the photo, as icons (Q48); More holds the rest.
+                                RowLayout {
+                                    spacing: 4
+
+                                    IconButton {
+                                        id: viewerFavoriteButton
+                                        objectName: "viewerFavoriteButton"
+                                        visible: backend.favoriteTarget.available
+                                        enabled: backend.favoriteTarget.enabled
+                                        opacity: 1 // no blink while a change is on its way to iCloud
+                                        tintChecked: false // the filled heart says it
+                                        contentItem: Item {
+                                            HeartIcon {
+                                                anchors.centerIn: parent
+                                                filled: viewerFavoriteButton.checked
+                                            }
                                         }
+                                        checked: !!backend.viewerAsset.isFavorite
+                                        focusPolicy: Qt.StrongFocus
+                                        tip: checked ? qsTr("Remove from favorites") : qsTr("Add to favorites")
+                                        Accessible.checkable: true
+                                        Accessible.checked: checked
+                                        ToolTip.text: tip + " (F)"
+                                        onClicked: backend.toggleFavorite()
                                     }
-                                    checked: !!backend.viewerAsset.isFavorite
-                                    focusPolicy: Qt.StrongFocus
-                                    Accessible.name: checked ? qsTr("Remove from favorites") : qsTr("Add to favorites")
-                                    Accessible.checkable: true
-                                    Accessible.checked: checked
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: Accessible.name + " (F)"
-                                    onClicked: backend.toggleFavorite()
-                                }
 
-                                SecondaryButton {
-                                    objectName: "viewerCopyButton"
-                                    text: qsTr("Copy")
-                                    onClicked: backend.copyAssetToClipboard(-1)
-                                }
+                                    IconButton {
+                                        objectName: "viewerCopyButton"
+                                        glyph: win.glyphCopy
+                                        tip: qsTr("Copy")
+                                        ToolTip.text: tip + " (Ctrl+C)"
+                                        onClicked: backend.copyAssetToClipboard(-1)
+                                    }
 
-                                PrimaryButton {
-                                    id: viewerExportBtn
-                                    objectName: "viewerExportButton"
-                                    text: qsTr("Export Original")
-                                    onClicked: backend.exportCurrentOrSelected()
-                                }
+                                    IconButton {
+                                        objectName: "viewerExportButton"
+                                        glyph: win.glyphExport
+                                        tip: qsTr("Export Original…")
+                                        ToolTip.text: tip + " (Ctrl+S)"
+                                        onClicked: backend.exportCurrentOrSelected()
+                                    }
 
-                                SecondaryButton {
-                                    objectName: "viewerInfoButton"
-                                    text: qsTr("Info")
-                                    checked: backend.info.open
-                                    Accessible.name: qsTr("Photo info")
-                                    onClicked: backend.info.toggle()
+                                    IconButton {
+                                        objectName: "viewerInfoButton"
+                                        glyph: win.glyphInfo
+                                        tip: backend.info.open ? qsTr("Hide Info") : qsTr("Get Info")
+                                        ToolTip.text: tip + " (I)"
+                                        checked: backend.info.open
+                                        onClicked: backend.info.toggle()
+                                    }
+
+                                    IconButton {
+                                        id: viewerMoreButton
+                                        objectName: "viewerMoreButton"
+                                        glyph: win.glyphMore
+                                        tip: qsTr("More")
+                                        checked: photoContextMenu.opened && photoContextMenu.opener === viewerMoreButton
+                                        Accessible.expandable: true
+                                        Accessible.expanded: checked
+                                        onClicked: win.toggleViewerMoreMenu(viewerMoreButton)
+                                    }
                                 }
                             }
                         }
@@ -6230,7 +6680,7 @@ ApplicationWindow {
         }
     }
 
-    // Confirm moving one iCloud photo or video to Recently Deleted (F2.4).
+    // Confirm moving one iCloud photo or video, or a selection, to Recently Deleted (F2.4, Q41).
     Dialog {
         id: deleteDialog
         objectName: "deleteDialog"
@@ -6240,15 +6690,16 @@ ApplicationWindow {
         closePolicy: Popup.CloseOnEscape
         enter: null
         exit: null
-        title: targetIsVideo ? qsTr("Delete Video") : qsTr("Delete Photo")
+        title: several ? qsTr("Delete %Ln photos", "", targetIds.length)
+                       : targetIsVideo ? qsTr("Delete Video") : qsTr("Delete Photo")
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.selection
             radius: theme.radius
         }
-        property string targetSourceId: ""
-        property string targetAssetId: ""
+        property var targetIds: []
+        readonly property bool several: targetIds.length > 1
         property string targetFilename: ""
         property bool targetIsVideo: false
 
@@ -6263,7 +6714,7 @@ ApplicationWindow {
         property bool everOpened: false
         onAboutToShow: everOpened = true
         onOpened: win.deleteSheet.focusDefault()
-        onAccepted: backend.deleteAsset(targetSourceId, targetAssetId)
+        onAccepted: backend.deleteAssets(targetIds)
 
         contentItem: Loader {
             id: deleteSheetLoader
@@ -6275,6 +6726,7 @@ ApplicationWindow {
                 sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
                 sheet.filename = Qt.binding(() => deleteDialog.targetFilename)
                 sheet.isVideo = Qt.binding(() => deleteDialog.targetIsVideo)
+                sheet.count = Qt.binding(() => deleteDialog.targetIds.length)
                 sheet.confirmed.connect(deleteDialog.accept)
                 sheet.cancelled.connect(deleteDialog.reject)
             }
@@ -6606,124 +7058,52 @@ ApplicationWindow {
         }
     }
 
-    // Keyboard Shortcuts Overlay (?)
+    // Keyboard Shortcuts (?): its content loads on first open.
     Popup {
         id: help
         onClosed: win.restoreApplicationMenuFocus()
         objectName: "help"
-        anchors.centerIn: Overlay.overlay
+        parent: Overlay.overlay
         modal: true
         focus: true
         padding: 24
+        topPadding: 20
+        bottomPadding: 20
+        property bool everOpened: false
+        readonly property real maxHeight: win.height - 32
+        width: Math.min(1232, win.width - 48)
+        height: Math.min(implicitHeight, maxHeight)
+        x: Math.round((win.width - width) / 2)
+        // Centered as it is unfiltered: a filter shortens it from the bottom. (Taller than that
+        // only once the window has been made narrower under a filter: centered as it is, then.)
+        y: Math.round((win.height - Math.max(height, Math.min(maxHeight, (win.shortcutsPanel ? win.shortcutsPanel.fullHeight : 0)
+                                                                         + topPadding + bottomPadding))) / 2)
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.selection
             radius: theme.radius
         }
+        onAboutToShow: {
+            everOpened = true // loads the panel
+            win.shortcutsPanel.reset()
+        }
 
-        ColumnLayout {
-            spacing: 8
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-
-            // The window's "?" shortcut doesn't reach past a modal popup.
-            Shortcut { sequence: "?"; enabled: help.visible; onActivated: help.close() }
-
-            Label {
-                text: qsTr("Keyboard Shortcuts")
-                font.pixelSize: 16
-                font.bold: true
-                Layout.bottomMargin: 6
-            }
-
-            Flickable {
-                id: helpScroll
-                objectName: "helpScroll"
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(shortcutListCol.implicitHeight, Math.max(180, win.height - 170))
-                implicitWidth: shortcutListCol.implicitWidth
-                contentWidth: width
-                contentHeight: shortcutListCol.implicitHeight
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-
-                WheelScroller {
-                    id: helpWheelScroller
-                    objectName: "helpWheelScroller"
-                    flickable: helpScroll
-                }
-
-                ColumnLayout {
-                    id: shortcutListCol
-                    width: parent.width
-                    spacing: 8
-
-                    Repeater {
-                        objectName: "shortcutRows"
-                        model: [
-                            { keys: "← → ↑ ↓ / H J K L", action: qsTr("Navigate photos, or pan a zoomed photo") },
-                            { keys: "PgUp / PgDn / Home / End", action: qsTr("Jump by page or to start/end") },
-                            { keys: "g g / G", action: qsTr("Go to the top or the bottom") },
-                            { keys: "[ / ]", action: qsTr("Go to the month above or below") },
-                            { keys: "Enter / Space", action: qsTr("Open, close, or play/pause video") },
-                            { keys: "Shift+Space / Hold", action: qsTr("Play Live Photo") },
-                            { keys: "← → / , .", action: qsTr("Seek video or step frames") },
-                            { keys: "M", action: qsTr("Mute or unmute video") },
-                            { keys: "X / Shift+Click / Ctrl+Click", action: qsTr("Select photos for batch export") },
-                            { keys: "Ctrl+A", action: qsTr("Select every photo in the view") },
-                            { keys: "Ctrl+C", action: qsTr("Copy photo or video to clipboard") },
-                            { keys: "Ctrl+S", action: qsTr("Export original photo(s)") },
-                            { keys: "Ctrl+O", action: qsTr("Open photo or video with another app") },
-                            { keys: "R", action: qsTr("Refresh library") },
-                            { keys: "Shift+R", action: qsTr("Pause or resume library updates") },
-                            { keys: "P", action: qsTr("Open or close Places map") },
-                            { keys: "Alt+← / Alt+→", action: qsTr("Go back or forward (or the mouse side buttons)") },
-                            { keys: "+ / - / 0 / 1", action: qsTr("Zoom gallery tiles, a photo, or the map") },
-                            { keys: "Ctrl+= / Ctrl+- / Ctrl+0", action: qsTr("Zoom gallery tiles in, out, or back to Auto") },
-                            { keys: "Ctrl+wheel / pinch", action: qsTr("Resize gallery tiles; zoom out past the densest into Months and Years") },
-                            { keys: "1 / 2 / 3 / 4", action: qsTr("Switch Years / Months / Days / All Photos") },
-                            { keys: "/ or Ctrl+F", action: qsTr("Search photos, or places in Places") },
-                            { keys: "Ctrl+G", action: qsTr("Go to a date") },
-                            { keys: "T", action: qsTr("Switch timeline style") },
-                            { keys: "Shift+L", action: qsTr("Switch between both libraries, Personal and Shared") },
-                            { keys: "F", action: qsTr("Toggle favorite photo or video (when writes are enabled)") },
-                            { keys: "Del / Backspace", action: qsTr("Delete photo or video (when writes are enabled)") },
-                            { keys: "Ctrl+Shift+I / Ctrl+V", action: qsTr("Add photos to iCloud, or paste them (when writes are enabled)") },
-                            { keys: "Ctrl+Z", action: qsTr("Take back the files just added") },
-                            { keys: "I", action: qsTr("Show or hide photo info; hold to peek") },
-                            { keys: "Menu / Shift+F10", action: qsTr("Open context menu") },
-                            { keys: "S", action: qsTr("Toggle sidebar") },
-                            { keys: "Shift+S", action: qsTr("Slideshow: Esc ends, ← → step, Space pauses") },
-                            { keys: "D", action: qsTr("Diagnostics and cache") },
-                            { keys: "Ctrl+,", action: qsTr("Preferences") },
-                            { keys: "Esc", action: qsTr("Fit photo, close viewer, clear selection, or end the search") },
-                            { keys: "?", action: qsTr("Show or hide the shortcuts") },
-                            { keys: "Q", action: qsTr("Quit") }
-                        ].filter(row => !backend.demoMode || (row.keys !== "R" && row.keys !== "Shift+R"))
-                         .filter(row => backend.hasSharedLibrary || row.keys !== "Shift+L")
-                        delegate: RowLayout {
-                            required property var modelData
-                            spacing: 20
-
-                            Label {
-                                Layout.preferredWidth: 190
-                                text: modelData.keys
-                                color: theme.accent
-                                font.bold: true
-                            }
-                            Label { text: modelData.action }
-                        }
-                    }
-                }
-            }
-
-            Label {
-                Layout.topMargin: 8
-                Layout.alignment: Qt.AlignHCenter
-                text: qsTr("Press Esc to close")
-                font.pixelSize: 12
-                color: theme.colors.muted || theme.foreground
+        contentItem: Loader {
+            id: shortcutsLoader
+            objectName: "shortcutsLoader"
+            focus: true // the panel's filter field takes the keyboard
+            active: help.everOpened
+            source: "qrc:/ShortcutsPanel.qml"
+            onLoaded: {
+                const panel = win.shortcutsPanel
+                panel.backendRef = backend
+                panel.themeObj = Qt.binding(() => theme)
+                panel.languageKey = Qt.binding(() => translator.language)
+                panel.rightToLeft = Qt.binding(() => win.rightToLeft)
+                panel.glyphFamily = mediaGlyphFont.name
+                panel.searchGlyph = win.glyphSearch
+                panel.closeRequested.connect(help.close)
             }
         }
     }
@@ -6825,17 +7205,63 @@ ApplicationWindow {
     }
     Component {
         id: tileFavoriteBadge
-        Rectangle {
+        // Outlined, so it reads on any photo without a disc behind it.
+        Text {
+            objectName: "tileFavoriteBadge"
             readonly property int sz: (parent as TileCornerBadge)?.badgeSize ?? 20
             width: sz
             height: sz
-            radius: sz / 2
-            color: "#B3000000"
-            Label {
-                anchors.centerIn: parent
-                text: "♥"
-                font.pixelSize: Math.max(8, Math.round(parent.sz * 0.55))
-                color: "#FFFFFF"
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            text: "♥"
+            font.pixelSize: Math.round(sz * 0.8)
+            color: "#FFFFFF"
+            style: Text.Outline
+            styleColor: "#B3000000"
+            Accessible.ignored: true
+        }
+    }
+
+    // A day heading's Select Day.
+    component DayToggle: Loader {
+        property int localDay: 0
+        property bool daySelected: false
+    }
+    Component {
+        id: dayToggleButton
+        Button {
+            id: dayBtn
+            objectName: "daySelectButton"
+            readonly property DayToggle day: parent as DayToggle
+            text: {
+                const _lang = translator.language
+                return day && day.daySelected ? qsTr("Deselect Day") : qsTr("Select Day")
+            }
+            implicitHeight: 26
+            topInset: 0
+            bottomInset: 0
+            topPadding: 0
+            bottomPadding: 0
+            leftPadding: 8
+            rightPadding: 8
+            focusPolicy: Qt.NoFocus
+            Accessible.role: Accessible.Button
+            Accessible.name: text
+            onClicked: {
+                gridArea.forceActiveFocus(Qt.MouseFocusReason)
+                backend.toggleDaySelected(day.localDay)
+            }
+            background: Rectangle {
+                radius: Math.min(6, theme.radius)
+                color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, dayBtn.down ? 0.25 : dayBtn.hovered ? 0.14 : 0)
+            }
+            contentItem: Label {
+                text: dayBtn.text
+                font.pixelSize: 12
+                color: theme.accent
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                Accessible.ignored: true
             }
         }
     }
@@ -6885,7 +7311,9 @@ ApplicationWindow {
 
     PhotoContextMenu {
         id: photoContextMenu
-        parent: Overlay.overlay
+        parent: opener || Overlay.overlay
+        closePolicy: Popup.CloseOnEscape
+                     | (opener ? Popup.CloseOnPressOutsideParent : Popup.CloseOnPressOutside)
         themeObj: theme
         rightToLeft: win.rightToLeft
         property string contextKind: ""

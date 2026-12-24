@@ -21,21 +21,38 @@ constexpr int kCancelled = 130; // the worker's own exit code for it
 constexpr int kIdleNice = 19;
 }
 
+QString findScript(const QString &appDir) {
+    const QString baseDir = !appDir.isEmpty() ? appDir : QCoreApplication::applicationDirPath();
+    if (!baseDir.isEmpty()) {
+        const QDir app(baseDir);
+        for (const char *path : {"../share/chitra/index/chitra_index.py",
+                                 "../stage/share/chitra/index/chitra_index.py"}) {
+            const QFileInfo file(app, QLatin1String(path));
+            if (file.isFile())
+                return QDir::cleanPath(file.absoluteFilePath());
+        }
+        // Source checkout: works at any build-tree depth (build/, build/qa-pr/, build/container/qa-pr/, …).
+        QString dir = QDir::cleanPath(app.absolutePath());
+        while (!dir.isEmpty()) {
+            const QFileInfo file(QDir(dir), QStringLiteral("share/index/chitra_index.py"));
+            if (file.isFile())
+                return QDir::cleanPath(file.absoluteFilePath());
+            const QString parent = QFileInfo(dir).path();
+            if (parent == dir)
+                break;
+            dir = parent;
+        }
+    }
+    const QFileInfo installed(QStringLiteral("/usr/share/chitra/index/chitra_index.py"));
+    return installed.isFile() ? installed.absoluteFilePath() : QString();
+}
+
 Command command(const QStringList &arguments, const QString &dataDir, const QString &cacheDir, bool offline) {
     Command out;
     // The whole command, for tests: they have no uv, and use a stand-in for the model.
     QStringList parts = QProcess::splitCommand(qEnvironmentVariable("CHITRA_INDEX_WORKER"));
     if (parts.isEmpty()) {
-        QString script;
-        for (const char *path : {"../share/chitra/index/chitra_index.py", "../stage/share/chitra/index/chitra_index.py",
-                                 "../share/index/chitra_index.py", "../../share/index/chitra_index.py",
-                                 "/usr/share/chitra/index/chitra_index.py"}) {
-            const QFileInfo file(QDir(QCoreApplication::applicationDirPath()), QLatin1String(path));
-            if (file.isFile()) {
-                script = QDir::cleanPath(file.absoluteFilePath());
-                break;
-            }
-        }
+        const QString script = findScript();
         if (script.isEmpty()) {
             out.problem = Command::Problem::NoScript;
             return out;

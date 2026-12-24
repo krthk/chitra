@@ -2,7 +2,7 @@
 """Regenerate the in-tree media glyphs: uv run --with fonttools --no-project tools/build_media_glyphs.py.
 
 fontTools is a developer-only asset generator, not a build/runtime dependency.
-Contours are our own 16-unit icons (tile photo/video, sidebar media types); the shared font uses Qt's already
+Contours are our own 16-unit icons (tile photo/video, sidebar media types, buttons); the shared font uses Qt's already
 loaded text renderer rather than per-tile painters or image-loader threads.
 """
 from pathlib import Path
@@ -135,15 +135,90 @@ def gear():
     return raw.glyph()
 
 
+def control(kind):
+    """Icons for buttons (16-unit grid, y down): round-ended strokes of one weight."""
+    import math
+    raw = TTGlyphPen(None)
+    pen = TransformPen(raw, (64, 0, 0, -64, 0, 1024))
+
+    # Every solid contour runs the same way round, so that overlapping ones join.
+    def polygon(points):
+        pen.moveTo(points[0])
+        for point in points[1:]:
+            pen.lineTo(point)
+        pen.closePath()
+
+    def circle(cx, cy, r, n=32, hole=False):
+        pts = [(cx + r * math.cos(2 * math.pi * i / n), cy + r * math.sin(2 * math.pi * i / n)) for i in range(n)]
+        polygon(pts[::-1] if hole else pts)
+
+    def ring(cx, cy, r, t):
+        circle(cx, cy, r)
+        circle(cx, cy, r - t, hole=True)
+
+    def stroke(*points, w=1.6):
+        for (x0, y0), (x1, y1) in zip(points, points[1:]):
+            length = math.hypot(x1 - x0, y1 - y0)
+            px, py = (y1 - y0) / length * w / 2, -(x1 - x0) / length * w / 2
+            polygon([(x0 + px, y0 + py), (x1 + px, y1 + py), (x1 - px, y1 - py), (x0 - px, y0 - py)])
+        for x, y in points:
+            circle(x, y, w / 2, n=12)
+
+    if kind == 'info':  # the "i" is heavier than the ring: a thin one reads as an eye
+        ring(8, 8, 7.4, 1.4)
+        circle(8, 4.7, 1.3)
+        stroke((8, 7.9), (8, 11.5), w=2.2)
+    elif kind == 'plus':
+        stroke((8, 2.5), (8, 13.5))
+        stroke((2.5, 8), (13.5, 8))
+    elif kind == 'close':
+        stroke((3.5, 3.5), (12.5, 12.5))
+        stroke((12.5, 3.5), (3.5, 12.5))
+    elif kind == 'check':
+        stroke((2.8, 8.6), (6.3, 12.1), (13.2, 4.4), w=2)
+    elif kind == 'chevron-down':
+        stroke((3.5, 5.8), (8, 10.3), (12.5, 5.8))
+    elif kind == 'chevron-right':
+        stroke((5.8, 3.5), (10.3, 8), (5.8, 12.5))
+    elif kind == 'chevron-left':
+        stroke((10.2, 3.5), (5.7, 8), (10.2, 12.5))
+    elif kind == 'copy':  # two overlapping sheets
+        stroke((5.8, 5.8), (14.2, 5.8), (14.2, 14.2), (5.8, 14.2), (5.8, 5.8), w=1.5)
+        stroke((3, 10.2), (1.8, 10.2), (1.8, 1.8), (10.2, 1.8), (10.2, 3), w=1.5)
+    elif kind == 'export':  # an arrow leaving a tray
+        stroke((8, 10.2), (8, 1.8))
+        stroke((4.7, 5.1), (8, 1.8), (11.3, 5.1))
+        stroke((2, 9.5), (2, 14.2), (14, 14.2), (14, 9.5))
+    elif kind == 'more':
+        for x in (2.8, 8, 13.2):
+            circle(x, 8, 1.5)
+    elif kind == 'search':
+        ring(6.8, 6.8, 5.6, 1.6)
+        stroke((10.8, 10.8), (14.2, 14.2))
+    elif kind == 'trash':  # a can with a lid and two ribs
+        stroke((2, 4), (14, 4), w=1.5)
+        stroke((5.6, 4), (5.6, 1.8), (10.4, 1.8), (10.4, 4), w=1.5)
+        stroke((3.4, 4), (4.1, 14.2), (11.9, 14.2), (12.6, 4), w=1.5)
+        stroke((6.6, 6.9), (6.6, 11.4), w=1.3)
+        stroke((9.4, 6.9), (9.4, 11.4), w=1.3)
+    return raw.glyph()
+
+
+CONTROLS = ['info', 'plus', 'close', 'check', 'chevron-down', 'chevron-right', 'chevron-left', 'copy', 'export',
+            'more', 'search', 'trash']
+
+
 fb = FontBuilder(1024, isTTF=True)
-names = ['.notdef', 'photo', 'video'] + SIDEBAR + ['gear']
+names = ['.notdef', 'photo', 'video'] + SIDEBAR + ['gear'] + CONTROLS
 fb.setupGlyphOrder(names)
 # U+E000 photo, U+E001 video, then the sidebar's media types from U+E002 in SIDEBAR order,
-# then U+E00A the Preferences gear.
+# then U+E00A the Preferences gear, then the buttons' icons from U+E00B in CONTROLS order
+# (Main.qml names them: win.glyphInfo and so on).
 fb.setupCharacterMap({0xE000: 'photo', 0xE001: 'video', **{0xE002 + i: k for i, k in enumerate(SIDEBAR)},
-                      0xE00A: 'gear'})
+                      0xE00A: 'gear', **{0xE00B + i: k for i, k in enumerate(CONTROLS)}})
 fb.setupGlyf({'.notdef': TTGlyphPen(None).glyph(), 'photo': icon(), 'video': icon(True),
-              **{k: sidebar_icon(k) for k in SIDEBAR}, 'gear': gear()})
+              **{k: sidebar_icon(k) for k in SIDEBAR}, 'gear': gear(),
+              **{k: control(k) for k in CONTROLS}})
 fb.setupHorizontalMetrics({name: (1024, 0) for name in names})
 fb.setupHorizontalHeader(ascent=1024, descent=0)
 fb.setupNameTable({'familyName': 'Chitra Media', 'styleName': 'Regular',

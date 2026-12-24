@@ -56,18 +56,27 @@ QString findSyncExecutable(const QString &appDir) {
             return info.absoluteFilePath();
     }
 
-    const QStringList candidates = {
-        QDir(appDir).filePath("chitra-sync"),
-        QDir(appDir).filePath("../lib/chitra/sync/.venv/bin/chitra-sync"),
-        QDir(appDir).filePath("../sync/.venv/bin/chitra-sync"),
-        QDir(appDir).filePath("../../sync/.venv/bin/chitra-sync"),
-        QStringLiteral("/usr/lib/chitra/sync/.venv/bin/chitra-sync"),
-    };
-    for (const QString &path : candidates) {
-        const QFileInfo info(path);
-        if (info.isFile() && info.isExecutable())
-            return info.absoluteFilePath();
+    if (!appDir.isEmpty()) {
+        const QDir app(appDir);
+        for (const char *path : {"chitra-sync", "../lib/chitra/sync/.venv/bin/chitra-sync"}) {
+            const QFileInfo info(app, QLatin1String(path));
+            if (info.isFile() && info.isExecutable())
+                return QDir::cleanPath(info.absoluteFilePath());
+        }
+        QString dir = QDir::cleanPath(app.absolutePath());
+        while (!dir.isEmpty()) {
+            const QFileInfo info(QDir(dir), QStringLiteral("sync/.venv/bin/chitra-sync"));
+            if (info.isFile() && info.isExecutable())
+                return QDir::cleanPath(info.absoluteFilePath());
+            const QString parent = QFileInfo(dir).path();
+            if (parent == dir)
+                break;
+            dir = parent;
+        }
     }
+    const QFileInfo installed(QStringLiteral("/usr/lib/chitra/sync/.venv/bin/chitra-sync"));
+    if (installed.isFile() && installed.isExecutable())
+        return installed.absoluteFilePath();
 
     return QStandardPaths::findExecutable("chitra-sync");
 }

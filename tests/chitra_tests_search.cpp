@@ -1227,6 +1227,38 @@ private slots:
         QVERIFY2(lines.startsWith("run --offline --script ") && lines.count('\n') == 1, lines.constData());
     }
 
+    // #556: the build directory may sit deeper than build/qa-<profile> (for example
+    // build/container/qa-<profile>), while an installed prefix must still win over a checkout.
+    void indexWorkerFindsScriptAtAnyBuildDepth() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto touch = [](const QString &path) {
+            if (!QDir().mkpath(QFileInfo(path).path()))
+                return false;
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly);
+        };
+        const QString repoScript = QDir::cleanPath(dir.filePath("repo/share/index/chitra_index.py"));
+        QVERIFY(touch(repoScript));
+        for (const char *rel : {"repo/build", "repo/build/qa-pr", "repo/build/container/qa-pr", "repo/build/a/b/c"}) {
+            const QString buildDir = dir.filePath(rel);
+            QVERIFY(QDir().mkpath(buildDir));
+            QCOMPARE(chitra::indexworker::findScript(buildDir), repoScript);
+        }
+
+        // Installed layout beside the binary takes precedence even inside a checkout.
+        const QString installedScript = QDir::cleanPath(dir.filePath("repo/stage/share/chitra/index/chitra_index.py"));
+        QVERIFY(touch(installedScript));
+        QVERIFY(QDir().mkpath(dir.filePath("repo/stage/bin")));
+        QCOMPARE(chitra::indexworker::findScript(dir.filePath("repo/stage/bin")), installedScript);
+
+        // Isolated directory outside any checkout finds nothing (unless installed system-wide).
+        if (!QFile::exists("/usr/share/chitra/index/chitra_index.py")) {
+            QVERIFY(QDir().mkpath(dir.filePath("isolated/a/b")));
+            QCOMPARE(chitra::indexworker::findScript(dir.filePath("isolated/a/b")), QString());
+        }
+    }
+
     // #467: the sheet says that the log says why. Only a program installed without the script lacks it,
     // so a copy of this one runs this test.
     void indexJobLogsAMissingScript() {

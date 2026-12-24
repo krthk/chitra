@@ -7,6 +7,10 @@
 #include <QImage>
 #include <QSet>
 #include <QString>
+#include <QUrl>
+#include <QVector>
+
+#include <functional>
 
 #include "types.h"
 
@@ -64,6 +68,11 @@ QString uniqueName(const QString &name, QSet<QString> &claimed);
 // (btrfs/xfs, no extra space), else a full copy, which can be slow. dest must not exist; a
 // failed copy leaves nothing there.
 bool placeFile(const QString &src, const QString &dest, QString *error = nullptr);
+
+// Places a copy of every source that is there in dir (made only if there is one), under names of
+// their own, and returns the copies. The first problem goes to error; stop ends it early.
+QList<QUrl> stageFiles(const QVector<Source> &sources, const QString &dir, QString *error,
+                       const std::function<bool()> &stop);
 
 // Removes staged drag batches under root that are older than maxAgeSecs (all of them for 0).
 // Other apps may still be reading a recent batch after the drop, so they stay for a while.
