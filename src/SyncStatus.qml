@@ -66,7 +66,8 @@ Item {
     readonly property string indexHeld: {
         const _lang = translator.language
         switch (backend.autoIndex.state) {
-        case "stopped": return qsTr("Getting search ready was stopped. It goes on the next time you start Chitra.")
+        case "stopped": return backend.autoIndex.downloadsPhotos ? qsTr("Getting search ready was stopped. It goes on the next time you start Chitra.")
+                                                                  : qsTr("Getting search ready was stopped.") // nothing is downloaded at the next start
         case "battery": return qsTr("Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then.")
         case "failed": return backend.autoIndex.failure || qsTr("Search needs uv")
         case "working": return ""
@@ -254,7 +255,7 @@ Item {
                 Accessible.name: qsTr("iCloud status: %1").arg(status.coreLabel(status.coreState))
                 Accessible.description: [status.statusText, ...status.otherLines, qsTr("Show account and sync details")]
                     .filter(line => line !== status.coreLabel(status.coreState)).join("\n")
-                ToolTip.visible: hovered
+                ToolTip.visible: hovered && !details.opened // the menu says it, and the tooltip would cover it
                 ToolTip.delay: 400
                 ToolTip.text: [status.statusText, ...status.otherLines, status.canSignOut ? backend.appleId : "", qsTr("Show account and sync details")]
                     .filter(line => line !== "").join("\n")

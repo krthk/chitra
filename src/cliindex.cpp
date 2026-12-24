@@ -47,12 +47,12 @@ struct Fetch {
     const char *size; // as in `chitra export --size` and for the worker
     int defaultLimit, maxLimit;
     qsizetype batch; // thumbnails are small, and starting the worker for each batch takes seconds
+    int progressStep; // downloads between two progress events: what is said follows what arrives
 };
 constexpr Fetch kFetches[] = {
-    {chitra::CacheTier::Display, "fetch", "medium", chitra::indexworker::kFetchLimit, 5000, 50},
-    {chitra::CacheTier::Thumb, "fetch-thumbnails", "thumb", chitra::indexworker::kFetchThumbnailsLimit, 100000, 1000},
+    {chitra::CacheTier::Display, "fetch", "medium", chitra::indexworker::kFetchLimit, 5000, 50, 1},
+    {chitra::CacheTier::Thumb, "fetch-thumbnails", "thumb", chitra::indexworker::kFetchThumbnailsLimit, 100000, 1000, 10},
 };
-constexpr int kFetchProgressStep = 100; // downloads, within a batch
 constexpr int kFetchTimeoutSec = 300; // as for `chitra export`
 
 // Starts the worker; its stderr is this command's. False when it can't, with the reason.
@@ -461,7 +461,7 @@ int fetchLarger(const Fetch &what, QJsonObject *done, int limit, bool cpu, bool 
             } else {
                 failures << QJsonObject{{QStringLiteral("id"), file.id}, {QStringLiteral("reason"), reason}};
             }
-            if (requested % kFetchProgressStep == 0 && requested < from + batch.size())
+            if (requested % what.progressStep == 0 && requested < from + batch.size())
                 showProgress();
             return true;
         }, g_stopPipe[0], makeWay ? appDownloadForIndex : appDownload);

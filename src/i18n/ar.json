@@ -899,6 +899,7 @@
   "Search is being prepared": "يجري تجهيز البحث",
   "Search isn’t ready yet": "البحث غير جاهز بعد",
   "Chitra looks at each photo once, on this computer. You can go on using it meanwhile, and nothing leaves it.": "يلقي Chitra نظرة على كل صورة مرة واحدة، على هذا الكمبيوتر. يمكنك متابعة استخدامه في هذه الأثناء، ولا يغادر أي شيء هذا الكمبيوتر.",
+  "Getting search ready was stopped.": "تم إيقاف تجهيز البحث.",
   "Getting search ready was stopped. It goes on the next time you start Chitra.": "تم إيقاف تجهيز البحث. سيُستأنف عند تشغيل Chitra في المرة القادمة.",
   "Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then.": "ينتظر تجهيز البحث حتى يتم توصيل هذا الكمبيوتر بالكهرباء. وسيُستأنف عندها في المرة التالية التي يبدأ فيها Chitra أو يزامن.",
   "The rest of your photos waits until iCloud can be reached.": "تنتظر بقية صورك حتى يمكن الوصول إلى iCloud.",

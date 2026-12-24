@@ -866,7 +866,7 @@ them in the cache, or none of those there shows a face), 21 `pets_not_supported`
 
 `chitra index --fetch --json` and `--fetch-thumbnails` add their own events after the build's `done`, each with
 `size`, `medium` or `thumb`: `start` (`stage`: `fetch`, `total`), `progress` (`stage`, `done`, `total`,
-`failed`) after each batch and every 100 downloads within one, and last
+`failed`) after each batch and within one after each download (`medium`) or every 10 (`thumb`), and last
 `fetch_done` (`outcome`, `requested`, `fetched`, `failed`, `read`, `faces_read`, `faces_found`, `remaining`, `failures`:
 `[{"id", "reason"}]`). Between those come the `start` and `progress` of the builds that look at each batch. `requested` counts downloads that ended, `read` and `faces_read` the photos read and
 looked at since, and `remaining` is what `larger` would still list. With both flags `medium` comes first, and

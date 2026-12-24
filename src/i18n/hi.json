@@ -715,6 +715,7 @@
   "Search is being prepared": "खोज तैयार की जा रही है",
   "Search isn’t ready yet": "खोज अभी तैयार नहीं है",
   "Chitra looks at each photo once, on this computer. You can go on using it meanwhile, and nothing leaves it.": "Chitra हर फ़ोटो को इसी कंप्यूटर पर एक बार देखता है। इस दौरान आप इसका इस्तेमाल जारी रख सकते हैं, और कुछ भी इससे बाहर नहीं जाता।",
+  "Getting search ready was stopped.": "खोज की तैयारी रोक दी गई।",
   "Getting search ready was stopped. It goes on the next time you start Chitra.": "खोज की तैयारी रोक दी गई। अगली बार Chitra शुरू करने पर यह जारी रहेगी।",
   "Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then.": "खोज की तैयारी इस कंप्यूटर के चार्जर से जुड़ने का इंतज़ार कर रही है। उसके बाद अगली बार Chitra के शुरू या सिंक होने पर यह जारी रहेगी।",
   "The rest of your photos waits until iCloud can be reached.": "आपकी बाकी फ़ोटो iCloud तक पहुँच होने का इंतज़ार कर रही हैं।",

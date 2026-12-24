@@ -1178,7 +1178,18 @@ private slots:
         process = chitraCli({"index", "--fetch", "--json"});
         QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 60000);
         QCOMPARE(process->exitCode(), 0);
-        result = lastLine(*process);
+        // #535: how many larger images have arrived is said for each, not only once a batch is read.
+        const QByteArray lines = process->readAllStandardOutput().trimmed();
+        QList<int> arrived, each;
+        for (const QByteArray &line : lines.split('\n')) {
+            const QJsonObject event = QJsonDocument::fromJson(line).object();
+            if (event["event"] == "progress" && event["stage"] == "fetch")
+                arrived << event["done"].toInt();
+        }
+        for (int i = 1; i <= 58; ++i) // the 57, and "bad"
+            each << i;
+        QCOMPARE(arrived, each);
+        result = QJsonDocument::fromJson(lines.split('\n').last()).object();
         QCOMPARE(result.value("fetched").toInt(), 57);
         QCOMPARE(result.value("read").toInt(), 57);
         QCOMPARE(result.value("remaining").toInt(), 1); // "bad"

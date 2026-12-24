@@ -13461,7 +13461,7 @@ private slots:
 
         auto *countLbl = item(window->contentItem(), "photoCountLabel");
         QVERIFY(countLbl);
-        QCOMPARE(countLbl->property("text").toString(), QString("2 photos"));
+        QCOMPARE(countLbl->property("text").toString(), QString("2 items"));
 
         // Enter opens full-window viewer; Right steps; Escape closes viewer.
         QTest::keyClick(window, Qt::Key_Return);
