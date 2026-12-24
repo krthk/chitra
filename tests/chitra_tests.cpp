@@ -7925,6 +7925,41 @@ private slots:
         }
     }
 
+    // A stop asked for while a worker starts is sent once its program runs (#508). Before that the
+    // child is a copy of this process, and takes the signal as this process would.
+    void indexWorkerIsStoppedOnlyOnceItRuns() {
+        int held[2], release[2];
+        QVERIFY(::pipe2(held, O_CLOEXEC) == 0 && ::pipe2(release, O_CLOEXEC) == 0);
+        QProcess worker;
+        worker.setProgram("sleep");
+        worker.setArguments({"600"});
+        // Held before its program runs: a SIGTERM sent meanwhile waits, and is seen on release.
+        worker.setChildProcessModifier([held, release] {
+            sigset_t term, waiting;
+            sigemptyset(&term);
+            sigaddset(&term, SIGTERM);
+            sigprocmask(SIG_BLOCK, &term, nullptr);
+            char byte = 0;
+            if (::write(held[1], &byte, 1) != 1 || ::read(release[0], &byte, 1) != 1)
+                _exit(41);
+            sigpending(&waiting);
+            if (sigismember(&waiting, SIGTERM))
+                _exit(42);
+            sigprocmask(SIG_UNBLOCK, &term, nullptr);
+        });
+        worker.start();
+        char byte = 0;
+        QVERIFY(::read(held[0], &byte, 1) == 1);
+        QCOMPARE(worker.state(), QProcess::Starting);
+        chitra::indexworker::stop(worker);
+        QVERIFY(::write(release[1], &byte, 1) == 1);
+        QVERIFY(worker.waitForFinished(kWorkerMs));
+        for (const int fd : {held[0], held[1], release[0], release[1]})
+            ::close(fd);
+        // Ended by the signal, as `sleep`; 42 would be the copy of this process, signalled too early.
+        QVERIFY2(worker.exitStatus() == QProcess::CrashExit, qPrintable(QString::number(worker.exitCode())));
+    }
+
     void indexJobStopsTheWorker_data() {
         QTest::addColumn<QString>("how");
         for (const char *how : {"stop", "quit", "quit, but it hangs", "library removed"})

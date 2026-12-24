@@ -11844,6 +11844,7 @@ for line in sys.stdin:
         QTRY_VERIFY((chip = named(ui.root, "mapBackChip")) && chip->isVisible());
 
         // The chip goes back too.
+        waitForPlaced(ui.window, chip); // only just visible again, as above
         click(ui.window, chip);
         QTRY_VERIFY(ui.backend->viewerOpen());
         QCOMPARE(viewerKey(), QString("icloud|info-0"));

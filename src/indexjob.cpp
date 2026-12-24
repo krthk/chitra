@@ -90,7 +90,7 @@ IndexJob::~IndexJob() {
         // Not left to itself: it could outlive the app, should it be stuck.
         m_process->disconnect(this);
         if (!m_stopping)
-            m_process->terminate();
+            indexworker::stop(*m_process);
         if (!m_process->waitForFinished(kQuitMs))
             killAll(m_process);
         delete std::exchange(m_process, nullptr);
@@ -109,7 +109,7 @@ void IndexJob::abandon() {
         process->disconnect(this);
         process->setParent(QCoreApplication::instance());
         connect(process, &QProcess::finished, process, &QObject::deleteLater);
-        process->terminate();
+        indexworker::stop(*process);
         m_stopping = false;
         emit runningChanged();
         emit abandoned();
@@ -268,7 +268,7 @@ void IndexJob::launch(const QString &kind, int fetch, bool makeWay) {
 void IndexJob::stop() {
     if (!m_process || std::exchange(m_stopping, true))
         return;
-    m_process->terminate();
+    indexworker::stop(*m_process);
     setStatus(tr("Stopping…"));
 }
 
