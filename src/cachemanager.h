@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <optional>
 
 #include "types.h"
@@ -26,6 +27,8 @@ public:
 
     CacheManager(CatalogDb *db, const QString &cacheRoot,
                  qint64 originalsBudgetBytes = kDefaultOriginalsBudgetBytes);
+
+    ~CacheManager();
 
     QString cacheRoot() const { return m_cacheRoot; }
     qint64 originalsBudgetBytes() const { return m_originalsBudgetBytes.load(std::memory_order_relaxed); }
@@ -113,6 +116,8 @@ private:
     QString m_cacheRoot;
     QString m_canonicalRoot; // empty when the root couldn't be made at startup
     std::function<void()> m_scheduleUseWrite;
+    QMutex m_useWriterMutex; // one writer at a time, on the connection below
+    std::unique_ptr<CatalogDb> m_useWriter;
     mutable QMutex m_usesMutex;
     mutable QHash<QString, Use> m_uses; // by path under the cache root
     mutable bool m_usesWriteQueued = false;

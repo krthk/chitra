@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QImageReader>
 #include <QSaveFile>
+#include <QScopeGuard>
 
 #include <utility>
 
@@ -54,6 +55,8 @@ CacheManager::CacheManager(CatalogDb *db, const QString &cacheRoot, qint64 origi
                           QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
     m_canonicalRoot = QDir(m_cacheRoot).canonicalPath();
 }
+
+CacheManager::~CacheManager() = default;
 
 QString CacheManager::canonicalRoot() const {
     return m_canonicalRoot.isEmpty() ? QDir(m_cacheRoot).canonicalPath() : m_canonicalRoot;
@@ -141,13 +144,16 @@ void CacheManager::writeUses(int waitMs) {
         m_usesWriteQueued = false; // one noted from here on asks for a write of its own
         uses = m_uses;
     }
-    if (uses.isEmpty())
+    if (uses.isEmpty() || !m_useWriterMutex.tryLock(waitMs))
         return;
-    CatalogDb db(m_db->dbPath());
-    if (!db.open())
+    const auto unlock = qScopeGuard([this] { m_useWriterMutex.unlock(); });
+    // Kept open: opening one checks the schema, which costs more than the writes.
+    if (!m_useWriter)
+        m_useWriter = std::make_unique<CatalogDb>(m_db->dbPath());
+    if (!m_useWriter->open())
         return;
     for (auto it = uses.cbegin(); it != uses.cend(); ++it) {
-        if (!db.touchCacheEntry(it->key, it->tier, it->epochMs, waitMs))
+        if (!m_useWriter->touchCacheEntry(it->key, it->tier, it->epochMs, waitMs))
             return; // still locked: so would the others be
         QMutexLocker lock(&m_usesMutex);
         if (const auto now = m_uses.constFind(it.key()); now != m_uses.cend() && now->epochMs == it->epochMs)
