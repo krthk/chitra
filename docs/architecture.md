@@ -502,7 +502,7 @@ does), and is called from SQL as `chitra_in_region()` after a bounding-box prefi
 its states. A point outside every outline belongs to the nearest one within 15 km:
 simplified coastlines and GPS drift put beaches and piers in the sea.
 
-`chitra index`, `chitra search --text|--like|--ocr|--person`, `chitra info --ocr` and `chitra people --photos` (`src/cliindex.cpp`) run the
+`chitra index`, `chitra search --text|--person`, `chitra info --ocr` and `chitra people --photos` (`src/cliindex.cpp`) run the
 [image index worker](#image-index-435-445) with the app's data and cache folders: `uv` from
 `PATH`, and the script beside the binary's `share/chitra`, in the source tree or under
 `/usr/share`. `CHITRA_INDEX_WORKER` replaces that whole command prefix (split like
@@ -515,13 +515,10 @@ without its JSON.
 `src/indexworker.*` holds how the worker is found and started, for the command line and for
 [the search field](#search-in-the-app-465).
 
-A search by content is one `query` for the top 5,000, or 50,000 when there are filters: the
-worker scans every vector either way, but returning 50,000 of 300,000 takes about 1.5 s
-longer. SQLite reads the worker's JSON as a table in rank order (`json_each`) and joins the
+A search by content that names no person is answered [in this process](#reading-the-index-559); only a
+description needs the worker, for its vector (`embed`). With `--person` the worker answers the whole
+question (`query`, every match). SQLite reads that JSON as a table in rank order (`json_each`) and joins the
 photos by primary key, with the same filters and hidden and deleted exclusion as any search.
-The worker itself keeps to `--from` and `--to`, so photos of other days take no place in the list.
-`total_capped` says that the list was full, so photos ranked below it were never looked at,
-unless every photo the filters allow (counted then, without the ranking) is in the result.
 
 `chitra export` and `chitra show` (`src/cliexport.cpp`) read the catalog the same way.
 `export` copies files that `CacheManager` resolves inside the cache. For the rest it calls
@@ -744,7 +741,8 @@ background. One command is one process, run as `uv run --script chitra_index.py 
 installs the dependencies named in the script on first use and starts them offline after.
 Only `build` may download. Everything that asks (`chitra index status`, `chitra search`, an
 agent's included, and the app) runs it with uv's `--offline`, so it also answers without a
-network: with the runtime not in uv's cache it fails instead.
+network: with the runtime not in uv's cache it fails instead. The worker is the only one that writes
+`index.db` and the only place its tables are defined; the app also [reads it](#reading-the-index-559).
 
 - **Model:** SigLIP 2 base, patch 16, 224 px (Apache 2.0), as fp16 ONNX from
   `onnx-community/siglip2-base-patch16-224-ONNX`, pinned to a revision and checksums. The
@@ -754,7 +752,7 @@ network: with the runtime not in uv's cache it fails instead.
   other vendors' GPUs are not supported. The script declares the CPU runtime (380 MB). When
   there is a usable GPU, `build` restarts itself on a second dependency set with CUDA
   (2.4 GB), so machines without one never download it. If that can't be installed, or CUDA
-  doesn't start or fails midway, a `warning` says so and the CPU does the rest. `query` always uses the CPU, where
+  doesn't start or fails midway, a `warning` says so and the CPU does the rest. `embed` and `query` always use the CPU, where
   a single text is quicker than starting CUDA.
 - **`index.db`:** `embeddings(source_id, asset_id, image_key, vector)`, one row per photo
   (1.7 kB each, about 510 MB at 300k), and `meta(key, value)`: format version, model,
@@ -851,6 +849,7 @@ network: with the runtime not in uv's cache it fails instead.
 | `build [--limit N] [--batch B] [--cpu] [--photo ID]...` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`, and for text and faces `again`: how many of `total` were looked at before and now have a better image), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `failed` counts unreadable images, which stay `pending`. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped`, `waiting`, `needs_larger`, `no_image` and `thumbnail_only` in the whole index, as in `status` but only of photos chosen for their text (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting`, `needs_larger` and `no_image` in the whole index as in `status`, `provider`, `seconds`. `--limit` applies to each stage. `--photo` (repeatable) only reads the text and finds the faces in these photos, where a file large enough or a better one is cached now, and indexes nothing new |
 | `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `index_bytes`, `model`, `revision`, `model_downloaded`, `missing_bytes` (still to download: `model`, and `face_model` for faces), `provider`, `provider_reason`, `gpu_runtime_downloaded` (a GPU can be used and its software starts without the network), `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged), `larger_here` (those of `thumbnail_only` with a larger image cached since: the next `build` reads it); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with nothing larger than a preview cached), `no_image` (as for text) and `found`, the faces in those `read` |
 | `query [--text T \| --like [SOURCE:]ID] [--ocr WORDS] [--person NAME... [--min-person S]]... [--from DAY] [--to DAY] [--top N]` | `[{"source", "id", "score"}]`, best first, 20 by default. `--like` includes the photo itself. Scores compare within one query only: a good text match is around 0.1, a similar photo far higher. `--ocr` keeps photos with all the words, each at the start of a word, or `"together"` in quotes, ignoring case and accents, and adds `ocr`, the text around the match. Alone it has no `score` and returns every match unless `--top` is given. `--person` keeps photos with a face like the reference pictures of the people of that name (whole, ignoring case; several can share it) or of the person with that id, more alike than to anyone else's with a name and at least `--min-person` (0.46), and adds `person`, the best similarity (and, when even a person's best match in the index is under 0.50, `person_weak`, their names); without `--text` and `--like` that is the order. With several names after one `--person`, any of those people will do. Repeated, all of them must be in the photo, and `person` is that of the least sure one. `--from` and `--to` (`2024-06-30`, inclusive, the photo's local day) keep to those days before anything is ranked, so `--top` counts only photos of those days; they need one of the other options |
+| `embed --text T` | `{"model", "revision", "vector"}`: the description's vector as `embeddings` stores those of photos, in base64. It needs the model, not the index |
 | `people [--library personal\|shared]` | `{"people": [{"id", "photos"}], "looked_at", "of"}`: for everyone with a name, how many visible photos `query --person` would find by that person's own pictures, each face counted for one person, null when there is none to go by or it is a pet. Faces were looked for in `looked_at` of the `of` visible photos. `--library` counts in one library only |
 | `text [SOURCE:]ID...` | `[{"source", "id", "state", "rendition", "width", "height", "text"}]` in the order asked, `rendition` being `medium`, `original` or `thumb`; null where there is nothing |
 | `larger medium` | `[{"source", "id"}]`: photos whose text a medium size would help to read. First `needs_larger`, then `thumbnail_only`, each newest first. Cache it and run `build` again |
@@ -879,6 +878,27 @@ is built. A worker that fails or is stopped ends the output with its `error` and
 `tests/test_index.py` and `tests/test_index_faces.py` cover all of this with stand-in models. `tests/test_index_model.py`
 runs the real ones over the CC0 pack, rendered text and painted portraits (`fixtures/portraits`), and says how; it is not part of the suite.
 
+#### Reading the index (#559)
+
+`IndexReader` (`src/indexreader.*`) answers the searches that name no person, for the search field,
+`chitra search` and the MCP `search` tool, without starting anything unless there is a description to
+turn into a vector. It reads these tables and never creates or changes one:
+
+- `meta`: the format version, model, revision, dimension and dtype must be those this build expects
+  (constants in `indexreader.cpp`, compared with the worker's by `tests/test_index.py`); a row `ocr` says
+  that text was read. The answers are the worker's `index_missing`, `index_mismatch` and `ocr_missing`.
+  That is checked before the model is loaded, and `embed`'s model against it after.
+- `ocr` and `ocr_text`: the photos with all the words, by the same FTS5 query as the worker's
+  `--ocr`. The text around the words is read only for the photos of the page that is printed.
+- `embeddings`: a photo's vector (`--like`), and the ranking by a vector.
+
+One question is one read transaction, so a build that writes meanwhile changes nothing in it.
+`Catalog::search` and `Catalog::match` apply all filters, and leave out hidden and deleted photos, **before** the
+ranking: only what is left is scored, so results are exact however low they rank in the library, and `total`
+counts all of them. Up to 10,000 photos are looked up by primary key. For more, the whole table is read in
+order, one vector in memory at a time, on the thread that asked. Equal scores keep the order of the index.
+`CHITRA_INDEX_MODEL` ("name revision dimension") names the tests' stand-in for the model.
+
 ### Search in the app (#465)
 
 The search field shows what it finds as a grid view (`activeView == "search"`), with the
@@ -887,11 +907,12 @@ selection, viewer, Info and export every view has. `SearchController` is created
 
 1. On Enter, a thread of its own reads the people's names (`Catalog::people`) and
    `parseSearch()` splits the text into chips and a description.
-2. Unless a date alone answers it, the [image index worker](#image-index-435-445) runs one
-   `query` as a `QProcess` of the GUI process, which only starts it and collects its output.
+2. For a description the [image index worker](#image-index-435-445) runs `embed`, and with a person in it `query`,
+   as a `QProcess` of the GUI process, which only starts it and collects its output. Text in photos alone starts nothing.
    It is started from the GUI thread because the kernel's SIGTERM on the parent's death follows
    the thread that forked. There is no resident worker: nothing runs between searches.
-3. `Catalog::match` turns the answer into photo keys, and `CatalogLoader` reads them
+3. `Catalog::match`, on the same thread as step 1, finds the photos in [the index](#reading-the-index-559) (or, of a person, in
+   the worker's answer), and `CatalogLoader` reads them
    (`CatalogFilter.hits`) as one complete first part. Dates are a plain range
    (`firstDay`/`lastDay`) in the same filter, so they need no index.
 
