@@ -1,5 +1,6 @@
 """The image index worker (#435) with a stand-in model: no download, no onnxruntime, no GPU.
 tests/test_index_model.py runs the real model."""
+from base64 import b64encode
 import contextlib
 import io
 import json
@@ -17,7 +18,7 @@ import types
 import unittest
 from unittest import mock
 
-from index_worker import WORKER, FakeFaces, FakeImages, FakeModel, FakeOcr, FakeReader, WorkerTest, chitra_index
+from index_worker import WORKER, FakeFaces, FakeImages, FakeModel, FakeOcr, FakeReader, WorkerTest, chitra_index, vector
 
 
 class IndexTest(WorkerTest):
@@ -864,6 +865,22 @@ class IndexTest(WorkerTest):
         writer.execute("BEGIN IMMEDIATE")
         writer.execute("DELETE FROM embeddings")
         self.assertEqual(self.query("--like", "p"), ["p"])
+
+    def test_embed_gives_the_vector_a_query_compares_with(self):
+        self.assertFails("model_missing", "embed", "--text", "3 4 0 0", "--json")
+        self.library.add("p", b"3 4 0 0")
+        self.build()
+        code, [answer] = self.run_worker("embed", "--text", "3 4 0 0", "--json")
+        self.assertEqual((code, answer), (0, {"model": "fake", "revision": "1", "vector": b64encode(vector("3 4 0 0")).decode()}))
+        self.assertFails("usage", "embed", "--json")
+        (self.library.data / "index.db").unlink()  # it takes the model alone
+        self.assertEqual(self.run_worker("embed", "--text", "3 4 0 0", "--json")[1], [answer])
+
+    def test_the_app_expects_this_index(self):
+        reader = (WORKER.parents[2] / "src/indexreader.cpp").read_text()
+        model = chitra_index.Siglip2
+        self.assertIn(f'kFormatVersion = "{chitra_index.FORMAT_VERSION}";', reader)
+        self.assertIn(f'kModel = "{model.name} {model.revision} {model.dim}";', reader)
 
     def test_gpu_runtime_pins_match_the_scripts_own(self):
         block = re.search(r"^# /// script\n(.*?)^# ///$", WORKER.read_text(), re.M | re.S).group(1)

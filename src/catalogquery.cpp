@@ -16,6 +16,7 @@
 #include "basemap.h"
 #include "cachemanager.h"
 #include "catalogdb.h"
+#include "indexreader.h"
 #include "regions.h"
 
 namespace chitra::query {
@@ -119,6 +120,10 @@ public:
         return value ? QString::fromUtf8(reinterpret_cast<const char *>(value), sqlite3_column_bytes(m_stmt, col))
                      : QString();
     }
+    std::string_view bytes(int col) const { // until the next next()
+        const auto *value = reinterpret_cast<const char *>(sqlite3_column_text(m_stmt, col));
+        return {value ? value : "", size_t(sqlite3_column_bytes(m_stmt, col))};
+    }
     qint64 integer(int col) const { return sqlite3_column_int64(m_stmt, col); }
     double real(int col) const { return sqlite3_column_double(m_stmt, col); }
     bool isNull(int col) const { return sqlite3_column_type(m_stmt, col) == SQLITE_NULL; }
@@ -148,6 +153,7 @@ constexpr QLatin1String kAssetColumns(
     "COALESCE(m.item_type, 'image'), COALESCE(m.width, 0), COALESCE(m.height, 0), a.duration_ms, "
     "COALESCE(m.filename, ''), a.latitude, a.longitude");
 constexpr int kAssetColumnCount = 13;
+constexpr QLatin1String kNewestFirst("a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC");
 constexpr QLatin1String kMastersJoin(
     " LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id");
 
@@ -311,7 +317,8 @@ bool Catalog::resolvePlace(const QString &name, std::optional<LatLon> *center, i
     return true;
 }
 
-bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, bool ranked) {
+bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among among) {
+    const bool ranked = among == Among::Ranked;
     CatalogFilter view;
     view.library = f.library;
     view.favoritesOnly = f.favorite;
@@ -351,7 +358,7 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, bool ranke
         }
         view.albumSourceId = matches.first().sourceId;
         view.albumId = matches.first().albumId;
-        if (ranked && view.albumSourceId != QLatin1String("icloud")) {
+        if (among != Among::Library && view.albumSourceId != QLatin1String("icloud")) {
             *error = QStringLiteral("Shared Albums can't be searched by content: their photos aren't in the image index");
             return false;
         }
@@ -362,8 +369,12 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, bool ranke
         scope->values << view.albumSourceId << view.albumId;
     } else {
         scope->from = QStringLiteral("assets a");
-        // The unary + keeps SQLite on the date-order index.
-        where << QStringLiteral("+a.source_id IN (%1)").arg(kLibrarySources);
+        // The unary + keeps SQLite on the date-order index. An index that starts with the source
+        // holds all it takes to list the whole library.
+        const bool unfiltered = f.kind.isEmpty() && !f.favorite && !f.from.isValid() && !f.to.isValid()
+            && f.camera.isEmpty() && f.lens.isEmpty() && f.place.isEmpty() && !f.near && f.library == Library::Both;
+        where << QStringLiteral("%1a.source_id IN (%2)")
+                     .arg(among == Among::Indexed && unfiltered ? QString() : QStringLiteral("+"), kLibrarySources);
     }
     if (ranked) {
         // Each ranked photo by primary key, then its membership.
@@ -513,7 +524,7 @@ Matches Catalog::match(const Filters &filters, const Ranking &ranking, QString *
 
 Matches Catalog::matchInRead(const Filters &filters, const Ranking &ranking, QString *error, const Page *page) {
     Scope scope;
-    if (!resolve(filters, &scope, error, true))
+    if (!resolve(filters, &scope, error, Among::Ranked))
         return {};
 
     QString where = scope.where;
@@ -538,14 +549,13 @@ Matches Catalog::matchInRead(const Filters &filters, const Ranking &ranking, QSt
                                   "SELECT a.rowid, a.source_id, a.asset_id, r.score, r.ocr, r.person "
                                   "FROM %1 WHERE %2 ORDER BY %3")
                        .arg(scope.from, where,
-                            ranking.byDate ? QStringLiteral("a.local_day DESC, a.capture_epoch_ms DESC, a.asset_id DESC")
-                                           : QStringLiteral("r.rank")),
+                            ranking.byDate ? QString(kNewestFirst) : QStringLiteral("r.rank")),
                    values);
     while (rows.next()) {
         // A search that matches most of a library would otherwise hold every row's text for one page.
         if (const qsizetype at = out.total++; page && (at < page->offset || at - page->offset >= page->limit))
             continue;
-        Matches::Match photo{rows.integer(0), rows.text(1), rows.text(2), {}, {}, {}};
+        Matches::Match photo{rows.integer(0), rows.text(1), rows.text(2), {}, {}, {}, 0};
         if (!rows.isNull(3))
             photo.score = rows.real(3);
         if (!rows.isNull(4))
@@ -556,27 +566,80 @@ Matches Catalog::matchInRead(const Filters &filters, const Ranking &ranking, QSt
     }
     if (!rows.check(error))
         return {};
+    return out;
+}
 
-    // Photos ranked too low to be in the list could match too, unless their scores can't.
-    Statement end(m_db->handle(), QStringLiteral("SELECT json_array_length(?1), json_extract(?1, '$[#-1].score')"),
-                  {QString::fromUtf8(ranking.json)});
-    out.capped = end.next() && end.integer(0) >= ranking.asked
-        && (!ranking.minScore || end.real(1) >= *ranking.minScore);
-    // Nor can any be left out when every photo the filters allow is here already.
-    if (out.capped) {
-        Scope all;
-        if (!resolve(filters, &all, error))
-            return {};
-        if (!ranking.withoutId.isEmpty()) {
-            all.where += QStringLiteral(" AND a.asset_id != ?");
-            all.values << ranking.withoutId;
+Matches Catalog::match(const Filters &filters, IndexReader &index, const IndexSearch &wanted, int most, QString *error) {
+    const ReadTransaction transaction(*m_db);
+    return matchInRead(filters, index, wanted, {most, 0, false}, error);
+}
+
+Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const IndexSearch &wanted, const Page &page, QString *error) {
+    const auto indexFailed = [&] {
+        *error = index.failure().message;
+        return Matches();
+    };
+    // The photos the filters allow come first, and only those are ranked: none is missed for ranking
+    // low in the library, and none that is hidden or deleted by now takes part.
+    const bool byWords = !wanted.words.isEmpty(), byDate = wanted.vector.isEmpty();
+    Scope scope;
+    if (!resolve(filters, &scope, error, byWords ? Among::Ranked : Among::Indexed))
+        return {};
+    QString sql = QStringLiteral("SELECT a.rowid, a.source_id, a.asset_id, %1 FROM %2 WHERE %3")
+                      .arg(byWords ? QLatin1String("r.text_row") : QLatin1String("NULL"), scope.from, scope.where);
+    QVariantList values = scope.values;
+    if (byWords) {
+        QVector<IndexReader::TextMatch> found;
+        if (!index.findText(wanted.words, &found))
+            return indexFailed();
+        QJsonArray list;
+        for (const IndexReader::TextMatch &photo : std::as_const(found))
+            list << QJsonArray{photo.source, photo.id, photo.row};
+        sql.prepend(QLatin1String("WITH ranked AS MATERIALIZED (SELECT value ->> 0 AS source_id, value ->> 1 AS asset_id, "
+                                  "value ->> 2 AS text_row FROM json_each(?)) "));
+        values.prepend(QString::fromUtf8(QJsonDocument(list).toJson(QJsonDocument::Compact)));
+    }
+    if (!wanted.withoutId.isEmpty()) {
+        sql += QLatin1String(" AND a.asset_id != ?");
+        values << wanted.withoutId;
+    }
+    if (byDate)
+        sql += QLatin1String(" ORDER BY ") + kNewestFirst;
+
+    Matches out;
+    out.area = scope.area;
+    struct Row {
+        qint64 rowid, textRow;
+    };
+    std::vector<Row> allowed;
+    PhotoKeys keys;
+    Statement rows(m_db->handle(), sql, values);
+    while (rows.next()) {
+        allowed.push_back({rows.integer(0), rows.integer(3)});
+        keys.add(rows.bytes(1), rows.bytes(2));
+    }
+    if (!rows.check(error))
+        return {};
+
+    const auto add = [&](qsizetype at) {
+        const std::string_view source = keys.source(at), id = keys.id(at);
+        const Row &row = allowed[size_t(at)];
+        out.photos.append({row.rowid, QString::fromUtf8(source.data(), qsizetype(source.size())),
+                           QString::fromUtf8(id.data(), qsizetype(id.size())), {}, {}, {}, row.textRow});
+    };
+    if (byDate) {
+        out.total = keys.size();
+        for (qsizetype at = page.offset; at < std::min<qsizetype>(out.total, qsizetype(page.offset) + page.limit); ++at)
+            add(at);
+    } else {
+        IndexReader::Ranked ranked;
+        if (!index.rank(wanted.vector, keys, wanted.minScore, qsizetype(page.offset) + page.limit, &ranked))
+            return indexFailed();
+        out.total = ranked.total;
+        for (const IndexReader::Ranked::Photo &photo : ranked.best.mid(page.offset)) {
+            add(photo.at);
+            out.photos.last().score = photo.score;
         }
-        Statement allowed(m_db->handle(),
-                          QStringLiteral("SELECT COUNT(*) FROM %1 WHERE %2").arg(all.from, all.where), all.values);
-        out.capped = !allowed.next() || out.total < allowed.integer(0);
-        allowed.next();
-        if (!allowed.check(error))
-            return {};
     }
     return out;
 }
@@ -584,9 +647,26 @@ Matches Catalog::matchInRead(const Filters &filters, const Ranking &ranking, QSt
 QJsonObject Catalog::search(const Filters &filters, const Page &page, const Ranking &ranking, QString *error) {
     const ReadTransaction transaction(*m_db);
     const Matches matches = matchInRead(filters, ranking, error, &page);
-    if (!error->isEmpty())
-        return {};
+    return error->isEmpty() ? pageOf(matches, page, ranking.byDate, error) : QJsonObject();
+}
 
+QJsonObject Catalog::search(const Filters &filters, const Page &page, IndexReader &index, const IndexSearch &wanted, QString *error) {
+    const ReadTransaction transaction(*m_db);
+    Matches matches = matchInRead(filters, index, wanted, page, error);
+    if (!wanted.words.isEmpty()) { // only for this page: with a common word it takes longer than the search
+        for (Matches::Match &photo : matches.photos) {
+            QString text;
+            if (!index.textAround(wanted.words, photo.textRow, &text)) {
+                *error = index.failure().message;
+                return {};
+            }
+            photo.ocr = text;
+        }
+    }
+    return error->isEmpty() ? pageOf(matches, page, wanted.vector.isEmpty(), error) : QJsonObject();
+}
+
+QJsonObject Catalog::pageOf(const Matches &matches, const Page &page, bool byDate, QString *error) {
     QJsonArray assets;
     for (const Matches::Match &match : matches.photos) {
         Statement row(m_db->handle(),
@@ -607,9 +687,8 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, const Rank
     }
 
     QJsonObject out{
-        {QStringLiteral("order"), ranking.byDate ? QStringLiteral("date") : QStringLiteral("content")},
+        {QStringLiteral("order"), byDate ? QStringLiteral("date") : QStringLiteral("content")},
         {QStringLiteral("total"), matches.total},
-        {QStringLiteral("total_capped"), matches.capped},
         {QStringLiteral("limit"), page.limit},
         {QStringLiteral("offset"), page.offset},
         {QStringLiteral("assets"), assets},

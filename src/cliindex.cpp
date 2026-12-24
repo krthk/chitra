@@ -612,6 +612,10 @@ int runIndex(const QStringList &args) {
     return code;
 }
 
+QString indexError(const chitra::IndexFailure &failure) {
+    return errorText({{QStringLiteral("code"), failure.code}, {QStringLiteral("message"), failure.message}});
+}
+
 QByteArray askIndex(const QStringList &arguments, QString *error) {
     // Nothing to ask without an index, and starting the worker could make uv fetch its
     // runtime: a search, an agent's included, never downloads anything.

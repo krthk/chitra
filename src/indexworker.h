@@ -20,6 +20,8 @@ inline constexpr qint64 kLargerImageBytes = 3'000'000; // to add up many: one ca
 // How many photos --fetch and --fetch-thumbnails download in one run, unless told otherwise.
 inline constexpr int kFetchLimit = 500;
 inline constexpr int kFetchThumbnailsLimit = 5000;
+// As the worker's --top: more than any library has.
+inline constexpr int kEveryPhoto = 100'000'000;
 
 struct Command {
     enum class Problem { None, NoScript, NoUv };

@@ -8,10 +8,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <limits>
 
 #include "backend.h"
 #include "catalogquery.h"
+#include "indexreader.h"
+#include "indexworker.h"
 
 namespace cli {
 
@@ -69,12 +70,6 @@ int runtimeError(const QString &message) {
 namespace {
 
 namespace query = chitra::query;
-
-// How many photos to ask the image index for. It scores the whole library either way, but
-// each one returned costs time: 50,000 of 300,000 took about 1.5 s more than 5,000. Filters
-// apply afterwards, so with any of them it takes the longer list to leave enough.
-constexpr int kRanked = 5000;
-constexpr int kRankedToFilter = 50000;
 
 QString kinds(const QJsonObject &asset) {
     QStringList names;
@@ -322,7 +317,7 @@ int runCatalogCommand(const QStringList &args) {
     const bool byContent = isSearch && (parser.isSet(QStringLiteral("text")) || parser.isSet(QStringLiteral("like")));
     const bool byText = isSearch && parser.isSet(QStringLiteral("ocr"));
     const bool byPerson = isSearch && parser.isSet(QStringLiteral("person"));
-    query::Ranking ranking;
+    std::optional<double> minScore;
     page.withGps = (isSearch || isInfo) && parser.isSet(QStringLiteral("with-gps"));
 
     if (isSearch || isStats) {
@@ -396,8 +391,8 @@ int runCatalogCommand(const QStringList &args) {
             if (given("min-score")) {
                 if (!byContent && !byPerson)
                     return usageError(command, QStringLiteral("--min-score needs --text, --like or --person"));
-                ranking.minScore = value("min-score").toDouble(&ok);
-                if (!ok || !(std::abs(*ranking.minScore) <= 1))
+                minScore = value("min-score").toDouble(&ok);
+                if (!ok || !(std::abs(*minScore) <= 1))
                     return usageError(command, QStringLiteral("--min-score is from -1 to 1"));
             }
             if (given("limit")) {
@@ -437,59 +432,68 @@ int runCatalogCommand(const QStringList &args) {
     QStringList weakPeople;
     QJsonArray list;
     if (byContent || byText || byPerson) {
-        QStringList ask{QStringLiteral("query")};
-        if (parser.isSet(QStringLiteral("text")))
-            ask << QStringLiteral("--text=") + parser.value(QStringLiteral("text"));
+        const QString text = parser.value(QStringLiteral("text")), words = parser.value(QStringLiteral("ocr"));
+        const bool described = parser.isSet(QStringLiteral("text"));
+        query::CachedFile like;
         if (parser.isSet(QStringLiteral("like"))) {
             const QString id = parser.value(QStringLiteral("like"));
             // The index may still hold a photo hidden since: that one isn't to be found.
-            const query::CachedFile photo = catalog.find(id, {}, &error);
+            like = catalog.find(id, {}, &error);
             if (!error.isEmpty())
                 return runtimeError(error);
-            if (photo.source.isEmpty())
+            if (like.source.isEmpty())
                 return runtimeError(QStringLiteral("no photo with id %1").arg(id));
-            ask << QStringLiteral("--like=%1:%2").arg(photo.source, id);
-            ranking.withoutId = id;
         }
-        // The index knows the days too, so a photo of another day takes no place in its list.
-        for (const char *name : {"from", "to"}) {
-            if (parser.isSet(QLatin1String(name)))
-                ask << QStringLiteral("--%1=%2").arg(QLatin1String(name), parser.value(QLatin1String(name)));
-        }
-        const bool byDay = filters.from.isValid() || filters.to.isValid();
-        bool filtered = false;
-        for (const char *name : {"album", "kind", "favorite", "camera", "lens", "place", "near"})
-            filtered = filtered || parser.isSet(QLatin1String(name));
-        filtered = filtered || filters.library != chitra::Library::Both;
-        ranking.asked = filtered || byDay ? kRankedToFilter : kRanked;
-        ranking.byDate = !byContent && !byPerson;
-        if (byText)
-            ask << QStringLiteral("--ocr=") + parser.value(QStringLiteral("ocr"));
-        if (byPerson)
+        if (!byPerson) {
+            query::IndexSearch wanted{words, {}, minScore, like.source.isEmpty() ? QString() : like.id};
+            QByteArray vector;
+            if (described) {
+                // Before the model is loaded for nothing.
+                if (chitra::IndexReader index(paths.dataDir); !index.open(byText))
+                    return runtimeError(indexError(index.failure()));
+                vector = askIndex({QStringLiteral("embed"), QStringLiteral("--text=") + text}, &error);
+                if (!error.isEmpty())
+                    return runtimeError(error);
+            }
+            chitra::IndexReader index(paths.dataDir);
+            if (index.open(byText) && (!described || index.describedVector(vector, &wanted.vector))
+                && (like.source.isEmpty() || index.storedVector(like.source, like.id, &wanted.vector)))
+                result = catalog.search(filters, page, index, wanted, &error);
+            if (!index.failure().code.isEmpty())
+                return runtimeError(indexError(index.failure()));
+        } else {
+            // Only the worker can compare faces, so it answers the whole question.
+            QStringList ask{QStringLiteral("query")};
+            if (described)
+                ask << QStringLiteral("--text=") + text;
+            if (!like.source.isEmpty())
+                ask << QStringLiteral("--like=%1:%2").arg(like.source, like.id);
+            for (const char *name : {"from", "to"}) {
+                if (parser.isSet(QLatin1String(name)))
+                    ask << QStringLiteral("--%1=%2").arg(QLatin1String(name), parser.value(QLatin1String(name)));
+            }
+            if (byText)
+                ask << QStringLiteral("--ocr=") + words;
             for (const QString &name : parser.values(QStringLiteral("person")))
                 ask << QStringLiteral("--person=") + name;
-        if (byPerson && !byContent && ranking.minScore) { // it may be lower than what the index would return
-            ask << QStringLiteral("--min-person=%1").arg(*ranking.minScore);
-            ranking.minScore.reset();
-        }
-        if (byContent)
-            ask << QStringLiteral("--top") << QString::number(ranking.asked);
-        else // then the index returns every match
-            ranking.asked = std::numeric_limits<qint64>::max();
-        ranking.json = askIndex(ask, &error);
-        if (!error.isEmpty())
-            return runtimeError(error);
-        result = catalog.search(filters, page, ranking, &error);
-        // The index marks every match when someone's are all doubtful.
-        if (byPerson) {
+            query::Ranking ranking;
+            ranking.withoutId = like.source.isEmpty() ? QString() : like.id;
+            if (byContent) {
+                ranking.minScore = minScore;
+                ask << QStringLiteral("--top") << QString::number(chitra::indexworker::kEveryPhoto);
+            } else if (minScore) { // it may be lower than what the index would return
+                ask << QStringLiteral("--min-person=%1").arg(*minScore);
+            }
+            ranking.json = askIndex(ask, &error);
+            if (!error.isEmpty())
+                return runtimeError(error);
+            result = catalog.search(filters, page, ranking, &error);
+            // The index marks every match when someone's are all doubtful.
             const QJsonArray matches = QJsonDocument::fromJson(ranking.json).array();
             weakPeople = matches.first().toObject().value(QStringLiteral("person_weak")).toVariant().toStringList();
             if (!weakPeople.isEmpty() && !result.value(QStringLiteral("assets")).toArray().isEmpty())
                 result.insert(QStringLiteral("person_weak"), true);
         }
-        if (result.value(QStringLiteral("total_capped")).toBool() && filtered)
-            note(QStringLiteral("the filters were applied to the %1 best matches in the library, not to all of it")
-                     .arg(ranking.asked));
     } else if (isSearch)
         result = catalog.search(filters, page, &error);
     else if (isStats)
@@ -530,9 +534,7 @@ int runCatalogCommand(const QStringList &args) {
         const QJsonArray assets = result.value(QStringLiteral("assets")).toArray();
         for (const QJsonValue &asset : assets)
             out(assetLine(asset.toObject()));
-        out((result.value(QStringLiteral("total_capped")).toBool() ? QStringLiteral("%1 of at least %2")
-                                                                   : QStringLiteral("%1 of %2"))
-                .arg(assets.size()).arg(result.value(QStringLiteral("total")).toInteger()));
+        out(QStringLiteral("%1 of %2").arg(assets.size()).arg(result.value(QStringLiteral("total")).toInteger()));
         if (result.contains(QStringLiteral("person_weak")))
             out(clean(QStringLiteral("These matches are unsure: iCloud has few or unclear reference pictures of %1.")
                           .arg(weakPeople.join(QStringLiteral(" and ")))));

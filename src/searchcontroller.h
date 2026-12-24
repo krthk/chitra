@@ -1,6 +1,7 @@
-// The search field's other half (#465): reads what was typed, asks the image index worker, and
-// hands Backend the photos to show. Everything slow is off the GUI thread: the catalog on a
-// thread of its own, the model in the worker process. Created when the field is first used.
+// The search field's other half (#465): reads what was typed, finds the photos in the
+// catalog and the image index, and hands them to Backend to show. Everything slow is off the GUI
+// thread: reading both on a thread of its own, and in the worker process the model that a description
+// needs, and the faces of a search for people. Created when the field is first used.
 //
 // One search runs at a time. A newer one, or anything that makes its answer unwanted, stops it,
 // and what still arrives from it is dropped.
@@ -12,8 +13,10 @@
 #include <QThreadPool>
 #include <QVariantList>
 
+#include <atomic>
 #include <functional>
 
+#include "catalogquery.h"
 #include "indexquestion.h"
 #include "searchquery.h"
 #include "types.h"
@@ -93,7 +96,12 @@ private:
     void stop();
     void setQuery(const SearchQuery &query);
     void setRunning(bool running);
-    void answered(QByteArray output);
+    void answered(const QByteArray &output);
+    void findInIndex(const QByteArray &described); // what the worker made of the description, if there is one
+    void findRanked(const QByteArray &ranking);    // what it found for a search with people
+    // On m_pool's thread.
+    void showHits(int generation, const query::Matches &matches, bool ranked, bool weak, const QString &error);
+    query::Filters filters() const;
     void end(IndexProblem problem, const QString &detail = {});
     void endWith(SearchResult result);
 
@@ -105,7 +113,7 @@ private:
     bool m_running = false;
     bool m_again = false;
     SearchResultPtr m_found; // told with found(), and not shown yet
-    int m_generation = 0;
+    std::atomic<int> m_generation = 0; // changed on the GUI thread only
     IndexQuestion m_question;
     QThreadPool m_pool; // one thread
 };

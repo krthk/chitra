@@ -27,6 +27,7 @@ enum class IndexProblem {
     Failed,
 };
 QString indexProblemKey(IndexProblem problem); // for QML: "no-index"; "" for None
+IndexProblem indexProblemOf(const QString &code); // of the worker's failure, or IndexReader's
 
 class IndexQuestion : public QObject {
     Q_OBJECT

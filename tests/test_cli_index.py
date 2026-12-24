@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import random
 import signal
 import sqlite3
 import subprocess
@@ -13,7 +14,7 @@ import sys
 import tempfile
 import unittest
 
-from index_worker import WORKER, Library
+from index_worker import WORKER, FakeModel, Library, chitra_index, vector as index_vector
 
 BINARY = os.environ.get("CHITRA_BINARY", "")
 PARIS = {"latitude": 48.857, "longitude": 2.352}
@@ -62,7 +63,8 @@ class CliIndexTest(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM")}
         self.env |= {"HOME": str(self.root), "XDG_DATA_HOME": str(self.root / "data"),
                      "XDG_CACHE_HOME": str(self.root / "cache"), "XDG_CONFIG_HOME": str(self.root / "config"),
-                     "CHITRA_INDEX_WORKER": command(sys.executable, Path(__file__).with_name("index_worker.py"))}
+                     "CHITRA_INDEX_WORKER": command(sys.executable, Path(__file__).with_name("index_worker.py")),
+                     "CHITRA_INDEX_MODEL": "fake 1 4"}
 
     def run_cli(self, *args: str, **env: str) -> subprocess.CompletedProcess:
         return subprocess.run([BINARY, *args], env=self.env | env, capture_output=True, text=True, timeout=60)
@@ -84,7 +86,7 @@ class CliIndexTest(unittest.TestCase):
 
     def fake_worker(self, output: str, code: int) -> str:
         """A worker that records its arguments, prints `output` and exits with `code`, for an index that exists."""
-        (self.library.data / "index.db").touch()
+        chitra_index.Index(self.library.data / "index.db", FakeModel()).open_for_build().close()
         script = self.root / "worker.py"
         script.write_text(f"import sys\nopen({str(self.root / 'argv')!r}, 'w').write('\\n'.join(sys.argv[1:]))\n"
                           f"print({output!r}) if {output!r} else None\nsys.exit({code})\n")
@@ -158,7 +160,7 @@ class CliIndexTest(unittest.TestCase):
         self.build()
         result = self.search("--text", "1 0 0 0")
         self.assertEqual([a["id"] for a in result["assets"]], VISIBLE)
-        self.assertEqual((result["order"], result["total"], result["total_capped"]), ("content", 5, False))
+        self.assertEqual((result["order"], result["total"]), ("content", 5))
         scores = [a["score"] for a in result["assets"]]
         self.assertEqual(scores, sorted(scores, reverse=True))
         self.assertAlmostEqual(scores[0], 9 / 82 ** 0.5, places=2)
@@ -170,14 +172,9 @@ class CliIndexTest(unittest.TestCase):
     def test_scores_have_no_floor_unless_asked(self):
         # The window leaves out what scores below 0.09 for a description (#475); this doesn't.
         self.build()
-        ranked = [{"source": "icloud", "id": asset, "score": score}
-                  for asset, score in (("best", 0.12), ("paris", 0.08), ("weak", 0.01))]
-        env = {"CHITRA_INDEX_WORKER": self.fake_worker(json.dumps(ranked), 0)}
-        for by in (("--text", "a dog"), ("--like", "best")):
-            run = self.run_cli("search", "--json", *by, **env)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            expected = ["best", "paris", "weak"] if by[0] == "--text" else ["paris", "weak"]
-            self.assertEqual([a["id"] for a in json.loads(run.stdout)["assets"]], expected)
+        for by, last in ((("--text", "1 0 0 0"), "opposite"), (("--like", "best"), "opposite")):
+            asset = self.search(*by)["assets"][-1]
+            self.assertEqual((asset["id"], asset["score"] < -0.9), (last, True))
 
     def test_filters_and_paging_keep_the_ranking(self):
         self.build()
@@ -227,7 +224,7 @@ class CliIndexTest(unittest.TestCase):
 
         ranked = data(2)
         self.assertEqual([a["id"] for a in ranked["assets"]], VISIBLE[:2])
-        self.assertEqual((ranked["order"], ranked["total"], ranked["total_capped"]), ("content", 5, False))
+        self.assertEqual((ranked["order"], ranked["total"]), ("content", 5))
         self.assertGreater(ranked["assets"][0]["score"], ranked["assets"][1]["score"])
         self.assertTrue(results[3]["isError"])  # text and like together, and the next call still works
         self.assertEqual([a["id"] for a in data(4)["assets"]], ["paris", "video", "best", "opposite"])
@@ -257,7 +254,7 @@ class CliIndexTest(unittest.TestCase):
         result = self.search("--ocr", "TOTAL market")
         self.assertEqual([(a["id"], a["ocr"]) for a in result["assets"]],
                          [("new", "Total for the green harbour market"), ("old", "GREEN MARKET Total 30.66")])
-        self.assertEqual((result["order"], result["total"], result["total_capped"]), ("date", 2, False))
+        self.assertEqual((result["order"], result["total"]), ("date", 2))
         self.assertNotIn("score", result["assets"][0])
         self.assertEqual(self.ids("--ocr", '"green market"'), ["old"])
         self.assertEqual(self.ids("--ocr", "total", "--favorite"), ["old"])
@@ -294,7 +291,7 @@ class CliIndexTest(unittest.TestCase):
         self.add_people()
         result = self.search("--person", "ana D\u00cdAZ")
         self.assertEqual([a["id"] for a in result["assets"]], ["sure", "likely"])
-        self.assertEqual((result["order"], result["total"], result["total_capped"]), ("content", 2, False))
+        self.assertEqual((result["order"], result["total"]), ("content", 2))
         self.assertAlmostEqual(result["assets"][0]["person"], 1, places=3)
         self.assertNotIn("score", result["assets"][0])
         self.assertEqual(self.ids("--person", "Bo"), ["sure"])
@@ -517,51 +514,122 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual(run.returncode, 1)
         self.assertIn("run `chitra index` to add new photos", run.stderr)
 
-    def test_a_full_list_from_the_worker_caps_the_total(self):
-        def capped(size: int, *args: str) -> tuple:
-            # As many as asked for, all but one of them no longer in the catalog.
-            ranked = [{"source": "icloud", "id": f"gone{i}", "score": 0.5} for i in range(size - 1)]
-            ranked.append({"source": "icloud", "id": "paris", "score": 0.25})
-            run = self.run_cli("search", "--json", "--text", "x", *args,
-                               CHITRA_INDEX_WORKER=self.fake_worker(json.dumps(ranked), 0))
+    def test_a_filter_finds_its_best_match_wherever_that_ranks(self):
+        # 50,001 photos rank above it: the worker's list used to end at 50,000, and the filter came after.
+        self.build()
+        better = [(f"p{i}", index_vector("9 0.5 0 0")) for i in range(50_001)]
+        with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db, db:
+            db.executemany("INSERT INTO embeddings VALUES ('icloud', ?, 0, ?)", better)
+        with contextlib.closing(sqlite3.connect(self.library.catalog)) as db, db:
+            db.executemany("INSERT INTO assets (source_id, asset_id, master_id) VALUES ('icloud', ?, '')", [(a,) for a, _ in better])
+        for by in (("--text", "1 0 0 0"), ("--like", "best")):
+            result = self.search(*by, "--favorite")
+            self.assertEqual(([a["id"] for a in result["assets"]], result["total"]), (["paris"], 1))
+            self.assertEqual(self.ids(*by, "--album", "Trip"), ["video", "weak"])
+        result = self.search("--text", "1 0 0 0", "--limit", "2")
+        self.assertEqual(([a["id"] for a in result["assets"]], result["total"]), (["p0", "p1"], 50_006))  # as good as each other
+        self.assertNotIn("total_capped", result)
+
+    def no_worker(self) -> str:
+        """A worker that fails the test's search, and leaves argv behind, when anything starts it."""
+        return self.fake_worker("", 70)
+
+    def test_only_a_description_needs_the_worker(self):
+        self.add_receipts()
+        worker = {"CHITRA_INDEX_WORKER": self.no_worker()}
+        for args, found in ((("--like", "weak"), ["new", "paris"]), (("--ocr", "total"), ["new", "old"]),
+                            (("--ocr", "total", "--from", "2024-01-01"), ["new"]), (("--ocr", "total", "--like", "best"), ["old", "new"]),
+                            (("--like", "weak", "--to", "2023-12-31", "--limit", "1"), ["paris"])):
+            run = self.run_cli("search", "--json", *args, **worker)
             self.assertEqual(run.returncode, 0, run.stderr)
-            result = json.loads(run.stdout)
-            self.assertEqual([a["id"] for a in result["assets"]], ["paris"])
-            return result["total"], result["total_capped"], "best matches" in run.stderr
+            self.assertEqual([a["id"] for a in json.loads(run.stdout)["assets"]][:2], found)
+        requests = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                     "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}},
+                    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search", "arguments": {"ocr": "total"}}}]
+        run = subprocess.run([BINARY, "mcp"], input="".join(json.dumps(r) + "\n" for r in requests), env=self.env | worker,
+                             capture_output=True, text=True, timeout=60)
+        result = json.loads(run.stdout.splitlines()[-1])["result"]
+        self.assertEqual([a["id"] for a in json.loads(result["content"][0]["text"])["assets"]], ["new", "old"])
+        self.assertFalse((self.root / "argv").exists())
+        self.assertEqual(self.run_cli("search", "--text", "x", **worker).returncode, 1)
+        self.assertTrue((self.root / "argv").exists())
 
-        self.library.add("unranked", b"1 1 1 1", is_favorite=1)  # a favorite the list doesn't have
-        self.assertEqual(capped(4999), (1, False, False))
-        self.assertEqual(capped(5000), (1, True, False))
-        self.assertEqual(capped(5000, "--favorite"), (1, False, False))  # filters ask for more
-        self.assertEqual(capped(50000, "--favorite"), (1, True, True))
-        # The worker itself keeps to the days: nothing was left out by filtering its list.
-        self.assertEqual(capped(50000, "--from", "2020-01-01", "--to", "2024-12-31"), (1, True, False))
-        self.assertEqual((self.root / "argv").read_text().split("\n")[:4],
-                         ["query", "--text=x", "--from=2020-01-01", "--to=2024-12-31"])
-        self.assertEqual(capped(5000, "--min-score", "0.25"), (1, True, False))
-        # Nothing below the list could still reach the score.
-        run = self.fake_worker(json.dumps([{"source": "icloud", "id": "best", "score": 0.5}]
-                                          + [{"source": "icloud", "id": "weak", "score": 0.1}] * 4999), 0)
-        result = json.loads(self.run_cli("search", "--json", "--text", "x", "--min-score", "0.2",
-                                         CHITRA_INDEX_WORKER=run).stdout)
-        self.assertEqual((result["total"], result["total_capped"]), (1, False))
+    def test_an_index_that_cannot_answer_says_why_without_the_worker(self):
+        worker = {"CHITRA_INDEX_WORKER": self.no_worker()}
+        index = self.library.data / "index.db"
 
-    def test_a_full_list_that_holds_all_the_filters_allow_is_not_capped(self):
-        def search(*args: str) -> tuple:
-            # A full list: the two visible photos of "Trip" rank among it, the rest has left the catalog.
-            ranked = [{"source": "icloud", "id": asset, "score": 0.5} for asset in ("video", "weak")]
-            ranked += [{"source": "icloud", "id": f"gone{i}", "score": 0.25} for i in range(49998)]
-            run = self.run_cli("search", "--text", "x", *args,
-                               CHITRA_INDEX_WORKER=self.fake_worker(json.dumps(ranked), 0))
-            self.assertEqual(run.returncode, 0, run.stderr)
-            return run.stdout.splitlines()[-1], "best matches" in run.stderr
+        def message(*args: str) -> str:
+            run = self.run_cli("search", *args, **worker)
+            self.assertEqual((run.returncode, run.stdout), (1, ""))
+            return run.stderr
 
-        self.library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'hidden'")
-        self.assertEqual(search("--album", "Trip"), ("2 of 2", False))
-        self.assertEqual(search("--album", "Trip", "--limit", "1"), ("1 of 2", False))
-        self.library.add("unranked", b"1 1 1 1")
-        self.library.sql("INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'trip', 'unranked')")
-        self.assertEqual(search("--album", "Trip"), ("2 of at least 2", True))
+        ways = (("--text", "x"), ("--like", "best"), ("--ocr", "x"))
+        for args in ways[1:]:
+            self.assertIn("run `chitra index` ", message(*args))  # nothing indexed, and no text read
+        self.build()
+        for key, value in (("format_version", "0"), ("model", "other"), ("revision", "2"), ("dim", "5"), ("dtype", "int8")):
+            with contextlib.closing(sqlite3.connect(index)) as db, db:
+                [before] = db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+                db.execute("UPDATE meta SET value = ? WHERE key = ?", (value, key))
+            for args in ways:
+                self.assertIn("from another version of Chitra: run `chitra index` to rebuild it", message(*args))
+            with contextlib.closing(sqlite3.connect(index)) as db, db:
+                db.execute("UPDATE meta SET value = ? WHERE key = ?", (before, key))
+        for contents in (b"", b"not a database, but long enough to be read as the header of one: " * 40):
+            for suffix in ("-wal", "-shm"):
+                Path(f"{index}{suffix}").unlink(missing_ok=True)
+            index.write_bytes(contents)
+            for args in ways:
+                self.assertIn("to rebuild it", message(*args))
+        index.unlink()
+        for args in ways:
+            self.assertIn("there is no image index yet: run `chitra index` first", message(*args))
+        self.assertFalse((self.root / "argv").exists())
+
+    def test_a_description_from_another_model_is_refused(self):
+        self.build()
+        for model, revision, vector, message in (("other", "1", "AAAAAAAAAAA=", "to rebuild it"), ("fake", "2", "AAAAAAAAAAA=", "to rebuild it"),
+                                                 ("fake", "1", "AAA=", "wrong size"), ("fake", "1", "", "wrong size")):
+            answer = json.dumps({"model": model, "revision": revision, "vector": vector})
+            run = self.run_cli("search", "--text", "x", CHITRA_INDEX_WORKER=self.fake_worker(answer, 0))
+            self.assertEqual((run.returncode, run.stdout), (1, ""))
+            self.assertIn(message, run.stderr)
+
+    def test_answers_are_the_workers_own(self):
+        # The worker still answers a whole question, for searches with people: the app must agree with it.
+        choice = random.Random(559)
+        words = ["Green", "market", "green-market", "\u00c9t\u00e9", "total", "30.66", "\u5408\u8a08", "\u00bd", "a_b", "caf\u00e9s", "\x1fodd\u00a0space"]
+        for i in range(80):
+            numbers = [choice.randint(-9, 9) for _ in range(4)] if i % 4 else [3, 1, 0, 0]  # some are the same picture
+            text = "\n".join(" ".join(choice.choices(words, k=9)) for _ in range(3))
+            self.library.add(f"r{i:02}", f"{' '.join(map(str, numbers)) if any(numbers) else '1 0 0 0'}\n{text}".encode(),
+                             media_kinds=1 << 7, local_day=20240101 + i % 28, capture_epoch_ms=choice.randint(1, 10 ** 12))
+        self.build()
+
+        def worker(*args: str) -> list[dict]:
+            run = subprocess.run([sys.executable, Path(__file__).with_name("index_worker.py"), "query", "--json", *args,
+                                  "--data-dir", self.library.data, "--cache-dir", self.library.cache], capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            return [photo for photo in json.loads(run.stdout) if photo["id"] not in ("hidden", "deleted")]
+
+        for args in (("--text", "3 1 0 0"), ("--text", "-2 5 1 7"), ("--like", "r04"), ("--like", "r05"),
+                     ("--text", "1 2 3 4", "--ocr", "green"), ("--like", "r07", "--ocr", "total market"),
+                     ("--text", "1 2 3 4", "--from", "2024-01-05", "--to", "2024-01-11")):
+            with self.subTest(args):
+                expected = [photo for photo in worker(*args, "--top", "1000") if photo["id"] != dict(zip(args, args[1:])).get("--like")]
+                found = self.search(*args, "--limit", "500")["assets"]
+                self.assertEqual([photo["id"] for photo in found], [photo["id"] for photo in expected])
+                self.assertGreater(len(found), 5)
+                for photo, same in zip(found, expected):
+                    self.assertAlmostEqual(photo["score"], same["score"], delta=1.1e-6)
+                    self.assertEqual(photo.get("ocr"), same.get("ocr"))
+        for typed in ("GREEN", "gree mark", '"green market"', '"market green', 'tot"al"', '"" total', "- total", "30", '"30.66 "', "\u00e9te", "ETE",
+                      "\u5408", "\u00bd", "a_", "green-m", "caf", 'x" y', "* total", "(total", "total AND", "NOT total", "\x1fodd", "odd\u00a0space",
+                      "\U0001f642 total", "\U0001f642total", "\U00020000 total", "nowhere", "^total", "text:total"):
+            with self.subTest(typed):
+                expected = {photo["id"]: photo["ocr"] for photo in worker(f"--ocr={typed}")}
+                self.assertEqual({photo["id"]: photo["ocr"] for photo in self.search(f"--ocr={typed}", "--limit", "500")["assets"]}, expected)
 
     def test_index_says_waiting_as_status_does(self):
         done = {"event": "done", "indexed": 0, "removed": 0, "seconds": 1, "text": {"provider": None, "waiting": 3}}
@@ -571,10 +639,11 @@ class CliIndexTest(unittest.TestCase):
 
     def test_text_reaches_the_worker_whole(self):
         for text in ("--json", "-1", "a \"dog\" & $HOME; été"):
-            run = self.run_cli("search", f"--text={text}", CHITRA_INDEX_WORKER=self.fake_worker("[]", 0))
+            answer = {"model": "fake", "revision": "1", "vector": "ADwAAAAAAAA="}
+            run = self.run_cli("search", f"--text={text}", CHITRA_INDEX_WORKER=self.fake_worker(json.dumps(answer), 0))
             self.assertEqual((run.returncode, run.stdout), (0, "0 of 0\n"), run.stderr)
             self.assertEqual((self.root / "argv").read_text().split("\n"),
-                             ["query", f"--text={text}", "--top", "5000", "--json", "--data-dir",
+                             ["embed", f"--text={text}", "--json", "--data-dir",
                               str(self.library.data), "--cache-dir", str(self.library.cache)])
 
     def test_worker_errors(self):
@@ -616,7 +685,7 @@ class CliIndexTest(unittest.TestCase):
 
     def test_uv_runs_the_script_or_is_reported_missing(self):
         env = {"CHITRA_INDEX_WORKER": "", "PATH": str(self.root / "bin")}
-        (self.library.data / "index.db").touch()  # a search looks for an index before it looks for uv
+        self.fake_worker("", 0)  # a search looks for an index before it looks for uv
         for command in (("index",), ("index", "status"), ("search", "--text", "x")):
             run = self.run_cli(*command, **env)
             self.assertEqual((run.returncode, run.stdout), (1, ""))
@@ -630,7 +699,7 @@ class CliIndexTest(unittest.TestCase):
                          ["run", "--script", str(WORKER), "build", "--json-progress", "--cpu", "--limit"])
         # A search never lets uv fetch anything: a runtime gone from its cache is an error.
         self.run_cli("search", "--text", "x", **env)
-        self.assertEqual((self.root / "argv").read_text().split()[:5], ["run", "--offline", "--script", str(WORKER), "query"])
+        self.assertEqual((self.root / "argv").read_text().split()[:5], ["run", "--offline", "--script", str(WORKER), "embed"])
 
     def test_index_status_needs_no_network(self):
         # uv as it is without a network: it starts the worker only when told to stay offline.
