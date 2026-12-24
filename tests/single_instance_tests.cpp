@@ -299,6 +299,65 @@ private slots:
         QCOMPARE(gone.at(0).at(0).toString(), requested.at(0).at(3).toString());
         QVERIFY(!gone.at(0).at(0).toString().isEmpty());
 
+        // `get` through `chitra mcp` has the app download the same way, and the file is read back.
+        // (The export's download is removed from the cache first.)
+        QVERIFY(QFile::remove(m_dataHome.filePath("cache/chitra/originals/ok.heic")));
+        {
+            auto mcp = chitraCli({"mcp"});
+            // The app is this process: waiting has to run its event loop.
+            const auto ask = [&](const QByteArray &request) {
+                mcp->write(request + '\n');
+                if (!QTest::qWaitFor([&] { return mcp->canReadLine(); }, 30000))
+                    return QJsonObject();
+                return QJsonDocument::fromJson(mcp->readLine()).object().value("result").toObject();
+            };
+            QVERIFY(!ask("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
+                         "\"params\":{\"protocolVersion\":\"2025-11-25\"}}").isEmpty());
+            // One more photo, already in the cache: the files come in the order asked for.
+            chitra::CatalogDb db(options.dataDir + "/catalog.db");
+            QVERIFY(db.open());
+            QFile shown(m_dataHome.filePath("cache/chitra/originals/shown.heic"));
+            QVERIFY(shown.open(QIODevice::WriteOnly) && shown.write("cached original") == 15);
+            shown.close();
+            QVERIFY(db.recordCacheEntry("cs-a/b+c=%|d", chitra::CacheTier::Original, "originals/shown.heic", 15, 1));
+            QSignalSpy wanted(&running, &SingleInstance::downloadRequested);
+            const QJsonObject got =
+                ask("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"get\","
+                    "\"arguments\":{\"ids\":[\"ok\",\"a/b+c=%|d\",\"bad\"],\"size\":\"original\"}}}")
+                    .value("structuredContent").toObject();
+            QCOMPARE(wanted.size(), 2);
+            QCOMPARE(missing(got), QStringList{"bad: record gone"});
+            const QJsonArray files = got.value("files").toArray();
+            QCOMPARE(files.size(), 2);
+            QCOMPARE(files.at(0).toObject().value("id").toString(), QStringLiteral("ok"));
+            QCOMPARE(files.at(1).toObject().value("id").toString(), QStringLiteral("a/b+c=%|d"));
+            const QString uri = files.at(0).toObject().value("uri").toString();
+            const QByteArray read = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", 3}, {"method", "resources/read"},
+                                                              {"params", QJsonObject{{"uri", uri}}}})
+                                        .toJson(QJsonDocument::Compact);
+            const QJsonObject contents = ask(read).value("contents").toArray().at(0).toObject();
+            QCOMPARE(QByteArray::fromBase64(contents.value("blob").toString().toLatin1()),
+                     QByteArray("downloaded original"));
+
+            // Hidden while `get` waits for another photo's download: nothing of it is listed.
+            const auto hide = connect(&running, &SingleInstance::downloadRequested, this, [&db] {
+                sqlite3_exec(db.handle(), "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'ok'", nullptr, nullptr, nullptr);
+            });
+            const QJsonObject later =
+                ask("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"get\","
+                    "\"arguments\":{\"ids\":[\"ok\",\"bad\"],\"size\":\"original\"}}}");
+            disconnect(hide);
+            QCOMPARE(wanted.size(), 3); // "ok" was in the cache: only "bad" was asked for
+            const QJsonObject listed = later.value("structuredContent").toObject();
+            QCOMPARE(listed.value("files").toArray(), QJsonArray());
+            QCOMPARE(listed.value("not_found").toArray(), QJsonArray{"ok"});
+            QCOMPARE(missing(listed), QStringList{"bad: record gone"});
+            QCOMPARE(later.value("content").toArray().size(), 1); // the list alone: no link, no picture
+            QCOMPARE(sqlite3_exec(db.handle(), "UPDATE assets SET is_hidden = 0 WHERE asset_id = 'ok'", nullptr, nullptr, nullptr), SQLITE_OK);
+            mcp->closeWriteChannel();
+            QTRY_VERIFY_WITH_TIMEOUT(ended(*mcp), 15000);
+        }
+
         // Signed out while a download is awaited: it ends, with the reason.
         process = chitraCli({"export", "slow", "--to", to, "--size", "original", "--json"});
         QSignalSpy asked(&running, &SingleInstance::downloadRequested);

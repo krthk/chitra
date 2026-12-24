@@ -1,5 +1,6 @@
 // `chitra mcp` (#434): the command line's catalog commands as an MCP server on stdin and
-// stdout, started by an agent and gone when it closes stdin. Also registers itself with agents.
+// stdout, with the photo files as resources (#486), started by an agent and gone when it closes
+// stdin. Also registers itself with agents.
 
 #pragma once
 

@@ -511,20 +511,22 @@ menu does the same for both. Start a new agent session, then ask, for example:
 - "Show me my latest favorite from Paris."
 - "Make an album of the best photos from our Norway trip."
 
-The agent can search and count photos, list albums, read a photo's details, export files
-to a folder and open a photo in Chitra. It can also [propose an album](#propose-an-album):
-Chitra shows you the title and the photos, and creates nothing unless you confirm. It can't
-edit, delete, hide or upload anything.
+The agent can search and count photos, list albums, read a photo's details, look at photos,
+export files to a folder and open a photo in Chitra. It can also
+[propose an album](#propose-an-album): Chitra shows you the title and the photos, and creates
+nothing unless you confirm. It can't edit, delete, hide or upload anything.
 
 - Searching and details only read the catalog on this computer. What the agent reads
   (file names, dates, albums, place names; coordinates if it asks) goes wherever the agent
   sends its conversation, which for a hosted model is that company.
-- **`export` hands your photo files to the agent.** A file that isn't cached is downloaded
-  by the running Chitra app, as with `chitra export`.
-- Hidden and deleted photos are never listed or exported.
-- The server itself uploads nothing and opens no network connection. `export` can make the
-  running app download files from iCloud, and `show` and `propose_album` start or raise the
-  app, which syncs as it always does.
+- **`export` and `get` hand your photo files to the agent.** `export` copies them into a
+  folder on this computer. `get` sends them through the connection itself, and shows the
+  agent small pictures directly (see [below](#an-agent-on-another-computer)). A file that
+  isn't cached is downloaded by the running Chitra app, as with `chitra export`.
+- Hidden and deleted photos are never listed, exported or sent.
+- The server itself uploads nothing and opens no network connection. `export` and `get` can
+  make the running app download files from iCloud, and `show` and `propose_album` start or
+  raise the app, which syncs as it always does.
 
 `--setup` runs `claude mcp add` (for every project) or `codex mcp add`, and replaces an
 existing `chitra` entry, so run it again if you move Chitra. `chitra mcp --setup --print`
@@ -544,6 +546,28 @@ the agent doesn't find `chitra`:
 command = "chitra"
 args = ["mcp"]
 ```
+
+### An agent on another computer
+
+`export` writes into a folder, which only helps an agent that can read this computer's
+files. An agent that can't (one in a container, or one on another computer that reaches
+`chitra mcp` through a bridge such as `mcp-proxy`) asks for files with `get` instead:
+"find my photos from the Lisbon trip and send me the originals". Chitra answers with a link
+for each photo (`chitra://asset/<id>/<size>`, an MCP resource), and the agent's program
+reads each link to receive the file, with its capture time in the name as `export` gives it.
+The agent needs a program that supports MCP resources.
+
+- The sizes are `export`'s: `thumb`, `preview`, `medium` and `original`. For `thumb` and
+  `preview` the first 20 pictures of a request also come back as images the agent sees at
+  once.
+- A file larger than 50 MiB can't be sent, because each one travels as a single message.
+  That is most videos as originals, and some RAW photos. The agent is told the size and can
+  ask for `medium`.
+- A link is read from Chitra's cache and never starts a download itself. If the file has
+  left the cache since, the agent asks `get` again.
+- Chitra still opens no network connection: the bridge does, and it is yours to secure.
+  Whoever can reach it can read every photo `get` can, so keep it on a network you trust
+  or put a sign-in in front of it.
 
 ## Configuration
 

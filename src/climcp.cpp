@@ -1,19 +1,26 @@
 // The server speaks the handshake-based Model Context Protocol (2025-11-25 and 2025-06-18),
-// one JSON-RPC message per line. A tool call is a command line: its arguments become the
-// command's, and the command's --json output is the result.
+// one JSON-RPC message per line. A tool call is usually a command line: its arguments become
+// the command's, and the command's --json output is the result. `get` isn't one: it answers
+// with resource links, and the server's resources are the photo files themselves, for a client
+// that can't read this computer's folders.
 
 #include "climcp.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QSet>
 #include <QStandardPaths>
+#include <QStringDecoder>
+#include <QUrl>
 
+#include <cctype>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -22,8 +29,10 @@
 #include <unistd.h>
 
 #include "albumproposal.h"
+#include "backend.h"
 #include "catalogquery.h"
 #include "clicatalog.h"
+#include "dragout.h"
 
 namespace cli {
 
@@ -36,8 +45,13 @@ constexpr const char *kProtocolVersions[] = {"2025-11-25", "2025-06-18"};
 constexpr int kMaxSearch = 200;
 constexpr int kMaxInfoIds = 100;
 constexpr int kMaxExportIds = 500;
+constexpr int kMaxInlineImages = 20; // that `get` puts in its result,
+constexpr qint64 kMaxInlineBytes = 1024 * 1024; // none larger than this: a thumbnail isn't always small
+// One read is one JSON-RPC message, base64, with no ranges; clients refuse larger blobs.
+constexpr qint64 kMaxReadBytes = 50 * 1024 * 1024;
 
-enum ErrorCode { ParseError = -32700, InvalidRequest = -32600, MethodNotFound = -32601, InvalidParams = -32602 };
+enum ErrorCode { ParseError = -32700, InvalidRequest = -32600, MethodNotFound = -32601, InvalidParams = -32602,
+                 InternalError = -32603, ResourceNotFound = -32002 };
 
 // --- The tools ---
 
@@ -76,6 +90,8 @@ struct Tool {
     bool json = true;        // the command takes --json
     bool readOnly = true;    // changes nothing on this computer
     bool destructive = false; // may replace files
+    // A tool that is no command: gets the arguments once their names, types and ranges are checked.
+    QJsonObject (*run)(const QJsonObject &arguments) = nullptr;
 };
 
 constexpr const char *kUntrusted =
@@ -151,6 +167,12 @@ constexpr Param kExport[] = {
     {"timeout", Type::Integer, "Give up when no download has finished for this many seconds. Default 300.",
      nullptr, 1, 86400},
 };
+constexpr Param kGet[] = {
+    {"ids", Type::Strings, "Ids from search.", nullptr, 1, kMaxExportIds, true, true},
+    {"size", Type::String, "Which file to get.", "thumb|preview|medium|original", 0, 0, true},
+    {"timeout", Type::Integer, "Give up when no download has finished for this many seconds. Default 300.",
+     nullptr, 1, 86400},
+};
 constexpr Param kProposeAlbum[] = {
     {"title", Type::String, "Title of the new album, at most 255 characters. The user sees it as given.",
      nullptr, 0, 0, true, true},
@@ -160,6 +182,156 @@ constexpr Param kProposeAlbum[] = {
      false, false, "240"},
 };
 constexpr Param kShow[] = {{"id", Type::String, "Id from search.", nullptr, 0, 0, true, true}};
+
+QJsonObject textContent(const QString &text) {
+    return {{QStringLiteral("type"), QStringLiteral("text")}, {QStringLiteral("text"), text}};
+}
+
+QJsonObject toolError(const QString &message) {
+    return {{QStringLiteral("content"), QJsonArray{textContent(message)}}, {QStringLiteral("isError"), true}};
+}
+
+// --- Photo files as resources ---
+
+constexpr QLatin1String kAssetUri("chitra://asset/");
+
+// By the name's suffix, which follows the file's content. Not QMimeDatabase: its answers
+// differ between systems.
+QString mimeType(const QString &name) {
+    static constexpr std::pair<const char *, const char *> kTypes[] = {
+        {"jpg", "image/jpeg"},        {"jpeg", "image/jpeg"}, {"png", "image/png"},
+        {"gif", "image/gif"},         {"webp", "image/webp"}, {"heic", "image/heic"},
+        {"heif", "image/heif"},       {"avif", "image/avif"}, {"tif", "image/tiff"},
+        {"tiff", "image/tiff"},       {"dng", "image/x-adobe-dng"},
+        {"jxl", "image/jxl"},         {"bmp", "image/bmp"},   {"jp2", "image/jp2"},
+        {"psd", "image/vnd.adobe.photoshop"},
+        {"mov", "video/quicktime"},   {"mp4", "video/mp4"},   {"m4v", "video/mp4"},
+        {"mkv", "video/x-matroska"},  {"webm", "video/webm"},
+    };
+    const QString suffix = QFileInfo(name).suffix().toLower();
+    for (const auto &[known, type] : kTypes) {
+        if (suffix == QLatin1String(known))
+            return QLatin1String(type);
+    }
+    return QStringLiteral("application/octet-stream");
+}
+
+// chitra://asset/{id}/{size}/{name}. The name is there because clients name the file they save
+// after the last segment; reading ignores it.
+QString assetUri(const QString &id, const QString &size, const QString &name) {
+    return kAssetUri + QString::fromLatin1(QUrl::toPercentEncoding(id)) + QLatin1Char('/') + size + QLatin1Char('/')
+        + QString::fromLatin1(QUrl::toPercentEncoding(name));
+}
+
+// Both forms, with and without the name. False for anything else.
+bool parseAssetUri(const QString &uri, QString *id, chitra::CacheTier *tier) {
+    if (!uri.startsWith(kAssetUri))
+        return false;
+    const QStringList parts = uri.mid(kAssetUri.size()).split(QLatin1Char('/'));
+    if (parts.size() < 2 || parts.size() > 3 || parts.at(0).isEmpty())
+        return false;
+    const QByteArray encoded = parts.at(0).toUtf8();
+    const auto hex = [&encoded](qsizetype i) {
+        return i < encoded.size() && std::isxdigit(static_cast<unsigned char>(encoded.at(i)));
+    };
+    for (qsizetype i = 0; i < encoded.size(); ++i) {
+        if (encoded.at(i) == '%' && !(hex(i + 1) && hex(i + 2)))
+            return false;
+    }
+    QStringDecoder utf8(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
+    *id = utf8.decode(QByteArray::fromPercentEncoding(encoded));
+    const std::optional<chitra::CacheTier> size = sizeTier(parts.at(1));
+    if (utf8.hasError() || !size)
+        return false;
+    *tier = *size;
+    return true;
+}
+
+// The `get` tool: what `export` does, with links to the files in place of copies.
+QJsonObject getFiles(const QJsonObject &arguments) {
+    const QString size = arguments.value(QStringLiteral("size")).toString();
+    const std::optional<chitra::CacheTier> tier = sizeTier(size);
+    if (!tier)
+        return toolError(QStringLiteral("size must be thumb, preview, medium or original"));
+    QStringList ids;
+    for (const QJsonValue &id : arguments.value(QStringLiteral("ids")).toArray())
+        ids << id.toString();
+    ids.removeDuplicates();
+
+    const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
+    chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
+    QString error;
+    if (!catalog.open(&error))
+        return toolError(error);
+
+    const bool small = *tier == chitra::CacheTier::Thumb || *tier == chitra::CacheTier::Preview;
+    QJsonArray files, missing, tooLarge, notFound, blocks;
+    QSet<QString> names; // a client saves each file under its name: no two alike in one result
+    const auto miss = [&missing](const QString &id, const QString &reason) {
+        missing << QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("reason"), reason}};
+    };
+    QSet<QString> got; // listed only once the downloads are over: they take minutes
+    const int timeoutSec = arguments.value(QStringLiteral("timeout")).toInt(kDefaultTimeoutSec);
+    if (!fetchFiles(catalog, ids, {*tier}, timeoutSec,
+                    [&got](const chitra::query::CachedFile &file) { got.insert(file.id); }, miss, &notFound, &error))
+        return toolError(error);
+    // In the order asked for, not cached ones first: the first 20 get the inline pictures.
+    for (const QString &id : std::as_const(ids)) {
+        if (!got.contains(id))
+            continue;
+        // Looked up again: the user may have hidden or deleted the photo while get waited, and
+        // nothing of such a photo is sent.
+        const chitra::query::CachedFile file = catalog.find(id, {*tier}, &error);
+        if (!error.isEmpty())
+            return toolError(error);
+        if (file.source.isEmpty()) {
+            notFound << id;
+            continue;
+        }
+        if (file.path.isEmpty()) {
+            miss(id, QStringLiteral("no longer in Chitra's cache: call get again"));
+            continue;
+        }
+        const qint64 bytes = QFileInfo(file.path).size();
+        if (bytes > kMaxReadBytes) {
+            tooLarge << QJsonObject{{QStringLiteral("id"), file.id},
+                                    {QStringLiteral("size"), size},
+                                    {QStringLiteral("bytes"), bytes}};
+            continue;
+        }
+        const QString name = chitra::dragout::uniqueName(exportName(file), names);
+        const QString type = mimeType(name), uri = assetUri(file.id, size, name);
+        blocks << QJsonObject{{QStringLiteral("type"), QStringLiteral("resource_link")},
+                              {QStringLiteral("uri"), uri},
+                              {QStringLiteral("name"), name},
+                              {QStringLiteral("mimeType"), type},
+                              {QStringLiteral("size"), bytes}};
+        // The kinds a model can look at.
+        const bool viewable = type == QLatin1String("image/jpeg") || type == QLatin1String("image/png")
+            || type == QLatin1String("image/gif") || type == QLatin1String("image/webp");
+        if (small && viewable && bytes <= kMaxInlineBytes && files.size() < kMaxInlineImages) {
+            if (QFile image(file.path); image.open(QIODevice::ReadOnly)) {
+                blocks << QJsonObject{{QStringLiteral("type"), QStringLiteral("image")},
+                                      {QStringLiteral("data"), QString::fromLatin1(image.readAll().toBase64())},
+                                      {QStringLiteral("mimeType"), type}};
+            }
+        }
+        files << QJsonObject{{QStringLiteral("id"), file.id},  {QStringLiteral("uri"), uri},
+                             {QStringLiteral("name"), name},   {QStringLiteral("size"), size},
+                             {QStringLiteral("bytes"), bytes}, {QStringLiteral("mime_type"), type}};
+    }
+
+    const QJsonObject data{{QStringLiteral("files"), files},
+                           {QStringLiteral("missing"), missing},
+                           {QStringLiteral("too_large"), tooLarge},
+                           {QStringLiteral("not_found"), notFound}};
+    QJsonArray content{textContent(QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact)))};
+    for (const QJsonValue &block : std::as_const(blocks))
+        content.append(block);
+    return {{QStringLiteral("content"), content},
+            {QStringLiteral("structuredContent"), data},
+            {QStringLiteral("isError"), false}};
+}
 
 // A command that prints JSON becomes a tool with a line here.
 const Tool kTools[] = {
@@ -171,9 +343,9 @@ const Tool kTools[] = {
      "someone named in iCloud Photos is in. Returns one page "
      "of \"assets\" and the \"total\" that match; use offset for the next page. Text and like "
      "combine with every filter, so a description plus place and dates narrows well; a result "
-     "ranked by text is a guess to check, for example by exporting thumbnails and looking. "
+     "ranked by text is a guess to check, for example by looking at them with get, size thumb. "
      "Shared Albums are searched only when named with album, and not by text, like, ocr or person. "
-     "Hidden and deleted photos are never returned. Pass the ids to info, export or show.",
+     "Hidden and deleted photos are never returned. Pass the ids to info, get, export or show.",
      kSearch, kFilters},
     {"info",
      "Photo details",
@@ -195,6 +367,21 @@ const Tool kTools[] = {
      "kind or country, with how many of each are favorites. Hidden and deleted photos are "
      "not counted.",
      kStats, kFilters},
+    {"get",
+     "Get photo files",
+     "Get photo files through this connection: to look at photos, and for when you (the agent) "
+     "can't read folders on this computer (when you can, export copies the files into one). "
+     "Returns a resource link for each photo: read it (resources/read) to receive the file. "
+     "With size thumb or preview, the first 20 pictures also come back as images, so you can "
+     "look at them at once. Sizes: preview "
+     "(192 px), thumb (small), medium (screen size, with the user's edits), original (as taken, "
+     "full size, without edits); a video is a still picture in every size but original. A file "
+     "that isn't cached is first downloaded by the Chitra app if it is running and signed in, "
+     "which can take minutes. A file over 50 MiB can't be sent: it is listed in \"too_large\" "
+     "with its size in bytes, so ask for a smaller size. A link can be read while the file is in "
+     "Chitra's cache; if a read says it isn't cached, call get again. The result lists "
+     "\"files\", \"missing\" (with the reason), \"too_large\" and \"not_found\".",
+     kGet, {}, /*libraryData=*/true, /*json=*/false, /*readOnly=*/true, /*destructive=*/false, getFiles},
     {"export",
      "Export photo files",
      "Copy photo files into a folder on this computer, where you (the agent) and anything "
@@ -276,10 +463,10 @@ QJsonObject toolList() {
             {QStringLiteral("annotations"),
              QJsonObject{{QStringLiteral("readOnlyHint"), tool.readOnly},
                          {QStringLiteral("destructiveHint"), tool.destructive},
-                         // Those that act outside the catalog: export can make the app download
-                         // from iCloud, show starts the app, which syncs, and propose_album can
-                         // end in an album in iCloud.
-                         {QStringLiteral("openWorldHint"), !tool.readOnly}}},
+                         // Those that act outside the catalog: get and export can make the app
+                         // download from iCloud, show starts the app, which syncs, and
+                         // propose_album can end in an album in iCloud.
+                         {QStringLiteral("openWorldHint"), !tool.readOnly || tool.run != nullptr}}},
         });
     }
     return {{QStringLiteral("tools"), list}};
@@ -389,19 +576,13 @@ bool commandLine(const Tool &tool, const QJsonObject &arguments, QStringList *ar
     return true;
 }
 
-QJsonObject textContent(const QString &text) {
-    return {{QStringLiteral("type"), QStringLiteral("text")}, {QStringLiteral("text"), text}};
-}
-
-QJsonObject toolError(const QString &message) {
-    return {{QStringLiteral("content"), QJsonArray{textContent(message)}}, {QStringLiteral("isError"), true}};
-}
-
 QJsonObject callTool(const Tool &tool, const QJsonObject &arguments) {
     QStringList args;
     QString error;
     if (!commandLine(tool, arguments, &args, &error))
         return toolError(error);
+    if (tool.run)
+        return tool.run(arguments);
     const Captured run = capture(args);
 
     QJsonObject data;
@@ -425,6 +606,19 @@ QJsonObject callTool(const Tool &tool, const QJsonObject &arguments) {
 }
 
 // --- The protocol ---
+
+QJsonObject resourceTemplates() {
+    return {{QStringLiteral("resourceTemplates"),
+             QJsonArray{QJsonObject{
+                 {QStringLiteral("uriTemplate"), QString(kAssetUri + QLatin1String("{id}/{size}"))},
+                 {QStringLiteral("name"), QStringLiteral("photo")},
+                 {QStringLiteral("title"), QStringLiteral("Photo file")},
+                 {QStringLiteral("description"),
+                  QStringLiteral("The file of one photo or video: id from search; size thumb, preview, medium or "
+                                 "original. Only files that are cached on this computer, such as those the get "
+                                 "tool has returned a link for, can be read, up to 50 MiB.")},
+             }}}};
+}
 
 class Server {
 public:
@@ -473,7 +667,8 @@ private:
             m_initialized = true;
             return reply(id, {
                 {QStringLiteral("protocolVersion"), version},
-                {QStringLiteral("capabilities"), QJsonObject{{QStringLiteral("tools"), QJsonObject()}}},
+                {QStringLiteral("capabilities"), QJsonObject{{QStringLiteral("resources"), QJsonObject()},
+                                                             {QStringLiteral("tools"), QJsonObject()}}},
                 {QStringLiteral("serverInfo"),
                  QJsonObject{{QStringLiteral("name"), QStringLiteral("chitra")},
                              {QStringLiteral("version"), QCoreApplication::applicationVersion()}}},
@@ -482,17 +677,24 @@ private:
                                 "deleted photos are never returned.")},
             });
         }
-        const bool list = method == QLatin1String("tools/list");
+        const bool list = method == QLatin1String("tools/list") || method == QLatin1String("resources/list")
+            || method == QLatin1String("resources/templates/list");
         // Unknown first: a newer client probes with server/discover and falls back on this.
-        if (!list && method != QLatin1String("tools/call"))
+        if (!list && method != QLatin1String("tools/call") && method != QLatin1String("resources/read"))
             return fail(id, MethodNotFound, QStringLiteral("Method not found: %1").arg(method));
         if (!m_initialized)
             return fail(id, InvalidRequest, QStringLiteral("send initialize first"));
         if (list) {
             if (params.contains(QStringLiteral("cursor"))) // one page, so no cursor was ever given out
                 return fail(id, InvalidParams, QStringLiteral("unknown cursor"));
-            return reply(id, toolList());
+            if (method == QLatin1String("tools/list"))
+                return reply(id, toolList());
+            if (method == QLatin1String("resources/list")) // the library is too large to list
+                return reply(id, {{QStringLiteral("resources"), QJsonArray()}});
+            return reply(id, resourceTemplates());
         }
+        if (method == QLatin1String("resources/read"))
+            return readResource(id, params.value(QStringLiteral("uri")));
         const QJsonValue name = params.value(QStringLiteral("name"));
         const QJsonValue arguments = params.value(QStringLiteral("arguments"));
         if (!name.isString() || (!arguments.isUndefined() && !arguments.isObject()))
@@ -504,25 +706,81 @@ private:
         fail(id, InvalidParams, QStringLiteral("Unknown tool: %1").arg(name.toString()));
     }
 
+    // Answers with the bytes of a photo's cached file. Never downloads: requests are answered
+    // one at a time, and a download would hold up all the later ones.
+    void readResource(const QJsonValue &id, const QJsonValue &uriValue) {
+        const QString uri = uriValue.toString();
+        QString asset, error;
+        chitra::CacheTier tier{};
+        if (!uriValue.isString() || !parseAssetUri(uri, &asset, &tier))
+            return fail(id, InvalidParams,
+                        QStringLiteral("uri must be chitra://asset/{id}/{size}, with size thumb, preview, "
+                                       "medium or original"));
+        const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
+        chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
+        if (!catalog.open(&error))
+            return fail(id, InternalError, error);
+        const chitra::query::CachedFile file = catalog.find(asset, {tier}, &error);
+        if (!error.isEmpty())
+            return fail(id, InternalError, error);
+        const QJsonObject data{{QStringLiteral("uri"), uri}};
+        if (file.source.isEmpty()) // unknown, hidden or deleted: not said which
+            return fail(id, ResourceNotFound, QStringLiteral("Resource not found"), data);
+        QFile input(file.path);
+        QByteArray bytes;
+        const bool opened = !file.path.isEmpty() && input.open(QIODevice::ReadOnly);
+        // Past the limit there is nothing to read; one more byte than it shows a file that grew.
+        if (opened && input.size() <= kMaxReadBytes)
+            bytes = input.read(kMaxReadBytes + 1);
+        if (!opened || input.error() != QFileDevice::NoError)
+            return fail(id, ResourceNotFound,
+                        QStringLiteral("This file isn't cached on this computer: call the get tool for it first"),
+                        data);
+        if (input.size() > kMaxReadBytes || bytes.size() > kMaxReadBytes)
+            return fail(id, InvalidParams,
+                        QStringLiteral("The file is %1 bytes, over the limit of %2 for one read: ask get for a "
+                                       "smaller size").arg(input.size()).arg(kMaxReadBytes),
+                        data);
+        const QJsonObject contents{{QStringLiteral("uri"), uri},
+                                   {QStringLiteral("mimeType"), mimeType(exportName(file))},
+                                   {QStringLiteral("blob"), QString()}};
+        const QByteArray envelope =
+            QJsonDocument(response(id, QStringLiteral("result"),
+                                   {{QStringLiteral("contents"), QJsonArray{contents}}}))
+                .toJson(QJsonDocument::Compact);
+        // The base64 goes into the envelope by hand: in a QJsonObject a large file would be held
+        // several more times, once as UTF-16. (A quote inside a string is escaped, so this finds
+        // the key.)
+        const QByteArray key = QByteArrayLiteral("\"blob\":\"");
+        const qsizetype at = envelope.indexOf(key) + key.size();
+        const QByteArray blob = std::exchange(bytes, {}).toBase64();
+        write(envelope.first(at));
+        write(blob);
+        write(envelope.sliced(at) + '\n');
+    }
+
+    static QJsonObject response(const QJsonValue &id, const QString &key, const QJsonObject &value) {
+        return {{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), id}, {key, value}};
+    }
+
     void reply(const QJsonValue &id, const QJsonObject &result) {
-        send({{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), id},
-              {QStringLiteral("result"), result}});
+        send(response(id, QStringLiteral("result"), result));
     }
 
-    void fail(const QJsonValue &id, ErrorCode code, const QString &message) {
-        send({{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), id},
-              {QStringLiteral("error"),
-               QJsonObject{{QStringLiteral("code"), code}, {QStringLiteral("message"), message}}}});
+    void fail(const QJsonValue &id, ErrorCode code, const QString &message, const QJsonObject &data = {}) {
+        QJsonObject error{{QStringLiteral("code"), code}, {QStringLiteral("message"), message}};
+        if (!data.isEmpty())
+            error.insert(QStringLiteral("data"), data);
+        send(response(id, QStringLiteral("error"), error));
     }
 
-    void send(const QJsonObject &message) {
-        const QByteArray line = QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n';
-        for (qsizetype done = 0; done < line.size();) {
-            const ssize_t n = ::write(m_output, line.constData() + done, size_t(line.size() - done));
-            if (n < 0 && errno != EINTR) {
+    void send(const QJsonObject &message) { write(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n'); }
+
+    void write(const QByteArray &bytes) {
+        for (qsizetype done = 0; !m_failed && done < bytes.size();) {
+            const ssize_t n = ::write(m_output, bytes.constData() + done, size_t(bytes.size() - done));
+            if (n < 0 && errno != EINTR)
                 m_failed = true;
-                return;
-            }
             done += qMax<ssize_t>(n, 0);
         }
     }

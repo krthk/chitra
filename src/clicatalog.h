@@ -5,9 +5,11 @@
 #pragma once
 
 #include <QByteArray>
+#include <QJsonArray>
 #include <QStringList>
 
 #include <functional>
+#include <optional>
 
 #include "catalogquery.h"
 
@@ -35,6 +37,23 @@ enum class Downloads { Ended, TimedOut, Stopped };
 Downloads downloadFiles(const QVector<chitra::query::CachedFile> &wanted, chitra::CacheTier tier, int timeoutSec,
                         const std::function<bool(const chitra::query::CachedFile &, const QString &error)> &ended,
                         int stopFd = -1);
+
+// The sizes `export` and the MCP server's `get` are asked for by name: thumb, preview, medium, original.
+QString sizeName(chitra::CacheTier tier);
+std::optional<chitra::CacheTier> sizeTier(const QString &name);
+// The name `export` gives the file: the capture time, then the photo's own name.
+QString exportName(const chitra::query::CachedFile &file);
+constexpr int kDefaultTimeoutSec = 300; // of a download
+
+// What `export` and the MCP server's `get` do first: finds each photo's file in the cache, the
+// first of `tiers` that is there, and has the running app download the first tier for the rest.
+// `found` gets each file while it is in the cache (do what needs it there and then), `missing`
+// each photo it could not have, with the reason. Ids that are no photo that may leave the app
+// are added to *notFound. False, with *error, when the catalog could not be read.
+bool fetchFiles(chitra::query::Catalog &catalog, const QStringList &ids, const QVector<chitra::CacheTier> &tiers,
+                int timeoutSec, const std::function<void(const chitra::query::CachedFile &)> &found,
+                const std::function<void(const QString &id, const QString &reason)> &missing,
+                QJsonArray *notFound, QString *error);
 
 // runCatalogCommand() with what it printed and said collected instead, for `chitra mcp`.
 struct Captured {
