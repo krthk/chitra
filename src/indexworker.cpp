@@ -81,6 +81,13 @@ void prepare(QProcess &worker, const Command &command, bool background) {
     });
 }
 
+void stop(QProcess &worker) {
+    if (worker.state() == QProcess::Starting)
+        QObject::connect(&worker, &QProcess::started, &worker, &QProcess::terminate);
+    else
+        worker.terminate();
+}
+
 bool hasIndex(const QString &dataDir) {
     return QFileInfo::exists(QDir(dataDir).filePath(QStringLiteral("index.db")));
 }

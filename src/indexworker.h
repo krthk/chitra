@@ -37,6 +37,12 @@ Command command(const QStringList &arguments, const QString &dataDir, const QStr
 // CPU and disk priority, which what it starts keeps (also when this process has it).
 void prepare(QProcess &worker, const Command &command, bool background = false);
 
+// SIGTERM for a worker prepare() set up, sent once its program runs. Until then the child is
+// still a copy of this process. Where it was forked and not vforked (a sanitizer build), a signal
+// sent at once runs this process's handlers in it, not the worker's: a test's handler hangs there,
+// and that child neither becomes the worker nor ends.
+void stop(QProcess &worker);
+
 // False when nothing was ever indexed: there is no point in starting the worker to ask.
 bool hasIndex(const QString &dataDir);
 

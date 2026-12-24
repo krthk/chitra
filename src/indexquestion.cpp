@@ -90,7 +90,7 @@ void IndexQuestion::stop() {
         worker->disconnect(this);
         worker->setParent(QCoreApplication::instance());
         connect(worker, &QProcess::finished, worker, &QObject::deleteLater);
-        worker->terminate();
+        indexworker::stop(*worker);
     }
 }
 
