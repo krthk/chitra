@@ -104,6 +104,8 @@
 #include "fixture_assets.h"
 #include "search_worker.h"
 #include "indexjob.h"
+#include "thumbwatchers.h"
+#include "albumsmodel.h"
 
 #include <sqlite3.h>
 
@@ -1054,9 +1056,8 @@ QStringList modelRows(const chitra::PhotoRowModel &m) {
         if (header)
             line += ' ' + m.data(i, chitra::PhotoRowModel::HeaderLabelRole).toString();
         for (const QVariant &t : m.data(i, chitra::PhotoRowModel::RowTilesRole).toList()) {
-            const QVariantMap tile = t.toMap();
-            line += ' ' + tile.value("compositeKey").toString() + (tile.value("isFavorite").toBool() ? "*" : "")
-                + '@' + QString::number(tile.value("flatIndex").toInt());
+            const auto tile = t.value<chitra::GridTile>();
+            line += ' ' + tile.compositeKey + (tile.isFavorite ? "*" : "") + '@' + QString::number(tile.flatIndex);
         }
         out << line;
     }
@@ -1675,6 +1676,14 @@ struct AutoIndexed {
                 {"faces", QJsonObject{{"waiting", faces}, {"needs_larger", faces}}},
                 {"text", QJsonObject{{"waiting", text}, {"needs_larger", text}}}};
     }
+};
+
+// Stands in for a grid tile (see ThumbWatchers).
+class ThumbTile : public QObject {
+    Q_OBJECT
+public:
+    int arrivals = 0;
+    Q_INVOKABLE void thumbArrived() { ++arrivals; }
 };
 
 class ChitraTests : public QObject {
@@ -17048,6 +17057,272 @@ private slots:
         QVERIFY(model.setAssets(assets));
         QCOMPARE(spy.count(), 2);
         QCOMPARE(model.yearBuckets().size(), 3);
+    }
+
+    // A column change moves only the rows the months start at. Labels, counts and the year
+    // buckets keep their values and their silence; readers still get every notification.
+    void photoRowModelColumnChangesMoveOnlyTheMonthRows() {
+        const auto day = [](QVector<chitra::LightAsset> &to, int localDay, int count) {
+            for (int i = 0; i < count; ++i)
+                to.push_back(lightAsset(QStringLiteral("%1-%2").arg(localDay).arg(i), localDay, 1000000 - i));
+        };
+        QVector<chitra::LightAsset> empty, oneMonth, years;
+        day(oneMonth, 20240518, 9);
+        day(oneMonth, 20240502, 4);
+        for (const auto &[localDay, count] : {std::pair{20261205, 6}, {20261130, 13}, {20261101, 2}, {20240518, 25},
+                                              {20190302, 1}, {20190301, 7}, {20180302, 3}, {0, 5}})
+            day(years, localDay, count);
+
+        struct Case { const char *name; const QVector<chitra::LightAsset> *assets; int months; int yearCount; };
+        for (const Case &c : {Case{"empty", &empty, 0, 0}, Case{"one month", &oneMonth, 1, 1},
+                              Case{"years and undated", &years, 6, 4}}) {
+            for (const bool dense : {false, true}) {
+                chitra::PhotoRowModel model;
+                QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+                model.setDenseMode(dense);
+                model.setAssets(*c.assets);
+                QCOMPARE(model.monthBucketCount(), c.months);
+                QCOMPARE(model.yearBucketCount(), c.yearCount);
+                const QVariantList yearsBefore = model.yearBuckets();
+
+                QSignalSpy yearBuckets(&model, &chitra::PhotoRowModel::yearBucketsChanged);
+                QSignalSpy bucketCounts(&model, &chitra::PhotoRowModel::bucketCountsChanged);
+                QSignalSpy columns(&model, &chitra::PhotoRowModel::columnsChanged);
+                QSignalSpy assets(&model, &chitra::PhotoRowModel::assetsChanged);
+                QSignalSpy resets(&model, &QAbstractItemModel::modelReset);
+                QSignalSpy changed(&model, &QAbstractItemModel::dataChanged);
+                for (const int cols : {1, 24, 3, 4, 17, 5}) {
+                    const QByteArray where = QByteArray(c.name) + (dense ? ", dense, " : ", days, ") + QByteArray::number(cols);
+                    const int rowsBefore = model.rowCount();
+                    if (cols == model.columns())
+                        continue;
+                    for (QSignalSpy *spy : {&columns, &assets, &changed})
+                        spy->clear();
+                    model.setColumns(cols);
+                    QVERIFY2(columns.count() == 1, where);
+                    QVERIFY2(assets.count() == (c.assets->isEmpty() ? 0 : 1), where);
+
+                    // Every row that stayed is refreshed, dense ones only in the roles they have.
+                    const int kept = qMin(rowsBefore, model.rowCount());
+                    QVERIFY2(changed.count() == (kept > 0 ? 1 : 0), where);
+                    if (kept > 0) {
+                        QCOMPARE(changed.first().at(0).toModelIndex().row(), 0);
+                        QCOMPARE(changed.first().at(1).toModelIndex().row(), kept - 1);
+                        const auto roles = changed.first().at(2).value<QList<int>>();
+                        QCOMPARE(roles.isEmpty(), !dense);
+                        QCOMPARE(roles.contains(chitra::PhotoRowModel::HeaderLabelRole), false);
+                        QCOMPARE(roles.contains(chitra::PhotoRowModel::RowTilesRole), dense);
+                    }
+
+                    // The expected buckets, worked out from the photos and the rows on show.
+                    QVariantList expected;
+                    for (int i = 0; i < c.assets->size(); ++i) {
+                        const int ym = c.assets->at(i).localDay / 100;
+                        if (i == 0 || ym != c.assets->at(i - 1).localDay / 100) {
+                            const int row = model.rowForAssetIndex(i);
+                            expected.push_back(QVariantMap{
+                                {"year", ym / 100},
+                                {"month", ym % 100},
+                                {"label", ym ? Translator::formatYearMonth(QLocale(), QDate(ym / 100, ym % 100, 1), false)
+                                             : QStringLiteral("?")},
+                                {"yearLabel", ym ? QString::number(ym / 100) : QStringLiteral("?")},
+                                {"count", 0},
+                                {"firstRow", dense ? row : row - 1}, // the day's header
+                            });
+                        }
+                        QVariantMap month = expected.last().toMap();
+                        month["count"] = month["count"].toInt() + 1;
+                        expected.last() = month;
+                    }
+                    QCOMPARE(model.dateBuckets(), expected);
+                    if (!expected.isEmpty() && !dense)
+                        QCOMPARE(model.rowAt(expected.last().toMap()["firstRow"].toInt()).isHeader, true);
+                    QCOMPARE(model.monthBucketCount(), c.months);
+                    QCOMPARE(model.yearBuckets(), yearsBefore);
+                }
+                QCOMPARE(yearBuckets.count() + bucketCounts.count() + resets.count(), 0);
+            }
+        }
+    }
+
+    void thumbWatchersTellOnlyTheTileShowingThePhoto() {
+        chitra::ThumbWatchers watchers;
+        ThumbTile one, two;
+        auto gone = std::make_unique<ThumbTile>();
+        watchers.watch(&one, "a");
+        watchers.watch(&two, "b");
+        watchers.watch(gone.get(), "a");
+        watchers.arrived("a");
+        QCOMPARE(QList<int>({one.arrivals, two.arrivals, gone->arrivals}), QList<int>({1, 0, 1}));
+        gone.reset();
+        watchers.watch(&one, "b"); // reused for another photo
+        watchers.arrived("a");
+        QCOMPARE(QList<int>({one.arrivals, two.arrivals}), QList<int>({1, 0}));
+        watchers.arrived("b");
+        QCOMPARE(QList<int>({one.arrivals, two.arrivals}), QList<int>({2, 1}));
+        watchers.watch(&two, QString());
+        watchers.arrived("b");
+        watchers.arrived(QString());
+        QCOMPARE(QList<int>({one.arrivals, two.arrivals}), QList<int>({3, 1}));
+    }
+
+    // Any change of the album list becomes moves, inserts, removes and updates of the rows that
+    // differ, and ends at exactly the wanted rows.
+    void albumsModelTurnsChangesIntoRowSignals() {
+        const auto row = [](const QString &id, int count = 1) {
+            chitra::AlbumRow out;
+            out.sourceId = QStringLiteral("icloud");
+            out.albumId = id;
+            out.itemCount = count;
+            return out;
+        };
+        const auto rowsOf = [&](const QString &ids) {
+            QVector<chitra::AlbumRow> out;
+            for (const QChar id : ids)
+                out.push_back(row(id));
+            return out;
+        };
+        const auto idsOf = [](const chitra::AlbumsModel &m) {
+            QString out;
+            for (int i = 0; i < m.count(); ++i)
+                out += m.data(m.index(i), chitra::AlbumsModel::ModelDataRole).toMap().value("albumId").toString();
+            return out;
+        };
+        chitra::AlbumsModel model;
+        QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+        QSignalSpy inserted(&model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy removed(&model, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy moved(&model, &QAbstractItemModel::rowsMoved);
+        QSignalSpy changed(&model, &QAbstractItemModel::dataChanged);
+        QSignalSpy resets(&model, &QAbstractItemModel::modelReset);
+        QSignalSpy counts(&model, &chitra::AlbumsModel::countChanged);
+        const auto signalled = [&] {
+            const QList<qsizetype> out{inserted.count(), removed.count(), moved.count(), changed.count(), counts.count()};
+            for (QSignalSpy *spy : {&inserted, &removed, &moved, &changed, &counts})
+                spy->clear();
+            return out;
+        };
+        using Counts = QList<qsizetype>; // inserts, removes, moves, updates, count changes
+
+        model.setRows(rowsOf("abcdef"));
+        QCOMPARE(signalled(), Counts({1, 0, 0, 0, 1}));
+        model.setRows(rowsOf("abcdef"));
+        QCOMPARE(signalled(), Counts({0, 0, 0, 0, 0}));
+        model.setRows(rowsOf("eabcdf")); // one album moves to the top
+        QCOMPARE(signalled(), Counts({0, 0, 1, 0, 0}));
+        auto recounted = rowsOf("eabcdf");
+        recounted[2] = row("b", 7);
+        model.setRows(recounted);
+        QCOMPARE(changed.first().at(0).toModelIndex().row(), 2);
+        QCOMPARE(signalled(), Counts({0, 0, 0, 1, 0}));
+        model.setRows(rowsOf("eadf")); // a folder of two closes, and opens again
+        QCOMPARE(signalled(), Counts({0, 1, 0, 0, 1}));
+        model.setRows(rowsOf("eabcdf"));
+        QCOMPARE(signalled(), Counts({1, 0, 0, 0, 1}));
+        QVERIFY(model.contains("c") && !model.contains("z"));
+
+        const QStringList lists{"fdcbae", "", "xyz", "zaxby", "a", "bacdefghij", "jihgfedcab", "kjxhgy", "ghk", "hgka"};
+        for (const QString &ids : lists) {
+            model.setRows(rowsOf(ids));
+            QCOMPARE(idsOf(model), ids);
+            QCOMPARE(model.rows().size(), ids.size());
+        }
+        QCOMPARE(resets.count(), 0);
+
+        // One album of many still moves alone. Reordering hundreds is one reset: a view would
+        // take longer to follow that many moves.
+        QVector<chitra::AlbumRow> many;
+        for (int i = 0; i < 600; ++i)
+            many.push_back(row(QString::number(i)));
+        model.setRows(many);
+        signalled();
+        many.move(599, 0);
+        model.setRows(many);
+        QCOMPARE(signalled(), Counts({0, 0, 1, 0, 0}));
+        QCOMPARE(resets.count(), 0);
+        many.move(0, 599);
+        model.setRows(many);
+        QCOMPARE(resets.count(), 0);
+        QCOMPARE(moved.count(), 1);
+        QCOMPARE(moved.last().at(1).toInt(), 0);
+        QCOMPARE(moved.last().at(4).toInt(), 600);
+        QCOMPARE(signalled(), Counts({0, 0, 1, 0, 0}));
+        std::reverse(many.begin(), many.end());
+        model.setRows(many);
+        QCOMPARE(resets.count(), 1);
+        QCOMPARE(signalled(), Counts({0, 0, 0, 0, 0}));
+        QCOMPARE(model.rows().first().toMap(), many.first().toMap());
+        QCOMPARE(model.rows().last().toMap(), many.last().toMap());
+    }
+
+    // The counts, the favorite and delete targets and the Info subject are about photos, not
+    // rows: another column count must not have them all read again.
+    void columnChangeLeavesCatalogBindingsAlone() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath("photos"));
+        QVERIFY(writeTestImage(dir.filePath("photos/p1.png"), Qt::blue, 96, 72));
+        QVERIFY(seedPhotoFiles(dir.filePath("data"), {dir.filePath("photos/p1.png")}));
+        FakeFilePicker picker;
+        chitra::Backend backend(backendOptions(dir), &picker);
+        QTRY_COMPARE(backend.totalCount(), 1);
+        QTRY_VERIFY(backend.rowModel()->isLoaded(0));
+
+        QSignalSpy columns(backend.rowModel(), &chitra::PhotoRowModel::columnsChanged);
+        QSignalSpy catalog(&backend, &chitra::Backend::catalogUpdated);
+        QSignalSpy favorite(&backend, &chitra::Backend::favoriteChanged);
+        QSignalSpy deletion(&backend, &chitra::Backend::deleteChanged);
+        backend.rowModel()->setColumns(backend.rowModel()->columns() + 1);
+        backend.rowModel()->setColumns(backend.rowModel()->columns() + 1);
+        QCOMPARE(columns.count(), 2);
+        QCOMPARE(catalog.count(), 0);
+        QCOMPARE(favorite.count(), 0);
+        QCOMPARE(deletion.count(), 0);
+    }
+
+    // Moves, new rows, rows that go and changed rows in one update: the model ends at the wanted
+    // rows, and every row that stays is still the same row to a view.
+    void albumsModelKeepsSurvivingRowsThroughMixedChanges() {
+        const auto row = [](int id, int count) {
+            chitra::AlbumRow out;
+            out.sourceId = QStringLiteral("icloud");
+            out.albumId = QString::number(id);
+            out.itemCount = count;
+            return out;
+        };
+        chitra::AlbumsModel model;
+        QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+        QSignalSpy resets(&model, &QAbstractItemModel::modelReset);
+        const auto update = [&](const QVector<chitra::AlbumRow> &rows) {
+            QHash<QString, QPersistentModelIndex> kept;
+            for (int i = 0; i < model.count(); ++i)
+                kept.insert(model.rows().at(i).toMap().value("albumId").toString(), model.index(i));
+            model.setRows(rows);
+            QCOMPARE(model.count(), int(rows.size()));
+            for (int i = 0; i < rows.size(); ++i) {
+                QCOMPARE(model.data(model.index(i), chitra::AlbumsModel::ModelDataRole).toMap(), rows.at(i).toMap());
+                if (kept.contains(rows.at(i).albumId))
+                    QCOMPARE(kept.take(rows.at(i).albumId).row(), i);
+            }
+            for (const QPersistentModelIndex &gone : std::as_const(kept))
+                QVERIFY(!gone.isValid());
+        };
+
+        update({row(1, 1), row(2, 1), row(3, 1), row(4, 1), row(5, 1), row(6, 1)});
+        update({row(6, 1), row(9, 1), row(2, 1), row(4, 8), row(5, 1), row(1, 1)});
+
+        QRandomGenerator random(524); // a fixed seed: the same lists on every run
+        for (int round = 0; round < 200; ++round) {
+            QVector<chitra::AlbumRow> rows;
+            for (int id = 0; id < 24; ++id)
+                if (random.bounded(4) > 0)
+                    rows.push_back(row(id, random.bounded(3)));
+            std::shuffle(rows.begin(), rows.end(), random);
+            update(rows);
+            if (QTest::currentTestFailed())
+                return;
+        }
+        QCOMPARE(resets.count(), 0);
     }
 
     void backendPersistsTimelineStyleAndLazySummaries() {

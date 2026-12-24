@@ -26,6 +26,7 @@
 #include <memory>
 #include <optional>
 
+#include "albumsmodel.h"
 #include "autoindex.h"
 #include "cachelimit.h"
 #include "cachemanager.h"
@@ -50,6 +51,7 @@
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
 #include "thumbnailcap.h"
+#include "thumbwatchers.h"
 
 namespace chitra {
 
@@ -88,8 +90,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QString activeAlbumSourceId READ activeAlbumSourceId NOTIFY viewChanged)
     Q_PROPERTY(QString activeAlbumTitle READ activeAlbumTitle NOTIFY viewChanged)
     Q_PROPERTY(QVariantList sources READ sources NOTIFY sourcesChanged)
-    Q_PROPERTY(QVariantList userAlbums READ userAlbums NOTIFY albumsChanged)
-    Q_PROPERTY(QVariantList sharedAlbums READ sharedAlbums NOTIFY albumsChanged)
+    Q_PROPERTY(QObject *userAlbums READ userAlbumsObject CONSTANT)
+    Q_PROPERTY(QObject *sharedAlbums READ sharedAlbumsObject CONSTANT)
     Q_PROPERTY(QString albumSortOrder READ albumSortOrder WRITE setAlbumSortOrder NOTIFY albumSortOrderChanged)
     // Sync Protocol v2 capabilities (F0.6): which iCloud writes the UI may offer right now.
     // Bind write actions to these instead of hard-coding them; all false until the sidecar
@@ -101,7 +103,6 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QVariantMap deleteTarget READ deleteTarget NOTIFY deleteChanged)
     Q_PROPERTY(bool canUpload READ canUpload NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool canAlbums READ canAlbums NOTIFY capabilitiesChanged)
-    Q_PROPERTY(QVariantList dateBuckets READ dateBuckets NOTIFY catalogUpdated)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY catalogUpdated)
     // The library switcher (#22): "both", "personal" or "shared". Every view but Shared
     // Albums and every count follows it. Always "both", and not offered, without any
@@ -297,8 +298,11 @@ public:
     QString activeAlbumSourceId() const { return m_activeAlbumSourceId; }
     QString activeAlbumTitle() const { return m_activeAlbumTitle; }
     QVariantList sources() const { return m_sourcesList; }
-    QVariantList userAlbums() const { return m_userAlbumsList; }
-    QVariantList sharedAlbums() const { return m_sharedAlbumsList; }
+    QObject *userAlbumsObject() { return &m_userAlbums; }
+    QObject *sharedAlbumsObject() { return &m_sharedAlbums; }
+    // The same rows as a list, for C++ readers.
+    QVariantList userAlbums() const { return m_userAlbums.rows(); }
+    QVariantList sharedAlbums() const { return m_sharedAlbums.rows(); }
     QString albumSortOrder() const { return m_albumSortOrder; }
     Q_INVOKABLE void setAlbumSortOrder(const QString &order);
     bool canFavorite() const { return syncCapabilities().favorite; }
@@ -310,7 +314,6 @@ public:
     Q_INVOKABLE void deleteAsset(const QString &sourceId, const QString &assetId);
     bool canUpload() const { return syncCapabilities().upload; }
     bool canAlbums() const { return syncCapabilities().albums; }
-    QVariantList dateBuckets() const { return m_rowModel.dateBuckets(); }
     int totalCount() const { return m_rowModel.totalAssets(); }
     QString library() const;
     void setLibrary(const QString &key);
@@ -580,6 +583,8 @@ public:
     Q_INVOKABLE void clearOriginalsCache();
     // Re-reads cache disk use off the GUI thread; cacheChanged follows.
     Q_INVOKABLE void refreshCacheStats();
+    // A grid tile showing key: its thumbArrived() is called when that thumbnail lands.
+    Q_INVOKABLE void watchThumb(QObject *tile, const QString &key) { m_thumbWatchers.watch(tile, key); }
     Q_INVOKABLE void clearNotice();
     Q_INVOKABLE void copyDiagnostics();
     Q_INVOKABLE void reportPlaybackError(const QString &message);
@@ -589,7 +594,6 @@ signals:
     void viewChanged();
     void libraryChanged();
     void sourcesChanged();
-    void albumsChanged();
     void albumSortOrderChanged();
     void catalogUpdated();
     void peopleOpeningChanged();
@@ -870,8 +874,9 @@ private:
     QVariantList m_sourcesList;
     QVector<AlbumInfo> m_albums; // last CatalogLoader::startAlbumsRead result
     bool m_albumsRead = false;
-    QVariantList m_userAlbumsList;
-    QVariantList m_sharedAlbumsList;
+    ThumbWatchers m_thumbWatchers;
+    AlbumsModel m_userAlbums;
+    AlbumsModel m_sharedAlbums;
     QString m_albumSortOrder = QStringLiteral("recent");
     QSet<QString> m_collapsedFolders;
     Library m_library = Library::Both; // the user's choice, kept while there is no Shared Library

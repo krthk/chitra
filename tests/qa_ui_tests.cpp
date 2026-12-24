@@ -2574,7 +2574,7 @@ private slots:
         const QString dataDir = ui.dir.filePath("data");
         const auto isNew = [&](const QString &key) {
             auto *tile = ui.visibleTile(key);
-            return tile && mapProperty(tile, "tileData").value("isNew").toBool();
+            return tile && tile->property("isNew").toBool();
         };
         const QString first = QStringLiteral("icloud|2026-12-0");
         auto *badge = named(ui.root, "newPhotosBadge");
@@ -5400,6 +5400,70 @@ for line in sys.stdin:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    void dialogContentLoadsOnFirstOpen_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark-en") << "en" << false;
+        QTest::newRow("light-ar") << "ar" << true;
+    }
+
+    // The occasional dialogs cost nothing until used. The first open must still be a whole
+    // dialog from its first frame, with the focus and the keys it has on every later one.
+    void dialogContentLoadsOnFirstOpen() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        QVERIFY(ui.init("dialogs-first-open-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
+                        seedMultiYearCatalog));
+        const QList<std::array<QString, 3>> dialogs = {
+            // dialog, its loader, the item focused on opening
+            {"signInDialog", "signInSheetLoader", "appleIdField"},
+            {"twoFactorDialog", "twoFactorSheetLoader", "twoFactorCodeField"},
+            {"accountDialog", "accountSheetLoader", "keepLibraryButton"},
+            {"uploadConfirmDialog", "uploadConfirmSheetLoader", "uploadConfirmAddButton"},
+            {"deleteDialog", "deleteSheetLoader", "deleteCancelButton"},
+            {"debugDialog", "debugSheetLoader", "debugLog"},
+        };
+        const auto loaderOf = [&](const std::array<QString, 3> &d) {
+            auto *dialog = ui.window->findChild<QObject *>(d[0]);
+            return dialog ? dialog->property("contentItem").value<QQuickItem *>() : nullptr;
+        };
+        for (const auto &d : dialogs) {
+            auto *loader = loaderOf(d);
+            QVERIFY2(loader && loader->objectName() == d[1], qPrintable(d[0]));
+            QVERIFY2(!loader->property("item").value<QObject *>(), qPrintable(d[0] + " loaded at startup"));
+        }
+
+        for (const auto &d : dialogs) {
+            auto *dialog = ui.window->findChild<QObject *>(d[0]);
+            QList<QSizeF> frames[2];
+            for (auto &sizes : frames) {
+                ui.root->forceActiveFocus();
+                const auto watch = connect(ui.window, &QQuickWindow::afterRendering, this, [&] {
+                    if (dialog->property("visible").toBool())
+                        sizes << QSizeF(dialog->property("width").toReal(), dialog->property("height").toReal());
+                });
+                QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+                // Before any event is handled: the content is already there.
+                QVERIFY2(loaderOf(d)->property("item").value<QObject *>(), qPrintable(d[0]));
+                QTRY_VERIFY(dialog->property("opened").toBool());
+                QTRY_VERIFY2(ui.window->activeFocusItem() && ui.window->activeFocusItem()->objectName() == d[2],
+                             qPrintable(d[0]));
+                QTRY_VERIFY(!sizes.isEmpty());
+                settle(ui.window);
+                QCOMPARE(sizes.first(), QSizeF(dialog->property("width").toReal(), dialog->property("height").toReal()));
+                ui.snapshot(d[0]);
+                pressKey(ui.window, Qt::Key_Escape);
+                QTRY_VERIFY2(!dialog->property("visible").toBool(), qPrintable(d[0]));
+                disconnect(watch);
+            }
+            // The Diagnostics text grows as cache numbers and log lines arrive.
+            if (d[0] != "debugDialog")
+                QCOMPARE(frames[0].first(), frames[1].first());
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void diagnosticsAndKeyboardCombinations() {
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
@@ -5805,6 +5869,75 @@ for line in sys.stdin:
         QString created;
         QTRY_VERIFY(!(created = createdAlbum()).isEmpty());
         QCOMPARE(uploads().last().value("album_id").toString(), created);
+    }
+
+    // The sidebar's list can arrive after its album is open, and can swap one album for another
+    // without changing length. The hint of a drag already over the window follows it.
+    void uploadDropHintFollowsTheSharedAlbumList_data() {
+        QTest::addColumn<bool>("replaces");
+        QTest::newRow("arrives") << false;
+        QTest::newRow("replaces") << true;
+    }
+
+    void uploadDropHintFollowsTheSharedAlbumList() {
+        QFETCH(bool, replaces);
+        UiHarness ui;
+        const QString script = ui.dir.filePath("sidecar.py");
+        QVERIFY(writeFile(script, "#!/usr/bin/env python3\n"
+                                  "import json, sys\n"
+                                  "def emit(obj):\n"
+                                  "    print(json.dumps(obj), flush=True)\n"
+                                  "resumes = 0\n"
+                                  "for line in sys.stdin:\n"
+                                  "    msg = json.loads(line)\n"
+                                  "    if msg.get('cmd') == 'hello':\n"
+                                  "        emit({'event': 'hello', 'id': msg['id'], 'protocol': 8, 'ok': True})\n"
+                                  "    elif msg.get('cmd') == 'auth_resume':\n"
+                                  "        resumes += 1\n"
+                                  "        if resumes == 1:\n"
+                                  "            emit({'event': 'auth_state', 'state': 'authenticated'})\n"
+                                  "            emit({'event': 'capabilities', 'canUpload': True, 'canAlbums': True})\n"
+                                  "        else:\n"
+                                  "            emit({'event': 'albums_updated'})\n"));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("upload-hint-list", "en", false, [&](const QString &dataDir, const QString &) {
+            {
+                chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+                if (!db.open())
+                    return false;
+            }
+            return execCatalog(dataDir,
+                               "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
+                               " ('icloud-shared', 'icloud_shared', 'Shared');")
+                && (!replaces || execCatalog(dataDir, "INSERT INTO albums (source_id, album_id, zone_name, kind, title) "
+                                                      "VALUES ('icloud-shared', 'SH0', '', 'shared', 'Old');"));
+        }, script, true));
+        QTRY_VERIFY(ui.backend->canUpload() && ui.backend->canAlbums());
+        QTRY_COMPARE(ui.backend->sharedAlbums().size(), replaces ? 1 : 0);
+        ui.backend->openAlbum("icloud-shared", "SH1");
+        QTRY_VERIFY(!ui.backend->viewLoading());
+
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg"))});
+        const QPointF at(ui.window->width() / 2.0, ui.window->height() / 2.0);
+        QDragEnterEvent enter(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &enter);
+        auto *label = named(ui.root, "uploadDropHintLabel");
+        QTRY_COMPARE(label->property("text").toString(), QString("Drop to add 1 item to “SH1”"));
+
+        QVERIFY(execCatalog(ui.dir.filePath("data"),
+                            "DELETE FROM albums WHERE album_id = 'SH0';"
+                            "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES"
+                            " ('icloud-shared', 'SH1', '', 'shared', 'Family');"));
+        ui.backend->retryAuth();
+        QTRY_VERIFY(ui.backend->sharedAlbums().size() == 1
+                    && ui.backend->sharedAlbums().first().toMap().value("albumId").toString() == "SH1");
+        QTRY_COMPARE(label->property("text").toString(), QString("Shared albums can’t take photos from Chitra yet."));
+
+        QDropEvent drop(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &drop);
+        QTRY_VERIFY2(ui.backend->errorMessage().contains("Shared albums"), qPrintable(ui.backend->errorMessage()));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
     // #436: the sheet an album proposal opens. Its photos are the proposed ones, drawn; keys and
@@ -6272,6 +6405,107 @@ for line in sys.stdin:
         QTRY_VERIFY(!ui.backend->canFavorite());
         QVERIFY(ui.backend->rowModel()->assetAt(0).value("isFavorite").toBool());
         QVERIFY(ui.backend->database()->getAsset("icloud", "info-1")->isFavorite());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // What is typed into the sign-in and verification sheets reaches the sidecar as typed, by
+    // Return and by the button, and an incomplete form sends nothing. Everything is synthetic.
+    void signInAndCodeAreSentAsTyped_data() {
+        QTest::addColumn<bool>("byButton");
+        QTest::newRow("return") << false;
+        QTest::newRow("button") << true;
+    }
+
+    void signInAndCodeAreSentAsTyped() {
+        QFETCH(bool, byButton);
+        UiHarness ui;
+        const QString script = ui.dir.filePath("sidecar.py");
+        QVERIFY(writeFile(script, "#!/usr/bin/env python3\n"
+                                  "import json, sys\n"
+                                  "def emit(obj):\n"
+                                  "    print(json.dumps(obj), flush=True)\n"
+                                  "answers = {'auth_resume': 'needs_login', 'auth_login': 'needs_2fa', 'auth_2fa': 'authenticated'}\n"
+                                  "for line in sys.stdin:\n"
+                                  "    msg = json.loads(line)\n"
+                                  "    with open(__file__ + '.commands', 'a') as log:\n"
+                                  "        log.write(line)\n"
+                                  "    if msg.get('cmd') == 'hello':\n"
+                                  "        emit({'event': 'hello', 'id': msg['id'], 'protocol': 8, 'ok': True})\n"
+                                  "    elif msg.get('cmd') in answers:\n"
+                                  "        emit({'event': 'auth_state', 'state': answers[msg['cmd']]})\n"));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("sign-in-typed", "en", false, seedMultiYearCatalog, script, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
+        const auto sent = [&](const QString &cmd) {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : fixtures::readFile(script + ".commands").split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("cmd").toString() == cmd)
+                    out << o;
+            }
+            return out;
+        };
+        const auto submit = [&](const char *field, const char *button) {
+            if (byButton) {
+                click(ui.window, named(ui.root, button));
+            } else {
+                named(ui.root, field)->forceActiveFocus();
+                pressKey(ui.window, Qt::Key_Return);
+            }
+        };
+
+        auto *signIn = ui.window->findChild<QObject *>("signInDialog");
+        QVERIFY(signIn && QMetaObject::invokeMethod(signIn, "open"));
+        QTRY_VERIFY(signIn->property("opened").toBool());
+        auto *sheet = named(ui.root, "signInSheet");
+        auto *appleId = named(ui.root, "appleIdField");
+        auto *password = named(ui.root, "passwordField");
+        QVERIFY(sheet && appleId && password);
+        QTRY_VERIFY(appleId->hasActiveFocus());
+        settle(ui.window);
+
+        const QString incomplete = QStringLiteral("Enter both your Apple Account email and password.");
+        submit("passwordField", "signInSubmitButton"); // nothing typed
+        QCOMPARE(sheet->property("validationError").toString(), incomplete);
+        QVERIFY(signIn->property("opened").toBool());
+        appleId->forceActiveFocus();
+        typeText(ui.window, "tester@example.com");
+        QCOMPARE(sheet->property("validationError").toString(), QString()); // typing clears it
+        submit("passwordField", "signInSubmitButton"); // no password
+        QCOMPARE(sheet->property("validationError").toString(), incomplete);
+        QVERIFY(signIn->property("opened").toBool());
+
+        appleId->forceActiveFocus();
+        pressKey(ui.window, Qt::Key_Return); // goes on to the password
+        QVERIFY(password->hasActiveFocus());
+        typeText(ui.window, "synthetic-secret");
+        submit("passwordField", "signInSubmitButton");
+        QTRY_VERIFY(!signIn->property("visible").toBool());
+        QTRY_COMPARE(sent("auth_login").size(), 1);
+        QCOMPARE(sent("auth_login").first().value("apple_id").toString(), QString("tester@example.com"));
+        QCOMPARE(sent("auth_login").first().value("password").toString(), QString("synthetic-secret"));
+        QCOMPARE(password->property("text").toString(), QString());
+
+        // The sidecar asks for a code, and the second dialog opens by itself.
+        auto *twoFactor = ui.window->findChild<QObject *>("twoFactorDialog");
+        QTRY_VERIFY(twoFactor && twoFactor->property("opened").toBool());
+        auto *codeSheet = named(ui.root, "twoFactorSheet");
+        auto *code = named(ui.root, "twoFactorCodeField");
+        QVERIFY(codeSheet && code);
+        QTRY_VERIFY(code->hasActiveFocus());
+        settle(ui.window);
+        submit("twoFactorCodeField", "twoFactorSubmitButton");
+        QCOMPARE(codeSheet->property("validationError").toString(), QString("Enter the 6-digit verification code."));
+        QVERIFY(twoFactor->property("opened").toBool());
+        code->forceActiveFocus();
+        typeText(ui.window, "123456");
+        submit("twoFactorCodeField", "twoFactorSubmitButton");
+        QTRY_VERIFY(!twoFactor->property("visible").toBool());
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        // The empty forms sent nothing: these are all the sidecar ever got.
+        QCOMPARE(sent("auth_2fa").size(), 1);
+        QCOMPARE(sent("auth_2fa").first().value("code").toString(), QString("123456"));
+        QCOMPARE(sent("auth_login").size(), 1);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -6902,6 +7136,252 @@ for line in sys.stdin:
         QTRY_COMPARE(named(tile, "tileThumbnail")->opacity(), 1.0);
         ui.verifyTileRenderedColor("icloud|old-0", isRedPixel, "sharp thumbnail replaces the same asset preview");
         QVERIFY(ui.snapshot("ready"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void tileFocusAndSelectionRingsArePainted_data() {
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark") << false;
+        QTest::newRow("light") << true;
+    }
+
+    // The accent ring at a tile's edge, 2 px for the focus and 3 px for the selection, with a
+    // dark hairline inside it, and none of it on any other tile.
+    void tileFocusAndSelectionRingsArePainted() {
+        QFETCH(bool, light);
+        UiHarness ui;
+        QVERIFY(ui.init(QStringLiteral("tile-rings-") + (light ? "light" : "dark"), "en", light, seedMultiYearCatalog));
+        const QString first = QStringLiteral("icloud|2026-12-0"), second = QStringLiteral("icloud|2026-12-1");
+        const QColor photo("#208050");
+        ui.verifyTileRenderedColor(first, [&](const QColor &c) { return sameColor(c, photo); }, "the first photo");
+        ui.verifyTileRenderedColor(second, [&](const QColor &c) { return sameColor(c, photo); }, "the second photo");
+        // The colors from the tile's left edge inwards, halfway down.
+        const auto edge = [&](const QString &key) {
+            QStringList colors;
+            const QImage frame = grabScene(ui.window);
+            auto *tile = ui.visibleTile(key);
+            for (int x = 0; tile && x < 6; ++x) {
+                const QPointF at = tile->mapToScene(QPointF(x + 0.5, tile->height() / 2)) * frame.devicePixelRatio();
+                const QColor c = frame.pixelColor(int(at.x()), int(at.y()));
+                colors << (sameColor(c, ui.theme->accent()) ? "accent" : sameColor(c, photo) ? "photo"
+                           : c.lightness() < photo.lightness() / 2 ? "dark" : c.name());
+            }
+            return colors.join(' ');
+        };
+        const QString plain = "photo photo photo photo photo photo";
+        const QString focused = "accent accent dark photo photo photo";
+        const QString selected = "accent accent accent dark photo photo";
+        ui.backend->setFocusedIndex(0);
+        QTRY_COMPARE(edge(first), focused);
+        QCOMPARE(edge(second), plain);
+        ui.backend->toggleSelected(1);
+        QTRY_COMPARE(edge(second), selected);
+        QCOMPARE(edge(first), focused);
+        ui.backend->toggleSelected(0); // focused and selected: drawn as selected
+        QTRY_COMPARE(edge(first), selected);
+        ui.backend->clearSelection();
+        ui.backend->setFocusedIndex(1);
+        QTRY_COMPARE(edge(first), plain);
+        QCOMPARE(edge(second), focused);
+    }
+
+    // Day headers build no tiles, and a tile row reused as a header and back shows its own photos.
+    void dayHeadersBuildNoTiles() {
+        UiHarness ui;
+        QVERIFY(ui.init("day-headers", "en", false, seedMultiYearCatalog));
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        auto *grid = named(ui.root, "gridList");
+        const auto rows = [&] {
+            QList<QQuickItem *> out;
+            for (QQuickItem *row : grid->property("contentItem").value<QQuickItem *>()->childItems())
+                if (row->property("isHeader").isValid() && row->isVisible())
+                    out << row;
+            return out;
+        };
+        const auto tilesOf = [](QQuickItem *row) {
+            QList<QQuickItem *> out;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (item->property("compositeKey").isValid())
+                    out << item;
+                else
+                    for (QQuickItem *child : item->childItems())
+                        walk(child);
+            };
+            walk(row);
+            return out;
+        };
+        int headers = 0;
+        for (QQuickItem *row : rows()) {
+            const bool header = row->property("isHeader").toBool();
+            headers += header;
+            QCOMPARE(tilesOf(row).isEmpty(), header);
+        }
+        QVERIFY(headers > 0);
+
+        // Column changes and scrolling turn headers into tile rows and back.
+        auto *model = ui.backend->rowModel();
+        auto *area = named(ui.root, "gridArea");
+        QVERIFY(area);
+        const auto check = [&] {
+            settle(ui.window);
+            for (QQuickItem *row : rows()) {
+                const int shown = row->property("isHeader").toBool() ? 0 : row->property("rowTileCount").toInt();
+                int visible = 0;
+                for (QQuickItem *tile : tilesOf(row)) {
+                    if (!tile->isVisible())
+                        continue;
+                    ++visible;
+                    QCOMPARE(tile->property("compositeKey").toString(),
+                             model->compositeKeyAt(tile->property("flatIdx").toInt()));
+                }
+                QCOMPARE(visible, shown);
+            }
+        };
+        check();
+        for (const int width : {760, 1280, 980}) {
+            const int before = model->columns();
+            ui.window->resize(width, 740);
+            QTRY_VERIFY(model->columns() != before);
+            check();
+            for (const qreal y : {900.0, 2500.0, 0.0}) {
+                grid->setProperty("contentY", grid->property("originY").toReal() + y);
+                check();
+            }
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // An arriving thumbnail reaches the tile that shows its photo and no other, also after the
+    // view has handed that tile another photo.
+    void thumbnailArrivalsReachOnlyTheirTile() {
+        UiHarness ui;
+        QVERIFY(ui.init("thumb-arrivals", "en", false, seedMultiYearCatalog));
+        const QString key = QStringLiteral("icloud|2026-12-1");
+        QTRY_VERIFY(ui.visibleTile(key));
+        auto *grid = named(ui.root, "gridList");
+        const auto retries = [&] {
+            QStringList out;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (item->property("previewRetryRev").toInt() > 0)
+                    out << item->property("compositeKey").toString();
+                for (QQuickItem *child : item->childItems())
+                    walk(child);
+            };
+            walk(grid);
+            return out;
+        };
+        // Drawn sharp, a tile has no preview up, so an arrival asks for it again.
+        QTRY_COMPARE(named(ui.visibleTile(key), "tileThumbnail")->opacity(), 1.0);
+        QCOMPARE(retries(), QStringList());
+        emit ui.backend->assetThumbReady("icloud|not-on-screen");
+        QCOMPARE(retries(), QStringList());
+        emit ui.backend->assetThumbReady(key);
+        QCOMPARE(retries(), QStringList{key});
+
+        // Scrolled away: whichever photos its tile shows now, the old one's arrival is not theirs.
+        grid->setProperty("contentY", grid->property("originY").toReal() + 3000);
+        settle(ui.window);
+        QVERIFY(!ui.visibleTile(key));
+        const QStringList before = retries();
+        emit ui.backend->assetThumbReady(key);
+        QCOMPARE(retries(), before);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A refreshed row hands its tiles their data again. Only what differs may reach the bindings
+    // that draw a tile.
+    void refreshedRowsRedrawOnlyWhatChanged() {
+        UiHarness ui;
+        QVERIFY(ui.init("tile-refresh", "en", false, seedMultiYearCatalog));
+        const QString key = QStringLiteral("icloud|2026-12-1");
+        QTRY_VERIFY(ui.visibleTile(key));
+        auto *tile = ui.visibleTile(key);
+        auto *model = ui.backend->rowModel();
+        QCOMPARE(tile->property("thumbUrl"), model->assetAt(tile->property("flatIdx").toInt()).value("thumbUrl"));
+
+        QSignalSpy data(tile, SIGNAL(tileDataChanged()));
+        QSignalSpy favorite(tile, SIGNAL(isFavoriteChanged()));
+        std::vector<std::unique_ptr<QSignalSpy>> quiet;
+        for (const char *signal : {SIGNAL(flatIdxChanged()), SIGNAL(compositeKeyChanged()), SIGNAL(thumbUrlChanged()),
+                                   SIGNAL(isVideoChanged()), SIGNAL(isLivePhotoChanged()), SIGNAL(isNewChanged()),
+                                   SIGNAL(durationTextChanged()), SIGNAL(uploadIdChanged())}) {
+            quiet.push_back(std::make_unique<QSignalSpy>(tile, signal));
+            QVERIFY2(quiet.back()->isValid(), signal);
+        }
+        quiet.push_back(std::make_unique<QSignalSpy>(named(tile, "tileThumbnail"), SIGNAL(sourceChanged(QUrl))));
+        QVERIFY(quiet.back()->isValid() && data.isValid() && favorite.isValid());
+
+        model->reformatLabels(); // refreshes every row
+        QCOMPARE(data.count(), 1);
+        QCOMPARE(favorite.count(), 0);
+        model->setFavoriteOverride(model->locatorAt(tile->property("flatIdx").toInt()), true);
+        QCOMPARE(favorite.count(), 1);
+        QVERIFY(tile->property("isFavorite").toBool());
+        for (const auto &spy : quiet)
+            QCOMPARE(spy->count(), 0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A sort moves the sidebar's rows: every album keeps its row item and its decoded cover, and
+    // only the names the rows go by follow the new order.
+    void albumSortMovesRowsAndKeepsTheirCovers() {
+        UiHarness ui;
+        const QStringList ids{"delta", "alpha", "charlie", "bravo"};
+        QVERIFY(ui.init("album-rows", "en", false, [&](const QString &data, const QString &root) {
+            if (!seedMultiYearCatalog(data, root))
+                return false;
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            for (int i = 0; i < ids.size(); ++i) {
+                const QString cover = QStringLiteral("2026-%1-0").arg(12 - i, 2, 10, QLatin1Char('0'));
+                if (!db.upsertAlbum({"icloud", ids[i], "PrimarySync", "album", ids[i], "", i, true, cover, 1})
+                    || !db.replaceAlbumAssets("icloud", ids[i], {cover}))
+                    return false;
+            }
+            return true;
+        }));
+        ui.backend->setAlbumSortOrder("custom");
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 4);
+        const auto rowOf = [&](const QString &id) {
+            auto *list = named(ui.root, "userAlbumsList");
+            return findItem(list, [&](QQuickItem *i) { return mapProperty(i, "modelData").value("albumId") == id; });
+        };
+        const auto coverOf = [&](QQuickItem *row) {
+            return findItem(row, [](QQuickItem *i) {
+                return i->property("source").isValid() && i->property("status").isValid();
+            });
+        };
+        QHash<QString, QQuickItem *> rows;
+        QHash<QString, std::shared_ptr<QSignalSpy>> covers;
+        for (const QString &id : ids) {
+            rows[id] = rowOf(id);
+            QVERIFY(rows[id]);
+            QTRY_COMPARE(coverOf(rows[id])->property("status").toInt(), 1);
+            covers[id] = std::make_shared<QSignalSpy>(coverOf(rows[id]), SIGNAL(statusChanged(QQuickImageBase::Status)));
+            QVERIFY(covers[id]->isValid());
+        }
+        for (const QString &order : {QString("name_asc"), QString("name_desc"), QString("custom")}) {
+            ui.backend->setAlbumSortOrder(order);
+            settle(ui.window);
+            QStringList expected = ids;
+            if (order != "custom")
+                std::sort(expected.begin(), expected.end());
+            if (order == "name_desc")
+                std::reverse(expected.begin(), expected.end());
+            qreal y = -1;
+            for (int i = 0; i < expected.size(); ++i) {
+                QQuickItem *row = named(ui.root, "userAlbum_" + QString::number(i));
+                QVERIFY(row);
+                QCOMPARE(row, rows[expected[i]]);
+                QVERIFY2(row->y() > y && row->height() == 34, qPrintable(order));
+                y = row->y();
+                QCOMPARE(covers[expected[i]]->count(), 0);
+            }
+        }
+        // The rows still open what they name.
+        click(ui.window, named(ui.root, "userAlbum_1"));
+        QTRY_COMPARE(ui.backend->activeAlbumId(), ids[1]);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

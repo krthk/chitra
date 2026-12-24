@@ -32,6 +32,35 @@ struct AssetLocator {
     bool isValid() const { return !key.isEmpty(); }
 };
 
+// What a grid tile shows of its photo. Every row on screen hands these out again on each
+// refresh, so it holds only what a tile reads; a photo not loaded yet has just its index.
+struct GridTile {
+    Q_GADGET
+    Q_PROPERTY(int flatIndex MEMBER flatIndex)
+    Q_PROPERTY(QString sourceId MEMBER sourceId)
+    Q_PROPERTY(QString assetId MEMBER assetId)
+    Q_PROPERTY(QString compositeKey MEMBER compositeKey)
+    Q_PROPERTY(QString thumbUrl MEMBER thumbUrl)
+    Q_PROPERTY(QString durationText MEMBER durationText)
+    Q_PROPERTY(int localDay MEMBER localDay)
+    Q_PROPERTY(bool isFavorite MEMBER isFavorite)
+    Q_PROPERTY(bool isVideo MEMBER isVideo)
+    Q_PROPERTY(bool isLivePhoto MEMBER isLivePhoto)
+    Q_PROPERTY(bool isNew MEMBER isNew)
+public:
+    int flatIndex = -1;
+    QString sourceId;
+    QString assetId;
+    QString compositeKey;
+    QString thumbUrl;
+    QString durationText;
+    int localDay = 0;
+    bool isFavorite = false;
+    bool isVideo = false;
+    bool isLivePhoto = false;
+    bool isNew = false;
+};
+
 // The tile slots every grid row shares: one empty row per slot. A row's Repeater creates
 // one tile per slot, so a column change inserts or removes only the slots that differ and
 // keeps every other tile item (an integer Repeater model rebuilds them all).
@@ -59,7 +88,7 @@ class PhotoRowModel : public QAbstractListModel {
     Q_PROPERTY(QVariantList yearBuckets READ yearBuckets NOTIFY yearBucketsChanged)
     Q_PROPERTY(qint64 newCutoffEpochMs READ newCutoffEpochMs WRITE setNewCutoffEpochMs NOTIFY assetsChanged)
     // Month and year counts change only with the photos, never with the column count
-    // (the buckets above carry rows, so they do). Layout bindings that decide whether
+    // (dateBuckets carries rows, so it does). Layout bindings that decide whether
     // the timeline shows read these: reading the buckets made the scrubber's width
     // feed back into itself through the column count (a binding loop on every resize
     // or view switch that moved the month count across one).
@@ -103,9 +132,10 @@ public:
     int totalAssets() const { return m_snap ? m_snap->size() : 0; }
     // The photos are in a search's order: dense rows, whatever setDenseMode() says, and no dates.
     bool ranked() const { return m_snap && m_snap->ranked; }
-    QVariantList dateBuckets() const { return m_dateBuckets; }
+    // Built on each call, with the rows the months start at now.
+    QVariantList dateBuckets() const;
     QVariantList yearBuckets() const { return m_yearBuckets; }
-    int monthBucketCount() const { return int(m_dateBuckets.size()); }
+    int monthBucketCount() const { return m_monthCount; }
     int yearBucketCount() const { return int(m_yearBuckets.size()); }
 
     qint64 newCutoffEpochMs() const { return m_newCutoffEpochMs; }
@@ -222,15 +252,16 @@ private:
     int firstRowOfDay(int day) const;
     void applyDenseUpdate(SnapshotPtr next, int firstChangedDay);
     void rebuildBuckets();
-    bool rebuildBucketsIfChanged();
     QString formatDayLabel(int localDay) const;
     QString formatMonthLabel(int year, int month) const;
+    GridTile gridTile(const CatalogSnapshot &snap, int flatIndex) const;
+    QVariantList gridTiles(const CatalogSnapshot &snap, int first, int count) const;
     QVariantMap lightAssetToMap(const CatalogSnapshot &snap, int flatIndex, bool includeDateText = false) const;
 
     SnapshotPtr m_snap;
     QVector<int> m_firstRow; // m_snap's day offsets for m_columns; size days + 1
     Transition m_transition;
-    QVariantList m_dateBuckets;
+    int m_monthCount = 0;
     QVariantList m_yearBuckets;
     bool m_bucketCountsDirty = false;
     mutable QDate m_dayLabelCacheDate;
