@@ -162,7 +162,7 @@ def main() -> int:
                 print(proc.stderr, end="", file=sys.stderr)
             if proc.returncode != 0:
                 raise SystemExit(f"Staged binary exited {proc.returncode}")
-            for bad in ("qrc:/Main.qml:", "TypeError:", "ReferenceError:"):
+            for bad in ("qrc:/Main.qml:", "qrc:/Sidebar.qml:", "TypeError:", "ReferenceError:"):
                 if bad in proc.stderr:
                     raise SystemExit(f"Unexpected QML error in staged smoke stderr: {bad}")
             if "Failed to register with host portal" in proc.stderr:

@@ -948,7 +948,7 @@ def capture_shot(
         # The app quits with the proposal unanswered, which the command reports as cancelled (3).
         if proc.returncode != (3 if proposal else 0):
             raise RuntimeError(f"chitra exited {proc.returncode}:\n{proc.stderr}")
-        for bad in ("qrc:/Main.qml:", "TypeError:", "ReferenceError:"):
+        for bad in ("qrc:/Main.qml:", "qrc:/Sidebar.qml:", "TypeError:", "ReferenceError:"):
             if bad in proc.stderr:
                 raise RuntimeError(f"Unexpected QML error while capturing {output_png.name}:\n{proc.stderr}")
         if not staged_png.is_file() or staged_png.stat().st_size == 0:
