@@ -18,6 +18,12 @@ namespace {
 
 const QVector<int> kNoRows{0};
 
+// What a dense row can change: it is never a header, so it has no label. (Under day headers
+// the same row can turn from a header into tiles, which changes every role.)
+const QList<int> kDenseRowRoles{PhotoRowModel::LocalDayRole, PhotoRowModel::HeaderCountRole,
+                                PhotoRowModel::RowStartIndexRole, PhotoRowModel::RowTileCountRole,
+                                PhotoRowModel::RowTilesRole};
+
 bool splitKey(const QString &compositeKey, QByteArray *sourceId, QByteArray *assetId) {
     const int bar = int(compositeKey.indexOf(QLatin1Char('|')));
     if (bar < 0)
@@ -229,8 +235,7 @@ void PhotoRowModel::setColumns(int cols) {
         }
         const int kept = qMin(oldCount, newCount);
         if (kept > 0)
-            emit dataChanged(index(0), index(kept - 1));
-        rebuildBucketsIfChanged();
+            emit dataChanged(index(0), index(kept - 1), kDenseRowRoles);
         emit columnsChanged();
         notifyAssetsChanged();
         return;
@@ -258,7 +263,6 @@ void PhotoRowModel::setColumns(int cols) {
     const int kept = qMin(oldCount, newCount);
     if (kept > 0)
         emit dataChanged(index(0), index(kept - 1));
-    rebuildBucketsIfChanged();
     emit columnsChanged();
     notifyAssetsChanged();
 }
@@ -274,7 +278,6 @@ void PhotoRowModel::setDenseMode(bool dense) {
     m_transition = Transition();
     m_denseMode = dense;
     endResetModel();
-    rebuildBuckets();
     emit denseModeChanged();
     notifyAssetsChanged();
 }
@@ -331,7 +334,6 @@ void PhotoRowModel::applyUpdate(SnapshotPtr next, const QVector<DayRun> &runs, b
         return;
     }
 
-    const int oldTotal = m_snap->size();
     m_transition.active = true;
     m_transition.oldFirstRow = m_firstRow;
     m_transition.oldSnap = std::move(m_snap);
@@ -373,9 +375,8 @@ void PhotoRowModel::applyUpdate(SnapshotPtr next, const QVector<DayRun> &runs, b
     const int rows = rowCount();
     if (firstChanged >= 0 && firstChanged < rows)
         emit dataChanged(index(firstChanged), index(rows - 1));
-    const bool bucketsChanged = rebuildBucketsIfChanged();
-    if (bucketsChanged || oldTotal != m_snap->size() || firstChanged >= 0)
-        notifyAssetsChanged();
+    rebuildBuckets();
+    notifyAssetsChanged();
 }
 
 // Dense rows run across days, so one photo more or less shifts every later tile. The rows are
@@ -405,8 +406,8 @@ void PhotoRowModel::applyDenseUpdate(SnapshotPtr next, int firstChangedDay) {
         adopt();
     }
     if (firstRow < newCount)
-        emit dataChanged(index(firstRow), index(newCount - 1));
-    rebuildBucketsIfChanged();
+        emit dataChanged(index(firstRow), index(newCount - 1), kDenseRowRoles);
+    rebuildBuckets();
     notifyAssetsChanged();
 }
 
@@ -787,8 +788,34 @@ int PhotoRowModel::moveRowPreservingColumn(int currentFlatIndex, int deltaRows) 
     return dest.startIndex + qBound(0, col, dest.count - 1);
 }
 
+QVariantList PhotoRowModel::dateBuckets() const {
+    QVariantList out;
+    if (!m_snap)
+        return out;
+    const QVector<DayGroup> &days = m_snap->days;
+    for (int d = 0; d < days.size();) {
+        const int first = d;
+        const int ym = days[d].localDay / 100;
+        int count = 0;
+        for (; d < days.size() && days[d].localDay / 100 == ym; ++d)
+            count += days[d].count;
+        const int year = ym / 100;
+        out.push_back(QVariantMap{
+            {QStringLiteral("year"), year},
+            {QStringLiteral("month"), ym % 100},
+            {QStringLiteral("label"), formatMonthLabel(year, ym % 100)},
+            {QStringLiteral("yearLabel"), year > 0 ? QString::number(year) : QStringLiteral("?")},
+            {QStringLiteral("count"), count},
+            {QStringLiteral("firstRow"), firstRowOfDay(first)},
+        });
+    }
+    return out;
+}
+
+// Only for new photos or a new language: nothing here depends on the column count, so a
+// column change (every step of a zoom or a window resize) leaves it alone.
 void PhotoRowModel::rebuildBuckets() {
-    QVariantList buckets;
+    int monthCount = 0;
     QVariantList yearList;
 
     struct YearAccum {
@@ -801,30 +828,13 @@ void PhotoRowModel::rebuildBuckets() {
     int maxMonthCount = 1;
 
     if (m_snap) {
-        int currentYm = -1;
-        QVariantMap bucket;
         for (int d = 0; d < m_snap->days.size(); ++d) {
             const DayGroup &day = m_snap->days[d];
             const int year = day.localDay / 10000;
             const int month = (day.localDay / 100) % 100;
-            const int ym = year * 100 + month;
-            const int rowForDay = dense() ? (day.first / m_columns) : m_firstRow[d];
 
-            if (ym != currentYm) {
-                if (currentYm != -1)
-                    buckets.push_back(bucket);
-                currentYm = ym;
-                bucket = QVariantMap{
-                    {QStringLiteral("year"), year},
-                    {QStringLiteral("month"), month},
-                    {QStringLiteral("label"), formatMonthLabel(year, month)},
-                    {QStringLiteral("yearLabel"), year > 0 ? QString::number(year) : QStringLiteral("?")},
-                    {QStringLiteral("count"), day.count},
-                    {QStringLiteral("firstRow"), rowForDay},
-                };
-            } else {
-                bucket[QStringLiteral("count")] = bucket[QStringLiteral("count")].toInt() + day.count;
-            }
+            if (d == 0 || day.localDay / 100 != m_snap->days[d - 1].localDay / 100)
+                ++monthCount;
 
             if (year > 0 && month >= 1 && month <= 12) {
                 if (yearAccums.isEmpty() || yearAccums.last().year != year) {
@@ -841,8 +851,6 @@ void PhotoRowModel::rebuildBuckets() {
                     maxMonthCount = cur.monthCounts[month - 1];
             }
         }
-        if (currentYm != -1)
-            buckets.push_back(bucket);
     }
 
     const QLocale loc;
@@ -886,11 +894,11 @@ void PhotoRowModel::rebuildBuckets() {
     }
 
     // Signalled with the next assetsChanged, once the model change in progress is done.
-    m_bucketCountsDirty = m_bucketCountsDirty || buckets.size() != m_dateBuckets.size()
+    m_bucketCountsDirty = m_bucketCountsDirty || monthCount != m_monthCount
                           || yearList.size() != m_yearBuckets.size();
-    m_dateBuckets = std::move(buckets);
-    // Year buckets hold no row numbers, so column changes leave them equal and the
-    // timeline rail keeps its delegates.
+    m_monthCount = monthCount;
+    // An update that leaves the counts alone (a favorite, an edit) keeps the timeline
+    // rail's delegates.
     if (yearList != m_yearBuckets) {
         m_yearBuckets = std::move(yearList);
         emit yearBucketsChanged();
@@ -981,12 +989,6 @@ QVariantList PhotoRowModel::buildMonthSummaries() const {
         }
     }
     return out;
-}
-
-bool PhotoRowModel::rebuildBucketsIfChanged() {
-    const QVariantList before = m_dateBuckets;
-    rebuildBuckets();
-    return before != m_dateBuckets;
 }
 
 QString PhotoRowModel::formatDayLabel(int localDay) const {

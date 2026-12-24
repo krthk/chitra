@@ -16995,6 +16995,92 @@ private slots:
         QCOMPARE(model.yearBuckets().size(), 3);
     }
 
+    // A column change moves only the rows the months start at. Labels, counts and the year
+    // buckets keep their values and their silence; readers still get every notification.
+    void photoRowModelColumnChangesMoveOnlyTheMonthRows() {
+        const auto day = [](QVector<chitra::LightAsset> &to, int localDay, int count) {
+            for (int i = 0; i < count; ++i)
+                to.push_back(lightAsset(QStringLiteral("%1-%2").arg(localDay).arg(i), localDay, 1000000 - i));
+        };
+        QVector<chitra::LightAsset> empty, oneMonth, years;
+        day(oneMonth, 20240518, 9);
+        day(oneMonth, 20240502, 4);
+        for (const auto &[localDay, count] : {std::pair{20261205, 6}, {20261130, 13}, {20261101, 2}, {20240518, 25},
+                                              {20190302, 1}, {20190301, 7}, {20180302, 3}, {0, 5}})
+            day(years, localDay, count);
+
+        struct Case { const char *name; const QVector<chitra::LightAsset> *assets; int months; int yearCount; };
+        for (const Case &c : {Case{"empty", &empty, 0, 0}, Case{"one month", &oneMonth, 1, 1},
+                              Case{"years and undated", &years, 6, 4}}) {
+            for (const bool dense : {false, true}) {
+                chitra::PhotoRowModel model;
+                QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+                model.setDenseMode(dense);
+                model.setAssets(*c.assets);
+                QCOMPARE(model.monthBucketCount(), c.months);
+                QCOMPARE(model.yearBucketCount(), c.yearCount);
+                const QVariantList yearsBefore = model.yearBuckets();
+
+                QSignalSpy yearBuckets(&model, &chitra::PhotoRowModel::yearBucketsChanged);
+                QSignalSpy bucketCounts(&model, &chitra::PhotoRowModel::bucketCountsChanged);
+                QSignalSpy columns(&model, &chitra::PhotoRowModel::columnsChanged);
+                QSignalSpy assets(&model, &chitra::PhotoRowModel::assetsChanged);
+                QSignalSpy resets(&model, &QAbstractItemModel::modelReset);
+                QSignalSpy changed(&model, &QAbstractItemModel::dataChanged);
+                for (const int cols : {1, 24, 3, 4, 17, 5}) {
+                    const QByteArray where = QByteArray(c.name) + (dense ? ", dense, " : ", days, ") + QByteArray::number(cols);
+                    const int rowsBefore = model.rowCount();
+                    if (cols == model.columns())
+                        continue;
+                    for (QSignalSpy *spy : {&columns, &assets, &changed})
+                        spy->clear();
+                    model.setColumns(cols);
+                    QVERIFY2(columns.count() == 1, where);
+                    QVERIFY2(assets.count() == (c.assets->isEmpty() ? 0 : 1), where);
+
+                    // Every row that stayed is refreshed, dense ones only in the roles they have.
+                    const int kept = qMin(rowsBefore, model.rowCount());
+                    QVERIFY2(changed.count() == (kept > 0 ? 1 : 0), where);
+                    if (kept > 0) {
+                        QCOMPARE(changed.first().at(0).toModelIndex().row(), 0);
+                        QCOMPARE(changed.first().at(1).toModelIndex().row(), kept - 1);
+                        const auto roles = changed.first().at(2).value<QList<int>>();
+                        QCOMPARE(roles.isEmpty(), !dense);
+                        QCOMPARE(roles.contains(chitra::PhotoRowModel::HeaderLabelRole), false);
+                        QCOMPARE(roles.contains(chitra::PhotoRowModel::RowTilesRole), dense);
+                    }
+
+                    // The expected buckets, worked out from the photos and the rows on show.
+                    QVariantList expected;
+                    for (int i = 0; i < c.assets->size(); ++i) {
+                        const int ym = c.assets->at(i).localDay / 100;
+                        if (i == 0 || ym != c.assets->at(i - 1).localDay / 100) {
+                            const int row = model.rowForAssetIndex(i);
+                            expected.push_back(QVariantMap{
+                                {"year", ym / 100},
+                                {"month", ym % 100},
+                                {"label", ym ? Translator::formatYearMonth(QLocale(), QDate(ym / 100, ym % 100, 1), false)
+                                             : QStringLiteral("?")},
+                                {"yearLabel", ym ? QString::number(ym / 100) : QStringLiteral("?")},
+                                {"count", 0},
+                                {"firstRow", dense ? row : row - 1}, // the day's header
+                            });
+                        }
+                        QVariantMap month = expected.last().toMap();
+                        month["count"] = month["count"].toInt() + 1;
+                        expected.last() = month;
+                    }
+                    QCOMPARE(model.dateBuckets(), expected);
+                    if (!expected.isEmpty() && !dense)
+                        QCOMPARE(model.rowAt(expected.last().toMap()["firstRow"].toInt()).isHeader, true);
+                    QCOMPARE(model.monthBucketCount(), c.months);
+                    QCOMPARE(model.yearBuckets(), yearsBefore);
+                }
+                QCOMPARE(yearBuckets.count() + bucketCounts.count() + resets.count(), 0);
+            }
+        }
+    }
+
     void backendPersistsTimelineStyleAndLazySummaries() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

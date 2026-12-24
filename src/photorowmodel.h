@@ -59,7 +59,7 @@ class PhotoRowModel : public QAbstractListModel {
     Q_PROPERTY(QVariantList yearBuckets READ yearBuckets NOTIFY yearBucketsChanged)
     Q_PROPERTY(qint64 newCutoffEpochMs READ newCutoffEpochMs WRITE setNewCutoffEpochMs NOTIFY assetsChanged)
     // Month and year counts change only with the photos, never with the column count
-    // (the buckets above carry rows, so they do). Layout bindings that decide whether
+    // (dateBuckets carries rows, so it does). Layout bindings that decide whether
     // the timeline shows read these: reading the buckets made the scrubber's width
     // feed back into itself through the column count (a binding loop on every resize
     // or view switch that moved the month count across one).
@@ -103,9 +103,10 @@ public:
     int totalAssets() const { return m_snap ? m_snap->size() : 0; }
     // The photos are in a search's order: dense rows, whatever setDenseMode() says, and no dates.
     bool ranked() const { return m_snap && m_snap->ranked; }
-    QVariantList dateBuckets() const { return m_dateBuckets; }
+    // Built on each call, with the rows the months start at now.
+    QVariantList dateBuckets() const;
     QVariantList yearBuckets() const { return m_yearBuckets; }
-    int monthBucketCount() const { return int(m_dateBuckets.size()); }
+    int monthBucketCount() const { return m_monthCount; }
     int yearBucketCount() const { return int(m_yearBuckets.size()); }
 
     qint64 newCutoffEpochMs() const { return m_newCutoffEpochMs; }
@@ -222,7 +223,6 @@ private:
     int firstRowOfDay(int day) const;
     void applyDenseUpdate(SnapshotPtr next, int firstChangedDay);
     void rebuildBuckets();
-    bool rebuildBucketsIfChanged();
     QString formatDayLabel(int localDay) const;
     QString formatMonthLabel(int year, int month) const;
     QVariantMap lightAssetToMap(const CatalogSnapshot &snap, int flatIndex, bool includeDateText = false) const;
@@ -230,7 +230,7 @@ private:
     SnapshotPtr m_snap;
     QVector<int> m_firstRow; // m_snap's day offsets for m_columns; size days + 1
     Transition m_transition;
-    QVariantList m_dateBuckets;
+    int m_monthCount = 0;
     QVariantList m_yearBuckets;
     bool m_bucketCountsDirty = false;
     mutable QDate m_dayLabelCacheDate;
