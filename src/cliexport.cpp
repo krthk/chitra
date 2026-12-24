@@ -239,7 +239,7 @@ bool fetchFiles(chitra::query::Catalog &catalog, const QStringList &ids, const Q
 }
 
 Downloads downloadFiles(const QVector<CachedFile> &wanted, CacheTier tier, int timeoutSec,
-                        const std::function<bool(const CachedFile &, const QString &error)> &ended, int stopFd) {
+                        const std::function<bool(const CachedFile &, const QString &error)> &ended, int stopFd, bool forIndex) {
     if (wanted.isEmpty())
         return Downloads::Ended;
     QEventLoop loop;
@@ -258,6 +258,7 @@ Downloads downloadFiles(const QVector<CachedFile> &wanted, CacheTier tier, int t
         QObject::connect(&*stop, &QSocketNotifier::activated, &loop, [&] { quit(Downloads::Stopped); });
     }
 
+    const QString tierName = forIndex && tier == CacheTier::Display ? QString(chitra::kIndexTier) : chitra::cacheTierName(tier);
     qsizetype next = 0, finished = 0;
     QObject calls; // owns the watchers
     std::function<void()> startNext = [&] {
@@ -265,7 +266,7 @@ Downloads downloadFiles(const QVector<CachedFile> &wanted, CacheTier tier, int t
             return;
         const CachedFile &file = wanted.at(next++);
         auto *watcher = new QDBusPendingCallWatcher(
-            SingleInstance::requestDownload(file.source, file.id, chitra::cacheTierName(tier)), &calls);
+            SingleInstance::requestDownload(file.source, file.id, tierName), &calls);
         QObject::connect(watcher, &QDBusPendingCallWatcher::finished, &calls, [&, watcher] {
             watcher->deleteLater();
             if (result != Downloads::Ended) // given up, in the same turn of the loop

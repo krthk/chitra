@@ -53,5 +53,8 @@ bool diskGuardEnabled();
 CacheLimit compute(std::optional<qint64> fixedBytes, qint64 diskTotal, qint64 diskFree, qint64 thumbBytes,
                    qint64 tier2Bytes, qint64 previewBytes = 0);
 
+// Before anything was measured: no more than compute() can come to.
+CacheLimit least(std::optional<qint64> fixedBytes);
+
 } // namespace cachelimit
 } // namespace chitra

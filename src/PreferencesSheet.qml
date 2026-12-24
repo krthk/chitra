@@ -70,6 +70,17 @@ Item {
                     "all": qsTr("All Photos")
                 }
             },
+            "search.index": {
+                section: "search",
+                title: qsTr("Getting search ready"),
+                help: qsTr("So that you can find photos by what is in them, Chitra looks at each one once, on this computer. Nothing leaves it. Automatic does that by itself while Chitra is open. First it downloads the software, about %1, and with an NVIDIA graphics card up to %2 more. Then it downloads photos from iCloud that aren’t here: small copies to find faces in, about %3 each, and larger ones to read text in, a few MB each.")
+                    .arg(sized(1.2e9)).arg(sized(2.4e9)).arg(sized(1e5)), // indexworker.h has the sizes
+                choiceLabels: {
+                    "auto": qsTr("Automatic"),
+                    "local": qsTr("Automatic, without downloading photos"),
+                    "manual": qsTr("Only when I start it")
+                }
+            },
             "slideshow.interval_s": {
                 section: "slideshow",
                 title: qsTr("Time per photo"),
@@ -88,6 +99,9 @@ Item {
             }
         }
     }
+    function sized(bytes: real): string {
+        return Qt.locale().formattedDataSize(bytes, bytes < 1e9 ? 0 : 1, Locale.DataSizeSIFormat)
+    }
     readonly property var sections: {
         const _lang = root.languageKey
         return [
@@ -96,6 +110,7 @@ Item {
             { id: "sharing", title: qsTr("Sharing") },
             { id: "viewer", title: qsTr("Viewer") },
             { id: "view", title: qsTr("View") },
+            { id: "search", title: qsTr("Search") },
             { id: "slideshow", title: qsTr("Slideshow") }
         ]
     }
@@ -354,6 +369,7 @@ Item {
 
                     RowLayout {
                         Layout.fillWidth: true
+                        Layout.minimumHeight: 26 // the button's: it comes and goes
                         spacing: 10
 
                         Label {
@@ -405,6 +421,7 @@ Item {
 
                             RowLayout {
                                 Layout.fillWidth: true
+                                Layout.minimumHeight: 26 // as above
                                 spacing: 10
 
                                 Label {

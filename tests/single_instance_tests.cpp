@@ -881,8 +881,8 @@ private slots:
         QCOMPARE(QJsonDocument::fromJson(search->readAllStandardOutput()).object()["total"].toInt(), 2);
 
         // Both: text first, the limit for each. One that has no data is reported and not asked for again.
-        QVERIFY(index({"--fetch-thumbnails", "--fetch", "--fetch-limit", "3", "--json"}));
-        QCOMPARE(asked(), (QStringList{"read display", "empty thumb", "face2 thumb", "face1 thumb"}));
+        QVERIFY(index({"--fetch-thumbnails", "--fetch", "--make-way", "--fetch-limit", "3", "--json"}));
+        QCOMPARE(asked(), (QStringList{"read index", "empty thumb", "face2 thumb", "face1 thumb"}));
         QCOMPARE(fetchDone().size(), 2);
         QCOMPARE(fetchDone().first()["remaining"].toInt(), 0);
         result = fetchDone().last();

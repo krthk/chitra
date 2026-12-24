@@ -16,6 +16,7 @@ inline constexpr qint64 kModelBytes = 794'000'000;
 inline constexpr qint64 kRuntimeBytes = 380'000'000;
 inline constexpr qint64 kGpuRuntimeBytes = 2'400'000'000;
 inline constexpr qint64 kThumbnailBytes = 100'000;
+inline constexpr qint64 kLargerImageBytes = 3'000'000; // to add up many: one can be half or twice that
 // How many photos --fetch and --fetch-thumbnails download in one run, unless told otherwise.
 inline constexpr int kFetchLimit = 500;
 inline constexpr int kFetchThumbnailsLimit = 5000;
@@ -32,8 +33,9 @@ struct Command {
 Command command(const QStringList &arguments, const QString &dataDir, const QString &cacheDir, bool offline);
 
 // Sets the program and everything else about the process but its output. The worker gets a
-// session of its own, and SIGTERM when the thread that starts it ends.
-void prepare(QProcess &worker, const Command &command);
+// session of its own, and SIGTERM when the thread that starts it ends. background: and the lowest
+// CPU and disk priority, which what it starts keeps (also when this process has it).
+void prepare(QProcess &worker, const Command &command, bool background = false);
 
 // False when nothing was ever indexed: there is no point in starting the worker to ask.
 bool hasIndex(const QString &dataDir);

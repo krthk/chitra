@@ -3,11 +3,13 @@
 #pragma once
 
 #include <QByteArray>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMap>
 #include <QObject>
 #include <QProcess>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -90,7 +92,11 @@ public:
     void requestAsset(const QString &assetId, CacheTier tier, bool highPriority);
     void requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority);
     // For `chitra export`: behind everything the window waits for, and never dropped.
-    void requestForExport(const QString &assetId, CacheTier tier);
+    // forIndex: the image index wants it, see m_askedByUser.
+    void requestForExport(const QString &assetId, CacheTier tier, bool forIndex = false);
+    // Of a screen-size image that arrived: when it was asked for if only the image index
+    // wanted it, also when nobody waits for it any more; else 0. Asks once.
+    qint64 takeIndexRequest(const QString &assetId) { return m_forIndex.take(assetId); }
     void cancelAssetRequests(const QStringList &assetIds, CacheTier tier);
     bool requestVideoStream(const QString &assetId);
     void cancelVideoStream();
@@ -171,6 +177,10 @@ private:
     QByteArray m_stdoutBuffer;
     QByteArray m_stderrBuffer;
     int m_nextId = 1;
+    void askedByUser(const QString &assetId);
+    // A display image is index-only only if no user request ever asked for it, before or after the index did.
+    QSet<QString> m_askedByUser;
+    QHash<QString, qint64> m_forIndex; // asset id -> when only the image index asked for it
     int m_favoriteRequest = 0;
     QString m_favoriteAsset;
     bool m_favoriteValue = false;

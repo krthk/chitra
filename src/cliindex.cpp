@@ -365,7 +365,7 @@ int runWorker(const QStringList &arguments, Progress &progress, const ShowLine &
 // After a build: has the running app download a larger image of the photos that need one, and has
 // the worker look at those again. `done` is the last build's last event, and is replaced. *goOn is
 // false when asking the app for more is of no use now.
-int fetchLarger(const Fetch &what, QJsonObject *done, int limit, bool cpu, bool json, Progress &progress,
+int fetchLarger(const Fetch &what, QJsonObject *done, int limit, bool cpu, bool json, bool makeWay, Progress &progress,
                 const ShowLine &show, bool *goOn) {
     const bool thumbnails = what.tier == chitra::CacheTier::Thumb;
     const QString size = QLatin1String(what.size);
@@ -460,7 +460,7 @@ int fetchLarger(const Fetch &what, QJsonObject *done, int limit, bool cpu, bool 
             if (requested % kFetchProgressStep == 0 && requested < from + batch.size())
                 showProgress();
             return true;
-        }, g_stopPipe[0]);
+        }, g_stopPipe[0], makeWay);
         if (g_stopped)
             return cancelled();
         if (end == Downloads::TimedOut)
@@ -497,7 +497,8 @@ int fetchLarger(const Fetch &what, QJsonObject *done, int limit, bool cpu, bool 
 int runIndex(const QStringList &args) {
     const QString command = QStringLiteral("index");
     QCommandLineParser parser;
-    for (const char *name : {"json", "help", "cpu", "fetch", "fetch-thumbnails"})
+    // --make-way is the app's (IndexJob): it sees to it that the cache has room for them.
+    for (const char *name : {"json", "help", "cpu", "fetch", "fetch-thumbnails", "make-way"})
         parser.addOption(QCommandLineOption(QLatin1String(name)));
     for (const char *name : {"limit", "fetch-limit"})
         parser.addOption(QCommandLineOption(QLatin1String(name), QString(), QStringLiteral("value")));
@@ -599,7 +600,8 @@ int runIndex(const QStringList &args) {
         if (code == 0 && goOn && parser.isSet(QLatin1String(what.flag)))
             code = g_stopped ? kCancelled
                              : fetchLarger(what, &last, fetchLimit > 0 ? fetchLimit : what.defaultLimit,
-                                           parser.isSet(QStringLiteral("cpu")), json, progress, show, &goOn);
+                                           parser.isSet(QStringLiteral("cpu")), json,
+                                           parser.isSet(QStringLiteral("make-way")), progress, show, &goOn);
     }
     progress.end();
     return code;

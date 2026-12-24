@@ -97,6 +97,12 @@ VIEW_PRESETS: dict[str, dict] = {
     "index-progress": {"keys": "", "delay_ms": 2600, "info_open": False, "search": "sunset by the sea",
                        "open": "syncDetailsPopup", "index_runs": True,
                        "index": {"index": "missing", "provider": "cuda"}},
+    # The one-time notice when that starts by itself: on a new library, and once the photos here were looked at.
+    "index-notice": {"keys": "", "delay_ms": 2600, "info_open": False, "auto_index": True,
+                     "index": {"index": "missing", "missing_bytes": {"model": 755142749, "face_model": 38928940}, "provider": "cpu"}},
+    "index-notice-total": {"keys": "", "delay_ms": 2600, "info_open": False, "auto_index": True,
+                           "index": {"index": "ok", "provider": "cpu", "faces": {"waiting": 22000, "needs_larger": 22000},
+                                     "text": {"waiting": 1000, "needs_larger": 1000}}},
     # The same menu during a sync, with an index run and the pass for photo details below it.
     "cloud-activity": {"keys": "", "delay_ms": 2600, "info_open": False, "open": "syncDetailsPopup", "index_runs": True,
                        "index": {"index": "missing", "provider": "cuda"}, "activity": True},
@@ -750,6 +756,8 @@ def showcase_environment(session: Path, inherited: dict[str, str], *, auth: str 
         env[key] = str(session / sub)
     if offscreen:
         env.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", QT_SCALE_FACTOR="1")
+    # The app would otherwise set up the image index by itself: a download of over a GB.
+    env["CHITRA_SEARCH_INDEX"] = "manual"
     if auth == "offline":
         env.update(CHITRA_OFFLINE="1", CHITRA_SYNC_BIN="/usr/bin/false",
                    CHITRA_ICLOUD_WRITES="0")
@@ -929,6 +937,8 @@ def capture_shot(
             env.update(stage_people(root, session))
         if preset.get("index"):
             env.update(stage_index(root, session, preset["index"]))
+        if preset.get("auto_index"):
+            env["CHITRA_SEARCH_INDEX"] = "auto"
         if preset.get("activity"):
             (session / "activity").touch()
         if preset.get("index_runs"):

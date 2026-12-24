@@ -38,4 +38,8 @@ CacheLimit compute(std::optional<qint64> fixedBytes, qint64 diskTotal, qint64 di
     return out;
 }
 
+CacheLimit least(std::optional<qint64> fixedBytes) {
+    return compute(qMin(kFloorBytes, fixedBytes.value_or(kFloorBytes)), 0, -1, 0, 0);
+}
+
 } // namespace chitra::cachelimit

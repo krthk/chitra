@@ -52,7 +52,32 @@ Item {
         if (backend.uploads.uploading) return backend.uploads.statusText
         return indexText || backgroundText || qsTr("iCloud connected")
     }
-    readonly property string indexText: backend.indexRunning ? backend.indexJob.statusText : ""
+    readonly property string indexText: {
+        const _lang = translator.language
+        return backend.indexRunning ? backend.indexJob.statusText
+            : backend.autoIndex.state === "working" ? qsTr("Getting search ready…") : "" // between two steps
+    }
+    readonly property string indexLeft: {
+        const _lang = translator.language
+        return indexText !== "" && backend.autoIndex.left > 0
+            ? qsTr("%Ln photos to download for search", "", backend.autoIndex.left) : ""
+    }
+    // Why search doesn't get ready by itself.
+    readonly property string indexHeld: {
+        const _lang = translator.language
+        switch (backend.autoIndex.state) {
+        case "stopped": return qsTr("Getting search ready was stopped. It goes on the next time you start Chitra.")
+        case "battery": return qsTr("Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then.")
+        case "failed": return backend.autoIndex.failure || qsTr("Search needs uv")
+        case "working": return ""
+        }
+        switch (backend.autoIndex.waitingFor) { // as in IndexAction; the setting is the user's own choice
+        case "offline": return qsTr("Search: the rest of your photos waits until iCloud can be reached.")
+        case "room": return qsTr("Search needs more photos from iCloud, and the cache has no room for them next to those you opened. You can raise the cache limit in Preferences.")
+        case "downloads": return qsTr("The photos search needs couldn’t be downloaded from iCloud. Chitra tries again later.")
+        default: return ""
+        }
+    }
     readonly property string indexTime: backend.indexRunning ? backend.indexJob.timeLeft : ""
     readonly property string backgroundText: {
         const _lang = translator.language
@@ -66,7 +91,7 @@ Item {
     }
     // Under the headline, in the menu's order: the time stays next to what it is about.
     readonly property var otherLines: [statusText === indexText ? indexTime : "", backend.uploads.statusText,
-                                       indexText, statusText !== indexText ? indexTime : "", backgroundText]
+                                       indexText, statusText !== indexText ? indexTime : "", indexLeft, indexHeld, backgroundText]
         .filter(line => line !== "" && line !== statusText)
     readonly property string detailText: needsAttention ? authMessage
         : coreState === "unreachable" ? qsTr("Photos already on this computer remain available.")
@@ -106,6 +131,7 @@ Item {
 
     component ActionButton: Button {
         id: control
+        hoverEnabled: true // for the tooltips: Qt's default is the desktop theme's, and many have none
         implicitHeight: 34
         leftPadding: 8
         rightPadding: 8
@@ -195,6 +221,10 @@ Item {
                 visible: !backend.demoMode && !status.needsAttention && (status.coreState === "unreachable" || backend.syncPaused || status.offersPause)
                 // Hidden items keep the keyboard focus, so hand it to the neighbour that stays.
                 onVisibleChanged: if (!visible && activeFocus && statusButton.visible) statusButton.forceActiveFocus(Qt.TabFocusReason)
+                // A long translation is cut off rather than pushing the cloud out of the sidebar.
+                Layout.fillWidth: true
+                Layout.minimumWidth: 32
+                Layout.maximumWidth: Layout.preferredWidth
                 Layout.preferredWidth: status.offersPause ? 32 : implicitWidth
                 text: status.coreState === "unreachable" ? qsTr("Retry") : backend.syncPaused ? qsTr("Resume") : ""
                 Accessible.name: status.coreState === "unreachable" ? qsTr("Retry iCloud connection") : backend.syncPaused ? qsTr("Resume library updates") : qsTr("Pause library updates")
@@ -305,7 +335,7 @@ Item {
         }
         function actions() {
             // In the order the popup shows them.
-            return [uploadRetryAction, uploadDiscardAction, indexStopAction, attentionAction, refreshAction, updatesAction,
+            return [uploadRetryAction, uploadDiscardAction, indexStopAction, indexResumeAction, attentionAction, refreshAction, updatesAction,
                     signOutAction, removeLibraryAction]
                 .filter(action => action.visible && action.enabled)
         }
@@ -489,15 +519,49 @@ Item {
                 font.pixelSize: 11
                 wrapMode: Text.Wrap
             }
+            Label {
+                objectName: "indexLeftLabel"
+                visible: text !== ""
+                textFormat: Text.PlainText
+                text: status.indexLeft
+                Layout.fillWidth: true
+                color: theme.colors.muted || theme.foreground
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+            }
             MenuAction {
                 id: indexStopAction
                 objectName: "indexStopAction"
-                visible: backend.indexRunning
-                enabled: backend.indexRunning && !backend.indexJob.stopping
+                visible: status.indexText !== ""
+                enabled: status.indexText !== "" && !(backend.indexRunning && backend.indexJob.stopping)
                 text: qsTr("Stop")
                 onClicked: {
                     details.close()
-                    backend.indexJob.stop()
+                    if (backend.autoIndex.state === "working")
+                        backend.autoIndex.stop()
+                    else
+                        backend.indexJob.stop()
+                }
+            }
+            Label {
+                objectName: "indexHeldLabel"
+                visible: text !== ""
+                textFormat: Text.PlainText
+                text: status.indexHeld
+                Layout.fillWidth: true
+                color: theme.foreground
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            MenuAction {
+                id: indexResumeAction
+                objectName: "indexResumeAction"
+                readonly property bool goesOn: ["stopped", "battery"].includes(backend.autoIndex.state)
+                visible: status.indexHeld !== "" && (backend.autoIndex.state !== "idle" || backend.autoIndex.waitingFor === "downloads")
+                text: goesOn ? qsTr("Continue") : qsTr("Try again")
+                onClicked: {
+                    details.close()
+                    backend.autoIndex.resume()
                 }
             }
             Label {

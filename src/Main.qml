@@ -80,6 +80,7 @@ ApplicationWindow {
     // Return and Space press the focused header control, sidebar row, or timeline rail control instead of opening a photo.
     readonly property bool headerControlFocused: syncHeaderControl.controlFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
                                                  || demoSignInBtn.activeFocus || deletionsBanner.controlFocused
+                                                 || Boolean(indexNotice.item && (indexNotice.item as IndexNotice).controlFocused)
                                                  || activeFocusItem instanceof SidebarViewRow
                                                  || activeFocusItem instanceof SidebarCombo
                                                  || scrubberRail.activeFocus
@@ -2794,6 +2795,24 @@ ApplicationWindow {
                                     Keys.onEnterPressed: clicked()
                                     onClicked: win.openAuthentication()
                                 }
+                            }
+                        }
+
+                        // Search gets ready by itself (#481): said once, while it does for the first time.
+                        Loader {
+                            id: indexNotice
+                            objectName: "indexNotice"
+                            active: backend.autoIndex.introducing
+                            visible: active
+                            Layout.fillWidth: true
+                            source: "qrc:/IndexNotice.qml"
+                            onLoaded: {
+                                const notice = item as IndexNotice
+                                notice.auto = backend.autoIndex
+                                notice.themeObj = Qt.binding(() => theme)
+                                notice.languageKey = Qt.binding(() => translator.language)
+                                notice.preferencesRequested.connect(() => preferencesDialog.openSection("search"))
+                                notice.focusReleased.connect(() => win.focusVisibleContent())
                             }
                         }
 
@@ -6836,6 +6855,11 @@ ApplicationWindow {
         width: Math.min(720, win.width - 48)
         height: Math.min(500, win.height - 48)
         property bool everOpened: false
+        function openSection(id) {
+            everOpened = true // loads the sheet
+            win.preferencesSheet.sectionIndex = win.preferencesSheet.sections.findIndex(section => section.id === id)
+            open()
+        }
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background

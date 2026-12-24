@@ -34,10 +34,11 @@ QByteArray askIndex(const QStringList &arguments, QString *error);
 // one ends: with an empty error, or why it failed. Do what needs the file there and then, before
 // the cache limit can remove it. Gives up when nothing has ended for `timeoutSec`, or when
 // `ended` returns false or `stopFd` (if any) becomes readable; then `ended` isn't called again.
+// forIndex: display images make way before what the user opened (chitra::kIndexTier).
 enum class Downloads { Ended, TimedOut, Stopped };
 Downloads downloadFiles(const QVector<chitra::query::CachedFile> &wanted, chitra::CacheTier tier, int timeoutSec,
                         const std::function<bool(const chitra::query::CachedFile &, const QString &error)> &ended,
-                        int stopFd = -1);
+                        int stopFd = -1, bool forIndex = false);
 
 // Asks the running app for iCloud's own download link to the photo's original: "url", "size"
 // and, when known, "expires" (Unix seconds), or "error" with the reason. The link is a key to

@@ -39,8 +39,18 @@ public:
     }
     // What `status` says is here, and what a build (`chitra index`, or the worker's own) prints.
     void status(const QJsonObject &status) { write(m_dir.filePath("status.json"), QJsonDocument(status).toJson()); }
+    // One after the other, as builds go on; the last one stays.
+    void statuses(const QJsonArray &statuses) { write(m_dir.filePath("status.json"), QJsonDocument(statuses).toJson()); }
     void build(const QJsonArray &lines, int exit = 0) {
         write(m_dir.filePath("build.json"), QJsonDocument(QJsonObject{{"lines", lines}, {"exit", exit}}).toJson());
+    }
+    void finishesOnStop() { write(m_dir.filePath("finishes-on-stop"), ""); }
+    // One after another; the last stays.
+    void builds(const QList<QJsonArray> &runs) {
+        QJsonArray all;
+        for (const QJsonArray &lines : runs)
+            all << QJsonObject{{"lines", lines}, {"exit", 0}};
+        write(m_dir.filePath("build.json"), QJsonDocument(all).toJson());
     }
     void holdBuild(bool on) {
         if (on)

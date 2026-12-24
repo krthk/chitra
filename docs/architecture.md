@@ -49,7 +49,7 @@ Chitra is split across **two OS processes** communicating over two strict contra
 1. **Control plane:** newline-delimited JSON (`JSONL`) over `stdin`/`stdout` between `SyncBridge` (C++) and `chitra-sync` (Python).
 2. **Data plane:** shared **SQLite database in WAL mode** (bulk writer: `chitra-sync`; the C++ UI reads and makes short writes off the GUI thread) + atomic files in the two-tier disk cache.
 
-**Single instance (F0.5).** A third contract keeps one UI process per catalog: the first `chitra` owns a session-bus name and exports the freedesktop.org `Application` interface (`Activate`, `Open`) at the matching path (`SingleInstance`). A later launch calls `Open(uris, platform_data)` (or `Activate` without arguments), carrying `XDG_ACTIVATION_TOKEN` as `activation-token`, and exits before it builds a window or opens the catalog. The running instance raises its window with that token and emits `openRequested(uris)`: a `chitra:show/<percent-encoded source|id>` URI opens that photo in the viewer (`chitra show`, #18; a first launch with that argument does the same), and other URIs wait for the file-manager entry (#238). The same object also exports `org.chitra.Library`, with `Download(source, id, tier) -> error` for `chitra export`, `Link(source, id) -> json` for the MCP server's `get` (see [MCP server](#mcp-server-434)) and `ProposeAlbum(title, ids, platform_data) -> json` for `chitra propose album` (see [Album proposals](#album-proposals)). `Download` queues a download behind everything the window waits for (`priority: "export"`) and replies when it has ended, with an empty string or the reason it failed. Any program on the bus can call these, so all of them check `CatalogDb::mayLeaveApp` themselves: a hidden, deleted (also one still held) or unknown photo is never shown, downloaded, linked to or proposed for them. The downloads of a caller that leaves the bus are forgotten; a proposal stays on screen for the user to answer. The account's own catalog (`~/.local/share/chitra` under the login's home from the password database, not `$HOME`) takes the plain name `org.chitra.Chitra`, so a file manager can later activate Chitra by name (#238). Any other data directory (a sandboxed `XDG_DATA_HOME` or `HOME`, a QA run, a bench, a test) takes `org.chitra.Chitra.i<hash of the data directory>`, so it never reaches the installed app. No session bus, or a name holder that does not answer, means the app simply starts alone.
+**Single instance (F0.5).** A third contract keeps one UI process per catalog: the first `chitra` owns a session-bus name and exports the freedesktop.org `Application` interface (`Activate`, `Open`) at the matching path (`SingleInstance`). A later launch calls `Open(uris, platform_data)` (or `Activate` without arguments), carrying `XDG_ACTIVATION_TOKEN` as `activation-token`, and exits before it builds a window or opens the catalog. The running instance raises its window with that token and emits `openRequested(uris)`: a `chitra:show/<percent-encoded source|id>` URI opens that photo in the viewer (`chitra show`, #18; a first launch with that argument does the same), and other URIs wait for the file-manager entry (#238). The same object also exports `org.chitra.Library`, with `Download(source, id, tier) -> error` for `chitra export`, `Link(source, id) -> json` for the MCP server's `get` (see [MCP server](#mcp-server-434)) and `ProposeAlbum(title, ids, platform_data) -> json` for `chitra propose album` (see [Album proposals](#album-proposals)). `Download` (tier `thumb`, `display`, `original`, or `index` for a `display` image that [makes way](#keeping-the-index-up-to-date-481)) queues a download behind everything the window waits for (`priority: "export"`) and replies when it has ended, with an empty string or the reason it failed. Any program on the bus can call these, so all of them check `CatalogDb::mayLeaveApp` themselves: a hidden, deleted (also one still held) or unknown photo is never shown, downloaded, linked to or proposed for them. The downloads of a caller that leaves the bus are forgotten; a proposal stays on screen for the user to answer. The account's own catalog (`~/.local/share/chitra` under the login's home from the password database, not `$HOME`) takes the plain name `org.chitra.Chitra`, so a file manager can later activate Chitra by name (#238). Any other data directory (a sandboxed `XDG_DATA_HOME` or `HOME`, a QA run, a bench, a test) takes `org.chitra.Chitra.i<hash of the data directory>`, so it never reaches the installed app. No session bus, or a name holder that does not answer, means the app simply starts alone.
 
 ```mermaid
 flowchart LR
@@ -737,7 +737,7 @@ downloads: with the runtime gone from uv's cache it fails and points at `chitra 
     `build` removes its row and text before doing anything else. `ocr_text(text)` is an FTS5
     table on the same row ids, with lines in reading order. A build adds both to an older index
     without embedding anything again, and `meta` has a row `ocr` once photos have been chosen.
-  - *Fetching* (`chitra index --fetch`, never by itself): after the build, the command takes the
+  - *Fetching* (`chitra index --fetch`): after the build, the command takes the
     first photos of `larger medium`, up to `--fetch-limit`, has the running app
     download their medium size through the same `org.chitra.Library.Download` as `chitra
     export`, and names those that arrived in `build --photo`. The app evicts the files opened longest ago
@@ -802,7 +802,7 @@ downloads: with the runtime gone from uv's cache it fails and points at `chitra 
 | Command | Prints with `--json` (`build`: `--json-progress`) |
 |---|---|
 | `build [--limit N] [--batch B] [--cpu] [--photo ID]...` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `failed` counts unreadable images, which stay `pending`. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped`, `waiting`, `needs_larger`, `no_image` and `thumbnail_only` in the whole index, as in `status` but only of photos chosen for their text (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting`, `needs_larger` and `no_image` in the whole index as in `status`, `provider`, `seconds`. `--limit` applies to each stage. `--photo` (repeatable) only reads the text and finds the faces in these photos, where a file large enough or a better one is cached now, and indexes nothing new |
-| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `index_bytes`, `model`, `revision`, `model_downloaded`, `missing_bytes` (still to download: `model`, and `face_model` for faces), `provider`, `provider_reason`, `gpu_runtime_downloaded` (a GPU can be used and its software starts without the network), `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with nothing larger than a preview cached), `no_image` (as for text) and `found`, the faces in those `read` |
+| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `index_bytes`, `model`, `revision`, `model_downloaded`, `missing_bytes` (still to download: `model`, and `face_model` for faces), `provider`, `provider_reason`, `gpu_runtime_downloaded` (a GPU can be used and its software starts without the network), `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged), `larger_here` (those of `thumbnail_only` with a larger image cached since: the next `build` reads it); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with nothing larger than a preview cached), `no_image` (as for text) and `found`, the faces in those `read` |
 | `query [--text T \| --like [SOURCE:]ID] [--ocr WORDS] [--person NAME... [--min-person S]]... [--from DAY] [--to DAY] [--top N]` | `[{"source", "id", "score"}]`, best first, 20 by default. `--like` includes the photo itself. Scores compare within one query only: a good text match is around 0.1, a similar photo far higher. `--ocr` keeps photos with all the words, each at the start of a word, or `"together"` in quotes, ignoring case and accents, and adds `ocr`, the text around the match. Alone it has no `score` and returns every match unless `--top` is given. `--person` keeps photos with a face like the reference pictures of the people of that name (whole, ignoring case; several can share it) or of the person with that id, more alike than to anyone else's with a name and at least `--min-person` (0.46), and adds `person`, the best similarity (and, when even a person's best match in the index is under 0.50, `person_weak`, their names); without `--text` and `--like` that is the order. With several names after one `--person`, any of those people will do. Repeated, all of them must be in the photo, and `person` is that of the least sure one. `--from` and `--to` (`2024-06-30`, inclusive, the photo's local day) keep to those days before anything is ranked, so `--top` counts only photos of those days; they need one of the other options |
 | `people [--library personal\|shared]` | `{"people": [{"id", "photos"}], "looked_at", "of"}`: for everyone with a name, how many visible photos `query --person` would find by that person's own pictures, each face counted for one person, null when there is none to go by or it is a pet. Faces were looked for in `looked_at` of the `of` visible photos. `--library` counts in one library only |
 | `text [SOURCE:]ID...` | `[{"source", "id", "state", "rendition", "width", "height", "text"}]` in the order asked, `rendition` being `medium`, `original` or `thumb`; null where there is nothing |
@@ -884,7 +884,45 @@ user leaves for anything but one of the people.
 
 Nothing about people is written: names, merges and pictures are changed in iCloud Photos.
 
+### Keeping the index up to date (#481)
+
+`AutoIndex` (`src/autoindex.*`) runs `IndexJob`, below, until no photo waits, unless `search.index` is `manual`. There is no
+timer: it looks when the first photos are on screen, when a sync ends, when previews were prepared, when iCloud can be
+reached again, and once when the first thumbnail arrives on a computer without any.
+
+- **Looking is cheap and off the GUI thread.** A hash of the app's version, whether `index.db` exists, the newest
+  asset, each zone's sync token and the number of cached thumbnails and previews is compared with the one kept in
+  `settings.ini` (`index/settled`) when nothing was left. While a photo waits for a larger image, the number of those counts too: the
+  user may have opened it. That takes about 90 ms for 300k photos, at the lowest priority. The worker is asked for its
+  `status` only when they differ, or when less was allowed then (`index/settled_level`: iCloud offline, no room for larger images).
+  Search and People finding no usable index asks for one more look per start.
+- **Steps**: photos on this computer, then at most 5,000 thumbnails for faces, then at most 500 larger images for text,
+  each followed by another look and `status`: photos that arrived meanwhile are looked at, too. A download step that
+  ended normally but gave the index nothing (iCloud has no such image, or the cache dropped it) isn't repeated for an
+  hour or until the next start: a time compared the next time it looks. Nothing is remembered as done that wasn't: a
+  dropped connection only ends the pass, and the next one goes on.
+- **`waitingFor`** says why it rests although photos may wait (none here yet, iCloud offline, the setting, no room in the
+  cache, downloads that didn't help, `chitra index` in a terminal), for Search, People and the iCloud menu. They offer
+  what helps. It is kept with `index/settled` (`index/waiting`), so a start without iCloud needn't ask the worker for it.
+- **Progress counts the library**, not the run: `IndexJob` adds what `status` said was looked at before.
+- **The sheet comes first.** While its plan is open or its run goes on, this waits, and looks again after either.
+- **It holds** after Stop (also of the sheet's run) and after a failure until the next start (or Continue / Try again), and on battery
+  (`/sys/class/power_supply`, read as part of the look) until the next one. While a step runs, its progress has the
+  power supply read again, at most every 30 seconds; unplugged, the step is stopped, unless the user chose Continue. An index
+  found missing by a search overrides what was remembered, not the battery. A removal of the library cancels all of it. `IndexJob` runs it at nice 19 and
+  idle I/O priority, which the worker inherits.
+- **The cache limit stays in charge.** With `--make-way`, an internal flag only these runs pass, `chitra index --fetch` asks for the
+  larger images as tier `index`. Once here, also when the run was stopped meanwhile, each gets a last-access time long
+  past, so eviction takes them before anything the user opened; one the user ever asked for, before or after, is theirs. They are only
+  fetched while the cache has 250 MB for large images that the user's don't use: a batch has to stay until it was read.
+  Thumbnails are fetched as far as they don't take that room from the user's images; once they fill their own share
+  (`cachelimit.h`), new ones only replace those of the oldest photos.
+- **Off** in tests (`Backend::Options::autoIndex`), with `CHITRA_OFFLINE=1`, in the bench and in the demo; the QA
+  launchers set `CHITRA_SEARCH_INDEX=manual`.
+
 ### Setting up search in the app (#467)
+
+With `search.index = "manual"`, or for a run the user continues:
 
 `IndexJob` (`src/indexjob.*`, created on first use) runs **this same program as `chitra index --json`**, a
 child process, so the build, the batches of downloads and the events are the
@@ -896,7 +934,7 @@ the running app over D-Bus as a terminal would, and the app's sidecar downloads.
    can't answer, and the plan has the most it can come to (`atMost`, from the sizes in `indexworker.h`). The
    graphics card's software is listed unless `gpu_runtime_downloaded`. Offline, only what is on this computer is looked
    at, without `--fetch`.
-2. Start, and nothing else, starts the child. Each of its lines moves the status text in the iCloud menu; there is no timer.
+2. Start starts the child. Each of its lines moves the status text in the iCloud menu; there is no timer.
    `SyncStatus.qml` puts all work under the cloud: attention, no connection and a pause first, then sync, uploads, this
    run and the sidecar's passes after a sync (`background_progress`). The first is the headline, the others are lines below. The arrows
    turn only for sync and uploads: turning keeps the window and the compositor drawing at the display's rate, too

@@ -322,7 +322,8 @@ class IndexTest(WorkerTest):
         self.assertEqual(self.query("--ocr", "sand"), [])
         self.assertEqual(self.text("beach")[0]["state"], "skipped")
         self.assertEqual(self.status()["text"],
-                         {"read": 2, "skipped": 1, "failed": 0, "waiting": 0, "needs_larger": 0, "no_image": 0, "thumbnail_only": 2})
+                         {"read": 2, "skipped": 1, "failed": 0, "waiting": 0, "needs_larger": 0, "no_image": 0, "thumbnail_only": 2,
+                          "larger_here": 0})
 
     def test_words_phrases_and_operators(self):
         self.add_text("a", "Café invoices\nfor the\nGreen Market")
@@ -682,6 +683,17 @@ class IndexTest(WorkerTest):
         self.assertEqual(self.larger("medium"), ["newest", "new", "old"])
         self.assertEqual(self.status()["text"]["thumbnail_only"], 3)
 
+    def test_a_larger_image_that_is_here_by_now_is_work_for_a_build(self):
+        for name in ("opened", "damaged", "not"):
+            self.add_text(name, "blurry")
+        self.build()
+        self.assertEqual(self.status()["text"]["larger_here"], 0)
+        self.library.cache_image("icloud|opened", "display", b"0 0 0 1\nsharp")
+        self.library.cache_image("icloud|damaged", "display", b"0 0 0 1\ndamaged")
+        self.assertEqual(self.status()["text"]["larger_here"], 2)
+        self.build()
+        self.assertEqual((self.query("--ocr", "sharp"), self.status()["text"]["larger_here"]), (["opened"], 0))
+
     def test_photos_with_text_and_only_a_preview_come_first_and_are_counted(self):
         self.add_text("thumb", "blurry", capture_epoch_ms=9)
         for day, name in enumerate(("old", "new")):
@@ -689,7 +701,7 @@ class IndexTest(WorkerTest):
         self.library.add("no text", b"1 0 0 0\ntiny", tier="preview", capture_epoch_ms=5)
         self.library.add("nothing", None, media_kinds=1 << 7)  # a screenshot without any image: no download helps
         self.assertEqual(self.status()["text"], {"read": 0, "skipped": 0, "failed": 0, "waiting": 4, "needs_larger": 0,
-                                                 "no_image": 1, "thumbnail_only": 0})  # not yet known to hold text
+                                                 "no_image": 1, "thumbnail_only": 0, "larger_here": 0})  # not yet known to hold text
         done = self.build()["text"]
         expected = {"skipped": 1, "waiting": 2, "needs_larger": 2, "no_image": 1, "thumbnail_only": 1}
         self.assertEqual({key: done[key] for key in expected}, expected)

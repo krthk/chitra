@@ -18,6 +18,8 @@
 namespace chitra {
 
 // What the app answers to a download request that can't arrive now, or no longer can.
+// As a tier: the display image, for `chitra index` to read once. It makes way before what the user opened.
+inline constexpr QLatin1StringView kIndexTier{"index"};
 inline constexpr QLatin1StringView kOfflineAnswer{"Chitra is offline or signed out of iCloud"};
 inline constexpr QLatin1StringView kWentOfflineAnswer{"Chitra went offline or signed out of iCloud"};
 

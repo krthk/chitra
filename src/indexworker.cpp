@@ -8,13 +8,17 @@
 
 #include <csignal>
 
+#include <fcntl.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 namespace chitra::indexworker {
 
 namespace {
 constexpr int kCancelled = 130; // the worker's own exit code for it
+constexpr int kIdleNice = 19;
 }
 
 Command command(const QStringList &arguments, const QString &dataDir, const QString &cacheDir, bool offline) {
@@ -51,11 +55,12 @@ Command command(const QStringList &arguments, const QString &dataDir, const QStr
     return out;
 }
 
-void prepare(QProcess &worker, const Command &command) {
+void prepare(QProcess &worker, const Command &command, bool background) {
     worker.setProgram(command.program);
     worker.setArguments(command.arguments);
     worker.setStandardInputFile(QProcess::nullDevice());
-    worker.setChildProcessModifier([parent = getpid()] {
+    background |= getpriority(PRIO_PROCESS, 0) == kIdleNice;
+    worker.setChildProcessModifier([parent = getpid(), background] {
         // Ctrl+C reaches only the command that started this, which passes it on once: a second
         // signal could interrupt the worker while it stops. If that command is killed, the worker
         // stops too, also when that happened before the request for the signal was in place.
@@ -63,6 +68,16 @@ void prepare(QProcess &worker, const Command &command) {
         prctl(PR_SET_PDEATHSIG, SIGTERM);
         if (getppid() != parent)
             _exit(kCancelled);
+        if (background) {
+            setpriority(PRIO_PROCESS, 0, kIdleNice);
+            syscall(SYS_ioprio_set, /*IOPRIO_WHO_PROCESS*/ 1, 0, /*IOPRIO_CLASS_IDLE*/ 3 << 13);
+            // The kernel shares the CPU between sessions first (autogroup), and this is a new one:
+            // the niceness of its processes counts only among themselves.
+            if (const int group = open("/proc/self/autogroup", O_WRONLY | O_CLOEXEC); group >= 0) {
+                [[maybe_unused]] const ssize_t written = write(group, "19", 2);
+                close(group);
+            }
+        }
     });
 }
 

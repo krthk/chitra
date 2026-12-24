@@ -20,7 +20,15 @@ ColumnLayout {
     readonly property color fg: themeObj ? themeObj.foreground : "white"
     readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
     readonly property bool needsSetup: ["no-index", "other-version", "no-runtime"].includes(problem)
-    readonly property bool showsCommand: needsSetup || problem === "no-text" || problem === "no-faces"
+    readonly property bool needsIndex: needsSetup || problem === "no-text" || problem === "no-faces"
+    // "" when the index is only made when asked for; else AutoIndex.state.
+    readonly property string autoState: !backendRef || backendRef.autoIndex.state === "off" ? "" : backendRef.autoIndex.state
+    readonly property bool showsCommand: needsIndex && autoState === ""
+    readonly property string shownProblem: !needsIndex || autoState === "" ? problem
+        : autoState === "failed" && backendRef.autoIndex.failure === "" ? "no-uv"
+        : action.why !== "" ? "auto-held"
+        : autoState === "idle" && action.waitingFor === "" ? problem // nothing was left to do, and still
+        : "auto-working"
     // What more photos would help with: also when nothing matches, as not all may have been looked at.
     readonly property string kind: {
         if (problem === "no-text" || problem === "no-faces")
@@ -34,8 +42,10 @@ ColumnLayout {
     }
     readonly property string heading: {
         const _lang = root.languageKey
-        switch (root.problem) {
+        switch (root.shownProblem) {
         case "": return qsTr("No photos match")
+        case "auto-working": return qsTr("Search is being prepared")
+        case "auto-held": return qsTr("Search isn’t ready yet")
         case "no-index": return qsTr("Search isn’t set up yet")
         case "other-version": return qsTr("The search index is from another version of Chitra")
         case "no-text": return qsTr("The text in your photos hasn’t been read yet")
@@ -49,9 +59,14 @@ ColumnLayout {
     }
     readonly property string explanation: {
         const _lang = root.languageKey
-        switch (root.problem) {
-        case "": return root.onlyPerson !== "" ? qsTr("Chitra didn’t recognize %1 in any photo it has looked at.").arg(root.onlyPerson)
-                                               : qsTr("Try other words, or remove a part of the search.")
+        switch (root.shownProblem) {
+        case "auto-working": return qsTr("Chitra looks at each photo once, on this computer. You can go on using it meanwhile, and nothing leaves it.")
+        case "auto-held": return action.why
+        case "": {
+            const none = root.onlyPerson !== "" ? qsTr("Chitra didn’t recognize %1 in any photo it has looked at.").arg(root.onlyPerson)
+                                                : qsTr("Try other words, or remove a part of the search.")
+            return root.kind !== "" && action.why !== "" ? none + "\n" + action.why : none // not all were looked at
+        }
         case "no-index": return qsTr("To find photos by what is in them, Chitra looks at each one once, on this computer. Nothing leaves it.")
         case "other-version": return qsTr("Chitra has to look at your photos again, on this computer.")
         case "no-text":
@@ -90,13 +105,14 @@ ColumnLayout {
 
     IndexAction {
         id: action
-        visible: possible && (root.showsCommand || root.kind !== "")
+        visible: possible && (root.needsIndex || root.kind !== "")
         Layout.alignment: Qt.AlignHCenter
         namePrefix: "searchState"
         backendRef: root.backendRef
         themeObj: root.themeObj
         languageKey: root.languageKey
         setup: root.needsSetup
+        needed: root.needsIndex
         onRequested: root.indexRequested(root.kind)
     }
 

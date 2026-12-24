@@ -22,8 +22,14 @@ Item {
     readonly property string problem: people ? people.problem : ""
     // Why there are no numbers, or that they aren't about all photos yet.
     readonly property bool needsIndex: ["no-index", "other-version", "no-faces", "no-runtime"].includes(problem)
+    // As in SearchState.
+    readonly property string autoState: !backendRef || backendRef.autoIndex.state === "off" ? "" : backendRef.autoIndex.state
     readonly property string note: {
         const _lang = root.languageKey
+        if (root.needsIndex && action.why !== "")
+            return action.why
+        if (root.needsIndex && root.autoState !== "" && (root.autoState !== "idle" || action.waitingFor !== ""))
+            return qsTr("Faces are being looked for")
         switch (root.problem) {
         case "": break
         case "no-index":
@@ -36,6 +42,8 @@ Item {
         }
         if (!root.people || root.people.lookedAt >= root.people.lookedAtOf)
             return ""
+        if (action.why !== "") // it doesn't go on
+            return qsTr("Faces checked in %1 of %2 photos.").arg(root.number(root.people.lookedAt)).arg(root.number(root.people.lookedAtOf)) + " " + action.why
         return qsTr("Faces checked in %1 of %2 photos so far").arg(root.number(root.people.lookedAt))
                                                              .arg(root.number(root.people.lookedAtOf))
     }
@@ -108,7 +116,7 @@ Item {
             }
             CommandBox {
                 id: command
-                visible: root.needsIndex && !action.running
+                visible: root.needsIndex && root.autoState === "" && !action.running
                 namePrefix: "people"
                 themeObj: root.themeObj
             }
@@ -120,6 +128,7 @@ Item {
                 themeObj: root.themeObj
                 languageKey: root.languageKey
                 setup: root.problem !== "" && root.problem !== "no-faces"
+                needed: root.needsIndex
                 onRequested: root.indexRequested()
             }
             Item { Layout.fillWidth: true }

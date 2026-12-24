@@ -57,10 +57,6 @@ QString sized(qint64 bytes) {
     return QLocale().formattedDataSize(bytes, bytes < 1'000'000'000 ? 0 : 1, QLocale::DataSizeSIFormat);
 }
 
-QString counted(const QJsonObject &event, const char *name) {
-    return QLocale().toString(event.value(QLatin1String(name)).toInteger());
-}
-
 } // namespace
 
 IndexJob::IndexJob(const IndexQuestion::Paths &paths, const QStringList &command, std::function<bool()> canDownload,
@@ -104,6 +100,7 @@ IndexJob::~IndexJob() {
 }
 
 void IndexJob::abandon() {
+    cancelCheck();
     if (m_then)
         return; // it is stopping, and what waits for that needs to know when
     if (QProcess *process = std::exchange(m_process, nullptr)) {
@@ -115,10 +112,12 @@ void IndexJob::abandon() {
         process->terminate();
         m_stopping = false;
         emit runningChanged();
+        emit abandoned();
     }
 }
 
 void IndexJob::stopThen(std::function<void()> then) {
+    cancelCheck();
     if (!m_process) {
         then();
         return;
@@ -150,7 +149,7 @@ void IndexJob::check(const QString &kind) {
                 return;
             using Problem = indexworker::Command::Problem;
             if (command.problem == Problem::None) {
-                m_question.ask(command);
+                m_question.ask(command, /*background=*/m_kind == QLatin1String("all")); // the sheet's user waits
                 return;
             }
             if (command.problem != Problem::NoUv)
@@ -183,16 +182,26 @@ void IndexJob::takeStatus(const QJsonObject &status) {
                      {QStringLiteral("gpu"), gpu ? QStringLiteral("yes") : QStringLiteral("no")},
                      // Also with an index: it may have been made with --cpu.
                      {QStringLiteral("gpuDownload"), gpu && !status.value(QStringLiteral("gpu_runtime_downloaded")).toBool() ? indexworker::kGpuRuntimeBytes : 0}};
+    plan.insert(QStringLiteral("looked"), QVariantMap{{QStringLiteral("images"), status.value(QStringLiteral("indexed")).toInteger()},
+                                                      {QStringLiteral("text"), of("text", "read") + of("text", "failed")},
+                                                      {QStringLiteral("faces"), of("faces", "read") + of("faces", "failed")}});
+    const qint64 forText = of("text", "needs_larger") + of("text", "thumbnail_only"), forFaces = of("faces", "needs_larger");
     if (!setup) {
         const bool text = m_kind == QLatin1String("text");
-        const qint64 needed = text ? of("text", "needs_larger") + of("text", "thumbnail_only") : of("faces", "needs_larger");
+        const qint64 needed = text ? forText : forFaces;
         const qint64 fetch = std::min<qint64>(needed, text ? indexworker::kFetchLimit : indexworker::kFetchThumbnailsLimit);
         plan.insert(QStringLiteral("local"), status.value(QStringLiteral("pending")).toInteger() > 0
-                                                 || of("text", "waiting") > of("text", "needs_larger")
+                                                 || of("text", "waiting") > of("text", "needs_larger") || of("text", "larger_here") > 0
                                                  || of("faces", "waiting") > of("faces", "needs_larger"));
-        plan.insert(QStringLiteral("fetch"), fetch);
-        plan.insert(QStringLiteral("fetchBytes"), text ? 0 : fetch * indexworker::kThumbnailBytes);
-        plan.insert(QStringLiteral("left"), needed - fetch);
+        if (m_kind != QLatin1String("all")) {
+            plan.insert(QStringLiteral("fetch"), fetch);
+            plan.insert(QStringLiteral("fetchBytes"), text ? 0 : fetch * indexworker::kThumbnailBytes);
+            plan.insert(QStringLiteral("left"), needed - fetch);
+        }
+    }
+    if (m_kind == QLatin1String("all")) {
+        plan.insert(QStringLiteral("faces"), forFaces);
+        plan.insert(QStringLiteral("text"), forText);
     }
     setPlan(plan);
 }
@@ -206,20 +215,37 @@ bool IndexJob::start() {
         || !m_plan.value(QStringLiteral("problem")).toString().isEmpty()
         || (!m_setup && fetch == 0 && !local))
         return false;
+    m_downloadSkipped = fetch < wanted;
+    launch(m_kind, fetch);
+    return true;
+}
+
+bool IndexJob::startStep(const QString &kind, int fetch) {
+    if (m_process || !m_mayRun() || m_command.isEmpty())
+        return false;
+    m_setup = m_plan.value(QStringLiteral("setup")).toBool();
+    m_downloadSkipped = false;
+    launch(kind, fetch, /*makeWay=*/true);
+    return true;
+}
+
+void IndexJob::launch(const QString &kind, int fetch, bool makeWay) {
     indexworker::Command command;
     command.program = m_command.first();
     command.arguments = m_command.mid(1) << QStringLiteral("index") << QStringLiteral("--json");
     if (fetch > 0)
-        command.arguments << (m_kind == QLatin1String("text") ? QStringLiteral("--fetch") : QStringLiteral("--fetch-thumbnails"))
+        command.arguments << (kind == QLatin1String("text") ? QStringLiteral("--fetch") : QStringLiteral("--fetch-thumbnails"))
                           << QStringLiteral("--fetch-limit") << QString::number(fetch);
+    if (fetch > 0 && makeWay && kind == QLatin1String("text"))
+        command.arguments << QStringLiteral("--make-way");
     m_errorCode.clear();
     m_outcome.clear();
-    m_downloadSkipped = fetch < wanted;
     m_left = 0;
-    m_failed = 0;
-    m_stopping = false;
+    m_failed = m_read = 0;
+    m_looked = m_plan.value(QStringLiteral("looked")).toMap();
+    m_stopping = m_wasStopped = m_succeeded = false;
     m_process = new QProcess(this);
-    indexworker::prepare(*m_process, command);
+    indexworker::prepare(*m_process, command, /*background=*/true);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
     QProcess::UnixProcessParameters how = m_process->unixProcessParameters();
     how.flags |= QProcess::UnixProcessFlag::UseVFork; // as IndexQuestion::ask
@@ -237,7 +263,6 @@ bool IndexJob::start() {
                   ? tr("Downloading what search needs…") : tr("Getting search ready…"));
     m_process->start();
     emit runningChanged();
-    return true;
 }
 
 void IndexJob::stop() {
@@ -265,6 +290,7 @@ void IndexJob::show(const QJsonObject &event) {
         m_outcome = event.value(QStringLiteral("outcome")).toString();
         m_left = event.value(QStringLiteral("remaining")).toInteger();
         m_failed = int(event.value(QStringLiteral("failed")).toInteger());
+        m_read = int(event.value(QStringLiteral("read")).toInteger() + event.value(QStringLiteral("faces_read")).toInteger());
         if (m_failed > 0)
             emit logged(QStringLiteral("%1 photos could not be downloaded; the first: %2")
                             .arg(m_failed)
@@ -284,8 +310,13 @@ void IndexJob::show(const QJsonObject &event) {
                              : stage == QLatin1String("faces") ? tr("Getting search ready, looking for faces: %1 of %2")
                              : stage == QLatin1String("fetch") ? tr("Downloading photos for search: %1 of %2")
                                                                : tr("Getting search ready: %1 of %2");
+        if (stage == QLatin1String("fetch"))
+            m_looked.clear(); // what follows is about the downloaded ones
+        // Of the whole library: a run that goes on where another was stopped doesn't seem to start over.
+        const qint64 before = m_looked.value(stage).toLongLong();
+        const auto number = [&](const char *name) { return QLocale().toString(before + event.value(QLatin1String(name)).toInteger()); };
         const double rate = event.value(QStringLiteral("rate")).toDouble();
-        setStatus(text.arg(counted(event, "done"), counted(event, "total")),
+        setStatus(text.arg(number("done"), number("total")),
                   rate > 0 ? (event.value(QStringLiteral("total")).toDouble() - event.value(QStringLiteral("done")).toDouble()) / rate
                            : -1);
     }
@@ -309,15 +340,22 @@ void IndexJob::finished() {
     const bool ok = process->error() != QProcess::FailedToStart && process->exitStatus() == QProcess::NormalExit
         && process->exitCode() == 0;
     const bool stopped = std::exchange(m_stopping, false);
+    m_succeeded = ok;
+    m_wasStopped = stopped; // also when it was done before it noticed
     m_statusText.clear();
     m_timeLeft.clear();
     emit statusChanged();
     emit runningChanged();
     if (const auto then = std::exchange(m_then, nullptr)) {
+        emit abandoned();
         then();
         return;
     }
 
+    if (stopped) {
+        emit ended(tr("Stopped. What is done is kept."), false);
+        return;
+    }
     if (ok) {
         if (m_downloadSkipped || m_outcome == QLatin1String("offline")) // the first as the sheet said: no failure
             emit ended(tr("Chitra looked at the photos on this computer, but iCloud is offline or signed out."), !m_downloadSkipped);
@@ -329,10 +367,6 @@ void IndexJob::finished() {
             emit ended(tr("Done. %Ln photos are left for another time.", nullptr, int(m_left)), false);
         else
             emit ended(m_setup ? tr("Search is ready") : tr("Chitra has looked at more photos"), false);
-        return;
-    }
-    if (stopped) {
-        emit ended(tr("Stopped. What is done is kept."), false);
         return;
     }
     if (m_errorCode.isEmpty())
