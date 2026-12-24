@@ -270,12 +270,15 @@ QJsonObject getFiles(const QJsonObject &arguments) {
     const auto miss = [&missing](const QString &id, const QString &reason) {
         missing << QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("reason"), reason}};
     };
-    QStringList got; // listed only once the downloads are over: they take minutes
+    QSet<QString> got; // listed only once the downloads are over: they take minutes
     const int timeoutSec = arguments.value(QStringLiteral("timeout")).toInt(kDefaultTimeoutSec);
     if (!fetchFiles(catalog, ids, {*tier}, timeoutSec,
-                    [&got](const chitra::query::CachedFile &file) { got << file.id; }, miss, &notFound, &error))
+                    [&got](const chitra::query::CachedFile &file) { got.insert(file.id); }, miss, &notFound, &error))
         return toolError(error);
-    for (const QString &id : std::as_const(got)) {
+    // In the order asked for, not cached ones first: the first 20 get the inline pictures.
+    for (const QString &id : std::as_const(ids)) {
+        if (!got.contains(id))
+            continue;
         // Looked up again: the user may have hidden or deleted the photo while get waited, and
         // nothing of such a photo is sent.
         const chitra::query::CachedFile file = catalog.find(id, {*tier}, &error);

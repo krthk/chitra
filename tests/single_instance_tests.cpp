@@ -313,16 +313,24 @@ private slots:
             };
             QVERIFY(!ask("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
                          "\"params\":{\"protocolVersion\":\"2025-11-25\"}}").isEmpty());
+            // One more photo, already in the cache: the files come in the order asked for.
+            chitra::CatalogDb db(options.dataDir + "/catalog.db");
+            QVERIFY(db.open());
+            QFile shown(m_dataHome.filePath("cache/chitra/originals/shown.heic"));
+            QVERIFY(shown.open(QIODevice::WriteOnly) && shown.write("cached original") == 15);
+            shown.close();
+            QVERIFY(db.recordCacheEntry("cs-a/b+c=%|d", chitra::CacheTier::Original, "originals/shown.heic", 15, 1));
             QSignalSpy wanted(&running, &SingleInstance::downloadRequested);
             const QJsonObject got =
                 ask("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"get\","
-                    "\"arguments\":{\"ids\":[\"ok\",\"bad\"],\"size\":\"original\"}}}")
+                    "\"arguments\":{\"ids\":[\"ok\",\"a/b+c=%|d\",\"bad\"],\"size\":\"original\"}}}")
                     .value("structuredContent").toObject();
             QCOMPARE(wanted.size(), 2);
             QCOMPARE(missing(got), QStringList{"bad: record gone"});
             const QJsonArray files = got.value("files").toArray();
-            QCOMPARE(files.size(), 1);
+            QCOMPARE(files.size(), 2);
             QCOMPARE(files.at(0).toObject().value("id").toString(), QStringLiteral("ok"));
+            QCOMPARE(files.at(1).toObject().value("id").toString(), QStringLiteral("a/b+c=%|d"));
             const QString uri = files.at(0).toObject().value("uri").toString();
             const QByteArray read = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", 3}, {"method", "resources/read"},
                                                               {"params", QJsonObject{{"uri", uri}}}})
@@ -332,8 +340,6 @@ private slots:
                      QByteArray("downloaded original"));
 
             // Hidden while `get` waits for another photo's download: nothing of it is listed.
-            chitra::CatalogDb db(options.dataDir + "/catalog.db");
-            QVERIFY(db.open());
             const auto hide = connect(&running, &SingleInstance::downloadRequested, this, [&db] {
                 sqlite3_exec(db.handle(), "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'ok'", nullptr, nullptr, nullptr);
             });
