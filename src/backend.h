@@ -42,6 +42,7 @@
 
 namespace chitra {
 
+class AlbumPicker;
 class AlbumProposal;
 class AutoIndex;
 class FaceImageProvider;
@@ -82,6 +83,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     // Adding photos to iCloud (F3.7): drop, Import, paste, Undo, and the upload queue's state.
     Q_PROPERTY(QObject *uploads READ uploadsObject CONSTANT)
     Q_PROPERTY(QObject *albumProposal READ albumProposalObject CONSTANT)
+    Q_PROPERTY(QObject *albumPicker READ albumPickerObject CONSTANT)
     // Demo mode (#178): a sample library in its own process, read-only and never signed in.
     Q_PROPERTY(bool demoMode READ demoMode CONSTANT)
     // A screen reader (or other assistive tool) is listening. Grid tiles describe themselves
@@ -107,6 +109,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(bool canHide READ canHide NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool canDelete READ canDelete NOTIFY capabilitiesChanged)
     Q_PROPERTY(QVariantMap deleteTarget READ deleteTarget NOTIFY deleteChanged)
+    Q_PROPERTY(QVariantMap albumTarget READ albumTarget NOTIFY deleteChanged) // changes when deleteTarget may
     Q_PROPERTY(bool canUpload READ canUpload NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool canAlbums READ canAlbums NOTIFY capabilitiesChanged)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY catalogUpdated)
@@ -297,6 +300,8 @@ public:
     QObject *uploadsObject();
     AlbumProposal *albumProposal() { return m_albumProposal.get(); }
     QObject *albumProposalObject();
+    AlbumPicker *albumPicker() { return m_albumPicker.get(); }
+    QObject *albumPickerObject();
     CatalogDb *database() { return &m_db; }
     CacheManager *cacheManager() { return &m_cache; }
     ICloudSource *icloudSource() { return m_icloudSource.get(); }
@@ -315,7 +320,7 @@ public:
     QString albumSortOrder() const { return m_albumSortOrder; }
     Q_INVOKABLE void setAlbumSortOrder(const QString &order);
     bool canFavorite() const;
-    // What Favorite and Delete act on: the viewer's photo, else the selection, else the focused
+    // What Favorite, Delete and Add to Album act on: the viewer's photo, else the selection, else the focused
     // photo, as that photo's map (of several, the first) with
     //   available: iCloud takes the change here at all; enabled: it can be made now;
     //   count: the photos it would change; tooMany: more are selected than one change takes (limit).
@@ -330,6 +335,7 @@ public:
     Q_INVOKABLE void deleteAssets(const QStringList &assetIds);
     bool canUpload() const;
     bool canAlbums() const;
+    QVariantMap albumTarget() const;
     int totalCount() const { return m_rowModel.totalAssets(); }
     QString library() const;
     void setLibrary(const QString &key);
@@ -889,6 +895,11 @@ private:
     QVector<NamedPerson> m_namedPeople;
     std::unique_ptr<UploadController> m_uploads;
     std::unique_ptr<AlbumProposal> m_albumProposal;
+    std::unique_ptr<AlbumPicker> m_albumPicker;
+    // An album just made in the sidebar, to open once the album list has it; "" as soon as the
+    // user goes anywhere else.
+    QString m_albumToOpen;
+    void openNewAlbum();
     bool m_infoUpdatePending = false;
 
     std::unique_ptr<ICloudSource> m_icloudSource;
@@ -919,6 +930,7 @@ private:
     ThumbWatchers m_thumbWatchers;
     AlbumsModel m_userAlbums;
     AlbumsModel m_sharedAlbums;
+    QVector<AlbumRow> m_ownAlbums; // the user's albums in the sidebar's order, also those in closed folders
     QString m_albumSortOrder = QStringLiteral("recent");
     QSet<QString> m_collapsedFolders;
     Library m_library = Library::Both; // the user's choice, kept while there is no Shared Library

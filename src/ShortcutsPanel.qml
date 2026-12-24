@@ -68,6 +68,7 @@ Item {
             { id: "photos", title: qsTr("Photos"), rows: [
                 { combos: [["Enter"], ["Space"]], action: qsTr("Open photo") },
                 { combos: [["F"]], action: qsTr("Toggle favorite photo or video"), hidden: !(b && b.canFavorite) },
+                { combos: [["A"]], action: qsTr("Add photos to an album"), hidden: !(b && b.canAlbums) },
                 { combos: [["Ctrl", "C"]], action: qsTr("Copy photo or video to clipboard") },
                 { combos: [["Ctrl", "S"]], action: qsTr("Export original photo(s)") },
                 { combos: [["Ctrl", "O"]], action: qsTr("Open photo or video with another app") },

@@ -10,6 +10,47 @@ class SearchUiTests : public UiTestBase {
     Q_OBJECT
 
 private slots:
+    // #573: what a search found goes into an album as any selection does.
+    void searchResultsGoIntoAnAlbum() {
+        UiHarness ui;
+        const QString script = ui.dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        QVERIFY(ui.init("search-album", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES"
+                                        " ('icloud', 'TRIP', 'PrimarySync', 'album', 'Trip');");
+        }, script, true));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QTRY_VERIFY(ui.backend->canAlbums());
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({"2019-03-2", "2026-12-0", "2018-01-5"});
+        pressChar(ui.window, '/');
+        typeText(ui.window, "dogs a"); // A is text here
+        QVERIFY(ui.backend->albumPicker()->idle());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 3, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.hasVisibleLibraryFocus(), kWorkerMs);
+        pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+        QCOMPARE(ui.backend->selectedCount(), 3);
+        pressChar(ui.window, 'a');
+        QTRY_VERIFY(named(ui.root, "albumPickerFilter") && named(ui.root, "albumPickerFilter")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Return);
+        const QString log = ui.dir.filePath("upload.commands");
+        QTRY_VERIFY(QFile::exists(log) && fixtures::readFile(log).endsWith('\n'));
+        QTRY_VERIFY(ui.backend->albumPicker()->idle());
+        const QList<QByteArray> lines = fixtures::readFile(log).trimmed().split('\n');
+        QCOMPARE(lines.size(), 1);
+        const QJsonObject sent = QJsonDocument::fromJson(lines.first()).object();
+        QCOMPARE(sent.value("cmd").toString(), QString("album_add"));
+        QCOMPARE(sent.value("album_id").toString(), QString("TRIP"));
+        QCOMPARE(sent.value("asset_ids").toVariant().toStringList(), (QStringList{"2019-03-2", "2026-12-0", "2018-01-5"}));
+        QCOMPARE(ui.backend->activeView(), QString("search")); // still at the results
+    }
+
     // #465: "/" and Enter search; the grid stays until the photos are here, then shows them best
     // first, and Escape goes back to the place the search began at.
     void searchShowsRankedPhotosAndEscapeReturns() {

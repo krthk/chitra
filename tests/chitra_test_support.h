@@ -1470,6 +1470,95 @@ struct ProposalRig {
     QString last(const char *key) const { return answers.isEmpty() ? QString() : answers.last().value(QLatin1String(key)).toString(); }
 };
 
+// A backend whose sidecar is upload_sidecar.py, with photos and albums of every kind (#573).
+// Newest first: P1..P4 and HID (Personal Library), SLIB (Shared Library), u1 (still uploading); elsewhere
+// SALB (in Shared Album SH1) and GONE (Recently Deleted). Albums: TRIP (with P4), INNER inside folder FOLD.
+struct AlbumRig {
+    QTemporaryDir dir;
+    chitra::Backend::Options opts;
+    std::unique_ptr<chitra::Backend> backend;
+    QStringList said; // every notice and error, in order
+    int asked = 0;    // how often the sheet came up
+
+    QString dbPath() const { return QDir(opts.dataDir).filePath("catalog.db"); }
+    bool start(const QByteArray &mode = {}, const QByteArray &extraSql = {}, bool writes = true) {
+        opts = backendOptions(dir);
+        const QString script = dir.filePath("upload.py");
+        if (!QDir().mkpath(opts.dataDir))
+            return false;
+        {
+            chitra::CatalogDb db(dbPath());
+            if (!db.open())
+                return false;
+        }
+        qputenv("CHITRA_TEST_SYNC_SRC",
+                QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        const QByteArray sql =
+            "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
+            " ('icloud_shared', 'icloud_shared', 'Shared'), ('upload', 'upload', 'Uploads');"
+            "INSERT INTO assets (source_id, asset_id, master_id, zone_name, capture_epoch_ms, local_day) VALUES"
+            " ('icloud', 'P1', 'P1', 'PrimarySync', 1757678400000, 20250912),"
+            " ('icloud', 'P2', 'P2', 'PrimarySync', 1757678300000, 20250912),"
+            " ('icloud', 'P3', 'P3', 'PrimarySync', 1757678200000, 20250912),"
+            " ('icloud', 'P4', 'P4', 'PrimarySync', 1757678100000, 20250912),"
+            " ('icloud', 'HID', 'HID', 'PrimarySync', 1757678000000, 20250912),"
+            " ('icloud', 'SLIB', 'SLIB', 'SharedSync-A', 1757677900000, 20250912),"
+            " ('icloud_shared', 'SALB', 'SALB', '', 1757677800000, 20250912),"
+            " ('upload', 'u1', 'u1', '', 1757677700000, 20250912),"
+            " ('icloud', 'GONE', 'GONE', 'PrimarySync', 1757677600000, 20250912);"
+            "UPDATE assets SET is_deleted = 1, in_recently_deleted = 1 WHERE asset_id = 'GONE';"
+            "INSERT INTO albums (source_id, album_id, zone_name, kind, title, parent_id) VALUES"
+            " ('icloud', 'TRIP', 'PrimarySync', 'album', 'Trip', ''),"
+            " ('icloud', 'FOLD', 'PrimarySync', 'folder', 'Travel', ''),"
+            " ('icloud', 'INNER', 'PrimarySync', 'album', 'Inner', 'FOLD'),"
+            " ('icloud_shared', 'SH1', '', 'shared', 'Family', '');"
+            "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES"
+            " ('icloud', 'TRIP', 'P4'), ('icloud_shared', 'SH1', 'SALB');";
+        if (!execSql(dbPath(), sql + extraSql)
+            || !QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script)
+            || !QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)
+            || !writeConfig(opts, writes ? "[icloud]\nwrites = true\n" : "[icloud]\nwrites = false\n") || !setMode(mode))
+            return false;
+        backend = std::make_unique<chitra::Backend>(opts, new FakeFilePicker);
+        QObject::connect(backend.get(), &chitra::Backend::noticeChanged, backend.get(), [this] {
+            const QString text = backend->errorMessage() + backend->noticeMessage();
+            if (!text.isEmpty())
+                said << text;
+        });
+        QObject::connect(picker(), &chitra::AlbumPicker::changed, backend.get(), [this] {
+            if (picker()->asking())
+                ++asked;
+        });
+        return true;
+    }
+    chitra::AlbumPicker *picker() { return backend->albumPicker(); }
+    bool setMode(const QByteArray &mode) { return write(dir.filePath("upload.mode"), mode); }
+    int index(const QString &key) { return backend->rowModel()->indexForKey(key.contains('|') ? key : "icloud|" + key); }
+    void select(const QStringList &keys) {
+        backend->clearSelection();
+        for (const QString &key : keys)
+            backend->toggleSelected(index(key));
+    }
+    // Every command that writes, as the sidecar got them.
+    QList<QJsonObject> commands() const {
+        QList<QJsonObject> out;
+        for (const QByteArray &line : readFile(dir.filePath("upload.commands")).split('\n'))
+            if (const QJsonObject o = QJsonDocument::fromJson(line).object(); !o.isEmpty())
+                out << o;
+        return out;
+    }
+    static QStringList ids(const QJsonObject &command) { return command.value("asset_ids").toVariant().toStringList(); }
+    // The photos in the view, in order.
+    QStringList shown() const {
+        QStringList out;
+        for (int i = 0; i < backend->totalCount(); ++i)
+            out << backend->rowModel()->assetAt(i).value("assetId").toString();
+        return out;
+    }
+};
+
 // #481: the index is made and kept up to date without a word from the user. A library of six photos
 // with thumbnails, iCloud connected unless a test says otherwise, and the stand-in worker.
 struct AutoIndexed {

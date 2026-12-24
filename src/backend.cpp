@@ -30,6 +30,7 @@
 #include <cmath>
 #include <limits>
 
+#include "albumpicker.h"
 #include "albumproposal.h"
 #include "autoindex.h"
 #include "buildinfo.h"
@@ -113,6 +114,13 @@ Library libraryFromKey(const QString &key) {
     return key == QLatin1String("personal") ? Library::Personal
         : key == QLatin1String("shared")    ? Library::Shared
                                             : Library::Both;
+}
+
+QStringList assetIds(const QVector<AssetLocator> &assets) {
+    QStringList ids;
+    for (const AssetLocator &asset : assets)
+        ids << asset.key.section(QLatin1Char('|'), 1);
+    return ids;
 }
 
 } // namespace
@@ -433,20 +441,61 @@ void Backend::initialize(bool autoStartICloud) {
             [this] { return m_hasSharedLibrary && m_library == Library::Shared; },
         });
     m_uploads->setSource(m_icloudSource.get());
+    const auto connecting = [this] {
+        return m_authState == QLatin1String("resuming")
+            || (m_authState == QLatin1String("authenticated") && m_icloudSource->librariesOpening());
+    };
     m_albumProposal = std::make_unique<AlbumProposal>(
         &m_ioPool, &m_db, m_icloudSource.get(),
         AlbumProposal::Hooks{
             [this] { return canAlbums(); },
             [this] { return m_icloudWrites; },
-            [this] {
-                return m_authState == QLatin1String("resuming")
-                    || (m_authState == QLatin1String("authenticated") && m_icloudSource->librariesOpening());
-            },
+            connecting,
+            [this] { return m_albumPicker && !m_albumPicker->idle(); },
             [this](const QString &msg) { setNotice(msg); },
             [this](const QString &msg) { setError(msg); },
         });
     connect(this, &Backend::authChanged, m_albumProposal.get(), &AlbumProposal::connectionChanged);
     connect(this, &Backend::capabilitiesChanged, m_albumProposal.get(), &AlbumProposal::connectionChanged);
+    m_albumPicker = std::make_unique<AlbumPicker>(
+        &m_ioPool, &m_db, m_icloudSource.get(),
+        AlbumPicker::Hooks{
+            [this] { return canAlbums(); },
+            connecting,
+            [this] { return !m_albumProposal->idle(); },
+            [this] {
+                const QVariantMap target = albumTarget();
+                if (!target.value(QStringLiteral("enabled")).toBool())
+                    return AlbumPicker::Target{};
+                if (m_viewerOpen || selectedCount() == 0)
+                    return AlbumPicker::Target{{target.value(QStringLiteral("assetId")).toString()}, 0};
+                const QStringList ids = assetIds(selectionWrite().assets);
+                return AlbumPicker::Target{ids, selectedCount() - int(ids.size())};
+            },
+            [this] {
+                QVariantList rows;
+                for (const AlbumRow &a : std::as_const(m_ownAlbums)) {
+                    // Its photos are in it already.
+                    if (m_activeView == QLatin1String("album") && m_activeAlbumId == a.albumId)
+                        continue;
+                    rows << QVariantMap{{QStringLiteral("albumId"), a.albumId},
+                                        {QStringLiteral("title"), a.title.isEmpty() ? tr("Untitled Album") : a.title},
+                                        {QStringLiteral("itemCount"), a.itemCount},
+                                        {QStringLiteral("coverKey"), a.coverKey},
+                                        {QStringLiteral("coverUrl"), a.coverUrl}};
+                }
+                return rows;
+            },
+            [this](const QString &msg) { setNotice(msg); },
+            [this](const QString &msg) { setError(msg); },
+            [this](const QString &albumId) {
+                m_albumToOpen = albumId;
+                openNewAlbum();
+            },
+        });
+    connect(this, &Backend::authChanged, m_albumPicker.get(), &AlbumPicker::connectionChanged);
+    connect(this, &Backend::capabilitiesChanged, m_albumPicker.get(), &AlbumPicker::connectionChanged);
+    connect(this, &Backend::viewChanged, this, [this] { m_albumToOpen.clear(); });
     // What the catalog says is waiting, for badges and the status popup before (or without) a sidecar.
     m_ioPool.start([db = &m_db, uploads = QPointer<UploadController>(m_uploads.get())] {
         QVector<UploadController::PendingUpload> rows;
@@ -762,6 +811,7 @@ QObject *Backend::mapControllerObject() { return m_mapController.get(); }
 QObject *Backend::infoObject() { return m_info.get(); }
 QObject *Backend::uploadsObject() { return m_uploads.get(); }
 QObject *Backend::albumProposalObject() { return m_albumProposal.get(); }
+QObject *Backend::albumPickerObject() { return m_albumPicker.get(); }
 
 SyncCapabilities Backend::syncCapabilities() const {
     return m_icloudSource ? m_icloudSource->capabilities() : SyncCapabilities{};
@@ -772,6 +822,7 @@ bool Backend::canHide() const { return syncCapabilities().hide; }
 bool Backend::canDelete() const { return syncCapabilities().remove; }
 bool Backend::canUpload() const { return syncCapabilities().upload; }
 bool Backend::canAlbums() const { return syncCapabilities().albums; }
+QVariantMap Backend::albumTarget() const { return writeTarget(canAlbums()); }
 
 bool Backend::idleInhibited() const { return m_idleInhibitor && m_idleInhibitor->active(); }
 
@@ -1299,6 +1350,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         m_albums = std::move(msg.albums);
         ++m_coverLookup; // what is still being looked up is for the list before
         rebuildAlbumsLists();
+        openNewAlbum();
         // Also for the first list: when the session came before it, covers weren't checked then.
         requestMissingAlbumCovers();
         return;
@@ -1774,8 +1826,10 @@ void Backend::rebuildAlbumsLists() {
         sortIdList(it.value());
 
     QVector<AlbumRow> userList;
+    m_ownAlbums.clear();
     QSet<QString> visited;
-    std::function<void(const QString &, int)> visit = [&](const QString &id, int depth) {
+    // shown: in the sidebar, not inside a closed folder.
+    std::function<void(const QString &, int, bool)> visit = [&](const QString &id, int depth, bool shown) {
         if (visited.contains(id) || depth > 16)
             return;
         visited.insert(id);
@@ -1797,17 +1851,28 @@ void Backend::rebuildAlbumsLists() {
         row.coverUrl = makeCoverUrl(a.sourceId, a.coverAssetId);
         row.expanded = expanded;
         row.hasChildren = !kids.isEmpty();
-        userList.push_back(std::move(row));
-        if (!isFolder || expanded) {
-            for (const QString &childId : kids)
-                visit(childId, depth + 1);
-        }
+        if (a.kind == QLatin1String("album") && a.sourceId == QLatin1String("icloud"))
+            m_ownAlbums.push_back(row);
+        if (shown)
+            userList.push_back(std::move(row));
+        for (const QString &childId : kids)
+            visit(childId, depth + 1, shown && (!isFolder || expanded));
     };
     for (const QString &rootId : roots)
-        visit(rootId, 0);
+        visit(rootId, 0, true);
 
     m_userAlbums.setRows(userList);
     m_sharedAlbums.setRows(sharedList);
+}
+
+void Backend::openNewAlbum() {
+    if (m_albumToOpen.isEmpty() || !std::any_of(m_ownAlbums.cbegin(), m_ownAlbums.cend(), [this](const AlbumRow &a) {
+            return a.albumId == m_albumToOpen;
+        }))
+        return;
+    const QString albumId = std::exchange(m_albumToOpen, {});
+    if (!m_viewerOpen)
+        openAlbum(QStringLiteral("icloud"), albumId);
 }
 
 std::optional<LightAsset> Backend::currentViewerLightAsset() const {
@@ -2011,15 +2076,6 @@ QVariantMap Backend::favoriteTarget() const {
     asset.insert(QStringLiteral("pending"), m_favoriteAssets.contains(asset.value(QStringLiteral("compositeKey")).toString()));
     return asset;
 }
-
-namespace {
-QStringList assetIds(const QVector<AssetLocator> &assets) {
-    QStringList ids;
-    for (const AssetLocator &asset : assets)
-        ids << asset.key.section(QLatin1Char('|'), 1);
-    return ids;
-}
-} // namespace
 
 void Backend::toggleFavorite() {
     const QVariantMap target = favoriteTarget();

@@ -205,6 +205,11 @@ def control(kind):
         stroke((3.4, 4), (4.1, 14.2), (11.9, 14.2), (12.6, 4), w=1.5)
         stroke((6.6, 6.9), (6.6, 11.4), w=1.3)
         stroke((9.4, 6.9), (9.4, 11.4), w=1.3)
+    elif kind == 'album-add':  # a stack of photos with a plus on the front one
+        stroke((4, 2.2), (12, 2.2), w=1.4)
+        stroke((1.8, 5), (14.2, 5), (14.2, 14.2), (1.8, 14.2), (1.8, 5), w=1.5)
+        stroke((8, 7.3), (8, 11.9), w=1.5)
+        stroke((5.7, 9.6), (10.3, 9.6), w=1.5)
     return raw.glyph()
 
 
@@ -268,18 +273,18 @@ CONTROLS = ['info', 'plus', 'close', 'check', 'chevron-down', 'chevron-right', '
 
 
 fb = FontBuilder(1024, isTTF=True)
-names = ['.notdef', 'photo', 'video'] + SIDEBAR + ['gear'] + CONTROLS + MENU + ['reset']
+names = ['.notdef', 'photo', 'video'] + SIDEBAR + ['gear'] + CONTROLS + MENU + ['reset', 'album-add']
 fb.setupGlyphOrder(names)
 # U+E000 photo, U+E001 video, then the sidebar's media types from U+E002 in SIDEBAR order,
 # then U+E00A the Preferences gear, then the buttons' icons from U+E00B in CONTROLS order
 # (Main.qml names them: win.glyphInfo and so on), the Chitra menu's from U+E017 in MENU order, and
-# Preferences' arrow back to the default at U+E01C.
+# Preferences' arrow back to the default at U+E01C. U+E01D is Add to Album.
 fb.setupCharacterMap({0xE000: 'photo', 0xE001: 'video', **{0xE002 + i: k for i, k in enumerate(SIDEBAR)},
                       0xE00A: 'gear', **{0xE00B + i: k for i, k in enumerate(CONTROLS)},
-                      **{0xE017 + i: k for i, k in enumerate(MENU)}, 0xE01C: 'reset'})
+                      **{0xE017 + i: k for i, k in enumerate(MENU)}, 0xE01C: 'reset', 0xE01D: 'album-add'})
 fb.setupGlyf({'.notdef': TTGlyphPen(None).glyph(), 'photo': icon(), 'video': icon(True),
               **{k: sidebar_icon(k) for k in SIDEBAR}, 'gear': gear(),
-              **{k: control(k) for k in CONTROLS}, 'reset': control('reset'),
+              **{k: control(k) for k in CONTROLS}, 'reset': control('reset'), 'album-add': control('album-add'),
               **{k: menu_icon(k) for k in MENU}})
 fb.setupHorizontalMetrics({name: (1024, 0) for name in names})
 fb.setupHorizontalHeader(ascent=1024, descent=0)

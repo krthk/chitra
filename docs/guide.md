@@ -166,6 +166,12 @@ effect at the next start. With writes on, you can:
   favorites yet, Favorite adds those; if all are, it removes them. Delete asks first, with the
   number of photos. Chitra can't restore them yet: use Recently Deleted on iCloud.com or an Apple
   device, within 30 days.
+- **Put photos in an album**: press `A`, or choose **Add to album…** in a photo's menu. It works
+  on the photo you're on or the selected ones, up to 500 at a time, also in search results.
+  Type to narrow the albums down or press `↓`, then press `Enter`, or click an album. Photos that can't go into
+  an album, such as those in a Shared Library, are left out, and the sheet says how many.
+- **Create an album**: choose **New Album…** in that sheet, or the **+** beside **My Albums**
+  for an empty one, which opens once iCloud has made it.
 - **Add photos and videos**: drop files or folders anywhere on the window, paste with
   `Ctrl+V`, or use the **+** above the photos (`Ctrl+Shift+I`).
 
@@ -173,6 +179,9 @@ New files go to the open album, otherwise the Library. To add them to a particul
 album, drop on it in the sidebar or use its right-click menu (**Add Photos…**,
 **Add Folder…**, **Paste into Album**). Dropping on **New Album**, which appears in the
 sidebar while you drag, asks for a name and creates the album first.
+
+Chitra can't remove photos from an album, or rename or delete an album, yet: use Photos on an
+Apple device or iCloud.com.
 
 Added files appear at once at their capture date and upload one at a time. `Ctrl+Z`
 takes a batch back within 5 seconds, and folders or more than 50 files ask first.
@@ -217,7 +226,7 @@ between fit and full detail.
 | `Shift+Space` / press-and-hold | Play Live Photo motion clip in viewer |
 | `←` `→` (while playing) / `,` `.` | Seek video (±5 s) or step frames |
 | `M` | Mute or unmute video |
-| `X` / `Shift+Click` / `Ctrl+Click` | Select several photos to favorite, copy, export or delete together |
+| `X` / `Shift+Click` / `Ctrl+Click` | Select several photos to favorite, add to an album, copy, export or delete together |
 | Click the tick on a photo | Select or deselect it; while photos are selected, a click anywhere on a photo does |
 | `Shift+X` | Select the whole day of the focused photo, or deselect it when all of it is selected |
 | `Ctrl+A` | Select every photo in the view; `X` or `Ctrl+Click` takes one out again |
@@ -225,6 +234,7 @@ between fit and full detail.
 | `Ctrl+S` | Export original photo(s) |
 | `Ctrl+O` | Open the current photo or video with another app |
 | `F` | Favorite/unfavorite the current photo or video, or the selected ones (iCloud writes enabled) |
+| `A` | Add the current photo or video to an album, or the selected ones (iCloud writes enabled) |
 | `Del` / `Backspace` | Move the current photo or video to iCloud Recently Deleted after confirmation, or the selected ones (iCloud writes enabled) |
 | `Ctrl+Shift+I` / drop files on the window | Add photos and videos to iCloud (iCloud writes enabled) |
 | `Ctrl+V` | Add the copied photo or files to iCloud (iCloud writes enabled) |

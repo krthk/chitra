@@ -91,6 +91,13 @@ for line in sys.stdin:
         # Like the real one: the album is in the catalog (and announced) before the answer.
         log(message)
         mode_file = script.with_suffix(".mode")
+        if mode_file.exists() and mode_file.read_text().strip() == "create_exits":
+            mode_file.unlink()
+            sys.exit(3)
+        if mode_file.exists() and mode_file.read_text().strip() == "create_busy":  # nothing sent to iCloud
+            emit({"event": "album_created", "id": message["id"], "title": message["title"],
+                  "ok": False, "code": "write_busy"})
+            continue
         if mode_file.exists() and mode_file.read_text().strip() == "create_fails":
             emit({"event": "album_created", "id": message["id"], "title": message["title"],
                   "ok": False, "code": "album_create_failed"})
@@ -101,20 +108,29 @@ for line in sys.stdin:
         emit({"event": "album_created", "id": message["id"], "title": message["title"], "ok": True,
               "album_id": album_id})
     elif command == "album_add":
-        # "add_partly" leaves the last photo out; "add_exits" crashes before the answer.
+        # "add_partly" leaves the last photo out; "add_exits" crashes before the answer;
+        # "add_turned_down:<code>" refuses the whole command; "add_fails:<code>,<code>..." fails the
+        # last photos with these codes, one each.
         log(message)
         mode_file = script.with_suffix(".mode")
         mode = mode_file.read_text().strip() if mode_file.exists() else ""
         if mode == "add_exits":
             mode_file.unlink()
             sys.exit(3)
+        if mode.startswith("add_turned_down:"):
+            emit({"event": "album_added", "id": message["id"], "album_id": message["album_id"], "ok": False,
+                  "code": mode.partition(":")[2], "added": [], "failed": []})
+            continue
         ids = message["asset_ids"]
-        added = ids[:-1] if mode == "add_partly" else ids
+        codes = ["refused"] if mode == "add_partly" else []
+        if mode.startswith("add_fails:"):
+            codes = mode.partition(":")[2].split(",")
+        added = ids[:len(ids) - len(codes)]
         db.add_album_members(message["album_id"], added)
         db.refresh_album_summaries("icloud", [message["album_id"]])
         emit({"event": "albums_updated"})
         emit({"event": "album_added", "id": message["id"], "album_id": message["album_id"], "ok": added == ids,
-              "added": added, "failed": [{"asset_id": i, "code": "refused"} for i in ids[len(added):]]})
+              "added": added, "failed": [{"asset_id": i, "code": c} for i, c in zip(ids[len(added):], codes)]})
     elif command in ("upload_release", "upload_retry"):
         log(message)
         for row in db.requeue_uploads(message["upload_ids"],

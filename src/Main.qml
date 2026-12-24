@@ -81,11 +81,15 @@ ApplicationWindow {
     readonly property var deleteSheet: deleteSheetLoader.item
     readonly property var debugSheet: debugSheetLoader.item
     readonly property var albumProposalSheet: albumProposalLoader.item
+    readonly property var albumPickerSheet: albumPickerLoader.item
     readonly property var activeSlideshow: slideshowLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
                                          || preferencesDialog.opened || aboutDialog.visible || goToDateDialog.opened
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
                                          || signOutDialog.opened || albumProposalDialog.opened || indexDialog.opened
+                                         || albumPickerDialog.opened
+                                         // Keys typed while its photos are looked up are meant for its field.
+                                         || Boolean(backend.albumPicker && backend.albumPicker.checking)
     // Return and Space press the focused header control, sidebar row, or timeline rail control instead of opening a photo.
     readonly property bool headerControlFocused: sidebar.headerFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
                                                  || demoSignInBtn.activeFocus || deletionsBanner.controlFocused
@@ -295,6 +299,7 @@ ApplicationWindow {
     readonly property string glyphSearch: "\ue015"
     readonly property string glyphTrash: "\ue016"
     readonly property string glyphReset: "\ue01c"
+    readonly property string glyphAlbumAdd: "\ue01d"
     // The Chitra menu's.
     readonly property string glyphPreferences: "\ue017"
     readonly property string glyphKeyboard: "\ue018"
@@ -640,6 +645,12 @@ ApplicationWindow {
         autoRepeat: false
         enabled: !win.typing && backend.favoriteTarget.enabled
         onActivated: backend.toggleFavorite()
+    }
+    Shortcut {
+        sequence: "A"
+        autoRepeat: false
+        enabled: !win.typing && backend.albumTarget.enabled
+        onActivated: backend.albumPicker.open()
     }
     Shortcut {
         sequences: ["Del", "Backspace"]
@@ -1115,7 +1126,7 @@ ApplicationWindow {
         deleteDialog.open()
     }
 
-    // What Favorite and Delete say for a selection: what they would do to how many, or why they can't.
+    // What Favorite, Add to Album and Delete say for a selection: what they would do to how many, or why they can't.
     function selectionFavoriteText(target) {
         const _lang = translator.language
         if (target.tooMany)
@@ -1124,6 +1135,12 @@ ApplicationWindow {
             return qsTr("Add to favorites")
         return target.isFavorite ? qsTr("Remove %Ln photos from favorites", "", target.count)
                                  : qsTr("Add %Ln photos to favorites", "", target.count)
+    }
+    function selectionAlbumText(target) {
+        const _lang = translator.language
+        if (target.tooMany)
+            return qsTr("Select up to %Ln photos at a time", "", target.limit)
+        return target.count === 0 ? qsTr("Add to album…") : qsTr("Add %Ln photos to an album…", "", target.count)
     }
     function selectionDeleteText(target) {
         const _lang = translator.language
@@ -1141,6 +1158,7 @@ ApplicationWindow {
             if (photoContextMenu.multiCount > 1) {
                 const favs = backend.favoriteTarget
                 const dels = backend.deleteTarget
+                const albums = backend.albumTarget
                 return [
                     { id: "info", text: infoText, shortcut: "I" },
                     { separator: true },
@@ -1150,6 +1168,13 @@ ApplicationWindow {
                         enabled: Boolean(favs.enabled),
                         text: win.selectionFavoriteText(favs),
                         shortcut: "F"
+                    },
+                    {
+                        id: "addToAlbum",
+                        visible: Boolean(albums.available),
+                        enabled: Boolean(albums.enabled),
+                        text: win.selectionAlbumText(albums),
+                        shortcut: "A"
                     },
                     { separator: true },
                     { id: "copy", text: qsTr("Copy %Ln photos", "", photoContextMenu.multiCount), shortcut: "Ctrl+C" },
@@ -1186,6 +1211,7 @@ ApplicationWindow {
             }
             const fav = backend.favoriteTarget
             const del = backend.deleteTarget
+            const album = backend.albumTarget
             const selected = photoContextMenu.targetFlatIndex >= 0 && backend.isSelected(photoContextMenu.targetFlatIndex)
             return [
                 { id: "open", text: qsTr("Open"), shortcut: "Enter" },
@@ -1197,6 +1223,13 @@ ApplicationWindow {
                     enabled: Boolean(fav.enabled),
                     text: fav.isFavorite ? qsTr("Remove from favorites") : qsTr("Add to favorites"),
                     shortcut: "F"
+                },
+                {
+                    id: "addToAlbum",
+                    visible: Boolean(album.available),
+                    enabled: Boolean(album.enabled),
+                    text: qsTr("Add to album…"),
+                    shortcut: "A"
                 },
                 { separator: true },
                 { id: "openWith", text: qsTr("Open with…"), shortcut: "Ctrl+O" },
@@ -1219,6 +1252,7 @@ ApplicationWindow {
         if (photoContextMenu.contextKind === "viewer") {
             const fav = backend.favoriteTarget
             const del = backend.deleteTarget
+            const album = backend.albumTarget
             const viewerInfo = backend.info.details && backend.info.details.key === backend.viewerAsset.compositeKey
                                ? backend.info.details : ({})
             const hasLocation = viewerInfo.latitude !== undefined && viewerInfo.longitude !== undefined
@@ -1233,6 +1267,13 @@ ApplicationWindow {
                     enabled: Boolean(fav.enabled),
                     text: fav.isFavorite ? qsTr("Remove from favorites") : qsTr("Add to favorites"),
                     shortcut: "F"
+                },
+                {
+                    id: "addToAlbum",
+                    visible: Boolean(album.available),
+                    enabled: Boolean(album.enabled),
+                    text: qsTr("Add to album…"),
+                    shortcut: "A"
                 },
                 {
                     id: "livePhoto",
@@ -1299,6 +1340,18 @@ ApplicationWindow {
                 backend.setFocusedIndex(resolvedIdx)
             }
             backend.toggleFavorite()
+        } else if (actionId === "addToAlbum") {
+            if (gridSingle) {
+                if (resolvedIdx < 0)
+                    return
+                backend.setFocusedIndex(resolvedIdx)
+                if (backend.albumTarget.compositeKey !== photoContextMenu.targetCompositeKey)
+                    return
+            } else if (photoContextMenu.contextKind === "viewer") {
+                if (!backend.viewerOpen || backend.viewerAsset.compositeKey !== photoContextMenu.targetCompositeKey)
+                    return
+            }
+            backend.albumPicker.open()
         } else if (actionId === "livePhoto") {
             backend.toggleLivePhotoPlayback()
         } else if (actionId === "videoPlayPause") {
@@ -1556,6 +1609,7 @@ ApplicationWindow {
                 glyphChevronDown: win.glyphChevronDown
                 glyphChevronRight: win.glyphChevronRight
                 glyphChevronLeft: win.glyphChevronLeft
+                glyphPlus: win.glyphPlus
                 onApplicationMenuRequested: fromKeyboard => win.toggleApplicationMenu(fromKeyboard)
                 onAlbumMenuRequested: (albumId, sceneX, sceneY) => {
                     albumContextMenu.albumId = albumId
@@ -1957,6 +2011,20 @@ ApplicationWindow {
                                     ToolTip.visible: selectionFavoriteHover.hovered
                                     HoverHandler { id: selectionFavoriteHover }
                                     onClicked: backend.toggleFavorite()
+                                }
+
+                                IconButton {
+                                    objectName: "selectionAlbumButton"
+                                    readonly property var target: backend.albumTarget
+                                    visible: win.selecting && Boolean(target.available)
+                                    enabled: Boolean(target.enabled)
+                                    opacity: target.count > 0 ? 1 : 0.5 // no blink while a change is on its way to iCloud
+                                    glyph: win.glyphAlbumAdd
+                                    tip: win.selectionAlbumText(target)
+                                    ToolTip.text: tip + " (A)"
+                                    ToolTip.visible: selectionAlbumHover.hovered
+                                    HoverHandler { id: selectionAlbumHover }
+                                    onClicked: backend.albumPicker.open()
                                 }
 
                                 IconButton {
@@ -4119,7 +4187,11 @@ ApplicationWindow {
 
                                 Label {
                                     objectName: "emptyHint"
-                                    visible: win.signInAvailable
+                                    // An empty album of the user's own: how to fill it.
+                                    readonly property bool fillsAlbum: backend.activeView === "album" && win.viewLibrary === "both"
+                                                                       && backend.activeAlbumSourceId === "icloud"
+                                                                       && backend.canAlbums && backend.canUpload
+                                    visible: win.signInAvailable || fillsAlbum
                                              || backend.authState === "sidecar_missing"
                                              || (backend.authState === "authenticated" && backend.syncBusy)
                                     Layout.fillWidth: true
@@ -4133,6 +4205,8 @@ ApplicationWindow {
                                         if (backend.authState === "authenticated")
                                             return backend.syncBusy
                                                 ? qsTr("Syncing your library…")
+                                                : fillsAlbum
+                                                ? qsTr("Select photos in the library and press A, or drop files here.")
                                                 : qsTr("Photos matching this view will appear here.")
                                         return qsTr("Sign in to iCloud Photos to start browsing.")
                                     }
@@ -6041,6 +6115,65 @@ ApplicationWindow {
                 sheet.proposal = backend.albumProposal
                 if (albumProposalDialog.opened)
                     sheet.focusPhotos()
+            }
+        }
+    }
+
+    // Add to Album (#573): the sheet exists only while it is open.
+    Dialog {
+        id: albumPickerDialog
+        objectName: "albumPickerDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        enter: null
+        exit: null
+        // How many photos a click on an album adds, before that click.
+        readonly property int photoCount: backend.albumPicker ? backend.albumPicker.count : 0
+        title: photoCount === 0 || (win.albumPickerSheet && win.albumPickerSheet.naming)
+               ? qsTr("New Album") : qsTr("Add %Ln photos to an album", "", photoCount)
+        width: Math.min(440, win.width - 48)
+        height: Math.min(implicitHeight, win.height - 48)
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        Connections {
+            target: backend.albumPicker
+            function onChanged() {
+                if (backend.albumPicker.asking)
+                    albumPickerDialog.open()
+                else
+                    albumPickerDialog.close()
+            }
+        }
+        onOpened: if (win.albumPickerSheet) win.albumPickerSheet.start()
+        // Escape, or anything else that closes it; does nothing once the photos are on their way.
+        onClosed: {
+            backend.albumPicker.cancel()
+            // Return and Space belong to the photos again.
+            if (sidebar.newAlbumFocused)
+                win.focusVisibleContent()
+        }
+
+        contentItem: Loader {
+            id: albumPickerLoader
+            objectName: "albumPickerLoader"
+            active: albumPickerDialog.visible
+            source: "qrc:/AlbumPickerSheet.qml"
+            onLoaded: {
+                const sheet = win.albumPickerSheet
+                sheet.backendRef = backend
+                sheet.languageKey = Qt.binding(() => translator.language)
+                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
+                sheet.glyphFont = Qt.binding(() => mediaGlyphFont.name)
+                sheet.glyphPlus = win.glyphPlus
+                sheet.picker = backend.albumPicker
+                sheet.cancelled.connect(albumPickerDialog.close)
+                if (albumPickerDialog.opened)
+                    sheet.start()
             }
         }
     }

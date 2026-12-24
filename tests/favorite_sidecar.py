@@ -23,7 +23,8 @@ for line in sys.stdin:
         emit({"event": "hello", "id": message["id"], "protocol": 8, "ok": True})
     elif command == "auth_resume":
         emit({"event": "auth_state", "state": "authenticated"})
-        emit({"event": "capabilities", "canFavorite": enabled, "canDelete": enabled})
+        emit({"event": "capabilities", "canFavorite": enabled, "canDelete": enabled,
+              "canAlbums": enabled and script.with_suffix(".albums").exists()})
     elif command in ("set_favorite", "delete_asset"):
         with script.with_suffix(".commands").open("a") as log:
             log.write(json.dumps(message) + "\n")

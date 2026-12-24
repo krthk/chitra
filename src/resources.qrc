@@ -25,6 +25,7 @@
         <file alias="ShortcutsPanel.qml">ShortcutsPanel.qml</file>
         <file alias="KeyCap.qml">KeyCap.qml</file>
         <file alias="GoToDateSheet.qml">GoToDateSheet.qml</file>
+        <file alias="AlbumPickerSheet.qml">AlbumPickerSheet.qml</file>
         <file alias="AlbumProposalSheet.qml">AlbumProposalSheet.qml</file>
         <file alias="SignOutSheet.qml">SignOutSheet.qml</file>
         <file alias="SignInSheet.qml">SignInSheet.qml</file>

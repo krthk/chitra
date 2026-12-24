@@ -1623,6 +1623,7 @@ for line in sys.stdin:
         print(json.dumps({'event': 'hello', 'protocol': 3, 'ok': True}), flush=True)
     elif cmd == 'auth_resume':
         print(json.dumps({'event': 'auth_state', 'state': 'authenticated'}), flush=True)
+        print(json.dumps({'event': 'capabilities', 'canAlbums': True}), flush=True)
     elif cmd == 'sync_start':
         print('tall entry ' + 'x' * 1500, file=sys.stderr, flush=True)
         print(json.dumps({'event': 'sync_progress', 'phase': 'idle', 'synced': 1, 'total': 1}), flush=True)
@@ -1633,7 +1634,15 @@ for line in sys.stdin:
 
         UiHarness ui;
         QVERIFY(ui.init("dialogs-fit-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
-                        seedMultiYearCatalog, sidecar, true));
+                        [](const QString &dataDir, const QString &rootDir) {
+            // 200 albums with names as long as they get, and one photo that can't go in any.
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 199) "
+                                        "INSERT INTO albums (source_id, album_id, zone_name, kind, title) "
+                                        "SELECT 'icloud', 'long' || i, 'PrimarySync', 'album', "
+                                        "substr(replace(hex(zeroblob(120)), '00', 'Wide '), 1, 250) || i FROM n;"
+                                        "UPDATE assets SET zone_name = 'Elsewhere' WHERE asset_id = '2026-12-0';");
+        }, sidecar, true));
         const auto failureShot = qScopeGuard([&] {
             if (QTest::currentTestFailed())
                 ui.snapshot("failure");
@@ -1662,6 +1671,52 @@ for line in sys.stdin:
             QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
             QTRY_VERIFY(!dialog->property("visible").toBool());
         }
+
+        // Add to Album, in both its steps.
+        QTRY_VERIFY(ui.backend->canAlbums());
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 200);
+        for (const char *key : {"icloud|2026-12-0", "icloud|2026-12-1"})
+            ui.backend->toggleSelected(ui.backend->rowModel()->indexForKey(key));
+        ui.root->forceActiveFocus();
+        pressChar(ui.window, 'a');
+        auto *picker = ui.window->findChild<QObject *>("albumPickerDialog");
+        QTRY_VERIFY(picker && picker->property("opened").toBool());
+        const auto inOrder = [&](const QStringList &names) {
+            settle(ui.window);
+            const QRectF frame = dialogRect(picker);
+            if (!window.adjusted(20, 20, -20, -20).contains(frame))
+                return QStringLiteral("dialog %1x%2").arg(frame.width()).arg(frame.height());
+            qreal bottom = frame.top();
+            for (const QString &name : names) {
+                auto *item = named(ui.root, name);
+                if (!item || !item->isVisible())
+                    return name + " isn't there";
+                const QRectF area = sceneRect(item);
+                if (!frame.contains(area) || area.top() < bottom - 0.5 || area.height() < 10
+                    || (name.endsWith("Button") && item->width() < item->implicitWidth() - 0.5))
+                    return QStringLiteral("%1 at %2-%3").arg(name).arg(area.top()).arg(area.bottom());
+                bottom = area.bottom();
+            }
+            return QString();
+        };
+        QCOMPARE(inOrder({"albumPickerFilter", "albumPickerList", "albumPickerNewRow", "albumPickerLeftOut",
+                          "albumPickerCancelButton"}), QString());
+        QCOMPARE(named(ui.root, "albumPickerList")->property("count").toInt(), 200);
+        QVERIFY(named(ui.root, "albumPickerList")->height() >= 60);
+        auto *longTitle = named(ui.root, "albumPickerRowTitle");
+        QVERIFY(longTitle && longTitle->property("truncated").toBool());
+        QVERIFY(sceneRect(named(ui.root, "albumPickerRow_0")).contains(sceneRect(longTitle)));
+        QVERIFY(ui.snapshot("album-picker"));
+        auto *albumFilter = named(ui.root, "albumPickerFilter");
+        albumFilter->setProperty("text", QString(255, QChar(0x9F98))); // as wide as 255 characters get
+        QCOMPARE(inOrder({"albumPickerFilter", "albumPickerNewRow", "albumPickerLeftOut", "albumPickerCancelButton"}), QString());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(named(ui.root, "albumPickerName")->hasActiveFocus());
+        QCOMPARE(inOrder({"albumPickerName", "albumPickerCount", "albumPickerCreateButton"}), QString());
+        QVERIFY(ui.snapshot("album-picker-name"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!picker->property("visible").toBool());
+        ui.backend->clearSelection();
 
         ui.root->forceActiveFocus();
         pressChar(ui.window, 'D');
