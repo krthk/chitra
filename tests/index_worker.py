@@ -51,6 +51,9 @@ class FakeModel:
     def downloaded(self, models: Path) -> bool:
         return (models / "fake").exists()
 
+    def missing_bytes(self, models: Path) -> int:
+        return 0 if self.downloaded(models) else 700
+
     def download(self, models: Path, report) -> None:
         if self.fail_download:
             raise chitra_index.IndexFailure("download_failed", "no network")
@@ -108,6 +111,9 @@ class FakeFaces:
 
     def downloaded(self, models: Path) -> bool:
         return (models / "fake-faces").exists()
+
+    def missing_bytes(self, models: Path) -> int:
+        return 0 if self.downloaded(models) else 30
 
     def download(self, models: Path, report) -> None:
         if self.fail_download:

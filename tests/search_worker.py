@@ -20,6 +20,9 @@ def note(entry) -> None:
 
 
 def stop(*_) -> None:
+    note("stopping")
+    while (folder / "hold-stop").exists():
+        time.sleep(0.01)
     note("stopped")
     sys.exit(130)
 

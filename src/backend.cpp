@@ -2302,7 +2302,8 @@ PeopleController *Backend::people() {
 IndexJob *Backend::indexJob() {
     if (!m_indexJob) {
         m_indexJob = std::make_unique<IndexJob>(IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo}, m_opts.program,
-                                                [this] { return canDownload() && downloadCanArrive(CacheTier::Display); });
+                                                [this] { return canDownload() && downloadCanArrive(CacheTier::Display); },
+                                                [this] { return m_authState != QLatin1String("clearing_library"); });
         connect(m_indexJob.get(), &IndexJob::runningChanged, this, &Backend::indexRunningChanged);
         connect(m_indexJob.get(), &IndexJob::logged, this, &Backend::appendDebugLog);
         connect(m_indexJob.get(), &IndexJob::ended, this, [this](const QString &message, bool failed) {
@@ -2311,7 +2312,9 @@ IndexJob *Backend::indexJob() {
             else
                 setNotice(message);
             // Whoever waited for it gets an answer: a search without photos, and People.
-            if (m_activeView == QLatin1String("search") && m_rowModel.totalAssets() == 0 && !m_search->isRunning())
+            if (m_search && m_search->isRunning())
+                m_search->runAgain(); // it may have read the index before
+            else if (m_activeView == QLatin1String("search") && m_rowModel.totalAssets() == 0)
                 m_search->rerun();
             if (m_people)
                 m_people->refresh(); // also for Esc from one of them
@@ -2319,6 +2322,13 @@ IndexJob *Backend::indexJob() {
         QQmlEngine::setObjectOwnership(m_indexJob.get(), QQmlEngine::CppOwnership);
     }
     return m_indexJob.get();
+}
+
+void Backend::whenIndexStopped(std::function<void()> then) {
+    if (m_indexJob)
+        m_indexJob->stopThen(std::move(then));
+    else
+        then();
 }
 
 bool Backend::isIndexRunning() const {
@@ -4687,15 +4697,20 @@ void Backend::signOut(bool removeLibrary) {
     clearNotice();
     appendDebugLog(removeLibrary ? QStringLiteral("Signing out of iCloud and removing the library from this computer.")
                                  : QStringLiteral("Signing out of iCloud."));
-    if (removeLibrary) {
-        if (m_indexJob)
-            m_indexJob->abandon(); // the index goes too
-        ++m_libraryRemovals;
-        m_uploads->dropUnfinished();
-        closeViewer();
-        setView(QStringLiteral("all")); // where its progress shows
-        m_removingBytes = qMax<qint64>(0, m_lastThumbBytes) + m_lastPreviewBytes + qMax<qint64>(0, m_lastOriginalsBytes);
+    if (!removeLibrary) {
+        startSignOut(false);
+        return;
     }
+    ++m_libraryRemovals;
+    m_uploads->dropUnfinished();
+    closeViewer();
+    setView(QStringLiteral("all")); // where its progress shows
+    whenIndexStopped([this] { startSignOut(true); }); // the index goes too
+}
+
+void Backend::startSignOut(bool removeLibrary) {
+    if (removeLibrary)
+        m_removingBytes = qMax<qint64>(0, m_lastThumbBytes) + m_lastPreviewBytes + qMax<qint64>(0, m_lastOriginalsBytes);
     const bool mismatch = m_authState == QLatin1String("account_mismatch");
     m_appleId.clear();
     m_authHint.clear();
@@ -4725,8 +4740,10 @@ void Backend::clearLibrary() {
     appendDebugLog(QStringLiteral("Clearing the previous account's library."));
     ++m_libraryRemovals;
     closeViewer();
-    if (m_icloudSource)
-        m_icloudSource->clearLibrary();
+    whenIndexStopped([this] {
+        if (m_icloudSource)
+            m_icloudSource->clearLibrary();
+    });
 }
 
 void Backend::setHeldDeletions(int count, bool ignored) {

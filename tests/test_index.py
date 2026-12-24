@@ -164,14 +164,30 @@ class IndexTest(WorkerTest):
         self.library.add("b", b"1 0 0 0", capture_epoch_ms=1)
         self.library.add("c", None)
         before = self.status()
-        self.assertEqual({k: before[k] for k in ("index", "indexed", "pending", "no_image", "index_bytes", "model_downloaded")},
-                         {"index": "missing", "indexed": 0, "pending": 2, "no_image": 1, "index_bytes": 0, "model_downloaded": False})
+        self.assertEqual({k: before[k] for k in ("index", "indexed", "pending", "no_image", "index_bytes", "model_downloaded", "missing_bytes")},
+                         {"index": "missing", "indexed": 0, "pending": 2, "no_image": 1, "index_bytes": 0, "model_downloaded": False,
+                          "missing_bytes": {"model": 700, "face_model": 30}})
         self.assertFalse((self.library.data / "index.db").exists())
         self.build("--limit", "1")
         after = self.status()
         self.assertEqual((after["index"], after["indexed"], after["pending"], after["no_image"], after["model_downloaded"]),
                          ("ok", 1, 1, 1, True))
         self.assertGreater(after["index_bytes"], 0)
+        self.assertEqual(after["missing_bytes"], {"model": 0, "face_model": 0})
+
+    def test_missing_bytes_are_those_of_the_files_not_downloaded(self):
+        files = tuple(chitra_index.ModelFile(name, size, "") for name, size in (("a", 5), ("b", 7), ("c", 11)))
+        model = chitra_index.HubModel()
+        model.name, model.revision, model.files = "m", "r", files
+        self.assertEqual(model.missing_bytes(self.library.data), 23)
+        folder = model.path(self.library.data, files[0]).parent
+        folder.mkdir(parents=True)
+        (folder / "a").write_bytes(b"12345")
+        (folder / "b").write_bytes(b"1")  # not all of it
+        self.assertEqual(model.missing_bytes(self.library.data), 18)
+        self.assertFalse(model.downloaded(self.library.data))
+        self.assertEqual(sum(f.size for part in chitra_index.Faces.parts for f in part.files),
+                         chitra_index.Faces().missing_bytes(self.library.data))
 
     def test_query_ranks_by_similarity(self):
         for name, image in {"east": b"1 0 0 0", "northeast": b"1 1 0 0", "north": b"0 1 0 0", "west": b"-1 0 0 0"}.items():

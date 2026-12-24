@@ -16660,7 +16660,7 @@ for line in sys.stdin:
         QTRY_COMPARE(ui.root->size().toSize(), window);
         SearchWorker worker(ui.dir.filePath("data"));
         worker.removeIndex();
-        worker.status({{"index", "missing"}, {"model_downloaded", false}, {"provider", "cuda"}});
+        worker.status({{"index", "missing"}, {"missing_bytes", QJsonObject{{"model", 755'000'000}, {"face_model", 39'000'000}}}, {"provider", "cuda"}});
         worker.build({QJsonObject{{"event", "progress"}, {"stage", "images"}, {"done", 300}, {"total", 648}, {"rate", 2.0}}});
         worker.holdBuild(true);
         worker.find({"2019-03-2"});
@@ -16692,6 +16692,9 @@ for line in sys.stdin:
         QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
         QVERIFY(!sheetText("Checking").isEmpty());
+        auto *start = named(dialog->property("contentItem").value<QQuickItem *>(), "indexStartButton");
+        QVERIFY(start->isVisible() && !start->isEnabled());
+        QVERIFY(!start->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Return); // too early: it doesn't say yet what it would do
         QVERIFY(dialog->property("opened").toBool());
         QVERIFY(!ui.backend->isIndexRunning());
@@ -16699,7 +16702,7 @@ for line in sys.stdin:
         QTRY_VERIFY_WITH_TIMEOUT(!sheetText("Download").isEmpty(), kWorkerMs);
         if (english) {
             QCOMPARE(sheetText("Download"), QString("First it downloads what it needs for that, about 794 MB."));
-            QCOMPARE(sheetText("Gpu"), QString("It uses your NVIDIA graphics card, and downloads up to 2.4 GB for that."));
+            QCOMPARE(sheetText("Gpu"), QString("It uses your NVIDIA graphics card. What that needs is downloaded if it isn’t here yet, up to 2.4 GB."));
             QCOMPARE(sheetText("Private"), QString("This happens on this computer, and nothing leaves it."));
         }
         settle(ui.window);
@@ -16805,7 +16808,7 @@ for line in sys.stdin:
             QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
         SearchWorker worker(ui.dir.filePath("data"));
         worker.people(peopleCounts(), 600, 648);
-        worker.status({{"index", "ok"}, {"model_downloaded", true}, {"provider", "cpu"},
+        worker.status({{"index", "ok"}, {"provider", "cuda"},
                        {"faces", QJsonObject{{"waiting", 7000}, {"needs_larger", 7000}}}});
         worker.build({QJsonObject{{"event", "progress"}, {"stage", "fetch"}, {"done", 20}, {"total", 5000}}});
         worker.holdBuild(true);
@@ -16826,13 +16829,17 @@ for line in sys.stdin:
                  QString("It downloads thumbnails of 5,000 photos from iCloud, about 500 MB, and looks for faces in them."));
         QCOMPARE(named(sheet, "indexSheetLeft")->property("text").toString(), QString("2,000 more are left for another time."));
         QCOMPARE(bool(named(sheet, "indexSheetOffline")), !online);
+        // An index made with --cpu hasn't got what the graphics card needs.
+        QVERIFY(named(sheet, "indexSheetGpu"));
+        QVERIFY(named(sheet, "indexSheetGpu")->property("text").toString().endsWith("up to 2.4 GB."));
+        QCOMPARE(named(sheet, "indexStartButton")->isEnabled(), online);
+        QTRY_VERIFY_WITH_TIMEOUT(named(sheet, online ? "indexStartButton" : "indexCancelButton")->hasActiveFocus(), kWorkerMs);
         settle(ui.window);
         ui.snapshot("sheet");
         const int asked = worker.asked().size();
         pressKey(ui.window, Qt::Key_Return);
-        if (!online) {
-            settle(ui.window);
-            QVERIFY(dialog->property("opened").toBool());
+        if (!online) { // Return is Cancel's
+            QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), kWorkerMs);
             QVERIFY(!ui.backend->isIndexRunning());
             QCOMPARE(worker.asked().size(), asked);
             return;

@@ -259,6 +259,9 @@ public:
     QObject *searchObject();
     PeopleController *people();
     IndexJob *indexJob();
+    void startSignOut(bool removeLibrary);
+    // Runs `then` once no index run is left that could write to the library's files.
+    void whenIndexStopped(std::function<void()> then);
     QObject *indexJobObject();
     bool isIndexRunning() const;
     QObject *peopleObject();

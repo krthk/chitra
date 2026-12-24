@@ -21,6 +21,7 @@ public:
     ~SearchWorker() {
         hold(false);
         holdBuild(false);
+        holdStop(false);
         qunsetenv("CHITRA_INDEX_WORKER");
     }
     void find(const QStringList &ids) { answer({{"ids", QJsonArray::fromStringList(ids)}}); }
@@ -46,6 +47,13 @@ public:
             write(m_dir.filePath("hold-build"), "");
         else
             QFile::remove(m_dir.filePath("hold-build"));
+    }
+    // Told to stop, it says "stopping", and "stopped" when it does.
+    void holdStop(bool on) {
+        if (on)
+            write(m_dir.filePath("hold-stop"), "");
+        else
+            QFile::remove(m_dir.filePath("hold-stop"));
     }
     void removeIndex() { QFile::remove(m_dir.filePath("index.db")); }
     void makeIndex() { write(m_dir.filePath("index.db"), ""); }

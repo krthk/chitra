@@ -24,8 +24,9 @@ class IndexJob : public QObject {
     Q_OBJECT
     // What start() would do, asked for with check():
     //   ready: false while that is being found out; problem: "" | "no-uv" | "failed"
-    //   setup: nothing can be searched yet; else more photos are looked at, for `kind`
-    //   download, gpuDownload: bytes of software; 0 when it is here
+    //   setup: there is something to set up before everything can be searched; else more photos are looked at, for `kind`
+    //   download, gpuDownload: bytes of models and software; 0 when they are here. The second is at most: nothing
+    //   says whether the graphics card's are here. atMost: the first is, too
     //   gpu: "yes" | "no" | "unknown" (what would tell isn't installed yet)
     //   local: photos on this computer wait to be looked at
     //   fetch, fetchBytes, left: photos to download from iCloud, how much that is (0: not known), and
@@ -40,7 +41,7 @@ class IndexJob : public QObject {
 public:
     // `command`: this program. Empty: there is none to run (tests).
     IndexJob(const IndexQuestion::Paths &paths, const QStringList &command, std::function<bool()> canDownload,
-             QObject *parent = nullptr);
+             std::function<bool()> mayRun = [] { return true; }, QObject *parent = nullptr);
     ~IndexJob() override;
 
     QVariantMap plan() const { return m_plan; }
@@ -58,6 +59,8 @@ public:
     Q_INVOKABLE void stop();
     // Its library is going: stops it without a word.
     void abandon();
+    // Stops it, and calls `then` once its process is gone, instead of ended(): at once if there is none.
+    void stopThen(std::function<void()> then);
 
 signals:
     void planChanged();
@@ -78,6 +81,8 @@ private:
     const IndexQuestion::Paths m_paths;
     const QStringList m_command;
     const std::function<bool()> m_canDownload;
+    const std::function<bool()> m_mayRun; // false while the library is being removed
+    std::function<void()> m_then;
     QString m_kind;
     QVariantMap m_plan;
     int m_generation = 0;
@@ -90,6 +95,7 @@ private:
     QString m_errorCode;
     QString m_outcome; // of the downloads
     qint64 m_left = 0;
+    int m_failed = 0; // of the downloads
     QThreadPool m_pool; // one thread
 };
 

@@ -50,19 +50,20 @@ Item {
         if (nothing)
             return [{ name: "Nothing", text: qsTr("Chitra has looked at every photo it can.") }]
         const out = []
-        const download = () => {
-            if (plan.download > 0)
-                out.push({ name: "Download", text: qsTr("First it downloads what it needs for that, about %1.").arg(sized(plan.download)) })
+        const graphicsCard = () => {
+            if (plan.gpu === "yes")
+                out.push({ name: "Gpu", text: qsTr("It uses your NVIDIA graphics card. What that needs is downloaded if it isn’t here yet, up to %1.").arg(sized(plan.gpuDownload)) })
         }
         if (setup) {
             out.push({ name: "What", text: qsTr("Chitra looks at each photo once, so that you can search by what is in it, by the text in it and by the people you named.") })
-            download()
+            if (plan.download > 0)
+                out.push({ name: "Download", text: (plan.atMost ? qsTr("First it downloads what it needs for that, up to %1.")
+                                                                : qsTr("First it downloads what it needs for that, about %1.")).arg(sized(plan.download)) })
             if (plan.gpu === "unknown")
                 out.push({ name: "Gpu", text: qsTr("If this computer has an NVIDIA graphics card that can help, it uses it and downloads another %1. Otherwise the processor does the work, which takes longer.").arg(sized(plan.gpuDownload)) })
-            else if (plan.gpu === "yes")
-                out.push({ name: "Gpu", text: qsTr("It uses your NVIDIA graphics card, and downloads up to %1 for that.").arg(sized(plan.gpuDownload)) })
-            else
+            else if (plan.gpu === "no")
                 out.push({ name: "Gpu", text: qsTr("The processor does the work, which can take a while in a large library.") })
+            graphicsCard()
         } else {
             if (plan.local)
                 out.push({ name: "What", text: qsTr("Chitra looks at the photos on this computer that it hasn’t looked at yet.") })
@@ -70,7 +71,7 @@ Item {
                 out.push({ name: "Fetch", text: qsTr("It downloads screen-size images of %Ln photos that seem to have text in them from iCloud, a few MB each, and reads them.", "", fetch) })
             else if (fetch > 0)
                 out.push({ name: "Fetch", text: qsTr("It downloads thumbnails of %Ln photos from iCloud, about %1, and looks for faces in them.", "", fetch).arg(sized(plan.fetchBytes)) })
-            download()
+            graphicsCard()
             if (plan.left > 0)
                 out.push({ name: "Left", text: qsTr("%Ln more are left for another time.", "", plan.left) })
             if (fetch > 0 && !connected)
@@ -86,14 +87,23 @@ Item {
     }
     function reset() {
         scroller.contentY = 0
-        startButton.visible ? startButton.forceActiveFocus(Qt.TabFocusReason) : cancelButton.forceActiveFocus(Qt.TabFocusReason)
+        root.forceActiveFocus(Qt.TabFocusReason)
+        placeFocus()
+    }
+    // On Start as soon as it can be pressed, unless the user went to Cancel meanwhile; on Cancel when
+    // Start can't be; on neither while that isn't known.
+    function placeFocus() {
+        if (!visible || cancelButton.activeFocus)
+            return
+        const target = canStart ? startButton : ready ? cancelButton : root
+        target.forceActiveFocus(Qt.TabFocusReason)
     }
     function begin() {
         if (root.canStart && root.backendRef.indexJob.start())
             root.closeRequested()
     }
-    // Nothing to start after all: the keyboard goes to the button that stays.
-    onReadyChanged: if (ready && !startButton.visible) cancelButton.forceActiveFocus(Qt.TabFocusReason)
+    onReadyChanged: Qt.callLater(placeFocus)
+    onCanStartChanged: Qt.callLater(placeFocus)
 
     implicitHeight: column.implicitHeight + 18 + buttons.implicitHeight
     LayoutMirroring.enabled: rightToLeft
@@ -170,14 +180,14 @@ Item {
             text: startButton.visible ? qsTr("Cancel") : qsTr("Close")
             onClicked: root.closeRequested()
         }
-        // There from the start, so that the keyboard has its place; it does nothing before the
-        // sheet says what it would do.
+        // There from the start, so that nothing moves; it can be pressed once the sheet says what it does.
         SheetButton {
             id: startButton
             objectName: "indexStartButton"
             visible: !root.ready || (root.problem === "" && !root.nothing)
             primary: true
-            opacity: root.canStart ? 1 : 0.5
+            enabled: root.canStart
+            opacity: enabled ? 1 : 0.5
             text: qsTr("Start")
             Accessible.description: root.canStart ? "" : root.ready ? qsTr("iCloud is offline or signed out.") : qsTr("Checking what is needed…")
             onClicked: root.begin()

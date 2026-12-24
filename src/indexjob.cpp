@@ -25,8 +25,9 @@ QString counted(const QJsonObject &event, const char *name) {
 } // namespace
 
 IndexJob::IndexJob(const IndexQuestion::Paths &paths, const QStringList &command, std::function<bool()> canDownload,
-                   QObject *parent)
-    : QObject(parent), m_paths(paths), m_command(command), m_canDownload(std::move(canDownload)) {
+                   std::function<bool()> mayRun, QObject *parent)
+    : QObject(parent), m_paths(paths), m_command(command), m_canDownload(std::move(canDownload)),
+      m_mayRun(std::move(mayRun)) {
     m_pool.setMaxThreadCount(1);
     m_pool.setExpiryTimeout(1000);
     connect(&m_question, &IndexQuestion::answered, this,
@@ -37,12 +38,12 @@ IndexJob::IndexJob(const IndexQuestion::Paths &paths, const QStringList &command
             setPlan({{QStringLiteral("ready"), true}, {QStringLiteral("problem"), QStringLiteral("failed")}});
             return;
         }
-        // The worker can't even say what is here: its own software has to come first. An index was
-        // made with the models, which stay when uv's cache is cleaned.
-        const bool models = indexworker::hasIndex(m_paths.dataDir);
+        // The worker can't even say what is here: its own software has to come first. The models may
+        // be: they stay when uv's cache is cleaned.
         setPlan({{QStringLiteral("ready"), true},
                  {QStringLiteral("setup"), true},
-                 {QStringLiteral("download"), indexworker::kRuntimeBytes + (models ? 0 : indexworker::kModelBytes)},
+                 {QStringLiteral("download"), indexworker::kRuntimeBytes + indexworker::kModelBytes},
+                 {QStringLiteral("atMost"), true},
                  {QStringLiteral("gpuDownload"), indexworker::kGpuRuntimeBytes},
                  {QStringLiteral("gpu"), QStringLiteral("unknown")}});
     });
@@ -64,6 +65,17 @@ void IndexJob::abandon() {
         m_stopping = false;
         emit runningChanged();
     }
+    if (const auto then = std::exchange(m_then, nullptr))
+        then();
+}
+
+void IndexJob::stopThen(std::function<void()> then) {
+    if (!m_process) {
+        then();
+        return;
+    }
+    m_then = std::move(then);
+    stop();
 }
 
 void IndexJob::setPlan(QVariantMap plan) {
@@ -88,12 +100,15 @@ void IndexJob::check(const QString &kind) {
             if (generation != m_generation)
                 return;
             using Problem = indexworker::Command::Problem;
-            if (command.problem == Problem::None)
+            if (command.problem == Problem::None) {
                 m_question.ask(command);
-            else
-                setPlan({{QStringLiteral("ready"), true},
-                         {QStringLiteral("problem"), command.problem == Problem::NoUv ? QStringLiteral("no-uv")
-                                                                                      : QStringLiteral("failed")}});
+                return;
+            }
+            if (command.problem != Problem::NoUv)
+                emit logged(QStringLiteral("Asking about the image index failed: could not find chitra_index.py"));
+            setPlan({{QStringLiteral("ready"), true},
+                     {QStringLiteral("problem"), command.problem == Problem::NoUv ? QStringLiteral("no-uv")
+                                                                                  : QStringLiteral("failed")}});
         }, Qt::QueuedConnection);
     });
 }
@@ -109,15 +124,16 @@ void IndexJob::takeStatus(const QJsonObject &status) {
     const auto of = [&](const char *stage, const char *name) {
         return status.value(QLatin1String(stage))[QLatin1String(name)].toInteger();
     };
-    const bool setup = status.value(QStringLiteral("index")).toString() != QLatin1String("ok");
-    const bool models = status.value(QStringLiteral("model_downloaded")).toBool();
+    const qint64 missing = of("missing_bytes", "model") + of("missing_bytes", "face_model");
+    // Without a model an index can't be searched, whatever is in it.
+    const bool setup = missing > 0 || status.value(QStringLiteral("index")).toString() != QLatin1String("ok");
     const bool gpu = status.value(QStringLiteral("provider")).toString() == QLatin1String("cuda");
     QVariantMap plan{{QStringLiteral("ready"), true},
                      {QStringLiteral("setup"), setup},
-                     {QStringLiteral("download"), models ? 0 : indexworker::kModelBytes},
+                     {QStringLiteral("download"), missing},
                      {QStringLiteral("gpu"), gpu ? QStringLiteral("yes") : QStringLiteral("no")},
-                     // An index was made on the GPU already, with this.
-                     {QStringLiteral("gpuDownload"), gpu && setup ? indexworker::kGpuRuntimeBytes : 0}};
+                     // Also with an index: it may have been made with --cpu.
+                     {QStringLiteral("gpuDownload"), gpu ? indexworker::kGpuRuntimeBytes : 0}};
     if (!setup) {
         const bool text = m_kind == QLatin1String("text");
         const qint64 needed = text ? of("text", "needs_larger") + of("text", "thumbnail_only") : of("faces", "needs_larger");
@@ -135,7 +151,7 @@ void IndexJob::takeStatus(const QJsonObject &status) {
 bool IndexJob::start() {
     const int fetch = m_plan.value(QStringLiteral("fetch")).toInt();
     m_setup = m_plan.value(QStringLiteral("setup")).toBool();
-    if (m_process || !m_plan.value(QStringLiteral("ready")).toBool()
+    if (m_process || !m_mayRun() || !m_plan.value(QStringLiteral("ready")).toBool()
         || !m_plan.value(QStringLiteral("problem")).toString().isEmpty()
         || (!m_setup && fetch == 0 && !m_plan.value(QStringLiteral("local")).toBool()) || (fetch > 0 && !m_canDownload()))
         return false;
@@ -148,6 +164,7 @@ bool IndexJob::start() {
     m_errorCode.clear();
     m_outcome.clear();
     m_left = 0;
+    m_failed = 0;
     m_stopping = false;
     m_process = new QProcess(this);
     indexworker::prepare(*m_process, command);
@@ -164,9 +181,8 @@ bool IndexJob::start() {
     });
     emit logged(QStringLiteral("Looking at photos: chitra %1").arg(command.arguments.mid(m_command.size() - 1).join(QLatin1Char(' '))));
     // uv says nothing about what it downloads.
-    const qint64 download = m_plan.value(QStringLiteral("download")).toLongLong();
     setStatus(m_plan.value(QStringLiteral("gpu")).toString() == QLatin1String("unknown")
-                  ? tr("Downloading what search needs (%1)…").arg(sized(download)) : tr("Getting ready…"));
+                  ? tr("Downloading what search needs…") : tr("Getting ready…"));
     m_process->start();
     emit runningChanged();
     return true;
@@ -196,9 +212,10 @@ void IndexJob::show(const QJsonObject &event) {
     if (kind == QLatin1String("fetch_done")) {
         m_outcome = event.value(QStringLiteral("outcome")).toString();
         m_left = event.value(QStringLiteral("remaining")).toInteger();
-        if (const qint64 failed = event.value(QStringLiteral("failed")).toInteger(); failed > 0)
+        m_failed = int(event.value(QStringLiteral("failed")).toInteger());
+        if (m_failed > 0)
             emit logged(QStringLiteral("%1 photos could not be downloaded; the first: %2")
-                            .arg(failed)
+                            .arg(m_failed)
                             .arg(event.value(QStringLiteral("failures"))[0][QStringLiteral("reason")].toString()));
     }
     if (m_stopping)
@@ -244,12 +261,18 @@ void IndexJob::finished() {
     m_timeLeft.clear();
     emit statusChanged();
     emit runningChanged();
+    if (const auto then = std::exchange(m_then, nullptr)) {
+        then();
+        return;
+    }
 
     if (ok) {
         if (m_outcome == QLatin1String("offline"))
             emit ended(tr("Chitra looked at the photos on this computer, but iCloud is offline or signed out."), true);
         else if (m_outcome == QLatin1String("timed_out") || m_outcome == QLatin1String("app_not_running"))
             emit ended(tr("Chitra looked at the photos on this computer, but couldn’t download more."), true);
+        else if (m_failed > 0)
+            emit ended(tr("Done, but %Ln photos couldn’t be downloaded. You can try again later.", nullptr, m_failed), false);
         else if (m_left > 0)
             emit ended(tr("Done. %Ln photos are left for another time.", nullptr, int(m_left)), false);
         else

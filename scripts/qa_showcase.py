@@ -90,13 +90,13 @@ VIEW_PRESETS: dict[str, dict] = {
     # Setting it up: the sheet that asks, and the iCloud menu while it runs ("index": what the worker's
     # status says is here).
     "index-setup": {"keys": "", "delay_ms": 2200, "info_open": False, "search": "sunset by the sea", "open": "indexDialog",
-                    "index": {"index": "missing", "model_downloaded": False, "provider": "cuda"}},
+                    "index": {"index": "missing", "missing_bytes": {"model": 755142749, "face_model": 38928940}, "provider": "cuda"}},
     "index-more": {"keys": "", "delay_ms": 2200, "info_open": False, "view": "people", "people": True, "open": "indexDialog",
-                   "index": {"index": "ok", "model_downloaded": True, "provider": "cuda",
+                   "index": {"index": "ok", "provider": "cuda",
                              "faces": {"waiting": 7300, "needs_larger": 7300}}},
     "index-progress": {"keys": "", "delay_ms": 2600, "info_open": False, "search": "sunset by the sea",
                        "open": "syncDetailsPopup", "index_runs": True,
-                       "index": {"index": "missing", "model_downloaded": True, "provider": "cuda"}},
+                       "index": {"index": "missing", "provider": "cuda"}},
     # People, and the photos of one of them (stage_people).
     "people": {"keys": "", "delay_ms": 1800, "info_open": False, "view": "people", "people": True},
     "person": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "Eleanor", "people": True},
