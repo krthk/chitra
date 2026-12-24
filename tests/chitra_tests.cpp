@@ -15005,6 +15005,24 @@ private slots:
         QVERIFY(!QFile::exists(photo));
     }
 
+    // Uses of one file can reach the catalog out of order; the latest one counts.
+    void lastUseOfACachedFileNeverGoesBack() {
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, dir.filePath("cache"));
+        const QString first = cache.storeBytes("first", chitra::CacheTier::Display, "jpg", QByteArray(100, 'a'));
+        const QString second = cache.storeBytes("second", chitra::CacheTier::Display, "jpg", QByteArray(100, 'b'));
+        const qint64 later = QDateTime::currentMSecsSinceEpoch() + 60'000;
+        QVERIFY(db.touchCacheEntry("first", chitra::CacheTier::Display, later + 2));
+        QVERIFY(db.touchCacheEntry("second", chitra::CacheTier::Display, later + 1));
+        QVERIFY(db.touchCacheEntry("first", chitra::CacheTier::Display, later)); // written late
+        cache.setOriginalsBudgetBytes(100);
+        QCOMPARE(cache.enforceOriginalsBudget(), 1);
+        QVERIFY(QFile::exists(first));
+        QVERIFY(!QFile::exists(second));
+    }
+
     void albumsTreeFilteringAndSharedIsolation() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);
