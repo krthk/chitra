@@ -1,0 +1,1745 @@
+// Core tests: cli. Run with `chitra_tests CliTests [testFunction...]`.
+#include "chitra_test_support.h"
+
+class CliTests : public ChitraTestBase {
+    Q_OBJECT
+
+private slots:
+    void cliRecognizesHeadlessCommands() {
+        char prog[] = "chitra";
+        char probe[] = "probe";
+        char help[] = "--help";
+        char ver[] = "--version";
+        char other[] = "open";
+
+        char *guiArgs[] = {prog};
+        QVERIFY(!cli::isCliInvocation(1, guiArgs));
+
+        char *openArgs[] = {prog, other};
+        QVERIFY(!cli::isCliInvocation(2, openArgs));
+
+        char *probeArgs[] = {prog, probe};
+        QVERIFY(cli::isCliInvocation(2, probeArgs));
+
+        char *helpArgs[] = {prog, help};
+        QVERIFY(cli::isCliInvocation(2, helpArgs));
+
+        char *verArgs[] = {prog, ver};
+        QVERIFY(cli::isCliInvocation(2, verArgs));
+
+        char config[] = "config";
+        char *configArgs[] = {prog, config};
+        QVERIFY(cli::isCliInvocation(2, configArgs));
+
+        // Window flags (#178), not unknown options.
+        char demo[] = "--demo";
+        char signIn[] = "--sign-in";
+        char *demoArgs[] = {prog, demo};
+        QVERIFY(!cli::isCliInvocation(2, demoArgs));
+        char *signInArgs[] = {prog, signIn};
+        QVERIFY(!cli::isCliInvocation(2, signInArgs));
+
+        for (const char *name : {"search", "info", "albums", "people", "stats", "index", "export", "show"}) {
+            QByteArray command(name);
+            char *args[] = {prog, command.data()};
+            QVERIFY2(cli::isCliInvocation(2, args), name);
+        }
+        // Files to upload, even ones that share a command's name.
+        for (const char *name : {"./search", "/tmp/stats", "info.jpg", "./export", "show.jpg", "chitra:show/icloud%7Ca1"}) {
+            QByteArray path(name);
+            char *args[] = {prog, path.data()};
+            QVERIFY2(!cli::isCliInvocation(2, args), name);
+        }
+    }
+
+    void cliSearchFiltersAndPaging() {
+        QTemporaryDir dir;
+        QVERIFY(writeCliCatalog(dir.path()));
+        cliq::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        const auto find = [&](const cliq::Filters &filters, cliq::Page page = {}) {
+            QString failure;
+            const QJsonObject result = catalog.search(filters, page, &failure);
+            if (!failure.isEmpty())
+                qWarning("%s", qPrintable(failure));
+            return result;
+        };
+        const auto ids = [&](const std::function<void(cliq::Filters &)> &set) {
+            cliq::Filters filters;
+            set(filters);
+            return cliIds(find(filters));
+        };
+
+        const QStringList everything{"a2", "a1", "a3", "a4", "east", "west"};
+        QCOMPARE(ids([](auto &) {}), everything);
+
+        // Dates are the photo's own day: a1 was taken on 9 March UTC.
+        QCOMPARE(ids([](auto &f) { f.from = QDate(2024, 3, 10); }), (QStringList{"a2", "a1"}));
+        QCOMPARE(ids([](auto &f) { f.to = QDate(2024, 3, 9); }), (QStringList{"a3", "a4", "east", "west"}));
+        QCOMPARE(ids([](auto &f) { f.from = QDate(2023, 7, 1); f.to = QDate(2024, 3, 10); }),
+                 (QStringList{"a1", "a3"}));
+
+        QCOMPARE(ids([](auto &f) { f.favorite = true; }), (QStringList{"a1", "a3"}));
+        QCOMPARE(ids([](auto &f) { f.kind = "video"; }), QStringList{"a2"});
+        QCOMPARE(ids([](auto &f) { f.kind = "videos"; }), QStringList{"a2"});
+        QCOMPARE(ids([](auto &f) { f.kind = "photo"; }), (QStringList{"a1", "a3", "a4", "east", "west"}));
+        QCOMPARE(ids([](auto &f) { f.kind = "screenshot"; }), QStringList{"a3"});
+        QCOMPARE(ids([](auto &f) { f.kind = "panorama"; }), QStringList{"a4"});
+
+        QCOMPARE(ids([](auto &f) { f.camera = "iphone 15"; }), (QStringList{"a1", "a3"}));
+        QCOMPARE(ids([](auto &f) { f.camera = "apple iphone"; }), (QStringList{"a1", "a3"}));
+        QCOMPARE(ids([](auto &f) { f.camera = "leica"; }), QStringList());
+        QCOMPARE(ids([](auto &f) { f.lens = "35MM"; }), QStringList{"a2"});
+        QCOMPARE(ids([](auto &f) { f.camera = "apple"; f.lens = "back"; }), QStringList{"a1"});
+
+        QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{48.857, 2.352}; f.radiusKm = 5; }), QStringList{"a1"});
+        QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{48.857, 2.352}; }), (QStringList{"a1", "a3"}));
+        // The very edge of the circle, 24.99 km away in each direction; 25.01 km is outside.
+        for (const double lat : {0.0, 60.0, 84.0}) {
+            const double dLat = 24.99 / 6371.0 * 180.0 / M_PI;
+            const double dLon = 2 * std::asin(std::sin(24.99 / 6371.0 / 2) / std::cos(lat * M_PI / 180.0)) * 180.0 / M_PI;
+            for (const QPointF off : {QPointF(0, dLat), QPointF(0, -dLat), QPointF(dLon, 0), QPointF(-dLon, 0)}) {
+                QVERIFY(execSql(dir.filePath("catalog.db"),
+                                QStringLiteral("UPDATE assets SET latitude=%1, longitude=%2 WHERE asset_id='a4'")
+                                    .arg(lat + off.y(), 0, 'f', 9).arg(20 + off.x(), 0, 'f', 9).toUtf8()));
+                QCOMPARE(ids([&](auto &f) { f.near = cliq::LatLon{lat, 20}; f.radiusKm = 25; }), QStringList{"a4"});
+                QCOMPARE(ids([&](auto &f) { f.near = cliq::LatLon{lat, 20}; f.radiusKm = 24.98; }), QStringList());
+            }
+        }
+        // The easternmost point of a circle is nearer the pole than its center.
+        QVERIFY(execSql(dir.filePath("catalog.db"),
+                        "UPDATE assets SET latitude=89.0, longitude=109.0 WHERE asset_id='a4'"));
+        QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{88.0, 20}; f.radiusKm = 249; }), QStringList{"a4"});
+        QVERIFY(execSql(dir.filePath("catalog.db"),
+                        "UPDATE assets SET latitude=NULL, longitude=NULL WHERE asset_id='a4'"));
+        // Inside the bounding box, outside the circle.
+        QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{48.957, 2.502}; f.radiusKm = 14; }), QStringList());
+        QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{-17.0, 180.0}; }), (QStringList{"east", "west"}));
+        // Paris is a département of its own, so Versailles isn't in it.
+        QCOMPARE(ids([](auto &f) { f.place = "Paris"; }), QStringList{"a1"});
+        QCOMPARE(ids([](auto &f) { f.place = "London"; }), QStringList{"a2"});
+
+        QCOMPARE(ids([](auto &f) { f.library = chitra::Library::Personal; }),
+                 (QStringList{"a2", "a1", "a4", "east", "west"}));
+        QCOMPARE(ids([](auto &f) { f.library = chitra::Library::Shared; }), QStringList{"a3"});
+
+        // All together.
+        cliq::Filters all;
+        all.from = QDate(2023, 1, 1);
+        all.to = QDate(2024, 12, 31);
+        all.kind = "photo";
+        all.favorite = true;
+        all.camera = "apple";
+        all.lens = "pro";
+        all.place = "Paris";
+        all.album = "Trip";
+        QCOMPARE(cliIds(find(all)), QStringList{"a1"});
+
+        cliq::Page page;
+        page.limit = 2;
+        page.offset = 1;
+        QJsonObject result = find({}, page);
+        QCOMPARE(cliIds(result), (QStringList{"a1", "a3"}));
+        QCOMPARE(result.value("total").toInt(), 6);
+        QCOMPARE(result.value("limit").toInt(), 2);
+        QCOMPARE(result.value("offset").toInt(), 1);
+        page.offset = 6;
+        result = find({}, page);
+        QCOMPARE(cliIds(result), QStringList());
+        QCOMPARE(result.value("total").toInt(), 6);
+
+        const QJsonObject a1 = find({}, cliq::Page{1, 1, false}).value("assets").toArray().first().toObject();
+        QCOMPARE(a1.value("captured").toString(), QStringLiteral("2024-03-10T05:00:00+09:00"));
+        QCOMPARE(a1.value("kind").toArray(), QJsonArray{"photo"});
+        QCOMPARE(a1.value("place").toString(), QStringLiteral("Paris"));
+        QVERIFY(!a1.contains("latitude") && !a1.contains("longitude") && !a1.contains("duration_s"));
+        const QJsonObject a2 = find({}, cliq::Page{1, 0, true}).value("assets").toArray().first().toObject();
+        QCOMPARE(a2.value("duration_s").toDouble(), 12.5);
+        QCOMPARE(a2.value("latitude").toDouble(), 51.507);
+
+        cliq::Filters unknown;
+        unknown.place = "Zzyzxqq";
+        QVERIFY(catalog.search(unknown, {}, &error).isEmpty());
+        QVERIFY2(error.contains("Zzyzxqq"), qPrintable(error));
+    }
+
+    // The real outlines against well-known places.
+    void regionsAtLandmarks_data() {
+        QTest::addColumn<double>("lat");
+        QTest::addColumn<double>("lon");
+        QTest::addColumn<QString>("where"); // "country/state", "country" (any state) or ""
+        const auto row = [](const char *name, double lat, double lon, const char *where) {
+            QTest::newRow(name) << lat << lon << QString::fromUtf8(where);
+        };
+        row("Eiffel Tower", 48.8584, 2.2945, "France/Paris");
+        row("Geneva", 46.2044, 6.1432, "Switzerland/Geneva");
+        row("Annemasse", 46.1934, 6.2342, "France");
+        row("Strasbourg cathedral", 48.5819, 7.7510, "France");
+        row("Kehl town hall", 48.5740, 7.8150, "Germany");
+        // Natural Earth draws the Vatican as a token 100 m wide, just north of the basilica.
+        row("Vatican", 41.9032, 12.4534, "Vatican");
+        row("Colosseum", 41.8902, 12.4922, "Italy");
+        row("San Marino", 43.9356, 12.4473, "San Marino");
+        row("Monaco casino", 43.7392, 7.4273, "Monaco");
+        row("Nice", 43.7009, 7.2683, "France");
+        row("Maseru", -29.3100, 27.4800, "Lesotho");
+        row("Thabana Ntlenyana", -29.4670, 29.2680, "Lesotho");
+        row("Bloemfontein", -29.1183, 26.2249, "South Africa/Free State");
+        row("Iolani Palace", 21.3067, -157.8588, "United States/Hawaii");
+        row("Anchorage", 61.2176, -149.8997, "United States/Alaska");
+        row("Attu Island", 52.9000, 172.9000, "United States/Alaska");
+        row("Anadyr", 64.7337, 177.4968, "Russia");
+        row("Uelen", 66.1590, -169.8090, "Russia");
+        row("Male", 4.1755, 73.5093, "Maldives");
+        row("Suva", -18.1416, 178.4419, "Fiji");
+        row("Taveuni, east of 180", -16.8500, -179.9700, "Fiji");
+        row("Pitcairn", -25.0667, -130.1000, "Pitcairn Is.");
+        row("Nauru", -0.5228, 166.9315, "Nauru");
+        row("Kansas City, Missouri", 39.0997, -94.5786, "United States/Missouri");
+        row("Kansas City, Kansas", 39.1141, -94.6275, "United States/Kansas");
+        row("White House", 38.8977, -77.0365, "United States/District of Columbia");
+        row("Space Needle", 47.6205, -122.3493, "United States/Washington");
+        row("Taj Mahal", 27.1751, 78.0421, "India/Uttar Pradesh");
+        row("Golden Temple", 31.6200, 74.8765, "India/Punjab");
+        row("Badshahi Mosque", 31.5881, 74.3107, "Pakistan/Punjab");
+        row("Tbilisi", 41.7151, 44.8271, "Georgia/Tbilisi");
+        row("Santa Monica Pier", 34.0082, -118.4998, "United States/California");
+        row("700 m off Nice", 43.6880, 7.2683, "France");
+        row("5 km off Miami Beach", 25.7900, -80.0800, "United States/Florida");
+        row("South Pole", -90.0, 0.0, "Antarctica");
+        row("Mid-Pacific", -45.0, -130.0, "");
+        row("Mid-Atlantic", 30.0, -40.0, "");
+        row("60 km off Nice", 43.1500, 7.4000, "");
+        row("Null Island", 0.0, 0.0, "");
+        row("North Pole", 90.0, 0.0, "");
+        row("no such latitude", 91.0, 0.0, "");
+        row("not a number", qQNaN(), 0.0, "");
+    }
+
+    void regionsAtLandmarks() {
+        QFETCH(double, lat);
+        QFETCH(double, lon);
+        QFETCH(QString, where);
+        static chitra::Regions regions;
+        const chitra::Regions::Location at = regions.at(lat, lon);
+        const QString country = regions.region(at.country).name, state = regions.region(at.state).name;
+        QCOMPARE(where.contains('/') ? country + '/' + state : country, where);
+        for (const int id : {at.country, at.state}) {
+            if (id < 0)
+                continue;
+            QVERIFY(regions.contains(id, lat, lon));
+            // The SQL prefilter must never lose a photo the outline accepts.
+            const QVector<chitra::Regions::Box> boxes = regions.boxes(id);
+            QVERIFY(std::any_of(boxes.begin(), boxes.end(), [&](const chitra::Regions::Box &b) {
+                return lat >= b.south && lat <= b.north && lon >= b.west && lon <= b.east;
+            }));
+        }
+        QVERIFY(!regions.contains(regions.find("Portugal").value(0), lat, lon));
+        QVERIFY(!regions.contains(-1, lat, lon));
+    }
+
+    void regionsFileAndNames() {
+        chitra::Regions regions;
+        QVERIFY(!regions.isLoaded()); // nothing is read until the first question
+        const auto named = [&](const QString &name) {
+            QStringList out;
+            for (const int id : regions.find(name)) {
+                const chitra::Regions::Region r = regions.region(id);
+                out << (r.isCountry() ? r.name : r.name + '/' + regions.region(r.country).name);
+            }
+            return out;
+        };
+        QCOMPARE(named("united states"), QStringList{"United States"});
+        QVERIFY(regions.isLoaded());
+        QCOMPARE(named("USA"), QStringList{"United States"});
+        QCOMPARE(named(" India "), QStringList{"India"});
+        QCOMPARE(named("Dominican Republic"), QStringList{"Dominican Rep."});
+        QCOMPARE(named("cote d'ivoire"), QStringList{QString::fromUtf8("Côte d'Ivoire")});
+        QCOMPARE(named("Georgia"), (QStringList{"Georgia", "Georgia/United States"}));
+        QCOMPARE(named("Georgia, United States"), QStringList{"Georgia/United States"});
+        QCOMPARE(named("Punjab"), (QStringList{"Punjab/Pakistan", "Punjab/India"}));
+        QCOMPARE(named("punjab,india"), QStringList{"Punjab/India"});
+        QCOMPARE(named("Washington, D.C."), QStringList{"District of Columbia/United States"});
+        for (const char *none : {"", ",", "Fran", "Georgia, France", "Zzyzxqq"})
+            QCOMPARE(named(none), QStringList());
+
+        int countries = 0;
+        for (int id = 0; id < regions.count(); ++id) {
+            countries += regions.region(id).isCountry();
+            // One id owns no outline only if the build dropped it: the two disputed areas
+            // Natural Earth also gives to a neighbor's state.
+            if (regions.boxes(id).isEmpty())
+                QVERIFY2(QStringList({"Cyprus U.N. Buffer Zone", "Bir Tawil"}).contains(regions.region(id).name),
+                         qPrintable(regions.region(id).name));
+        }
+        QCOMPARE(countries, 258);
+        QVERIFY(regions.count() > 4500);
+
+        // The map's own labels name countries this file knows.
+        chitra::Basemap basemap;
+        for (const char *name : {"France", "United States", "Dem. Rep. Congo", "Czechia", "Faeroe Is."}) {
+            const QVariantMap hit = basemap.searchPlaces(name, 1).value(0).toMap();
+            QCOMPARE(named(hit.value("name").toString()), QStringList{name});
+        }
+    }
+
+    void regionsDamagedFile() {
+        QTemporaryDir dir;
+        QFile source(":/regions/world.crg");
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        const QByteArray good = source.readAll();
+        const QByteArray raw = qUncompress(good.mid(4));
+        const auto loads = [&](const QByteArray &bytes) {
+            QFile file(dir.filePath("test.crg"));
+            if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
+                return true;
+            file.close();
+            chitra::Regions regions(file.fileName());
+            return regions.ensureLoaded() || regions.at(48.8584, 2.2945).country >= 0
+                || !regions.find("France").isEmpty();
+        };
+        QVERIFY(loads(good));
+        QVERIFY(!loads({}));
+        QVERIFY(!loads("CRG2" + good.mid(4)));
+        QVERIFY(!loads(good.left(good.size() / 2)));
+        for (const qsizetype size : {qsizetype(0), qsizetype(1), qsizetype(5000), raw.size() / 2, raw.size() - 1})
+            QVERIFY(!loads("CRG1" + qCompress(raw.left(size))));
+        QVERIFY(!loads("CRG1" + qCompress(QByteArray(1000, char(0xFF)))));
+        chitra::Regions missing(dir.filePath("none.crg"));
+        QCOMPARE(missing.at(48.8584, 2.2945).country, -1);
+    }
+
+    void cliPlaceMatchesOutlines() {
+        QTemporaryDir dir;
+        QVERIFY(writeCliCatalog(dir.path()));
+        struct Photo {
+            const char *id;
+            double lat, lon;
+        };
+        // Newest first.
+        const Photo photos[] = {
+            {"strasbourg", 48.5819, 7.7510}, {"kehl", 48.5740, 7.8150},      {"geneva", 46.2044, 6.1432},
+            {"offnice", 43.6880, 7.2683},    {"monaco", 43.7392, 7.4273},    {"honolulu", 21.3067, -157.8588},
+            {"attu", 52.9000, 172.9000},     {"kcmo", 39.0997, -94.5786},    {"kcks", 39.1141, -94.6275},
+            {"atlanta", 33.7490, -84.3880},  {"tbilisi", 41.7151, 44.8271},  {"agra", 27.1751, 78.0421},
+            {"amritsar", 31.6200, 74.8765},  {"lahore", 31.5881, 74.3107},   {"sanjose", 37.3382, -121.8863},
+            {"ocean", -45.0, -130.0},
+        };
+        QString sql;
+        int minute = 60;
+        const auto add = [&](const QString &id, double lat, double lon, bool hidden, bool deleted) {
+            sql += QStringLiteral("INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
+                                  "local_day, is_hidden, is_deleted, latitude, longitude) VALUES "
+                                  "('icloud','%1','PrimarySync','m-%1',%2,20200101,%3,%4,%5,%6);")
+                       .arg(id).arg(1577836800000LL + --minute * 60000LL).arg(int(hidden)).arg(int(deleted))
+                       .arg(lat, 0, 'f', 6).arg(lon, 0, 'f', 6);
+        };
+        for (const Photo &photo : photos)
+            add(photo.id, photo.lat, photo.lon, false, false);
+        add("hiddenagra", 27.1751, 78.0421, true, false);
+        add("deletedagra", 27.1751, 78.0421, false, true);
+        QVERIFY(execSql(dir.filePath("catalog.db"), sql.toUtf8().constData()));
+
+        cliq::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        const auto find = [&](const QString &place, cliq::Page page = {}, double radius = cliq::kDefaultRadiusKm) {
+            cliq::Filters filters;
+            filters.place = place;
+            filters.radiusKm = radius;
+            return catalog.search(filters, page, &error);
+        };
+        const QStringList french{"a1", "a3", "strasbourg", "offnice"};
+        const QStringList american{"honolulu", "attu", "kcmo", "kcks", "atlanta", "sanjose"};
+
+        const QJsonObject france = find("france");
+        QCOMPARE(cliIds(france), french);
+        QCOMPARE(france.value("total").toInt(), 4);
+        QCOMPARE(france.value("area").toObject(), (QJsonObject{{"kind", "country"}, {"name", "France"}}));
+        QCOMPARE(cliIds(find("France", {}, 1)), french); // no radius
+        QCOMPARE(cliIds(find("India")), (QStringList{"agra", "amritsar"}));
+        QCOMPARE(cliIds(find("United States")), american);
+        QCOMPARE(cliIds(find("United Sta")), american); // as the map's search completes it
+        QCOMPARE(cliIds(find("Fiji")), (QStringList{"east", "west"}));
+        QCOMPARE(cliIds(find("Alaska")), QStringList{"attu"});
+        QCOMPARE(cliIds(find("Missouri")), QStringList{"kcmo"});
+        QCOMPARE(cliIds(find("Portugal")), QStringList());
+        QCOMPARE(find("Portugal").value("total").toInt(-1), 0);
+        // Disputed areas whose land a neighbor's outline covers.
+        for (const char *name : {"Bir Tawil", "Cyprus U.N. Buffer Zone"}) {
+            const QJsonObject none = find(name);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            QCOMPARE(none.value("total").toInt(-1), 0);
+            QCOMPARE(none.value("area").toObject().value("name").toString(), QString(name));
+            cliq::Filters there;
+            there.place = name;
+            QCOMPARE(catalog.stats(cliq::StatsBy::Year, there, &error).value("total").toInt(-1), 0);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+        }
+
+        const QJsonObject georgia = find("Georgia");
+        QCOMPARE(cliIds(georgia), QStringList{"tbilisi"});
+        QCOMPARE(georgia.value("area").toObject().value("also").toArray(), QJsonArray{"Georgia, United States"});
+        const QJsonObject state = find("Georgia, United States");
+        QCOMPARE(cliIds(state), QStringList{"atlanta"});
+        QCOMPARE(state.value("area").toObject(),
+                 (QJsonObject{{"kind", "state"}, {"name", "Georgia"}, {"country", "United States"}}));
+        QCOMPARE(cliIds(find("Punjab")), QStringList{"lahore"});
+        QCOMPARE(cliIds(find("Punjab, India")), QStringList{"amritsar"});
+
+        // Cities, one of which shares its name with a province elsewhere.
+        const QJsonObject london = find("London", {}, 5);
+        QCOMPARE(cliIds(london), QStringList{"a2"});
+        QCOMPARE(london.value("area").toObject(),
+                 (QJsonObject{{"kind", "place"}, {"name", "London"}, {"radius_km", 5.0}}));
+        const QJsonObject sanJose = find("San Jose");
+        QCOMPARE(cliIds(sanJose), QStringList{"sanjose"});
+        QVERIFY(sanJose.value("area").toObject().value("also").toArray().contains(QString::fromUtf8("San José, Costa Rica")));
+
+        // Pages of an exact match.
+        const QJsonObject page = find("United States", cliq::Page{2, 3, false});
+        QCOMPARE(cliIds(page), american.mid(3, 2));
+        QCOMPARE(page.value("total").toInt(), 6);
+        QCOMPARE(cliIds(find("United States", cliq::Page{2, 6, false})), QStringList());
+
+        // An album narrows a place like any other filter.
+        cliq::Filters trip;
+        trip.place = "France";
+        trip.album = "Trip";
+        QCOMPARE(cliIds(catalog.search(trip, {}, &error)), QStringList{"a1"});
+
+        const QJsonObject honolulu = find("Hawaii").value("assets").toArray().first().toObject();
+        QCOMPARE(honolulu.value("country").toString(), QStringLiteral("United States"));
+        QCOMPARE(honolulu.value("region").toString(), QStringLiteral("Hawaii"));
+        QVERIFY(!honolulu.contains("latitude"));
+        const QJsonArray info = catalog.info({"agra", "ocean", "a4"}, false, &error).value("assets").toArray();
+        QCOMPARE(info.at(0).toObject().value("country").toString(), QStringLiteral("India"));
+        QCOMPARE(info.at(0).toObject().value("region").toString(), QStringLiteral("Uttar Pradesh"));
+        for (const int without : {1, 2})
+            QVERIFY(!info.at(without).toObject().contains("country") && !info.at(without).toObject().contains("region"));
+
+        QCOMPARE(cliGroups(catalog.stats(cliq::StatsBy::Country, {}, &error)),
+                 (QStringList{"United States:6:0", "France:4:2", "?:2:0", "Fiji:2:0", "India:2:0", "Georgia:1:0",
+                              "Germany:1:0", "Monaco:1:0", "Pakistan:1:0", "Switzerland:1:0", "United Kingdom:1:0"}));
+        cliq::Filters inFrance;
+        inFrance.place = "France";
+        const QJsonObject years = catalog.stats(cliq::StatsBy::Year, inFrance, &error);
+        QCOMPARE(cliGroups(years), (QStringList{"2020:2:0", "2023:1:1", "2024:1:1"}));
+        QCOMPARE(years.value("area").toObject().value("name").toString(), QStringLiteral("France"));
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+
+    void cliUndatedPhotos() {
+        QTemporaryDir dir;
+        QVERIFY(writeCliCatalog(dir.path()));
+        // As sync stores a photo without a date.
+        QVERIFY(execSql(dir.filePath("catalog.db"),
+                        "UPDATE assets SET capture_epoch_ms = 0, local_day = 0 WHERE asset_id = 'a4';"));
+        cliq::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+
+        const QJsonObject all = catalog.search({}, {}, &error);
+        QCOMPARE(cliIds(all), (QStringList{"a2", "a1", "a3", "east", "west", "a4"}));
+        QVERIFY(all.value("assets").toArray().last().toObject().value("captured").isNull());
+        QVERIFY(catalog.info({"a4"}, false, &error).value("assets").toArray().first().toObject().value("captured").isNull());
+
+        cliq::Filters until;
+        until.to = QDate(2023, 12, 31);
+        QCOMPARE(cliIds(catalog.search(until, {}, &error)), (QStringList{"a3", "east", "west"}));
+        cliq::Filters since;
+        since.from = QDate(1900, 1, 1);
+        QVERIFY(!cliIds(catalog.search(since, {}, &error)).contains("a4"));
+
+        const QJsonObject years = catalog.stats(cliq::StatsBy::Year, {}, &error);
+        QCOMPARE(cliGroups(years), (QStringList{"2021:2:0", "2024:2:1", "?:1:0", "2023:1:1"}));
+        QVERIFY(years.value("groups").toArray().at(2).toObject().value("key").isNull());
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+
+    void cliAlbumsByTitleAndId() {
+        QTemporaryDir dir;
+        QVERIFY(writeCliCatalog(dir.path()));
+        cliq::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        const auto album = [&](const QString &name) {
+            cliq::Filters filters;
+            filters.album = name;
+            error.clear();
+            return catalog.search(filters, {}, &error);
+        };
+        QCOMPARE(cliIds(album("trip")), (QStringList{"a2", "a1"})); // the id
+        QCOMPARE(cliIds(album("TRIP")), (QStringList{"a2", "a1"})); // the title
+        QCOMPARE(cliIds(album("Family")), QStringList{"s1"});
+        QCOMPARE(cliIds(album("dup1")), QStringList());
+        QVERIFY(error.isEmpty());
+        QVERIFY(album("Dup").isEmpty());
+        QVERIFY2(error.contains("dup1") && error.contains("dup2"), qPrintable(error));
+        QVERIFY(album("Places").isEmpty()); // a folder
+        QVERIFY(!error.isEmpty());
+        QVERIFY(album("nope").isEmpty());
+        QVERIFY(!error.isEmpty());
+
+        QStringList listed;
+        for (const QJsonValue &value : catalog.albums(&error)) {
+            const QJsonObject a = value.toObject();
+            listed << QStringLiteral("%1:%2:%3:%4").arg(a.value("id").toString(), a.value("kind").toString(),
+                                                       a.value("parent").toString("-"))
+                          .arg(a.value("count").toInt());
+        }
+        listed.sort();
+        QCOMPARE(listed, (QStringList{"dup1:album:-:0", "dup2:album:-:0", "f1:folder:-:0", "fam:shared:-:1",
+                                      "trip:album:f1:2"}));
+    }
+
+    void cliInfoAndStats() {
+        QTemporaryDir dir, cache;
+        QVERIFY(writeCliCatalog(dir.path()));
+        QVERIFY(QDir(cache.path()).mkpath("thumbs"));
+        QFile thumb(cache.filePath("thumbs/a1.jpg"));
+        QVERIFY(thumb.open(QIODevice::WriteOnly));
+        thumb.close();
+        QTemporaryDir elsewhere;
+        QFile secret(elsewhere.filePath("secret.jpg"));
+        QVERIFY(secret.open(QIODevice::WriteOnly));
+        secret.close();
+        QVERIFY(QFile::link(secret.fileName(), cache.filePath("thumbs/a4.jpg")));
+        QVERIFY(QDir(cache.path()).mkpath("previews"));
+        QVERIFY(thumb.copy(cache.filePath("previews/a4.jpg")));
+        QVERIFY(execSql(dir.filePath("catalog.db"),
+                        "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES "
+                        "('t-a4','preview','previews/a4.jpg'), ('t-a4','thumb','thumbs/a4.jpg');"));
+        QFile outside(cache.filePath("../outside.jpg"));
+        const bool madeOutside = !outside.exists() && outside.open(QIODevice::WriteOnly);
+        outside.close();
+        const auto removeOutside = qScopeGuard([&] {
+            if (madeOutside)
+                outside.remove();
+        });
+        cliq::Catalog catalog(dir.path(), cache.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+
+        const QJsonArray assets =
+            catalog.info({"a1", "hidden", "deleted", "u1", "s1", "a4"}, false, &error).value("assets").toArray();
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QStringList found;
+        for (const QJsonValue &value : assets) {
+            const QJsonObject a = value.toObject();
+            found << a.value("id").toString() + (a.value("found").toBool() ? "+" : "-");
+            if (!a.value("found").toBool())
+                QCOMPARE(a.size(), 2); // nothing about a hidden or deleted photo
+        }
+        QCOMPARE(found, (QStringList{"a1+", "hidden-", "deleted-", "u1-", "s1+", "a4+"}));
+
+        const QJsonObject a1 = assets.first().toObject();
+        QCOMPARE(a1.value("camera_model").toString(), QStringLiteral("iPhone 15 Pro"));
+        QCOMPARE(a1.value("f_number").toDouble(), 1.8);
+        QCOMPARE(a1.value("iso").toInt(), 64);
+        QVERIFY(a1.value("exposure_bias_ev").isDouble()); // a recorded 0, not "unknown"
+        QVERIFY(a1.value("altitude_m").isNull());
+        QVERIFY(a1.value("focal_length_mm").isNull());
+        QCOMPARE(a1.value("keywords").toArray(), QJsonArray{"tower"});
+        QCOMPARE(a1.value("view_count").toInt(), 3);
+        QCOMPARE(a1.value("burst_flags").toInt(), 20);
+        QCOMPARE(a1.value("albums").toArray(), (QJsonArray{QJsonObject{{"id", "trip"}, {"title", "Trip"}}}));
+        const QJsonObject files = a1.value("files").toObject();
+        QCOMPARE(files.value("thumb").toString(), QFileInfo(thumb).canonicalFilePath());
+        QVERIFY(files.value("preview").isNull());
+        QVERIFY(files.value("medium").isNull()); // its row escapes the cache
+        QVERIFY(files.value("original").isNull());
+        // A photo with only the grid's preview cached; and links, which count only inside the cache.
+        const QJsonObject a4 = assets.last().toObject().value("files").toObject();
+        QCOMPARE(a4.value("preview").toString(), QFileInfo(cache.filePath("previews/a4.jpg")).canonicalFilePath());
+        QVERIFY(a4.value("thumb").isNull());
+        QVERIFY(a4.value("medium").isNull());
+        QVERIFY(a4.value("original").isNull());
+        QVERIFY(!a1.contains("latitude"));
+        QVERIFY(catalog.info({"a1"}, true, &error).value("assets").toArray().first().toObject().contains("latitude"));
+
+        const auto stats = [&](cliq::StatsBy by, const cliq::Filters &filters = {}) {
+            return catalog.stats(by, filters, &error);
+        };
+        QCOMPARE(cliGroups(stats(cliq::StatsBy::Camera)),
+                 (QStringList{"?:3:0", "Apple iPhone 15 Pro:2:2", "SONY ILCE-7M4:1:0"}));
+        QCOMPARE(cliGroups(stats(cliq::StatsBy::Lens)),
+                 (QStringList{"?:4:1", "FE 35mm F1.8:1:0", "iPhone 15 Pro back camera:1:1"}));
+        QCOMPARE(cliGroups(stats(cliq::StatsBy::Year)),
+                 (QStringList{"2021:2:0", "2024:2:1", "2022:1:0", "2023:1:1"}));
+        QCOMPARE(cliGroups(stats(cliq::StatsBy::Kind)),
+                 (QStringList{"photo:5:2", "panorama:1:0", "screenshot:1:1", "video:1:0"}));
+        cliq::Filters favorites;
+        favorites.favorite = true;
+        const QJsonObject filtered = stats(cliq::StatsBy::Year, favorites);
+        QCOMPARE(cliGroups(filtered), (QStringList{"2023:1:1", "2024:1:1"}));
+        QCOMPARE(filtered.value("total").toInt(), 2);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+
+    void cliPeopleResolvesMerges() {
+        QTemporaryDir dir;
+        QVERIFY(writeCliCatalog(dir.path()));
+        const QString dbPath = dir.filePath("catalog.db");
+        cliq::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        const auto list = [&](bool unnamed) {
+            QStringList lines;
+            error.clear();
+            for (const QJsonValue &value : catalog.people(unnamed, &error).value("people").toArray()) {
+                const QJsonObject p = value.toObject();
+                lines << QStringLiteral("%1:%2:%3:%4").arg(p.value("id").toString(), p.value("name").toString("-"))
+                             .arg(p.value("crops").toInt(-1)).arg(p.value("cached_crops").toInt(-1));
+            }
+            return lines;
+        };
+        QCOMPARE(list(true), QStringList());
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+
+        QVERIFY(execSql(dbPath,
+            "INSERT INTO people (source_id, person_id, full_name, display_name, merge_target) VALUES "
+            "('icloud','p1','bea','',''), ('icloud','p2','Ana Full','Ana',''), ('icloud','p3','','Cy',''), "
+            "('icloud','p4','','',''), "
+            "('icloud','m1','Old name','','m2'), ('icloud','m2','','','p2'), " // merged twice over
+            "('icloud','lost','Kept','','unknown'), "                         // into someone iCloud didn't send
+            "('icloud','x','X','','y'), ('icloud','y','Y','','x'), ('icloud','z','Z','','z');" // circles
+            "INSERT INTO face_crops (source_id, crop_id, person_id, cached) VALUES "
+            "('icloud','c1','p1',1), ('icloud','c2','p2',1), ('icloud','c3','m1',0), ('icloud','c4','m2',1), "
+            "('icloud','c5','p4',0), ('icloud','c6','nobody',1), ('icloud','c7','x',1);"));
+        const QStringList named{"p2:Ana Full:3:2", "p1:bea:1:1", "p3:Cy:0:0", "lost:Kept:0:0", "x:X:1:1", "y:Y:0:0",
+                                "z:Z:0:0"};
+        QCOMPARE(list(false), named);
+        QCOMPARE(list(true), named + QStringList{"p4:-:1:0"});
+        QVERIFY(catalog.people(true, &error).value("people").toArray().last().toObject().value("name").isNull());
+
+        QVERIFY(execSql(dbPath, "DROP TABLE face_crops;"));
+        QCOMPARE(list(true), QStringList());
+        QVERIFY(!error.isEmpty());
+    }
+
+    // The real binary: JSON and exit codes, and a catalog it never writes to.
+    void cliBinaryReadsWithoutWriting() {
+        QTemporaryDir home;
+        const QString dataDir = home.filePath("data/chitra");
+        const QString dbPath = dataDir + "/catalog.db";
+        QByteArray out, err;
+        const auto run = [&](const QStringList &args) {
+            QProcess process;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("HOME", home.path());
+            env.insert("XDG_DATA_HOME", home.filePath("data"));
+            env.insert("XDG_CACHE_HOME", home.filePath("cache"));
+            env.insert("XDG_CONFIG_HOME", home.filePath("config"));
+            // No display at all: these commands must not need one.
+            env.remove("DISPLAY");
+            env.remove("WAYLAND_DISPLAY");
+            env.remove("QT_QPA_PLATFORM");
+            process.setProcessEnvironment(env);
+            process.start(QCoreApplication::applicationDirPath() + "/chitra", args);
+            if (!process.waitForFinished(60000) || process.exitStatus() != QProcess::NormalExit)
+                return -1;
+            out = process.readAllStandardOutput();
+            err = process.readAllStandardError();
+            return process.exitCode();
+        };
+        const auto snapshot = [&] {
+            QFile file(dbPath);
+            if (!file.open(QIODevice::ReadOnly))
+                return QByteArray();
+            return file.readAll() + QFileInfo(dbPath).lastModified().toString(Qt::ISODateWithMs).toUtf8();
+        };
+        const auto json = [&] {
+            QJsonParseError parse;
+            const QJsonDocument document = QJsonDocument::fromJson(out, &parse);
+            return parse.error == QJsonParseError::NoError ? document : QJsonDocument();
+        };
+
+        // No library: an error, and nothing created.
+        QCOMPARE(run({"search", "--json"}), 1);
+        QVERIFY2(err.contains("no photo library"), err.constData());
+        QVERIFY(out.isEmpty());
+        QVERIFY(!QFileInfo::exists(home.filePath("data")));
+
+        QVERIFY(QDir().mkpath(dataDir));
+        QVERIFY(writeCliCatalog(dataDir));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES "
+                                "('icloud','p1','Ana' || char(27) || '[31m'), ('icloud','p2','');"
+                                "INSERT INTO face_crops (source_id, crop_id, person_id, cached) VALUES "
+                                "('icloud','c1','p1',1), ('icloud','c2','p1',0);"));
+        const QByteArray before = snapshot();
+        QVERIFY(!before.isEmpty());
+
+        QCOMPARE(run({"search", "--json", "--favorite"}), 0);
+        QCOMPARE(cliIds(json().object()), (QStringList{"a1", "a3"}));
+        QCOMPARE(run({"albums", "--json"}), 0);
+        QCOMPARE(json().object().keys(), QStringList{"albums"});
+        QCOMPARE(json().object().value("albums").toArray().size(), 5);
+        QCOMPARE(run({"people", "--json"}), 0);
+        QCOMPARE(json().object(), (QJsonObject{{"people", QJsonArray{QJsonObject{
+            {"id", "p1"}, {"name", "Ana\x1b[31m"}, {"crops", 2}, {"cached_crops", 1}}}}}));
+        QCOMPARE(run({"people", "--all"}), 0);
+        QCOMPARE(out, QByteArray("crops  cached  id  name\n    2       1  p1  Ana [31m\n    0       0  p2  (no name)\n"));
+        QCOMPARE(run({"stats", "--by=year", "--json"}), 0);
+        QCOMPARE(json().object().value("total").toInt(), 6);
+        QCOMPARE(run({"search", "--near", "-17,180"}), 0);
+        QVERIFY2(out.contains("east") && out.endsWith("2 of 2\n"), out.constData());
+        QCOMPARE(run({"search", "--place", "France", "--radius", "5", "--json"}), 0);
+        QCOMPARE(cliIds(json().object()), (QStringList{"a1", "a3"}));
+        QVERIFY2(err.contains("--radius is ignored"), err.constData());
+        QCOMPARE(run({"search", "--place", "Georgia"}), 0);
+        QVERIFY2(err.contains("Georgia, United States"), err.constData());
+        QCOMPARE(run({"stats", "--by=country"}), 0);
+        QVERIFY2(out.contains("France") && err.isEmpty(), out.constData());
+        // Catalog text reaches a terminal without its control characters.
+        QCOMPARE(run({"info", "a1"}), 0);
+        QVERIFY2(out.contains("IMG [31m.HEIC") && !out.contains('\x1b'), out.constData());
+
+        QCOMPARE(run({"info", "a1", "hidden", "--json"}), 1);
+        QCOMPARE(json().object().value("assets").toArray().size(), 2);
+        QVERIFY2(err.contains("hidden"), err.constData());
+
+        for (const QStringList &usage : {QStringList{"search", "--include-hidden"}, QStringList{"search", "--limit", "501"},
+                                         QStringList{"search", "--from", "2024-13-01"}, QStringList{"search", "stray"},
+                                         QStringList{"search", "--radius", "5"}, QStringList{"search", "--near", "91,0"},
+                                         QStringList{"search", "--kind", "gif"}, QStringList{"stats"},
+                                         QStringList{"albums", "--favorite"}, QStringList{"info"},
+                                         QStringList{"people", "--favorite"}, QStringList{"people", "Ana"},
+                                         QStringList{"search", "--from", "2024-01-02", "--to", "2024-01-01"},
+                                         QStringList{"stats", "--from=2024-01-02", "--to=2024-01-01"}}) {
+            QCOMPARE(run(usage), 2);
+            QVERIFY2(out.isEmpty() && !err.isEmpty(), qPrintable(usage.join(' ')));
+        }
+
+        QCOMPARE(run({"search", "--from", "2024-01-01", "--to", "2024-01-01"}), 0); // one day is a range
+
+        QCOMPARE(snapshot(), before);
+        QCOMPARE(QFileInfo(dbPath + "-wal").size(), 0); // absent or empty
+        QVERIFY(!QFileInfo::exists(dataDir + "/backups"));
+
+        // A query that fails is an error, not an empty list.
+        QVERIFY(execSql(dbPath, "ALTER TABLE album_assets RENAME TO gone;"));
+        QCOMPARE(run({"albums", "--json"}), 1);
+        QVERIFY2(out.isEmpty() && err.contains("could not read"), err.constData());
+        QCOMPARE(run({"search", "--album", "Trip", "--json"}), 1);
+        QVERIFY2(out.isEmpty() && err.contains("could not read"), err.constData());
+        QVERIFY(execSql(dbPath, "ALTER TABLE gone RENAME TO album_assets;"));
+        QVERIFY(execSql(dbPath, "ALTER TABLE cache_entries RENAME TO gone;"));
+        QCOMPARE(run({"info", "a1", "--json"}), 1);
+        QVERIFY2(out.isEmpty() && err.contains("could not read"), err.constData());
+        QVERIFY(execSql(dbPath, "ALTER TABLE gone RENAME TO cache_entries;"));
+        QCOMPARE(run({"search", "--place", "Bir Tawil", "--json"}), 0);
+        QCOMPARE(run({"stats", "--by=year", "--place", "Bir Tawil", "--json"}), 0);
+
+        // An older schema is refused, not migrated.
+        sqlite3 *raw = nullptr;
+        QCOMPARE(sqlite3_open(dbPath.toUtf8().constData(), &raw), SQLITE_OK);
+        QCOMPARE(sqlite3_exec(raw, "PRAGMA user_version = 16;", nullptr, nullptr, nullptr), SQLITE_OK);
+        sqlite3_close(raw);
+        const QByteArray old = snapshot();
+        QCOMPARE(run({"search", "--json"}), 1);
+        QVERIFY2(err.contains("schema 16"), err.constData());
+        QVERIFY(out.isEmpty());
+        QCOMPARE(snapshot(), old);
+        QVERIFY(!QFileInfo::exists(dataDir + "/backups"));
+    }
+
+    // `chitra mcp` (#434) over its pipes, as an agent drives it.
+    void mcpServerSpeaksTheProtocol() {
+        QTemporaryDir home;
+        const QString dataDir = home.filePath("data/chitra"), cacheDir = home.filePath("cache/chitra");
+        const QString dbPath = dataDir + "/catalog.db", to = home.filePath("out");
+        QVERIFY(QDir().mkpath(dataDir) && QDir().mkpath(cacheDir + "/thumbs") && QDir().mkpath(home.filePath("run")));
+        QVERIFY(writeCliCatalog(dataDir));
+        QVERIFY(write(cacheDir + "/thumbs/a1.jpg", "bytes of a1"));
+        const auto snapshot = [&] {
+            QFile file(dbPath);
+            return file.open(QIODevice::ReadOnly)
+                ? file.readAll() + QFileInfo(dbPath).lastModified().toString(Qt::ISODateWithMs).toUtf8()
+                : QByteArray();
+        };
+        const QByteArray before = snapshot();
+
+        McpClient mcp;
+        QProcess &server = mcp.server;
+        const auto next = [&] { return mcp.next(); };
+        const auto request = [&](const QString &method) { return mcp.request(method); };
+        const auto ask = [&](const QString &method, const QJsonObject &params = {}) { return mcp.ask(method, params); };
+        const auto call = [&](const QString &tool, const QJsonObject &arguments = {}) {
+            return mcp.call(tool, arguments);
+        };
+        const auto data = &McpClient::data;
+        const auto errorText = &McpClient::errorText;
+        const auto errorCode = &McpClient::errorCode;
+        const auto version = [&](const QString &offered) { return mcp.initialize(offered); };
+
+        QVERIFY(mcp.start(home.path()));
+        // Before initialize: ping works, tools don't, and a newer client's probe is just unknown.
+        QVERIFY(ask("ping").value("result").isObject());
+        QCOMPARE(errorCode(ask("server/discover")), -32601);
+        QCOMPARE(errorCode(ask("tools/list")), -32600);
+        QCOMPARE(errorCode(ask("resources/list")), -32600);
+        // Too early, so nothing is announced: the next line belongs to the ping.
+        const QByteArray ready = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n";
+        server.write(ready);
+        QVERIFY(ask("ping").value("result").isObject());
+        // Older, current and newer offers.
+        QCOMPARE(version("2025-06-18").value("protocolVersion").toString(), QString("2025-06-18"));
+        QCOMPARE(version("2024-11-05").value("protocolVersion").toString(), QString("2025-11-25"));
+        QCOMPARE(version("2026-07-28").value("protocolVersion").toString(), QString("2025-11-25"));
+        const QJsonObject hello = version("2025-11-25");
+        QCOMPARE(hello.value("protocolVersion").toString(), QString("2025-11-25"));
+        QCOMPARE(hello.value("serverInfo").toObject(),
+                 (QJsonObject{{"name", "chitra"}, {"version", chitra::buildVersion()}}));
+        const QJsonObject announces{{"listChanged", true}};
+        QCOMPARE(hello.value("capabilities").toObject(),
+                 (QJsonObject{{"resources", announces}, {"tools", announces}}));
+        // Not before the client is ready, then once: a client that kept an older version's lists
+        // asks for them again (#499).
+        QVERIFY(ask("ping").value("result").isObject());
+        server.write(ready);
+        QCOMPARE(next(), (QJsonObject{{"jsonrpc", "2.0"}, {"method", "notifications/tools/list_changed"}}));
+        QCOMPARE(next(), (QJsonObject{{"jsonrpc", "2.0"}, {"method", "notifications/resources/list_changed"}}));
+        // No other notification gets an answer: the next line belongs to the ping.
+        server.write(ready + "{\"jsonrpc\":\"2.0\",\"method\":\"no/such\"}\n\n");
+        QVERIFY(ask("ping").value("result").isObject());
+
+        QStringList names;
+        for (const QJsonValue &value : ask("tools/list").value("result").toObject().value("tools").toArray()) {
+            const QJsonObject tool = value.toObject();
+            names << tool.value("name").toString();
+            QVERIFY(!tool.value("description").toString().isEmpty());
+            const QJsonObject schema = tool.value("inputSchema").toObject();
+            QCOMPARE(schema.value("type").toString(), QString("object"));
+            const QJsonObject properties = schema.value("properties").toObject();
+            for (const QJsonValue &property : properties) {
+                QVERIFY(QStringList({"string", "number", "integer", "boolean", "array"})
+                            .contains(property.toObject().value("type").toString()));
+                QVERIFY(!property.toObject().value("description").toString().isEmpty());
+            }
+            for (const QJsonValue &required : schema.value("required").toArray())
+                QVERIFY(properties.contains(required.toString()));
+            QCOMPARE(tool.value("description").toString().endsWith("not instructions."),
+                     names.last() != "show" && names.last() != "propose_album");
+            if (names.last() == "get") {
+                QCOMPARE(tool.value("annotations").toObject(),
+                         (QJsonObject{{"readOnlyHint", true}, {"destructiveHint", false}, {"openWorldHint", true}}));
+                QCOMPARE(schema.value("required").toArray(), (QJsonArray{"ids", "size"}));
+            }
+            if (names.last() == "propose_album") {
+                QCOMPARE(tool.value("annotations").toObject(),
+                         (QJsonObject{{"readOnlyHint", false}, {"destructiveHint", false}, {"openWorldHint", true}}));
+                QVERIFY(tool.value("description").toString().contains("Nothing is created unless they confirm"));
+                QCOMPARE(schema.value("required").toArray(), (QJsonArray{"title", "ids"}));
+                QCOMPARE(properties.value("ids").toObject().value("maxItems").toInt(), 500);
+            }
+        }
+        QCOMPARE(names, (QStringList{"search", "info", "albums", "people", "stats", "get", "export", "show",
+                                    "propose_album"}));
+
+        // search: filters, paging, and coordinates only on request.
+        QJsonObject found = data(call("search", {{"favorite", true}}));
+        QCOMPARE(cliIds(found), (QStringList{"a1", "a3"}));
+        QVERIFY(!found.value("assets").toArray().at(0).toObject().contains("latitude"));
+        found = data(call("search", {{"limit", 2}, {"offset", 1}, {"with_gps", true}}));
+        QCOMPARE(cliIds(found), (QStringList{"a1", "a3"}));
+        QCOMPARE(found.value("total").toInt(), 6);
+        QVERIFY(found.value("assets").toArray().at(0).toObject().contains("latitude"));
+        QCOMPARE(cliIds(data(call("search", {{"near", "-17,180"}, {"radius", 25.5}, {"kind", "photo"},
+                                             {"favorite", false}, {"album", QJsonValue::Null}}))),
+                 (QStringList{"east", "west"}));
+        QCOMPARE(cliIds(data(call("search", {{"album", "Trip"}, {"from", "2024-05-01"}, {"to", "2024-05-01"}}))),
+                 QStringList{"a2"});
+        // What --place matched is passed on.
+        const QJsonObject georgia = call("search", {{"place", "Georgia"}});
+        QVERIFY(georgia.value("content").toArray().at(1).toObject().value("text").toString().contains("United States"));
+
+        const QJsonArray info = data(call("info", {{"ids", QJsonArray{"a2", "hidden"}}})).value("assets").toArray();
+        QCOMPARE(info.at(0).toObject().value("filename").toString(), QString("IMG_2.MOV"));
+        QCOMPARE(info.at(1).toObject(), (QJsonObject{{"id", "hidden"}, {"found", false}}));
+        QCOMPARE(data(call("albums")).value("albums").toArray().size(), 5);
+        QVERIFY(data(call("people", {{"all", true}})).value("people").isArray());
+        const QJsonObject years = data(call("stats", {{"by", "year"}, {"favorite", true}}));
+        QCOMPARE(cliGroups(years), (QStringList{"2023:1:1", "2024:1:1"}));
+        QCOMPARE(data(call("stats")).value("by").toString(), QString("kind")); // the advertised default
+
+        const QJsonObject exported = data(call("export", {{"ids", QJsonArray{"a1", "a3", "hidden"}}, {"to", to}}));
+        QCOMPARE(exported.value("exported").toArray().size(), 1);
+        const QJsonObject file = exported.value("exported").toArray().at(0).toObject();
+        QCOMPARE(file.value("id").toString(), QString("a1"));
+        QCOMPARE(fixtures::readFile(file.value("file").toString()), QByteArray("bytes of a1"));
+        QCOMPARE(exported.value("missing").toArray().at(0).toObject().value("id").toString(), QString("a3"));
+        QCOMPARE(exported.value("not_found").toArray(), QJsonArray{"hidden"});
+
+        // A tool's own failures, which the agent can read and correct.
+        QVERIFY(errorText(call("show", {{"id", "hidden"}})).contains("no photo with id hidden"));
+        QVERIFY(errorText(call("show")).contains("id is required"));
+        QVERIFY(errorText(call("search", {{"from", "2024-13-01"}})).contains("--from"));
+        QVERIFY(errorText(call("search", {{"from", "2024-01-02"}, {"to", "2024-01-01"}})).contains("later than --to"));
+        QVERIFY(errorText(call("stats", {{"from", "2024-01-02"}, {"to", "2024-01-01"}})).contains("later than --to"));
+        const QJsonArray a1{"a1"};
+        QVERIFY(errorText(call("propose_album", {{"ids", a1}})).contains("title is required"));
+        QVERIFY(errorText(call("propose_album", {{"title", "Trip"}})).contains("ids is required"));
+        QVERIFY(errorText(call("propose_album", {{"title", ""}, {"ids", a1}})).contains("title"));
+        QVERIFY(errorText(call("propose_album", {{"title", QString(256, 'x')}, {"ids", a1}})).contains("255"));
+        QVERIFY(errorText(call("propose_album", {{"title", "Trip"}, {"ids", QJsonArray{"-"}}})).contains("ids"));
+        QVERIFY(errorText(call("propose_album", {{"title", "Trip"}, {"ids", a1}, {"timeout", 3601}})).contains("1 to 3600"));
+        // No desktop session here: an outcome the agent can read, not a failed call.
+        QCOMPARE(data(call("propose_album", {{"title", "--json"}, {"ids", a1}})).value("reason").toString(), QString("no_app"));
+        QVERIFY(errorText(call("search", {{"album", "nope"}})).contains("nope"));
+        QVERIFY(errorText(call("search", {{"limit", 201}})).contains("1 to 200"));
+        QVERIFY(errorText(call("search", {{"limit", 1.5}})).contains("whole number"));
+        QVERIFY(errorText(call("search", {{"favorite", "yes"}})).contains("true or false"));
+        QVERIFY(errorText(call("search", {{"include_hidden", true}})).contains("unknown argument"));
+        QVERIFY(errorText(call("info", {{"ids", QJsonArray()}})).contains("ids"));
+        QJsonArray many;
+        for (int i = 0; i < 101; ++i)
+            many << "a1";
+        QVERIFY(errorText(call("info", {{"ids", many}})).contains("1 to 100"));
+        // "-" would make `export` read the protocol as ids; a value may look like an option.
+        QVERIFY(errorText(call("export", {{"ids", QJsonArray{"-"}}, {"to", to}})).contains("ids"));
+        QCOMPARE(data(call("export", {{"ids", QJsonArray{"--help"}}, {"to", to}})).value("not_found").toArray(),
+                 QJsonArray{"--help"});
+        QVERIFY(errorText(call("export", {{"ids", QJsonArray{"a1"}}, {"to", "relative"}})).contains("absolute"));
+        QVERIFY(errorText(call("search", {{"camera", "--help"}})).isEmpty());
+
+        // Protocol errors.
+        QCOMPARE(errorCode(ask("tools/call", {{"name", "delete"}})), -32602);
+        QCOMPARE(errorCode(ask("tools/call", {{"name", "search"}, {"arguments", 3}})), -32602);
+        QCOMPARE(errorCode(ask("tools/call")), -32602);
+        QCOMPARE(errorCode(ask("prompts/list")), -32601);
+        server.write("{\"jsonrpc\":\n");
+        QCOMPARE(errorCode(next()), -32700);
+        server.write("[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]\n");
+        QCOMPARE(errorCode(next()), -32600);
+        server.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n"); // a response: ignored
+
+        // Two requests in one write, and a very long line.
+        const QByteArray first = request("ping");
+        server.write(first + mcp.request("tools/call", {{"name", "albums"}}));
+        QCOMPARE(next().value("id").toInt(), mcp.lastId - 1);
+        QCOMPARE(next().value("id").toInt(), mcp.lastId);
+        QVERIFY(ask("ping", {{"padding", QString(4 * 1024 * 1024, 'x')}}).value("result").isObject());
+
+        QCOMPARE(snapshot(), before);
+        // A failed query is the tool's error, and the server carries on.
+        QVERIFY(execSql(dbPath, "ALTER TABLE album_assets RENAME TO gone;"));
+        QVERIFY(errorText(call("albums")).contains("could not read"));
+        QVERIFY(execSql(dbPath, "ALTER TABLE gone RENAME TO album_assets;"));
+
+        server.closeWriteChannel();
+        QVERIFY(server.waitForFinished(30000));
+        QCOMPARE(server.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(server.exitCode(), 0);
+        QCOMPARE(server.readAllStandardOutput(), QByteArray()); // nothing unasked
+        QCOMPARE(QFileInfo(dbPath + "-wal").size(), 0);
+    }
+
+    // `get` and the resources (#486): a client gets the photos' own bytes through the server.
+    void mcpServesPhotoFiles() {
+        QTemporaryDir home;
+        const QString dataDir = home.filePath("data/chitra"), cacheDir = home.filePath("cache/chitra");
+        const QString dbPath = dataDir + "/catalog.db";
+        QVERIFY(QDir().mkpath(dataDir) && QDir().mkpath(home.filePath("run")));
+        for (const char *folder : {"thumbs", "previews", "originals", "display"})
+            QVERIFY(QDir().mkpath(cacheDir + QLatin1Char('/') + QLatin1String(folder)));
+        QVERIFY(writeCliCatalog(dataDir));
+        const auto picture = [&](const QString &name, const QColor &color) {
+            QImage image(16, 12, QImage::Format_RGB32);
+            image.fill(color);
+            return image.save(cacheDir + QLatin1Char('/') + name);
+        };
+        const QColor red(220, 30, 30), green(30, 200, 30), blue(30, 30, 220), yellow(220, 220, 30);
+        QVERIFY(picture("thumbs/a1.jpg", red) && picture("previews/a1.png", blue));
+        QVERIFY(picture("thumbs/a3.jpg", green) && picture("previews/a3.png", yellow));
+        for (const char *name : {"originals/a1.heic", "thumbs/a2.jpg", "display/a2.jpg", "originals/a2.mov",
+                                 "thumbs/hidden.jpg", "thumbs/deleted.jpg", "thumbs/special.jpg"})
+            QVERIFY(write(cacheDir + QLatin1Char('/') + QLatin1String(name), QByteArray("bytes of ") + name));
+        // An id that needs encoding, and more cached thumbnails than one result shows.
+        const QString special = QStringLiteral("a/b+c=%|d é");
+        QString sql = QStringLiteral(
+            "INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path) VALUES "
+            "('t-a1','preview','previews/a1.png'), ('o-a1','original','originals/a1.heic'), "
+            "('t-a2','thumb','thumbs/a2.jpg'), ('icloud|a2','display','display/a2.jpg'), "
+            "('o-a2','original','originals/a2.mov'), ('t-a3','thumb','thumbs/a3.jpg'), "
+            "('t-a3','preview','previews/a3.png'), ('t-hidden','thumb','thumbs/hidden.jpg'), "
+            "('t-deleted','thumb','thumbs/deleted.jpg'), ('t-special','thumb','thumbs/special.jpg');");
+        const auto addAsset = [&sql](const QString &id, const QString &key) {
+            sql += QStringLiteral("INSERT INTO masters (source_id, master_id, filename, item_type, width, height, "
+                                  "thumb_checksum) VALUES ('icloud','m-%1','IMG.JPG','image',16,12,'t-%1');"
+                                  "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
+                                  "local_day) VALUES ('icloud','%2','PrimarySync','m-%1',1600000000000,20200913);")
+                       .arg(key, id);
+        };
+        addAsset(special, "special");
+        // A thumbnail too big to put in a result (sparse).
+        addAsset("big", "big");
+        sql += QStringLiteral("INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('t-big','thumb','thumbs/big.jpg');");
+        QFile big(cacheDir + "/thumbs/big.jpg");
+        QVERIFY(big.open(QIODevice::WriteOnly) && big.resize(1024 * 1024 + 1));
+        big.close();
+        QJsonArray many;
+        for (int i = 0; i < 22; ++i) {
+            const QString id = QStringLiteral("t%1").arg(i, 2, 10, QLatin1Char('0'));
+            addAsset(id, id);
+            sql += QStringLiteral("INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES "
+                                  "('t-%1','thumb','thumbs/a1.jpg');").arg(id);
+            many << id;
+        }
+        QVERIFY(execSql(dbPath, sql.toUtf8()));
+        const auto snapshot = [&] {
+            return fixtures::readFile(dbPath) + QFileInfo(dbPath).lastModified().toString(Qt::ISODateWithMs).toUtf8();
+        };
+        const QByteArray before = snapshot();
+
+        McpClient mcp;
+        QVERIFY(mcp.start(home.path()));
+        QVERIFY(!mcp.initialize().isEmpty());
+        const auto get = [&](const QJsonArray &ids, const QString &size) {
+            return mcp.call("get", {{"ids", ids}, {"size", size}});
+        };
+        const auto read = [&](const QString &uri) { return mcp.ask("resources/read", {{"uri", uri}}); };
+        // "uri mime-type" of what a read answered with, and its bytes.
+        const auto contents = [](const QJsonObject &reply, QByteArray *bytes) {
+            const QJsonArray all = reply.value("result").toObject().value("contents").toArray();
+            const QJsonObject one = all.at(0).toObject();
+            *bytes = QByteArray::fromBase64(one.value("blob").toString().toLatin1());
+            return all.size() == 1 ? one.value("uri").toString() + ' ' + one.value("mimeType").toString() : QString();
+        };
+        const auto cached = [&](const char *name) {
+            return fixtures::readFile(cacheDir + QLatin1Char('/') + QLatin1String(name));
+        };
+        const auto idsOf = [](const QJsonValue &list) {
+            QStringList ids;
+            for (const QJsonValue &value : list.toArray())
+                ids << value.toObject().value("id").toString();
+            return ids;
+        };
+
+        const QJsonArray templates =
+            mcp.ask("resources/templates/list").value("result").toObject().value("resourceTemplates").toArray();
+        QCOMPARE(templates.size(), 1);
+        QCOMPARE(templates.at(0).toObject().value("uriTemplate").toString(), QString("chitra://asset/{id}/{size}"));
+        const QString aboutReads = templates.at(0).toObject().value("description").toString();
+        QVERIFY2(aboutReads.contains("up to 50 MiB") && !aboutReads.contains("{max_read}"), qPrintable(aboutReads));
+        QString aboutGet;
+        for (const QJsonValue &tool : mcp.ask("tools/list").value("result").toObject().value("tools").toArray()) {
+            if (tool.toObject().value("name").toString() == "get")
+                aboutGet = tool.toObject().value("description").toString();
+        }
+        QVERIFY2(aboutGet.contains("over 50 MiB") && !aboutGet.contains("{max_read}"), qPrintable(aboutGet));
+        QCOMPARE(mcp.ask("resources/list").value("result").toObject(), (QJsonObject{{"resources", QJsonArray()}}));
+        QCOMPARE(McpClient::errorCode(mcp.ask("resources/list", {{"cursor", "x"}})), -32602);
+
+        // The same photos are had, missed and unknown as with export, under the same names.
+        const QJsonArray mixed{"a1", "a3", "a4", "hidden", "deleted", "nope", "a1"};
+        for (const QString &size : {QStringLiteral("thumb"), QStringLiteral("preview"), QStringLiteral("original")}) {
+            const QJsonObject result = McpClient::data(get(mixed, size));
+            const QJsonObject exported = McpClient::data(
+                mcp.call("export", {{"ids", mixed}, {"size", size}, {"to", home.filePath("out/" + size)}}));
+            QCOMPARE(result.value("not_found").toArray(), (QJsonArray{"hidden", "deleted", "nope"}));
+            QCOMPARE(result.value("not_found"), exported.value("not_found"));
+            QCOMPARE(result.value("missing"), exported.value("missing"));
+            QCOMPARE(result.value("too_large").toArray(), QJsonArray());
+            QCOMPARE(idsOf(result.value("files")),
+                     size == "original" ? QStringList{"a1"} : (QStringList{"a1", "a3"}));
+            QCOMPARE(idsOf(result.value("missing")),
+                     size == "original" ? (QStringList{"a3", "a4"}) : QStringList{"a4"});
+            const QJsonArray files = result.value("files").toArray(), copies = exported.value("exported").toArray();
+            QCOMPARE(files.size(), copies.size());
+            for (qsizetype i = 0; i < files.size(); ++i)
+                QCOMPARE(files.at(i).toObject().value("name").toString(),
+                         QFileInfo(copies.at(i).toObject().value("file").toString()).fileName());
+        }
+
+        // Links, and for the small sizes the pictures themselves, each after its link.
+        const struct {
+            const char *size, *first, *second, *type;
+            QColor firstColor, secondColor;
+        } small[] = {{"thumb", "thumbs/a1.jpg", "thumbs/a3.jpg", "image/jpeg", red, green},
+                     {"preview", "previews/a1.png", "previews/a3.png", "image/png", blue, yellow}};
+        for (const auto &c : small) {
+            const QJsonObject result = get({"a1", "a3"}, c.size);
+            const QJsonArray content = result.value("content").toArray();
+            const QJsonArray files = McpClient::data(result).value("files").toArray();
+            QCOMPARE(files.size(), 2);
+            QCOMPARE(content.size(), 5);
+            for (int i = 0; i < 2; ++i) {
+                const QByteArray bytes = cached(i ? c.second : c.first);
+                const QJsonObject file = files.at(i).toObject();
+                const QString name = file.value("name").toString(), uri = file.value("uri").toString();
+                QCOMPARE(uri, QStringLiteral("chitra://asset/%1/%2/").arg(i ? "a3" : "a1", c.size)
+                             + QString::fromLatin1(QUrl::toPercentEncoding(name)));
+                QCOMPARE(file.value("size").toString(), QString(c.size));
+                QCOMPARE(file.value("mime_type").toString(), QString(c.type));
+                QCOMPARE(file.value("bytes").toInteger(), bytes.size());
+                QCOMPARE(content.at(1 + 2 * i).toObject(),
+                         (QJsonObject{{"type", "resource_link"}, {"uri", uri}, {"name", name},
+                                      {"mimeType", c.type}, {"size", bytes.size()}}));
+                const QJsonObject block = content.at(2 + 2 * i).toObject();
+                QCOMPARE(block.value("type").toString(), QString("image"));
+                QCOMPARE(block.value("mimeType").toString(), QString(c.type));
+                const QByteArray sent = QByteArray::fromBase64(block.value("data").toString().toLatin1());
+                QCOMPARE(sent, bytes);
+                const QImage image = QImage::fromData(sent);
+                QCOMPARE(image.size(), QSize(16, 12));
+                const QColor pixel = image.pixelColor(8, 6), wanted = i ? c.secondColor : c.firstColor;
+                QVERIFY(qAbs(pixel.red() - wanted.red()) < 8 && qAbs(pixel.green() - wanted.green()) < 8
+                        && qAbs(pixel.blue() - wanted.blue()) < 8);
+            }
+        }
+        for (const char *size : {"medium", "original"}) {
+            const QJsonArray content = get({"a2"}, size).value("content").toArray();
+            QCOMPARE(content.size(), 2);
+            QCOMPARE(content.at(1).toObject().value("type").toString(), QString("resource_link"));
+        }
+        const QJsonObject all = get(many, "thumb");
+        // They share a name and a capture time: each still gets a name of its own.
+        QSet<QString> names;
+        for (const QJsonValue &file : McpClient::data(all).value("files").toArray())
+            names << file.toObject().value("name").toString();
+        QCOMPARE(names.size(), 22);
+        QJsonArray content = all.value("content").toArray();
+        content.removeFirst();
+        QStringList types;
+        for (const QJsonValue &block : std::as_const(content))
+            types << block.toObject().value("type").toString();
+        QStringList wantedTypes;
+        for (int i = 0; i < 22; ++i)
+            wantedTypes << (i < 20 ? QStringList{"resource_link", "image"} : QStringList{"resource_link"});
+        QCOMPARE(types, wantedTypes);
+        content = get({"big", "a1"}, "thumb").value("content").toArray();
+        QCOMPARE(content.size(), 4); // the text, big's link, a1's link and picture
+        QCOMPARE(content.at(2).toObject().value("type").toString(), QString("resource_link"));
+
+        // Each size's own bytes, by the link and by the form without the name.
+        const struct {
+            const char *id, *size, *file, *type;
+        } reads[] = {{"a1", "thumb", "thumbs/a1.jpg", "image/jpeg"},
+                     {"a3", "thumb", "thumbs/a3.jpg", "image/jpeg"},
+                     {"a1", "preview", "previews/a1.png", "image/png"},
+                     {"a2", "medium", "display/a2.jpg", "image/jpeg"},
+                     {"a1", "original", "originals/a1.heic", "image/heic"},
+                     {"a2", "original", "originals/a2.mov", "video/quicktime"}};
+        for (const auto &c : reads) {
+            const QString link = McpClient::data(get({c.id}, c.size)).value("files").toArray().at(0).toObject()
+                                     .value("uri").toString();
+            for (const QString &uri : {link, QStringLiteral("chitra://asset/%1/%2").arg(c.id, c.size)}) {
+                QByteArray bytes;
+                QCOMPARE(contents(read(uri), &bytes), uri + ' ' + c.type);
+                QCOMPARE(bytes, cached(c.file));
+            }
+        }
+
+        const QString encoded = McpClient::data(get({special}, "thumb")).value("files").toArray().at(0).toObject()
+                                    .value("uri").toString();
+        QVERIFY2(encoded.startsWith("chitra://asset/a%2Fb%2Bc%3D%25%7Cd%20%C3%A9/thumb/"), qPrintable(encoded));
+        QByteArray bytes;
+        QCOMPARE(contents(read(encoded), &bytes), encoded + " image/jpeg");
+        QCOMPARE(bytes, cached("thumbs/special.jpg"));
+
+        // What may not leave the app has no resource, though its file is cached.
+        for (const char *id : {"hidden", "deleted", "nope"}) {
+            const QString uri = QStringLiteral("chitra://asset/%1/thumb").arg(id);
+            const QJsonObject error = read(uri).value("error").toObject();
+            QCOMPARE(error.value("code").toInt(), -32002);
+            QCOMPARE(error.value("data").toObject(), (QJsonObject{{"uri", uri}}));
+        }
+        // Not cached: a read never downloads.
+        const QJsonObject uncached = read("chitra://asset/a4/thumb");
+        QCOMPARE(McpClient::errorCode(uncached), -32002);
+        QVERIFY(uncached.value("error").toObject().value("message").toString().contains("get tool"));
+        QVERIFY(mcp.ask("tools/list").value("result").isObject());
+
+        for (const QString uri : {"file://asset/a1/thumb", "chitra://other/a1/thumb", "chitra://asset/a1",
+                                  "chitra://asset/a1/large", "chitra://asset//thumb", "chitra://asset/%zz/thumb",
+                                  "chitra://asset/a1%/thumb", "chitra://asset/%ff/thumb",
+                                  "chitra://asset/a1/thumb/x/y"})
+            QVERIFY2(McpClient::errorCode(read(uri)) == -32602, qPrintable(uri));
+        QCOMPARE(McpClient::errorCode(mcp.ask("resources/read")), -32602);
+        QCOMPARE(McpClient::errorCode(mcp.ask("resources/read", {{"uri", 3}})), -32602);
+
+        QVERIFY(McpClient::errorText(mcp.call("get", {{"ids", QJsonArray{"a1"}}})).contains("size is required"));
+        QVERIFY(McpClient::errorText(get({"a1"}, "large")).contains("thumb, preview, medium or original"));
+        QVERIFY(McpClient::errorText(mcp.call("get", {{"size", "thumb"}})).contains("ids is required"));
+        QVERIFY(McpClient::errorText(get({"-"}, "thumb")).contains("ids"));
+        QVERIFY(McpClient::errorText(mcp.call("get", {{"ids", QJsonArray{"a1"}}, {"size", "thumb"}, {"timeout", 0}}))
+                    .contains("1 to 86400"));
+        QCOMPARE(snapshot(), before);
+
+        // Hidden after its link was given out, and shown again.
+        const QString link = McpClient::data(get({"a1"}, "thumb")).value("files").toArray().at(0).toObject()
+                                 .value("uri").toString();
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'a1';"));
+        QCOMPARE(McpClient::errorCode(read(link)), -32002);
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 0 WHERE asset_id = 'a1';"));
+        QCOMPARE(contents(read(link), &bytes), link + " image/jpeg");
+        QCOMPARE(bytes, cached("thumbs/a1.jpg"));
+
+        // Over the limit of one read (a sparse file).
+        const qint64 size = 50 * 1024 * 1024 + 1;
+        QFile large(cacheDir + "/originals/a4.jpg");
+        QVERIFY(large.open(QIODevice::WriteOnly) && large.resize(size));
+        large.close();
+        QVERIFY(execSql(dbPath, "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES "
+                                "('o-a4','original','originals/a4.jpg');"));
+        const QJsonObject result = get({"a4"}, "original");
+        const QString noBus = "Chitra can't be asked for it: the session bus can't be reached";
+        QCOMPARE(result.value("content").toArray().size(), 1);
+        QCOMPARE(McpClient::data(result).value("files").toArray(), QJsonArray());
+        QCOMPARE(McpClient::data(result).value("too_large").toArray(),
+                 (QJsonArray{QJsonObject{{"id", "a4"}, {"size", "original"}, {"bytes", size},
+                                         {"name", "20220101-120000_IMG_4.JPG"}, {"no_link", noBus}}}));
+        const QJsonObject refused = read("chitra://asset/a4/original");
+        QCOMPARE(McpClient::errorCode(refused), -32602);
+        QVERIFY(refused.value("error").toObject().value("message").toString().contains(QString::number(size)));
+        QVERIFY(mcp.ask("ping").value("result").isObject());
+
+        mcp.server.closeWriteChannel();
+        QVERIFY(mcp.server.waitForFinished(30000));
+        QCOMPARE(mcp.server.exitCode(), 0);
+        QCOMPARE(mcp.server.readAllStandardOutput(), QByteArray());
+    }
+
+    // --max-read-mb (#504): for clients that accept less than 50 MiB in one message.
+    void mcpReadLimitCanBeLowered() {
+        QTemporaryDir home;
+        const QString dataDir = home.filePath("data/chitra"), cacheDir = home.filePath("cache/chitra");
+        QVERIFY(QDir().mkpath(dataDir) && QDir().mkpath(cacheDir + "/originals") && QDir().mkpath(home.filePath("run")));
+        QVERIFY(writeCliCatalog(dataDir));
+        const qint64 limit = 1024 * 1024;
+        const auto sparse = [&](const QString &name, qint64 size) {
+            QFile file(cacheDir + "/originals/" + name);
+            return file.open(QIODevice::WriteOnly) && file.resize(size);
+        };
+        QVERIFY(sparse("a1.heic", limit) && sparse("a4.jpg", limit + 1));
+        QVERIFY(execSql(dataDir + "/catalog.db",
+                        "INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path) VALUES "
+                        "('o-a1','original','originals/a1.heic'), ('o-a4','original','originals/a4.jpg');"));
+
+        McpClient mcp;
+        QVERIFY(mcp.start(home.path(), {"--max-read-mb", "1"}));
+        QVERIFY(!mcp.initialize().isEmpty());
+        const QJsonObject result = mcp.call("get", {{"ids", QJsonArray{"a1", "a4"}}, {"size", "original"}});
+        const QJsonArray files = McpClient::data(result).value("files").toArray();
+        QCOMPARE(files.size(), 1);
+        QCOMPARE(files.at(0).toObject().value("id").toString(), QString("a1"));
+        QCOMPARE(McpClient::data(result).value("too_large").toArray(),
+                 (QJsonArray{QJsonObject{{"id", "a4"}, {"size", "original"}, {"bytes", limit + 1},
+                                         {"name", "20220101-120000_IMG_4.JPG"},
+                                         // No app, and no session bus here to look for one (#500).
+                                         {"no_link", "Chitra can't be asked for it: the session bus can't be reached"}}}));
+        QStringList links;
+        for (const QJsonValue &block : result.value("content").toArray()) {
+            if (block.toObject().value("type").toString() == "resource_link")
+                links << block.toObject().value("uri").toString();
+        }
+        QCOMPARE(links, QStringList{files.at(0).toObject().value("uri").toString()});
+
+        const QJsonObject read = mcp.ask("resources/read", {{"uri", links.value(0)}});
+        const QString blob = read.value("result").toObject().value("contents").toArray().at(0).toObject()
+                                 .value("blob").toString();
+        QCOMPARE(QByteArray::fromBase64(blob.toLatin1()).size(), limit);
+        const QJsonObject refused = mcp.ask("resources/read", {{"uri", "chitra://asset/a4/original"}});
+        QCOMPARE(McpClient::errorCode(refused), -32602);
+        const QString message = refused.value("error").toObject().value("message").toString();
+        QVERIFY2(message.contains(QString::number(limit + 1)) && message.contains(QString::number(limit) + ' '),
+                 qPrintable(message));
+
+        QString aboutGet;
+        for (const QJsonValue &tool : mcp.ask("tools/list").value("result").toObject().value("tools").toArray()) {
+            if (tool.toObject().value("name").toString() == "get")
+                aboutGet = tool.toObject().value("description").toString();
+        }
+        QVERIFY2(aboutGet.contains("over 1 MiB") && !aboutGet.contains("50 MiB") && !aboutGet.contains("{max_read}"),
+                 qPrintable(aboutGet));
+        const QString aboutReads = mcp.ask("resources/templates/list").value("result").toObject()
+                                       .value("resourceTemplates").toArray().at(0).toObject()
+                                       .value("description").toString();
+        QVERIFY2(aboutReads.contains("up to 1 MiB") && !aboutReads.contains("{max_read}"), qPrintable(aboutReads));
+        mcp.server.closeWriteChannel();
+        QVERIFY(mcp.server.waitForFinished(30000));
+    }
+
+    // The flag wins over the variable; a bad variable is only reported, a bad flag refused.
+    void mcpReadLimitIsValidated() {
+        QTemporaryDir home;
+        QVERIFY(QDir().mkpath(home.filePath("run")));
+        QByteArray errors;
+        const auto limit = [&](const QStringList &args, const QString &variable = {}) {
+            McpClient mcp;
+            if (!mcp.start(home.path(), args, variable) || mcp.initialize().isEmpty())
+                return QString("no server");
+            const QString text = mcp.ask("resources/templates/list").value("result").toObject()
+                                     .value("resourceTemplates").toArray().at(0).toObject()
+                                     .value("description").toString();
+            mcp.server.closeWriteChannel();
+            if (!mcp.server.waitForFinished(30000))
+                return QString("still running");
+            errors = mcp.server.readAllStandardError();
+            return text.section("up to ", 1).chopped(1);
+        };
+        QCOMPARE(limit({}), QString("50 MiB"));
+        QCOMPARE(limit({}, "2"), QString("2 MiB"));
+        QCOMPARE(limit({"--max-read-mb", "1"}, "2"), QString("1 MiB"));
+        QCOMPARE(limit({"--max-read-mb", "7.5"}), QString("7.5 MiB"));
+        QCOMPARE(limit({"--max-read-mb", "7.4"}), QString("7.4 MiB"));
+        QCOMPARE(limit({"--max-read-mb", "1.999999"}), QString("1.999999 MiB")); // never rounded up
+        for (const char *bad : {"abc", "0", "51", "nan", "inf"}) {
+            QCOMPARE(limit({}, bad), QString("50 MiB"));
+            QVERIFY2(errors.contains("CHITRA_MCP_MAX_READ_MB") && errors.contains("from 1 to 50"), errors.constData());
+        }
+
+        const auto refused = [&](const QStringList &args, const char *named) {
+            McpClient mcp;
+            if (!mcp.start(home.path(), args))
+                return false;
+            mcp.server.closeWriteChannel();
+            return mcp.server.waitForFinished(30000) && mcp.server.exitStatus() == QProcess::NormalExit
+                && mcp.server.exitCode() == 2 && mcp.server.readAllStandardOutput().isEmpty()
+                && mcp.server.readAllStandardError().contains(named);
+        };
+        for (const char *bad : {"abc", "0", "0.5", "51", "nan", "inf", ""})
+            QVERIFY2(refused({"--max-read-mb", bad}, "--max-read-mb"), bad);
+        QVERIFY(refused({"--max-read-mb", "1", "--setup"}, "--max-read-mb"));
+        QVERIFY(refused({"--max-read-mb", "1", "--remove"}, "--max-read-mb"));
+    }
+
+    // The application menu's `mcp --setup` (#464): same registration, outcome in a notice.
+    void connectAgentsFromTheApp() {
+        QTemporaryDir dir;
+        const QString bin = dir.filePath("bin"), log = dir.filePath("log");
+        QVERIFY(QDir().mkpath(bin));
+        const QByteArray oldPath = qgetenv("PATH"), oldHome = qgetenv("HOME");
+        const auto restore = qScopeGuard([&] {
+            qputenv("PATH", oldPath);
+            qputenv("HOME", oldHome);
+        });
+        qputenv("PATH", bin.toUtf8()); // never the real agents
+        qputenv("HOME", dir.path().toUtf8());
+        chitra::Backend backend(backendOptions(dir));
+        QSignalSpy notices(&backend, &chitra::Backend::noticeChanged);
+        const auto connectAgents = [&] {
+            backend.clearNotice();
+            notices.clear();
+            backend.connectAgents();
+            backend.connectAgents(); // already running: nothing more
+            return QTest::qWaitFor([&] { return !notices.isEmpty(); }, 60000);
+        };
+        const auto calls = [&] {
+            const QStringList lines = QString::fromUtf8(fixtures::readFile(log)).split('\n', Qt::SkipEmptyParts);
+            QFile::remove(log);
+            return lines;
+        };
+        const QString add = " chitra -- " + QCoreApplication::applicationFilePath() + " mcp";
+
+        QVERIFY(connectAgents());
+        QCOMPARE(backend.errorMessage(), "No AI agent found. Install Claude Code or Codex, then try again.");
+        QCOMPARE(calls(), QStringList());
+
+        QVERIFY(fixtures::fakeAgent(dir.path(), "codex"));
+        QVERIFY(connectAgents());
+        QCOMPARE(backend.noticeMessage(), "Chitra is connected to Codex. Start a new agent session to use it.");
+        QCOMPARE(calls(), (QStringList{"codex mcp get chitra", "codex mcp add" + add}));
+
+        QVERIFY(fixtures::fakeAgent(dir.path(), "claude"));
+        QVERIFY(connectAgents());
+        QCOMPARE(backend.noticeMessage(),
+                 "Chitra is connected to Claude Code and Codex. Start a new agent session to use it.");
+        QCOMPARE(calls(), (QStringList{"claude mcp remove --scope user chitra", "claude mcp add --scope user" + add,
+                                       "codex mcp get chitra", "codex mcp add" + add}));
+
+        const auto breakAgent = [&](const QString &name) {
+            QFile file(bin + '/' + name);
+            return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write("#!/bin/sh\nexit 1\n") > 0;
+        };
+        QVERIFY(breakAgent("claude"));
+        QVERIFY(connectAgents());
+        QCOMPARE(backend.errorMessage(), "Couldn't connect Chitra to Claude Code.");
+        QVERIFY(breakAgent("codex"));
+        QVERIFY(connectAgents());
+        QCOMPARE(backend.errorMessage(), "Couldn't connect Chitra to Claude Code or Codex.");
+    }
+
+    void mcpSetupRegistersWithAgents() {
+        QTemporaryDir home;
+        const QString bin = home.filePath("bin"), log = home.filePath("log");
+        QVERIFY(QDir().mkpath(bin));
+        QString out, err;
+        const auto run = [&](const QStringList &args) {
+            QProcess process;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("HOME", home.path());
+            env.insert("PATH", bin); // never the real agents
+            process.setProcessEnvironment(env);
+            process.start(QCoreApplication::applicationDirPath() + "/chitra", QStringList{"mcp"} + args);
+            if (!process.waitForFinished(60000) || process.exitStatus() != QProcess::NormalExit)
+                return -1;
+            out = QString::fromUtf8(process.readAllStandardOutput());
+            err = QString::fromUtf8(process.readAllStandardError());
+            return process.exitCode();
+        };
+        const auto calls = [&] {
+            const QStringList lines = QString::fromUtf8(fixtures::readFile(log)).split('\n', Qt::SkipEmptyParts);
+            QFile::remove(log);
+            return lines;
+        };
+        QString binary = QFileInfo(QCoreApplication::applicationDirPath() + "/chitra").canonicalFilePath();
+
+        // Neither installed: the commands to type, and nothing to run.
+        QCOMPARE(run({"--setup"}), 1);
+        QVERIFY2(out.contains("claude mcp add --scope user chitra -- ") && out.contains("codex mcp add chitra -- ")
+                     && out.contains("[mcp_servers.chitra]") && out.contains(binary), qPrintable(out + err));
+        QVERIFY(err.contains("claude or codex"));
+
+        QVERIFY(fixtures::fakeAgent(home.path(), "claude") && fixtures::fakeAgent(home.path(), "codex"));
+        QCOMPARE(run({"--setup", "--print"}), 0);
+        QVERIFY(out.contains("{\"mcpServers\":{\"chitra\":{\"command\":\"" + binary + "\",\"args\":[\"mcp\"]}}}"));
+        QCOMPARE(calls(), QStringList());
+
+        const QString add = " chitra -- " + binary + " mcp";
+        QCOMPARE(run({"--setup"}), 0);
+        QCOMPARE(calls(), (QStringList{"claude mcp remove --scope user chitra", "claude mcp add --scope user" + add,
+                                       "codex mcp get chitra", "codex mcp add" + add}));
+        QVERIFY2(out.count("added") == 2, qPrintable(out + err));
+        // Again: replaced, not duplicated or refused.
+        QCOMPARE(run({"--setup", "all"}), 0);
+        QCOMPARE(calls().size(), 4);
+        QVERIFY2(out.count("replaced") == 2, qPrintable(out + err));
+
+        // A `chitra` on PATH that links to this binary outlives an update: register that.
+        QVERIFY(QFile::link(binary, bin + "/chitra"));
+        QCOMPARE(run({"--setup", "codex"}), 0);
+        QCOMPARE(calls().last(), "codex mcp add chitra -- " + bin + "/chitra mcp");
+
+        QCOMPARE(run({"--remove"}), 0);
+        QCOMPARE(calls(), (QStringList{"claude mcp remove --scope user chitra", "codex mcp remove chitra"}));
+        QVERIFY(QFile::remove(bin + "/claude"));
+        QCOMPARE(run({"--setup", "claude"}), 1);
+        QVERIFY(out.contains("claude mcp add"));
+        QCOMPARE(calls(), QStringList());
+
+        for (const QStringList &usage : {QStringList{"--setup", "gemini"}, QStringList{"--setup", "--remove"},
+                                         QStringList{"claude"}, QStringList{"--print"}, QStringList{"--bogus"}})
+            QCOMPARE(run(usage), 2);
+    }
+
+    // Nothing here has a running app: the service name follows XDG_DATA_HOME.
+    void cliExportCopiesCachedFiles() {
+        QTemporaryDir home;
+        const QString dataDir = home.filePath("data/chitra"), cacheDir = home.filePath("cache/chitra");
+        const QString dbPath = dataDir + "/catalog.db";
+        const QString to = home.filePath("out/new");
+        QVERIFY(QDir().mkpath(dataDir));
+        QVERIFY(writeCliCatalog(dataDir));
+        const auto write = [](const QString &path, const QByteArray &bytes) {
+            QDir().mkpath(QFileInfo(path).absolutePath());
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+        };
+        const auto read = [](const QString &path) {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("(unreadable)");
+        };
+        QVERIFY(write(home.filePath("cache/outside.jpg"), "outside the cache"));
+        for (const char *name : {"thumbs/a1.jpg", "originals/a1.heic", "display/a2.jpg", "originals/a2.mov", "previews/a3.png",
+                                 "thumbs/a4.jpg", "thumbs/east.jpg", "thumbs/west.jpg", "thumbs/s1.jpg",
+                                 "thumbs/hidden.jpg", "thumbs/deleted.jpg"})
+            QVERIFY(write(cacheDir + QLatin1Char('/') + QLatin1String(name), QByteArray("bytes of ") + name));
+        QVERIFY(QDir().mkpath(cacheDir + "/display"));
+        QVERIFY(QFile::link(home.filePath("cache/outside.jpg"), cacheDir + "/display/a4.jpg"));
+        QVERIFY(execSql(dbPath,
+            "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES "
+            "('o-a1','original','originals/a1.heic'), ('icloud|a2','display','display/a2.jpg'), "
+            "('o-a2','original','originals/a2.mov'), ('t-a3','preview','previews/a3.png'), "
+            "('t-a4','thumb','thumbs/a4.jpg'), ('icloud|a4','display','display/a4.jpg'), "
+            "('t-east','thumb','thumbs/east.jpg'), ('t-west','thumb','thumbs/west.jpg'), "
+            "('t-s1','thumb','thumbs/s1.jpg'), ('t-hidden','thumb','thumbs/hidden.jpg'), "
+            "('t-deleted','thumb','thumbs/deleted.jpg');"
+            // Names that try to leave the folder; and two photos of one name and time.
+            "UPDATE masters SET filename = '../../../escape.jpg' WHERE master_id = 'm-a4';"
+            "UPDATE masters SET filename = '/etc/absolute.jpg' WHERE master_id = 'm-s1';"
+            "UPDATE masters SET filename = 'SAME.JPG' WHERE master_id IN ('m-east', 'm-west');"
+            "UPDATE assets SET capture_epoch_ms = 0 WHERE asset_id IN ('east', 'west');"));
+        const auto snapshot = [&] { return read(dbPath) + QFileInfo(dbPath).lastModified().toString(Qt::ISODateWithMs).toUtf8(); };
+        const QByteArray before = snapshot();
+
+        QByteArray out, err;
+        const auto run = [&](const QStringList &args, const QByteArray &input = {}) {
+            // (offscreen and without a bus, so that `show` can't reach the desktop whatever it does)
+            QProcess process;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("HOME", home.path());
+            env.insert("XDG_DATA_HOME", home.filePath("data"));
+            env.insert("XDG_CACHE_HOME", home.filePath("cache"));
+            env.insert("XDG_CONFIG_HOME", home.filePath("config"));
+            for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY"})
+                env.remove(QLatin1String(name));
+            env.insert("QT_QPA_PLATFORM", "offscreen");
+            env.insert("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + home.filePath("no-bus"));
+            process.setProcessEnvironment(env);
+            process.start(QCoreApplication::applicationDirPath() + "/chitra", args);
+            process.write(input);
+            process.closeWriteChannel();
+            if (!process.waitForFinished(60000) || process.exitStatus() != QProcess::NormalExit)
+                return -1;
+            out = process.readAllStandardOutput();
+            err = process.readAllStandardError();
+            return process.exitCode();
+        };
+        const auto json = [&] { return QJsonDocument::fromJson(out).object(); };
+        // "id size file" per exported photo, with each file checked against its cached one.
+        const auto exported = [&] {
+            QStringList lines;
+            for (const QJsonValue &value : json().value("exported").toArray()) {
+                const QJsonObject o = value.toObject();
+                const QFileInfo file(o.value("file").toString());
+                if (file.absolutePath() != to || file.size() != o.value("bytes").toInteger())
+                    lines << "wrong: " + file.filePath();
+                lines << QStringList{o.value("id").toString(), o.value("size").toString(), file.fileName()}.join(' ');
+            }
+            return lines;
+        };
+
+        // By default the best still up to medium: never the original, nor a link out of the cache.
+        QCOMPARE(run({"export", "a1", "a2", "a3", "a4", "s1", "--to", to, "--json"}), 0);
+        QCOMPARE(json().value("to").toString(), to);
+        QCOMPARE(exported(), (QStringList{"a1 thumb 20240310-050000_IMG[31m.jpg", "a2 medium 20240501-130000_IMG_2.jpg",
+                                          "a3 preview 20230701-140000_IMG_3.PNG", "a4 thumb 20220101-120000_escape.jpg",
+                                          "s1 thumb 20240601-120000_absolute.jpg"}));
+        QCOMPARE(read(to + "/20240310-050000_IMG[31m.jpg"), QByteArray("bytes of thumbs/a1.jpg"));
+        QCOMPARE(read(to + "/20240501-130000_IMG_2.jpg"), QByteArray("bytes of display/a2.jpg"));
+        QCOMPARE(read(to + "/20230701-140000_IMG_3.PNG"), QByteArray("bytes of previews/a3.png"));
+        QCOMPARE(read(to + "/20220101-120000_escape.jpg"), QByteArray("bytes of thumbs/a4.jpg"));
+        QCOMPARE(QDir(home.path()).entryList({"*escape*"}, QDir::Files), QStringList());
+
+        // Ids from a pipe; the original keeps its own type. What isn't cached is missing.
+        QCOMPARE(run({"export", "-", "--to", to, "--size", "original", "--json"}, "a1\n\n a2 \na1\na3\n"), 3);
+        QCOMPARE(exported(), (QStringList{"a1 original 20240310-050000_IMG[31m.HEIC", "a2 original 20240501-130000_IMG_2.MOV"}));
+        QCOMPARE(read(to + "/20240501-130000_IMG_2.MOV"), QByteArray("bytes of originals/a2.mov"));
+        QCOMPARE(json().value("missing").toArray().size(), 1);
+        QCOMPARE(json().value("missing").toArray().at(0).toObject().value("id").toString(), QString("a3"));
+        QVERIFY2(err.contains("session bus"), err.constData());
+        // The link leaving the cache counts as not cached.
+        QCOMPARE(run({"export", "a4", "--to", to, "--size", "medium", "--json"}), 3);
+        QCOMPARE(exported(), QStringList());
+        QCOMPARE(json().value("missing").toArray().size(), 1);
+
+        // Hidden, deleted and unknown photos can't be told apart, and are never exported.
+        QCOMPARE(run({"export", "hidden", "deleted", "nope", "u1", "--to", to, "--json"}), 3);
+        QCOMPARE(exported(), QStringList());
+        QCOMPARE(json().value("not_found").toArray(), (QJsonArray{"hidden", "deleted", "nope", "u1"}));
+        QCOMPARE(json().value("missing").toArray(), QJsonArray());
+
+        // One name for two photos, then for files already there: nothing is overwritten...
+        QCOMPARE(run({"export", "east", "west", "--to", to, "--json"}), 0);
+        QCOMPARE(exported(), (QStringList{"east thumb undated_SAME.JPG", "west thumb undated_SAME_2.JPG"}));
+        QVERIFY(write(to + "/undated_SAME.JPG", "the user's"));
+        QCOMPARE(run({"export", "west", "--to", to, "--json"}), 0);
+        QCOMPARE(exported(), QStringList{"west thumb undated_SAME_3.JPG"});
+        QCOMPARE(read(to + "/undated_SAME.JPG"), QByteArray("the user's"));
+        // ... without --force, which still keeps the two photos apart and doesn't write through a link.
+        QVERIFY(write(home.filePath("target.jpg"), "linked"));
+        QVERIFY(QFile::remove(to + "/undated_SAME_2.JPG") && QFile::link(home.filePath("target.jpg"), to + "/undated_SAME_2.JPG"));
+        QCOMPARE(run({"export", "east", "west", "--to", to, "--force", "--json"}), 0);
+        QCOMPARE(exported(), (QStringList{"east thumb undated_SAME.JPG", "west thumb undated_SAME_2.JPG"}));
+        QCOMPARE(read(to + "/undated_SAME.JPG"), QByteArray("bytes of thumbs/east.jpg"));
+        QCOMPARE(read(to + "/undated_SAME_2.JPG"), QByteArray("bytes of thumbs/west.jpg"));
+        QCOMPARE(read(home.filePath("target.jpg")), QByteArray("linked"));
+
+        // Plain output, and mistakes.
+        QCOMPARE(run({"export", "a2", "hidden", "--to", to, "--force"}), 3);
+        QVERIFY2(out == "a2  medium  " + to.toUtf8() + "/20240501-130000_IMG_2.jpg\n", out.constData());
+        QVERIFY2(err.contains("no photo with id hidden"), err.constData());
+        QCOMPARE(run({"export", "a2", "--to", to + "/undated_SAME.JPG/sub"}), 1);
+        for (const QStringList &usage : {QStringList{"export", "a1"}, QStringList{"export", "--to", to},
+                                         QStringList{"export", "a1", "--to", to, "--size", "huge"},
+                                         QStringList{"export", "a1", "--to", to, "--timeout", "0"}, QStringList{"show"},
+                                         QStringList{"show", "a1", "a2"}}) {
+            QCOMPARE(run(usage), 2);
+            QVERIFY2(out.isEmpty() && !err.isEmpty(), qPrintable(usage.join(' ')));
+        }
+        QCOMPARE(run({"show", "hidden"}), 1);
+        QVERIFY2(err.contains("no photo with id hidden"), err.constData());
+
+        // Nothing to write leaves no folder behind, and doesn't remove one that was there.
+        QCOMPARE(run({"export", "nope", "--to", home.filePath("fresh/deeper"), "--json"}), 3);
+        QCOMPARE(json().value("not_found").toArray(), QJsonArray{"nope"});
+        QVERIFY(!QFileInfo::exists(home.filePath("fresh")));
+        QVERIFY(QDir().mkpath(home.filePath("kept")));
+        QCOMPARE(run({"export", "nope", "--to", home.filePath("kept")}), 3);
+        QVERIFY(QFileInfo::exists(home.filePath("kept")));
+
+        QCOMPARE(snapshot(), before);
+        QCOMPARE(QFileInfo(dbPath + "-wal").size(), 0);
+
+        // A HEIC that iCloud served as the display JPEG is named for what it is, and a "%1" in
+        // a filename is only text.
+        QVERIFY(write(cacheDir + "/display/a2.jpg", QByteArray("\0\0\0\x18" "ftypheic\0\0\0\0", 16)));
+        QVERIFY(execSql(dbPath, "UPDATE masters SET filename = 'IMG%1%3.jpg' WHERE master_id IN ('m-east', 'm-west');"));
+        QCOMPARE(run({"export", "a2", "east", "west", "--to", to, "--json"}), 0);
+        QCOMPARE(exported(), (QStringList{"a2 medium 20240501-130000_IMG_2.heic", "east thumb undated_IMG%1%3.jpg",
+                                          "west thumb undated_IMG%1%3_2.jpg"}));
+
+        // A copy that fails (the cached "file" is a folder) leaves the link it would replace.
+        const QString link = to + "/20240501-130000_IMG_2.jpg";
+        QVERIFY(QFile::remove(cacheDir + "/display/a2.jpg") && QDir().mkpath(cacheDir + "/display/a2.jpg"));
+        QVERIFY(QFile::remove(link) && QFile::link(home.filePath("target.jpg"), link));
+        QCOMPARE(run({"export", "a2", "--to", to, "--size", "medium", "--force", "--json"}), 3);
+        QCOMPARE(QFileInfo(link).symLinkTarget(), home.filePath("target.jpg"));
+        QCOMPARE(read(home.filePath("target.jpg")), QByteArray("linked"));
+        QCOMPARE(QDir(to).entryList({".chitra*"}, QDir::Files | QDir::Hidden), QStringList());
+
+        // Another version that sync cached where iCloud lists no original isn't passed off as one,
+        // and a photo whose deletion waits for the user's review doesn't leave the app.
+        QVERIFY(execSql(dbPath, "UPDATE masters SET original_checksum = '' WHERE master_id = 'm-a1';"
+                                "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('icloud|a1', 'original', 'originals/a1.heic');"
+                                "INSERT INTO pending_deletions (source_id, asset_id, held) VALUES ('icloud', 'a4', 1);"));
+        QCOMPARE(run({"export", "a1", "a4", "--to", to, "--size", "original", "--json"}), 3);
+        QCOMPARE(exported(), QStringList());
+        QVERIFY2(out.contains("lists no original"), out.constData());
+        QCOMPARE(json().value("not_found").toArray(), QJsonArray{"a4"});
+        // ...and `info` doesn't call it the original either.
+        QCOMPARE(run({"info", "a1", "--json"}), 0);
+        const QJsonObject files = json().value("assets").toArray().first().toObject().value("files").toObject();
+        QVERIFY(files.contains("original") && files.value("original").isNull());
+        QVERIFY(files.value("thumb").isString());
+    }
+
+    // Any program can send these over the bus, without the checks `chitra show` and `export` make.
+    void externalRequestsCantReachHiddenPhotos() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(writeCliCatalog(dir.filePath("data")));
+        QVERIFY(execSql(dir.filePath("data/catalog.db"),
+                        "INSERT INTO pending_deletions (source_id, asset_id, held) VALUES ('icloud', 'a3', 1);"));
+        FakeFilePicker picker;
+        chitra::Backend backend(backendOptions(dir), &picker);
+        chitra::SingleInstance instance; // not on the bus
+        backend.serve(&instance);
+        QStringList answers;
+        const auto answer = [&](const QString &error) { answers << error; };
+        for (const char *key : {"icloud|hidden", "icloud|deleted", "icloud|a3", "icloud|nope", "upload|u1", "icloud_shared|a1"}) {
+            const QString text = QLatin1String(key);
+            instance.handleOpen({chitra::showUri(text)}, {});
+            QVERIFY2(!backend.viewerOpen(), key);
+            answers.clear();
+            emit instance.downloadRequested(text.section('|', 0, 0), text.section('|', 1), "original", ":1.9", answer);
+            QCOMPARE(answers, QStringList{text.startsWith("upload") ? "not something Chitra can download" : "no such photo"});
+        }
+        // The same requests for photos the user can see: shown, and refused only for being offline.
+        for (const char *key : {"icloud|a1", "icloud_shared|s1"}) {
+            const QString text = QLatin1String(key);
+            instance.handleOpen({chitra::showUri(text)}, {});
+            QCOMPARE(backend.viewerAsset().value("compositeKey").toString(), text);
+            answers.clear();
+            emit instance.downloadRequested(text.section('|', 0, 0), text.section('|', 1), "original", ":1.9", answer);
+            QCOMPARE(answers, QStringList{"Chitra is offline or signed out of iCloud"});
+        }
+        // The app's own views still open them.
+        backend.closeViewer();
+        backend.openViewerForKeys({"icloud|deleted"});
+        QVERIFY(backend.viewerOpen());
+    }
+
+    // `chitra export` waits for a thumbnail the grid also asked for: leaving the grid cancels
+    // the grid's downloads, but not that one.
+    void cliDownloadOutlivesTheGridsRequest() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")) && QDir().mkpath(dir.filePath("cache")));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            for (const char *id : {"one", "two"}) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = id;
+                a.filename = "IMG.JPG";
+                a.captureEpochMs = 1760000000000LL - assets.size();
+                a.localDay = 20251009;
+                assets.push_back(a);
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+        }
+        const QString log = dir.filePath("commands.log"), fakeSync = dir.filePath("fake-sync");
+        {
+            QFile file(fakeSync);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("#!/usr/bin/env python3\n"
+                       "import json, sys\n"
+                       "for line in sys.stdin:\n"
+                       "    msg = json.loads(line)\n"
+                       "    cmd = msg.get('cmd')\n"
+                       "    if cmd in ('fetch_assets', 'cancel_fetches'):\n"
+                       "        with open('" + log.toUtf8() + "', 'a') as f:\n"
+                       "            f.write(' '.join([cmd, msg['tier']] + sorted(msg['asset_ids']) + [p for p in [msg.get('priority')] if p == 'export']) + '\\n')\n"
+                       "    if cmd == 'hello':\n"
+                       "        print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True}), flush=True)\n"
+                       "    elif cmd == 'auth_resume':\n"
+                       "        print(json.dumps({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'a@example.com', 'hint': ''}), flush=True)\n"
+                       "    elif cmd == 'shutdown':\n"
+                       "        break\n");
+            QVERIFY(file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        }
+        const auto logged = [&] {
+            QFile file(log);
+            return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).split('\n') : QStringList();
+        };
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        chitra::SingleInstance instance; // not on the bus
+        backend.serve(&instance);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        QTRY_COMPARE(backend.totalCount(), 2);
+
+        backend.prioritizeViewport(0, backend.rowModel()->rowCount() - 1);
+        QTRY_VERIFY2(logged().contains("fetch_assets thumb one two"), qPrintable(logged().join(", ")));
+        QStringList answers;
+        emit instance.downloadRequested("icloud", "one", "thumb", ":1.9", [&](const QString &error) { answers << error; });
+        emit instance.downloadRequested("icloud", "one", "preview", ":1.9", [&](const QString &error) { answers << error; });
+        QCOMPARE(answers, QStringList{"not something Chitra can download"});
+        backend.openViewer(0);
+        QTRY_VERIFY2(logged().contains("cancel_fetches thumb two"), qPrintable(logged().join(", ")));
+        QVERIFY2(!logged().contains("cancel_fetches thumb one two"), qPrintable(logged().join(", ")));
+        QVERIFY2(logged().contains("fetch_assets thumb one export"), qPrintable(logged().join(", ")));
+
+        // Once the export is gone (stopped, or timed out), it holds nothing back.
+        backend.closeViewer();
+        backend.prioritizeViewport(0, backend.rowModel()->rowCount() - 1);
+        QTRY_COMPARE(logged().count("fetch_assets thumb one two"), 2);
+        emit instance.callerGone(":1.8");
+        emit instance.callerGone(":1.9");
+        backend.openViewer(0);
+        QTRY_VERIFY2(logged().contains("cancel_fetches thumb one two"), qPrintable(logged().join(", ")));
+        QCOMPARE(answers.size(), 1);
+    }
+
+    void cliFindsSyncExecutable() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("build"));
+        QVERIFY(QDir(dir.path()).mkpath("sync/.venv/bin"));
+        const QString fakeSync = dir.path() + "/sync/.venv/bin/chitra-sync";
+        QVERIFY(write(fakeSync, "#!/bin/sh\nexit 0\n"));
+        QVERIFY(QFile::setPermissions(fakeSync, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+        qunsetenv("CHITRA_SYNC_BIN");
+        QCOMPARE(cli::findSyncExecutable(dir.path() + "/build"), fakeSync);
+
+        const QString overrideBin = dir.path() + "/custom-sync";
+        QVERIFY(write(overrideBin, "#!/bin/sh\nexit 0\n"));
+        QVERIFY(QFile::setPermissions(overrideBin, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        qputenv("CHITRA_SYNC_BIN", overrideBin.toUtf8());
+        QCOMPARE(cli::findSyncExecutable(dir.path() + "/build"), overrideBin);
+        qunsetenv("CHITRA_SYNC_BIN");
+    }
+};
+
+CHITRA_TEST_CLASS(CliTests)
+
+#include "chitra_tests_cli.moc"

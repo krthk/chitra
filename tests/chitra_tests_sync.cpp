@@ -1,0 +1,2337 @@
+// Core tests: sync. Run with `chitra_tests SyncTests [testFunction...]`.
+#include "chitra_test_support.h"
+
+class SyncTests : public ChitraTestBase {
+    Q_OBJECT
+
+private slots:
+    // v15 contract with a mocked sidecar: what `asset_link` sends and what its answer becomes,
+    // and nothing is sent to a sidecar that doesn't say it has the command.
+    void assetLinksFollowTheProtocol() {
+        for (const bool offered : {true, false}) {
+            QTemporaryDir dir;
+            const QString fakeSync = dir.filePath("fake-sync");
+            QVERIFY(write(fakeSync, QByteArray(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "def emit(**obj):\n"
+                "    print(json.dumps(obj), flush=True)\n"
+                "for line in sys.stdin:\n"
+                "    msg = json.loads(line)\n"
+                "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
+                "        f.write(line)\n"
+                "    if msg['cmd'] == 'hello':\n"
+                "        emit(event='hello', id=msg['id'], ok=True") + (offered ? ", asset_links=True" : "") + QByteArray(")\n"
+                "        emit(event='auth_state', state='authenticated')\n"
+                "    elif msg['cmd'] == 'asset_link':\n"
+                "        answer = dict(event='asset_link', source_id='icloud', asset_id=msg['asset_id'], request_id=msg['request_id'])\n"
+                "        if msg['asset_id'] == 'bad':\n"
+                "            emit(error='record gone', **answer)\n"
+                "        else:\n"
+                "            emit(url='https://links.example/v?e=1', size=6000000000, expires=1798062180, **answer)\n"
+                "    elif msg['cmd'] == 'shutdown':\n"
+                "        break\n")));
+            QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+            chitra::CatalogDb db(dir.filePath("catalog.db"));
+            QVERIFY(db.open());
+            chitra::CacheManager cache(&db, dir.filePath("cache"), 1 << 20);
+            chitra::ICloudSource source(&db, &cache, dir.filePath("session"), fakeSync);
+            QSignalSpy links(&source, &chitra::ICloudSource::assetLink);
+            source.start(false);
+            QTRY_COMPARE(source.authState(), QString("authenticated")); // sent after hello
+            const int request = source.requestLink("vid");
+            QCOMPARE(request != 0, offered);
+            if (offered) {
+                const int second = source.requestLink("bad");
+                QVERIFY(second != request);
+                QTRY_COMPARE(links.size(), 2);
+                QCOMPARE(links.at(0).at(0).toInt(), request);
+                QCOMPARE(links.at(0).at(1).toJsonObject(),
+                         (QJsonObject{{"url", "https://links.example/v?e=1"}, {"size", 6000000000LL}, {"expires", 1798062180}}));
+                QCOMPARE(links.at(1).at(0).toInt(), second);
+                QCOMPARE(links.at(1).at(1).toJsonObject(), (QJsonObject{{"error", "record gone"}}));
+            }
+            source.stop();
+            QList<QJsonObject> sent;
+            for (const QByteArray &line : readFile(fakeSync + ".commands").split('\n')) {
+                const QJsonObject command = QJsonDocument::fromJson(line).object();
+                if (command.value("cmd") == "asset_link")
+                    sent << command;
+            }
+            QCOMPARE(sent.size(), offered ? 2 : 0);
+            if (offered)
+                QCOMPARE(sent.at(0), (QJsonObject{{"cmd", "asset_link"}, {"id", request}, {"request_id", request}, {"asset_id", "vid"}}));
+        }
+    }
+
+    // F0.6 contract with a mocked sidecar: the UI says hello in Sync Protocol v2 with its
+    // icloud.writes switch, and its write capabilities come only from the sidecar's
+    // capabilities events: explicit true flags only, and all off on sign-out, after the
+    // sidecar dies, and with a v1 sidecar that never sends them.
+    void syncProtocolV2CapabilitiesComeFromTheSidecar() {
+        const auto capsOf = [](const chitra::Backend &b) {
+            QStringList on;
+            if (b.canFavorite()) on << "favorite";
+            if (b.canHide()) on << "hide";
+            if (b.canDelete()) on << "delete";
+            if (b.canUpload()) on << "upload";
+            if (b.canAlbums()) on << "albums";
+            return on;
+        };
+        const auto readCommands = [](const QString &path) {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : readFile(path).split('\n')) {
+                if (!line.trimmed().isEmpty())
+                    out << QJsonDocument::fromJson(line).object();
+            }
+            return out;
+        };
+
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        const QString fakeSync = dir.filePath("fake-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "KEYS = ['canFavorite', 'canHide', 'canDelete', 'canUpload', 'canAlbums']\n"
+            "log_path = sys.argv[0] + '.commands'\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "resumes = 0\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    with open(log_path, 'a') as f:\n"
+            "        f.write(json.dumps(msg) + '\\n')\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'protocol': 2, 'ok': True})\n"
+            "        emit(dict({'event': 'capabilities'}, **{k: False for k in KEYS}))\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        resumes += 1\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "        # Malformed flags stay off, missing ones too, and unknown keys are ignored.\n"
+            "        emit({'event': 'capabilities', 'canFavorite': True, 'canDelete': True,\n"
+            "              'canHide': 'yes', 'canUpload': 1, 'canTeleport': True})\n"
+            "        if resumes == 2:\n"
+            "            sys.exit(3)\n"
+            "    elif cmd == 'sign_out':\n"
+            "        emit({'event': 'auth_state', 'state': 'needs_login', 'apple_id': '', 'hint': ''})\n"
+            "        emit(dict({'event': 'capabilities'}, **{k: False for k in KEYS}))\n"
+            "    elif cmd == 'shutdown':\n"
+            "        emit({'event': 'shutdown', 'ok': True})\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        FakeFilePicker picker;
+        {
+            chitra::Backend backend(opts, &picker);
+            QSignalSpy changed(&backend, &chitra::Backend::capabilitiesChanged);
+            QCOMPARE(capsOf(backend), QStringList());
+
+            QTRY_COMPARE(capsOf(backend), QStringList({"favorite", "delete"}));
+            QCOMPARE(backend.authState(), QString("authenticated"));
+            QVERIFY(changed.count() >= 1);
+
+            // The handshake names the current version and carries the switch.
+            const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
+            QVERIFY(!sent.isEmpty());
+            QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
+            QCOMPARE(sent.first().value("protocol").toInt(), 15);
+            QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
+
+            backend.signOut();
+            QTRY_COMPARE(backend.authState(), QString("needs_login"));
+            QTRY_COMPARE(capsOf(backend), QStringList());
+
+            // Signed in again, then the sidecar dies while writes are on: the UI can't
+            // offer a write nobody can perform.
+            backend.retryAuth();
+            QTRY_COMPARE(backend.authState(), QString("offline"));
+            QCOMPARE(capsOf(backend), QStringList());
+        }
+
+        // With the switch off the hello says so.
+        QVERIFY(QFile::remove(fakeSync + ".commands"));
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = false\n"));
+        {
+            chitra::Backend backend(opts, &picker);
+            QTRY_COMPARE(backend.authState(), QString("authenticated"));
+            const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
+            QVERIFY(!sent.isEmpty());
+            QCOMPARE(sent.first().value("protocol").toInt(), 15);
+            QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
+        }
+
+        // A v1 sidecar answers hello without a version and never sends capabilities.
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if msg.get('cmd') == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'protocol': 1, 'ok': True})\n"
+            "    elif msg.get('cmd') == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif msg.get('cmd') == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        {
+            chitra::Backend backend(opts, &picker);
+            QTRY_COMPARE(backend.authState(), QString("authenticated"));
+            QTest::qWait(100);
+            QCOMPARE(capsOf(backend), QStringList());
+        }
+    }
+
+    // The session is on disk, so a sidecar that stopped has to start again to delete it.
+    void signOutReachesAStoppedSidecar_data() {
+        QTest::addColumn<bool>("removeLibrary");
+        QTest::addColumn<QString>("state");
+        QTest::newRow("keep") << false << "needs_login";
+        QTest::newRow("remove") << true << "clearing_library";
+    }
+
+    void signOutReachesAStoppedSidecar() {
+        QFETCH(bool, removeLibrary);
+        QFETCH(QString, state);
+        QTemporaryDir dir;
+        const QString fakeSync = dir.filePath("stopped-sync.py");
+        QVERIFY(write(fakeSync, "#!/usr/bin/env python3\n"
+                                "import sys\n"
+                                "for line in sys.stdin:\n"
+                                "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
+                                "        f.write(line)\n"));
+        const auto sentCommands = [&] {
+            QList<QJsonObject> sent;
+            for (const QByteArray &line : readFile(fakeSync + ".commands").split('\n')) {
+                if (!line.trimmed().isEmpty())
+                    sent << QJsonDocument::fromJson(line).object();
+            }
+            return sent;
+        };
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        backend.signOut(removeLibrary);
+        QCOMPARE(backend.authState(), state);
+        QTRY_COMPARE(sentCommands().size(), 2);
+        const QList<QJsonObject> sent = sentCommands();
+        QCOMPARE(sent.at(0).value("cmd").toString(), QString("hello"));
+        QCOMPARE(sent.at(1).value("cmd").toString(), QString("sign_out"));
+        QCOMPARE(sent.at(1).value("remove_library").toBool(), removeLibrary);
+    }
+
+    // Without chitra-sync nothing is deleted, so nothing may say that it was.
+    void signOutWithoutASidecarClaimsNothing_data() {
+        QTest::addColumn<bool>("removeLibrary");
+        QTest::newRow("keep") << false;
+        QTest::newRow("remove") << true;
+    }
+
+    void signOutWithoutASidecarClaimsNothing() {
+        QFETCH(bool, removeLibrary);
+        QTemporaryDir dir;
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.syncExecutable.clear();
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            chitra::SourceInfo src;
+            src.sourceId = "icloud";
+            src.kind = "icloud";
+            QVERIFY(db.upsertSource(src));
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = "photo";
+            a.captureEpochMs = 1700000000000LL;
+            a.localDay = 20231114;
+            QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
+        }
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.wholeLibraryCount(), 1);
+        backend.signOut(removeLibrary);
+        QCOMPARE(backend.authState(), QString("sidecar_missing"));
+        QVERIFY2(backend.errorMessage().contains("chitra-sync"), qPrintable(backend.errorMessage()));
+        QCOMPARE(backend.noticeMessage(), QString());
+    }
+
+    // #410: Sign Out and Remove empties the folders in the sidecar, while a copied video or a
+    // pasted image may still be on its way into one. Those delete themselves.
+    // Keeping the library deletes nothing.
+    void removingTheLibraryTakesWhatIsStillBeingSaved_data() {
+        QTest::addColumn<bool>("removeLibrary");
+        QTest::addColumn<bool>("copyAfterwards");
+        QTest::newRow("remove") << true << false;
+        QTest::newRow("remove, copied before it began") << true << true;
+        QTest::newRow("keep") << false << false;
+    }
+
+    void removingTheLibraryTakesWhatIsStillBeingSaved() {
+        QFETCH(bool, removeLibrary);
+        QFETCH(bool, copyAfterwards);
+        QTemporaryDir dir;
+        chitra::Backend::Options opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(QDir().mkpath(dir.filePath("cache/video")));
+        QVERIFY(write(dir.filePath("cache/video/clip.mov"), "video"));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            chitra::SourceInfo src;
+            src.sourceId = "icloud";
+            src.kind = "icloud";
+            src.label = "iCloud Photos";
+            QVERIFY(db.upsertSource(src));
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = "clip";
+            a.filename = "IMG_0001.MOV";
+            a.captureEpochMs = 1700000000000LL;
+            a.localDay = 20231114;
+            a.flags = chitra::FlagVideo;
+            QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
+            QVERIFY(db.recordCacheEntry("icloud|clip", chitra::CacheTier::Video, "video/clip.mov", 5, 1));
+        }
+        const QString fakeSync = dir.filePath("fake-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys, time\n"
+            "def emit(**event): print(json.dumps(event), flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    cmd = json.loads(line).get('cmd')\n"
+            "    if cmd == 'auth_resume':\n"
+            "        emit(event='auth_state', state='authenticated')\n"
+            "        emit(event='capabilities', canUpload=True)\n"
+            "    elif cmd == 'sign_out':\n"
+            "        time.sleep(0.3)\n" // what was being saved is done first
+            "        emit(event='capabilities')\n"
+            "        if json.loads(line).get('remove_library'): emit(event='library_cleared')\n"
+            "        emit(event='auth_state', state='needs_login')\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        QThreadPool *pool = nullptr;
+        opts.onIoPool = [&](QThreadPool *p) { pool = p; };
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_VERIFY(backend.canUpload());
+        QTRY_COMPARE(backend.totalCount(), 1);
+        const auto filesIn = [&](const QString &folder) {
+            QStringList out;
+            for (QDirIterator it(dir.filePath(folder), QDir::Files, QDirIterator::Subdirectories); it.hasNext();)
+                out << it.next();
+            return out;
+        };
+
+        // Without a sign-out, the copy stays.
+        backend.copyAssetToClipboard(0);
+        QTRY_COMPARE(backend.noticeMessage(), QString("Copied video to clipboard"));
+        QCOMPARE(filesIn("cache/clipboard").size(), 1);
+        QVERIFY(QDir(dir.filePath("cache/clipboard")).removeRecursively());
+
+        QVERIFY(pool->waitForDone(10000));
+        QSemaphore started, release;
+        const auto unpark = qScopeGuard([&] {
+            release.release(64);
+            pool->waitForDone(10000); // they use the semaphores
+        });
+        const int workers = pool->maxThreadCount();
+        for (int i = 0; i < workers; ++i)
+            pool->start([&] { started.release(); release.tryAcquire(1, 20000); });
+        QVERIFY(started.tryAcquire(workers, 10000));
+        auto *clip = new QMimeData;
+        clip->setData("image/png", "png");
+        QGuiApplication::clipboard()->setMimeData(clip);
+        backend.uploads()->paste();
+        QCOMPARE(backend.uploads()->pastedCount(), 1); // the dialog warns about it already
+        if (!copyAfterwards)
+            backend.copyAssetToClipboard(0);
+        backend.signOut(removeLibrary);
+        if (copyAfterwards)
+            backend.copyAssetToClipboard(0);
+        else if (removeLibrary) { // done before the app hears from the sidecar again
+            release.release(workers);
+            QVERIFY(pool->waitForDone(10000));
+        }
+        QTRY_COMPARE(backend.authState(), QString("needs_login"));
+        QTRY_VERIFY(!backend.canUpload());
+        release.release(workers);
+        QTRY_COMPARE(backend.uploads()->pastedCount(), 0); // saved, and its answer is in
+        QVERIFY(pool->waitForDone(10000));
+        QCOMPARE(filesIn("cache/clipboard").size(), removeLibrary ? 0 : 1);
+        QCOMPARE(filesIn("data/pasted").size(), removeLibrary ? 0 : 1);
+    }
+
+    // The sidecar drops its queue on sign-out, so whatever waited for it must say so
+    // instead of loading forever.
+    void signOutFailsWhatWasStillDownloading() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        {
+            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            chitra::SourceInfo src;
+            src.sourceId = "icloud";
+            src.kind = "icloud";
+            src.label = "iCloud Photos";
+            QVERIFY(db.upsertSource(src));
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = "clip";
+            a.filename = "IMG_0001.MOV";
+            a.captureEpochMs = 1700000000000LL;
+            a.localDay = 20231114;
+            a.flags = chitra::FlagVideo;
+            QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
+        }
+        const QString fakeSync = dir.filePath("fake-sync");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    cmd = json.loads(line).get('cmd')\n"
+            "    if cmd == 'auth_resume':\n"
+            "        print(json.dumps({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com'}), flush=True)\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        backend.openViewer(0);
+        QVERIFY(backend.viewerMediaLoading());
+
+        backend.signOut();
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(backend.viewerMediaError().contains("Sync stopped"));
+        QCOMPARE(backend.totalCount(), 1);
+    }
+
+    void offlineSessionResumesOnFocusAndRefresh_data() {
+        QTest::addColumn<bool>("sidecarStops");
+        QTest::newRow("sidecar running") << false;
+        QTest::newRow("sidecar stopped") << true;
+    }
+
+    // Started without a network: coming back to the window or pressing R reconnects, once
+    // each, and nothing asks in between.
+    void offlineSessionResumesOnFocusAndRefresh() {
+        QFETCH(bool, sidecarStops);
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        const QString fakeSync = dir.filePath("fake-sync");
+        const QString logPath = fakeSync + ".commands";
+        // Offline for the first two attempts; the third is slow and answers after the next command.
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "log = sys.argv[0] + '.commands'\n"
+            "def auth(state):\n"
+            "    print(json.dumps({'event': 'auth_state', 'state': state, 'apple_id': 'test@example.com'}), flush=True)\n"
+            "waiting = False\n"
+            "for line in sys.stdin:\n"
+            "    cmd = json.loads(line)['cmd']\n"
+            "    with open(log, 'a') as f:\n"
+            "        f.write(cmd + '\\n')\n"
+            "    if cmd == 'auth_resume':\n"
+            "        waiting = open(log).read().count('auth_resume') == 3\n"
+            "        if not waiting:\n"
+            "            auth('offline')\n"
+            "            if os.path.exists(sys.argv[0] + '.stops'):\n"
+            "                break\n"
+            "    elif cmd == 'sync_start' and waiting:\n"
+            "        waiting = False\n"
+            "        auth('authenticated')\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        if (sidecarStops)
+            QVERIFY(write(fakeSync + ".stops", "1"));
+        const auto sent = [&logPath](const QByteArray &command) {
+            return int(readFile(logPath).split('\n').count(command));
+        };
+        // Offline again, and the sidecar process gone if this row stops it.
+        const auto settledOffline = [&](chitra::Backend &backend, int hellos) {
+            QTRY_COMPARE(backend.authState(), QString("offline"));
+            if (sidecarStops)
+                QTRY_COMPARE(sent("hello"), hellos);
+            QTest::qWait(200);
+        };
+
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(sent("auth_resume"), 1);
+        settledOffline(backend, 1);
+        QCOMPARE(sent("auth_resume"), 1); // no polling
+
+        backend.onWindowActivated();
+        QTRY_COMPARE(sent("auth_resume"), 2);
+        settledOffline(backend, 2);
+        for (int i = 0; i < 5; ++i)
+            backend.onWindowActivated();
+        settledOffline(backend, 2);
+        QCOMPARE(sent("auth_resume"), 2);
+
+        backend.refreshNow();
+        QCOMPARE(backend.authState(), QString("resuming"));
+        QTRY_COMPARE(sent("auth_resume"), 3);
+        backend.refreshNow(); // still connecting: doesn't start over
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        QCOMPARE(sent("auth_resume"), 3);
+        QTRY_VERIFY(sent("sync_start") >= 2); // the reconnected library syncs
+        QCOMPARE(sent("hello"), sidecarStops ? 3 : 1);
+    }
+
+    // Pause Sync with a mocked sidecar: a paused library never asks for a catalog sync
+    // (sign-in, focus, R), pausing stops the running one, resuming starts one, and the
+    // pause survives a restart.
+    // Sync protocol v10: what the sidecar holds, what the banner shows, and what Apply sends.
+    void heldDeletionsAreAskedAboutUntilDecided() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        const QString sidecar = dir.filePath("deletions.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/deletions_sidecar.py"), sidecar));
+        QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString dbPath = dir.filePath("data/catalog.db");
+        {
+            chitra::CatalogDb schema(dbPath);
+            QVERIFY(schema.open());
+        }
+        QVERIFY(execSql(dbPath,
+            "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos');"
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < 30) "
+            "INSERT INTO assets (source_id, asset_id, capture_epoch_ms, local_day) "
+            "SELECT 'icloud', printf('p%02d', i), 1600000000000 + i * 86400000, 20200901 + i % 3 FROM n;"
+            "INSERT INTO pending_deletions (source_id, asset_id, held) "
+            "SELECT source_id, asset_id, asset_id < 'p05' FROM assets WHERE asset_id < 'p08';"));
+        const auto commands = [&](const QString &name) {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : readFile(dir.filePath("deletions.commands")).split('\n')) {
+                const QJsonObject obj = QJsonDocument::fromJson(line).object();
+                if (obj.value("cmd").toString() == name)
+                    out << obj;
+            }
+            return out;
+        };
+        const auto syncReports = [&](const QByteArray &events) { return write(dir.filePath("deletions.events"), events); };
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = sidecar;
+        FakeFilePicker picker;
+        {
+            chitra::Backend backend(opts, &picker);
+            QTRY_COMPARE(backend.heldDeletions(), 5);
+            QCOMPARE(backend.totalCount(), 30);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 15);
+            backend.setView("deletions");
+            QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
+            QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library
+            // Review follows the set while it is open.
+            QTRY_COMPARE(backend.authState(), QString("authenticated"));
+            QVERIFY(execSql(dbPath, "UPDATE pending_deletions SET held = 1 WHERE asset_id = 'p05'"));
+            QVERIFY(syncReports(R"([{"count": 6, "notify": true}])"));
+            backend.refreshNow();
+            QTRY_COMPARE(backend.totalCount(), 6);
+            QVERIFY(execSql(dbPath, "UPDATE pending_deletions SET held = 0 WHERE asset_id = 'p05'"));
+            QVERIFY(syncReports(R"([{"count": 5, "notify": false}])"));
+            backend.refreshNow();
+            QTRY_COMPARE(backend.totalCount(), 5);
+            backend.ignoreHeldDeletions();
+            QCOMPARE(backend.heldDeletions(), 0);
+            QCOMPARE(backend.activeView(), QString("all"));
+            QVERIFY(backend.canGoBack());
+            backend.goBack(); // not into a review without its question
+            QCOMPARE(backend.activeView(), QString("all"));
+            backend.applyHeldDeletions(); // nothing is being asked
+            // A photo iCloud brought back leaves the set quietly; a new deletion asks again.
+            QVERIFY(syncReports(R"([{"count": 4, "notify": false}])"));
+            QSignalSpy changed(&backend, &chitra::Backend::heldDeletionsChanged);
+            backend.refreshNow();
+            QTRY_VERIFY(!QFile::exists(dir.filePath("deletions.events"))); // reported
+            QVERIFY(syncReports(R"([{"count": 6, "notify": true}])"));
+            backend.refreshNow();
+            QTRY_COMPARE(backend.heldDeletions(), 6);
+            QCOMPARE(changed.count(), 1);
+            // The sidecar holds five by now: it changes nothing and says so.
+            backend.applyHeldDeletions();
+            QTRY_COMPARE(backend.heldDeletions(), 5);
+            QCOMPARE(commands("deletions_apply").constLast().value("revision").toInt(), 106);
+            QCOMPARE(backend.totalCount(), 30);
+            backend.ignoreHeldDeletions();
+        }
+        // "For now": the next start asks again.
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.heldDeletions(), 5);
+        backend.applyHeldDeletions();
+        QTRY_COMPARE(backend.heldDeletions(), 0);
+        QTRY_COMPARE(backend.totalCount(), 25);
+        QCOMPARE(commands("deletions_apply").size(), 2);
+    }
+
+    // Apply takes every held deletion, so Review shows them all, whichever library the user
+    // looks at. The choice itself and the sidebar's counts stay as they are.
+    void heldDeletionsReviewCoversBothLibraries() {
+        QTemporaryDir dir;
+        chitra::Backend::Options opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("p", QDate(2026, 11, 30), 5, 2) + syncRows("s", QDate(2026, 11, 29), 4, 1)));
+        QVERIFY(execSql(dbPath,
+            "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id LIKE 's-%';"
+            "INSERT INTO pending_deletions (source_id, asset_id, held) SELECT source_id, asset_id, 1 FROM assets "
+            "WHERE asset_id IN ('p-0000-000', 'p-0001-001', 's-0001-000');"));
+        const QString sidecar = dir.filePath("deletions.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/deletions_sidecar.py"), sidecar));
+        QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.autoStartICloud = true;
+        opts.syncExecutable = sidecar;
+        chitra::Backend backend(opts);
+        const auto ids = [&] {
+            QStringList out;
+            for (int i = 0; i < backend.totalCount(); ++i)
+                out << backend.rowModel()->assetAt(i).value("assetId").toString();
+            out.sort();
+            return out;
+        };
+        const QStringList held{"p-0000-000", "p-0001-001", "s-0001-000"};
+        QTRY_COMPARE(backend.heldDeletions(), 3);
+        QTRY_VERIFY(backend.hasSharedLibrary());
+
+        const QHash<QString, int> size{{"both", 14}, {"personal", 10}, {"shared", 4}};
+        for (const QString library : {"personal", "shared", "both"}) {
+            backend.setLibrary(library);
+            QTRY_COMPARE(backend.totalCount(), size[library]);
+            backend.setView("deletions");
+            QTRY_COMPARE(ids(), held);
+            QTRY_COMPARE(backend.allCount(), size[library]);
+            QCOMPARE(backend.wholeLibraryCount(), 14);
+            QCOMPARE(backend.library(), library);
+            backend.setView("all");
+            QTRY_COMPARE(backend.totalCount(), size[library]);
+            QCOMPARE(backend.library(), library);
+        }
+
+        // Switching while Review is open changes the counts beside it, not what it shows.
+        backend.setView("deletions");
+        QTRY_COMPARE(ids(), held);
+        backend.cycleLibrary(false);
+        QCOMPARE(backend.library(), QString("personal"));
+        QTRY_COMPARE(backend.allCount(), 10);
+        QCOMPARE(ids(), held);
+        backend.applyHeldDeletions();
+        QCOMPARE(backend.activeView(), QString("all"));
+        QCOMPARE(backend.library(), QString("personal"));
+        QTRY_COMPARE(backend.totalCount(), 8);
+        QTRY_COMPARE(backend.wholeLibraryCount(), 11);
+    }
+
+    void pauseSyncStopsCatalogSyncAndSurvivesRestart() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        const QString fakeSync = dir.filePath("fake-sync");
+        const QString logPath = fakeSync + ".commands";
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
+            "        f.write(json.dumps(msg) + '\\n')\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'protocol': 3, 'ok': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto commands = [&logPath](const QString &name) {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : readFile(logPath).split('\n')) {
+                const QJsonObject obj = QJsonDocument::fromJson(line).object();
+                if (obj.value("cmd").toString() == name)
+                    out << obj;
+            }
+            return out;
+        };
+        // Commands reach the sidecar in order: once a second auth_resume is logged, any
+        // sync_start sent for sign-in, focus or R before it is logged too.
+        const auto expectNoSyncAfterFocusAndRefresh = [&](chitra::Backend &backend) {
+            QTRY_COMPARE(backend.authState(), QString("authenticated"));
+            backend.onWindowActivated();
+            QVERIFY(backend.noticeMessage().isEmpty()); // Only an explicit refresh explains itself.
+            backend.refreshNow();
+            QVERIFY(backend.noticeMessage().contains("Shift+R"));
+            backend.retryAuth();
+            QTRY_COMPARE(commands("auth_resume").size(), 2);
+            QCOMPARE(commands("sync_start").size(), 0);
+        };
+        const QString settingsPath = dir.filePath("data/settings.ini");
+
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+
+        // Not paused: signing in starts an incremental sync, as before.
+        {
+            chitra::Backend backend(opts, &picker);
+            QVERIFY(!backend.syncPaused());
+            QTRY_COMPARE(commands("sync_start").size(), 1);
+            QCOMPARE(commands("sync_start").first().value("mode").toString(), QString("incremental"));
+
+            QSignalSpy changed(&backend, &chitra::Backend::syncChanged);
+            backend.toggleSyncPaused();
+            QVERIFY(backend.syncPaused());
+            QCOMPARE(changed.count(), 1);
+            QTRY_COMPARE(commands("sync_stop").size(), 1);
+            QTRY_COMPARE(QSettings(settingsPath, QSettings::IniFormat).value("icloud/sync_paused").toBool(), true);
+        }
+
+        // Paused across a restart: nothing asks the sidecar for a catalog sync.
+        QVERIFY(QFile::remove(logPath));
+        {
+            chitra::Backend backend(opts, &picker);
+            QVERIFY(backend.syncPaused());
+            expectNoSyncAfterFocusAndRefresh(backend);
+            QCOMPARE(commands("sync_stop").size(), 0); // nothing was running to stop
+
+            // Resuming asks for an incremental sync, which continues an interrupted crawl.
+            backend.setSyncPaused(false);
+            QVERIFY(!backend.syncPaused());
+            QTRY_COMPARE(commands("sync_start").size(), 1);
+            QCOMPARE(commands("sync_start").first().value("mode").toString(), QString("incremental"));
+            QTRY_COMPARE(QSettings(settingsPath, QSettings::IniFormat).value("icloud/sync_paused").toBool(), false);
+        }
+    }
+
+    // #269: while paused, focus and R open the libraries a failed discovery left closed, so
+    // canAlbums turns on without a catalog sync; once it is on they send nothing.
+    void pausedFocusOpensTheLibrariesButNeverSyncs() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        const QString fakeSync = dir.filePath("fake-sync");
+        const QString logPath = fakeSync + ".commands";
+        // The first libraries_open finds iCloud still unreachable; the next one opens them.
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "KEYS = ['canFavorite', 'canHide', 'canDelete', 'canUpload', 'canAlbums']\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "def caps():\n"
+            "    emit({'event': 'capabilities', 'canFavorite': True, 'canHide': False, 'canDelete': True,\n"
+            "          'canUpload': True, 'canAlbums': opens >= 2})\n"
+            "opens = 0\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
+            "        f.write(json.dumps(msg) + '\\n')\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'protocol': 9, 'ok': True})\n"
+            "        emit(dict({'event': 'capabilities'}, **{k: False for k in KEYS}))\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "        caps()\n"
+            "    elif cmd == 'libraries_open':\n"
+            "        opens += 1\n"
+            "        if opens >= 2:\n"
+            "            caps()\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto commands = [&logPath](const QString &name) {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : readFile(logPath).split('\n')) {
+                const QJsonObject obj = QJsonDocument::fromJson(line).object();
+                if (obj.value("cmd").toString() == name)
+                    out << obj;
+            }
+            return out;
+        };
+        // Commands reach the sidecar in order: once this auth_resume is logged, everything
+        // sent before it is logged too. Then wait out "resuming", or the next step sends nothing.
+        int resumes = 1;
+        const auto sent = [&](chitra::Backend &backend, const QString &name) {
+            backend.retryAuth();
+            ++resumes;
+            [&] { QTRY_COMPARE(commands("auth_resume").size(), resumes); }();
+            [&] { QTRY_COMPARE(backend.authState(), QString("authenticated")); }();
+            return commands(name).size();
+        };
+
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        QSettings(dir.filePath("data/settings.ini"), QSettings::IniFormat).setValue("icloud/sync_paused", true);
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        FakeFilePicker picker;
+        {
+            chitra::Backend backend(opts, &picker);
+            QVERIFY(backend.syncPaused());
+            QTRY_COMPARE(backend.authState(), QString("authenticated"));
+            QTRY_VERIFY(backend.canUpload());
+            QCOMPARE(sent(backend, "libraries_open"), 0); // signing in opens them by itself
+
+            backend.onWindowActivated(); // still offline: albums stay off
+            QCOMPARE(sent(backend, "libraries_open"), 1);
+            QVERIFY(!backend.canAlbums());
+
+            backend.refreshNow(); // back online, R opens them
+            QTRY_VERIFY(backend.canAlbums());
+            QCOMPARE(commands("libraries_open").size(), 2);
+
+            backend.refreshNow(); // open: nothing more to ask for
+            QCOMPARE(sent(backend, "libraries_open"), 2);
+            QCOMPARE(commands("sync_start").size(), 0);
+            QVERIFY(backend.syncPaused());
+
+            backend.setSyncPaused(false); // resuming syncs, as before
+            QTRY_COMPARE(commands("sync_start").size(), 1);
+            QCOMPARE(commands("libraries_open").size(), 2);
+        }
+
+        // With writes off, open libraries can't turn anything on: paused focus sends nothing.
+        QVERIFY(QFile::remove(logPath));
+        QSettings(dir.filePath("data/settings.ini"), QSettings::IniFormat).setValue("icloud/sync_paused", true);
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = false\n"));
+        {
+            chitra::Backend backend(opts, &picker);
+            QTRY_COMPARE(backend.authState(), QString("authenticated"));
+            resumes = 1;
+            backend.onWindowActivated();
+            backend.refreshNow();
+            QCOMPARE(sent(backend, "libraries_open"), 0);
+            QCOMPARE(commands("sync_start").size(), 0);
+        }
+    }
+
+    // Q28: Recently Added holds library photos added since the start of the day 30 days ago
+    // (in capture order); Edited holds those with adjustments. Hidden, deleted and Shared
+    // Album photos stay out of both.
+    // What a drop or Import hands to the sidecar (Q29): photos and videos only, the others
+    // named; folders with their subfolders, hidden entries left out; and the capture time and
+    // size the placeholder shows, from the file's EXIF.
+    void uploadScanReadsCaptureTimeAndSkipsOtherFiles() {
+        QTemporaryDir dir;
+        const QString root = dir.filePath("Trip");
+        QVERIFY(QDir().mkpath(root + "/day 2"));
+        QVERIFY(QDir().mkpath(root + "/.thumbnails"));
+        TiffWriter w{true};
+        const QByteArray exif = w.build({}, {w.ascii(0x9003, "2025:09:12 14:30:05"), w.ascii(0x9011, "+02:00")});
+        QVERIFY(write(root + "/IMG_1.JPG", jpegWithApp1(tinyJpeg(), exif)));
+        QVERIFY(write(root + "/day 2/IMG_2.jpg", tinyJpeg()));
+        QVERIFY(write(root + "/day 2/clip.MOV", "not really a video"));
+        QVERIFY(write(root + "/notes.txt", "hello"));
+        QVERIFY(write(root + "/anim.gif", "GIF89a")); // iCloud refuses GIF and TIFF with 415 (#235)
+        QVERIFY(write(root + "/scan.TIFF", "II*"));
+        QVERIFY(write(root + "/.thumbnails/t.jpg", tinyJpeg()));
+        QVERIFY(write(root + "/.hidden.jpg", tinyJpeg()));
+
+        const chitra::uploads::Scan scan = chitra::uploads::scan({root, root + "/IMG_1.JPG"});
+        QCOMPARE(scan.folderName, QString("Trip"));
+        QStringList names;
+        for (const auto &f : scan.files)
+            names << QDir(root).relativeFilePath(f.path);
+        QCOMPARE(names, QStringList({"IMG_1.JPG", "day 2/IMG_2.jpg", "day 2/clip.MOV"})); // each once
+        QCOMPARE(scan.skipped, QStringList({"anim.gif", "notes.txt", "scan.TIFF"}));
+
+        const chitra::uploads::File &shot = scan.files.at(0);
+        QCOMPARE(shot.captureMs, QDateTime(QDate(2025, 9, 12), QTime(12, 30, 5), QTimeZone::UTC).toMSecsSinceEpoch());
+        QCOMPARE(shot.tzOffsetSec, 7200);
+        QCOMPARE(QSize(shot.width, shot.height), QSize(16, 12));
+        // Without EXIF, the file's own date, as iCloud would use.
+        const QFileInfo plain(root + "/day 2/IMG_2.jpg");
+        QCOMPARE(scan.files.at(1).captureMs, plain.lastModified().toMSecsSinceEpoch());
+    }
+
+    // The ways in end-to-end against a sidecar keeping its queue with chitra-sync's own
+    // SyncDatabase: a batch shows at once as placeholders and waits out its Undo window;
+    // the next batch closes it; Undo takes a batch back before anything is sent; a folder
+    // asks first; a failure waits for Retry; and with writes off nothing is sent.
+    void uploadsShowAtOnceWaitForUndoAndRetryFailures() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        const QString files = dir.filePath("files");
+        QVERIFY(QDir().mkpath(files + "/Album"));
+        for (const char *name : {"a.jpg", "b.jpg", "c.jpg", "notes.txt", "Album/d.jpg"})
+            QVERIFY(write(files + "/" + name, QString(name).endsWith(".txt") ? QByteArray("x") : tinyJpeg()));
+        const auto commands = [&](const QString &cmd) {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : readFile(script.left(script.size() - 3) + ".commands").split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("cmd").toString() == cmd)
+                    out << o;
+            }
+            return out;
+        };
+        const auto shownIds = [](chitra::Backend &b) {
+            QStringList ids;
+            for (int i = 0; i < b.totalCount(); ++i)
+                ids << b.rowModel()->assetAt(i).value("assetId").toString();
+            ids.sort();
+            return ids;
+        };
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        chitra::UploadController *uploads = backend.uploads();
+        QTRY_VERIFY(backend.canUpload());
+
+        // A batch: its placeholder shows straight away, nothing is released, and the file
+        // that isn't a photo is named.
+        uploads->addPaths({files + "/a.jpg", files + "/notes.txt"});
+        QTRY_VERIFY(!uploads->undoText().isEmpty());
+        QTRY_COMPARE(shownIds(backend).size(), 1);
+        QVERIFY(shownIds(backend).first().startsWith('u'));
+        QCOMPARE(backend.rowModel()->assetAt(0).value("sourceId").toString(), QString("upload"));
+        QVERIFY2(backend.noticeMessage().contains("notes.txt"), qPrintable(backend.noticeMessage()));
+        QCOMPARE(commands("upload").size(), 1);
+        QCOMPARE(commands("upload").first().value("hold").toBool(), true);
+        QCOMPARE(commands("upload").first().value("files").toArray().size(), 1);
+        QVERIFY(commands("upload_release").isEmpty());
+        QCOMPARE(uploads->pendingCount(), 1);
+
+        // The next batch closes the first one's window: a.jpg goes to iCloud and replaces its
+        // placeholder. Undo then takes back only the newest batch, which is never sent.
+        uploads->addPaths({files + "/b.jpg"});
+        QTRY_COMPARE(commands("upload_release").size(), 1);
+        QTRY_VERIFY(shownIds(backend).contains("A_a"));
+        // a.jpg's window may also have closed on its own, before b.jpg is queued (its scan
+        // waits its turn on a busy thread pool), so wait for b.jpg's window to open.
+        QTRY_VERIFY(!uploads->undoText().isEmpty());
+        QVERIFY(uploads->undo());
+        QVERIFY(uploads->undoText().isEmpty());
+        QTRY_COMPARE(shownIds(backend), QStringList({"A_a"}));
+        QCOMPARE(commands("upload_discard").size(), 1);
+        QCOMPARE(commands("upload_release").size(), 1);
+        QVERIFY(!uploads->undo());
+        QTRY_COMPARE(uploads->pendingCount(), 0);
+        QVERIFY(QFile::exists(files + "/b.jpg")); // Undo never touches the file
+
+        // A folder asks first and, once confirmed, goes without an Undo window. It fails
+        // here and waits, badge and all, for Retry.
+        QVERIFY(write(script.left(script.size() - 3) + ".mode", "fail"));
+        uploads->addPaths({files + "/Album"});
+        QTRY_VERIFY(uploads->confirmText().contains("Album"));
+        QCOMPARE(commands("upload").size(), 2);
+        uploads->confirm(true);
+        QTRY_COMPARE(uploads->failedCount(), 1);
+        QVERIFY(uploads->undoText().isEmpty());
+        QCOMPARE(commands("upload").last().value("hold").toBool(), false);
+        const QVariantMap failed = uploads->failed().first().toMap();
+        QCOMPARE(failed.value("name").toString(), QString("d.jpg"));
+        const QString placeholder = "u" + failed.value("uploadId").toString();
+        QCOMPARE(uploads->tileStates().value(placeholder).toString(), QString("failed"));
+        QTRY_VERIFY(shownIds(backend).contains(placeholder));
+        // Focused and selected, the placeholder stays so as the photo that replaces it, even
+        // though that photo lands elsewhere in the grid (older than A_a, unlike the placeholder).
+        const auto indexOf = [&](const QString &assetId) {
+            for (int i = 0; i < backend.totalCount(); ++i) {
+                if (backend.rowModel()->assetAt(i).value("assetId").toString() == assetId)
+                    return i;
+            }
+            return -1;
+        };
+        QCOMPARE(indexOf(placeholder), 0);
+        backend.setFocusedIndex(0);
+        backend.toggleSelected(0);
+        QVERIFY(QFile::remove(script.left(script.size() - 3) + ".mode"));
+        uploads->retry({});
+        QTRY_VERIFY(shownIds(backend).contains("A_d"));
+        QTRY_COMPARE(uploads->failedCount(), 0);
+        QVERIFY(!shownIds(backend).contains(placeholder));
+        QTRY_COMPARE(backend.focusedIndex(), indexOf("A_d"));
+        QCOMPARE(indexOf("A_d"), 1);
+        QCOMPARE(backend.selectedCount(), 1);
+        QVERIFY(backend.isSelected(1));
+
+        // Cancelling the question sends nothing.
+        uploads->addPaths({files + "/Album"});
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(false);
+        QVERIFY(uploads->confirmText().isEmpty());
+        QCOMPARE(commands("upload").size(), 3);
+
+        // More than 50 loose files ask too; 50 don't.
+        QStringList many;
+        for (int i = 0; i < 51; ++i) {
+            many << files + QStringLiteral("/many-%1.jpg").arg(i);
+            QVERIFY(write(many.last(), tinyJpeg()));
+        }
+        uploads->addPaths(many);
+        QTRY_COMPARE(uploads->confirmText(), QString("Add 51 files to iCloud?"));
+        uploads->confirm(false);
+        uploads->addPaths(many.mid(0, 50));
+        QTRY_COMPARE(commands("upload").size(), 4);
+        QVERIFY(uploads->confirmText().isEmpty());
+        QCOMPARE(commands("upload").last().value("files").toArray().size(), 50);
+        // The sidecar logs the command before it answers, and Undo starts with the answer.
+        QTRY_VERIFY(!uploads->undoText().isEmpty());
+        QVERIFY(uploads->undo());
+
+        // A video still waiting to upload plays from the file itself.
+        QVERIFY(write(files + "/clip.mov", "synthetic movie"));
+        uploads->addPaths({files + "/clip.mov"});
+        int clip = -1;
+        QTRY_VERIFY([&] {
+            for (int i = 0; i < backend.totalCount(); ++i) {
+                if (backend.rowModel()->assetAt(i).value("filename").toString() == "clip.mov")
+                    return (clip = i) >= 0;
+            }
+            return false;
+        }());
+        QTRY_VERIFY(!uploads->undoText().isEmpty()); // the answer, which ties the tile to its file
+        backend.openViewer(clip);
+        QTRY_COMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(files + "/clip.mov").toString());
+    }
+
+    // Q29 album targets (#237): files added to a user album show in it at once and join it in
+    // A drop on New Album always asks first, with the album's name (Q29, #237): Cancel makes
+    // nothing; Add creates the album in iCloud, then the files go into it, with no Undo window.
+    void uploadsIntoANewAlbumAskForItsNameFirst() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        const QString files = dir.filePath("files");
+        QVERIFY(QDir().mkpath(files + "/Beach"));
+        for (const char *name : {"Beach/a.jpg", "Beach/b.jpg", "c.jpg"})
+            QVERIFY(write(files + "/" + name, tinyJpeg()));
+        const auto commands = [&](const QString &cmd) {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : readFile(script.left(script.size() - 3) + ".commands").split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("cmd").toString() == cmd)
+                    out << o;
+            }
+            return out;
+        };
+        const auto albumNamed = [](chitra::Backend &b, const QString &title) {
+            for (const QVariant &a : b.userAlbums())
+                if (a.toMap().value("title").toString() == title)
+                    return a.toMap().value("albumId").toString();
+            return QString();
+        };
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        chitra::UploadController *uploads = backend.uploads();
+        QTRY_VERIFY(backend.canUpload() && backend.canAlbums());
+
+        // A folder suggests its own name; Cancel makes nothing and sends nothing.
+        uploads->addPaths({files + "/Beach"}, chitra::uploads::kNewAlbum);
+        QTRY_COMPARE(uploads->confirmText(), QString("Add 2 files to a new album?"));
+        QCOMPARE(uploads->confirmAlbumName(), QString("Beach"));
+        uploads->confirm(false);
+        QVERIFY(uploads->confirmAlbumName().isEmpty());
+        QTest::qWait(100);
+        QVERIFY(commands("album_create").isEmpty());
+        QVERIFY(commands("upload").isEmpty());
+
+        // Add with the name as typed: the album is made first, then the files go into it.
+        uploads->addPaths({files + "/Beach"}, chitra::uploads::kNewAlbum);
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true, "  Beach 2026 ");
+        QTRY_COMPARE(commands("upload").size(), 1);
+        QCOMPARE(commands("album_create").size(), 1);
+        QCOMPARE(commands("album_create").first().value("title").toString(), QString("Beach 2026"));
+        QTRY_VERIFY(!albumNamed(backend, "Beach 2026").isEmpty());
+        const QString albumId = albumNamed(backend, "Beach 2026");
+        QCOMPARE(commands("upload").first().value("album_id").toString(), albumId);
+        QCOMPARE(commands("upload").first().value("files").toArray().size(), 2);
+        QVERIFY(!commands("upload").first().value("hold").toBool()); // asked already: no Undo
+        QVERIFY(uploads->undoText().isEmpty());
+        backend.openAlbum("icloud", albumId);
+        const auto shown = [&] {
+            QStringList ids;
+            for (int i = 0; i < backend.totalCount(); ++i)
+                ids << backend.rowModel()->assetAt(i).value("assetId").toString();
+            ids.sort();
+            return ids;
+        };
+        QTRY_COMPARE(shown(), QStringList({"A_a", "A_b"})); // placeholders first, then the photos
+
+        // Loose files suggest "New Album", which a blank name falls back to.
+        uploads->addPaths({files + "/c.jpg"}, chitra::uploads::kNewAlbum);
+        QTRY_COMPARE(uploads->confirmAlbumName(), QString("New Album"));
+        uploads->confirm(true, "   ");
+        QTRY_COMPARE(commands("album_create").size(), 2);
+        QCOMPARE(commands("album_create").last().value("title").toString(), QString("New Album"));
+        QTRY_COMPARE(commands("upload").size(), 2);
+        // Done before the next: a batch is turned away while the last one is being queued.
+        QTRY_VERIFY(!albumNamed(backend, "New Album").isEmpty()); // the album list refreshes on its own
+        backend.openAlbum("icloud", albumNamed(backend, "New Album"));
+        QTRY_COMPARE(shown(), QStringList({"A_c"}));
+
+        // iCloud refuses the album: it says so, and no file is sent.
+        QVERIFY(write(script.left(script.size() - 3) + ".mode", "create_fails"));
+        uploads->addPaths({files + "/c.jpg"}, chitra::uploads::kNewAlbum);
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true, "Gone");
+        QTRY_COMPARE(backend.errorMessage(), QString("Couldn’t create “Gone” in iCloud. Nothing was added."));
+        QCOMPARE(commands("album_create").size(), 3);
+        QCOMPARE(commands("upload").size(), 2);
+    }
+
+    // #436: another program proposes an album. Nothing is sent before create(), then exactly one
+    // album_create and one album_add; every other ending sends nothing and says why.
+    void albumProposalWritesOnlyWhenConfirmed() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+        }
+        QVERIFY(execSql(dbPath,
+                        "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
+                        " ('icloud_shared', 'icloud_shared', 'Shared');"
+                        "INSERT INTO assets (source_id, asset_id, master_id, zone_name, capture_epoch_ms, local_day,"
+                        " is_hidden, is_deleted) VALUES"
+                        " ('icloud', 'P1', 'P1', 'PrimarySync', 1757678400000, 20250912, 0, 0),"
+                        " ('icloud', 'P2', 'P2', 'PrimarySync', 1757678300000, 20250912, 0, 0),"
+                        " ('icloud', 'HID', 'HID', 'PrimarySync', 1757678200000, 20250912, 1, 0),"
+                        " ('icloud', 'DEL', 'DEL', 'PrimarySync', 1757678200000, 20250912, 0, 1),"
+                        " ('icloud', 'HELD', 'HELD', 'PrimarySync', 1757678200000, 20250912, 0, 0),"
+                        " ('icloud', 'SLIB', 'SLIB', 'SharedSync-A', 1757678200000, 20250912, 0, 0),"
+                        " ('icloud_shared', 'SALB', 'SALB', '', 1757678200000, 20250912, 0, 0);"
+                        "INSERT INTO pending_deletions (source_id, asset_id) VALUES ('icloud', 'HELD');"));
+        const QString script = dir.filePath("upload.py");
+        const QString mode = dir.filePath("upload.mode");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        const auto commands = [&] {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : readFile(dir.filePath("upload.commands")).split('\n'))
+                if (const QJsonObject o = QJsonDocument::fromJson(line).object(); !o.isEmpty())
+                    out << o;
+            return out;
+        };
+        QList<QJsonObject> answers;
+        const auto answer = [&answers](const QString &json) { answers << QJsonDocument::fromJson(json.toUtf8()).object(); };
+        const auto outcome = [&] { return answers.isEmpty() ? QString() : answers.last().value("outcome").toString(); };
+        const auto skipped = [&] {
+            QStringList out;
+            for (const QJsonValue &v : answers.last().value("skipped").toArray())
+                out << v.toObject().value("id").toString() + ": " + v.toObject().value("reason").toString();
+            return out;
+        };
+
+        auto backend = std::make_unique<chitra::Backend>(opts, new FakeFilePicker);
+        chitra::AlbumProposal *proposal = backend->albumProposal();
+        QSignalSpy asked(proposal, &chitra::AlbumProposal::asked);
+        QTRY_VERIFY(backend->canAlbums());
+
+        // Only photos that can be added are shown; cancelling sends nothing.
+        proposal->propose("  <b>Trip</b> ", {"P2", "HID", "P1", "P2", "DEL", "HELD", "SLIB", "SALB", "nope"}, "token", answer);
+        QTRY_VERIFY(proposal->asking());
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(asked.first().first().toString(), QString("token"));
+        QCOMPARE(proposal->title(), QString("<b>Trip</b>"));
+        QCOMPARE(proposal->photos().size(), 2);
+        QCOMPARE(proposal->photos().at(0).toMap().value("key").toString(), QString("icloud|P2"));
+        QCOMPARE(proposal->photos().at(1).toMap().value("key").toString(), QString("icloud|P1"));
+        QCOMPARE(proposal->leftOut(), 6);
+        QVERIFY(answers.isEmpty());
+
+        // A second one meanwhile is refused; the first stays.
+        proposal->propose("Other", {"P1"}, {}, answer);
+        QCOMPARE(answers.size(), 1);
+        QCOMPARE(outcome(), QString("unavailable"));
+        QCOMPARE(answers.last().value("reason").toString(), QString("busy"));
+        QCOMPARE(proposal->title(), QString("<b>Trip</b>"));
+
+        proposal->cancel();
+        QCOMPARE(answers.size(), 2);
+        QCOMPARE(outcome(), QString("cancelled"));
+        QCOMPARE(answers.last().value("requested").toInt(), 8);
+        QCOMPARE(skipped(), (QStringList{"HID: no photo with this id", "DEL: no photo with this id",
+                                         "HELD: no photo with this id",
+                                         "SLIB: in the Shared Library: only photos of the Personal Library can be added",
+                                         "SALB: in a Shared Album: only photos of the Personal Library can be added",
+                                         "nope: no photo with this id"}));
+        QVERIFY(!proposal->asking());
+        proposal->create(); // too late
+        QTest::qWait(100);
+        QVERIFY(commands().isEmpty());
+
+        // Refused without a sheet.
+        proposal->propose("Trip", {"nope", "HID"}, {}, answer);
+        QTRY_COMPARE(answers.size(), 3);
+        QCOMPARE(answers.last().value("reason").toString(), QString("no_photos"));
+        QStringList many;
+        for (int i = 0; i <= chitra::AlbumProposal::kMaxPhotos; ++i)
+            many << QString::number(i);
+        proposal->propose("Trip", many, {}, answer);
+        proposal->propose("  ", {"P1"}, {}, answer);
+        proposal->propose("a\nb", {"P1"}, {}, answer);
+        proposal->propose(QString(256, 'x'), {"P1"}, {}, answer);
+        QCOMPARE(answers.size(), 7);
+        for (int i = 3; i < 7; ++i)
+            QCOMPARE(answers.at(i).value("reason").toString(), QString("invalid"));
+        QCOMPARE(asked.size(), 1);
+
+        // Create: one album_create, then one album_add with the photos in order.
+        proposal->propose("Trip", {"P2", "P1", "nope"}, {}, answer);
+        QTRY_VERIFY(proposal->asking());
+        proposal->create();
+        QVERIFY(!proposal->asking());
+        proposal->create(); // a second press
+        QTRY_COMPARE(answers.size(), 8);
+        QCOMPARE(outcome(), QString("created"));
+        QCOMPARE(answers.last().value("added").toInt(), 2);
+        QCOMPARE(answers.last().value("requested").toInt(), 3);
+        QCOMPARE(skipped(), QStringList{"nope: no photo with this id"});
+        QCOMPARE(commands().size(), 2);
+        QCOMPARE(commands().at(0).value("cmd").toString(), QString("album_create"));
+        QCOMPARE(commands().at(0).value("title").toString(), QString("Trip"));
+        const QString albumId = answers.last().value("album_id").toString();
+        QCOMPARE(commands().at(1).value("cmd").toString(), QString("album_add"));
+        QCOMPARE(commands().at(1).value("album_id").toString(), albumId);
+        QCOMPARE(commands().at(1).value("asset_ids").toArray(), (QJsonArray{"P2", "P1"}));
+        QCOMPARE(backend->noticeMessage(), QString("Created “Trip” with 2 items."));
+        // The album is in the sidebar, with its photos, and the view didn't change.
+        const auto count = [&] {
+            for (const QVariant &a : backend->userAlbums())
+                if (a.toMap().value("albumId").toString() == albumId)
+                    return a.toMap().value("itemCount").toInt();
+            return -1;
+        };
+        QTRY_COMPARE(count(), 2);
+        QCOMPARE(backend->activeView(), QString("all"));
+
+        // iCloud takes only some: the album exists, and the rest is reported.
+        QVERIFY(write(mode, "add_partly"));
+        proposal->propose("Part", {"P1", "P2"}, {}, answer);
+        QTRY_VERIFY(proposal->asking());
+        proposal->create();
+        QTRY_COMPARE(answers.size(), 9);
+        QCOMPARE(outcome(), QString("created"));
+        QCOMPARE(answers.last().value("reason").toString(), QString("incomplete"));
+        QCOMPARE(answers.last().value("added").toInt(), 1);
+        QCOMPARE(skipped(), QStringList{"P2: iCloud refused it"});
+        // No translator here, so no singular.
+        QCOMPARE(backend->errorMessage(), QString("Created “Part”, but 1 items couldn’t be added."));
+
+        // iCloud refuses the album: no photos are sent.
+        QVERIFY(write(mode, "create_fails"));
+        proposal->propose("Gone", {"P1"}, {}, answer);
+        QTRY_VERIFY(proposal->asking());
+        proposal->create();
+        QTRY_COMPARE(answers.size(), 10);
+        QCOMPARE(outcome(), QString("failed"));
+        QCOMPARE(commands().size(), 5);
+        QCOMPARE(commands().last().value("cmd").toString(), QString("album_create"));
+
+        // The sidecar dies with the photos under way: said so, and nothing is sent again.
+        QVERIFY(write(mode, "add_exits"));
+        proposal->propose("Cut", {"P1"}, {}, answer);
+        QTRY_VERIFY(proposal->asking());
+        proposal->create();
+        QTRY_COMPARE(answers.size(), 11);
+        QCOMPARE(outcome(), QString("created"));
+        QCOMPARE(answers.last().value("added").toInt(), 0);
+        QCOMPARE(skipped(), QStringList{"P1: not confirmed by iCloud: it may be in the album"});
+        QCOMPARE(commands().size(), 7);
+
+        // Offline now: refused, with the reason.
+        QTRY_VERIFY(!backend->canAlbums());
+        proposal->propose("Trip", {"P1"}, {}, answer);
+        QCOMPARE(answers.size(), 12);
+        QCOMPARE(answers.last().value("reason").toString(), QString("not_connected"));
+
+        // Signed in, but the libraries aren't open (yet): the sheet shows why Create is off, and
+        // create() does nothing. Quitting then answers for the user.
+        backend.reset();
+        QVERIFY(write(mode, "no_albums"));
+        backend = std::make_unique<chitra::Backend>(opts, new FakeFilePicker);
+        proposal = backend->albumProposal();
+        QTRY_COMPARE(backend->authState(), QString("authenticated"));
+        proposal->propose("Trip", {"P1"}, {}, answer);
+        QTRY_VERIFY(proposal->asking());
+        QCOMPARE(proposal->blocked(), QString("Connecting to iCloud…"));
+        proposal->create();
+        QVERIFY(proposal->asking());
+        backend.reset();
+        QCOMPARE(answers.size(), 13);
+        QCOMPARE(outcome(), QString("cancelled"));
+        QCOMPARE(answers.last().value("reason").toString(), QString("closed"));
+        QCOMPARE(commands().size(), 7);
+    }
+
+    // The session stays signed in when its libraries can't be opened. The sheet must not wait for
+    // that for good: it covers what could try again.
+    void albumProposalEndsWhenTheLibrariesCannotBeOpened() {
+        ProposalRig rig;
+        QVERIFY(rig.start("no_albums"));
+        QTRY_COMPARE(rig.backend->authState(), QString("authenticated"));
+        rig.propose();
+        QTRY_VERIFY(rig.backend->albumProposal()->asking());
+        QCOMPARE(rig.backend->albumProposal()->blocked(), QString("Connecting to iCloud…"));
+        QVERIFY(rig.setMode("libraries_fail"));
+        rig.backend->refreshNow();
+        QTRY_COMPARE(rig.answers.size(), 1);
+        QCOMPARE(rig.last("outcome"), QString("unavailable"));
+        QCOMPARE(rig.last("reason"), QString("not_connected"));
+        QVERIFY(!rig.backend->albumProposal()->asking());
+        QVERIFY(rig.backend->errorMessage().contains("isn’t connected"));
+        QCOMPARE(rig.backend->authState(), QString("authenticated"));
+        // And the next one doesn't open a sheet that can only wait.
+        rig.propose();
+        QCOMPARE(rig.answers.size(), 2);
+        QCOMPARE(rig.last("reason"), QString("not_connected"));
+        QVERIFY(!QFile::exists(rig.dir.filePath("upload.commands")));
+    }
+
+    // Photos whose write was cut off may be in the album: that isn't "couldn't be added".
+    void albumProposalTellsUnconfirmedPhotosFromRefusedOnes() {
+        ProposalRig rig;
+        QVERIFY(rig.start("add_exits"));
+        QTRY_VERIFY(rig.backend->canAlbums());
+        rig.propose();
+        QTRY_VERIFY(rig.backend->albumProposal()->asking());
+        QStringList said;
+        connect(rig.backend.get(), &chitra::Backend::noticeChanged, this, [&] { said << rig.backend->errorMessage(); });
+        rig.backend->albumProposal()->create();
+        QTRY_COMPARE(rig.answers.size(), 1);
+        QCOMPARE(rig.last("outcome"), QString("created"));
+        QCOMPARE(rig.last("reason"), QString("unconfirmed"));
+        QVERIFY2(rig.last("message").contains("may be in it too"), qPrintable(rig.last("message")));
+        for (const QJsonValue &photo : rig.answers.last().value("skipped").toArray())
+            QCOMPARE(photo.toObject().value("reason").toString(), QString("not confirmed by iCloud: it may be in the album"));
+        QCOMPARE(rig.answers.last().value("skipped").toArray().size(), 2);
+        QVERIFY2(said.contains("Created “Trip”, but iCloud didn’t confirm adding 2 items. Check the album before trying again."),
+                 qPrintable(said.join('|')));
+    }
+
+    void albumTitlesAreOneLine() {
+        for (const char16_t c : {u'\n', u'\r', u'\t', u'\v', u'\f', u'\x1b', u'\x7f', u'\x85', u'\x9b', u'\u2028', u'\u2029'})
+            QVERIFY2(!chitra::AlbumProposal::titleProblem(QStringLiteral("a") + QChar(c) + QStringLiteral("b")).isEmpty(),
+                     qPrintable(QString::number(c, 16)));
+        for (const char16_t *title : {u"Alps & <b>", u"夏の旅", u"رحلة", u"Zoë’s 🎂", u"a\u00a0b"})
+            QCOMPARE(chitra::AlbumProposal::titleProblem(QString::fromUtf16(title)), QString());
+    }
+
+    // With writes off the refusal still names the photos it doesn't know, and config.toml only
+    // when that is where they were turned off.
+    void albumProposalWithWritesOffIsRefused() {
+        const QByteArray saved = qgetenv("CHITRA_ICLOUD_WRITES");
+        const auto restore = qScopeGuard([&] {
+            saved.isNull() ? qunsetenv("CHITRA_ICLOUD_WRITES") : qputenv("CHITRA_ICLOUD_WRITES", saved);
+        });
+        for (const bool byEnvironment : {false, true}) {
+            byEnvironment ? qputenv("CHITRA_ICLOUD_WRITES", "0") : qunsetenv("CHITRA_ICLOUD_WRITES");
+            QTemporaryDir dir;
+            auto opts = backendOptions(dir);
+            QVERIFY(QDir().mkpath(opts.dataDir));
+            const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+            {
+                chitra::CatalogDb db(dbPath);
+                QVERIFY(db.open());
+            }
+            QVERIFY(execSql(dbPath,
+                            "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos');"
+                            "INSERT INTO assets (source_id, asset_id, master_id, zone_name, capture_epoch_ms, local_day)"
+                            " VALUES ('icloud', 'P1', 'P1', 'PrimarySync', 1757678400000, 20250912);"));
+            QVERIFY(writeConfig(opts, byEnvironment ? "" : "[icloud]\nwrites = false\n"));
+            chitra::Backend backend(opts, new FakeFilePicker);
+            QJsonObject answer;
+            backend.albumProposal()->propose("Trip", {"P1", "nope"}, {}, [&answer](const QString &json) {
+                answer = QJsonDocument::fromJson(json.toUtf8()).object();
+            });
+            QTRY_COMPARE(answer.value("reason").toString(), QString("writes_off"));
+            QCOMPARE(answer.value("outcome").toString(), QString("unavailable"));
+            QVERIFY(!backend.albumProposal()->asking());
+            QCOMPARE(answer.value("skipped").toArray(),
+                     (QJsonArray{QJsonObject{{"id", "nope"}, {"reason", "no photo with this id"}}}));
+            QCOMPARE(answer.value("message").toString(),
+                     byEnvironment ? QString("iCloud writes are turned off")
+                                   : QString("iCloud writes are turned off in config.toml"));
+        }
+    }
+
+    // iCloud; shared albums and folders say why they can't take photos, and nothing is sent.
+    void uploadsGoIntoAnAlbumAndSharedAlbumsSayWhy() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+        }
+        QVERIFY(execSql(dbPath,
+                        "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
+                        " ('icloud-shared', 'icloud_shared', 'Shared');"
+                        "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES"
+                        " ('icloud', 'TRIP', 'PrimarySync', 'album', 'Trip'),"
+                        " ('icloud', 'FOLD', 'PrimarySync', 'folder', 'Travel'),"
+                        " ('icloud-shared', 'SH1', '', 'shared', 'Family');"));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        const QString files = dir.filePath("files");
+        QVERIFY(QDir().mkpath(files));
+        for (const char *name : {"a.jpg", "b.jpg", "c.jpg"})
+            QVERIFY(write(files + "/" + name, tinyJpeg()));
+        const auto uploadCommands = [&] {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : readFile(script.left(script.size() - 3) + ".commands").split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("cmd").toString() == "upload")
+                    out << o;
+            }
+            return out;
+        };
+        const auto shownIds = [](chitra::Backend &b) {
+            QStringList ids;
+            for (int i = 0; i < b.totalCount(); ++i)
+                ids << b.rowModel()->assetAt(i).value("assetId").toString();
+            return ids;
+        };
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        chitra::UploadController *uploads = backend.uploads();
+        QTRY_VERIFY(backend.canUpload() && backend.canAlbums());
+        QTRY_VERIFY(!backend.userAlbums().isEmpty());
+        backend.openAlbum("icloud", "TRIP");
+        QTRY_COMPARE(backend.activeAlbumId(), QString("TRIP"));
+
+        uploads->addPaths({files + "/a.jpg"}, "TRIP");
+        QTRY_VERIFY2(!uploads->undoText().isEmpty(), qPrintable(backend.errorMessage()));
+        QVERIFY2(uploads->undoText().endsWith("to “Trip”"), qPrintable(uploads->undoText()));
+        QCOMPARE(uploadCommands().last().value("album_id").toString(), QString("TRIP"));
+        QTRY_COMPARE(shownIds(backend).size(), 1); // the placeholder shows in the album
+        QVERIFY(shownIds(backend).first().startsWith('u'));
+
+        // The next batch goes to the Library and lets the first one go: a.jpg joins the album.
+        uploads->addPaths({files + "/b.jpg"});
+        QTRY_COMPARE(shownIds(backend), QStringList({"A_a"}));
+        QVERIFY(!uploadCommands().last().contains("album_id"));
+
+        // Shared albums and folders refuse with the reason and send nothing.
+        const int sent = uploadCommands().size();
+        uploads->addPaths({files + "/c.jpg"}, "SH1");
+        QTRY_VERIFY2(backend.errorMessage().contains("Shared albums"), qPrintable(backend.errorMessage()));
+        uploads->addPaths({files + "/c.jpg"}, "FOLD");
+        QTRY_VERIFY2(backend.errorMessage().contains("Folders hold albums"), qPrintable(backend.errorMessage()));
+        uploads->importFiles("SH1");
+        QTest::qWait(50);
+        QCOMPARE(uploadCommands().size(), sent);
+    }
+
+    // #22: uploads go to the Personal Library (Q29), so while only the Shared Library shows they
+    // don't appear. The view stays; the Undo message, or a notice when there is none, says
+    // where they went.
+    void uploadsWhileOnlySharedShowsSayWhereTheyGo() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("s", QDate(2026, 11, 30), 1, 2)));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET zone_name = 'SharedSync-1';"
+                                "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES"
+                                " ('icloud', 'TRIP', 'PrimarySync', 'album', 'Trip');"));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        const QString files = dir.filePath("files");
+        QVERIFY(QDir().mkpath(files + "/Folder"));
+        for (const char *name : {"a.jpg", "b.jpg", "Folder/c.jpg"})
+            QVERIFY(write(files + "/" + name, tinyJpeg()));
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        chitra::UploadController *uploads = backend.uploads();
+        QTRY_VERIFY(backend.canUpload() && backend.canAlbums());
+        QTRY_VERIFY(!backend.userAlbums().isEmpty());
+        backend.setLibrary("shared");
+        uploads->addPaths({files + "/a.jpg"});
+        QTRY_VERIFY2(!uploads->undoText().isEmpty(), qPrintable(backend.errorMessage()));
+        QVERIFY2(uploads->undoText().endsWith("to your Personal Library"), qPrintable(uploads->undoText()));
+        QCOMPARE(backend.library(), QString("shared"));
+        QTRY_COMPARE(backend.wholeLibraryCount(), 3); // the placeholder is in the catalog
+        QCOMPARE(backend.totalCount(), 2);
+        QVERIFY(uploads->undo());
+        uploads->addPaths({files + "/b.jpg"}, "TRIP");
+        QTRY_VERIFY2(uploads->undoText().endsWith("to “Trip” in your Personal Library"), qPrintable(uploads->undoText()));
+        QVERIFY(uploads->undo());
+        // A folder asks first and has no Undo window.
+        uploads->addPaths({files + "/Folder"});
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true);
+        QTRY_VERIFY2(backend.noticeMessage().endsWith("to your Personal Library"), qPrintable(backend.noticeMessage()));
+        // Where they do appear, it says what it always did.
+        backend.setLibrary("both");
+        uploads->addPaths({files + "/a.jpg"});
+        QTRY_VERIFY2(uploads->undoText().endsWith("to iCloud"), qPrintable(uploads->undoText()));
+    }
+
+    // What review of #242 found: pastes in the same second, pasted image data keeping an old
+    // EXIF date, an Undo offered after the sidecar stopped, and an old account's queue
+    // surviving a library switch.
+    void uploadsKeepTheirPromisesWhenThingsGoWrong() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        const QString mode = script.left(script.size() - 3) + ".mode";
+        chitra::Backend backend(opts, new FakeFilePicker);
+        chitra::UploadController *uploads = backend.uploads();
+        QTRY_VERIFY(backend.canUpload());
+
+        // Camera JPEG data, pasted twice within a second: two files, both dated now.
+        TiffWriter w{true};
+        const QByteArray jpeg = jpegWithApp1(tinyJpeg(), w.build({}, {w.ascii(0x9003, "2015:01:02 03:04:05")}));
+        const auto pasteJpeg = [&] {
+            auto *mime = new QMimeData;
+            mime->setData("image/jpeg", jpeg);
+            QGuiApplication::clipboard()->setMimeData(mime);
+            uploads->paste();
+        };
+        const qint64 before = QDateTime::currentMSecsSinceEpoch();
+        const auto sentFiles = [&] {
+            QJsonArray out;
+            for (const QByteArray &line : readFile(script.left(script.size() - 3) + ".commands").split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("cmd").toString() == "upload")
+                    for (const QJsonValue &f : o.value("files").toArray())
+                        out.append(f);
+            }
+            return out;
+        };
+        pasteJpeg();
+        QTRY_COMPARE(sentFiles().size(), 1);
+        QTRY_COMPARE(uploads->pendingCount(), 1); // answered: a paste before that is turned away
+        pasteJpeg();
+        QTRY_COMPARE(sentFiles().size(), 2);
+        const QJsonArray sent = sentFiles();
+        QVERIFY(sent[0]["path"].toString() != sent[1]["path"].toString());
+        for (const QJsonValue &f : sent)
+            QVERIFY2(qint64(f["capture_ms"].toDouble()) >= before - 1000, "pasted data keeps its EXIF date");
+
+        // Another account's library: nothing waiting belongs to it any more.
+        QVERIFY(write(mode, "clear"));
+        backend.refreshNow();
+        QTRY_COMPARE(uploads->pendingCount(), 0);
+        QVERIFY(uploads->undoText().isEmpty());
+
+        // The sidecar stops with a batch in its Undo window: Undo can't reach it, so it isn't offered.
+        pasteJpeg();
+        QTRY_VERIFY(!uploads->undoText().isEmpty());
+        QVERIFY(write(mode, "exit"));
+        backend.refreshNow();
+        QTRY_VERIFY(uploads->undoText().isEmpty());
+        QVERIFY(!uploads->undo());
+    }
+
+    // Without a sidecar (offline, or before it starts) the queue still shows from the catalog:
+    // failures, paused badges and a queued video that plays from its file.
+    void uploadsWaitingInTheCatalogShowWithoutASidecar() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+        }
+        const QString clip = dir.filePath("clip.mov");
+        QVERIFY(write(clip, "synthetic movie"));
+        QVERIFY(execSql(dbPath, ("INSERT INTO sources (source_id, kind, label) VALUES ('upload', 'upload', 'Uploads');"
+                                 "INSERT INTO upload_queue (upload_id, path, state, error_code, created_ms) VALUES"
+                                 " (4, '" + clip + "', 'queued', '', 1), (5, '/gone.jpg', 'failed', 'file_missing', 1);"
+                                 "INSERT INTO masters (source_id, master_id, filename, item_type) VALUES"
+                                 " ('upload', 'u4', 'clip.mov', 'video'), ('upload', 'u5', 'gone.jpg', 'image');"
+                                 "INSERT INTO assets (source_id, asset_id, master_id, capture_epoch_ms, local_day, media_kinds) VALUES"
+                                 " ('upload', 'u4', 'u4', 1757678400000, 20250912, 1),"
+                                 " ('upload', 'u5', 'u5', 1757592000000, 20250911, 0);").toUtf8()));
+        chitra::Backend backend(opts, new FakeFilePicker);
+        chitra::UploadController *uploads = backend.uploads();
+        QTRY_COMPARE(uploads->pendingCount(), 1);
+        QCOMPARE(uploads->failedCount(), 1);
+        QCOMPARE(uploads->tileStates().value("u4").toString(), QString("paused"));
+        QCOMPARE(uploads->tileStates().value("u5").toString(), QString("failed"));
+        QTRY_COMPARE(backend.totalCount(), 2);
+        backend.openViewer(0); // the newest: the video
+        QTRY_COMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(clip).toString());
+    }
+
+    void uploadsAreRefusedWithTheReasonWhileWritesAreOff() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = false\n"));
+        QVERIFY(write(dir.filePath("a.jpg"), tinyJpeg()));
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        QVERIFY(!backend.canUpload());
+        backend.uploads()->addPaths({dir.filePath("a.jpg")});
+        QVERIFY2(backend.errorMessage().contains("writes = true"), qPrintable(backend.errorMessage()));
+        backend.uploads()->addUrls({QUrl("https://example.com/cat.jpg")});
+        backend.uploads()->importFiles();
+        QTest::qWait(50);
+        QVERIFY(!QFile::exists(dir.filePath("upload.commands")));
+        QCOMPARE(backend.totalCount(), 0);
+    }
+
+    // #183, import's side: Add Photos and Add Folder without a portal name the fix and send
+    // nothing; Add Photos again once a portal is there uploads the picked file.
+    void importWithoutAPortalSaysWhatToInstallAndWorksOnRetry() {
+        const QString service = FakePortal::serviceName();
+        if (service.isEmpty())
+            QSKIP("no session bus");
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = script;
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        QVERIFY(write(dir.filePath("a.jpg"), tinyJpeg()));
+        const auto uploadedFiles = [&] {
+            QStringList out;
+            for (const QByteArray &line : readFile(script.left(script.size() - 3) + ".commands").split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("cmd").toString() == "upload")
+                    for (const QJsonValue &f : o.value("files").toArray())
+                        out << f.toObject().value("path").toString();
+            }
+            return out;
+        };
+
+        FakePortal portal(service);
+        chitra::PortalFilePicker picker(QDBusConnection::sessionBus(), service);
+        chitra::Backend backend(opts, &picker);
+        QTRY_VERIFY(backend.canUpload());
+        for (const bool folder : {false, true}) {
+            backend.clearNotice();
+            folder ? backend.uploads()->importFolder() : backend.uploads()->importFiles();
+            QTRY_VERIFY2(backend.errorMessage().contains("xdg-desktop-portal"), qPrintable(backend.errorMessage()));
+        }
+
+        QVERIFY(portal.start());
+        portal.uris = {QUrl::fromLocalFile(dir.filePath("a.jpg")).toString()};
+        backend.uploads()->importFiles();
+        QTRY_COMPARE(uploadedFiles().size(), 1);
+        QCOMPARE(portal.calls.size(), 1);
+        QCOMPARE(portal.options(0).value("multiple").toBool(), true);
+    }
+
+    // A placeholder is drawn from the file waiting to upload, never from (or into) the cache.
+    void uploadPlaceholderThumbnailComesFromTheFile() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QImage red(40, 30, QImage::Format_RGB32);
+        red.fill(Qt::red);
+        QVERIFY(red.save(dir.filePath("red.png")));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+        }
+        QVERIFY(execSql(dbPath, ("INSERT INTO sources (source_id, kind, label) VALUES ('upload', 'upload', 'Uploads');"
+                                 "INSERT INTO upload_queue (upload_id, path, state, created_ms) VALUES (3, '"
+                                 + dir.filePath("red.png") + "', 'queued', 1);"
+                                 "INSERT INTO masters (source_id, master_id, filename) VALUES ('upload', 'u3', 'red.png');"
+                                 "INSERT INTO assets (source_id, asset_id, master_id, local_day) VALUES ('upload', 'u3', 'u3', 20250912);").toUtf8()));
+        chitra::Backend backend(opts, new FakeFilePicker);
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+        auto response = requestImage(provider.get(), "thumb/upload%7Cu3", QSize(64, 64));
+        const QImage img = response->textureFactory() ? response->textureFactory()->image() : QImage();
+        QCOMPARE(img.size(), QSize(40, 30));
+        QCOMPARE(img.pixelColor(20, 15), QColor(Qt::red));
+        QCOMPARE(catalogRows(dbPath, "cache_entries"), 0);
+    }
+
+    // A file waiting to upload is a placeholder asset of the 'upload' source (migration 011,
+    // written by the sidecar): the grid shows it at its capture date among the library's
+    // photos, and the sidebar never lists the source itself.
+    void uploadPlaceholdersJoinTheGridButNotTheSources() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QDir().mkpath(opts.dataDir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = "older";
+            a.filename = "older.jpg";
+            a.localDay = 20250910;
+            a.captureEpochMs = 1757505600000LL; // 2025-09-10
+            QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
+        }
+        // The rows the sidecar writes for a queued file (uploads.py, db.enqueue_uploads).
+        QVERIFY(execSql(dbPath,
+                        "INSERT INTO sources (source_id, kind, label) VALUES ('upload', 'upload', 'Uploads');"
+                        "INSERT INTO upload_queue (upload_id, path, state, created_ms) VALUES (7, '/tmp/x.jpg', 'queued', 1);"
+                        "INSERT INTO masters (source_id, master_id, filename, item_type) VALUES ('upload', 'u7', 'x.jpg', 'image');"
+                        "INSERT INTO assets (source_id, asset_id, master_id, capture_epoch_ms, local_day) "
+                        "VALUES ('upload', 'u7', 'u7', 1757678400000, 20250912);"));
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.allCount(), 2);
+        QTRY_COMPARE(backend.totalCount(), 2);
+        QCOMPARE(backend.rowModel()->assetAt(0).value("sourceId").toString(), QString("upload"));
+        QCOMPARE(backend.rowModel()->assetAt(0).value("assetId").toString(), QString("u7"));
+        QCOMPARE(backend.rowModel()->assetAt(1).value("assetId").toString(), QString("older"));
+        QStringList kinds;
+        for (const QVariant &source : backend.sources())
+            kinds << source.toMap().value("kind").toString();
+        QVERIFY(!kinds.isEmpty());
+        QVERIFY2(!kinds.contains("upload"), qPrintable(kinds.join(',')));
+    }
+
+    // #177 / #171 boundary: uncached iCloud viewer media, display images and originals fail cleanly
+    // when the running sidecar has no usable session (needs_login / offline / session_expired),
+    // while already-cached media keeps opening offline.
+    void viewerUnavailableSessionFailsUncachedButOpensCached() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dataDir = dir.filePath("data");
+        const QString cacheDir = dir.filePath("cache");
+        QVERIFY(QDir().mkpath(dataDir));
+        QVERIFY(QDir().mkpath(cacheDir));
+
+        chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+        QVERIFY(db.open());
+        QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+        chitra::CacheManager cache(&db, cacheDir);
+
+        QByteArray pngBytes;
+        {
+            QImage img(64, 48, QImage::Format_RGB32);
+            img.fill(QColor("#2060c8"));
+            QBuffer buf(&pngBytes);
+            QVERIFY(buf.open(QIODevice::WriteOnly));
+            QVERIFY(img.save(&buf, "PNG"));
+        }
+        const QByteArray fakeMp4("ftypmp42-cached-clip");
+
+        QVector<chitra::LightAsset> assets;
+        auto makeAsset = [&](const QString &id, const QString &name, qint64 ts, quint8 flags) {
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = id;
+            a.filename = name;
+            a.captureEpochMs = ts;
+            a.localDay = 20261210;
+            a.width = 64;
+            a.height = 48;
+            a.flags = flags;
+            a.thumbChecksum = "th_" + id;
+            a.originalChecksum = "orig_" + id;
+            return a;
+        };
+        assets.push_back(makeAsset("vid-cached", "CACHED.MP4", 1796800005000LL, chitra::FlagVideo));
+        assets.push_back(makeAsset("vid-uncached", "UNCACHED.MP4", 1796800004000LL, chitra::FlagVideo));
+        assets.push_back(makeAsset("live-uncached", "LIVE.HEIC", 1796800003000LL, chitra::FlagLivePhoto));
+        assets.push_back(makeAsset("photo-cached", "CACHED.JPG", 1796800002000LL, chitra::FlagNone));
+        assets.push_back(makeAsset("photo-uncached", "UNCACHED.JPG", 1796800001000LL, chitra::FlagNone));
+        QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+        {
+            sqlite3 *raw = nullptr;
+            QCOMPARE(sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw), SQLITE_OK);
+            QCOMPARE(sqlite3_exec(raw, "UPDATE assets SET is_live_photo = 1 WHERE asset_id = 'live-uncached';",
+                                  nullptr, nullptr, nullptr), SQLITE_OK);
+            sqlite3_close(raw);
+        }
+        QVERIFY(!cache.storeBytes("icloud|vid-cached", chitra::CacheTier::Video, "mp4", fakeMp4).isEmpty());
+        QVERIFY(!cache.storeBytes("icloud|photo-cached", chitra::CacheTier::Display, "png", pngBytes).isEmpty());
+        QVERIFY(!cache.storeBytes("orig_photo-cached", chitra::CacheTier::Original, "png", pngBytes).isEmpty());
+
+        const QString fakeSync = dir.filePath("fake-signedout-sync.py");
+        const QString stateFile = dir.filePath("auth_state.txt");
+        auto writeBytes = [](const QString &path, const QByteArray &data) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(data) == data.size();
+        };
+        QVERIFY(writeBytes(stateFile, "needs_login"));
+        QVERIFY(writeBytes(fakeSync, QStringLiteral(
+            "#!/usr/bin/env python3\n"
+            "import json, pathlib, sys\n"
+            "state_file = pathlib.Path(%1)\n"
+            "def emit(o): sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n"
+            "for raw in sys.stdin:\n"
+            "    raw = raw.strip()\n"
+            "    if not raw: continue\n"
+            "    msg = json.loads(raw)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        emit({'event': 'hello', 'protocol': 6, 'video_streaming': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        st = state_file.read_text().strip()\n"
+            "        emit({'event': 'auth_state', 'state': st})\n"
+            "    elif cmd == 'open_video':\n"
+            "        emit({'event': 'video_stream_failed', 'request_id': msg.get('request_id'), 'source_id': 'icloud', 'asset_id': msg.get('asset_id')})\n"
+            "    elif cmd == 'shutdown':\n"
+            "        emit({'event': 'shutdown', 'ok': True})\n"
+            "        break\n").arg(QString::fromUtf8(QJsonDocument(QJsonArray{stateFile}).toJson(QJsonDocument::Compact)).mid(1).chopped(1)).toUtf8()));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.authState(), QString("needs_login"));
+
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+
+        // 0: cached video opens cleanly even while signed out.
+        backend.openViewer(0);
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(backend.viewerMediaError().isEmpty());
+        QVERIFY(backend.viewerMediaUrl().startsWith("file:"));
+
+        // 1: uncached video fails explicitly instead of loading forever.
+        backend.stepViewer(1);
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(!backend.viewerMediaError().isEmpty());
+        QVERIFY(backend.viewerMediaUrl().isEmpty());
+
+        // 2: uncached Live Photo fails explicitly when playback is requested.
+        backend.stepViewer(1);
+        backend.startLivePhotoPlayback();
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(!backend.viewerMediaError().isEmpty());
+
+        // 3: cached photo display and original stay usable while signed out.
+        backend.stepViewer(1);
+        const auto cachedResp = requestImage(provider.get(), QStringLiteral("display/icloud%7Cphoto-cached"), QSize(128, 128));
+        QVERIFY(cachedResp && cachedResp->errorString().isEmpty() && cachedResp->textureFactory() != nullptr);
+        QVERIFY(backend.viewerImageError().isEmpty());
+        backend.requestViewerOriginal();
+        QTRY_VERIFY(backend.viewerOriginalReady());
+        QVERIFY(!backend.viewerOriginalLoading());
+
+        // 4: uncached photo display and original fail explicitly instead of hanging forever.
+        backend.stepViewer(1);
+        const auto uncachedResp = requestImage(provider.get(), QStringLiteral("display/icloud%7Cphoto-uncached"), QSize(128, 128));
+        QVERIFY(uncachedResp && !uncachedResp->errorString().isEmpty());
+        QTRY_VERIFY(!backend.viewerImageError().isEmpty());
+        backend.requestViewerOriginal();
+        QTRY_VERIFY(backend.viewerOriginalFailed());
+        QVERIFY(!backend.viewerOriginalLoading());
+        backend.closeViewer();
+    }
+
+    // #161: with no sidecar, a Shared Album photo's downloads fail under its own source, as a
+    // library photo's do, instead of leaving the tile, the drag or the copy waiting.
+    void downloadsWithoutSidecarEndForSharedAlbumPhotos() {
+        const QString photo = "Photo not cached while offline.", video = "Video not cached while offline.";
+        DownloadHarness h;
+        QVERIFY(h.init({}));
+        chitra::Backend &backend = *h.backend;
+        QVERIFY(h.openSharedAlbum());
+
+        auto thumb = h.image("thumb", "icloud_shared|sh-photo");
+        QVERIFY(finishes(thumb.get()));
+        QCOMPARE(thumb->errorString(), photo);
+
+        backend.beginDragOut(0);
+        QTRY_COMPARE(backend.errorMessage(), photo);
+        QVERIFY(!backend.dragOutPreparing());
+        backend.endDragGesture();
+        QCOMPARE(h.dragLaunches, 0);
+
+        backend.clearNotice();
+        backend.copyAssetToClipboard(0);
+        QTRY_COMPARE(backend.errorMessage(), photo);
+        backend.clearNotice();
+        backend.copyAssetToClipboard(1);
+        QTRY_COMPARE(backend.errorMessage(), video);
+
+        backend.openViewer(0);
+        auto display = h.image("display", "icloud_shared|sh-photo");
+        QVERIFY(finishes(display.get()));
+        QCOMPARE(display->errorString(), photo);
+        QTRY_COMPARE(backend.viewerImageError(), photo);
+        backend.requestViewerOriginal();
+        QTRY_VERIFY(backend.viewerOriginalFailed());
+        QVERIFY(!backend.viewerOriginalLoading());
+        backend.stepViewer(1);
+        QVERIFY(!backend.viewerMediaLoading());
+        QCOMPARE(backend.viewerMediaError(), video);
+        backend.closeViewer();
+    }
+
+    // #161: signed out, the sidecar holds downloads until the next sign-in. A drag, a copy or
+    // the viewer says why at once instead of waiting that long; cached media still opens, and
+    // thumbnails wait for the sign-in and arrive with it.
+    void downloadsWithoutSessionSayWhyAndRecoverAfterSignIn() {
+        const QString gone = "iCloud is offline or signed out.";
+        for (const QString state : {"needs_login", "offline", "account_mismatch"}) {
+            DownloadHarness h;
+            QVERIFY2(h.init(state), qPrintable(state));
+            h.backend->copyAssetToClipboard(1);
+            QTRY_VERIFY2(!h.backend->errorMessage().isEmpty(), qPrintable(state));
+            h.backend->clearNotice();
+            h.backend->beginDragOut(2);
+            QTRY_VERIFY2(!h.backend->errorMessage().isEmpty(), qPrintable(state));
+            QVERIFY(!h.backend->dragOutPreparing());
+        }
+
+        DownloadHarness h;
+        QVERIFY(h.init("session_expired"));
+        chitra::Backend &backend = *h.backend;
+        const auto blue = [](QQuickImageResponse *response) {
+            std::unique_ptr<QQuickTextureFactory> texture(response->textureFactory());
+            return texture && texture->image().pixelColor(4, 4) == QColor(Qt::blue);
+        };
+
+        // Cached: copies, and opens with its original.
+        QGuiApplication::clipboard()->clear();
+        backend.copyAssetToClipboard(0);
+        QTRY_COMPARE(backend.noticeMessage(), QString("Copied photo to clipboard"));
+        backend.openViewer(0);
+        backend.requestViewerOriginal();
+        QTRY_VERIFY(backend.viewerOriginalReady());
+
+        // Not cached: the still, the original and the video say so.
+        backend.stepViewer(1);
+        auto display = h.image("display", "icloud|lib-photo");
+        QVERIFY(finishes(display.get()));
+        QCOMPARE(display->errorString(), gone);
+        QTRY_COMPARE(backend.viewerImageError(), gone);
+        backend.requestViewerOriginal();
+        QTRY_VERIFY(backend.viewerOriginalFailed());
+        QVERIFY(!backend.viewerOriginalLoading());
+        backend.stepViewer(1);
+        QVERIFY(!backend.viewerMediaLoading());
+        QCOMPARE(backend.viewerMediaError(), gone);
+        backend.closeViewer();
+
+        // So do a copy and a drag, from the library and from a Shared Album.
+        for (const bool shared : {false, true}) {
+            if (shared)
+                QVERIFY(h.openSharedAlbum());
+            for (const int index : {shared ? 0 : 1, shared ? 1 : 2}) {
+                backend.clearNotice();
+                backend.copyAssetToClipboard(index);
+                QTRY_COMPARE(backend.errorMessage(), gone);
+                backend.clearNotice();
+                backend.beginDragOut(index);
+                QTRY_COMPARE(backend.errorMessage(), gone);
+                QVERIFY(!backend.dragOutPreparing());
+                backend.endDragGesture();
+            }
+        }
+        QCOMPARE(h.dragLaunches, 0);
+
+        // A thumbnail waits for the session instead; nothing anyone waits on was left queued.
+        auto thumb = h.image("thumb", "icloud_shared|sh-photo");
+        QSignalSpy thumbDone(thumb.get(), &QQuickImageResponse::finished);
+        QTRY_VERIFY(h.fetches().contains("thumb sh-photo"));
+        QCOMPARE(h.fetches().filter(QRegularExpression("^(display|original|video) ")), QStringList());
+        QVERIFY(thumbDone.isEmpty());
+
+        // Signed in again: the thumbnail arrives, and a copy, a drag and a video go through.
+        QVERIFY(h.sidecar("auth authenticated"));
+        QVERIFY(h.waitForAuth("authenticated"));
+        QVERIFY(h.sidecar("ready icloud_shared sh-photo thumb"));
+        QVERIFY(finishes(thumb.get()));
+        QVERIFY(thumb->errorString().isEmpty());
+        QVERIFY(blue(thumb.get()));
+
+        backend.clearNotice();
+        backend.copyAssetToClipboard(0);
+        QTRY_VERIFY(h.fetches().contains("display sh-photo"));
+        QVERIFY(h.sidecar("ready icloud_shared sh-photo display"));
+        QTRY_COMPARE(backend.noticeMessage(), QString("Copied photo to clipboard"));
+        QCOMPARE(QGuiApplication::clipboard()->image().pixelColor(4, 4), QColor(Qt::blue));
+
+        backend.beginDragOut(0);
+        QTRY_VERIFY(h.fetches().contains("original sh-photo"));
+        QVERIFY(h.sidecar("ready icloud_shared sh-photo original"));
+        QTRY_COMPARE(h.dragLaunches, 1);
+        backend.endDragGesture();
+
+        backend.openViewer(1);
+        QVERIFY(backend.viewerMediaLoading());
+        QTRY_VERIFY(h.fetches().contains("video sh-video")); // the stream failed; the download goes on
+        QVERIFY(h.sidecar("ready icloud_shared sh-video video"));
+        QTRY_VERIFY(backend.viewerMediaUrl().startsWith("file:"));
+        QVERIFY(backend.viewerMediaError().isEmpty());
+        backend.closeViewer();
+    }
+
+    // #161: what was asked for while the session was resuming waits for it. When it turns out
+    // to be gone, the copy, the drag and the viewer's video end with a message; navigating and
+    // letting go stay safe, and the thumbnail still arrives with the next sign-in.
+    void downloadsWaitingForResumeEndWhenTheSessionIsGone() {
+        const QString gone = "iCloud is offline or signed out.";
+        DownloadHarness h;
+        QVERIFY(h.init("resuming"));
+        chitra::Backend &backend = *h.backend;
+
+        auto thumb = h.image("thumb", "icloud|lib-photo");
+        QSignalSpy thumbDone(thumb.get(), &QQuickImageResponse::finished);
+        backend.copyAssetToClipboard(1);
+        QCOMPARE(backend.noticeMessage(), QString("Downloading photo for clipboard…"));
+        backend.openViewer(2);
+        QVERIFY(backend.viewerMediaLoading());
+        backend.beginDragOut(1);
+        QTRY_VERIFY(h.fetches().contains("video lib-video"));
+        QVERIFY(h.fetches().contains("display lib-photo"));
+        QVERIFY(h.fetches().contains("original lib-photo"));
+        QVERIFY(h.fetches().contains("thumb lib-photo"));
+        QVERIFY(backend.dragOutPreparing());
+        QVERIFY(backend.viewerMediaLoading());
+
+        QVERIFY(h.sidecar("auth session_expired"));
+        QVERIFY(h.waitForAuth("session_expired"));
+        QCOMPARE(backend.errorMessage(), gone);
+        QVERIFY(!backend.dragOutPreparing());
+        QVERIFY(!backend.viewerMediaLoading());
+        QVERIFY(!backend.viewerMediaError().isEmpty());
+        backend.stepViewer(-1);
+        backend.stepViewer(1);
+        QVERIFY(!backend.viewerMediaLoading());
+        backend.closeViewer();
+        backend.endDragGesture();
+        QVERIFY(thumbDone.isEmpty());
+
+        // The copy given up on stays given up: its download landing later changes nothing.
+        QGuiApplication::clipboard()->clear();
+        backend.clearNotice();
+        QVERIFY(h.sidecar("auth authenticated"));
+        QVERIFY(h.waitForAuth("authenticated"));
+        QVERIFY(h.sidecar("ready icloud lib-photo display"));
+        QVERIFY(h.sidecar("ready icloud lib-photo original"));
+        QVERIFY(h.sidecar("ready icloud lib-photo thumb"));
+        QVERIFY(finishes(thumb.get()));
+        QVERIFY(thumb->errorString().isEmpty());
+        QCOMPARE(h.dragLaunches, 0);
+        QVERIFY(QGuiApplication::clipboard()->image().isNull());
+        QCOMPARE(backend.noticeMessage(), QString());
+
+        // #318: a download refused under a session a newer sign-in is replacing is queued again,
+        // with no event, until that sign-in reports. One that fails still ends the copy...
+        QVERIFY(write(h.dir.filePath("auth"), "resuming"));
+        backend.copyAssetToClipboard(2); // lib-video
+        QTRY_VERIFY(h.fetches().contains("video lib-video"));
+        backend.retryAuth();
+        QCOMPARE(backend.authState(), QString("resuming"));
+        QCOMPARE(backend.errorMessage(), QString()); // still waiting, for the sign-in under way
+        QVERIFY(h.sidecar("auth needs_login"));
+        QVERIFY(h.waitForAuth("needs_login"));
+        QCOMPARE(backend.errorMessage(), QString("iCloud is offline or signed out."));
+
+        // ...and one that opens a session delivers it.
+        backend.copyAssetToClipboard(1);
+        QTRY_COMPARE(backend.errorMessage(), gone); // signed out: ends at once, as before
+        QVERIFY(h.sidecar("auth authenticated"));
+        QVERIFY(h.waitForAuth("authenticated"));
+        backend.clearNotice();
+        const int sent = h.fetches().count("video lib-video");
+        backend.copyAssetToClipboard(2);
+        QTRY_COMPARE(h.fetches().count("video lib-video"), sent + 1);
+        backend.retryAuth();
+        QVERIFY(h.sidecar("auth authenticated"));
+        QVERIFY(h.waitForAuth("authenticated"));
+        QVERIFY(h.sidecar("ready icloud lib-video video"));
+        QTRY_COMPARE(backend.noticeMessage(), QString("Copied video to clipboard"));
+    }
+
+    // #178: the sample library is the curated CC0 pack, opened offline and read-only.
+    void demoSampleLibraryOpensReadOnly() {
+        const QString sample = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
+        QVERIFY2(!sample.isEmpty(), "build/demo is missing: build the chitra_demo target");
+        QFile manifestFile(QDir(sample).filePath("manifest.json"));
+        QVERIFY(manifestFile.open(QIODevice::ReadOnly));
+        const QJsonArray entries = QJsonDocument::fromJson(manifestFile.readAll()).object().value("assets").toArray();
+        QVERIFY(entries.size() >= 40);
+
+        QTemporaryDir dir;
+        QString error;
+        QVERIFY2(chitra::demo::installSampleLibrary(sample, dir.filePath("data"), dir.filePath("cache"), &error),
+                 qPrintable(error));
+
+        // Every photo is its CC0 original, pixel for pixel, with synthetic EXIF added for the
+        // info panel; Live Photos and the video bring their clips.
+        int clips = 0;
+        for (const QJsonValue &value : entries) {
+            const QJsonObject entry = value.toObject();
+            const QString file = entry.value("file").toString();
+            const QString copied = dir.filePath("cache/demo/" + file);
+            const QImage demoImage(copied);
+            const QImage original(QStringLiteral(CHITRA_SOURCE_DIR "/fixtures/cc0/") + file);
+            QVERIFY2(!demoImage.isNull() && demoImage == original, qPrintable(file));
+            QVERIFY2(chitra::ExifReader::readFile(copied).hasCamera(), qPrintable(file));
+            if (entry.contains("video_file")) {
+                QVERIFY(QFileInfo(dir.filePath("cache/demo/" + entry.value("video_file").toString())).size() > 0);
+                ++clips;
+            }
+        }
+        QCOMPARE(clips, 3);
+
+        chitra::Backend::Options opts;
+        opts.dataDir = dir.filePath("data");
+        opts.cacheDir = dir.filePath("cache");
+        opts.autoStartICloud = false;
+        opts.demo = true;
+        opts.sampleLibrary = sample;
+        chitra::Backend backend(opts);
+        QCOMPARE(backend.totalCount(), entries.size());
+        QVERIFY(backend.favoritesCount() > 0);
+        QCOMPARE(backend.geoCount(), entries.size());
+        QTRY_COMPARE(backend.userAlbums().size(), 9); // Trips and eight albums
+        QCOMPARE(backend.authState(), QString("offline"));
+        QVERIFY(backend.demoMode());
+        // Writes stay off: no sidecar ever reports a capability.
+        QVERIFY(!backend.canFavorite() && !backend.canHide() && !backend.canDelete()
+                && !backend.canUpload() && !backend.canAlbums());
+
+        // The only way out is normal Chitra at its sign-in dialog, never the demo again.
+        QSignalSpy relaunch(&backend, &chitra::Backend::relaunchRequested);
+        backend.exploreSampleLibrary();
+        QCOMPARE(relaunch.count(), 0);
+        backend.leaveSampleLibrary();
+        QCOMPARE(relaunch.count(), 1);
+        QCOMPARE(relaunch.takeFirst().at(0).toStringList(), QStringList{"--sign-in"});
+    }
+
+    void demoOfferedOnlyOutsideTheDemo() {
+        QTemporaryDir dir;
+        chitra::Backend::Options opts;
+        opts.dataDir = dir.filePath("data");
+        opts.cacheDir = dir.filePath("cache");
+        opts.autoStartICloud = false;
+        chitra::Backend missing(opts);
+        QSignalSpy none(&missing, &chitra::Backend::relaunchRequested);
+        missing.exploreSampleLibrary();
+        missing.leaveSampleLibrary();
+        QCOMPARE(none.count(), 0);
+        QVERIFY(!missing.sampleLibraryAvailable());
+        QVERIFY(missing.errorMessage().isEmpty());
+
+        opts.dataDir = dir.filePath("data2");
+        opts.sampleLibrary = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
+        chitra::Backend normal(opts);
+        QVERIFY(normal.sampleLibraryAvailable());
+        QSignalSpy relaunch(&normal, &chitra::Backend::relaunchRequested);
+        normal.exploreSampleLibrary();
+        QCOMPARE(relaunch.count(), 1);
+        QCOMPARE(relaunch.takeFirst().at(0).toStringList(), QStringList{"--demo"});
+    }
+
+    // The demo's caches (Qt's own included) live in its temporary folder, which goes when it
+    // quits; the environment normal Chitra is relaunched with is the one from before.
+    void demoSessionRedirectsCacheAndCleansUp() {
+        const QString sample = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
+        QVERIFY(!sample.isEmpty());
+        const bool hadCacheHome = qEnvironmentVariableIsSet("XDG_CACHE_HOME");
+        const QByteArray savedCacheHome = qgetenv("XDG_CACHE_HOME");
+        const auto restore = qScopeGuard([&] {
+            if (hadCacheHome)
+                qputenv("XDG_CACHE_HOME", savedCacheHome);
+            else
+                qunsetenv("XDG_CACHE_HOME");
+        });
+        QTemporaryDir outer;
+        const QString realCache = outer.filePath("real-cache");
+        for (const bool set : {true, false}) {
+            if (set)
+                qputenv("XDG_CACHE_HOME", realCache.toUtf8());
+            else
+                qunsetenv("XDG_CACHE_HOME");
+            QString root;
+            {
+                chitra::demo::Session session;
+                QString error;
+                QVERIFY2(session.start(sample, &error), qPrintable(error));
+                root = session.root();
+                QVERIFY(QFileInfo::exists(QDir(session.dataDir()).filePath("catalog.db")));
+                QVERIFY(session.dataDir().startsWith(root + '/') && session.cacheDir().startsWith(root + '/'));
+                QCOMPARE(QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation),
+                         QDir(root).filePath("cache"));
+                QCOMPARE(session.normalEnvironment().contains("XDG_CACHE_HOME"), set);
+                if (set)
+                    QCOMPARE(session.normalEnvironment().value("XDG_CACHE_HOME"), realCache);
+            }
+            QVERIFY(!root.isEmpty() && !QFileInfo::exists(root));
+            QCOMPARE(qEnvironmentVariableIsSet("XDG_CACHE_HOME"), set);
+            if (set)
+                QCOMPARE(qEnvironmentVariable("XDG_CACHE_HOME"), realCache);
+        }
+        QVERIFY(!QFileInfo::exists(realCache));
+    }
+
+    // Empty or catalog-only chitra/demo directories earlier in XDG data search order must not
+    // hide a complete sample library (catalog.db + media/) later in XDG_DATA_DIRS.
+    void demoFindSampleLibrarySkipsIncompleteDataDir() {
+        const bool hadDataHome = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const QByteArray savedDataHome = qgetenv("XDG_DATA_HOME");
+        const bool hadDataDirs = qEnvironmentVariableIsSet("XDG_DATA_DIRS");
+        const QByteArray savedDataDirs = qgetenv("XDG_DATA_DIRS");
+        const auto restore = qScopeGuard([&] {
+            if (hadDataHome)
+                qputenv("XDG_DATA_HOME", savedDataHome);
+            else
+                qunsetenv("XDG_DATA_HOME");
+            if (hadDataDirs)
+                qputenv("XDG_DATA_DIRS", savedDataDirs);
+            else
+                qunsetenv("XDG_DATA_DIRS");
+        });
+
+        QTemporaryDir root;
+        const QString appDir = root.filePath("isolated/bin");
+        const QString emptyDir = root.filePath("home-data/chitra/demo");
+        const QString catalogOnly = root.filePath("partial-data/chitra/demo");
+        const QString valid = root.filePath("sys-data/chitra/demo");
+        QVERIFY(QDir().mkpath(appDir));
+        QVERIFY(QDir().mkpath(emptyDir));
+        QVERIFY(QDir().mkpath(catalogOnly));
+        QVERIFY(QDir().mkpath(QDir(valid).filePath("media")));
+
+        auto touch = [](const QString &path) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly);
+        };
+        QVERIFY(touch(QDir(catalogOnly).filePath("catalog.db")));
+        QVERIFY(touch(QDir(valid).filePath("catalog.db")));
+        QVERIFY(touch(QDir(valid).filePath("media/photo.jpg")));
+
+        qputenv("XDG_DATA_HOME", root.filePath("home-data").toUtf8());
+        qputenv("XDG_DATA_DIRS",
+                (root.filePath("partial-data") + ':' + root.filePath("sys-data")).toUtf8());
+        QCOMPARE(chitra::demo::findSampleLibrary(appDir), QDir(valid).canonicalPath());
+    }
+
+    // If copying the sample catalog or media fails after XDG_CACHE_HOME is redirected,
+    // Session::start() must restore XDG_CACHE_HOME, remove its temporary folder and leave
+    // the real cache directory untouched.
+    void demoSessionCleansUpAfterCopyFailure() {
+        const bool hadCacheHome = qEnvironmentVariableIsSet("XDG_CACHE_HOME");
+        const QByteArray savedCacheHome = qgetenv("XDG_CACHE_HOME");
+        const bool hadTmpDir = qEnvironmentVariableIsSet("TMPDIR");
+        const QByteArray savedTmpDir = qgetenv("TMPDIR");
+        const auto restore = qScopeGuard([&] {
+            if (hadCacheHome)
+                qputenv("XDG_CACHE_HOME", savedCacheHome);
+            else
+                qunsetenv("XDG_CACHE_HOME");
+            if (hadTmpDir)
+                qputenv("TMPDIR", savedTmpDir);
+            else
+                qunsetenv("TMPDIR");
+        });
+
+        QTemporaryDir outer;
+        const QString tmpRoot = outer.filePath("tmp");
+        const QString realCache = outer.filePath("real-cache");
+        const QString noCatalog = outer.filePath("broken-no-catalog");
+        const QString noMedia = outer.filePath("broken-no-media");
+        QVERIFY(QDir().mkpath(tmpRoot));
+        QVERIFY(QDir().mkpath(noCatalog));
+        QVERIFY(QDir().mkpath(noMedia));
+        QFile f(QDir(noMedia).filePath("catalog.db"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.close();
+
+        qputenv("TMPDIR", tmpRoot.toUtf8());
+        for (const QString &brokenSample : {noCatalog, noMedia}) {
+            for (const bool set : {true, false}) {
+                if (set)
+                    qputenv("XDG_CACHE_HOME", realCache.toUtf8());
+                else
+                    qunsetenv("XDG_CACHE_HOME");
+                chitra::demo::Session session;
+                QString error;
+                QVERIFY(!session.start(brokenSample, &error));
+                QVERIFY(!error.isEmpty());
+                QVERIFY(session.root().isEmpty());
+                QVERIFY(QDir(tmpRoot).entryList(QDir::NoDotAndDotDot | QDir::AllEntries).isEmpty());
+                QCOMPARE(qEnvironmentVariableIsSet("XDG_CACHE_HOME"), set);
+                if (set)
+                    QCOMPARE(qEnvironmentVariable("XDG_CACHE_HOME"), realCache);
+                QVERIFY(!QFileInfo::exists(realCache));
+            }
+        }
+    }
+};
+
+CHITRA_TEST_CLASS(SyncTests)
+
+#include "chitra_tests_sync.moc"

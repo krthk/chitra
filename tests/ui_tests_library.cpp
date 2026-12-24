@@ -1,0 +1,3028 @@
+// Click-through UI tests: library. Run with `chitra_ui_tests LibraryUiTests [testFunction...]`.
+#include "ui_test_support.h"
+
+class LibraryUiTests : public UiTestBase {
+    Q_OBJECT
+
+private slots:
+    // The "N new" badge and dots mean "not looked at yet": they outlive the look itself, go on the
+    // next view change or window focus, and come back only for photos that arrive later.
+    void newPhotosClearOnceSeen() {
+        QTemporaryDir script;
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("new-photos", "en", false, seedOneNewPhoto, catalogBatchSidecar(script.path()), true));
+        const QString dataDir = ui.dir.filePath("data");
+        const auto isNew = [&](const QString &key) {
+            auto *tile = ui.visibleTile(key);
+            return tile && tile->property("isNew").toBool();
+        };
+        const QString first = QStringLiteral("icloud|2026-12-0");
+        auto *badge = named(ui.root, "newPhotosBadge");
+        auto *grid = named(ui.root, "gridList");
+        auto *timer = ui.window->findChild<QObject *>("newestSeenTimer");
+        QVERIFY(badge && grid && timer);
+        QTRY_VERIFY(badge->isVisible());
+        QCOMPARE(badge->property("text").toString(), QString("1 new"));
+        QTRY_VERIFY(isNew(first));
+        QVERIFY(!isNew("icloud|2026-12-1"));
+        // The dot is drawn on the new photo's tile, and on no other.
+        auto *dot = ui.visibleTile(first)->findChild<QQuickItem *>("tileNewDot");
+        QVERIFY(dot && dot->isVisible() && dot->width() > 0 && inViewport(dot, ui.visibleTile(first)));
+        QVERIFY(!ui.visibleTile("icloud|2026-12-1")->findChild<QQuickItem *>("tileNewDot"));
+        QCOMPARE(storedNewCutoff(dataDir), 1000); // launching alone doesn't count as looking
+        QVERIFY(ui.snapshot("badge"));
+
+        // Seen after a moment at the top: saved at once, still marked during this visit.
+        QTRY_VERIFY(!ui.backend->hasUnseenNewPhotos());
+        QTRY_COMPARE(storedNewCutoff(dataDir), 2000);
+        QVERIFY(badge->isVisible() && isNew(first));
+        QVERIFY2(!timer->property("running").toBool(), "the timer must not run with nothing left to see");
+
+        timer->setProperty("interval", 500); // the rest needs the order of events, not the real wait
+
+        // Leaving the view takes the marks away, and they stay away.
+        ui.backend->setView("favorites");
+        QVERIFY(!badge->isVisible());
+        QTRY_COMPARE(ui.backend->totalCount(), 108);
+        ui.backend->setView("all");
+        QTRY_VERIFY(ui.visibleTile(first));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(!badge->isVisible() && !isNew(first));
+
+        // One that arrives while scrolled back in time stays new until its place is on screen.
+        pressKey(ui.window, Qt::Key_End);
+        QTRY_VERIFY(ui.visibleTile("icloud|2018-01-5"));
+        QVERIFY(addNewestPhoto(dataDir, "later", 16, 3000));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(badge->isVisible());
+        QCOMPARE(badge->property("text").toString(), QString("1 new"));
+        QTest::qWait(timer->property("interval").toInt() + 300);
+        QVERIFY(ui.backend->hasUnseenNewPhotos());
+        QCOMPARE(storedNewCutoff(dataDir), 2000);
+
+        click(ui.window, badge);
+        QTRY_VERIFY(isNew("icloud|later"));
+        QVERIFY(!isNew(first));
+        QTRY_COMPARE(storedNewCutoff(dataDir), 3000);
+        QVERIFY(badge->isVisible());
+
+        // Another arrives after the look, then the window is focused again: only it is new.
+        pressKey(ui.window, Qt::Key_End);
+        QTRY_VERIFY(!ui.visibleTile("icloud|later"));
+        QVERIFY(addNewestPhoto(dataDir, "latest", 17, 4000));
+        ui.backend->refreshNow();
+        QTRY_COMPARE(badge->property("text").toString(), QString("2 new"));
+        ui.backend->onWindowActivated();
+        QTRY_COMPARE(badge->property("text").toString(), QString("1 new"));
+        pressKey(ui.window, Qt::Key_Home);
+        QTRY_VERIFY(isNew("icloud|latest"));
+        QVERIFY(!isNew("icloud|later"));
+        QTRY_COMPARE(storedNewCutoff(dataDir), 4000);
+        ui.backend->onWindowActivated();
+        QVERIFY(!badge->isVisible() && !isNew("icloud|latest"));
+
+        // One that arrives with the top on screen is shown there, and seen.
+        QVERIFY(grid->property("atYBeginning").toBool());
+        QVERIFY(addNewestPhoto(dataDir, "live", 18, 5000));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(isNew("icloud|live"));
+        QTRY_COMPARE(storedNewCutoff(dataDir), 5000);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Q28: Media Types rows appear only for kinds the library has; a click or the keyboard
+    // opens one, and the grid then holds exactly those photos (checked by pixels too).
+    void mediaTypeRowsOpenTheirPhotos() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("media-types", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET media_kinds = "
+                                            + QByteArray::number(chitra::MediaPanorama)
+                                            + " WHERE asset_id IN ('2019-03-0', '2019-03-1', '2019-03-2');"
+                                              "UPDATE assets SET media_kinds = "
+                                            + QByteArray::number(chitra::MediaScreenshot)
+                                            + " WHERE asset_id = '2020-01-0';");
+        }));
+        QTRY_VERIFY(named(ui.root, "mediaType_panoramas")->isVisible());
+        QVERIFY(named(ui.root, "mediaType_screenshots")->isVisible());
+        QVERIFY(named(ui.root, "mediaTypesHeading")->isVisible());
+        QVERIFY(!named(ui.root, "mediaType_portrait")->isVisible()); // no Portrait photos, no row
+        QVERIFY(!named(ui.root, "mediaType_videos")->isVisible());
+        QCOMPARE(named(ui.root, "mediaType_screenshots")->y() - named(ui.root, "mediaType_panoramas")->y(),
+                 named(ui.root, "mediaType_panoramas")->height() + named(ui.root, "mediaType_panoramas")->parentItem()->property("spacing").toReal());
+
+        click(ui.window, named(ui.root, "mediaType_panoramas"));
+        QCOMPARE(ui.backend->activeView(), QString("panoramas"));
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Panoramas"));
+        QVERIFY(named(ui.root, "mediaType_panoramas")->property("isActive").toBool());
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "panorama tile red");
+        QVERIFY(ui.snapshot("panoramas"));
+
+        // Keyboard: Tab moves to the next row; Return opens it and hands focus to the grid,
+        // so Return again opens the photo rather than reopening the view. Alt+Left goes back.
+        named(ui.root, "mediaType_panoramas")->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(named(ui.root, "mediaType_screenshots")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QCOMPARE(ui.backend->activeView(), QString("screenshots"));
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QCOMPARE(ui.backend->rowModel()->assetAt(0).value("assetId").toString(), QString("2020-01-0"));
+        QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Screenshots"));
+        QVERIFY(named(ui.root, "gridArea")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("2020-01-0"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        pressKey(ui.window, Qt::Key_Left, Qt::AltModifier);
+        QCOMPARE(ui.backend->activeView(), QString("panoramas"));
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+
+        // New counts keep the focused row alive (the rows' model is fixed), so focus stays put.
+        auto *screenshots = named(ui.root, "mediaType_screenshots");
+        screenshots->forceActiveFocus(Qt::TabFocusReason);
+        QVERIFY(addNewestPhoto(ui.dir.filePath("data"), "new-screenshot", 18, 5000));
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET media_kinds = "
+                                                         + QByteArray::number(chitra::MediaScreenshot)
+                                                         + " WHERE asset_id = 'new-screenshot';"));
+        ui.backend->setView("all"); // a full load, which reads the counts again
+        QTRY_COMPARE(screenshots->property("count").toInt(), 2);
+        QCOMPARE(named(ui.root, "mediaType_screenshots"), screenshots);
+        QVERIFY(screenshots->hasActiveFocus());
+
+        // A row that sync empties hides, and gives its focus to the grid: a hidden row
+        // must not keep Return (or block the grid's shortcuts).
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET media_kinds = 0"
+                                                     " WHERE asset_id IN ('2020-01-0', 'new-screenshot');"));
+        ui.backend->setView("panoramas");
+        QTRY_VERIFY(!screenshots->isVisible());
+        QVERIFY(!screenshots->hasActiveFocus());
+        QVERIFY(named(ui.root, "gridArea")->hasActiveFocus());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void focusedSidebarRowScrollsIntoView() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("sidebar-reveal", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET media_kinds = 511;"); // every type
+        }));
+        ui.window->resize(QSize(900, 480)); // the supported minimum height
+        QTRY_COMPARE(ui.window->size(), QSize(900, 480));
+        auto *scroll = named(ui.root, "sidebarScroll");
+        QTRY_VERIFY(scroll->height() < 400);
+        auto *first = named(ui.root, "mediaType_videos");
+        auto *last = named(ui.root, "mediaType_animated");
+        QTRY_VERIFY(last->isVisible());
+        QTRY_VERIFY(scroll->property("contentHeight").toReal() > scroll->height());
+        const auto onScreen = [&](QQuickItem *row) {
+            const QRectF r = row->mapRectToItem(scroll, QRectF(0, 0, row->width(), row->height()));
+            return r.top() >= 0 && r.bottom() <= scroll->height();
+        };
+        scroll->setProperty("contentY", 0);
+        QVERIFY(!onScreen(last));
+        last->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(onScreen(last));
+        scroll->setProperty("contentY", scroll->property("contentHeight").toReal() - scroll->height());
+        QVERIFY(!onScreen(first));
+        first->forceActiveFocus(Qt::BacktabFocusReason);
+        QTRY_VERIFY(onScreen(first));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Q28: Recently Added (Library) and Edited (Utilities) open their photos, by click and by
+    // keyboard; Utilities only shows once something is edited.
+    void recentlyAddedAndEditedRowsOpenTheirPhotos() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("recent-edited", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET added_epoch_ms = "
+                                            + QByteArray::number(QDateTime::currentMSecsSinceEpoch())
+                                            + " WHERE asset_id IN ('2019-03-0', '2019-03-1', '2019-03-2');"
+                                              "UPDATE assets SET has_adjustments = 1 WHERE asset_id = '2020-01-0';");
+        }));
+        auto *recent = named(ui.root, "navRecent");
+        auto *edited = named(ui.root, "navEdited");
+        QVERIFY(recent && edited);
+        QTRY_COMPARE(recent->property("count").toInt(), 3);
+        QVERIFY(edited->isVisible() && named(ui.root, "utilitiesHeading")->isVisible());
+
+        click(ui.window, recent);
+        QCOMPARE(ui.backend->activeView(), QString("recent"));
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Recently Added"));
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "recently added tile red");
+        QVERIFY(ui.snapshot("recent"));
+
+        // Edited by keyboard: a focused row owns Return, not the grid's open-photo shortcut.
+        edited->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QCOMPARE(ui.backend->activeView(), QString("edited"));
+        QVERIFY(!ui.backend->viewerOpen());
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QCOMPARE(ui.backend->rowModel()->assetAt(0).value("assetId").toString(), QString("2020-01-0"));
+        QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Edited"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Recently Deleted (#24): its sidebar row, the deleted photos iCloud still holds, days
+    // remaining only where iCloud gave a believable date, and nothing in it can be changed.
+    void recentlyDeletedRowShowsDeletedPhotosReadOnly() {
+        UiHarness ui;
+        const QString script = ui.dir.filePath("favorite.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        // Noon twelve days from now is twelve calendar days away at any time of day.
+        const qint64 expiry = QDateTime(QDate::currentDate().addDays(12), QTime(12, 0)).toMSecsSinceEpoch();
+        QVERIFY(ui.init("recently-deleted", "en", false, [expiry](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir,
+                    "UPDATE assets SET is_deleted = 1 WHERE asset_id IN ('2019-03-0', '2019-03-1', '2019-03-2', '2020-01-0');"
+                    // iCloud still holds three of them; 2019-03-2 is gone for good.
+                    "UPDATE assets SET in_recently_deleted = 1 WHERE asset_id IN ('2019-03-0', '2019-03-1', '2020-01-0');"
+                    "UPDATE assets SET expunge_epoch_ms = " + QByteArray::number(expiry) + " WHERE asset_id = '2019-03-0';"
+                    // A date in the past is not a removal time: no number for it.
+                    "UPDATE assets SET expunge_epoch_ms = 1500000000000 WHERE asset_id = '2020-01-0';");
+        }, script, true));
+        QTRY_VERIFY(ui.backend->canDelete() && ui.backend->canFavorite());
+        auto *row = named(ui.root, "navRecentlyDeleted");
+        QVERIFY(row);
+        QTRY_COMPARE(row->property("count").toInt(), 3);
+        QVERIFY(row->isVisible() && named(ui.root, "utilitiesHeading")->isVisible());
+        const int allPhotos = ui.backend->totalCount();
+        QVERIFY(allPhotos > 600);
+
+        click(ui.window, row);
+        QCOMPARE(ui.backend->activeView(), QString("deleted"));
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Recently Deleted"));
+        QStringList ids;
+        for (int i = 0; i < 3; ++i)
+            ids << ui.backend->rowModel()->assetAt(i).value("assetId").toString();
+        QCOMPARE(ids, QStringList({"2020-01-0", "2019-03-0", "2019-03-1"}));
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "deleted March 2019 tile red");
+        // An ordinary grid: the timeline rail stays beside it.
+        auto *rail = named(ui.root, "scrubberRail");
+        QVERIFY(rail && rail->isVisible() && rail->width() > 0);
+
+        const auto badgeText = [&](const QString &key) -> QString {
+            QQuickItem *tile = ui.visibleTile(key);
+            if (!tile)
+                return QStringLiteral("<no tile>");
+            auto *text = tile->findChild<QQuickItem *>("tileDaysLeftText");
+            return text && text->isVisible() ? text->property("text").toString() : QString();
+        };
+        QTRY_COMPARE(badgeText("icloud|2019-03-0"), QString("12 days"));
+        QCOMPARE(badgeText("icloud|2019-03-1"), QString()); // iCloud gave no date
+        QCOMPARE(badgeText("icloud|2020-01-0"), QString()); // nor one that makes sense
+        auto *badge = ui.visibleTile("icloud|2019-03-0")->findChild<QQuickItem *>("tileDaysLeftBadge");
+        QVERIFY(badge && inViewport(badge, ui.visibleTile("icloud|2019-03-0")));
+        QVERIFY(ui.snapshot("grid"));
+
+        // Read-only: Del, Backspace and F do nothing, and the menu offers neither.
+        auto dialogOpen = [&] {
+            auto *d = ui.window->findChild<QObject *>("deleteDialog");
+            return d && d->property("opened").toBool();
+        };
+        auto menuOpen = [&] {
+            auto *p = ui.window->findChild<QObject *>("contextMenu");
+            return p && p->property("opened").toBool();
+        };
+        ui.backend->setFocusedIndex(1);
+        pressKey(ui.window, Qt::Key_Delete);
+        pressKey(ui.window, Qt::Key_Backspace);
+        pressKey(ui.window, Qt::Key_F);
+        QTest::qWait(100);
+        QVERIFY(!dialogOpen());
+        QVERIFY(!QFile::exists(ui.dir.filePath("favorite.commands")));
+        pressKey(ui.window, Qt::Key_Menu);
+        QTRY_VERIFY(menuOpen());
+        for (const char *item : {"contextMenuItem_delete", "contextMenuItem_favorite"})
+            QVERIFY2(!named(ui.root, item) || !named(ui.root, item)->isVisible(), item);
+        // What only reads the photo stays: iCloud still holds it.
+        for (const char *item : {"contextMenuItem_openWith", "contextMenuItem_copy", "contextMenuItem_export"})
+            QVERIFY2(named(ui.root, item) && named(ui.root, item)->isVisible(), item);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menuOpen());
+        // The viewer opens it, and offers no delete there either.
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("2019-03-0"));
+        pressKey(ui.window, Qt::Key_Delete);
+        QTest::qWait(100);
+        QVERIFY(!dialogOpen());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+
+        // The same keys do work outside it: the checks above weren't passing for want of a sidecar.
+        click(ui.window, named(ui.root, "navAll"));
+        QTRY_COMPARE(ui.backend->totalCount(), allPhotos);
+        ui.backend->setFocusedIndex(0);
+        const QString deleted = ui.backend->rowModel()->assetAt(0).value("assetId").toString();
+        pressKey(ui.window, Qt::Key_Delete);
+        QTRY_VERIFY(dialogOpen());
+        // A photo deleted here joins the view at once, without a date until a sync brings one.
+        click(ui.window, named(ui.root, "deleteConfirmButton"));
+        QTRY_VERIFY(!dialogOpen());
+        QTRY_COMPARE(row->property("count").toInt(), 4);
+        click(ui.window, row);
+        QTRY_COMPARE(ui.backend->totalCount(), 4);
+        QCOMPARE(ui.backend->rowModel()->assetAt(0).value("assetId").toString(), deleted);
+        QTRY_COMPARE(badgeText("icloud|" + deleted), QString());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void newPhotosBadgeJumpsFromAnyView() {
+        UiHarness ui;
+        QVERIFY(ui.init("new-photos-jump", "en", false, seedOneNewPhoto));
+        const QString first = QStringLiteral("icloud|2026-12-0");
+        auto *badge = named(ui.root, "newPhotosBadge");
+        QVERIFY(badge);
+
+        // Months shows no photo of its own at the top, so nothing counts as seen there.
+        ui.backend->setGridGranularity("months");
+        QTRY_VERIFY(!ui.visibleTile(first));
+        auto *timer = ui.window->findChild<QObject *>("newestSeenTimer");
+        QVERIFY(timer && !timer->property("running").toBool());
+        click(ui.window, badge);
+        QCOMPARE(ui.backend->gridGranularity(), QString("all"));
+        QTRY_VERIFY(ui.visibleTile(first));
+
+        // From another view, by keyboard: Return presses the badge, it doesn't open a photo.
+        ui.backend->setView("favorites");
+        QTRY_VERIFY(badge->isVisible());
+        QVERIFY(!timer->property("running").toBool());
+        badge->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QVERIFY(!ui.backend->viewerOpen());
+        QTRY_VERIFY(ui.visibleTile(first));
+        QTRY_COMPARE(storedNewCutoff(ui.dir.filePath("data")), 2000);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void newPhotosBadgeSpaceDoesNotOpenViewer() {
+        UiHarness ui;
+        QVERIFY(ui.init("new-photos-space", "en", false, seedOneNewPhoto));
+        auto *badge = named(ui.root, "newPhotosBadge");
+        QVERIFY(badge);
+        ui.backend->setView("favorites");
+        QTRY_VERIFY(badge->isVisible());
+        badge->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Space);
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QVERIFY(!ui.backend->viewerOpen());
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 2. Multi-select, batch export, toast dismiss, viewer prev/next/copy/export-original, back.
+    void selectionViewerClipboardAndExport() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("workflow-viewer-export", "en", false, seedMultiYearCatalog));
+
+        auto *marchItem = ui.scrollScrubberToMonth(2019, 3);
+        QVERIFY(marchItem);
+        click(ui.window, marchItem);
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-2"));
+
+        // Click -> Shift+Click (3 selected) -> Ctrl+Click middle (2 selected)
+        click(ui.window, ui.visibleTile("icloud|2019-03-0"));
+        const int firstIndex = ui.backend->focusedIndex();
+        click(ui.window, ui.visibleTile("icloud|2019-03-2"), Qt::ShiftModifier);
+        QCOMPARE(ui.backend->selectedCount(), 3);
+        QVERIFY(ui.backend->isSelected(firstIndex));
+        QVERIFY(ui.backend->isSelected(firstIndex + 1));
+        QVERIFY(ui.backend->isSelected(firstIndex + 2));
+
+        click(ui.window, ui.visibleTile("icloud|2019-03-1"), Qt::ControlModifier);
+        QCOMPARE(ui.backend->selectedCount(), 2);
+        QVERIFY(!ui.backend->isSelected(firstIndex + 1));
+
+        auto *selLabel = named(ui.root, "selectionCountLabel");
+        auto *exportBtn = named(ui.root, "exportButton");
+        QVERIFY(selLabel && selLabel->isVisible());
+        QVERIFY(exportBtn && exportBtn->property("text").toString().contains("Selected"));
+
+        // Click Export Selected -> verify 2 actual PNG files written to disk with red pixels!
+        const QString batchDir = ui.dir.filePath("exported-batch");
+        QVERIFY(QDir().mkpath(batchDir));
+        ui.picker.enqueueDirectory(batchDir);
+        click(ui.window, exportBtn);
+        QTRY_VERIFY(QFileInfo::exists(QDir(batchDir).filePath("2019-03-0.png")));
+        QTRY_VERIFY(QFileInfo::exists(QDir(batchDir).filePath("2019-03-2.png")));
+        QImage batchImg(QDir(batchDir).filePath("2019-03-0.png"));
+        QVERIFY(!batchImg.isNull());
+        QCOMPARE(batchImg.pixelColor(48, 36), QColor("#d02040"));
+
+        // Verify notice toast appears and Dismiss button clears it.
+        auto *toast = named(ui.root, "noticeToast");
+        QTRY_VERIFY(toast && toast->isVisible());
+        click(ui.window, named(ui.root, "toastDismissButton"));
+        QTRY_VERIFY(!toast->isVisible());
+
+        // Escape clears selection.
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE(ui.backend->selectedCount(), 0);
+
+        // Double-click opens full-window viewer.
+        doubleClick(ui.window, ui.visibleTile("icloud|2019-03-0"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("2019-03-0.png"));
+        auto *viewerImg = named(ui.root, "viewerImage");
+        QVERIFY(viewerImg);
+        QTRY_COMPARE(viewerImg->property("status").toInt(), 1);
+        {
+            QSignalSpy viewerRendered(ui.window, &QQuickWindow::frameSwapped);
+            ui.window->update();
+            QVERIFY(viewerRendered.wait(2000));
+        }
+
+        // Click viewer Next (›) and Prev (‹) buttons.
+        click(ui.window, named(ui.root, "viewerNextButton"));
+        QTRY_COMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("2019-03-1.png"));
+        click(ui.window, named(ui.root, "viewerPrevButton"));
+        QTRY_COMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("2019-03-0.png"));
+        QTest::qWait(50);
+
+        // Click viewer Copy button -> verify clipboard pixels -> dismiss toast.
+        QGuiApplication::clipboard()->clear();
+        click(ui.window, named(ui.root, "viewerCopyButton"));
+        QTRY_VERIFY(!QGuiApplication::clipboard()->image().isNull());
+        QCOMPARE(QGuiApplication::clipboard()->image().pixelColor(48, 36), QColor("#d02040"));
+        QVERIFY(ui.snapshot("viewer"));
+        QTRY_VERIFY(toast->isVisible());
+        click(ui.window, named(ui.root, "toastDismissButton"));
+        QTRY_VERIFY(!toast->isVisible());
+
+        // Click viewer Export Original -> verify real single PNG file written to disk!
+        const QString singleExport = ui.dir.filePath("exported-single.png");
+        ui.picker.enqueueSaveFile(singleExport);
+        click(ui.window, named(ui.root, "viewerExportButton"));
+        QTRY_VERIFY(QFileInfo::exists(singleExport));
+        QImage singleImg(singleExport);
+        QVERIFY(!singleImg.isNull());
+        QCOMPARE(singleImg.pixelColor(48, 36), QColor("#d02040"));
+
+        // Click Back -> closes viewer.
+        click(ui.window, named(ui.root, "viewerBackButton"));
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #2: a plain mouse drag on a tile drags it out (no modifier), a selected tile drags the
+    // selection, a drag is not a click and never scrolls the grid, and the viewer drags its photo.
+    void plainDragOnTileDragsPhotosOut() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("workflow-drag-out", "en", false, seedMultiYearCatalog));
+        QList<QStringList> launched;
+        ui.backend->setDragLauncher([&](const QList<QUrl> &urls, const QImage &) {
+            QStringList names;
+            for (const QUrl &url : urls)
+                names << QFileInfo(url.toLocalFile()).fileName();
+            launched << names;
+        });
+
+        auto *marchItem = ui.scrollScrubberToMonth(2019, 3);
+        QVERIFY(marchItem);
+        click(ui.window, marchItem);
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0"));
+        QTRY_VERIFY(ui.visibleTile("icloud|2019-03-2"));
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        const qreal contentY = grid->property("contentY").toReal();
+
+        // A downloaded photo goes out as a staged copy under its catalog filename.
+        QPoint end = pressAndDrag(ui.window, ui.visibleTile("icloud|2019-03-1"), QPoint(60, 40));
+        QTRY_COMPARE(launched.size(), 1);
+        QCOMPARE(launched.at(0), QStringList({"2019-03-1.png"}));
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, end);
+        QCOMPARE(grid->property("contentY").toReal(), contentY);
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        QVERIFY(!ui.backend->dragOutPreparing());
+
+        click(ui.window, ui.visibleTile("icloud|2019-03-0"), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile("icloud|2019-03-2"), Qt::ControlModifier);
+        QCOMPARE(ui.backend->selectedCount(), 2);
+        end = pressAndDrag(ui.window, ui.visibleTile("icloud|2019-03-2"), QPoint(-50, 30));
+        QTRY_COMPARE(launched.size(), 2);
+        QCOMPARE(launched.at(1).size(), 2);
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, end);
+        QCOMPARE(ui.backend->selectedCount(), 2);
+        QCOMPARE(grid->property("contentY").toReal(), contentY);
+
+        // A plain click still clears the selection and focuses the tile.
+        click(ui.window, ui.visibleTile("icloud|2019-03-1"));
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        QCOMPARE(launched.size(), 2);
+
+        doubleClick(ui.window, ui.visibleTile("icloud|2019-03-0"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        auto *viewerImg = named(ui.root, "viewerImage");
+        QVERIFY(viewerImg);
+        QTRY_COMPARE(viewerImg->property("status").toInt(), 1);
+        ui.window->update();
+        // Width is source pixels; the on-screen size is width * scale (zoom transform).
+        QTRY_VERIFY(viewerImg->width() * viewerImg->scale() > 100
+                    && viewerImg->height() * viewerImg->scale() > 100);
+        end = pressAndDrag(ui.window, viewerImg, QPoint(80, 20));
+        QTRY_COMPARE(launched.size(), 3);
+        QCOMPARE(launched.at(2), QStringList({"2019-03-0.png"}));
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, end);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #2: while an uncached photo downloads, a placeholder with its thumbnail follows the pointer
+    // (with a count for a selection); releasing early hides it and says to drag again.
+    void dragOutPlaceholderWhileDownloading() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        // A signed-in sidecar that never answers, so the display JPEGs these drags ask for
+        // stay downloading.
+        const QString fakeSync = ui.dir.filePath("fake-sync");
+        QVERIFY(writeFile(fakeSync,
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if msg.get('cmd') == 'hello':\n"
+            "        print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True}), flush=True)\n"
+            "    elif msg.get('cmd') == 'auth_resume':\n"
+            "        print(json.dumps({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com', 'hint': ''}), flush=True)\n"
+            "    elif msg.get('cmd') == 'shutdown':\n"
+            "        break\n"));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("workflow-drag-out-wait", "en", false, seedCachedICloudPhotos, fakeSync, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        int launches = 0;
+        ui.backend->setDragLauncher([&](const QList<QUrl> &, const QImage &) { ++launches; });
+        QTRY_VERIFY(ui.visibleTile("icloud|cloud-0"));
+        QTRY_VERIFY(ui.visibleTile("icloud|cloud-1"));
+
+        auto *ghost = named(ui.root, "dragOutGhost");
+        auto *badge = named(ui.root, "dragOutGhostBadge");
+        QVERIFY(ghost && badge);
+        QPoint end = pressAndDrag(ui.window, ui.visibleTile("icloud|cloud-0"), QPoint(70, 50));
+        QVERIFY(ui.backend->dragOutPreparing());
+        QTRY_VERIFY(ghost->isVisible());
+        QVERIFY(!badge->isVisible());
+        const QPointF ghostCenter = ghost->mapToScene(QPointF(ghost->width() / 2, ghost->height() / 2));
+        QVERIFY2(QLineF(ghostCenter, end).length() < 2, qPrintable(QStringLiteral("ghost at %1,%2").arg(ghostCenter.x()).arg(ghostCenter.y())));
+        {
+            // The cached thumbnail is blue: the placeholder shows it, not an empty card.
+            const QImage frame = grabScene(ui.window);
+            const qreal dpr = frame.devicePixelRatio();
+            const QPointF probe = ghost->mapToScene(QPointF(22, 22)) * dpr;
+            const QColor c = frame.pixelColor(probe.toPoint());
+            QVERIFY2(c.blue() > c.red() + 40 && c.blue() > c.green() + 20, qPrintable(c.name()));
+        }
+        QVERIFY(ui.snapshot("drag-placeholder"));
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, end);
+        QTRY_VERIFY(!ghost->isVisible());
+        QVERIFY(!ui.backend->dragOutPreparing());
+        QVERIFY(ui.backend->noticeMessage().contains("Still downloading"));
+
+        click(ui.window, ui.visibleTile("icloud|cloud-0"), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile("icloud|cloud-1"), Qt::ControlModifier);
+        end = pressAndDrag(ui.window, ui.visibleTile("icloud|cloud-1"), QPoint(40, 60));
+        QTRY_VERIFY(ghost->isVisible());
+        QVERIFY(badge->isVisible());
+        auto *countLabel = badge->childItems().value(0);
+        QVERIFY(countLabel);
+        QCOMPARE(countLabel->property("text").toString(), QString("2"));
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, end);
+        QTRY_VERIFY(!ghost->isVisible());
+        QCOMPARE(launches, 0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #152: when one photo of an export fails to download, the toast says so after the others
+    // succeed, until it is dismissed.
+    void exportFailureStaysInToast() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        const QString fakeSync = ui.dir.filePath("fake-sync");
+        QVERIFY(writeFile(fakeSync,
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "cache_dir = Path(sys.argv[sys.argv.index('--cache-dir') + 1])\n"
+            "def emit(obj):\n"
+            "    print(json.dumps(obj), flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if msg.get('cmd') == 'hello':\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif msg.get('cmd') == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com', 'hint': ''})\n"
+            "    elif msg.get('cmd') == 'fetch_assets' and msg.get('tier') == 'original':\n"
+            "        for aid in msg['asset_ids']:\n"
+            "            if aid == 'cloud-0':\n"
+            "                emit({'event': 'asset_failed', 'asset_id': aid, 'tier': 'original', 'reason': 'Download returned no data'})\n"
+            "                continue\n"
+            "            rel = 'originals/dd/ee/' + aid + '.heic'\n"
+            "            (cache_dir / rel).parent.mkdir(parents=True, exist_ok=True)\n"
+            "            (cache_dir / rel).write_bytes(aid.encode())\n"
+            "            emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'original', 'cache_key': 'icloud|' + aid, 'rel_path': rel})\n"
+            "    elif msg.get('cmd') == 'shutdown':\n"
+            "        break\n"));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("workflow-export-failure", "en", false, seedCachedICloudPhotos, fakeSync, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        for (const char *id : {"icloud|cloud-0", "icloud|cloud-1", "icloud|cloud-2"}) {
+            QTRY_VERIFY(ui.visibleTile(id));
+            click(ui.window, ui.visibleTile(id), Qt::ControlModifier);
+        }
+        const QString out = ui.dir.filePath("exported");
+        QVERIFY(QDir().mkpath(out));
+        ui.picker.enqueueDirectory(out);
+        click(ui.window, named(ui.root, "exportButton"));
+
+        QTRY_COMPARE(ui.backend->errorMessage(), QString("Exported 2 of 3 photos. Download returned no data"));
+        QCOMPARE(QDir(out).entryList(QDir::Files, QDir::Name), QStringList({"cloud-1.HEIC", "cloud-2.HEIC"}));
+        QTest::qWait(4500); // a notice goes after 4 s
+        auto *toast = named(ui.root, "noticeToast");
+        QVERIFY(toast && toast->isVisible());
+        QVERIFY(ui.snapshot("toast"));
+        click(ui.window, named(ui.root, "toastDismissButton"));
+        QTRY_VERIFY(!toast->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void hiddenSidebarLeavesButtonOnEveryPage_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark-en") << QString("en") << false;
+        QTest::newRow("light-ar-rtl") << QString("ar") << true;
+    }
+
+    // Hiding the sidebar must leave a visible way back, clear of each page's own header.
+    void hiddenSidebarLeavesButtonOnEveryPage() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        QVERIFY(ui.init("show-sidebar-" + QString::fromLatin1(QTest::currentDataTag()), language, light, seedMultiYearCatalog));
+        ui.window->resize(ui.window->minimumWidth(), 620);
+        QTRY_COMPARE(ui.root->width(), qreal(ui.window->minimumWidth()));
+        auto *sidebar = named(ui.root, "sidebar");
+        auto *button = named(ui.root, "showSidebarButton");
+        QVERIFY(sidebar && button);
+
+        const auto check = [&](const char *neighbour) {
+            QVERIFY(sidebar->isVisible());
+            QVERIFY(!button->isVisible());
+            pressChar(ui.window, 'S');
+            QTRY_VERIFY(!sidebar->isVisible());
+            settle(ui.window);
+            QVERIFY(inViewport(button, ui.root));
+            auto *item = named(ui.root, neighbour);
+            QVERIFY2(item && item->isVisible(), neighbour);
+            const QRectF buttonRect = button->mapRectToScene(button->boundingRect());
+            const QRectF itemRect = item->mapRectToScene(item->boundingRect());
+            const bool rtl = language == "ar";
+            QCOMPARE(qRound(rtl ? ui.root->width() - buttonRect.right() : buttonRect.left()), 12);
+            QVERIFY2(rtl ? itemRect.right() < buttonRect.left() : itemRect.left() > buttonRect.right(), neighbour);
+            QVERIFY(ui.snapshot(neighbour));
+            click(ui.window, button);
+            QTRY_VERIFY(sidebar->isVisible());
+            QVERIFY(!button->isVisible());
+        };
+        check("viewHeading");
+        if (QTest::currentTestFailed())
+            return;
+        ui.backend->openViewer(0);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        check("viewerBackButton");
+        if (QTest::currentTestFailed())
+            return;
+        ui.backend->closeViewer();
+        ui.backend->openMap();
+        QTRY_VERIFY(named(ui.root, "mapHeading"));
+        check("mapHeading");
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 5. View-switch & reflow combinations: Favorites -> scrubber jump -> viewer step -> All Photos -> sidebar collapse -> scrubber jump.
+    void favoritesAndReflowScrubberCombinations() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("workflow-combos", "en", false, seedMultiYearCatalog));
+
+        // Switch to Favorites (108 items: 1 per month) and jump to March 2019 via scrubber.
+        click(ui.window, named(ui.root, "navFavorites"));
+        QTRY_COMPARE(ui.backend->totalCount(), 108);
+        auto *favMarch = ui.scrollScrubberToMonth(2019, 3);
+        QVERIFY2(favMarch != nullptr, "Scrubber missing March 2019 in Favorites view");
+        click(ui.window, favMarch);
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "Favorites March 2019 red");
+
+        // Open viewer from Favorites, step forward to February 2019 favorite, close viewer.
+        doubleClick(ui.window, ui.visibleTile("icloud|2019-03-0"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("2019-03-0.png"));
+        {
+            QSignalSpy viewerRendered(ui.window, &QQuickWindow::frameSwapped);
+            ui.window->update();
+            QVERIFY(viewerRendered.wait(2000));
+        }
+        click(ui.window, named(ui.root, "viewerNextButton"));
+        QTRY_COMPARE(ui.backend->viewerAsset().value("filename").toString(), QString("2019-02-0.png"));
+        QTest::qWait(50);
+        click(ui.window, named(ui.root, "viewerBackButton"));
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+
+        // Return to All Photos, collapse sidebar (changes column count), jump to March 2019 again.
+        click(ui.window, named(ui.root, "navAll"));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        pressChar(ui.window, 'S');
+        QTRY_VERIFY(!named(ui.root, "sidebar")->isVisible());
+        {
+            QSignalSpy reflowed(ui.window, &QQuickWindow::frameSwapped);
+            ui.window->update();
+            QVERIFY(reflowed.wait(2000));
+        }
+        auto *allMarch = ui.scrollScrubberToMonth(2019, 3);
+        QVERIFY(allMarch);
+        click(ui.window, allMarch);
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "All Photos March 2019 after sidebar collapse");
+        pressChar(ui.window, 'S');
+        QTRY_VERIFY(named(ui.root, "sidebar")->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // 6. End-to-end iCloud UI states via mock JSONL sidecar:
+    //    needs_login -> Sign In dialog -> needs_2fa auto-open -> 2FA submit -> authenticated + sync progress
+    //    -> adp_blocked Retry -> Sign Out in Diagnostics, plus media glyphs and LIVE badges.
+    // Adding to iCloud from the window (F3.7, Q29): a drop shows the hint, then the file as a
+    // placeholder drawn from the file itself, with its badge and an Undo toast; Ctrl+Z, the
+    // toast's Undo, a paste of image data and Ctrl+Shift+I all work from the keyboard. The
+    // sidecar keeps the queue with chitra-sync's own SyncDatabase.
+    void uploadDropPasteImportAndUndoInTheWindow() {
+        UiHarness ui;
+        const QString script = ui.dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        QVERIFY(ui.init("upload", "en", false, {}, script, true));
+        QTRY_VERIFY(ui.backend->canUpload());
+        QVERIFY(named(ui.root, "importButton")->isVisible());
+        QImage red(64, 48, QImage::Format_RGB32);
+        red.fill(QColor(220, 30, 30));
+        const QString photo = ui.dir.filePath("red.png");
+        QVERIFY(red.save(photo));
+
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(photo)});
+        const QPointF middle(ui.window->width() / 2.0, ui.window->height() / 2.0);
+        QDragEnterEvent enter(middle, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &enter);
+        QDragMoveEvent move(middle, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &move);
+        QTRY_VERIFY(named(ui.root, "uploadDropHint")->isVisible());
+        QVERIFY(ui.snapshot("drop-hint"));
+        QDropEvent drop(middle, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &drop);
+        QTRY_VERIFY(!named(ui.root, "uploadDropHint")->isVisible());
+
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QCOMPARE(ui.backend->rowModel()->assetAt(0).value("sourceId").toString(), QString("upload"));
+        auto *toast = named(ui.root, "uploadUndoToast");
+        QTRY_VERIFY(toast->isVisible());
+        QTRY_VERIFY(named(ui.root, "tileUploadBadge") && named(ui.root, "tileUploadBadge")->isVisible());
+        // The tile shows the dropped file's pixels.
+        QQuickItem *thumb = nullptr;
+        QTRY_VERIFY((thumb = findItem(ui.root, [](QQuickItem *i) {
+            return i->objectName() == "tileThumbnail" && i->isVisible() && i->property("status").toInt() == 1;
+        })));
+        settle(ui.window);
+        const QPoint centre = thumb->mapToScene(QPointF(thumb->width() / 2, thumb->height() / 2)).toPoint();
+        const QImage frame = grabScene(ui.window);
+        const QColor seen = frame.pixelColor(qRound(centre.x() * frame.devicePixelRatio()), qRound(centre.y() * frame.devicePixelRatio()));
+        QVERIFY2(seen.red() > 180 && seen.green() < 80 && seen.blue() < 80, qPrintable(seen.name()));
+
+        pressKey(ui.window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(ui.backend->totalCount(), 0);
+        QVERIFY(!toast->isVisible());
+        QVERIFY(QFile::exists(photo));
+
+        // Image data on the clipboard becomes a "Pasted image" file; the toast's Undo takes it
+        // back and the file, which only existed to be uploaded, goes too.
+        QByteArray png;
+        QBuffer buffer(&png);
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QVERIFY(red.save(&buffer, "PNG"));
+        auto *clip = new QMimeData;
+        clip->setData("image/png", png);
+        QGuiApplication::clipboard()->setMimeData(clip);
+        pressKey(ui.window, Qt::Key_V, Qt::ControlModifier);
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QVERIFY(ui.backend->rowModel()->assetAt(0).value("filename").toString().startsWith("Pasted image "));
+        const QDir pasted(ui.dir.filePath("data/pasted"));
+        QCOMPARE(pasted.entryList(QDir::Files).size(), 1);
+        QTRY_VERIFY(toast->isVisible());
+        click(ui.window, named(ui.root, "uploadUndoButton"));
+        QTRY_COMPARE(ui.backend->totalCount(), 0);
+        QTRY_COMPARE(pasted.entryList(QDir::Files).size(), 0);
+
+        // Ctrl+Shift+I opens the picker; its files are added.
+        ui.picker.nextFiles = {QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg"),
+                               QFINDTESTDATA("../fixtures/cc0/002-copenhagen-nyhavn.jpg"),
+                               QFINDTESTDATA("../fixtures/cc0/004-emerald-alpine-lake.jpg")};
+        pressKey(ui.window, Qt::Key_I, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        QTRY_VERIFY(toast->isVisible());
+        QTRY_VERIFY(findItem(ui.root, [](QQuickItem *i) {
+            return i->objectName() == "tileThumbnail" && i->isVisible() && i->property("status").toInt() == 1;
+        }));
+        settle(ui.window);
+        QVERIFY(ui.snapshot("import-undo"));
+        // A placeholder has nothing to copy yet: it says so instead of waiting on a download.
+        pressKey(ui.window, Qt::Key_C, Qt::ControlModifier);
+        QTRY_VERIFY2(ui.backend->noticeMessage().contains("on its way"), qPrintable(ui.backend->noticeMessage()));
+        QVERIFY(!ui.backend->info()->property("open").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Q29 album targets (#237): a drop on a sidebar album goes into it; a shared album says
+    // why it can't take photos while the drag is over it, and nothing is sent.
+    void uploadDropOnASidebarAlbumAddsToItAndSharedAlbumsSayWhy() {
+        UiHarness ui;
+        const QString script = ui.dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        QVERIFY(ui.init("upload-album", "en", false, [](const QString &dataDir, const QString &) {
+            {
+                chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+                if (!db.open())
+                    return false;
+            }
+            return execCatalog(dataDir,
+                               "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
+                               " ('icloud-shared', 'icloud_shared', 'Shared');"
+                               "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES"
+                               " ('icloud', 'TRIP', 'PrimarySync', 'album', 'Trip'),"
+                               " ('icloud-shared', 'SH1', '', 'shared', 'Family');");
+        }, script, true));
+        QTRY_VERIFY(ui.backend->canUpload() && ui.backend->canAlbums());
+        const QString photo = QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg");
+        const auto uploads = [&] {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : fixtures::readFile(script.left(script.size() - 3) + ".commands").split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("cmd").toString() == "upload")
+                    out << o;
+            }
+            return out;
+        };
+        const auto dropOn = [&](QQuickItem *row, const std::function<void()> &whileOver) {
+            QMimeData mime;
+            mime.setUrls({QUrl::fromLocalFile(photo)});
+            const QPointF at = row->mapToScene(QPointF(row->width() / 2, row->height() / 2));
+            QDragEnterEvent enter(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(ui.window, &enter);
+            QDragMoveEvent move(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(ui.window, &move);
+            whileOver();
+            QDropEvent drop(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(ui.window, &drop);
+        };
+        auto *label = named(ui.root, "uploadDropHintLabel");
+
+        QQuickItem *trip = nullptr;
+        QTRY_VERIFY((trip = named(ui.root, "userAlbum_0")) && trip->isVisible());
+        dropOn(trip, [&] {
+            QTRY_COMPARE(label->property("text").toString(), QString("Drop to add 1 item to “Trip”"));
+            QVERIFY(trip->property("isDropTarget").toBool());
+            QVERIFY(ui.snapshot("album-drop"));
+        });
+        QTRY_COMPARE(uploads().size(), 1);
+        QCOMPARE(uploads().first().value("album_id").toString(), QString("TRIP"));
+        QVERIFY(!trip->property("isDropTarget").toBool());
+
+        QQuickItem *family = nullptr;
+        QTRY_VERIFY((family = named(ui.root, "sharedAlbum_0")) && family->isVisible());
+        dropOn(family, [&] {
+            QTRY_COMPARE(label->property("text").toString(), QString("Shared albums can’t take photos from Chitra yet."));
+        });
+        QTRY_VERIFY2(ui.backend->errorMessage().contains("Shared albums"), qPrintable(ui.backend->errorMessage()));
+        QTest::qWait(50);
+        QCOMPARE(uploads().size(), 1);
+
+        // While files are over the window a New Album row appears. A drop on it asks for the
+        // album's name first (#237); what is typed names the album, Return adds.
+        auto *newRow = named(ui.root, "newAlbumDropRow");
+        QVERIFY(newRow && !newRow->isVisible());
+        {
+            QMimeData mime;
+            mime.setUrls({QUrl::fromLocalFile(photo)});
+            const QPointF middle(ui.window->width() / 2.0, ui.window->height() / 2.0);
+            QDragEnterEvent enter(middle, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(ui.window, &enter);
+            QTRY_VERIFY(newRow->isVisible() && newRow->height() > 0);
+            const QPointF at = newRow->mapToScene(QPointF(newRow->width() / 2, newRow->height() / 2));
+            QDragMoveEvent move(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(ui.window, &move);
+            QTRY_COMPARE(label->property("text").toString(), QString("Drop to add 1 item to a new album"));
+            QVERIFY(newRow->property("isDropTarget").toBool());
+            QVERIFY(ui.snapshot("new-album-drop"));
+            QDropEvent drop(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(ui.window, &drop);
+        }
+        QTRY_VERIFY(!newRow->isVisible());
+        auto *dialog = ui.window->findChild<QObject *>("uploadConfirmDialog");
+        QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+        auto *name = named(ui.root, "uploadConfirmAlbumName");
+        QVERIFY(name && name->isVisible());
+        QTRY_VERIFY(name->hasActiveFocus());
+        QCOMPARE(name->property("text").toString(), QString("New Album"));
+        QVERIFY(ui.snapshot("new-album-name"));
+        for (const char ch : QByteArray("Peaks")) // replaces the selected suggestion
+            pressChar(ui.window, ch);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QTRY_COMPARE(uploads().size(), 2);
+        // The upload command and the worker's refreshed album list arrive independently.
+        const auto createdAlbum = [&]() {
+            for (const QVariant &a : ui.backend->userAlbums())
+                if (a.toMap().value("title").toString() == "Peaks")
+                    return a.toMap().value("albumId").toString();
+            return QString();
+        };
+        QString created;
+        QTRY_VERIFY(!(created = createdAlbum()).isEmpty());
+        QCOMPARE(uploads().last().value("album_id").toString(), created);
+    }
+
+    // The sidebar's list can arrive after its album is open, and can swap one album for another
+    // without changing length. The hint of a drag already over the window follows it.
+    void uploadDropHintFollowsTheSharedAlbumList_data() {
+        QTest::addColumn<bool>("replaces");
+        QTest::newRow("arrives") << false;
+        QTest::newRow("replaces") << true;
+    }
+
+    void uploadDropHintFollowsTheSharedAlbumList() {
+        QFETCH(bool, replaces);
+        UiHarness ui;
+        const QString script = ui.dir.filePath("sidecar.py");
+        QVERIFY(writeFile(script, "#!/usr/bin/env python3\n"
+                                  "import json, sys\n"
+                                  "def emit(obj):\n"
+                                  "    print(json.dumps(obj), flush=True)\n"
+                                  "resumes = 0\n"
+                                  "for line in sys.stdin:\n"
+                                  "    msg = json.loads(line)\n"
+                                  "    if msg.get('cmd') == 'hello':\n"
+                                  "        emit({'event': 'hello', 'id': msg['id'], 'protocol': 8, 'ok': True})\n"
+                                  "    elif msg.get('cmd') == 'auth_resume':\n"
+                                  "        resumes += 1\n"
+                                  "        if resumes == 1:\n"
+                                  "            emit({'event': 'auth_state', 'state': 'authenticated'})\n"
+                                  "            emit({'event': 'capabilities', 'canUpload': True, 'canAlbums': True})\n"
+                                  "        else:\n"
+                                  "            emit({'event': 'albums_updated'})\n"));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("upload-hint-list", "en", false, [&](const QString &dataDir, const QString &) {
+            {
+                chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+                if (!db.open())
+                    return false;
+            }
+            return execCatalog(dataDir,
+                               "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
+                               " ('icloud-shared', 'icloud_shared', 'Shared');")
+                && (!replaces || execCatalog(dataDir, "INSERT INTO albums (source_id, album_id, zone_name, kind, title) "
+                                                      "VALUES ('icloud-shared', 'SH0', '', 'shared', 'Old');"));
+        }, script, true));
+        QTRY_VERIFY(ui.backend->canUpload() && ui.backend->canAlbums());
+        QTRY_COMPARE(ui.backend->sharedAlbums().size(), replaces ? 1 : 0);
+        ui.backend->openAlbum("icloud-shared", "SH1");
+        QTRY_VERIFY(!ui.backend->viewLoading());
+
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg"))});
+        const QPointF at(ui.window->width() / 2.0, ui.window->height() / 2.0);
+        QDragEnterEvent enter(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &enter);
+        auto *label = named(ui.root, "uploadDropHintLabel");
+        QTRY_COMPARE(label->property("text").toString(), QString("Drop to add 1 item to “SH1”"));
+
+        QVERIFY(execCatalog(ui.dir.filePath("data"),
+                            "DELETE FROM albums WHERE album_id = 'SH0';"
+                            "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES"
+                            " ('icloud-shared', 'SH1', '', 'shared', 'Family');"));
+        ui.backend->retryAuth();
+        QTRY_VERIFY(ui.backend->sharedAlbums().size() == 1
+                    && ui.backend->sharedAlbums().first().toMap().value("albumId").toString() == "SH1");
+        QTRY_COMPARE(label->property("text").toString(), QString("Shared albums can’t take photos from Chitra yet."));
+
+        QDropEvent drop(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &drop);
+        QTRY_VERIFY2(ui.backend->errorMessage().contains("Shared albums"), qPrintable(ui.backend->errorMessage()));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #436: the sheet an album proposal opens. Its photos are the proposed ones, drawn; keys and
+    // mouse answer it; the grid gets the focus back.
+    void albumProposalSheet_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("dark-en") << "en" << false << QSize(1280, 800);
+        QTest::newRow("light-ar-minimum") << "ar" << true << QSize(720, 480);
+        QTest::newRow("dark-ru-minimum") << "ru" << false << QSize(720, 480);
+    }
+    void albumProposalSheet() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QFETCH(QSize, size);
+        QStringList outcomes; // outlives ui, whose backend answers an open proposal as it goes
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        const QString script = ui.dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        // 40 photos, each its own colour.
+        const auto colorOf = [](int i) { return QColor::fromHsv(i * 9, 200, 220); };
+        QVERIFY(ui.init("album-proposal-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
+                        [&](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                return false;
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            QVector<chitra::LightAsset> photos;
+            for (int i = 0; i < 40; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QStringLiteral("p%1").arg(i);
+                a.filename = a.assetId + ".HEIC";
+                a.thumbChecksum = "proposal-" + a.assetId;
+                a.localDay = 20261115;
+                a.captureEpochMs = 1794744000000LL - i * 1000;
+                a.width = 96;
+                a.height = 72;
+                QImage image(96, 72, QImage::Format_RGB32);
+                image.fill(colorOf(i));
+                QByteArray png;
+                QBuffer buffer(&png);
+                if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG")
+                    || cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", png).isEmpty())
+                    return false;
+                photos.push_back(a);
+            }
+            return fixtures::seedAssets(db, "icloud", photos);
+        }, script, true));
+        ui.window->resize(size);
+        QTRY_COMPARE(ui.root->size().toSize(), size);
+        QTRY_VERIFY(ui.backend->canAlbums());
+        QTRY_COMPARE(ui.backend->totalCount(), 40);
+        const auto commands = [&] {
+            QStringList out;
+            for (const QByteArray &line : fixtures::readFile(ui.dir.filePath("upload.commands")).split('\n'))
+                if (const QJsonObject o = QJsonDocument::fromJson(line).object(); !o.isEmpty())
+                    out << o.value("cmd").toString();
+            return out;
+        };
+        const auto propose = [&](const QString &title, const QStringList &ids) {
+            ui.backend->albumProposal()->propose(title, ids, {}, [&](const QString &json) {
+                outcomes << QJsonDocument::fromJson(json.toUtf8()).object().value("outcome").toString();
+            });
+        };
+        auto *dialog = ui.window->findChild<QObject *>("albumProposalDialog");
+        auto *loader = dialog ? qvariant_cast<QQuickItem *>(dialog->property("contentItem")) : nullptr;
+        QVERIFY(loader && !loader->property("active").toBool()); // costs nothing until asked
+        ui.root->forceActiveFocus();
+        QTRY_VERIFY(ui.visibleTile("icloud|p0"));
+        click(ui.window, ui.visibleTile("icloud|p0"));
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+        const int focused = ui.backend->focusedIndex();
+
+        // A long title and one photo that can't be added, so every line shows.
+        QStringList ids{"nope"};
+        for (int i = 39; i >= 0; --i)
+            ids << QStringLiteral("p%1").arg(i);
+        const QString title = QStringLiteral("<b>Peaks</b> ") + QString("long title ").repeated(22).trimmed();
+        QVERIFY(title.size() > 200 && title.size() <= chitra::AlbumProposal::kMaxTitleLength);
+        propose(title, ids);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *photos = named(ui.root, "albumProposalPhotos");
+        QVERIFY(photos && photos->hasActiveFocus()); // not a button: typing can't answer it
+        QCOMPARE(photos->property("count").toInt(), 40);
+        auto *titleLabel = named(ui.root, "albumProposalTitle");
+        QCOMPARE(titleLabel->property("text").toString(), title);
+        QCOMPARE(titleLabel->property("textFormat").toInt(), int(Qt::PlainText));
+        QTRY_VERIFY(!titleLabel->property("truncated").toBool()); // once laid out
+        QVERIFY(named(ui.root, "albumProposalLeftOut")->isVisible());
+        QVERIFY(!named(ui.root, "albumProposalBlocked")->isVisible());
+        settle(ui.window);
+
+        // Everything is inside the dialog, and the dialog inside the window.
+        const auto sceneRect = [](QQuickItem *item) { return item->mapRectToScene(QRectF(0, 0, item->width(), item->height())); };
+        const QRectF frame = sceneRect(qvariant_cast<QQuickItem *>(dialog->property("background")));
+        QVERIFY(QRectF(QPointF(), QSizeF(size)).contains(frame));
+        QRectF above;
+        for (const char *name : {"albumProposalTitle", "albumProposalText", "albumProposalPhotos", "albumProposalLeftOut",
+                                 "albumProposalCreateButton"}) {
+            const QRectF rect = sceneRect(named(ui.root, name));
+            QVERIFY2(frame.contains(rect) && rect.height() > 10, name);
+            QVERIFY2(above.isNull() || rect.top() >= above.bottom() - 0.5, name);
+            above = rect;
+        }
+        auto *cancelButton = named(ui.root, "albumProposalCancelButton");
+        auto *createButton = named(ui.root, "albumProposalCreateButton");
+        QVERIFY(frame.contains(sceneRect(cancelButton)));
+        QCOMPARE(sceneRect(cancelButton).center().x() > sceneRect(createButton).center().x(), language == "ar");
+
+        // The first tiles show the first proposed photos: by identity and by pixels.
+        for (int i = 0; i < 4; ++i) {
+            auto *tile = named(ui.root, QStringLiteral("albumProposalPhoto_%1").arg(i));
+            QVERIFY(tile);
+            QCOMPARE(mapProperty(tile, "modelData").value("key").toString(), QStringLiteral("icloud|p%1").arg(39 - i));
+            auto *thumb = named(tile, "albumProposalThumbnail");
+            QTRY_COMPARE(thumb->property("status").toInt(), 1);
+            const auto drawn = [&] {
+                const QImage shot = ui.window->grabWindow();
+                const QPointF at = tile->mapToScene(QPointF(tile->width() / 2, 12));
+                const QColor pixel = shot.pixelColor((at * shot.devicePixelRatio()).toPoint()), want = colorOf(39 - i);
+                return qAbs(pixel.red() - want.red()) < 6 && qAbs(pixel.green() - want.green()) < 6
+                    && qAbs(pixel.blue() - want.blue()) < 6;
+            };
+            QTRY_VERIFY(drawn());
+        }
+        const QPointF first = named(ui.root, "albumProposalPhoto_0")->mapToScene(QPointF());
+        QCOMPARE(named(ui.root, "albumProposalPhoto_1")->mapToScene(QPointF()).x() < first.x(), language == "ar");
+        QVERIFY(ui.snapshot("open"));
+
+        // Return, and the grid's own keys, do nothing here. Arrows and the wheel look through the photos.
+        pressKey(ui.window, Qt::Key_Return);
+        pressChar(ui.window, 'F');
+        pressKey(ui.window, Qt::Key_Down);
+        QVERIFY(photos->property("currentIndex").toInt() > 0);
+        QVERIFY(dialog->property("opened").toBool() && !ui.backend->viewerOpen());
+        const QPointF middle = photos->mapToScene(QPointF(photos->width() / 2, photos->height() / 2));
+        QWheelEvent wheel(middle, middle, QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(ui.window, &wheel);
+        QTRY_VERIFY(photos->property("contentY").toReal() > 0);
+
+        // Escape: cancelled, nothing sent, the grid as it was.
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(outcomes, QStringList{"cancelled"});
+        QTRY_VERIFY(!loader->property("active").toBool());
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+        QCOMPARE(ui.backend->focusedIndex(), focused);
+
+        // Cancel by mouse.
+        propose("Peaks", {"p1"});
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        click(ui.window, named(ui.root, "albumProposalCancelButton"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(outcomes, (QStringList{"cancelled", "cancelled"}));
+        QVERIFY(commands().isEmpty());
+
+        // Tab, Tab, Return: created, with its photos in the sidebar, and no view change.
+        propose("Peaks", {"p1", "p2"});
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(ui.snapshot("short"));
+        pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(named(ui.root, "albumProposalCancelButton")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(named(ui.root, "albumProposalCreateButton")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QTRY_COMPARE(outcomes.size(), 3);
+        QCOMPARE(outcomes.last(), QString("created"));
+        QCOMPARE(commands(), (QStringList{"album_create", "album_add"}));
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 1);
+        QTRY_COMPARE(ui.backend->userAlbums().first().toMap().value("itemCount").toInt(), 2);
+        QTRY_VERIFY(named(ui.root, "userAlbum_0") && named(ui.root, "userAlbum_0")->isVisible());
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+
+        // The libraries close while it asks: Create turns off until they are back, and the sheet
+        // says why. When they can't be opened it goes away, and gives the keys back.
+        propose("Peaks", {"p1"});
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(named(ui.root, "albumProposalCreateButton")->isEnabled());
+        const auto setMode = [&](const QByteArray &mode) {
+            QFile file(ui.dir.filePath("upload.mode"));
+            return file.open(QIODevice::WriteOnly) && file.write(mode) == mode.size();
+        };
+        QVERIFY(setMode("libraries_closed"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(!ui.backend->canAlbums());
+        QTRY_VERIFY(!named(ui.root, "albumProposalCreateButton")->isEnabled());
+        QVERIFY(named(ui.root, "albumProposalBlocked")->isVisible());
+        QVERIFY(ui.snapshot("blocked"));
+        QVERIFY(setMode("libraries_fail"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(outcomes.last(), QString("unavailable"));
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+        QCOMPARE(commands().size(), 2);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Nothing in a title may displace the photos or the buttons, at the smallest window.
+    void albumProposalTitleCannotDisplaceTheButtons() {
+        UiHarness ui;
+        const QString script = ui.dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        QVERIFY(ui.init("album-proposal-title", "en", false, [](const QString &dataDir, const QString &) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                return false;
+            QVector<chitra::LightAsset> photos;
+            for (int i = 0; i < 12; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QStringLiteral("p%1").arg(i);
+                a.localDay = 20261115;
+                a.captureEpochMs = 1794744000000LL - i * 1000;
+                a.width = a.height = 96;
+                photos.push_back(a);
+            }
+            return fixtures::seedAssets(db, "icloud", photos);
+        }, script, true));
+        ui.window->resize(720, 480);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+        QTRY_VERIFY(ui.backend->canAlbums());
+        auto *dialog = ui.window->findChild<QObject *>("albumProposalDialog");
+        QStringList ids{"nope"};
+        for (int i = 0; i < 12; ++i)
+            ids << QStringLiteral("p%1").arg(i);
+        // As wide as 255 characters get.
+        ui.backend->albumProposal()->propose(QString(255, QChar(0x9F98)), ids, {}, [](const QString &) {});
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        settle(ui.window);
+        const auto sceneRect = [](QQuickItem *item) { return item->mapRectToScene(QRectF(0, 0, item->width(), item->height())); };
+        const QRectF frame = sceneRect(qvariant_cast<QQuickItem *>(dialog->property("background")));
+        QVERIFY(QRectF(0, 0, 720, 480).contains(frame));
+        auto *title = named(ui.root, "albumProposalTitle");
+        QVERIFY2(title->property("lineCount").toInt() <= 4, qPrintable(QString::number(title->property("lineCount").toInt())));
+        QRectF above;
+        for (const char *name : {"albumProposalTitle", "albumProposalText", "albumProposalPhotos", "albumProposalLeftOut",
+                                 "albumProposalCreateButton"}) {
+            const QRectF rect = sceneRect(named(ui.root, name));
+            QVERIFY2(frame.contains(rect) && rect.height() > 10, name);
+            QVERIFY2(above.isNull() || rect.top() >= above.bottom() - 0.5, name);
+            above = rect;
+        }
+        QVERIFY(sceneRect(named(ui.root, "albumProposalPhotos")).height() >= 59);
+        QVERIFY(ui.snapshot("open"));
+        ui.backend->albumProposal()->cancel();
+    }
+
+    void uploadDropWithWritesOffSaysWhyAndSendsNothing() {
+        UiHarness ui;
+        ui.icloudWrites = false;
+        const QString script = ui.dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        QVERIFY(ui.init("upload-off", "en", false, {}, script, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QVERIFY(!named(ui.root, "importButton")->isVisible());
+        const QString photo = ui.dir.filePath("a.png");
+        QImage img(8, 8, QImage::Format_RGB32);
+        img.fill(Qt::green);
+        QVERIFY(img.save(photo));
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(photo)});
+        const QPointF middle(ui.window->width() / 2.0, ui.window->height() / 2.0);
+        QDragEnterEvent enter(middle, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &enter);
+        QDropEvent drop(middle, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &drop);
+        auto *toast = named(ui.root, "noticeToast");
+        QTRY_VERIFY(toast->isVisible());
+        QVERIFY2(ui.backend->errorMessage().contains("writes = true"), qPrintable(ui.backend->errorMessage()));
+        pressKey(ui.window, Qt::Key_V, Qt::ControlModifier);
+        QTest::qWait(50);
+        QVERIFY(!QFile::exists(ui.dir.filePath("upload.commands")));
+        QCOMPARE(ui.backend->totalCount(), 0);
+    }
+
+    void favoriteSwitchOffHidesActionAndIgnoresShortcut() {
+        UiHarness ui;
+        ui.icloudWrites = false;
+        const QString script = ui.dir.filePath("favorite.py");
+        // "../tests" also resolves from build/: makepkg maps __FILE__ to a path that doesn't exist.
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("favorite-disabled", "en", false, seedInfoCatalog, script, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QVERIFY(!ui.backend->canFavorite());
+        pressKey(ui.window, Qt::Key_Home);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        auto *heart = named(ui.root, "viewerFavoriteButton");
+        QVERIFY(heart);
+        QVERIFY(!heart->isVisible());
+        pressChar(ui.window, 'f');
+        QVERIFY(!ui.backend->viewerAsset().value("isFavorite").toBool());
+        QVERIFY(!QFile::exists(ui.dir.filePath("favorite.commands")));
+    }
+
+    void favoritePhotoAndVideoWriteAndRollback_data() {
+        scrubberViewportAndReflow_data();
+    }
+
+    void favoritePhotoAndVideoWriteAndRollback() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        const QString script = ui.dir.filePath("favorite.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto mode = [&](const char *value) { return writeFile(ui.dir.filePath("favorite.mode"), value); };
+        auto seed = [](const QString &data, const QString &root) {
+            if (!seedInfoCatalog(data, root)) return false;
+            sqlite3 *db = nullptr;
+            if (sqlite3_open(QDir(data).filePath("catalog.db").toUtf8().constData(), &db) != SQLITE_OK) return false;
+            const int result = sqlite3_exec(db,
+                "UPDATE masters SET item_type='video' WHERE master_id=(SELECT master_id FROM assets WHERE asset_id='info-1');",
+                nullptr, nullptr, nullptr);
+            sqlite3_close(db);
+            return result == SQLITE_OK;
+        };
+        QVERIFY(mode("hold"));
+        QVERIFY(ui.init(QStringLiteral("workflow-favorite-%1-%2").arg(language, light ? "light" : "dark"),
+                        language, light, seed, script, true));
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        QTRY_VERIFY(ui.backend->canFavorite());
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        ui.verifyTileRenderedColor("icloud|info-0", [](QColor c) { return c.red() > 150 && c.green() < 100; }, "favorite photo identity");
+        pressKey(ui.window, Qt::Key_Home);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-0"));
+        auto *heart = named(ui.root, "viewerFavoriteButton");
+        QTRY_VERIFY(inViewport(heart, ui.root));
+        auto *accessible = QAccessible::queryAccessibleInterface(heart);
+        QVERIFY(accessible);
+        QVERIFY(!accessible->text(QAccessible::Name).isEmpty());
+        QVERIFY(accessible->state().checkable);
+        QVERIFY(!accessible->state().checked);
+        QVERIFY(ui.snapshot("unhearted"));
+        click(ui.window, heart);
+        // Optimistic frame while the mocked network request is explicitly held.
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("pending").toBool());
+        QVERIFY(ui.backend->viewerAsset().value("isFavorite").toBool());
+        QVERIFY(heart->property("checked").toBool());
+        QVERIFY(!heart->isEnabled());
+        QVERIFY(!ui.backend->database()->getAsset("icloud", "info-0")->isFavorite());
+        QVERIFY(writeFile(ui.dir.filePath("favorite.release"), "release"));
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("enabled").toBool());
+        QTRY_COMPARE(ui.backend->favoritesCount(), 1);
+        QVERIFY(ui.backend->database()->getAsset("icloud", "info-0")->isFavorite());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-0"));
+        // The heart must actually render, centred in the button. A font glyph sat several
+        // pixels high, and a larger one touched the top border.
+        settle(ui.window);
+        QSignalSpy heartFrame(ui.window, &QQuickWindow::frameSwapped);
+        ui.window->update();
+        QVERIFY(heartFrame.wait(1500));
+        auto *heartBackground = qobject_cast<QQuickItem *>(heart->property("background").value<QObject *>());
+        QVERIFY(heartBackground);
+        const QImage heartPixels = grabScene(ui.window);
+        const qreal dpr = heartPixels.devicePixelRatio();
+        const QRectF scene = heartBackground->mapRectToScene(heartBackground->boundingRect());
+        const QRect border = QRectF(scene.topLeft() * dpr, scene.size() * dpr).toAlignedRect();
+        const QColor foreground = ui.theme->foreground();
+        QRect ink;
+        for (int y = border.top() + 1; y < border.bottom(); ++y) {
+            for (int x = border.left() + 5; x < border.right() - 5; ++x) {
+                const QColor pixel = heartPixels.pixelColor(x, y);
+                if (qAbs(pixel.red() - foreground.red()) + qAbs(pixel.green() - foreground.green())
+                    + qAbs(pixel.blue() - foreground.blue()) < 40) {
+                    ink |= QRect(x, y, 1, 1);
+                }
+            }
+        }
+        QVERIFY2(ink.width() >= 10 * dpr && ink.height() >= 10 * dpr, "filled heart is missing or clipped");
+        const QPointF off = (QRectF(ink).center() - QRectF(border).center()) / dpr;
+        QVERIFY2(qAbs(off.x()) <= 1 && qAbs(off.y()) <= 1,
+                 qPrintable(QStringLiteral("heart is %1,%2 px off centre").arg(off.x()).arg(off.y())));
+        QVERIFY(ui.snapshot("hearted"));
+        auto *backLabel = named(ui.root, "viewerBackButton")->property("contentItem").value<QQuickItem *>();
+        QVERIFY(backLabel);
+        QVERIFY2(!backLabel->property("truncated").toBool(), "back button is cut short with room to spare");
+        const int index = ui.backend->rowModel()->indexForKey("icloud|info-0");
+        QVERIFY(ui.backend->rowModel()->assetAt(index).value("isFavorite").toBool());
+
+        // The native button accepts keyboard activation; Space must not close the viewer.
+        QTRY_VERIFY(heart->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(!ui.backend->viewerAsset().value("isFavorite").toBool());
+        QTRY_COMPARE(ui.backend->favoritesCount(), 0);
+        QVERIFY(ui.backend->viewerOpen());
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("enabled").toBool());
+
+        // Failure rolls back this photo, even if the viewer moves to a different one.
+        QVERIFY(QFile::remove(ui.dir.filePath("favorite.release")));
+        QVERIFY(mode("hold-fail"));
+        pressChar(ui.window, 'f');
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("pending").toBool());
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-1"));
+        QVERIFY(!ui.backend->viewerAsset().value("isFavorite").toBool());
+        QVERIFY(writeFile(ui.dir.filePath("favorite.release"), "release"));
+        QTRY_VERIFY(!ui.backend->errorMessage().isEmpty());
+        QVERIFY(!ui.backend->viewerAsset().value("isFavorite").toBool());
+        QVERIFY(!ui.backend->rowModel()->assetAt(index).value("isFavorite").toBool());
+        pressKey(ui.window, Qt::Key_Left);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-0"));
+        QVERIFY(!ui.backend->database()->getAsset("icloud", "info-0")->isFavorite());
+        ui.backend->clearNotice();
+        QVERIFY(mode("success"));
+        pressChar(ui.window, 'f');
+        QTRY_COMPARE(ui.backend->favoritesCount(), 1);
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("enabled").toBool());
+
+        // A video uses the same write path. No playback is needed to change its heart.
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-1"));
+        QVERIFY(ui.backend->viewerAsset().value("isVideo").toBool());
+        pressChar(ui.window, 'f');
+        QTRY_COMPARE(ui.backend->favoritesCount(), 2);
+        QVERIFY(ui.backend->database()->getAsset("icloud", "info-1")->isFavorite());
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("enabled").toBool());
+        // Every toolbar button stays inside the window at its minimum width, beside the sidebar.
+        ui.window->resize(ui.window->minimumWidth(), 620);
+        QTRY_COMPARE(ui.root->width(), qreal(ui.window->minimumWidth()));
+        QVERIFY(ui.window->property("sidebarOpen").toBool());
+        settle(ui.window);
+        QRectF previous;
+        for (const char *name : {"viewerBackButton", "viewerFavoriteButton", "viewerCopyButton",
+                                 "viewerExportButton", "viewerInfoButton"}) {
+            auto *button = named(ui.root, name);
+            QVERIFY2(button && button->isVisible(), name);
+            const QRectF rect = button->mapRectToScene(button->boundingRect());
+            QVERIFY2(rect.left() >= 0 && rect.right() <= ui.root->width(),
+                     qPrintable(QStringLiteral("%1 spans %2..%3 of %4").arg(QLatin1String(name))
+                                    .arg(rect.left()).arg(rect.right()).arg(ui.root->width())));
+            QVERIFY2(!rect.intersects(previous), name);
+            previous = rect;
+        }
+        QVERIFY(ui.snapshot("video-narrow"));
+
+        // Unhearting in Favorites removes exactly that asset after confirmation.
+        ui.backend->closeViewer();
+        ui.backend->setView("favorites");
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        ui.backend->setFocusedIndex(0);
+        pressChar(ui.window, 'f');
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(0), QString("icloud|info-1"));
+        QVERIFY(!ui.backend->database()->getAsset("icloud", "info-0")->isFavorite());
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("enabled").toBool());
+
+        // Losing the sidecar rolls back an in-flight video write and hides write actions.
+        QVERIFY(mode("crash"));
+        pressChar(ui.window, 'f');
+        QTRY_VERIFY(!ui.backend->canFavorite());
+        QVERIFY(ui.backend->rowModel()->assetAt(0).value("isFavorite").toBool());
+        QVERIFY(ui.backend->database()->getAsset("icloud", "info-1")->isFavorite());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A sort moves the sidebar's rows: every album keeps its row item and its decoded cover, and
+    // only the names the rows go by follow the new order.
+    void albumSortMovesRowsAndKeepsTheirCovers() {
+        UiHarness ui;
+        const QStringList ids{"delta", "alpha", "charlie", "bravo"};
+        QVERIFY(ui.init("album-rows", "en", false, [&](const QString &data, const QString &root) {
+            if (!seedMultiYearCatalog(data, root))
+                return false;
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            for (int i = 0; i < ids.size(); ++i) {
+                const QString cover = QStringLiteral("2026-%1-0").arg(12 - i, 2, 10, QLatin1Char('0'));
+                if (!db.upsertAlbum({"icloud", ids[i], "PrimarySync", "album", ids[i], "", i, true, cover, 1})
+                    || !db.replaceAlbumAssets("icloud", ids[i], {cover}))
+                    return false;
+            }
+            return true;
+        }));
+        ui.backend->setAlbumSortOrder("custom");
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 4);
+        const auto rowOf = [&](const QString &id) {
+            auto *list = named(ui.root, "userAlbumsList");
+            return findItem(list, [&](QQuickItem *i) { return mapProperty(i, "modelData").value("albumId") == id; });
+        };
+        const auto coverOf = [&](QQuickItem *row) {
+            return findItem(row, [](QQuickItem *i) {
+                return i->property("source").isValid() && i->property("status").isValid();
+            });
+        };
+        QHash<QString, QQuickItem *> rows;
+        QHash<QString, std::shared_ptr<QSignalSpy>> covers;
+        for (const QString &id : ids) {
+            rows[id] = rowOf(id);
+            QVERIFY(rows[id]);
+            QTRY_COMPARE(coverOf(rows[id])->property("status").toInt(), 1);
+            covers[id] = std::make_shared<QSignalSpy>(coverOf(rows[id]), SIGNAL(statusChanged(QQuickImageBase::Status)));
+            QVERIFY(covers[id]->isValid());
+        }
+        for (const QString &order : {QString("name_asc"), QString("name_desc"), QString("custom")}) {
+            ui.backend->setAlbumSortOrder(order);
+            settle(ui.window);
+            QStringList expected = ids;
+            if (order != "custom")
+                std::sort(expected.begin(), expected.end());
+            if (order == "name_desc")
+                std::reverse(expected.begin(), expected.end());
+            qreal y = -1;
+            for (int i = 0; i < expected.size(); ++i) {
+                QQuickItem *row = named(ui.root, "userAlbum_" + QString::number(i));
+                QVERIFY(row);
+                QCOMPARE(row, rows[expected[i]]);
+                QVERIFY2(row->y() > y && row->height() == 34, qPrintable(order));
+                y = row->y();
+                QCOMPARE(covers[expected[i]]->count(), 0);
+            }
+        }
+        // The rows still open what they name.
+        click(ui.window, named(ui.root, "userAlbum_1"));
+        QTRY_COMPARE(ui.backend->activeAlbumId(), ids[1]);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void albumsSidebarFolderToggleAndAlbumFiltering() {
+        UiHarness ui;
+        QString kyotoImgPath;
+        QString sharedImgPath;
+        QVERIFY(ui.init("albums", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            const QString cacheDir = QDir(rootDir).filePath("cache");
+            QDir().mkpath(cacheDir);
+            kyotoImgPath = QDir(cacheDir).filePath("thumbs/ky/ot/kyoto.png");
+            sharedImgPath = QDir(cacheDir).filePath("thumbs/sh/ar/shared.png");
+            QDir().mkpath(QFileInfo(kyotoImgPath).absolutePath());
+            QDir().mkpath(QFileInfo(sharedImgPath).absolutePath());
+            if (!saveSolidPng(kyotoImgPath, QColor("#d9480f"), 120, 90))
+                return false;
+            if (!saveSolidPng(sharedImgPath, QColor("#2b8a3e"), 120, 90))
+                return false;
+
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+            db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0});
+
+            auto mk = [](const QString &sid, const QString &aid, const QString &cs, int day, qint64 ts) {
+                chitra::LightAsset a;
+                a.sourceId = sid;
+                a.assetId = aid;
+                a.filename = aid + ".jpg";
+                a.thumbChecksum = cs;
+                a.editedChecksum = cs;
+                a.localDay = day;
+                a.captureEpochMs = ts;
+                a.width = 120;
+                a.height = 90;
+                return a;
+            };
+            fixtures::seedAssets(db, "icloud", {
+                mk("icloud", "all-only", "cs-all", 20260701, 1782864000000LL),
+                mk("icloud", "kyoto-1", "cs-kyoto", 20260702, 1782950400000LL),
+            });
+            fixtures::seedAssets(db, "icloud_shared", {
+                mk("icloud_shared", "hike-1", "cs-shared", 20260703, 1783036800000LL),
+            });
+            db.recordCacheEntry("cs-all", chitra::CacheTier::Thumb, "thumbs/ky/ot/kyoto.png", 1024, 1000);
+            db.recordCacheEntry("cs-kyoto", chitra::CacheTier::Thumb, "thumbs/ky/ot/kyoto.png", 1024, 1000);
+            db.recordCacheEntry("cs-shared", chitra::CacheTier::Thumb, "thumbs/sh/ar/shared.png", 1024, 1000);
+
+            db.upsertAlbum({"icloud", "folder-travel", "PrimarySync", "folder", "Travel", "", 0, true, "", 0});
+            db.upsertAlbum({"icloud", "alb-kyoto", "PrimarySync", "album", "Kyoto Trip", "folder-travel", 1, true, "kyoto-1", 1});
+            db.replaceAlbumAssets("icloud", "alb-kyoto", {"kyoto-1"});
+            db.upsertAlbum({"icloud_shared", "sh-hike", "SharedStream:sh-hike", "shared", "Weekend Hike", "", 0, true, "hike-1", 1});
+            db.replaceAlbumAssets("icloud_shared", "sh-hike", {"hike-1"});
+            return true;
+        }));
+
+        // All Photos shows only the 2 library items (never the shared album item)
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        QCOMPARE(ui.backend->allCount(), 2);
+        QTRY_VERIFY(inViewport(named(ui.root, "userAlbum_0"), ui.root));
+        QTRY_VERIFY(inViewport(named(ui.root, "userAlbum_1"), ui.root));
+        QTRY_VERIFY(inViewport(named(ui.root, "sharedAlbum_0"), ui.root));
+
+        // Click folder row -> collapses child album; click again -> expands
+        click(ui.window, named(ui.root, "userAlbum_0"));
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 1);
+        QTRY_VERIFY(inViewport(named(ui.root, "userAlbum_0"), ui.root));
+        click(ui.window, named(ui.root, "userAlbum_0"));
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 2);
+
+        // Click Kyoto Trip album in sidebar -> heading updates and only kyoto-1 is in grid
+        QTRY_VERIFY(inViewport(named(ui.root, "userAlbum_1"), ui.root));
+        click(ui.window, named(ui.root, "userAlbum_1"));
+        QTRY_COMPARE(ui.backend->activeView(), QString("album"));
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("Kyoto Trip"));
+        QTRY_VERIFY(ui.visibleTile("icloud|kyoto-1") != nullptr);
+        QVERIFY(ui.visibleTile("icloud|all-only") == nullptr);
+        QVERIFY(ui.snapshot("album-kyoto"));
+
+        // Click Shared Album -> switches to Weekend Hike and renders hike-1
+        click(ui.window, named(ui.root, "sharedAlbum_0"));
+        QTRY_COMPARE(ui.backend->activeAlbumTitle(), QString("Weekend Hike"));
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QTRY_VERIFY(ui.visibleTile("icloud_shared|hike-1") != nullptr);
+
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Album titles and filenames can come from other people (Shared Albums). Qt's default
+    // text format renders HTML-looking strings and fetches their <img> over the network,
+    // so anything from iCloud, a file or an error has to be plain text.
+    void untrustedNamesStayPlainText() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        int requests = 0;
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            ++requests;
+            while (QTcpSocket *socket = server.nextPendingConnection())
+                socket->abort();
+        });
+        const auto hostile = [&](const QString &name) {
+            return QStringLiteral("<img src=\"http://127.0.0.1:%1/%2.png\"><b>%2</b>").arg(server.serverPort()).arg(name);
+        };
+
+        UiHarness ui;
+        QVERIFY(ui.init("untrusted-names", "en", false, [&](const QString &dataDir, const QString &) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+            db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0});
+            chitra::LightAsset a;
+            a.sourceId = "icloud_shared";
+            a.assetId = "shared-1";
+            a.filename = hostile("file") + ".jpg";
+            a.localDay = 20260703;
+            a.captureEpochMs = 1783036800000LL;
+            a.width = 120;
+            a.height = 90;
+            fixtures::seedAssets(db, "icloud_shared", {a});
+            db.upsertAlbum({"icloud", "mine", "PrimarySync", "album", hostile("mine"), "", 0, true, "", 0});
+            db.upsertAlbum({"icloud_shared", "theirs", "SharedStream:theirs", "shared", hostile("theirs"), "", 0, true, "shared-1", 1});
+            return db.replaceAlbumAssets("icloud_shared", "theirs", {"shared-1"});
+        }));
+
+        // Every Text on screen that shows a hostile name, and whether it is plain.
+        QStringList shown;
+        QStringList rich;
+        const std::function<void(QQuickItem *)> visit = [&](QQuickItem *item) {
+            if (item->inherits("QQuickText")) {
+                const QString text = item->property("text").toString();
+                if (text.contains(QLatin1String("<img"))) {
+                    shown << text;
+                    if (item->property("textFormat").toInt() != Qt::PlainText && !rich.contains(text))
+                        rich << text;
+                }
+            }
+            for (QQuickItem *child : item->childItems())
+                visit(child);
+        };
+        const auto scan = [&] {
+            shown.clear();
+            visit(ui.root);
+            return shown.join('\n');
+        };
+
+        QTRY_VERIFY(inViewport(named(ui.root, "sharedAlbum_0"), ui.root));
+        QVERIFY(scan().contains("/mine.png"));
+        click(ui.window, named(ui.root, "sharedAlbum_0"));
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QTRY_VERIFY(scan().count("/theirs.png") >= 2); // sidebar and heading
+
+        QTest::keyClick(ui.window, Qt::Key_I);
+        QTRY_VERIFY(scan().contains("/file.png"));
+        QTRY_VERIFY(scan().count("/theirs.png") >= 3); // and the photo's albums
+        QTest::keyClick(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QTRY_VERIFY(scan().count("/theirs.png") >= 4); // and the back button
+        auto *statusLabel = named(ui.root, "viewerMediaStatusLabel");
+        QVERIFY(statusLabel);
+        QCOMPARE(statusLabel->property("textFormat").toInt(), int(Qt::PlainText));
+
+        QTest::qWait(200); // long enough for a stray image request to reach the server
+        QVERIFY2(rich.isEmpty(), qPrintable("rendered as HTML:\n" + rich.join('\n')));
+        QCOMPARE(requests, 0);
+    }
+
+    void albumsSortDropdownAndCoverThumbRefresh_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark-en") << QString("en") << false;
+        QTest::newRow("light-da") << QString("da") << true;
+        QTest::newRow("light-ar-rtl") << QString("ar") << true;
+    }
+
+    void albumsSortDropdownAndCoverThumbRefresh() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        QString lateCoverPath;
+        QString dbPath;
+        QVERIFY(ui.init("albums-sort-" + language, language, light, [&](const QString &dataDir, const QString &rootDir) {
+            const QString cacheDir = QDir(rootDir).filePath("cache");
+            QDir().mkpath(cacheDir);
+            const QString img1 = QDir(cacheDir).filePath("thumbs/a1/00/a1.png");
+            const QString img2 = QDir(cacheDir).filePath("thumbs/a2/00/a2.png");
+            lateCoverPath = QDir(cacheDir).filePath("thumbs/sh/00/late.png");
+            QDir().mkpath(QFileInfo(img1).absolutePath());
+            QDir().mkpath(QFileInfo(img2).absolutePath());
+            QDir().mkpath(QFileInfo(lateCoverPath).absolutePath());
+            if (!saveSolidPng(img1, QColor("#d9480f"), 80, 80)
+                || !saveSolidPng(img2, QColor("#1971c2"), 80, 80)) {
+                return false;
+            }
+            // A corrupt cached cover decodes to a Ready placeholder. A repaired
+            // download must replace those pixels even though Image.status is Ready.
+            if (!writeFile(lateCoverPath, "corrupt thumbnail"))
+                return false;
+
+            dbPath = QDir(dataDir).filePath("catalog.db");
+            chitra::CatalogDb db(dbPath);
+            if (!db.open())
+                return false;
+            db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+            db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0});
+
+            auto mk = [](const QString &sid, const QString &aid, const QString &cs, int day, qint64 ts) {
+                chitra::LightAsset a;
+                a.sourceId = sid;
+                a.assetId = aid;
+                a.filename = aid + ".jpg";
+                a.thumbChecksum = cs;
+                a.editedChecksum = cs;
+                a.localDay = day;
+                a.captureEpochMs = ts;
+                a.width = 80;
+                a.height = 80;
+                return a;
+            };
+            fixtures::seedAssets(db, "icloud", {
+                mk("icloud", "u-old1", "cs-a1", 20240101, 1704067200000LL),
+                mk("icloud", "u-old2", "cs-a1", 20240102, 1704153600000LL),
+                mk("icloud", "u-new1", "cs-a2", 20261110, 1794268800000LL),
+            });
+            fixtures::seedAssets(db, "icloud_shared", {
+                mk("icloud_shared", "s-old1", "cs-a1", 20240201, 1706745600000LL),
+                mk("icloud_shared", "s-old2", "cs-a1", 20240202, 1706832000000LL),
+                mk("icloud_shared", "s-new1", "cs-late", 20261205, 1796428800000LL),
+            });
+            db.recordCacheEntry("cs-a1", chitra::CacheTier::Thumb, "thumbs/a1/00/a1.png", 512, 1000);
+            db.recordCacheEntry("cs-a2", chitra::CacheTier::Thumb, "thumbs/a2/00/a2.png", 512, 1000);
+            db.recordCacheEntry("cs-late", chitra::CacheTier::Thumb, "thumbs/sh/00/late.png", 17, 1000);
+
+            // "Zebra Big" (older, 2 photos) vs "Alpha Fresh" (newer, 1 photo)
+            db.upsertAlbum({"icloud", "alb-zebra", "PrimarySync", "album", "Zebra Big", "", 0, true, "u-old2", 2});
+            db.replaceAlbumAssets("icloud", "alb-zebra", {"u-old1", "u-old2"});
+            db.upsertAlbum({"icloud", "alb-alpha", "PrimarySync", "album", "Alpha Fresh", "", 1, true, "u-new1", 1});
+            db.replaceAlbumAssets("icloud", "alb-alpha", {"u-new1"});
+
+            // Shared: "Old Crowd" (2 photos) vs "Latest Shared" (1 photo, cover arrives late)
+            db.upsertAlbum({"icloud_shared", "sh-crowd", "SharedStream:sh-crowd", "shared", "Old Crowd", "", 0, true, "s-old2", 2});
+            db.replaceAlbumAssets("icloud_shared", "sh-crowd", {"s-old1", "s-old2"});
+            db.upsertAlbum({"icloud_shared", "sh-latest", "SharedStream:sh-latest", "shared", "Latest Shared", "", 1, true, "s-new1", 1});
+            db.replaceAlbumAssets("icloud_shared", "sh-latest", {"s-new1"});
+            return true;
+        }));
+
+        // Default sort is "recent" -> newest album is at index 0 in both sections
+        auto *sortCombo = named(ui.root, "albumSortCombo");
+        QVERIFY(sortCombo != nullptr);
+        auto *popup = sortCombo->property("popup").value<QObject *>();
+        QVERIFY(popup != nullptr);
+        QTRY_VERIFY(inViewport(sortCombo, ui.root));
+        QCOMPARE(ui.backend->albumSortOrder(), QString("recent"));
+        QTRY_COMPARE(ui.backend->userAlbums().at(0).toMap().value("albumId").toString(), QString("alb-alpha"));
+        QTRY_COMPARE(ui.backend->sharedAlbums().at(0).toMap().value("albumId").toString(), QString("sh-latest"));
+
+        auto coverImage = [&](const QString &rowName) {
+            return findItem(named(ui.root, rowName), [](QQuickItem *i) {
+                return i->property("source").isValid() && i->property("status").isValid();
+            });
+        };
+        QTRY_VERIFY(coverImage("sharedAlbum_0") != nullptr);
+        QTRY_COMPARE(coverImage("sharedAlbum_0")->property("status").toInt(), 1);
+
+        // Click the sort ComboBox via real window mouse input and choose "Most Photos"
+        click(ui.window, sortCombo);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QTRY_VERIFY(named(ui.root, "albumSortOption_count") != nullptr
+                    && named(ui.root, "albumSortOption_count")->isVisible());
+        auto *optionAccessible = QAccessible::queryAccessibleInterface(named(ui.root, "albumSortOption_count"));
+        QVERIFY(optionAccessible != nullptr);
+        QVERIFY(!optionAccessible->text(QAccessible::Name).isEmpty());
+        click(ui.window, named(ui.root, "albumSortOption_count"));
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        QTRY_COMPARE(ui.backend->albumSortOrder(), QString("count"));
+        QTRY_COMPARE(ui.backend->userAlbums().at(0).toMap().value("albumId").toString(), QString("alb-zebra"));
+        QTRY_COMPARE(ui.backend->sharedAlbums().at(0).toMap().value("albumId").toString(), QString("sh-crowd"));
+
+        // Switch back to "Last Updated" via dropdown
+        click(ui.window, sortCombo);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QTRY_VERIFY(named(ui.root, "albumSortOption_recent") != nullptr
+                    && named(ui.root, "albumSortOption_recent")->isVisible());
+        click(ui.window, named(ui.root, "albumSortOption_recent"));
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        QTRY_COMPARE(ui.backend->albumSortOrder(), QString("recent"));
+        QTRY_COMPARE(ui.backend->sharedAlbums().at(0).toMap().value("albumId").toString(), QString("sh-latest"));
+        QTRY_COMPARE(mapProperty(named(ui.root, "sharedAlbum_0"), "modelData").value("albumId").toString(), QString("sh-latest"));
+        QTRY_VERIFY(coverImage("sharedAlbum_0") != nullptr);
+        QTRY_COMPARE(coverImage("sharedAlbum_0")->property("status").toInt(), 1);
+
+        // Now deliver the late cover thumbnail for "Latest Shared" (sh-latest -> icloud_shared|s-new1)
+        // and verify actual green pixels replace the corrupt cover placeholder.
+        QVERIFY(saveSolidPng(lateCoverPath, QColor("#2f9e44"), 80, 80));
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.recordCacheEntry("cs-late", chitra::CacheTier::Thumb, "thumbs/sh/00/late.png", 512, 2000));
+        }
+        emit ui.backend->assetThumbReady(QStringLiteral("icloud_shared|s-new1"));
+
+        auto *sharedRow0 = named(ui.root, "sharedAlbum_0");
+        QVERIFY(sharedRow0 != nullptr);
+        auto *image = coverImage("sharedAlbum_0");
+        QVERIFY(image != nullptr);
+        auto coverPixel = [&] {
+            const QImage frame = grabScene(ui.window);
+            const QPoint sample = (image->mapToScene(QPointF(image->width() / 2, image->height() / 2))
+                                   * frame.devicePixelRatio()).toPoint();
+            return frame.rect().contains(sample) ? frame.pixelColor(sample) : QColor();
+        };
+        QTRY_COMPARE(coverPixel(), QColor("#2f9e44"));
+
+        // Keyboard input must select a sort option without triggering grid shortcuts.
+        click(ui.window, sortCombo);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QTest::keyClick(ui.window, Qt::Key_Home);
+        QTest::keyClick(ui.window, Qt::Key_Down);
+        QTest::keyClick(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        QTRY_COMPARE(ui.backend->albumSortOrder(), QString("count"));
+        QTRY_COMPARE(mapProperty(named(ui.root, "userAlbum_0"), "modelData").value("albumId").toString(), QString("alb-zebra"));
+        QTRY_COMPARE(mapProperty(named(ui.root, "sharedAlbum_0"), "modelData").value("albumId").toString(), QString("sh-crowd"));
+        // Reached with Tab, Space and Return open the dropdown, not the focused photo.
+        for (const Qt::Key open : {Qt::Key_Space, Qt::Key_Return}) {
+            sortCombo->forceActiveFocus(Qt::TabFocusReason);
+            pressKey(ui.window, open);
+            QTRY_VERIFY(popup->property("opened").toBool());
+            QVERIFY(!ui.backend->viewerOpen());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!popup->property("visible").toBool());
+        }
+        if (isOffscreenPlatform()) {
+            QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
+            ui.window->resize(QSize(760, 680));
+            ui.window->update();
+            QVERIFY(rendered.wait(2000));
+            QTRY_COMPARE(ui.root->width(), qreal(760));
+        }
+        QTRY_VERIFY(inViewport(sortCombo, ui.root));
+        click(ui.window, sortCombo);
+        QTRY_VERIFY(named(ui.root, "albumSortOption_count") != nullptr
+                    && inViewport(named(ui.root, "albumSortOption_count"), ui.root));
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QSignalSpy popupRendered(ui.window, &QQuickWindow::frameSwapped);
+        ui.window->update();
+        QVERIFY(popupRendered.wait(2000));
+        QVERIFY(ui.snapshot("albums-sorted-sidebar"));
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #22: the library switcher on the sidebar's Library heading, by mouse and keyboard. What it
+    // shows is checked on the tiles; the header names the library while it isn't both.
+    void librarySwitcherFiltersTheGrid_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("en-dark") << "en" << false;
+        QTest::newRow("ar-light") << "ar" << true;
+    }
+    void librarySwitcherFiltersTheGrid() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        const auto seed = [](bool withShared) {
+            return [withShared](const QString &dataDir, const QString &rootDir) {
+                chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+                if (!db.open())
+                    return false;
+                QVector<chitra::LightAsset> assets;
+                QHash<QString, QString> files;
+                for (int i = 0; i < 4; ++i) {
+                    chitra::LightAsset a;
+                    a.sourceId = "icloud";
+                    const bool shared = withShared && i % 2;
+                    a.assetId = QStringLiteral("%1-%2").arg(shared ? "shared" : "mine").arg(i);
+                    a.zoneName = shared ? "SharedSync-1" : "PrimarySync";
+                    a.filename = a.assetId + ".jpg";
+                    a.localDay = 20261101; // one day, so every tile is on screen
+                    a.captureEpochMs = 1793491200000LL + i * 60000LL;
+                    a.width = a.height = 80;
+                    a.thumbChecksum = a.originalChecksum = "cs-" + a.assetId;
+                    files[a.assetId] = QDir(rootDir).filePath(a.assetId + ".png");
+                    if (!saveSolidPng(files[a.assetId], QColor(shared ? "#d9480f" : "#1971c2"), 80, 80))
+                        return false;
+                    assets << a;
+                }
+                return fixtures::seedAssets(db, "icloud", assets, files)
+                    && db.upsertAlbum({"icloud", "alb", "PrimarySync", "album", "Mine", "", 0, true, "mine-0", 1})
+                    && db.replaceAlbumAssets("icloud", "alb", {"mine-0"});
+            };
+        };
+        QVERIFY(ui.init("library-switcher-" + language, language, light, seed(true)));
+        auto *grid = named(ui.root, "gridArea");
+        auto *label = named(ui.root, "viewLibraryLabel");
+        QTRY_VERIFY(named(ui.root, "librarySwitcher"));
+        auto *combo = named(ui.root, "librarySwitcher");
+        auto *popup = combo->property("popup").value<QObject *>();
+        QVERIFY(grid && label && popup);
+        QTRY_VERIFY(inViewport(combo, ui.root));
+        QVERIFY(!label->isVisible());
+        QTRY_VERIFY(ui.visibleTile("icloud|mine-0") && ui.visibleTile("icloud|shared-1"));
+        auto *accessible = QAccessible::queryAccessibleInterface(combo);
+        QVERIFY(accessible && !accessible->text(QAccessible::Name).isEmpty());
+
+        // Mouse: each entry does what it says.
+        const auto choose = [&](const char *key) {
+            click(ui.window, combo);
+            QTRY_VERIFY(popup->property("opened").toBool());
+            QTRY_VERIFY(named(ui.root, QString("library_") + key) && named(ui.root, QString("library_") + key)->isVisible());
+            click(ui.window, named(ui.root, QString("library_") + key));
+            QTRY_VERIFY(!popup->property("visible").toBool());
+            QCOMPARE(ui.backend->library(), QString(key));
+        };
+        choose("shared");
+        QTRY_VERIFY(!ui.visibleTile("icloud|mine-0") && ui.visibleTile("icloud|shared-1") && ui.visibleTile("icloud|shared-3"));
+        QTRY_VERIFY(label->isVisible() && inViewport(label, ui.root));
+        QCOMPARE(label->property("text").toString(), combo->property("displayText").toString());
+        QVERIFY(label->property("implicitWidth").toReal() <= label->width() + 0.5);
+        QVERIFY(ui.snapshot("shared"));
+        choose("personal");
+        QTRY_VERIFY(ui.visibleTile("icloud|mine-0") && ui.visibleTile("icloud|mine-2") && !ui.visibleTile("icloud|shared-1"));
+
+        // The keys belong to the photos again: Return opens the focused one, not the dropdown.
+        QTRY_VERIFY(grid->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QVERIFY(!popup->property("visible").toBool());
+        ui.backend->closeViewer();
+        QTRY_VERIFY(grid->isVisible());
+
+        // Keyboard: Tab focus opens it with Space or Return, arrows and Return choose, Esc leaves it.
+        for (const Qt::Key open : {Qt::Key_Space, Qt::Key_Return}) {
+            combo->forceActiveFocus(Qt::TabFocusReason);
+            pressKey(ui.window, open);
+            QTRY_VERIFY(popup->property("opened").toBool());
+            QVERIFY(!ui.backend->viewerOpen());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!popup->property("visible").toBool());
+            QCOMPARE(ui.backend->library(), QString("personal"));
+        }
+        combo->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->library(), QString("shared"));
+        QTRY_VERIFY(!popup->property("visible").toBool()); // and the same Return doesn't open it again
+        QTRY_VERIFY(grid->hasActiveFocus());
+
+        // An album with nothing in this library offers the way back.
+        ui.backend->openAlbum("icloud", "alb");
+        auto *both = named(ui.root, "emptyShowBothButton");
+        QTRY_VERIFY(both && both->isVisible());
+        QVERIFY(ui.snapshot("empty"));
+        click(ui.window, both);
+        QTRY_COMPARE(ui.backend->library(), QString("both"));
+        QTRY_VERIFY(ui.visibleTile("icloud|mine-0"));
+        QVERIFY(!both->isVisible() && !label->isVisible());
+
+        // Shift+L goes round, with the sidebar closed too.
+        ui.backend->setView("all");
+        QVERIFY(QMetaObject::invokeMethod(ui.window, "focusVisibleContent"));
+        ui.window->setProperty("sidebarOpen", false);
+        for (const char *key : {"personal", "shared", "both"}) {
+            pressKey(ui.window, Qt::Key_L, Qt::ShiftModifier);
+            QTRY_COMPARE(ui.backend->library(), QString(key));
+            QTRY_COMPARE(label->isVisible(), key != std::string_view("both"));
+            QTRY_COMPARE(ui.visibleTile("icloud|mine-0") != nullptr, key != std::string_view("shared"));
+            QTRY_COMPARE(ui.visibleTile("icloud|shared-1") != nullptr, key != std::string_view("personal"));
+        }
+        QVERIFY(ui.backend->noticeMessage().isEmpty());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+
+        // Without a Shared Library there is no control and no shortcut.
+        UiHarness plain;
+        QVERIFY(plain.init("library-switcher-none-" + language, language, light, seed(false)));
+        QTRY_VERIFY(plain.visibleTile("icloud|mine-0"));
+        QVERIFY(!named(plain.root, "librarySwitcher"));
+        pressKey(plain.window, Qt::Key_L, Qt::ShiftModifier);
+        QCOMPARE(plain.backend->library(), QString("both"));
+        QVERIFY2(plain.warnings.isEmpty(), qPrintable(plain.warnings.join('\n')));
+    }
+
+    void contextMenuInGalleryAndViewer_data() {
+        scrubberViewportAndReflow_data();
+    }
+
+    void contextMenuInGalleryAndViewer() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        const QString script = ui.dir.filePath("favorite.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        auto seed = [](const QString &data, const QString &root) {
+            if (!seedInfoCatalog(data, root))
+                return false;
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            QImage red(1600, 1200, QImage::Format_RGB32);
+            red.fill(QColor("#d04040"));
+            QByteArray jpeg;
+            QBuffer buf(&jpeg);
+            buf.open(QIODevice::WriteOnly);
+            if (!red.save(&buf, "JPEG"))
+                return false;
+            return !cache.storeBytes("icloud|info-0", chitra::CacheTier::Display, "jpg", jpeg).isEmpty()
+                && !cache.storeBytes("icloud|info-0", chitra::CacheTier::Original, "jpg", jpeg).isEmpty();
+        };
+        QVERIFY(ui.init(QStringLiteral("workflow-context-menu-%1-%2").arg(language, light ? "light" : "dark"),
+                        language, light, seed, script, true));
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        QTRY_VERIFY(ui.backend->canFavorite());
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+
+        auto menuPopup = [&]() -> QObject * { return ui.window->findChild<QObject *>("contextMenu"); };
+        auto menuOpen = [&]() -> bool {
+            auto *p = menuPopup();
+            return p && p->property("opened").toBool();
+        };
+        auto checkMenuInWindow = [&](const char *where) {
+            auto *popup = menuPopup();
+            QVERIFY2(popup != nullptr, where);
+            auto *content = popup->property("contentItem").value<QQuickItem *>();
+            QVERIFY2(content != nullptr, where);
+            settle(ui.window);
+            const QRectF rect = content->mapRectToScene(content->boundingRect());
+            QVERIFY2(rect.width() >= 160 && rect.height() >= 32, where);
+            QVERIFY2(rect.left() >= 0 && rect.top() >= 0
+                         && rect.right() <= ui.root->width() && rect.bottom() <= ui.root->height(),
+                     qPrintable(QStringLiteral("%1: menu rect %2,%3..%4,%5 outside %6x%7")
+                                    .arg(QLatin1String(where)).arg(rect.left()).arg(rect.top())
+                                    .arg(rect.right()).arg(rect.bottom())
+                                    .arg(ui.root->width()).arg(ui.root->height())));
+        };
+
+        // 1. Right-click unselected tile 1 in gallery -> focuses tile 1, opens menu with Get Info + Favorite.
+        auto waitTile = [&](const QString &key) -> QQuickItem * {
+            settle(ui.window);
+            QQuickItem *found = nullptr;
+            (void)QTest::qWaitFor([&]() {
+                found = ui.visibleTile(key);
+                return found != nullptr && found->isVisible() && found->width() > 0 && found->height() > 0;
+            }, 3000);
+            settle(ui.window);
+            return ui.visibleTile(key);
+        };
+        QQuickItem *tile1 = waitTile("icloud|info-1");
+        QVERIFY(tile1);
+
+        rightClick(ui.window, tile1);
+        QTRY_VERIFY(menuOpen());
+        QCOMPARE(ui.backend->focusedIndex(), 1);
+        checkMenuInWindow("gallery-single");
+        auto *infoItem = named(ui.root, "contextMenuItem_info");
+        auto *favItem = named(ui.root, "contextMenuItem_favorite");
+        auto *openItem = named(ui.root, "contextMenuItem_open");
+        auto *copyItem = named(ui.root, "contextMenuItem_copy");
+        auto *exportItem = named(ui.root, "contextMenuItem_export");
+        auto *selectItem = named(ui.root, "contextMenuItem_select");
+        QVERIFY(infoItem && infoItem->isVisible());
+        QVERIFY(favItem && favItem->isVisible());
+        QVERIFY(openItem && openItem->isVisible());
+        QVERIFY(copyItem && copyItem->isVisible());
+        QVERIFY(exportItem && exportItem->isVisible());
+        QVERIFY(selectItem && selectItem->isVisible());
+        auto *accInfo = QAccessible::queryAccessibleInterface(infoItem);
+        QVERIFY(accInfo && accInfo->role() == QAccessible::MenuItem && !accInfo->text(QAccessible::Name).isEmpty());
+        QVERIFY(ui.snapshot("gallery-menu"));
+
+        // Click Get Info -> closes menu and opens info drawer showing tile 1.
+        click(ui.window, infoItem);
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(ui.backend->info()->isOpen());
+        QTRY_COMPARE(ui.backend->info()->details().value("key").toString(), QString("icloud|info-1"));
+
+        // 2. Right-click tile 0 (re-located after info drawer reflow) -> favorite via context menu.
+        QQuickItem *tile0 = waitTile("icloud|info-0");
+        QVERIFY(tile0);
+        rightClick(ui.window, tile0);
+        QTRY_VERIFY(menuOpen());
+        QCOMPARE(ui.backend->focusedIndex(), 0);
+        favItem = named(ui.root, "contextMenuItem_favorite");
+        QVERIFY(favItem && favItem->isVisible() && favItem->isEnabled());
+        click(ui.window, favItem);
+        QTRY_VERIFY(!menuOpen());
+        QTRY_COMPARE(ui.backend->favoritesCount(), 1);
+        QVERIFY(ui.backend->database()->getAsset("icloud", "info-0")->isFavorite());
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("enabled").toBool());
+
+        // 3. Copy and Export from gallery context menu.
+        QGuiApplication::clipboard()->clear();
+        tile0 = waitTile("icloud|info-0");
+        QVERIFY(tile0);
+        rightClick(ui.window, tile0);
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_copy"));
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!QGuiApplication::clipboard()->image().isNull());
+        const QColor copiedPixel = QGuiApplication::clipboard()->image().pixelColor(10, 10);
+        QVERIFY2(copiedPixel.red() > 150 && copiedPixel.green() < 100, "Copied wrong photo pixels");
+
+        const QString singleExport = ui.dir.filePath("ctx-export-0.jpg");
+        ui.picker.enqueueSaveFile(singleExport);
+        tile0 = waitTile("icloud|info-0");
+        QVERIFY(tile0);
+        rightClick(ui.window, tile0);
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_export"));
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(QFile::exists(singleExport));
+
+        // 4. Multi-select right-click preserves selection when clicking inside, clears when clicking outside.
+        tile0 = waitTile("icloud|info-0");
+        tile1 = waitTile("icloud|info-1");
+        QQuickItem *tile2 = waitTile("icloud|info-2");
+        QVERIFY(tile0 && tile1 && tile2);
+        rightClick(ui.window, tile0);
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_select"));
+        QTRY_COMPARE(ui.backend->selectedCount(), 1);
+        click(ui.window, tile1, Qt::ControlModifier);
+        QTRY_COMPARE(ui.backend->selectedCount(), 2);
+
+        rightClick(ui.window, tile1);
+        QTRY_VERIFY(menuOpen());
+        QCOMPARE(ui.backend->selectedCount(), 2);
+        QVERIFY(!named(ui.root, "contextMenuItem_open"));
+        QVERIFY(!named(ui.root, "contextMenuItem_favorite"));
+        QVERIFY(named(ui.root, "contextMenuItem_export"));
+        auto *clearSelItem = named(ui.root, "contextMenuItem_clearSelection");
+        QVERIFY(clearSelItem && clearSelItem->isVisible());
+        click(ui.window, clearSelItem);
+        QTRY_VERIFY(!menuOpen());
+        QTRY_COMPARE(ui.backend->selectedCount(), 0);
+
+        // Re-select 0 & 1, then right-click tile 2 (outside selection) -> clears selection and focuses tile 2.
+        click(ui.window, tile0, Qt::ControlModifier);
+        click(ui.window, tile1, Qt::ControlModifier);
+        QTRY_COMPARE(ui.backend->selectedCount(), 2);
+        rightClick(ui.window, tile2);
+        QTRY_VERIFY(menuOpen());
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        QCOMPARE(ui.backend->focusedIndex(), 2);
+        QVERIFY(named(ui.root, "contextMenuItem_open"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menuOpen());
+
+        // 5. Keyboard open (Shift+F10), arrow navigation, Enter to Open viewer on tile 0.
+        ui.backend->setFocusedIndex(0);
+        pressKey(ui.window, Qt::Key_F10, Qt::ShiftModifier);
+        QTRY_VERIFY(menuOpen());
+        checkMenuInWindow("gallery-keyboard");
+        auto *kbOpen = named(ui.root, "contextMenuItem_open");
+        auto *kbInfo = named(ui.root, "contextMenuItem_info");
+        QVERIFY(kbOpen && kbInfo);
+        QTRY_VERIFY(kbOpen->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Down);
+        QTRY_VERIFY(kbInfo->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Up);
+        QTRY_VERIFY(kbOpen->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-0"));
+
+        // 6. Viewer right-click: Get Info/Hide Info, Show in Places, Favorite, Actual Size/Zoom to Fit, Copy, Export.
+        QTRY_VERIFY(ui.backend->info()->details().value("key").toString() == QString("icloud|info-0")
+                    && ui.backend->info()->details().contains("latitude"));
+        auto *viewerCanvas = named(ui.root, "viewerCanvas");
+        QVERIFY(viewerCanvas);
+        // Right-click near bottom-right corner to also verify viewport edge clamping.
+        rightClick(ui.window, viewerCanvas, QPointF(viewerCanvas->width() - 12, viewerCanvas->height() - 12));
+        QTRY_VERIFY(menuOpen());
+        checkMenuInWindow("viewer-corner-clamp");
+        QVERIFY(!named(ui.root, "contextMenuItem_open"));
+        QVERIFY(named(ui.root, "contextMenuItem_info"));
+        QVERIFY(named(ui.root, "contextMenuItem_showOnMap"));
+        QVERIFY(named(ui.root, "contextMenuItem_favorite"));
+        QVERIFY(named(ui.root, "contextMenuItem_zoomToggle"));
+        QVERIFY(named(ui.root, "contextMenuItem_copy"));
+        QVERIFY(named(ui.root, "contextMenuItem_export"));
+        QVERIFY(ui.snapshot("viewer-menu"));
+
+        // Zoom to Actual Size via context menu, then back to Fit.
+        auto *viewerZoom = named(ui.root, "viewerZoom");
+        QVERIFY(viewerZoom && !viewerZoom->property("userZoomed").toBool());
+        click(ui.window, named(ui.root, "contextMenuItem_zoomToggle"));
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(viewerZoom->property("userZoomed").toBool());
+
+        // Keyboard Menu key in viewer opens menu; Escape closes only the menu (not zoom or viewer).
+        pressKey(ui.window, Qt::Key_Menu);
+        QTRY_VERIFY(menuOpen());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menuOpen());
+        QVERIFY(ui.backend->viewerOpen());
+        QVERIFY(viewerZoom->property("userZoomed").toBool());
+
+        rightClick(ui.window, viewerCanvas);
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_zoomToggle"));
+        QTRY_VERIFY(!viewerZoom->property("userZoomed").toBool());
+
+        // Unfavorite from viewer context menu.
+        rightClick(ui.window, viewerCanvas);
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_favorite"));
+        QTRY_COMPARE(ui.backend->favoritesCount(), 0);
+        QVERIFY(!ui.backend->database()->getAsset("icloud", "info-0")->isFavorite());
+
+        // Show in Places from viewer context menu.
+        rightClick(ui.window, viewerCanvas);
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_showOnMap"));
+        QTRY_VERIFY(!menuOpen());
+        QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+        QVERIFY(!ui.backend->viewerOpen());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void contextMenuHidesUnavailableWriteActions() {
+        UiHarness ui;
+        ui.icloudWrites = false;
+        const QString script = ui.dir.filePath("favorite.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("context-menu-writes-off", "en", false, seedInfoCatalog, script, true));
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        QVERIFY(!ui.backend->canFavorite());
+
+        auto menuPopup = [&]() -> QObject * { return ui.window->findChild<QObject *>("contextMenu"); };
+        auto menuOpen = [&]() -> bool {
+            auto *p = menuPopup();
+            return p && p->property("opened").toBool();
+        };
+
+        QQuickItem *tile0 = nullptr;
+        QTRY_VERIFY((tile0 = ui.visibleTile("icloud|info-0")) != nullptr);
+        rightClick(ui.window, tile0);
+        QTRY_VERIFY(menuOpen());
+        QVERIFY(named(ui.root, "contextMenuItem_open"));
+        QVERIFY(named(ui.root, "contextMenuItem_info"));
+        QVERIFY(!named(ui.root, "contextMenuItem_favorite"));
+        QVERIFY(!named(ui.root, "contextMenuItem_delete"));
+        click(ui.window, named(ui.root, "contextMenuItem_open"));
+        QTRY_VERIFY(ui.backend->viewerOpen());
+
+        auto *viewerCanvas = named(ui.root, "viewerCanvas");
+        QVERIFY(viewerCanvas);
+        rightClick(ui.window, viewerCanvas);
+        QTRY_VERIFY(menuOpen());
+        QVERIFY(named(ui.root, "contextMenuItem_info"));
+        QVERIFY(!named(ui.root, "contextMenuItem_favorite"));
+        QVERIFY(!named(ui.root, "contextMenuItem_delete"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menuOpen());
+        QVERIFY(ui.backend->viewerOpen());
+
+        // Del and Backspace do nothing when writes are off.
+        pressKey(ui.window, Qt::Key_Delete);
+        pressKey(ui.window, Qt::Key_Backspace);
+        QTest::qWait(80);
+        auto *delDlg = ui.window->findChild<QObject *>("deleteDialog");
+        QVERIFY(delDlg && !delDlg->property("opened").toBool());
+        QVERIFY(!QFile::exists(ui.dir.filePath("favorite.commands")));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void deletePhotoAndVideoFromContextMenuAndShortcut_data() {
+        scrubberViewportAndReflow_data();
+    }
+
+    void deletePhotoAndVideoFromContextMenuAndShortcut() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        const QString script = ui.dir.filePath("favorite.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto mode = [&](const char *value) { return writeFile(ui.dir.filePath("favorite.mode"), value); };
+        auto seed = [](const QString &data, const QString &root) {
+            if (!seedInfoCatalog(data, root))
+                return false;
+            sqlite3 *db = nullptr;
+            if (sqlite3_open(QDir(data).filePath("catalog.db").toUtf8().constData(), &db) != SQLITE_OK)
+                return false;
+            const int result = sqlite3_exec(db,
+                "UPDATE masters SET item_type='video' WHERE master_id=(SELECT master_id FROM assets WHERE asset_id='info-1');",
+                nullptr, nullptr, nullptr);
+            sqlite3_close(db);
+            return result == SQLITE_OK;
+        };
+        QVERIFY(ui.init(QStringLiteral("workflow-delete-%1-%2").arg(language, light ? "light" : "dark"),
+                        language, light, seed, script, true));
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        QTRY_VERIFY(ui.backend->canDelete());
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+
+        auto menuPopup = [&]() -> QObject * { return ui.window->findChild<QObject *>("contextMenu"); };
+        auto menuOpen = [&]() -> bool {
+            auto *p = menuPopup();
+            return p && p->property("opened").toBool();
+        };
+        auto deleteDialog = [&]() -> QObject * { return ui.window->findChild<QObject *>("deleteDialog"); };
+        auto dialogOpen = [&]() -> bool {
+            auto *d = deleteDialog();
+            return d && d->property("opened").toBool();
+        };
+        auto isDeletedInDb = [&](const char *assetId) -> bool {
+            sqlite3 *db = nullptr;
+            if (sqlite3_open(ui.dir.filePath("data/catalog.db").toUtf8().constData(), &db) != SQLITE_OK)
+                return false;
+            sqlite3_stmt *stmt = nullptr;
+            bool deleted = false;
+            if (sqlite3_prepare_v2(db, "SELECT is_deleted FROM assets WHERE source_id='icloud' AND asset_id=?1;",
+                                   -1, &stmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_text(stmt, 1, assetId, -1, SQLITE_STATIC);
+                if (sqlite3_step(stmt) == SQLITE_ROW)
+                    deleted = sqlite3_column_int(stmt, 0) != 0;
+                sqlite3_finalize(stmt);
+            }
+            sqlite3_close(db);
+            return deleted;
+        };
+        auto waitTile = [&](const QString &key) -> QQuickItem * {
+            settle(ui.window);
+            QQuickItem *found = nullptr;
+            (void)QTest::qWaitFor([&]() {
+                found = ui.visibleTile(key);
+                return found != nullptr && found->isVisible() && found->width() > 0 && found->height() > 0;
+            }, 3000);
+            settle(ui.window);
+            return ui.visibleTile(key);
+        };
+
+        // 0. Ctrl+A selects all three, and nothing then offers a delete: Del does nothing and the
+        //    menu for the selection has no Delete. Delete stays a one-photo, confirmed action.
+        QQuickItem *tile0 = waitTile("icloud|info-0");
+        QVERIFY(tile0);
+        pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_COMPARE(ui.backend->selectedCount(), 3);
+        pressKey(ui.window, Qt::Key_Delete);
+        pressKey(ui.window, Qt::Key_Backspace);
+        QTest::qWait(100);
+        QVERIFY(!dialogOpen());
+        pressKey(ui.window, Qt::Key_Menu);
+        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(named(ui.root, "contextMenuItem_clearSelection")); // the menu for the selection
+        QVERIFY(!named(ui.root, "contextMenuItem_delete") || !named(ui.root, "contextMenuItem_delete")->isVisible());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menuOpen());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE(ui.backend->selectedCount(), 0);
+        QCOMPARE(ui.backend->totalCount(), 3);
+
+        // 1. Right-click tile 0 -> Delete… -> Cancel is default focused; pressing Return aborts safely.
+        tile0 = waitTile("icloud|info-0");
+        QVERIFY(tile0);
+        rightClick(ui.window, tile0);
+        QTRY_VERIFY(menuOpen());
+        auto *delMenuItem = named(ui.root, "contextMenuItem_delete");
+        QVERIFY(delMenuItem && delMenuItem->isVisible() && delMenuItem->isEnabled());
+        click(ui.window, delMenuItem);
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(dialogOpen());
+        auto *cancelBtn = named(ui.root, "deleteCancelButton");
+        auto *confirmBtn = named(ui.root, "deleteConfirmButton");
+        auto *dlgText = named(ui.root, "deleteDialogText");
+        QVERIFY(cancelBtn && confirmBtn && dlgText);
+        QCOMPARE(dlgText->property("textFormat").toInt(), int(Qt::PlainText));
+        QVERIFY(dlgText->property("text").toString().contains("IMG_4821.HEIC"));
+        QTRY_VERIFY(cancelBtn->hasActiveFocus());
+        QVERIFY(ui.snapshot("delete-dialog"));
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!dialogOpen());
+        QCOMPARE(ui.backend->totalCount(), 3);
+        QVERIFY(!isDeletedInDb("info-0"));
+        QVERIFY(!QFile::exists(ui.dir.filePath("favorite.commands")));
+
+        // 2. Held failure: disables concurrent writes while pending, preserves photo and DB on failure.
+        QVERIFY(mode("hold-fail"));
+        rightClick(ui.window, waitTile("icloud|info-0"));
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_delete"));
+        QTRY_VERIFY(dialogOpen());
+        click(ui.window, named(ui.root, "deleteConfirmButton"));
+        QTRY_VERIFY(!dialogOpen());
+        QTRY_VERIFY(ui.backend->deleteTarget().value("pending").toBool());
+        QVERIFY(!ui.backend->deleteTarget().value("enabled").toBool());
+        QVERIFY(!ui.backend->favoriteTarget().value("enabled").toBool());
+        QVERIFY(writeFile(ui.dir.filePath("favorite.release"), "release"));
+        QTRY_VERIFY(!ui.backend->errorMessage().isEmpty());
+        QTRY_VERIFY(ui.backend->deleteTarget().value("enabled").toBool());
+        QCOMPARE(ui.backend->totalCount(), 3);
+        QVERIFY(!isDeletedInDb("info-0"));
+        ui.backend->clearNotice();
+
+        // 3. Explicit retry succeeds and removes photo from grid and SQLite active set.
+        QVERIFY(QFile::remove(ui.dir.filePath("favorite.release")));
+        QVERIFY(mode("success"));
+        rightClick(ui.window, waitTile("icloud|info-0"));
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_delete"));
+        QTRY_VERIFY(dialogOpen());
+        click(ui.window, named(ui.root, "deleteConfirmButton"));
+        QTRY_VERIFY(!dialogOpen());
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        QVERIFY(isDeletedInDb("info-0"));
+        QCOMPARE(ui.backend->rowModel()->indexForKey("icloud|info-0"), -1);
+        QTRY_VERIFY(!ui.backend->noticeMessage().isEmpty());
+
+        // 4. Open video (info-1) in viewer: right-click shows Delete…, Del key opens dialog, confirm advances to info-2.
+        ui.backend->openViewer(0);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-1"));
+        QVERIFY(ui.backend->viewerAsset().value("isVideo").toBool());
+        auto *viewerCanvas = named(ui.root, "viewerCanvas");
+        QVERIFY(viewerCanvas);
+        rightClick(ui.window, viewerCanvas);
+        QTRY_VERIFY(menuOpen());
+        QVERIFY(named(ui.root, "contextMenuItem_delete"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menuOpen());
+
+        pressKey(ui.window, Qt::Key_Delete);
+        QTRY_VERIFY(dialogOpen());
+        click(ui.window, named(ui.root, "deleteConfirmButton"));
+        QTRY_VERIFY(!dialogOpen());
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QVERIFY(isDeletedInDb("info-1"));
+        QVERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-2"));
+
+        // 5. Deleting the last item in the viewer closes the viewer cleanly.
+        pressKey(ui.window, Qt::Key_Delete);
+        QTRY_VERIFY(dialogOpen());
+        click(ui.window, named(ui.root, "deleteConfirmButton"));
+        QTRY_VERIFY(!dialogOpen());
+        QTRY_COMPARE(ui.backend->totalCount(), 0);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QVERIFY(isDeletedInDb("info-2"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void contextMenuPreservesIdentityFocusAndViewerExport() {
+        UiHarness ui;
+        auto seed = [](const QString &data, const QString &root) {
+            if (!seedInfoCatalog(data, root))
+                return false;
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            const QList<QPair<QString, QColor>> items = {
+                {"icloud|info-0", QColor("#d04040")},
+                {"icloud|info-1", QColor("#40a060")},
+                {"icloud|info-2", QColor("#4060d0")},
+            };
+            for (const auto &it : items) {
+                QImage img(1600, 1200, QImage::Format_RGB32);
+                img.fill(it.second);
+                QByteArray jpeg;
+                QBuffer buf(&jpeg);
+                buf.open(QIODevice::WriteOnly);
+                if (!img.save(&buf, "JPEG"))
+                    return false;
+                if (cache.storeBytes(it.first, chitra::CacheTier::Display, "jpg", jpeg).isEmpty()
+                    || cache.storeBytes(it.first, chitra::CacheTier::Original, "jpg", jpeg).isEmpty())
+                    return false;
+            }
+            return true;
+        };
+        const QString reloadSidecar = ui.dir.filePath("reload-sidecar.py");
+        QVERIFY(writeFile(reloadSidecar,
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "def emit(o): print(json.dumps(o), flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    m = json.loads(line)\n"
+            "    c = m.get('cmd')\n"
+            "    if c == 'hello': emit({'event': 'hello', 'id': m['id'], 'protocol': 6, 'ok': True})\n"
+            "    elif c == 'auth_resume': emit({'event': 'auth_state', 'state': 'authenticated'})\n"
+            "    elif c == 'sync_start': emit({'event': 'catalog_batch', 'inserted': 1, 'updated': 0, 'deleted': 0})\n"
+            "    elif c == 'shutdown': break\n"));
+        QVERIFY(QFile::setPermissions(reloadSidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("context-menu-regressions", "en", false, seed, reloadSidecar, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+
+        auto menuPopup = [&]() -> QObject * { return ui.window->findChild<QObject *>("contextMenu"); };
+        auto menuOpen = [&]() -> bool {
+            auto *p = menuPopup();
+            return p && p->property("opened").toBool();
+        };
+
+        // 1. Viewer Export Original… exports the displayed photo even when a grid multi-selection exists.
+        ui.backend->toggleSelected(0);
+        ui.backend->toggleSelected(1);
+        QCOMPARE(ui.backend->selectedCount(), 2);
+        ui.backend->openViewer(2);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-2"));
+
+        const QString viewerExport = ui.dir.filePath("viewer-only-export.jpg");
+        const int dirBefore = ui.picker.directoryRequests;
+        ui.picker.enqueueSaveFile(viewerExport);
+        auto *viewerCanvas = named(ui.root, "viewerCanvas");
+        QVERIFY(viewerCanvas);
+        rightClick(ui.window, viewerCanvas);
+        QTRY_VERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_export"));
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(QFile::exists(viewerExport));
+        QCOMPARE(ui.picker.directoryRequests, dirBefore);
+        QImage exported(viewerExport);
+        QVERIFY(!exported.isNull());
+        const QColor exportedPixel = exported.pixelColor(10, 10);
+        QVERIFY2(exportedPixel.blue() > 150 && exportedPixel.red() < 100,
+                 "Viewer Export Original exported the retained grid selection instead of info-2");
+
+        // 2. Async menu rebuild while open preserves keyboard focus by action ID.
+        pressKey(ui.window, Qt::Key_Menu);
+        QTRY_VERIFY(menuOpen());
+        auto *infoItem = named(ui.root, "contextMenuItem_info");
+        auto *zoomItem = named(ui.root, "contextMenuItem_zoomToggle");
+        QVERIFY(infoItem && zoomItem);
+        QTRY_VERIFY(infoItem->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Down);
+        QTRY_VERIFY(zoomItem->hasActiveFocus());
+        // Flipping info.open changes the "Get Info"/"Hide Info" text and rebuilds menu items.
+        ui.backend->info()->toggle();
+        QTRY_VERIFY(ui.backend->info()->isOpen());
+        settle(ui.window);
+        QTRY_VERIFY(named(ui.root, "contextMenuItem_zoomToggle")
+                    && named(ui.root, "contextMenuItem_zoomToggle")->hasActiveFocus());
+        auto *viewerZoom = named(ui.root, "viewerZoom");
+        QVERIFY(viewerZoom && !viewerZoom->property("userZoomed").toBool());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(viewerZoom->property("userZoomed").toBool());
+        ui.backend->closeViewer();
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        ui.backend->clearSelection();
+
+        // 3. Inserting a newer photo while the grid context menu is open keeps targeting the original asset key.
+        settle(ui.window);
+        QQuickItem *tile1 = nullptr;
+        QTRY_VERIFY((tile1 = ui.visibleTile("icloud|info-1")) != nullptr);
+        settle(ui.window);
+        tile1 = ui.visibleTile("icloud|info-1");
+        QVERIFY(tile1);
+        rightClick(ui.window, tile1);
+        QTRY_VERIFY(menuOpen());
+        QCOMPARE(ui.backend->focusedIndex(), 1);
+        {
+            chitra::CatalogDb db(ui.dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            chitra::LightAsset newer;
+            newer.sourceId = "icloud";
+            newer.assetId = "info-newer";
+            newer.filename = "IMG_9999.HEIC";
+            newer.localDay = 20250316;
+            newer.captureEpochMs = QDateTime(QDate(2025, 3, 16), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+            newer.width = 1600;
+            newer.height = 1200;
+            QVector<chitra::LightAsset> all = db.loadLightAssets({});
+            all.prepend(newer);
+            QVERIFY(fixtures::seedAssets(db, "icloud", all));
+        }
+        ui.backend->refreshNow();
+        QTRY_COMPARE(ui.backend->totalCount(), 4);
+        QTRY_COMPARE(ui.backend->rowModel()->indexForKey("icloud|info-1"), 2);
+        QVERIFY(menuOpen());
+        click(ui.window, named(ui.root, "contextMenuItem_open"));
+        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-1"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #17: Open with… from the menu and Ctrl+O, in the grid and the viewer, hands over the
+    // photo or video it was asked for, and leaves the keys where they were. It takes one item
+    // at a time: with several selected neither is on offer.
+    void openWithFromMenuAndKeyboard() {
+        UiHarness ui;
+        const auto seed = [](const QString &data, const QString &root) {
+            if (!seedInfoCatalog(data, root))
+                return false;
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            QVector<chitra::LightAsset> assets = db.loadLightAssets({});
+            assets[2].flags |= chitra::FlagVideo;
+            assets[2].filename = "IMG_4823.MOV";
+            if (!fixtures::seedAssets(db, "icloud", assets))
+                return false;
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            QImage img(160, 120, QImage::Format_RGB32);
+            img.fill(QColor("#d04040"));
+            QByteArray jpeg;
+            QBuffer buf(&jpeg);
+            buf.open(QIODevice::WriteOnly);
+            return img.save(&buf, "JPEG")
+                && !cache.storeBytes("icloud|info-0", chitra::CacheTier::Display, "jpg", jpeg).isEmpty()
+                && !cache.storeBytes("icloud|info-1", chitra::CacheTier::Display, "jpg", jpeg).isEmpty()
+                && !cache.storeBytes("icloud|info-0", chitra::CacheTier::Original, "heic", "original-0").isEmpty()
+                && !cache.storeBytes("icloud|info-1", chitra::CacheTier::Original, "heic", "original-1").isEmpty()
+                && !cache.storeBytes("icloud|info-2", chitra::CacheTier::Original, "mov", "original-2").isEmpty();
+        };
+        QVERIFY(ui.init("open-with", "en", false, seed));
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        const auto opened = [&] {
+            QStringList out;
+            for (const QUrl &url : std::as_const(ui.openedUrls)) {
+                QFile file(url.toLocalFile());
+                out << url.fileName() + "=" + (file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : "unreadable");
+            }
+            return out;
+        };
+        auto *menu = ui.window->findChild<QObject *>("contextMenu");
+        QVERIFY(menu);
+        const auto menuOpen = [&] { return menu->property("opened").toBool(); };
+
+        // Grid, by mouse: the photo under the pointer, not the focused one.
+        QTRY_VERIFY(ui.visibleTile("icloud|info-1"));
+        settle(ui.window);
+        rightClick(ui.window, ui.visibleTile("icloud|info-1"));
+        QTRY_VERIFY(menuOpen());
+        auto *item = named(ui.root, "contextMenuItem_openWith");
+        QVERIFY(item && item->isVisible());
+        click(ui.window, item);
+        QTRY_COMPARE(opened(), QStringList({"IMG_4822.HEIC=original-1"}));
+        QTRY_VERIFY(!menuOpen());
+
+        // The grid has the keys again: on to the video, and Ctrl+O.
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->focusedIndex(), 2);
+        pressKey(ui.window, Qt::Key_O, Qt::ControlModifier);
+        QTRY_COMPARE(opened().size(), 2);
+        QCOMPARE(opened().last(), QString("IMG_4823.MOV=original-2"));
+        QVERIFY(ui.hasVisibleLibraryFocus());
+
+        // Several selected: not in the menu, and the shortcut does nothing.
+        ui.backend->toggleSelected(0);
+        ui.backend->toggleSelected(1);
+        pressKey(ui.window, Qt::Key_O, Qt::ControlModifier);
+        rightClick(ui.window, ui.visibleTile("icloud|info-1"));
+        QTRY_VERIFY(menuOpen());
+        QVERIFY(named(ui.root, "contextMenuItem_export"));
+        QVERIFY(!named(ui.root, "contextMenuItem_openWith"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menuOpen());
+        ui.backend->clearSelection();
+
+        // Viewer: Ctrl+O, then the menu by keyboard alone.
+        ui.backend->openViewer(0);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        pressKey(ui.window, Qt::Key_O, Qt::ControlModifier);
+        QTRY_COMPARE(opened().size(), 3); // so the one with a selection opened nothing
+        QCOMPARE(opened().last(), QString("IMG_4821.HEIC=original-0"));
+        pressKey(ui.window, Qt::Key_Menu);
+        QTRY_VERIFY(menuOpen());
+        for (int i = 0; i < 12 && menu->property("focusedActionId").toString() != "openWith"; ++i)
+            pressKey(ui.window, Qt::Key_Down);
+        QCOMPARE(menu->property("focusedActionId").toString(), QString("openWith"));
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(opened().size(), 4);
+        QCOMPARE(opened().last(), QString("IMG_4821.HEIC=original-0"));
+        QTRY_VERIFY(!menuOpen());
+        // The viewer still has the keys: step on, open that one, close.
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->viewerIndex(), 1);
+        pressKey(ui.window, Qt::Key_O, Qt::ControlModifier);
+        QTRY_COMPARE(opened().size(), 5);
+        QCOMPARE(opened().last(), QString("IMG_4822.HEIC=original-1"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void deleteFailurePlacesAndNavigationRegressions() {
+        auto seedGeo = [](const QString &data, const QString &root) {
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                return false;
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            struct Spec { const char *id; int w; int h; QColor color; int min; };
+            const Spec specs[] = {
+                {"geo-0", 1600, 1200, QColor("#d04040"), 30},
+                {"geo-1", 800, 600, QColor("#40a060"), 20},
+                {"geo-2", 1200, 900, QColor("#4060d0"), 10},
+            };
+            QVector<chitra::LightAsset> assets;
+            for (const Spec &s : specs) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QLatin1String(s.id);
+                a.filename = QString("%1.JPG").arg(QLatin1String(s.id));
+                a.thumbChecksum = QString("t-%1").arg(QLatin1String(s.id));
+                a.localDay = 20250315;
+                a.captureEpochMs = QDateTime(QDate(2025, 3, 15), QTime(12, s.min), QTimeZone::UTC).toMSecsSinceEpoch();
+                a.width = s.w;
+                a.height = s.h;
+                assets.push_back(a);
+
+                QImage img(s.w, s.h, QImage::Format_RGB32);
+                img.fill(s.color);
+                QByteArray jpeg;
+                QBuffer buf(&jpeg);
+                buf.open(QIODevice::WriteOnly);
+                if (!img.save(&buf, "JPEG"))
+                    return false;
+                if (cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "jpg", jpeg).isEmpty()
+                    || cache.storeBytes(a.compositeKey(), chitra::CacheTier::Display, "jpg", jpeg).isEmpty())
+                    return false;
+            }
+            if (!fixtures::seedAssets(db, "icloud", assets))
+                return false;
+            for (const Spec &s : specs) {
+                if (!db.setAssetLocation("icloud", QLatin1String(s.id), 38.7139, -9.1334))
+                    return false;
+            }
+            return true;
+        };
+        auto isDeletedInDb = [](const QString &dbPath, const char *assetId) -> bool {
+            sqlite3 *db = nullptr;
+            if (sqlite3_open(dbPath.toUtf8().constData(), &db) != SQLITE_OK)
+                return false;
+            sqlite3_stmt *stmt = nullptr;
+            bool deleted = false;
+            if (sqlite3_prepare_v2(db, "SELECT is_deleted FROM assets WHERE source_id='icloud' AND asset_id=?1;",
+                                   -1, &stmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_text(stmt, 1, assetId, -1, SQLITE_STATIC);
+                if (sqlite3_step(stmt) == SQLITE_ROW)
+                    deleted = sqlite3_column_int(stmt, 0) != 0;
+                sqlite3_finalize(stmt);
+            }
+            sqlite3_close(db);
+            return deleted;
+        };
+
+        // Part A: Del blocked in Years & multi-select; Places viewer index/dimensions/drawer & history pruning.
+        {
+            UiHarness ui;
+            const QString script = ui.dir.filePath("favorite.py");
+            QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+            QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+            const auto mode = [&](const char *v) { return writeFile(ui.dir.filePath("favorite.mode"), v); };
+            QVERIFY(ui.init("delete-places-regressions", "en", false, seedGeo, script, true));
+            QTRY_VERIFY(ui.backend->canDelete());
+            QTRY_COMPARE(ui.backend->totalCount(), 3);
+
+            auto dialogOpen = [&]() -> bool {
+                auto *d = ui.window->findChild<QObject *>("deleteDialog");
+                return d && d->property("opened").toBool();
+            };
+
+            // 1. Del/Backspace shortcut is ignored in Years compressed view and during multi-selection.
+            ui.backend->setGridGranularity("years");
+            QTRY_COMPARE(ui.backend->gridGranularity(), QString("years"));
+            pressKey(ui.window, Qt::Key_Delete);
+            pressKey(ui.window, Qt::Key_Backspace);
+            QTest::qWait(80);
+            QVERIFY(!dialogOpen());
+
+            ui.backend->setGridGranularity("days");
+            QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
+            ui.backend->toggleSelected(0);
+            ui.backend->toggleSelected(1);
+            QCOMPARE(ui.backend->selectedCount(), 2);
+            pressKey(ui.window, Qt::Key_Delete);
+            pressKey(ui.window, Qt::Key_Backspace);
+            QTest::qWait(80);
+            QVERIFY(!dialogOpen());
+            ui.backend->clearSelection();
+
+            // 1b. Clicking a gallery tile then pressing Backspace or Del opens the confirmation dialog;
+            // same after double-clicking into the viewer.
+            settle(ui.window);
+            QQuickItem *geoTile0 = nullptr;
+            QTRY_VERIFY((geoTile0 = ui.visibleTile("icloud|geo-0")) != nullptr);
+            click(ui.window, geoTile0);
+            QTRY_COMPARE(ui.backend->focusedIndex(), 0);
+            pressKey(ui.window, Qt::Key_Backspace);
+            QTRY_VERIFY(dialogOpen());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!dialogOpen());
+
+            pressKey(ui.window, Qt::Key_Delete);
+            QTRY_VERIFY(dialogOpen());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!dialogOpen());
+
+            doubleClick(ui.window, geoTile0);
+            QTRY_VERIFY(ui.backend->viewerOpen());
+            QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("geo-0"));
+            pressKey(ui.window, Qt::Key_Backspace);
+            QTRY_VERIFY(dialogOpen());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!dialogOpen());
+            ui.backend->closeViewer();
+            QTRY_VERIFY(!ui.backend->viewerOpen());
+
+            // 2. Open Places, open drawer (3 photos), open geo-0 in Places viewer.
+            ui.backend->openMap();
+            QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+            QTRY_COMPARE(ui.backend->mapController()->totalGeoCount(), 3);
+            ui.backend->mapController()->openVisiblePhotosDrawer();
+            QTRY_VERIFY(ui.backend->mapController()->drawerOpen());
+            QCOMPARE(ui.backend->mapController()->drawerPhotos().size(), 3);
+            ui.backend->mapController()->openDrawerPhoto(0);
+            QTRY_VERIFY(ui.backend->viewerOpen());
+            QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("geo-0"));
+
+            // 3. Hold delete of geo-0, step viewer right to geo-1 -> ack keeps viewer on geo-1 (does not jump to geo-2).
+            QVERIFY(mode("hold"));
+            pressKey(ui.window, Qt::Key_Delete);
+            QTRY_VERIFY(dialogOpen());
+            click(ui.window, named(ui.root, "deleteConfirmButton"));
+            QTRY_VERIFY(!dialogOpen());
+            QTRY_VERIFY(ui.backend->deleteTarget().value("pending").toBool());
+            pressKey(ui.window, Qt::Key_Right);
+            QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("geo-1"));
+            QVERIFY(writeFile(ui.dir.filePath("favorite.release"), "release"));
+            QTRY_VERIFY(!ui.backend->deleteTarget().value("pending").toBool());
+            QTRY_COMPARE(ui.backend->totalCount(), 2);
+            QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("geo-1"));
+            QTRY_COMPARE(ui.backend->mapController()->drawerPhotos().size(), 2);
+            QVERIFY(isDeletedInDb(ui.dir.filePath("data/catalog.db"), "geo-0"));
+
+            // 4. Delete active geo-1 in Places viewer -> advances to geo-2 with geo-2's dimensions via noteViewerPhoto().
+            QVERIFY(QFile::remove(ui.dir.filePath("favorite.release")));
+            QVERIFY(mode("success"));
+            QTRY_COMPARE(ui.backend->viewerContentWidth(), 800);
+            pressKey(ui.window, Qt::Key_Delete);
+            QTRY_VERIFY(dialogOpen());
+            click(ui.window, named(ui.root, "deleteConfirmButton"));
+            QTRY_VERIFY(!dialogOpen());
+            QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("geo-2"));
+            QTRY_COMPARE(ui.backend->viewerContentWidth(), 1200);
+            QTRY_COMPARE(ui.backend->viewerContentHeight(), 900);
+            QTRY_COMPARE(ui.backend->mapController()->drawerPhotos().size(), 1);
+            QVERIFY(isDeletedInDb(ui.dir.filePath("data/catalog.db"), "geo-1"));
+
+            // 5. Switch to All Photos, delete geo-2 there, then goBack() -> Places history never reopens deleted geo-2.
+            ui.backend->showSource("");
+            QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+            QTRY_VERIFY(!ui.backend->viewerOpen());
+            QTRY_COMPARE(ui.backend->totalCount(), 1);
+            QTRY_VERIFY(ui.backend->deleteTarget().value("enabled").toBool());
+            pressKey(ui.window, Qt::Key_Delete);
+            QTRY_VERIFY(dialogOpen());
+            click(ui.window, named(ui.root, "deleteConfirmButton"));
+            QTRY_VERIFY(!dialogOpen());
+            QTRY_COMPARE(ui.backend->totalCount(), 0);
+            QVERIFY(isDeletedInDb(ui.dir.filePath("data/catalog.db"), "geo-2"));
+            QVERIFY(!ui.backend->mapController()->drawerOpen());
+
+            ui.backend->goBack();
+            QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+            QTest::qWait(80);
+            QVERIFY(!ui.backend->viewerOpen());
+            QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+        }
+
+        // Part B: Capability loss while dialog is open closes it; sidecar crash preserves SQLite state.
+        {
+            UiHarness ui;
+            const QString script = ui.dir.filePath("favorite.py");
+            QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+            QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+            QVERIFY(ui.init("delete-crash-and-revoke", "en", false, seedGeo, script, true));
+            QTRY_VERIFY(ui.backend->canDelete());
+            QTRY_COMPARE(ui.backend->totalCount(), 3);
+
+            auto dialogOpen = [&]() -> bool {
+                auto *d = ui.window->findChild<QObject *>("deleteDialog");
+                return d && d->property("opened").toBool();
+            };
+
+            // Open confirmation dialog, then revoke capability via signOut -> dialog closes automatically.
+            pressKey(ui.window, Qt::Key_Delete);
+            QTRY_VERIFY(dialogOpen());
+            ui.backend->signOut();
+            QTRY_VERIFY(!ui.backend->canDelete());
+            QTRY_VERIFY(!dialogOpen());
+            QCOMPARE(ui.backend->totalCount(), 3);
+            QVERIFY(!isDeletedInDb(ui.dir.filePath("data/catalog.db"), "geo-0"));
+            QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+        }
+
+        // Part C: Sidecar crash during delete revokes capability, shows error, and preserves SQLite state.
+        {
+            UiHarness ui;
+            const QString script = ui.dir.filePath("favorite.py");
+            QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+            QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+            const auto mode = [&](const char *v) { return writeFile(ui.dir.filePath("favorite.mode"), v); };
+            QVERIFY(ui.init("delete-sidecar-crash", "en", false, seedGeo, script, true));
+            QTRY_VERIFY(ui.backend->canDelete());
+            QTRY_COMPARE(ui.backend->totalCount(), 3);
+
+            auto dialogOpen = [&]() -> bool {
+                auto *d = ui.window->findChild<QObject *>("deleteDialog");
+                return d && d->property("opened").toBool();
+            };
+
+            QVERIFY(mode("crash"));
+            pressKey(ui.window, Qt::Key_Delete);
+            QTRY_VERIFY(dialogOpen());
+            click(ui.window, named(ui.root, "deleteConfirmButton"));
+            QTRY_VERIFY(!dialogOpen());
+            QTRY_VERIFY(!ui.backend->canDelete());
+            QTRY_VERIFY(!ui.backend->errorMessage().isEmpty());
+            QCOMPARE(ui.backend->totalCount(), 3);
+            QVERIFY(!isDeletedInDb(ui.dir.filePath("data/catalog.db"), "geo-0"));
+            QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+        }
+    }
+};
+
+CHITRA_TEST_CLASS(LibraryUiTests)
+
+#include "ui_tests_library.moc"

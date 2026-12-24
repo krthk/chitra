@@ -40,7 +40,7 @@ ALLOWED_QML_LITERALS = frozenset({
     "Natural Earth · GeoNames",
 })
 
-# Only translation calls extracted by englishCatalogListsEveryString() in chitra_tests.cpp.
+# Only translation calls extracted by englishCatalogListsEveryString() in chitra_tests_settings.cpp.
 TRANSLATION_CALLS = frozenset({"qsTr", "tr"})
 # Non-display helper/key functions whose string arguments are never user-facing UI text.
 NON_UI_ARG_CALLS = frozenset({

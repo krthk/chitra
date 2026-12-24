@@ -51,7 +51,7 @@ def affects(path: str, profile: str) -> bool:
         )
     if profile.startswith("bench"):
         # The bench runs the app without the sidecar, and builds no test.
-        return not (path.startswith(("sync/", "packaging/")) or re.fullmatch(r"tests/[^/]+\.(cpp|py)", path))
+        return not (path.startswith(("sync/", "packaging/")) or re.fullmatch(r"tests/[^/]+\.(cpp|h|py)", path))
     return True
 
 

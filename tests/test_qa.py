@@ -51,48 +51,6 @@ class QaGateTests(unittest.TestCase):
         self.assertEqual(result["exit_code"], 7)
         self.assertIn("diagnostic evidence", (self.root / result["log"]).read_text())
 
-    def test_qt_partitions_run_every_function_once_and_propagate_failure(self):
-        fake = self.root / "fake-qt"
-        fake.write_text(f"#!{sys.executable}\n" + """import json, os, sys
-if '-functions' in sys.argv:
-    print(os.environ.get('FAKE_QT_FUNCTIONS', 'first()\\nsecond()\\nthird()'))
-else:
-    print(json.dumps(sys.argv[1:]))
-    sys.exit(7 if 'second' in sys.argv else 0)
-""")
-        fake.chmod(0o755)
-        import json
-        seen = []
-        for part, expected_code in ((0, 0), (1, 7), (2, 0)):
-            report = self.root / f"reports/ui__part{part}.xml"
-            result = subprocess.run([sys.executable, SCRIPTS_DIR / "qa_qt_partition.py", fake,
-                                     str(part), "3", report], capture_output=True, text=True)
-            self.assertEqual(result.returncode, expected_code, result.stderr)
-            args = json.loads(result.stdout)
-            seen.extend(args[:args.index("-o")])
-            self.assertIn(f"{report},junitxml", args)
-        self.assertCountEqual(seen, ["first", "second", "third"])
-        # An empty partition must fail, rather than invoke Qt with no filters (all tests).
-        result = subprocess.run([sys.executable, SCRIPTS_DIR / "qa_qt_partition.py", fake, "1", "2",
-                                 self.root / "empty.xml"], capture_output=True, text=True,
-                                env={**os.environ, "FAKE_QT_FUNCTIONS": "only()"})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("no test functions", result.stderr)
-        # A part that isn't one of the N would silently repeat another part's tests.
-        for part in ("3", "-1"):
-            result = subprocess.run([sys.executable, SCRIPTS_DIR / "qa_qt_partition.py", fake, "--", part, "3",
-                                     self.root / "outside.xml"], capture_output=True, text=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("between 0 and", result.stderr)
-        # Functions that run in their own entry are left out; a renamed one must not go unnoticed.
-        result = subprocess.run([sys.executable, SCRIPTS_DIR / "qa_qt_partition.py", fake, "0", "1",
-                                 self.root / "rest.xml", "--except", "second"], capture_output=True, text=True)
-        self.assertEqual(json.loads(result.stdout)[:3], ["first", "third", "-o"], result.stderr)
-        result = subprocess.run([sys.executable, SCRIPTS_DIR / "qa_qt_partition.py", fake, "0", "1",
-                                 self.root / "rest.xml", "--except", "renamed"], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("no such test function: renamed", result.stderr)
-
     def test_timeout_is_failure(self):
         result = self.step("import time; time.sleep(10)", timeout=0.05)
         self.assertEqual(result["status"], "FAIL")
@@ -236,10 +194,10 @@ else:
 
     def test_failure_digest_names_the_failing_assertion_and_keeps_the_tail(self):
         log = "\n".join([f"noise {i}" for i in range(500)] + [
-            "FAIL!  : ChitraTests::photoRowModel() 'timings.last() < 50' returned FALSE.",
+            "FAIL!  : CatalogTests::photoRowModel() 'timings.last() < 50' returned FALSE.",
             *[f"more noise {i}" for i in range(100)], "Errors while running CTest"])
         digest = qa.failure_digest(log)
-        self.assertIn("FAIL!  : ChitraTests::photoRowModel()", digest)
+        self.assertIn("FAIL!  : CatalogTests::photoRowModel()", digest)
         self.assertIn("Errors while running CTest", digest)
         self.assertNotIn("noise 10\n", digest)
         self.assertLess(len(digest.splitlines()), 80)
@@ -279,9 +237,10 @@ else:
     def test_unexpected_skips_fail_in_pinned_environment_and_on_unreadable_xml(self):
         reports = self.root / "reports"
         reports.mkdir()
-        for name in (*qa.REQUIRED_QT_REPORTS, "chitra_ui_tests__part0.xml", "chitra_ui_tests_hidpi.xml"):
+        self.assertLessEqual({"chitra_tests__catalog.xml", "chitra_ui_tests__gestures.xml"}, qa.REQUIRED_QT_REPORTS)
+        for name in (*qa.REQUIRED_QT_REPORTS, "chitra_ui_tests_hidpi__GridUiTests.xml"):
             (reports / name).write_text('<testsuite><testcase name="okTest"/></testsuite>')
-        (reports / "chitra_ui_tests__part0.xml").write_text(
+        (reports / "chitra_ui_tests__grid.xml").write_text(
             '<testsuite><testcase name="largeLibraryScrubberScale"><skipped message="minimal"/></testcase>'
             '<testcase name="okTest"/></testsuite>'
         )
@@ -293,7 +252,7 @@ else:
         self.assertEqual(report["steps"][-1]["status"], "PASS")
 
         # A partial skip in a data-driven test (one row passes, one row skips) must still fail.
-        (reports / "chitra_tests.xml").write_text(
+        (reports / "chitra_tests__catalog.xml").write_text(
             '<testsuite><testcase name="localeTest(en)"/>'
             '<testcase name="localeTest(ar)"><skipped message="missing locale"/></testcase></testsuite>'
         )
@@ -303,11 +262,11 @@ else:
                           "steps": [{"name": "tests", "status": "PASS", "log": "tests.log"}]}
         qa.check_unexpected_skips(report_partial, artifacts_partial, reports)
         self.assertEqual(report_partial["steps"][-1]["status"], "FAIL")
-        self.assertIn("unexpected QSKIP in chitra_tests::localeTest(ar)",
+        self.assertIn("unexpected QSKIP in chitra_tests__catalog::localeTest(ar)",
                       (artifacts_partial / "skips.log").read_text())
 
         # A missing required suite report (e.g. chitra_single_instance_tests) fails in pinned CI.
-        (reports / "chitra_tests.xml").write_text('<testsuite><testcase name="okTest"/></testsuite>')
+        (reports / "chitra_tests__catalog.xml").write_text('<testsuite><testcase name="okTest"/></testsuite>')
         (reports / "chitra_single_instance_tests.xml").unlink()
         artifacts_missing = self.root / "out-missing"
         artifacts_missing.mkdir()
@@ -319,14 +278,14 @@ else:
                       (artifacts_missing / "skips.log").read_text())
 
         # Unreadable XML (crashed suite) fails even on an unpinned host.
-        (reports / "chitra_tests.xml").write_text("<testsuite><testcase name=")
+        (reports / "chitra_tests__catalog.xml").write_text("<testsuite><testcase name=")
         artifacts_crash = self.root / "out-crash"
         artifacts_crash.mkdir()
         report_crash = {"profile": "pr", "environment": {"pinned": False},
                         "steps": [{"name": "tests", "status": "PASS", "log": "tests.log"}]}
         qa.check_unexpected_skips(report_crash, artifacts_crash, reports)
         self.assertEqual(report_crash["steps"][-1]["status"], "FAIL")
-        self.assertIn("unreadable JUnit report chitra_tests.xml", (artifacts_crash / "skips.log").read_text())
+        self.assertIn("unreadable JUnit report chitra_tests__catalog.xml", (artifacts_crash / "skips.log").read_text())
 
     def test_linter_tool_failure_cannot_be_hidden_by_allowed_warning(self):
         tool = self.root / "qmllint"
