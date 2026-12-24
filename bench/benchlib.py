@@ -428,7 +428,8 @@ def _fmt_pct(p: float) -> str:
 
 
 def compare(doc: dict[str, Any], noise: dict[str, Any] | None = None,
-            context: dict[str, Any] | None = None, mode: str = "pr") -> dict[str, Any]:
+            context: dict[str, Any] | None = None, mode: str = "pr",
+            require_all: bool = False) -> dict[str, Any]:
     """Gate a bench document (base and head samples from one machine).
 
     mode "pr": regressions fail unless accepted (see module docstring).
@@ -490,7 +491,8 @@ def compare(doc: dict[str, Any], noise: dict[str, Any] | None = None,
                                "budget": pol.get("budget"), "status": "ok", "band": None, "detail": ""}
         rows.append(row)
         if head is None:
-            row["status"] = "fail" if name in samples and cls not in ("info",) and name != "gui_watchdog_stalls" else "skip"
+            required = (name in samples or require_all) and cls not in ("info",) and name != "gui_watchdog_stalls"
+            row["status"] = "fail" if required else "skip"
             row["detail"] = "not measured on head"
             continue
         over_limit = "limit" in pol and head > pol["limit"]
@@ -552,7 +554,9 @@ def compare(doc: dict[str, Any], noise: dict[str, Any] | None = None,
     # optional subsystem leaking into startup (past the fail threshold); new system
     # libraries only inform, since they follow how the host's packages are built.
     mods = doc.get("startup_modules") or {}
-    if "runtime" in parts and mods.get("base") and mods.get("head"):
+    base_qt = (mods.get("base") or {}).get("qt") or []
+    head_qt = (mods.get("head") or {}).get("qt") or []
+    if "runtime" in parts and base_qt and head_qt:
         for group in ("qt", "system"):
             base_set = set(mods["base"].get(group, [])) - UNSTABLE_MODULES
             head_set = set(mods["head"].get(group, [])) - UNSTABLE_MODULES
@@ -569,7 +573,7 @@ def compare(doc: dict[str, Any], noise: dict[str, Any] | None = None,
             rows.append(row)
     elif "runtime" in parts:
         rows.append({"metric": "startup_modules.qt", "class": "count", "base": None, "head": None,
-                     "change_pct": None, "budget": None, "status": "skip", "band": None,
+                     "change_pct": None, "budget": None, "status": "fail" if require_all else "skip", "band": None,
                      "detail": "not measured"})
 
     for problem in doc.get("sanity_failures", []):

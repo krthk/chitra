@@ -8,7 +8,7 @@ release. Issues not yet re-triaged under the new priority meanings (see
 roadmap label: judge those by impact, not by label. Record lower-severity exceptions and an explicit owner decision.
 
 - [ ] `./bin/qa release` passes on the exact candidate commit (including the
-  25k-item uneven-date scale fixture and generated `release-checklist.md`).
+  25k-item uneven-date scale fixture and `scorecard.md`).
   Inspect dirty/tree stability metadata; a dirty run does not establish that the
   tagged source passed.
 - [ ] Open the dark/light, English/Danish/Arabic RTL PNGs. Review clipping,

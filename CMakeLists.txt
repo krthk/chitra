@@ -121,7 +121,7 @@ target_link_options(chitra PRIVATE $<$<CONFIG:Debug>:-rdynamic>)
 if(BUILD_TESTING)
 find_package(Qt6 6.4 REQUIRED COMPONENTS Test QuickTest)
 enable_testing()
-# Qt suites also write per-function JUnit here, read by the core-journeys check in
+# Qt suites also write per-function JUnit here, read by the unexpected-skip check in
 # scripts/qa.py; ctest itself only knows whole executables. Time limits belong to the
 # caller (ctest --timeout): a TIMEOUT property here would override them.
 set(CHITRA_TEST_REPORTS "${CMAKE_BINARY_DIR}/test-reports")
@@ -189,7 +189,9 @@ add_test(NAME chitra_ui_tests_hidpi
     uploadDropPasteImportAndUndoInTheWindow icloudAuthSyncBannerAndMediaBadges mapZoomControlsAlignAndWork
     mapViewClusterZoomDrawerAndViewerRoundTrip mapViewLightThemeBasemap
     infoDrawerMapRequestsOnlyTilesAroundThePhoto viewerStepsOntoNeighboursReadAhead)
-set_tests_properties(chitra_ui_tests_hidpi PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=2")
+set_tests_properties(chitra_ui_tests_hidpi PROPERTIES
+  ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=2"
+  LABELS "hidpi")
 
 # Single instance (F0.5): real second processes on a private session bus.
 add_executable(chitra_single_instance_tests tests/single_instance_tests.cpp)
@@ -200,7 +202,8 @@ find_program(DBUS_RUN_SESSION dbus-run-session)
 if(DBUS_RUN_SESSION)
   add_test(NAME chitra_single_instance_tests
     COMMAND "${DBUS_RUN_SESSION}" --config-file "${CMAKE_SOURCE_DIR}/tests/session-bus.conf"
-            -- $<TARGET_FILE:chitra_single_instance_tests>)
+            -- $<TARGET_FILE:chitra_single_instance_tests>
+            -o -,txt -o "${CHITRA_TEST_REPORTS}/chitra_single_instance_tests.xml,junitxml")
 else()
   chitra_qt_test(chitra_single_instance_tests)
 endif()
@@ -233,14 +236,18 @@ add_test(
   NAME chitra_sync_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/sync/tests" -v
 )
-set_tests_properties(chitra_sync_tests PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_SOURCE_DIR}/sync/src")
+set_tests_properties(chitra_sync_tests PROPERTIES
+  ENVIRONMENT "PYTHONPATH=${CMAKE_SOURCE_DIR}/sync/src"
+  LABELS "pure-python")
 add_test(
   NAME chitra_bench_compare_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/bench/tests" -p "test_*.py" -v
 )
+set_tests_properties(chitra_bench_compare_tests PROPERTIES LABELS "pure-python")
 
 add_test(NAME chitra_qa_runner_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_qa*.py" -v)
+set_tests_properties(chitra_qa_runner_tests PROPERTIES LABELS "pure-python")
 
 # `chitra --demo` as a user runs it: real binary, real folders pointed at temporary ones.
 # Under its own session bus, like the single-instance tests, when there is one.
@@ -254,8 +261,10 @@ set_tests_properties(chitra_demo_tests PROPERTIES ENVIRONMENT "CHITRA_BINARY=$<T
 # The image index worker with a stand-in model; tests/test_index_model.py needs the real one.
 add_test(NAME chitra_index_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_index.py" -v)
+set_tests_properties(chitra_index_tests PROPERTIES LABELS "pure-python")
 add_test(NAME chitra_index_faces_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_index_faces.py" -v)
+set_tests_properties(chitra_index_faces_tests PROPERTIES LABELS "pure-python")
 # The commands that drive it, in the built binary.
 add_test(NAME chitra_cli_index_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_cli_index.py" -v)
@@ -263,6 +272,7 @@ set_tests_properties(chitra_cli_index_tests PROPERTIES ENVIRONMENT "CHITRA_BINAR
 
 add_test(NAME chitra_installer_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" "${CMAKE_SOURCE_DIR}/tests/test_install.py" -v)
+set_tests_properties(chitra_installer_tests PROPERTIES LABELS "pure-python")
 
 # Migration runner tests, including checks that C++ and chitra-sync agree.
 add_executable(chitra_migration_tests tests/migration_tests.cpp)

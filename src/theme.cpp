@@ -125,7 +125,8 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
     const bool hyprland = directory.isEmpty() && !qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE");
     m_hyprctl = !hyprctl.isEmpty() ? hyprctl : hyprland ? QStandardPaths::findExecutable("hyprctl") : QString();
     m_hyprctlTimeout.setSingleShot(true);
-    m_hyprctlTimeout.setInterval(500);
+    // Async QProcess hang guard: generous enough that a slow spawn under load never drops a reload.
+    m_hyprctlTimeout.setInterval(5000);
     connect(&m_hyprctlTimeout, &QTimer::timeout, &m_hyprctlProcess, &QProcess::kill);
     connect(&m_hyprctlProcess, &QProcess::errorOccurred, this, [this] { m_hyprctlTimeout.stop(); });
     connect(&m_hyprctlProcess, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {

@@ -21,10 +21,9 @@ development machine; a local bench verdict is advisory unless the machine is qui
 
 ```bash
 ./bin/qa --container pr  # optional: CI's pr job in its pinned container, to debug a CI failure
-./bin/qa ci            # optional: everything PR CI runs (pr + sanitizer + bench-runtime + bench-static), one verdict
 ./bin/qa pr            # isolated build/qa-pr, core UI workflows & mock sidecar (unpinned host)
-./bin/qa release       # adds dark/light/da/ar-rtl matrix, 25k scale fixture & release-checklist.md
-./bin/qa sanitizer     # separate Debug ASan/UBSan build (build/qa-sanitizer)
+./bin/qa release       # adds dark/light/da/ar-rtl matrix & 25k scale fixture
+./bin/qa sanitizer     # separate Debug -O1 ASan/UBSan build (build/qa-sanitizer), C++ suites only
 ./bin/qa desktop       # native Wayland/GPU UI + staged smoke (isolated synthetic catalog)
 ./bin/qa live-probe    # opt-in read-only cached iCloud recheck (never prompts for password)
 ./bin/qa live-probe --recently-deleted  # owner only, read-only: how iCloud lists Recently Deleted (#24)
@@ -121,7 +120,7 @@ and the 300k benchmark fixture separate from the CC0 pack: neither replaces the 
 
 ### Local runs match CI
 
-CI and `bin/qa ci` / `bin/qa --container <profile>` run in the same environment:
+CI and `bin/qa --container <profile>` run in the same environment:
 `ci/setup-arch.sh` points pacman at the dated snapshot in `ci/arch-snapshot`
 (archive.archlinux.org) and installs `ci/packages.txt`, moving every package to that
 snapshot's version. Toolchain updates (Qt, Mesa, fonts, compilers) therefore arrive
@@ -140,22 +139,21 @@ If setup fails, the next step probes the archive and logs the HTTP status and ti
 Locally the image is built with podman (docker works too) from `ci/Containerfile` and
 tagged by the contents of `ci/`. The checkout is mounted at its own path, so
 container builds live in `build/container/` with their own sidecar venv and ccache,
-separate from host builds. `bin/qa ci` (optional, for reproducing CI or debugging a
-CI-only failure) runs in three phases so nothing competes with the bench: the `pr` and `sanitizer` profiles and the bench builds (base and head) at once, then the
-two bench parts alone, one after the other. ctest runs one suite per CPU, up to eight: the
+separate from host builds. ctest runs one suite per CPU, up to eight: the
 Qt suites mostly wait for timers, animations and worker threads, so four at once fit a
 4-vCPU CI runner.
 
 A failed step prints the lines that name the failure and the end of its log, both
 locally and in the CI job log, so a failure can be read without downloading evidence.
 
-### Core journeys
+### Unexpected skips & required metrics
 
-`tests/journeys.json` lists the user journeys that must never break and the Qt test
-functions, QA steps and bench metrics that cover each one. Every profile prints a
-"Core journeys" table: a journey fails when one of its tests failed, was skipped or
-no longer exists, or one of its bench metrics failed. A unit test checks that every
-listed test function exists. When a feature lands, add its tests to its journey.
+In the pinned CI environment (`pr`, `release`, `sanitizer`), `scripts/qa.py` checks every
+Qt JUnit XML report and fails on any unreadable report (crashed suite) or unexpected
+`QSKIP` (anything outside the few profile-gated skips in `EXPECTED_SKIPS`), so a missing
+library, session bus, or `/dev/shm` can never silently turn a test green. Similarly,
+`bin/bench` passes `require_all=True` to `bench/benchlib.py` so any missing gated metric
+or `startup_modules.qt` measurement fails the bench.
 
 ### Landing changes
 
@@ -166,8 +164,9 @@ the PR's head. `bin/land <pr>` waits for the jobs, says what is missing, and mer
 
 The head may be behind `master`. Requiring an update would mean another full CI run for
 every open PR after each merge. The cost is that two PRs that pass alone can break
-together; the four jobs run again on every `master` push to catch that. If `master` goes
-red, fix or revert it before landing anything else. Update the branch when an actual
+together; `pr` and `sanitizer` run again on every `master` push to catch that, while
+`release`, `sync-scale`, and cumulative bench drift run nightly (`nightly.yml`). If
+`master` goes red, fix or revert it before landing anything else. Update the branch when an actual
 merge conflict or a concrete integration risk requires it, such as intervening changes
 to the same sync-write contract or migration sequence. Branch age, being behind
 `master`, or overlapping filenames alone do not justify another integration cycle.
@@ -182,7 +181,8 @@ the tracked files:
 | The PR changes only | Skipped |
 |---|---|
 | Docs: `docs/`, `.agents/`, issue and PR templates, `*.md` in the root except `THIRD_PARTY_NOTICES.md` | All four gates |
-| Docs, `sync/`, `packaging/`, or `tests/*.cpp` and `tests/*.py` | Both bench gates: the bench runs the app without the sidecar or any test |
+| Test-only Python (`sync/tests/`, `bench/tests/`, `tests/test_qa*.py`) or `packaging/` | `sanitizer` and both bench gates |
+| `sync/src/`, or `tests/*.cpp` and other `tests/*.py` | Both bench gates: the bench runs the app without the sidecar or any test |
 | Anything else, or a PR into a branch other than `master` | Nothing |
 
 A job also skips when the same inputs already passed in an earlier run of the same PR, so
@@ -191,13 +191,14 @@ the PR's `Perf-Accepted` lines and `perf-approved` label count as inputs too. Th
 summary says what was skipped and links the run it relies on. Re-running a job that
 already passed therefore does nothing; run the profile locally to repeat it.
 
-Every push to `master` runs all four gates in full, and the Security workflow runs on every
-PR. Files are listed as harmless, never as relevant, so a new kind of file runs everything.
-Before adding one to `is_doc`, delete it from a clone and run `./bin/test` there. If a test
-starts reading a listed file, remove it from the list in the same change.
+Every push to `master` runs `pr` and `sanitizer` in full (bench drift runs nightly), and
+the Security workflow runs on every PR. Files are listed as harmless, never as relevant,
+so a new kind of file runs everything. Before adding one to `is_doc`, delete it from a
+clone and run `./bin/test` there. If a test starts reading a listed file, remove it from
+the list in the same change.
 
-Renaming a QA job means updating the ruleset and `QA_JOBS` in `scripts/qa_guard.py` too,
-or every PR waits for a check that never reports.
+Renaming a QA job means updating the GitHub branch ruleset; `bin/land` queries the
+repository's required checks directly (`gh pr checks --required`).
 
 For sidecar (`sync/`) changes that affect crawl, `changes/zone`, the download queue or
 catalog writes, also run `bin/sync-scale` (F0.8b). It drives the real `chitra-sync` code
@@ -211,7 +212,7 @@ Record the load average it prints next to any numbers you quote.
 The `bench*` profiles compare this commit with its base on the same machine (see
 [benchmarking.md](benchmarking.md)); nothing is compared with numbers recorded on another machine. The base
 is the merge-base with `origin/master` (CI: master's tip, `CHITRA_BENCH_BASE` overrides
-it); `bin/qa --container` and `bin/qa ci` read the PR body and labels with `gh` on the host,
+it); `bin/qa --container` reads the PR body and labels with `gh` on the host,
 so a `Perf-Accepted` line counts locally as it does on CI. Each threshold is the larger of
 a policy floor and 4× the noise in `bench/noise.json`. To recalibrate after a toolchain
 or scenario change, push a branch carrying a temporary A/A workflow (one commit

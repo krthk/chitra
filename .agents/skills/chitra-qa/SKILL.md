@@ -55,10 +55,10 @@ and act on failures; all four must pass before a merge. Follow
 [Finish and converge](../../../AGENTS.md#finish-and-converge) for review feedback,
 branch updates, and the stopping rule. Batch necessary fixes and reuse verification
 evidence that remains valid; do not repeat checks solely because handoff is next.
-Required checks must still pass on the final head. Each QA job uploads a scorecard,
-with one line per core journey (`tests/journeys.json`). To debug a CI-only failure, reproduce it with
-`./bin/qa --container <profile>` (podman or docker; the first run builds the image from
-`ci/`) or `./bin/qa ci` for everything. Don't run them as a routine second gate:
+Required checks must still pass on the final head. Each QA job uploads a scorecard
+and checks for unexpected `QSKIP`s in the pinned container. To debug a CI-only failure,
+reproduce it with `./bin/qa --container <profile>` (podman or docker; the first run builds
+the image from `ci/`). Don't run it as a routine second gate:
 several agents share the development machine. Land PRs with `bin/land <pr>`,
 never by pushing to `master`.
 
@@ -90,7 +90,7 @@ content/link review instead of application tests.
 ## Release and deeper checks
 
 Run `./bin/qa release` for the full theme/language/RTL matrix, 25k-item uneven-date
-scale fixture, and generated `release-checklist.md` completion record, then follow
+scale fixture, and `scorecard.md`, then follow
 [release checks](checklists/release.md). Run `./bin/qa desktop` on a live Wayland
 session to verify hardware GPU rendering and native Wayland UI/smoke behavior on
 an isolated synthetic catalog. Run `./bin/qa sanitizer` for C++ ownership,

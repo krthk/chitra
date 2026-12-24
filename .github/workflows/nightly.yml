@@ -1,6 +1,7 @@
-# The checks that are too slow or too broad for every PR, run against master once a
-# night: the full theme/language/RTL matrix with the 25k fixture, and the 300k sync
-# harness. Not a merge gate; a failure here is a bug to fix, not a run to retry.
+# The checks that are too slow or too broad for every PR or master push, run against
+# master once a night: the full theme/language/RTL matrix with the 25k fixture, the 300k
+# sync harness, and cumulative performance drift against the perf anchor. Not a merge
+# gate; a failure here is a bug to fix, not a run to retry.
 name: Nightly QA
 
 on:
@@ -13,6 +14,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 concurrency:
   group: nightly-${{ github.event.pull_request.number || github.ref }}
@@ -72,14 +74,14 @@ jobs:
         with:
           persist-credentials: false
 
-      # The release profile builds the same Release tree as `pr`, so it reads that cache.
+      # Release builds the same Release tree as `pr`, so it reads that cache.
       - name: Restore compiler cache
         if: matrix.check == 'release'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache
-          key: ccache-master-pr-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
-          restore-keys: ccache-master-pr-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+          key: ccache-master-release-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
+          restore-keys: ccache-master-release-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
 
       - name: Create non-root test user
         run: |
@@ -106,3 +108,112 @@ jobs:
           path: build/qa/
           if-no-files-found: warn
           retention-days: 14
+
+  # Separate from release/sync-scale so a failure there does not suppress drift reporting.
+  nightly-bench:
+    name: Nightly (${{ matrix.check }}, Arch Linux)
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [bench-runtime, bench-static]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: archlinux:base
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Fetch CI environment definition
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore pinned packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/pacman/pkg
+          key: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}
+          restore-keys: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+
+      - name: Install pinned Arch snapshot
+        run: ci/setup-arch.sh && echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Trust the checkout for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Restore compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ccache
+          key: ccache-master-release-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
+          restore-keys: ccache-master-release-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+
+      - name: Choose the bench anchor
+        id: base
+        run: |
+          read -r sha mode reason < <(python3 scripts/qa_bench_base.py resolve)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "Bench base: $sha, mode $mode ($reason)"
+
+      - name: Read bench context
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build
+          python3 scripts/qa_bench_base.py context --base "${{ steps.base.outputs.sha }}" --out build/bench-context.json
+
+      - name: Create non-root test user
+        run: |
+          useradd -m tester
+          mkdir -p build/ccache build/qa
+          chown -R tester .
+
+      - name: Run bench drift check
+        env:
+          CHITRA_BENCH_BASE: ${{ steps.base.outputs.sha }}
+          CHITRA_BENCH_MODE: ${{ steps.base.outputs.mode }}
+          CHITRA_BENCH_CONTEXT: ${{ format('{0}/build/bench-context.json', github.workspace) }}
+        run: su tester -c './bin/qa ${{ matrix.check }}'
+
+      - name: Preserve QA evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-${{ matrix.check }}-${{ github.sha }}
+          path: build/qa/
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Compare master against its perf anchor once a night; past +10% cumulative drift,
+  # open or update the perf-debt issue listing Perf-Accepted reasons since the anchor.
+  perf-drift:
+    name: Perf drift since the anchor
+    needs: nightly-bench
+    if: github.event_name != 'pull_request' && needs.nightly-bench.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: nightly-bench-*-${{ github.sha }}
+          path: evidence
+      - name: Open or update the perf-debt issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/qa_perf_debt.py --repo "${{ github.repository }}" --head "${{ github.sha }}" evidence

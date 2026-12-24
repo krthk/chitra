@@ -416,13 +416,12 @@ def main() -> int:
         return 1 if sanity else 0
     noise = json.loads(args.noise.read_text()) if args.noise and args.noise.is_file() else {}
     context = json.loads(args.context.read_text()) if args.context and args.context.is_file() else {}
-    cmp = benchlib.compare(result, noise, context, args.mode)
+    cmp = benchlib.compare(result, noise, context, args.mode, require_all=True)
     cmp["notes"] = notes + cmp["notes"]
     if not noise:
         cmp["notes"].append(f"no measured noise ({args.noise}): thresholds are the policy floors")
     print(benchlib.format_comparison(cmp, args.base_label, args.head_label), file=sys.stderr)
     if args.out:
-        # Per-metric verdicts, read by the core-journeys check (scripts/qa_journeys.py).
         args.out.with_name(args.out.stem + "-compare.json").write_text(json.dumps(cmp, indent=2, default=str) + "\n")
     return 1 if cmp["failed"] else 0
 

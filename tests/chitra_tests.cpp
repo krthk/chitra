@@ -4875,21 +4875,23 @@ private slots:
         QVERIFY(backend.noticeMessage().isEmpty());
 
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
-        if (!backend.hasSharedLibrary())
-            backend.refreshNow();
         QTRY_VERIFY(backend.hasSharedLibrary());
         QCOMPARE(backend.library(), QString("shared"));
         QTRY_COMPARE(ids(), QStringList({"s-0000-000", "s-0001-000"}));
         QTRY_VERIFY(!backend.syncBusy());
-        // Each batch is written only now, so no extra sync can run it early.
-        QVERIFY(write(dir.filePath("batch-2.sql"),
-                      syncUpsertSql(syncRows("p-late", QDate(2026, 12, 2), 1, 1))
-                      + syncUpsertSql(syncRows("s-late", QDate(2026, 12, 1), 1, 1))
-                      + "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id LIKE 's-late-%';"));
+        // Write batches atomically (tmp + rename) so the mock sidecar never reads a half-written file.
+        const auto writeBatch = [&](const QString &name, const QByteArray &sql) {
+            const QString tmp = dir.filePath(name + ".tmp");
+            return write(tmp, sql) && QFile::rename(tmp, dir.filePath(name));
+        };
+        QVERIFY(writeBatch("batch-2.sql",
+                           syncUpsertSql(syncRows("p-late", QDate(2026, 12, 2), 1, 1))
+                           + syncUpsertSql(syncRows("s-late", QDate(2026, 12, 1), 1, 1))
+                           + "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id LIKE 's-late-%';"));
         backend.refreshNow();
         QTRY_COMPARE(ids(), QStringList({"s-late-0000-000", "s-0000-000", "s-0001-000"}));
         QTRY_VERIFY(!backend.syncBusy());
-        QVERIFY(write(dir.filePath("batch-3.sql"), "UPDATE assets SET is_deleted = 1 WHERE zone_name = 'SharedSync-1';"));
+        QVERIFY(writeBatch("batch-3.sql", "UPDATE assets SET is_deleted = 1 WHERE zone_name = 'SharedSync-1';"));
         backend.refreshNow();
         QTRY_VERIFY(!backend.hasSharedLibrary());
         QCOMPARE(backend.library(), QString("both"));
@@ -12552,6 +12554,19 @@ private slots:
         hyprland->write("oaded>>\n");
         QTRY_COMPARE(theme.radius(), 10);
         QCOMPARE(lines(hypr.filePath("calls")), 3);
+    }
+
+    // #450: hyprctl spawning slowly under load (>500 ms) must not be killed by the hang guard
+    // and silently drop a configreloaded refresh.
+    void themeWaitsForSlowHyprctlReload() {
+        QTemporaryDir dir, hypr;
+        const QString command = hypr.filePath("slow-hyprctl");
+        QVERIFY(write(command, "#!/bin/bash\nsleep 0.7\ncat '" + hypr.path().toUtf8() + "/response.json'\n"));
+        QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        QVERIFY(write(hypr.filePath("response.json"), "{\"option\": \"decoration:rounding\", \"int\": 12}"));
+
+        Theme theme(dir.path(), nullptr, command);
+        QTRY_COMPARE_WITH_TIMEOUT(theme.radius(), 12, 8000);
     }
 
     void themeReachesHyprlandOnceItListens() {

@@ -63,7 +63,7 @@ def resolve(root: Path, env: dict[str, str]) -> dict[str, str]:
     if env.get("CHITRA_BENCH_BASE"):
         sha = git(root, "rev-parse", f"{env['CHITRA_BENCH_BASE']}^{{commit}}")
         return {"sha": sha, "mode": env.get("CHITRA_BENCH_MODE", "pr"), "reason": "CHITRA_BENCH_BASE"}
-    if env.get("GITHUB_EVENT_NAME") == "push":
+    if env.get("GITHUB_EVENT_NAME") in ("push", "schedule", "workflow_dispatch"):
         anchor = latest_anchor(root)
         if anchor:
             return {"sha": git(root, "rev-parse", f"{anchor}^{{commit}}"), "mode": "drift",

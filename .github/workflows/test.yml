@@ -21,9 +21,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # On PRs, all four gates run (skipping unchanged/already-green jobs). On pushes to
+        # master, only pr and sanitizer run: bench drift runs in nightly.yml against the anchor.
         # bench-runtime and bench-static each build this commit and its base and run
         # both on one runner (bench/benchlib.py); separate jobs keep each under ~8 min.
-        profile: [pr, sanitizer, bench-runtime, bench-static]
+        profile: ${{ fromJSON(github.event_name == 'pull_request' && '["pr","sanitizer","bench-runtime","bench-static"]' || '["pr","sanitizer"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # ci/setup-arch.sh moves every package to the snapshot in ci/arch-snapshot, so the
@@ -34,8 +36,8 @@ jobs:
         shell: bash
     env:
       CCACHE_MAXSIZE: 400M
-      # The bench parts build the same Release trees, so they share one compiler cache.
-      CCACHE_GROUP: ${{ startsWith(matrix.profile, 'bench') && 'bench' || matrix.profile }}
+      # pr and the bench parts all build identical Release trees, so they share one cache.
+      CCACHE_GROUP: ${{ matrix.profile == 'sanitizer' && 'sanitizer' || 'release' }}
       IS_BENCH: ${{ startsWith(matrix.profile, 'bench') }}
     steps:
       # Without git, checkout downloads a tarball: enough to read ci/ before git is
@@ -181,22 +183,15 @@ jobs:
           key: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ steps.slot.outputs.slot }}
           restore-keys: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
 
-      # Saved by the push to master that built that commit; built here when missing.
-      - name: Restore base binaries
-        if: env.IS_BENCH == 'true' && steps.plan.outputs.run == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/bench-base/bin/${{ steps.base.outputs.sha }}
-          key: bench-bin-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ steps.base.outputs.sha }}
-
       - name: Create non-root test user
         run: |
           useradd -m tester
           mkdir -p build/ccache
           chown -R tester .
 
+      # The bench never starts chitra-sync, so it needs no Python venv.
       - name: Sync chitra-sync Python sidecar environment
-        if: steps.plan.outputs.run == 'true'
+        if: steps.plan.outputs.run == 'true' && env.IS_BENCH != 'true'
         run: su tester -c 'cd sync && uv sync --frozen --no-editable'
 
       - name: Run application QA gate
@@ -237,25 +232,13 @@ jobs:
           path: build/qa-green
           key: ${{ steps.scope.outputs.key }}
 
-      - name: Keep this commit's bench binaries for later PRs
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.profile == 'bench-runtime' && success()
-        run: su tester -c 'python3 scripts/qa_bench_base.py store --build build/qa-bench --sha "${{ github.sha }}" --build-root build'
-
-      - name: Save bench binaries
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.profile == 'bench-runtime' && success()
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/bench-base/bin/${{ github.sha }}
-          key: bench-bin-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
-
       # Only what this build used: without it, every save carries all older versions along.
       - name: Trim the compiler cache before saving
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.profile != 'bench-static' && steps.compiler.outputs.cache-hit != 'true' && success()
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.compiler.outputs.cache-hit != 'true' && success()
         run: su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --evict-older-than 3600s --show-stats'
 
-      # Runtime/static share the Release cache; only one writer publishes it.
       - name: Save compiler cache from master
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.profile != 'bench-static' && steps.compiler.outputs.cache-hit != 'true' && success()
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.compiler.outputs.cache-hit != 'true' && success()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache
@@ -270,34 +253,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # On master, the bench compares with the perf anchor instead of gating. Past +10%
-  # total drift this opens or updates a perf-debt issue listing the Perf-Accepted reasons.
-  perf-drift:
-    name: Perf drift since the anchor
-    needs: validate
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.validate.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      issues: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: qa-bench-*-${{ github.sha }}
-          path: evidence
-      - name: Open or update the perf-debt issue
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/qa_perf_debt.py --repo "${{ github.repository }}" --head "${{ github.sha }}" evidence
-
   # The repository shares 10 GB of caches, and master adds entries faster than GitHub's 7-day
-  # expiry removes them. Sorted by last use, so a base that runs still compare with (the perf
-  # anchor's binaries) stays. Anything deleted too early is downloaded or built again.
+  # expiry removes them. Anything deleted too early is downloaded or built again.
   trim-caches:
     name: Trim old caches
     needs: validate
@@ -321,7 +278,5 @@ jobs:
             done
           }
           keep_newest 2 arch-
-          keep_newest 3 ccache-master-pr-
+          keep_newest 3 ccache-master-release-
           keep_newest 3 ccache-master-sanitizer-
-          keep_newest 3 ccache-master-bench-
-          keep_newest 15 bench-bin-

@@ -13,15 +13,34 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import qa_bench_base  # noqa: E402
-import qa_journeys  # noqa: E402
 
-PROFILES = ("pr", "release", "sanitizer", "desktop", "live-probe", "bench", "bench-runtime", "bench-static", "ci")
+PROFILES = ("pr", "release", "sanitizer", "desktop", "live-probe", "bench", "bench-runtime", "bench-static")
 # bench = both parts in one run; CI runs each part as its own job (bench/benchlib.py).
 BENCH_PARTS = {"bench": "all", "bench-runtime": "runtime", "bench-static": "static"}
-JOURNEYS = Path(__file__).resolve().parents[1] / "tests/journeys.json"
+
+# Legitimate profile-gated Qt skips in the pinned CI container; any other QSKIP fails the run.
+EXPECTED_SKIPS = {
+    "pr": frozenset({"largeLibraryScrubberScale"}),
+    "sanitizer": frozenset({
+        "largeLibraryScrubberScale",
+        "allocatorGivesLargeBlocksTheirOwnMapping",
+        "badAllocThrowSiteIsTraced",
+    }),
+    "release": frozenset(),
+}
+
+# Qt JUnit reports every test profile must produce so a missing bus or broken registration
+# cannot silently omit a suite from the unexpected-skip check.
+REQUIRED_QT_REPORTS = frozenset({
+    "chitra_tests.xml",
+    "chitra_migration_tests.xml",
+    "chitra_single_instance_tests.xml",
+    "chitra_bench_tests.xml",
+})
 
 
 CONTAINER_FLAG = "CHITRA_QA_IN_CONTAINER"
@@ -54,8 +73,10 @@ def cmake_configure_command(root: Path, build: Path, profile: str, ccache: str |
     if ccache:
         cmd.append(f"-DCMAKE_CXX_COMPILER_LAUNCHER={ccache}")
     if profile == "sanitizer":
+        # -O1 keeps Q_ASSERT, the debug GUI-thread watchdog, and clean ASan stack traces while
+        # avoiding -O0's ~2x runtime penalty on hosted runners.
         cmd += [
-            "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer",
+            "-DCMAKE_CXX_FLAGS=-O1 -fsanitize=address,undefined -fno-omit-frame-pointer",
             "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined",
         ]
     return cmd
@@ -79,13 +100,13 @@ def step_timeout(name: str, suite_limit: int) -> int:
         return 1500  # the upload probe stops itself after 15 minutes to clean up; a kill would skip that
     if name == "tests":
         return 4 * suite_limit
-    return {"build": 600, "desktop-ui-tests": 2 * suite_limit}.get(name, 180)
+    # Cold ASan/UBSan -O1 builds on 4-vCPU runners can take ~10-12 min when ccache is cold.
+    return {"build": max(600, 3 * suite_limit), "desktop-ui-tests": 2 * suite_limit}.get(name, 180)
 
 
 def ctest_parallelism(cpus: int) -> int:
-    """Suites to run at once: one per CPU. The Qt suites mostly wait for timers, animations
-    and worker threads: each used about a quarter of one core in Release and under half of
-    one with ASan/UBSan, so one after another they left a 4-vCPU CI runner idle."""
+    """Suites to run at once: one per CPU, capped at 8. Under ASan/UBSan 4 suites saturate
+    a 4-vCPU runner, which is why pure-Python suites are excluded from the sanitizer profile."""
     return max(1, min(8, cpus))
 
 
@@ -191,7 +212,7 @@ def run_in_container(root: Path, profile: str, args) -> int:
     inner = ["bash", "-c", f"{CONTAINER_SIDECAR_SYNC} && exec python3 scripts/qa.py " + shlex.join(qa_args)]
     extra_env = {k: v for k, v in os.environ.items()
                  if k in ("CHITRA_BENCH_BASE", "CHITRA_BENCH_MODE", "CHITRA_BENCH_ROUNDS")}
-    if profile == "ci" or profile in BENCH_PARTS:
+    if profile in BENCH_PARTS:
         extra_env.update(bench_context_on_host(root, container_build))
     return subprocess.run(container_run_command(runtime, image, root, git_common_dir, inner,
                                                 os.getuid(), os.getgid(), extra_env)).returncode
@@ -222,52 +243,80 @@ def failure_digest(log_text: str, marker_lines: int = 30, tail_lines: int = 40) 
     return "\n".join(parts)
 
 
-def check_journeys(report: dict, artifacts: Path, test_reports: Path) -> None:
-    """Add the core-journeys verdict for whatever this profile ran (Qt reports from
-    ctest, bench verdicts from bin/bench) as its own step."""
+def working_tree_state(root: Path) -> tuple[str, str]:
+    """Return (porcelain_status, content_digest) so QA detects edits to already-dirty
+    or untracked files during a run, not just newly modified paths."""
+    raw = subprocess.check_output(["git", "status", "--porcelain", "-uall", "-z"], cwd=root)
+    digest = hashlib.sha256(raw)
+    tokens = raw.split(b"\0")
+    i = 0
+    while i < len(tokens):
+        entry = tokens[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        code, rel = entry[:2], entry[3:]
+        if b"R" in code or b"C" in code:
+            i += 1  # rename/copy adds an extra source-path token
+        path = root / os.fsdecode(rel)
+        digest.update(rel + b"\0")
+        if path.is_symlink():
+            digest.update(b"L" + os.fsencode(os.readlink(path)) + b"\0")
+        elif path.is_file():
+            digest.update(b"F" + hashlib.sha256(path.read_bytes()).digest())
+        else:
+            digest.update(b"M\0")
+    porcelain = subprocess.check_output(["git", "status", "--porcelain"], cwd=root, text=True).strip()
+    return porcelain, digest.hexdigest()
+
+
+def check_unexpected_skips(report: dict, artifacts: Path, test_reports: Path,
+                           expected_reports: frozenset[str] | None = None) -> None:
+    """Copy Qt JUnit reports into evidence and fail on missing/unreadable reports or unexpected
+    QSKIPs in the pinned CI environment (so missing libs, D-Bus, or /dev/shm cannot silently pass)."""
     ran = {step["name"]: step["status"] for step in report["steps"]}
-    qt = None
-    if "tests" in ran and any(test_reports.glob("*.xml")):
-        # Evidence keeps its own copy: the build tree is reused by the next run.
-        kept = artifacts / "test-reports"
-        kept.mkdir(exist_ok=True)
-        for xml in test_reports.glob("*.xml"):
-            shutil.copyfile(xml, kept / xml.name)
-        qt = qa_journeys.qt_results(kept)
-    compare = artifacts / "bench-compare.json"
-    bench = qa_journeys.bench_results([compare]) if compare.is_file() else None
-    if qt is None and bench is None:
+    if "tests" not in ran:
         return
-    rows = qa_journeys.evaluate(qa_journeys.load(JOURNEYS), qt, ran, bench)
-    report["journeys"] = rows
-    (artifacts / "journeys.md").write_text(qa_journeys.to_markdown(rows) + "\n")
-    status = "FAIL" if qa_journeys.failed(rows) else "PASS"
-    report["steps"].append({"name": "journeys", "status": status, "log": "journeys.md"})
-    print(f"{status}: journeys ({sum(r['status'] == 'PASS' for r in rows)}/{len(rows)})", flush=True)
-
-
-def write_release_checklist(artifacts: Path, report: dict) -> None:
-    auto_status = "PASS" if report["passed"] else "FAIL"
-    lines = [
-        "# Chitra release checklist completion record",
-        "",
-        f"- Commit: `{report['commit']}` (dirty: `{report['dirty']}`)",
-        f"- Automated `./bin/qa release` gate: **{auto_status}** ([scorecard](scorecard.md))",
-        "",
-        "| Area | Status | Evidence / Notes |",
-        "|---|---|---|",
-        f"| Automated release gate (dark/light/da/ar-rtl + 25k scale + smoke) | {auto_status} | [scorecard.md](scorecard.md) |",
-        "| Visual review of generated PNG screenshots | NOT_RUN | Inspect PNGs in this directory |",
-        "| Native desktop Wayland/GPU run (`./bin/qa desktop`) | NOT_RUN | Record desktop scorecard path |",
-        "| Sanitizer build (`./bin/qa sanitizer`) | NOT_RUN | Record sanitizer scorecard or CI run |",
-        "| Live iCloud cached-session recheck (`./bin/qa live-probe`) | NOT_RUN | Record redacted probe log (or N/A) |",
-        "| Cross-app clipboard, drag-and-drop & xdg-desktop-portal | NOT_RUN | Manual desktop verification |",
-        "| Accessibility / screen reader / keyboard-only pass | NOT_RUN | Manual desktop verification |",
-        "| Performance & memory budgets on real library | NOT_RUN | Record CPU/RSS/GPU measurements |",
-        "| Packaged install & upgrade verification | NOT_RUN | Clean prefix / PKGBUILD check |",
-        "",
-    ]
-    (artifacts / "release-checklist.md").write_text("\n".join(lines))
+    xml_paths = sorted(test_reports.glob("*.xml"))
+    enforce_skips = bool((report.get("environment") or {}).get("pinned")) and report["profile"] in EXPECTED_SKIPS
+    if not xml_paths and not enforce_skips:
+        return
+    kept = artifacts / "test-reports"
+    kept.mkdir(exist_ok=True)
+    problems = []
+    allowed = EXPECTED_SKIPS.get(report["profile"], frozenset())
+    if enforce_skips and ran["tests"] == "PASS":
+        required = REQUIRED_QT_REPORTS if expected_reports is None else expected_reports
+        seen_names = {p.name for p in xml_paths}
+        for missing in sorted(required - seen_names):
+            problems.append(f"missing JUnit report {missing}")
+        if expected_reports is None:
+            if not any(name.startswith("chitra_ui_tests") for name in seen_names):
+                problems.append("missing JUnit report for chitra_ui_tests")
+            if report["profile"] != "sanitizer" and "chitra_ui_tests_hidpi.xml" not in seen_names:
+                problems.append("missing JUnit report chitra_ui_tests_hidpi.xml")
+    for xml_path in xml_paths:
+        shutil.copyfile(xml_path, kept / xml_path.name)
+        try:
+            cases = list(ET.parse(xml_path).getroot().iter("testcase"))
+        except ET.ParseError:
+            problems.append(f"unreadable JUnit report {xml_path.name} (did the suite crash?)")
+            continue
+        if not enforce_skips:
+            continue
+        for case in cases:
+            if case.find("skipped") is None:
+                continue
+            raw_name = case.get("name", "")
+            fn = raw_name.split("(", 1)[0]
+            if fn not in allowed:
+                problems.append(f"unexpected QSKIP in {xml_path.stem}::{raw_name}")
+    if problems or enforce_skips:
+        log = artifacts / "skips.log"
+        log.write_text("\n".join(problems) + "\n" if problems else "No unexpected QSKIPs.\n")
+        status = "FAIL" if problems else "PASS"
+        report["steps"].append({"name": "unexpected-skips", "status": status, "log": "skips.log"})
+        print(f"{status}: unexpected-skips ({len(problems)} problem(s))", flush=True)
 
 
 def write_report(artifacts, report):
@@ -287,9 +336,6 @@ def write_report(artifacts, report):
     for step in report["steps"]:
         evidence = f"[log]({step['log']})" if step["log"] else "—"
         lines.append(f"| {step['name']} | {step['status']} | {evidence} |")
-
-    if report.get("journeys"):
-        lines += ["", "## Core journeys", "", qa_journeys.to_markdown(report["journeys"])]
 
     if profile == "desktop":
         lines += [
@@ -324,25 +370,6 @@ def write_report(artifacts, report):
             "Use the release checklist for applicability and evidence; this report is not release approval.", "",
         ]
     (artifacts / "scorecard.md").write_text("\n".join(lines))
-    if profile == "release":
-        write_release_checklist(artifacts, report)
-
-
-def source_manifest(root):
-    paths = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root)
-    result = {}
-    for raw in paths.split(b"\0"):
-        if not raw:
-            continue
-        name = os.fsdecode(raw)
-        path = root / name
-        if path.is_symlink():
-            result[name] = "symlink:" + os.readlink(path)
-        elif path.is_file():
-            result[name] = hashlib.sha256(path.read_bytes()).hexdigest()
-        else:
-            result[name] = "missing"
-    return result
 
 
 def main():
@@ -359,8 +386,6 @@ def main():
     parser.add_argument("--build-root", type=Path, help="Where profile build trees go (default: build/)")
     parser.add_argument("--venv", type=Path, help="Sidecar Python (default: sync/.venv/bin/python)")
     parser.add_argument("--build-only", action="store_true", help="Stop after configure and build")
-    parser.add_argument("--no-container", action="store_true",
-                        help="ci: run on this host instead of the pinned CI image (results may differ from CI)")
     parser.add_argument("--uploads", action="store_true",
                         help="live-probe: also upload synthetic files to iCloud, check them, and delete them (#235)")
     parser.add_argument("--recently-deleted", action="store_true",
@@ -376,16 +401,6 @@ def main():
         parser.error("desktop profile requires an active Wayland session (WAYLAND_DISPLAY is unset)")
 
     root = Path(__file__).resolve().parents[1]
-    if args.profile == "ci":
-        if not os.environ.get(CONTAINER_FLAG) and not args.no_container:
-            return run_in_container(root, "ci", args)
-        import qa_ci
-        passthrough = []
-        if args.build_root:
-            passthrough += ["--build-root", str(args.build_root.resolve())]
-        if args.venv:
-            passthrough += ["--venv", str(args.venv.absolute())]
-        return qa_ci.run(root, args, passthrough)
     if args.container:
         if args.profile in ("desktop", "live-probe"):
             parser.error(f"{args.profile} needs the host session; run it without --container")
@@ -401,16 +416,13 @@ def main():
     artifacts.mkdir(parents=True, exist_ok=False)
     os.chmod(artifacts, 0o700)
     git = lambda *a: subprocess.check_output(["git", *a], cwd=root, text=True).strip()
-    status = git("status", "--porcelain")
+    status, start_tree_digest = working_tree_state(root)
     report = {"profile": args.profile, "commit": git("rev-parse", "HEAD"),
               "dirty": bool(status), "started_utc": stamp, "steps": [],
               "environment": environment_identity()}
     if report["environment"]["pinned"]:
         shutil.copyfile("/etc/chitra-ci-packages.txt", artifacts / "packages.txt")
     (artifacts / "working-tree.txt").write_text(status + "\n")
-    (artifacts / "tracked.diff").write_text(git("diff", "HEAD", "--binary") + "\n")
-    manifest = source_manifest(root)
-    (artifacts / "source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
     build_root = args.build_root.resolve() if args.build_root else root / "build"
     # Read before the step environment drops CHITRA_* variables; GITHUB_* picks the base on CI.
@@ -525,6 +537,22 @@ def main():
                 ("sidecar-version", [venv_python, "-P", "-m", "chitra_sync.cli", "--version"]),
                 ("installed-migrations", [sys.executable, root / "scripts/qa_migrations.py", stage, venv_python, artifacts]),
             ]
+        elif args.profile == "sanitizer":
+            # Exclude pure-Python suites and the HiDPI rerun by negative label: a forgotten
+            # label costs time rather than dropping ASan/UBSan coverage.
+            steps = [
+                ("configure", configure),
+                ("build", ["cmake", "--build", build, f"-j{args.jobs}"]),
+                ("sidecar-venv", [sys.executable, "-c",
+                                  f"import pathlib, sys; p = pathlib.Path({str(venv_python)!r}); "
+                                  "sys.exit(0 if p.is_file() else 'Missing sync/.venv — run: cd sync && uv sync --frozen')"]),
+                ("tests", ["dbus-run-session", "--", "ctest", "--test-dir", build, "--output-on-failure",
+                           "--no-tests=error", "--timeout", str(suite_limit), "--output-junit", artifacts / "ctest.xml",
+                           "--label-exclude", "pure-python|hidpi",
+                           "--parallel", str(ctest_parallelism(os.cpu_count() or 1))]),
+                ("install", ["cmake", "--install", build, "--prefix", stage]),
+                ("installed-smoke", [sys.executable, root / "scripts/qa_smoke.py", stage, artifacts]),
+            ]
         else:
             steps = [
                 ("configure", configure),
@@ -562,13 +590,13 @@ def main():
                 result = execute_step(name, command, root, env, artifacts, timeout=step_timeout(name, suite_limit))
                 report["steps"].append(result)
                 failed = result["status"] != "PASS"
-            check_journeys(report, artifacts, test_reports)
+            check_unexpected_skips(report, artifacts, test_reports)
         finally:
-            end_status = git("status", "--porcelain")
-            report["tree_changed_during_run"] = end_status != status or git("rev-parse", "HEAD") != report["commit"]
-            # Capture content changes even if the porcelain status remains identical.
-            report["tree_changed_during_run"] |= git("diff", "HEAD", "--binary") + "\n" != (artifacts / "tracked.diff").read_text()
-            report["tree_changed_during_run"] |= source_manifest(root) != manifest
+            end_status, end_tree_digest = working_tree_state(root)
+            report["tree_changed_during_run"] = (
+                end_status != status or end_tree_digest != start_tree_digest
+                or git("rev-parse", "HEAD") != report["commit"]
+            )
             if report["tree_changed_during_run"]:
                 report["steps"].append({"name": "source-stability", "status": "FAIL", "log": "working-tree.txt"})
             write_report(artifacts, report)

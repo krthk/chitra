@@ -280,16 +280,17 @@ class PlayFromDownloadTests(DownloadCase):
         seek = 6 * MIB
         gate = self.cdn.gate(512 * 1024)
         self.cdn.gate(seek + MIB + 256 * 1024)  # holds the moved main download, or it goes on to the holes
-        download = self.download()
-        total = download.wait_total()
-        self.read_exact(download, 512 * 1024 - 1, 1)  # everything below the gate is on disk
-        self.assertEqual(self.rd(download, seek, 100), self.cdn.payload[seek:seek + 100])
-        self.read_exact(download, seek + MIB - 1, 1)  # the whole block is on disk
-        self.assertEqual(self.cdn.ranges, ["bytes=0-", f"bytes={seek}-{seek + MIB - 1}"])
-        self.assertFalse(self.completed)
-        # A reader that is really waiting past the block pulls the main download there.
-        self.assertEqual(self.read_exact(download, seek + MIB, 10),
-                         self.cdn.payload[seek + MIB:seek + MIB + 10])
+        with patch.object(PlayableDownload, "HOT_SEC", float("inf")):
+            download = self.download()
+            total = download.wait_total()
+            self.read_exact(download, 512 * 1024 - 1, 1)  # everything below the gate is on disk
+            self.assertEqual(self.rd(download, seek, 100), self.cdn.payload[seek:seek + 100])
+            self.read_exact(download, seek + MIB - 1, 1)  # the whole block is on disk
+            self.assertEqual(self.cdn.ranges, ["bytes=0-", f"bytes={seek}-{seek + MIB - 1}"])
+            self.assertFalse(self.completed)
+            # A reader that is really waiting past the block pulls the main download there.
+            self.assertEqual(self.read_exact(download, seek + MIB, 10),
+                             self.cdn.payload[seek + MIB:seek + MIB + 10])
         self.assertEqual(self.cdn.ranges[2], f"bytes={seek + MIB}-")
         self.assertEqual(total, len(self.cdn.payload))
         self.assertEqual(len(self.cdn.ranges), 3)
@@ -323,18 +324,23 @@ class PlayFromDownloadTests(DownloadCase):
 
     def test_completion_fills_holes_and_replay_is_free(self):
         gate = self.cdn.gate(MIB)
-        download = self.download()
-        total = download.wait_total()
-        self.assertEqual(total, len(self.cdn.payload))
-        # Held at 1 MiB with all of it on disk. Bytes only sent so far would be dropped when the
-        # main download moves, and the hole's request would start below the gate and stop at it.
-        self.read_exact(download, MIB - 1, 1)
-        seek = 4 * MIB  # beyond what the held main download would reach on its own
-        self.rd(download, seek, 10)
-        self.read_exact(download, seek + MIB - 1, 1)
-        # The block just used up is where playback is: the main download moves there and finishes the file.
-        self.read_exact(download, seek + MIB, 10)
-        self.assertTrue(self.completed_event.wait(GUARD))
+        with patch.object(PlayableDownload, "HOT_SEC", float("inf")):
+            download = self.download()
+            total = download.wait_total()
+            self.assertEqual(total, len(self.cdn.payload))
+            # Held at 1 MiB with all of it on disk. Bytes only sent so far would be dropped when the
+            # main download moves, and the hole's request would start below the gate and stop at it.
+            self.read_exact(download, MIB - 1, 1)
+            seek = 4 * MIB  # beyond what the held main download would reach on its own
+            self.rd(download, seek, 10)
+            self.read_exact(download, seek + MIB - 1, 1)
+            # The block just used up is where playback is: the main download moves there and finishes the file.
+            self.read_exact(download, seek + MIB, 10)
+            self.assertTrue(
+                self.completed_event.wait(GUARD),
+                f"download did not complete; ranges={self.cdn.ranges!r} present={download._present!r} "
+                f"failures={self.failures!r}",
+            )
         self.assertEqual(self.completed, [total])
         self.assertEqual(self.target.read_bytes(), self.cdn.payload)
         self.assertEqual(self.leftovers(), [])
@@ -399,22 +405,23 @@ class PlayFromDownloadTests(DownloadCase):
         self.cdn.gate(512 * 1024)
         self.cdn.gate(4 * MIB + 256 * 1024)  # holds the redirected main download part way
         fast, slow = 3 * MIB, (5 * MIB, 7 * MIB)
-        download = self.download()
-        download.wait_total()
-        stream = self.stream(download)
-        step = 64 * 1024
-        previous = None
-        for position in range(fast, fast + MIB, step):
-            conns = [self.visit(stream, position, step)]
-            conns += [self.visit(stream, origin + (position - fast) // 16, 100) for origin in slow]
-            for conn in [previous] if previous else []:
-                conn.close()
-            previous = conns[0]
-            for conn in conns[1:]:
-                conn.close()
-        last = self.visit(stream, fast + MIB, 100)  # playback runs on past the block
-        last.close()
-        previous.close()
+        with patch.object(PlayableDownload, "HOT_SEC", float("inf")):
+            download = self.download()
+            download.wait_total()
+            stream = self.stream(download)
+            step = 64 * 1024
+            previous = None
+            for position in range(fast, fast + MIB, step):
+                conns = [self.visit(stream, position, step)]
+                conns += [self.visit(stream, origin + (position - fast) // 16, 100) for origin in slow]
+                for conn in [previous] if previous else []:
+                    conn.close()
+                previous = conns[0]
+                for conn in conns[1:]:
+                    conn.close()
+            last = self.visit(stream, fast + MIB, 100)  # playback runs on past the block
+            last.close()
+            previous.close()
         blocks = {f"bytes={origin}-{origin + MIB - 1}" for origin in (fast,) + slow}
         # The one redirect is the hole right behind the consumed block, up to the next data on disk.
         self.assertEqual(self.cdn.ranges[0], "bytes=0-")

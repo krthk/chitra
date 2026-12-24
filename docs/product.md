@@ -108,7 +108,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 - [ ] No new work on the GUI thread (I/O, decoding, SQL writes); verified by the GUI-thread watchdog (F0.2).
 - [ ] Optional subsystems are not loaded at startup (`bin/bench --startup-modules` shows an unchanged module list).
 - [ ] Acceptance-criteria table written per the chitra-qa change-risk checklist, with evidence for each row.
-- [ ] CI's `pr` (core journeys included), `sanitizer`, `bench-runtime` and `bench-static` jobs pass on the PR. Report any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected.
+- [ ] CI's `pr`, `sanitizer`, `bench-runtime` and `bench-static` jobs pass on the PR. Report any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected.
 - [ ] Unit/QML tests added; `bin/test` green; `qmllint` clean. iCloud writes are tested against a mocked CloudKit.
 - [ ] Respects the library model: no Chitra-only user data, and no path that deletes local data except an iCloud deletion or expiry, or a confirmed change of account.
 - [ ] Every new shortcut appears in the `?` overlay and the [user guide](guide.md#keyboard-and-mouse); all new user-visible strings use `qsTr`/`tr` and appear in every catalog in `src/i18n/*.json` (`python3 scripts/i18n.py check` and `bin/test` pass).
@@ -173,7 +173,7 @@ is investigation, documentation, maintenance, QA infrastructure or an owner
 decision. Keep existing labels for compatibility; no custom Types. Priority
 semantics are Q32.
 
-**QA timing authority (#84).** ✅ **Decided (2026-12-10):** Use hosted CI with timing gates supported by calibration evidence. Structural and memory comparisons gate PRs on the same runner; timing metrics gate only where repeated measurements support useful sensitivity. Other timings remain explicit reports. Defer dedicated performance hardware until evidence shows a need. `bin/qa ci` is optional.
+**QA timing authority (#84).** ✅ **Decided (2026-12-10):** Use hosted CI with timing gates supported by calibration evidence. Structural and memory comparisons gate PRs on the same runner; timing metrics gate only where repeated measurements support useful sensitivity. Other timings remain explicit reports. Defer dedicated performance hardware until evidence shows a need.
 
 **CI on a public repository.** ✅ **Decided (2026-12-13):** Hosted runners are free now, so all four jobs run on every PR push and every `master` push, and a ruleset requires them before a merge. A PR doesn't have to be up to date with `master` to land; if `master` goes red, it gets fixed or reverted first. `release` and `sync-scale` run nightly. The local container gate is no longer required; `bin/test` is, before pushing. No self-hosted runners.
 
