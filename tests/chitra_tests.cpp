@@ -17185,6 +17185,13 @@ private slots:
         model.setRows(many);
         QCOMPARE(signalled(), Counts({0, 0, 1, 0, 0}));
         QCOMPARE(resets.count(), 0);
+        many.move(0, 599);
+        model.setRows(many);
+        QCOMPARE(resets.count(), 0);
+        QCOMPARE(moved.count(), 1);
+        QCOMPARE(moved.last().at(1).toInt(), 0);
+        QCOMPARE(moved.last().at(4).toInt(), 600);
+        QCOMPARE(signalled(), Counts({0, 0, 1, 0, 0}));
         std::reverse(many.begin(), many.end());
         model.setRows(many);
         QCOMPARE(resets.count(), 1);
@@ -17216,6 +17223,51 @@ private slots:
         QCOMPARE(catalog.count(), 0);
         QCOMPARE(favorite.count(), 0);
         QCOMPARE(deletion.count(), 0);
+    }
+
+    // Moves, new rows, rows that go and changed rows in one update: the model ends at the wanted
+    // rows, and every row that stays is still the same row to a view.
+    void albumsModelKeepsSurvivingRowsThroughMixedChanges() {
+        const auto row = [](int id, int count) {
+            chitra::AlbumRow out;
+            out.sourceId = QStringLiteral("icloud");
+            out.albumId = QString::number(id);
+            out.itemCount = count;
+            return out;
+        };
+        chitra::AlbumsModel model;
+        QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+        QSignalSpy resets(&model, &QAbstractItemModel::modelReset);
+        const auto update = [&](const QVector<chitra::AlbumRow> &rows) {
+            QHash<QString, QPersistentModelIndex> kept;
+            for (int i = 0; i < model.count(); ++i)
+                kept.insert(model.rows().at(i).toMap().value("albumId").toString(), model.index(i));
+            model.setRows(rows);
+            QCOMPARE(model.count(), int(rows.size()));
+            for (int i = 0; i < rows.size(); ++i) {
+                QCOMPARE(model.data(model.index(i), chitra::AlbumsModel::ModelDataRole).toMap(), rows.at(i).toMap());
+                if (kept.contains(rows.at(i).albumId))
+                    QCOMPARE(kept.take(rows.at(i).albumId).row(), i);
+            }
+            for (const QPersistentModelIndex &gone : std::as_const(kept))
+                QVERIFY(!gone.isValid());
+        };
+
+        update({row(1, 1), row(2, 1), row(3, 1), row(4, 1), row(5, 1), row(6, 1)});
+        update({row(6, 1), row(9, 1), row(2, 1), row(4, 8), row(5, 1), row(1, 1)});
+
+        QRandomGenerator random(524); // a fixed seed: the same lists on every run
+        for (int round = 0; round < 200; ++round) {
+            QVector<chitra::AlbumRow> rows;
+            for (int id = 0; id < 24; ++id)
+                if (random.bounded(4) > 0)
+                    rows.push_back(row(id, random.bounded(3)));
+            std::shuffle(rows.begin(), rows.end(), random);
+            update(rows);
+            if (QTest::currentTestFailed())
+                return;
+        }
+        QCOMPARE(resets.count(), 0);
     }
 
     void backendPersistsTimelineStyleAndLazySummaries() {

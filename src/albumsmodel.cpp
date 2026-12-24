@@ -3,6 +3,7 @@
 #include <QHash>
 
 #include <algorithm>
+#include <limits>
 #include <utility>
 
 namespace chitra {
@@ -13,15 +14,25 @@ namespace {
 // reversing 600 albums cost 170 ms in moves and 95 ms in new rows.
 constexpr int kMaxMoves = 256;
 
-// How many moves setRows() makes to put `order` (each row's wanted place) in ascending order.
-int movesNeeded(QVector<int> order) {
+// How many rows move when each is put in place from the top down: those with a row above them
+// that belongs below. `order` holds each row's wanted place.
+int movesDown(const QVector<int> &order) {
     int moves = 0;
-    for (int at = 0; at < order.size(); ++at) {
-        const int from = int(std::min_element(order.cbegin() + at, order.cend()) - order.cbegin());
-        if (from != at) {
-            order.move(from, at);
-            ++moves;
-        }
+    int highest = -1;
+    for (int place : order) {
+        moves += place < highest;
+        highest = std::max(highest, place);
+    }
+    return moves;
+}
+
+// The same from the bottom up: those with a row below them that belongs above.
+int movesUp(const QVector<int> &order) {
+    int moves = 0;
+    int lowest = std::numeric_limits<int>::max();
+    for (auto it = order.crbegin(); it != order.crend(); ++it) {
+        moves += *it > lowest;
+        lowest = std::min(lowest, *it);
     }
     return moves;
 }
@@ -31,7 +42,8 @@ int movesNeeded(QVector<int> order) {
 bool AlbumRow::operator==(const AlbumRow &o) const {
     return albumId == o.albumId && sourceId == o.sourceId && kind == o.kind && title == o.title
         && parentId == o.parentId && depth == o.depth && itemCount == o.itemCount
-        && lastUpdatedEpochMs == o.lastUpdatedEpochMs && coverKey == o.coverKey && coverUrl == o.coverUrl && expanded == o.expanded && hasChildren == o.hasChildren;
+        && lastUpdatedEpochMs == o.lastUpdatedEpochMs && coverKey == o.coverKey && coverUrl == o.coverUrl
+        && expanded == o.expanded && hasChildren == o.hasChildren;
 }
 
 QVariantMap AlbumRow::toMap() const {
@@ -111,35 +123,48 @@ void AlbumsModel::updateRows(const QVector<AlbumRow> &rows) {
         last = first;
     }
 
-    if (movesNeeded(order) > kMaxMoves) {
+    // An album that rises is one move from the top down, one that sinks is one from the bottom up.
+    const int down = movesDown(order);
+    const int up = movesUp(order);
+    if (std::min(down, up) > kMaxMoves) {
         beginResetModel();
         m_rows = rows;
         endResetModel();
         return;
     }
 
-    // From the top down, bring each row to its place: rows above i are final.
-    for (int i = 0; i < rows.size(); ++i) {
-        const int from = int(order.indexOf(i, i));
-        if (from < 0) { // a run of new rows
-            int end = i + 1;
-            while (end < rows.size() && !order.contains(end))
-                ++end;
+    // The rows that stay, into their order among themselves.
+    QVector<int> sorted = order;
+    std::sort(sorted.begin(), sorted.end());
+    const auto move = [&](int from, int to) {
+        beginMoveRows(QModelIndex(), from, from, QModelIndex(), to > from ? to + 1 : to);
+        m_rows.move(from, to);
+        order.move(from, to);
+        endMoveRows();
+    };
+    if (down <= up) {
+        for (int at = 0; at < order.size(); ++at)
+            if (order.at(at) != sorted.at(at))
+                move(int(order.indexOf(sorted.at(at), at)), at);
+    } else {
+        for (int at = int(order.size()) - 1; at >= 0; --at)
+            if (order.at(at) != sorted.at(at))
+                move(int(order.lastIndexOf(sorted.at(at), at)), at);
+    }
+
+    // New rows between them, and what changed in the rest. sorted.at(next) is the place of the
+    // next row that was there before.
+    for (int i = 0, next = 0; i < rows.size(); ++i) {
+        const int end = next < sorted.size() ? sorted.at(next) : int(rows.size());
+        if (i < end) {
             beginInsertRows(QModelIndex(), i, end - 1);
-            for (int k = i; k < end; ++k) {
+            for (int k = i; k < end; ++k)
                 m_rows.insert(k, rows.at(k));
-                order.insert(k, k);
-            }
             endInsertRows();
             i = end - 1;
             continue;
         }
-        if (from != i) {
-            beginMoveRows(QModelIndex(), from, from, QModelIndex(), i);
-            m_rows.move(from, i);
-            order.move(from, i);
-            endMoveRows();
-        }
+        ++next;
         if (m_rows.at(i) != rows.at(i)) {
             m_rows[i] = rows.at(i);
             emit dataChanged(index(i), index(i), {ModelDataRole});
