@@ -13,6 +13,7 @@
 #include <sqlite3.h>
 
 #include "indexjob.h"
+#include "indexreader.h"
 #include "indexworker.h"
 
 namespace chitra {
@@ -111,9 +112,13 @@ AutoIndex::Look AutoIndex::look(const IndexQuestion::Paths &paths, const QString
                         "FROM sync_zones ORDER BY source_id, zone_name;", note)
         && catalog.rows("SELECT tier, COUNT(*), MAX(rowid) FROM cache_entries WHERE tier IN ('thumb', 'preview') "
                         "GROUP BY tier;", [&](sqlite3_stmt *row) { images = true; note(row); });
-    // Who has a name, and the pictures of their faces, which come after the photos of a sync.
-    catalog.rows("SELECT person_id, merge_target FROM people WHERE full_name <> '' OR display_name <> '' ORDER BY source_id, person_id;", note);
-    catalog.rows("SELECT crop_id, checksum FROM face_crops WHERE cached ORDER BY source_id, crop_id;", note);
+    // Whose reference pictures the worker looks at (its reference_crops), and which: they come after the photos of a sync.
+    catalog.rows("SELECT person_id, merge_target, detection_type, full_name <> '' OR display_name <> '' FROM people "
+                 "WHERE source_id = 'icloud' ORDER BY person_id;", note);
+    catalog.rows("SELECT crop_id, person_id FROM face_crops WHERE source_id = 'icloud' AND cached ORDER BY crop_id;", [&](sqlite3_stmt *row) {
+        note(row);
+        seen += '|' + IndexReader::cropVersion(paths.cacheDir, QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(row, 0))));
+    });
     out.fingerprint = QCryptographicHash::hash(seen, QCryptographicHash::Sha1).toHex() + '/';
     seen.clear();
     // Larger ones, also those the user opened, apart: they only matter while photos wait for one.

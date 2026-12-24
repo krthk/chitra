@@ -72,17 +72,13 @@ bool isSpace(QChar c) { // as Python's str.split()
 // Two spellings of a name are one when these are the same.
 QString plainName(QString name) {
     std::replace_if(name.begin(), name.end(), isSpace, QLatin1Char(' '));
-    return name.simplified().normalized(QString::NormalizationForm_C).toCaseFolded();
-}
-
-// What the worker calls the fingerprint of a cached reference picture: another one once it is replaced.
-// Empty when it isn't in the cache.
-QByteArray fingerprint(const QString &cacheDir, const QString &crop) {
-    struct stat info;
-    if (::stat(QFile::encodeName(CacheManager::faceCropPath(cacheDir, crop)).constData(), &info) != 0)
-        return {};
-    return crop.toUtf8() + '|' + QByteArray::number(qint64(info.st_size)) + '|'
-        + QByteArray::number(qint64(info.st_mtim.tv_sec) * 1'000'000'000 + info.st_mtim.tv_nsec);
+    QString plain;
+    for (const QChar c : name.simplified().normalized(QString::NormalizationForm_C).toCaseFolded()) {
+        // Qt folds one letter to one, but ß is ss, too, and a ligature its letters. Those become more in another case.
+        const QString upper = QString(c).toUpper(), lower = QString(c).toLower();
+        plain += upper.size() > 1 ? upper.toCaseFolded() : lower.size() > 1 ? lower : QString(c);
+    }
+    return plain;
 }
 
 // The FTS5 query for the words; empty when there is no letter or digit in them.
@@ -273,6 +269,14 @@ bool IndexReader::hasMeta(const char *key, bool *has) {
     return row.failed() ? failRead() : true;
 }
 
+QByteArray IndexReader::cropVersion(const QString &cacheDir, const QString &crop) {
+    struct stat info;
+    if (::stat(QFile::encodeName(CacheManager::faceCropPath(cacheDir, crop)).constData(), &info) != 0)
+        return {};
+    return crop.toUtf8() + '|' + QByteArray::number(qint64(info.st_size)) + '|'
+        + QByteArray::number(qint64(info.st_mtim.tv_sec) * 1'000'000'000 + info.st_mtim.tv_nsec);
+}
+
 double IndexReader::rounded(double score) {
     return std::nearbyint(score * 1e6) / 1e6;
 }
@@ -387,7 +391,7 @@ bool IndexReader::readPeople(const QVector<PersonFaces> &everyone, const QString
         people->all.append({person.id, false});
         bool isUnread = false, isMissing = false; // isMissing: nothing is known of one of them
         for (const QString &crop : person.pet ? QStringList() : person.crops) {
-            const QByteArray id = crop.toUtf8(), file = fingerprint(cacheDir, crop);
+            const QByteArray id = crop.toUtf8(), file = cropVersion(cacheDir, crop);
             row.again();
             row.bind(1, view(id));
             row.bind(2, view(model.name));

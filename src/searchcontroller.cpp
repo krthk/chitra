@@ -202,6 +202,7 @@ void SearchController::start(const QString &text, const QVector<SearchChip> &chi
         } else if (asks) {
             // Before the model is loaded for nothing.
             IndexReader index(paths.dataDir);
+            index.setStop([this, generation] { return generation != m_generation; });
             const QVector<QStringList> who = people(query);
             query::Catalog catalog(paths.dataDir, paths.cacheDir);
             if (index.open(byWords) && (who.isEmpty() || (catalog.open(&error) && catalog.canFind(who, index, &error))))

@@ -1451,6 +1451,114 @@ private slots:
         QCOMPARE(find({{"Ben"}}), QString("no_face_crops"));
     }
 
+    // #560: "looked at" counts the photos that are still what the index saw, as the worker's build has it.
+    void peopleCountPhotosAsTheyAreNow() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db"), indexPath = QDir(opts.dataDir).filePath("index.db");
+        const struct {
+            const char *what;
+            const char *photo;  // as it is now
+            const char *seen;   // the key of the larger image it was looked at in. %1: the photo's own
+            bool isCurrent;
+        } cases[] = {
+            {"in its thumbnail", "", nullptr, true},
+            {"in the medium of an edit", "edited_checksum = 'e'", "e", true},
+            {"edited again", "edited_checksum = 'e2'", "e", false},
+            {"no edit any more", "", "e", false},
+            {"in a medium without a checksum", "", "%1", true},
+            {"the same, edited", "edited_checksum = 'e', has_adjustments = 1", "%1", true},
+            {"in its original", "", "original:o-%2", true},
+            {"in another original", "", "original:o", false},
+            {"in an original without a checksum", "", "original:%1", true},
+            {"in its original, edited since", "has_adjustments = 1", "original:o-%2", false},
+            {"in one without a checksum, edited since", "has_adjustments = 1", "original:%1", false},
+            {"an original's key as a medium's", "", "o-%2", false},
+        };
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 30), int(std::size(cases)) + 3, 1);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        SearchWorker worker(opts.dataDir);
+        worker.people({});
+        // Two videos, and a photo with another thumbnail: neither is a photo that was looked at.
+        const QByteArray last = rows.last().id.toUtf8(), video = rows[rows.size() - 2].id.toUtf8(), clip = rows[rows.size() - 3].id.toUtf8();
+        QVERIFY(execSql(dbPath, "UPDATE masters SET thumb_checksum = 'new' WHERE master_id = 'm-" + last + "';"
+                                "UPDATE masters SET item_type = 'video' WHERE master_id = 'm-" + video + "';"
+                                "UPDATE assets SET media_kinds = 1 WHERE asset_id = '" + clip + "';"));
+        const auto counted = [&] {
+            chitra::IndexReader index(opts.dataDir);
+            chitra::query::Catalog catalog(opts.dataDir, opts.cacheDir);
+            QString error;
+            if (!catalog.open(&error) || !index.open(false))
+                return error + index.failure().message;
+            const auto counts = catalog.countPhotos(chitra::Library::Both, index, &error);
+            return QStringLiteral("%1 of %2%3").arg(counts.lookedAt).arg(counts.of).arg(error);
+        };
+        const int photos = int(std::size(cases));
+        QCOMPARE(counted(), QStringLiteral("%1 of %2").arg(photos).arg(photos + 1));
+        // One at a time, so that no two mistakes make up for each other.
+        for (int i = 0; i < photos; ++i) {
+            const QByteArray id = rows[i].id.toUtf8();
+            const QByteArray key = cases[i].seen ? "'" + QByteArray(cases[i].seen).replace("%1", "icloud|" + id).replace("%2", id) + "'" : QByteArray("NULL");
+            if (*cases[i].photo)
+                QVERIFY(execSql(dbPath, QByteArray("UPDATE assets SET ") + cases[i].photo + " WHERE asset_id = '" + id + "';"));
+            QVERIFY(execSql(indexPath, "UPDATE face_photos SET medium_key = " + key + " WHERE asset_id = '" + id + "';"));
+            QVERIFY2(counted() == QStringLiteral("%1 of %2").arg(photos - !cases[i].isCurrent).arg(photos + 1), qPrintable(cases[i].what + (": " + counted())));
+            QVERIFY(execSql(indexPath, "UPDATE face_photos SET medium_key = NULL;"));
+        }
+    }
+
+    // #560: a name is the same in any case, as the worker had it (Python's casefold), also where that takes more letters.
+    void personSearchFoldsNames() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 1, 1);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'x');"));
+        SearchWorker worker(opts.dataDir);
+        worker.faces("p1", {rows[0].id});
+        const struct {
+            const char *name, *asked;
+            bool same;
+        } names[] = {{"Groß", "GROSS", true}, {"GROẞ", "groß", true}, {"Ste\uFB03", "steffi", true}, {"İpek", "i\u0307pek", true},
+                     {"Işık", "Isik", false}, {"ΣΊΣΥΦΟΣ", "Σίσυφος", true}, {"Zoe\u0308", "ZOË", true}, {"Ana  Díaz", " ana díaz ", true}, {"Ana", "An", false}};
+        for (const auto &name : names) {
+            QVERIFY(execSql(dbPath, QByteArray("UPDATE people SET full_name = '") + name.name + "';"));
+            QString error;
+            chitra::query::Catalog catalog(opts.dataDir, opts.cacheDir);
+            QVERIFY2(catalog.open(&error), qPrintable(error));
+            chitra::IndexReader index(opts.dataDir);
+            QVERIFY(index.open(false));
+            QVERIFY2(catalog.canFind({{QString::fromUtf8(name.asked)}}, index, &error) == name.same, name.asked);
+            QCOMPARE(index.failure().code, QString(name.same ? "" : "unknown_person"));
+        }
+    }
+
+    // #560: a description with a person looks at the index first. While that is locked, a newer search doesn't wait for it.
+    void backendSearchStopsWaitingForTheIndex() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("s", QDate(2025, 1, 3), 2, 2)));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Ben');"));
+        SearchWorker worker(opts.dataDir);
+        worker.faces("p1", {});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 4, kWorkerMs);
+        worker.holdIndex(true);
+        backend.search()->run("Ben dogs");
+        QTest::qWait(50); // it waits by now, most likely; nothing says so
+        backend.search()->run("2025"); // needs no index
+        // Less than the 30 seconds that the first one would wait.
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), 15000);
+        QCOMPARE(backend.totalCount(), 4);
+        QCOMPARE(worker.asked(), QStringList());
+        worker.holdIndex(false);
+    }
+
     // #560: only what is shown is kept of a search with a person and a description.
     void indexSearchKeepsOnlyThePage() {
         QTemporaryDir dir;
@@ -2099,18 +2207,33 @@ private slots:
 
         QJsonObject waiting = lib.status(0, 0);
         waiting["faces"] = QJsonObject{{"waiting", 0}, {"needs_larger", 0}, {"crops", 1}};
-        lib.worker->statuses({waiting, lib.status(0, 0)});
-        QVERIFY(write(lib.dir.filePath("people.sql"),
-                      "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Ben');"
-                      "INSERT INTO face_crops (source_id, crop_id, person_id, checksum, cached) VALUES ('icloud', 'c1', 'p1', 'v1', 1);"));
-        QVERIFY(lib.sync());
-        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), before + QStringList({"status", "index --json", "status"}), kWorkerMs);
-        // Replaced by another one.
-        lib.worker->statuses({waiting, lib.status(0, 0)});
-        QVERIFY(write(lib.dir.filePath("people.sql"), "UPDATE face_crops SET checksum = 'v2';"));
-        QVERIFY(lib.sync());
-        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), before.size() + 6, kWorkerMs);
-        QCOMPARE(lib.asked().mid(before.size() + 3), QStringList({"status", "index --json", "status"}));
+        const auto picture = [&](const QString &crop, const QByteArray &contents) {
+            const QString path = chitra::CacheManager::faceCropPath(lib.opts.cacheDir, crop);
+            return QDir().mkpath(QFileInfo(path).path()) && write(path, contents);
+        };
+        QVERIFY(picture("c1", "one") && picture("c2", "two"));
+        const struct {
+            const char *what;
+            QByteArray sql;     // what the sidecar changes after the sync's photos
+            QByteArray picture; // of c1 now
+        } changes[] = {
+            {"a name", "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Ben'), ('icloud', 'p2', '');"
+                       "INSERT INTO face_crops (source_id, crop_id, person_id, checksum, cached) VALUES ('icloud', 'c1', 'p1', 'v', 1), ('icloud', 'c2', 'p2', 'v', 1);", {}},
+            {"someone without a name, merged into one with", "UPDATE people SET merge_target = 'p1' WHERE person_id = 'p2';", {}},
+            {"another person's picture", "UPDATE people SET merge_target = ''; UPDATE face_crops SET person_id = 'p1';", {}},
+            {"another picture", "SELECT 1;", "another"},
+            {"downloaded again: the catalog says the same", "SELECT 1;", "another one"},
+        };
+        QStringList asked = before;
+        for (const auto &change : changes) {
+            lib.worker->statuses({waiting, lib.status(0, 0)});
+            QVERIFY(write(lib.dir.filePath("people.sql"), change.sql));
+            QVERIFY(change.picture.isEmpty() || picture("c1", change.picture));
+            QVERIFY(lib.sync());
+            asked += QStringList({"status", "index --json", "status"});
+            QTRY_VERIFY2_WITH_TIMEOUT(lib.asked() == asked, qPrintable(change.what + (": " + lib.asked().join(", "))), kWorkerMs);
+            QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        }
     }
 
     // Photos that arrive while those here are looked at aren't left for another change to bring up.

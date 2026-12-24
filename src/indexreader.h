@@ -122,6 +122,9 @@ public:
 
     bool storedVector(const QString &source, const QString &id, QByteArray *vector);
 
+    // What the worker calls the fingerprint of a cached reference picture: another one once it is replaced.
+    // Empty when it isn't in the cache.
+    static QByteArray cropVersion(const QString &cacheDir, const QString &crop);
     // A score as everyone gets to see it: to 6 decimals, halves to even, like Python's round(). It comes from
     // a float, which has few enough digits for an exact product.
     static double rounded(double score);
