@@ -17512,6 +17512,19 @@ for line in sys.stdin:
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY_WITH_TIMEOUT(!popup->property("visible").toBool(), kWorkerMs);
 
+        // #535: a click before the tooltip is due: it must not come up over the menu afterwards.
+        QTest::mouseMove(ui.window, QPoint(ui.window->width() / 2, ui.window->height() / 2));
+        QTRY_VERIFY_WITH_TIMEOUT(!tooltip() && !cloud->property("hovered").toBool(), kWorkerMs);
+        QTest::mouseMove(ui.window, cloud->mapToScene(QPointF(cloud->width() / 2, cloud->height() / 2)).toPoint());
+        click(ui.window, cloud);
+        QTRY_VERIFY_WITH_TIMEOUT(popup->property("opened").toBool(), kWorkerMs);
+        QTest::qWait(1000); // past ToolTip.delay
+        QVERIFY(cloud->property("hovered").toBool());
+        QVERIFY(!tooltip());
+        ui.snapshot("cloud-menu");
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(!popup->property("visible").toBool(), kWorkerMs);
+
         const QString rest = "The rest of your photos waits until iCloud can be reached.";
         click(ui.window, named(ui.root, "navPeople"));
         QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "peopleNote") && named(ui.root, "peopleNote")->isVisible(), kWorkerMs);

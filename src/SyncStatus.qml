@@ -255,7 +255,7 @@ Item {
                 Accessible.name: qsTr("iCloud status: %1").arg(status.coreLabel(status.coreState))
                 Accessible.description: [status.statusText, ...status.otherLines, qsTr("Show account and sync details")]
                     .filter(line => line !== status.coreLabel(status.coreState)).join("\n")
-                ToolTip.visible: hovered
+                ToolTip.visible: hovered && !details.opened // the menu says it, and the tooltip would cover it
                 ToolTip.delay: 400
                 ToolTip.text: [status.statusText, ...status.otherLines, status.canSignOut ? backend.appleId : "", qsTr("Show account and sync details")]
                     .filter(line => line !== "").join("\n")
