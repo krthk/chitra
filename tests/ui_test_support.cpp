@@ -1,0 +1,117 @@
+// UI tests: the shared harness's members that need the backend's image providers.
+#include "ui_test_support.h"
+
+#include "maptileprovider.h"
+#include "peoplecontroller.h"
+#include "thumbimageprovider.h"
+
+namespace chitra_test {
+
+UiHarness::~UiHarness() {
+    if (backend) {
+        backend->detachImageProvider();
+        backend->detachMapTileProvider();
+    }
+    if (translator)
+        QCoreApplication::removeTranslator(translator.get());
+    QLocale::setDefault(oldLocale);
+    QGuiApplication::setLayoutDirection(oldDirection);
+}
+
+bool UiHarness::init(const QString &prefix,
+                     const QString &language,
+                     bool light,
+                     const std::function<bool(const QString &dataDir, const QString &rootDir)> &seedDb,
+                     const QString &syncExecutable,
+                     bool autoStartICloud) {
+    artifactPrefix = prefix;
+    if (!dir.isValid())
+        return false;
+    if (!QDir(dir.path()).mkpath("theme") || !QDir(dir.path()).mkpath("data"))
+        return false;
+    if (!writeFile(dir.filePath("language"), language.toUtf8()))
+        return false;
+    if (light) {
+        if (!writeFile(dir.filePath("theme/colors.toml"),
+                       "mode = \"light\"\nbackground = \"#eff1f5\"\nforeground = \"#4c4f69\"\naccent = \"#1e66f5\"\n"))
+            return false;
+    }
+    if (seedDb && !seedDb(dir.filePath("data"), dir.path()))
+        return false;
+
+    translator = std::make_unique<Translator>(dir.filePath("language"));
+    QCoreApplication::installTranslator(translator.get());
+    QString hyprctl;
+    if (hyprlandTouchpadScrollFactor > 0) {
+        hyprctl = dir.filePath("hyprctl");
+        if (!writeFile(hyprctl, "#!/bin/sh\necho '{\"option\": \"input:touchpad:scroll_factor\", \"float\": "
+                                    + QByteArray::number(hyprlandTouchpadScrollFactor, 'f', 6)
+                                    + ", \"set\": true }'\n")
+            || !QFile::setPermissions(hyprctl, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner))
+            return false;
+    }
+    theme = std::make_unique<Theme>(dir.path(), nullptr, hyprctl);
+    if (!hyprctl.isEmpty()
+        && !QTest::qWaitFor([&] { return theme->touchpadScrollFactor() == hyprlandTouchpadScrollFactor; }, 5000))
+        return false;
+
+    chitra::Backend::Options options;
+    options.dataDir = dir.filePath("data");
+    options.cacheDir = dir.filePath("cache");
+    options.sessionDir = dir.filePath("session");
+    options.syncExecutable = syncExecutable;
+    options.autoStartICloud = autoStartICloud;
+    options.configPath = dir.filePath("config/chitra/config.toml");
+    if (!icloudWrites)
+        configText += "\n[icloud]\nwrites = false\n";
+    if (!configText.isEmpty()) {
+        QDir().mkpath(QFileInfo(options.configPath).absolutePath());
+        QFile config(options.configPath);
+        if (!config.open(QIODevice::WriteOnly) || config.write(configText) < 0)
+            return false;
+    }
+    options.sampleLibrary = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
+    options.handoutDir = dir.filePath("handout");
+    if (!QDir().mkpath(options.handoutDir))
+        return false;
+    options.program = SearchWorker::program(options.dataDir);
+    options.demo = demo;
+    options.openSignIn = openSignIn;
+    options.autoIndex = autoIndex;
+    options.powerSupplies = dir.filePath("power");
+    options.openUrl = [this](const QUrl &url) {
+        openedUrls << url;
+        if (whileOpening)
+            whileOpening();
+        return openerWorks;
+    };
+    backend = std::make_unique<chitra::Backend>(options, &picker);
+    modelTester = std::make_unique<QAbstractItemModelTester>(
+        backend->rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
+
+    QObject::connect(&engine, &QQmlEngine::warnings, &engine, [&](const QList<QQmlError> &errors) {
+        for (const auto &error : errors)
+            warnings << error.toString();
+    });
+    engine.addImageProvider("chitra", backend->createImageProvider());
+    engine.addImageProvider("maptile", backend->createMapTileProvider());
+    engine.addImageProvider("face", backend->createFaceImageProvider());
+    engine.rootContext()->setContextProperty("backend", backend.get());
+    engine.rootContext()->setContextProperty("translator", translator.get());
+    engine.rootContext()->setContextProperty("theme", theme.get());
+    engine.load(QUrl("qrc:/Main.qml"));
+    if (engine.rootObjects().isEmpty())
+        return false;
+    window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    if (!window)
+        return false;
+    if (!QTest::qWaitForWindowExposed(window))
+        return false;
+    window->requestActivate();
+    (void)QTest::qWaitForWindowActive(window, 3000);
+    root = window->contentItem();
+    initialized = (root != nullptr);
+    return initialized;
+}
+
+} // namespace chitra_test

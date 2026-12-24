@@ -1,5 +1,42 @@
 // Click-through UI tests: viewer. Run with `chitra_ui_tests ViewerUiTests [testFunction...]`.
 #include "ui_test_support.h"
+#include "infopanel.h"
+#include "maptileprovider.h"
+#include "thumbimageprovider.h"
+
+// Records every tile the QML asks for (ids look like "dark/11/1817/1568") and answers at once with a
+// colour that tells the tiles apart. Requests arrive on Qt's image-reader thread.
+class RecordingMapTiles : public QQuickAsyncImageProvider {
+public:
+    static QColor colorOf(int x, int y) { return QColor((x * 7) % 256, (y * 13) % 256, 128); }
+
+    QStringList requests() const {
+        QMutexLocker lock(&m_mutex);
+        return m_requested;
+    }
+    void clear() {
+        QMutexLocker lock(&m_mutex);
+        m_requested.clear();
+    }
+
+    QQuickImageResponse *requestImageResponse(const QString &id, const QSize &) override {
+        {
+            QMutexLocker lock(&m_mutex);
+            m_requested.append(id);
+        }
+        auto *response = new chitra::MapTileResponse(nullptr, id);
+        QImage image(16, 16, QImage::Format_RGB32);
+        image.fill(colorOf(id.section('/', 2, 2).toInt(), id.section('/', 3, 3).toInt()));
+        // Delivered on the response's own thread, and dropped if a cancel deletes it first.
+        QMetaObject::invokeMethod(response, [response, image] { response->finishWithImage(image); },
+                                  Qt::QueuedConnection);
+        return response;
+    }
+
+private:
+    mutable QMutex m_mutex;
+    QStringList m_requested;
+};
 
 class ViewerUiTests : public UiTestBase {
     Q_OBJECT

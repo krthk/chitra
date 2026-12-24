@@ -30,6 +30,7 @@
 
 #include <pwd.h>
 #include <unistd.h>
+#include "albumproposal.h"
 
 using chitra::SingleInstance;
 

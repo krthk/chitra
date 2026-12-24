@@ -1,5 +1,8 @@
 // Core tests: settings. Run with `chitra_tests SettingsTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "infopanel.h"
+#include "syncbridge.h"
+#include "thumbimageprovider.h"
 
 class SettingsTests : public ChitraTestBase {
     Q_OBJECT

@@ -22,9 +22,14 @@
 #include "cli.h"
 #include "demo.h"
 #include "guiwatchdog.h"
+#include "indexjob.h"
+#include "maptileprovider.h"
 #include "memorytuning.h"
+#include "peoplecontroller.h"
+#include "searchcontroller.h"
 #include "singleinstance.h"
 #include "theme.h"
+#include "thumbimageprovider.h"
 #include "translator.h"
 
 int main(int argc, char *argv[]) {

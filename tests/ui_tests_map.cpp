@@ -1,5 +1,66 @@
 // Click-through UI tests: map. Run with `chitra_ui_tests MapUiTests [testFunction...]`.
 #include "ui_test_support.h"
+#include "mapcontroller.h"
+#include "maptileprovider.h"
+
+// Hold tile delivery at the async image boundary, so intermediate frames can be
+// checked deterministically without slowing a real renderer or sleeping in tests.
+// Responses live on Qt's image-reader thread, which can cancel and delete one at any
+// time, so the GUI thread never calls into a response or reads a pointer to one that
+// may be gone: it posts the delivery to the response's own thread, under a lock that
+// the response's destruction takes too (the #64 race, from the GUI side).
+class HeldMapTiles : public QQuickAsyncImageProvider {
+public:
+    bool hold = false;
+    QObject delivery;
+    QVector<QPair<quint64, QImage>> pending;
+
+    QQuickImageResponse *requestImageResponse(const QString &id, const QSize &) override {
+        auto *response = new chitra::MapTileResponse(nullptr, id);
+        quint64 serial = 0;
+        {
+            QMutexLocker lock(&m_mutex);
+            serial = ++m_serial;
+            m_alive.insert(serial, response);
+        }
+        // Runs on the deleting thread before the response's posted events are dropped. Qt
+        // keeps this provider alive while any response it made exists.
+        QObject::connect(response, &QObject::destroyed, response, [this, serial] {
+            QMutexLocker lock(&m_mutex);
+            m_alive.remove(serial);
+        }, Qt::DirectConnection);
+        const int z = id.section('/', 1, 1).toInt();
+        QMetaObject::invokeMethod(&delivery, [this, serial, z] {
+            QImage image(16, 16, QImage::Format_RGB32);
+            image.fill(QColor(z <= 4 ? "#208050" : "#2050d0"));
+            if (hold)
+                pending.append({serial, image});
+            else
+                deliver(serial, image);
+        }, Qt::QueuedConnection);
+        return response;
+    }
+
+    void release() {
+        hold = false;
+        const auto ready = std::exchange(pending, {});
+        for (const auto &entry : ready)
+            deliver(entry.first, entry.second);
+    }
+
+private:
+    void deliver(quint64 serial, const QImage &image) {
+        QMutexLocker lock(&m_mutex);
+        if (chitra::MapTileResponse *response = m_alive.value(serial)) {
+            QMetaObject::invokeMethod(response, [response, image] { response->finishWithImage(image); },
+                                      Qt::QueuedConnection);
+        }
+    }
+
+    QMutex m_mutex;
+    quint64 m_serial = 0;
+    QHash<quint64, chitra::MapTileResponse *> m_alive;
+};
 
 class MapUiTests : public UiTestBase {
     Q_OBJECT

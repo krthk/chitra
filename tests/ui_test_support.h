@@ -58,13 +58,9 @@
 #include "catalogdb.h"
 #include "config.h"
 #include "demo.h"
-#include "infopanel.h"
 #include "singleinstance.h"
-#include "maptileprovider.h"
 #include "filepicker.h"
 #include "theme.h"
-#include "thumbnailcap.h"
-#include "thumbimageprovider.h"
 #include "translator.h"
 
 #include "fixture_assets.h"
@@ -449,65 +445,6 @@ private:
     QQueue<QString> m_files;
 };
 
-// Hold tile delivery at the async image boundary, so intermediate frames can be
-// checked deterministically without slowing a real renderer or sleeping in tests.
-// Responses live on Qt's image-reader thread, which can cancel and delete one at any
-// time, so the GUI thread never calls into a response or reads a pointer to one that
-// may be gone: it posts the delivery to the response's own thread, under a lock that
-// the response's destruction takes too (the #64 race, from the GUI side).
-class HeldMapTiles : public QQuickAsyncImageProvider {
-public:
-    bool hold = false;
-    QObject delivery;
-    QVector<QPair<quint64, QImage>> pending;
-
-    QQuickImageResponse *requestImageResponse(const QString &id, const QSize &) override {
-        auto *response = new chitra::MapTileResponse(nullptr, id);
-        quint64 serial = 0;
-        {
-            QMutexLocker lock(&m_mutex);
-            serial = ++m_serial;
-            m_alive.insert(serial, response);
-        }
-        // Runs on the deleting thread before the response's posted events are dropped. Qt
-        // keeps this provider alive while any response it made exists.
-        QObject::connect(response, &QObject::destroyed, response, [this, serial] {
-            QMutexLocker lock(&m_mutex);
-            m_alive.remove(serial);
-        }, Qt::DirectConnection);
-        const int z = id.section('/', 1, 1).toInt();
-        QMetaObject::invokeMethod(&delivery, [this, serial, z] {
-            QImage image(16, 16, QImage::Format_RGB32);
-            image.fill(QColor(z <= 4 ? "#208050" : "#2050d0"));
-            if (hold)
-                pending.append({serial, image});
-            else
-                deliver(serial, image);
-        }, Qt::QueuedConnection);
-        return response;
-    }
-
-    void release() {
-        hold = false;
-        const auto ready = std::exchange(pending, {});
-        for (const auto &entry : ready)
-            deliver(entry.first, entry.second);
-    }
-
-private:
-    void deliver(quint64 serial, const QImage &image) {
-        QMutexLocker lock(&m_mutex);
-        if (chitra::MapTileResponse *response = m_alive.value(serial)) {
-            QMetaObject::invokeMethod(response, [response, image] { response->finishWithImage(image); },
-                                      Qt::QueuedConnection);
-        }
-    }
-
-    QMutex m_mutex;
-    quint64 m_serial = 0;
-    QHash<quint64, chitra::MapTileResponse *> m_alive;
-};
-
 // A capture holds physical pixels: its size relative to the window is the only reliable scale
 // (under QT_SCALE_FACTOR or fractional scaling the DPR tag and windowHandle DPR can disagree
 // with it). The returned frame carries that scale, so `scene point * frame.devicePixelRatio()`
@@ -525,40 +462,6 @@ inline QImage cropScene(const QImage &frame, const QRect &scene) {
     return frame.copy(QRect(qRound(scene.x() * dpr), qRound(scene.y() * dpr),
                             qRound(scene.width() * dpr), qRound(scene.height() * dpr)));
 }
-
-// Records every tile the QML asks for (ids look like "dark/11/1817/1568") and answers at once with a
-// colour that tells the tiles apart. Requests arrive on Qt's image-reader thread.
-class RecordingMapTiles : public QQuickAsyncImageProvider {
-public:
-    static QColor colorOf(int x, int y) { return QColor((x * 7) % 256, (y * 13) % 256, 128); }
-
-    QStringList requests() const {
-        QMutexLocker lock(&m_mutex);
-        return m_requested;
-    }
-    void clear() {
-        QMutexLocker lock(&m_mutex);
-        m_requested.clear();
-    }
-
-    QQuickImageResponse *requestImageResponse(const QString &id, const QSize &) override {
-        {
-            QMutexLocker lock(&m_mutex);
-            m_requested.append(id);
-        }
-        auto *response = new chitra::MapTileResponse(nullptr, id);
-        QImage image(16, 16, QImage::Format_RGB32);
-        image.fill(colorOf(id.section('/', 2, 2).toInt(), id.section('/', 3, 3).toInt()));
-        // Delivered on the response's own thread, and dropped if a cancel deletes it first.
-        QMetaObject::invokeMethod(response, [response, image] { response->finishWithImage(image); },
-                                  Qt::QueuedConnection);
-        return response;
-    }
-
-private:
-    mutable QMutex m_mutex;
-    QStringList m_requested;
-};
 
 // Controls a pointer can operate (buttons, MouseAreas and TapHandlers taking left or right
 // clicks) whose screen-reader name is missing: the nearest item carrying an Accessible role,
@@ -637,112 +540,14 @@ struct UiHarness {
     bool openerWorks = true;
     std::function<void()> whileOpening; // runs inside the opener, before it answers
 
-    ~UiHarness() {
-        if (backend) {
-            backend->detachImageProvider();
-            backend->detachMapTileProvider();
-        }
-        if (translator)
-            QCoreApplication::removeTranslator(translator.get());
-        QLocale::setDefault(oldLocale);
-        QGuiApplication::setLayoutDirection(oldDirection);
-    }
+    ~UiHarness();
 
     bool init(const QString &prefix,
               const QString &language = QStringLiteral("en"),
               bool light = false,
               const std::function<bool(const QString &dataDir, const QString &rootDir)> &seedDb = {},
               const QString &syncExecutable = QString(),
-              bool autoStartICloud = false) {
-        artifactPrefix = prefix;
-        if (!dir.isValid())
-            return false;
-        if (!QDir(dir.path()).mkpath("theme") || !QDir(dir.path()).mkpath("data"))
-            return false;
-        if (!writeFile(dir.filePath("language"), language.toUtf8()))
-            return false;
-        if (light) {
-            if (!writeFile(dir.filePath("theme/colors.toml"),
-                           "mode = \"light\"\nbackground = \"#eff1f5\"\nforeground = \"#4c4f69\"\naccent = \"#1e66f5\"\n"))
-                return false;
-        }
-        if (seedDb && !seedDb(dir.filePath("data"), dir.path()))
-            return false;
-
-        translator = std::make_unique<Translator>(dir.filePath("language"));
-        QCoreApplication::installTranslator(translator.get());
-        QString hyprctl;
-        if (hyprlandTouchpadScrollFactor > 0) {
-            hyprctl = dir.filePath("hyprctl");
-            if (!writeFile(hyprctl, "#!/bin/sh\necho '{\"option\": \"input:touchpad:scroll_factor\", \"float\": "
-                                        + QByteArray::number(hyprlandTouchpadScrollFactor, 'f', 6)
-                                        + ", \"set\": true }'\n")
-                || !QFile::setPermissions(hyprctl, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner))
-                return false;
-        }
-        theme = std::make_unique<Theme>(dir.path(), nullptr, hyprctl);
-        if (!hyprctl.isEmpty()
-            && !QTest::qWaitFor([&] { return theme->touchpadScrollFactor() == hyprlandTouchpadScrollFactor; }, 5000))
-            return false;
-
-        chitra::Backend::Options options;
-        options.dataDir = dir.filePath("data");
-        options.cacheDir = dir.filePath("cache");
-        options.sessionDir = dir.filePath("session");
-        options.syncExecutable = syncExecutable;
-        options.autoStartICloud = autoStartICloud;
-        options.configPath = dir.filePath("config/chitra/config.toml");
-        if (!icloudWrites)
-            configText += "\n[icloud]\nwrites = false\n";
-        if (!configText.isEmpty()) {
-            QDir().mkpath(QFileInfo(options.configPath).absolutePath());
-            QFile config(options.configPath);
-            if (!config.open(QIODevice::WriteOnly) || config.write(configText) < 0)
-                return false;
-        }
-        options.sampleLibrary = chitra::demo::findSampleLibrary(QCoreApplication::applicationDirPath());
-        options.handoutDir = dir.filePath("handout");
-        if (!QDir().mkpath(options.handoutDir))
-            return false;
-        options.program = SearchWorker::program(options.dataDir);
-        options.demo = demo;
-        options.openSignIn = openSignIn;
-        options.autoIndex = autoIndex;
-        options.powerSupplies = dir.filePath("power");
-        options.openUrl = [this](const QUrl &url) {
-            openedUrls << url;
-            if (whileOpening)
-                whileOpening();
-            return openerWorks;
-        };
-        backend = std::make_unique<chitra::Backend>(options, &picker);
-        modelTester = std::make_unique<QAbstractItemModelTester>(
-            backend->rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
-
-        QObject::connect(&engine, &QQmlEngine::warnings, &engine, [&](const QList<QQmlError> &errors) {
-            for (const auto &error : errors)
-                warnings << error.toString();
-        });
-        engine.addImageProvider("chitra", backend->createImageProvider());
-        engine.addImageProvider("maptile", backend->createMapTileProvider());
-        engine.addImageProvider("face", backend->createFaceImageProvider());
-        engine.rootContext()->setContextProperty("backend", backend.get());
-        engine.rootContext()->setContextProperty("translator", translator.get());
-        engine.rootContext()->setContextProperty("theme", theme.get());
-        engine.load(QUrl("qrc:/Main.qml"));
-        if (engine.rootObjects().isEmpty())
-            return false;
-        window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
-        if (!window)
-            return false;
-        if (!QTest::qWaitForWindowExposed(window))
-            return false;
-        window->requestActivate();
-        (void)QTest::qWaitForWindowActive(window, 3000);
-        root = window->contentItem();
-        initialized = (root != nullptr);
-        return initialized;
-    }
+              bool autoStartICloud = false);
 
     bool snapshot(const QString &name) const {
         const QString output = qEnvironmentVariable("CHITRA_QA_ARTIFACTS");
@@ -1266,67 +1071,6 @@ inline QList<QJsonObject> caughtUpCommands(chitra::Backend *backend, const QStri
         return !caughtUp.isEmpty();
     });
     return caughtUp;
-}
-
-// F0.8c fixture: 4 iCloud photos from Nov 2026 (green cached thumbnails) and 4 from
-// Jun 2015 (blue cached thumbnails), with a tiny thumbnail cap in settings.ini. The cap
-// is applied here, before the window exists, so 2015's thumbnails are already gone
-// when tiles first ask for them; the newest year stays whatever the cap.
-inline bool seedCappedICloud(const QString &dataDir, const QString &rootDir) {
-    const QString dbPath = QDir(dataDir).filePath("catalog.db");
-    const QString cacheDir = QDir(rootDir).filePath("cache");
-    QStringList oldThumbs;
-    {
-        chitra::CatalogDb db(dbPath);
-        if (!db.open())
-            return false;
-        chitra::SourceInfo icloud;
-        icloud.sourceId = "icloud";
-        icloud.kind = "icloud";
-        icloud.label = "iCloud Photos";
-        if (!db.upsertSource(icloud))
-            return false;
-        chitra::CacheManager cache(&db, cacheDir);
-        QVector<chitra::LightAsset> assets;
-        for (const auto &[prefix, day, color] : {std::tuple{QString("new"), QDate(2026, 11, 15), QColor("#208050")},
-                                                 std::tuple{QString("old"), QDate(2015, 6, 15), QColor("#2050d0")}}) {
-            QImage img(96, 72, QImage::Format_RGB32);
-            img.fill(color);
-            QByteArray png;
-            QBuffer buffer(&png);
-            if (!buffer.open(QIODevice::WriteOnly) || !img.save(&buffer, "PNG"))
-                return false;
-            for (int i = 0; i < 4; ++i) {
-                chitra::LightAsset a;
-                a.sourceId = "icloud";
-                a.assetId = QString("%1-%2").arg(prefix).arg(i);
-                a.filename = a.assetId + ".HEIC";
-                a.thumbChecksum = "t-" + a.assetId;
-                a.localDay = day.year() * 10000 + day.month() * 100 + day.day();
-                a.captureEpochMs = QDateTime(day, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
-                a.width = 96;
-                a.height = 72;
-                assets.push_back(a);
-                const QString path = cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", png);
-                if (path.isEmpty())
-                    return false;
-                if (prefix == "old")
-                    oldThumbs << path;
-            }
-        }
-        if (!fixtures::seedAssets(db, "icloud", assets))
-            return false;
-    }
-    QSettings settings(QDir(dataDir).filePath("settings.ini"), QSettings::IniFormat);
-    settings.setValue("cache/limit_gb", "0.00000001"); // ~10 bytes: only the newest year's thumbnails stay
-    settings.sync();
-    const auto result = chitra::ThumbnailCap::enforce(dbPath, cacheDir, 1);
-    if (result.evicted != 4)
-        return false;
-    for (const QString &path : oldThumbs)
-        if (QFileInfo::exists(path))
-            return false;
-    return true;
 }
 
 inline bool isGreenPixel(const QColor &c) { return c.green() > 100 && c.red() < 80 && c.blue() < 110; }

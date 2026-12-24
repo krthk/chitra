@@ -352,6 +352,9 @@ each, holding one test class per domain. A new test goes in the class for what i
 Add the test as a private slot of that class, with its `name_data()` beside it. Helpers,
 harnesses and fake services that classes share are in `tests/chitra_test_support.h` and
 `tests/ui_test_support.h`, as is the base class that gives every class the same setup.
+Both headers are compiled into every class, so keep includes of the app's headers there few:
+include a type in the `.cpp` that uses it, and define a shared helper that needs it in the
+matching `*_test_support.cpp`.
 
 ```bash
 export QT_QPA_PLATFORM=offscreen

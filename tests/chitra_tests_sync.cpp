@@ -1,5 +1,9 @@
 // Core tests: sync. Run with `chitra_tests SyncTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "albumproposal.h"
+#include "syncbridge.h"
+#include "thumbimageprovider.h"
+#include "uploadcontroller.h"
 
 class SyncTests : public ChitraTestBase {
     Q_OBJECT

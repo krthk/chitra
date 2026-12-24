@@ -1,5 +1,67 @@
 // Click-through UI tests: grid. Run with `chitra_ui_tests GridUiTests [testFunction...]`.
 #include "ui_test_support.h"
+#include "thumbnailcap.h"
+
+// F0.8c fixture: 4 iCloud photos from Nov 2026 (green cached thumbnails) and 4 from
+// Jun 2015 (blue cached thumbnails), with a tiny thumbnail cap in settings.ini. The cap
+// is applied here, before the window exists, so 2015's thumbnails are already gone
+// when tiles first ask for them; the newest year stays whatever the cap.
+static bool seedCappedICloud(const QString &dataDir, const QString &rootDir) {
+    const QString dbPath = QDir(dataDir).filePath("catalog.db");
+    const QString cacheDir = QDir(rootDir).filePath("cache");
+    QStringList oldThumbs;
+    {
+        chitra::CatalogDb db(dbPath);
+        if (!db.open())
+            return false;
+        chitra::SourceInfo icloud;
+        icloud.sourceId = "icloud";
+        icloud.kind = "icloud";
+        icloud.label = "iCloud Photos";
+        if (!db.upsertSource(icloud))
+            return false;
+        chitra::CacheManager cache(&db, cacheDir);
+        QVector<chitra::LightAsset> assets;
+        for (const auto &[prefix, day, color] : {std::tuple{QString("new"), QDate(2026, 11, 15), QColor("#208050")},
+                                                 std::tuple{QString("old"), QDate(2015, 6, 15), QColor("#2050d0")}}) {
+            QImage img(96, 72, QImage::Format_RGB32);
+            img.fill(color);
+            QByteArray png;
+            QBuffer buffer(&png);
+            if (!buffer.open(QIODevice::WriteOnly) || !img.save(&buffer, "PNG"))
+                return false;
+            for (int i = 0; i < 4; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QString("%1-%2").arg(prefix).arg(i);
+                a.filename = a.assetId + ".HEIC";
+                a.thumbChecksum = "t-" + a.assetId;
+                a.localDay = day.year() * 10000 + day.month() * 100 + day.day();
+                a.captureEpochMs = QDateTime(day, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
+                a.width = 96;
+                a.height = 72;
+                assets.push_back(a);
+                const QString path = cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", png);
+                if (path.isEmpty())
+                    return false;
+                if (prefix == "old")
+                    oldThumbs << path;
+            }
+        }
+        if (!fixtures::seedAssets(db, "icloud", assets))
+            return false;
+    }
+    QSettings settings(QDir(dataDir).filePath("settings.ini"), QSettings::IniFormat);
+    settings.setValue("cache/limit_gb", "0.00000001"); // ~10 bytes: only the newest year's thumbnails stay
+    settings.sync();
+    const auto result = chitra::ThumbnailCap::enforce(dbPath, cacheDir, 1);
+    if (result.evicted != 4)
+        return false;
+    for (const QString &path : oldThumbs)
+        if (QFileInfo::exists(path))
+            return false;
+    return true;
+}
 
 class GridUiTests : public UiTestBase {
     Q_OBJECT

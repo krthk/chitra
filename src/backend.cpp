@@ -30,6 +30,8 @@
 #include <cmath>
 #include <limits>
 
+#include "albumproposal.h"
+#include "autoindex.h"
 #include "buildinfo.h"
 #include "cachepass.h"
 #include "cli.h"
@@ -37,14 +39,27 @@
 #include "datequery.h"
 #include "demo.h"
 #include "dragout.h"
+#include "filepicker.h"
 #include "gridlayout.h"
+#include "idleinhibitor.h"
+#include "indexjob.h"
+#include "infopanel.h"
+#include "mapcontroller.h"
+#include "maptileprovider.h"
 #include "memorytuning.h"
+#include "peoplecontroller.h"
+#include "portalrequest.h"
+#include "previewpreparation.h"
+#include "searchcontroller.h"
+#include "syncbridge.h"
+#include "thumbimageprovider.h"
 #include "thumbnailcap.h"
 #include "handout.h"
 #include "portalfilepicker.h"
 #include "regiondecoder.h"
 #include "settingsstore.h"
 #include "singleinstance.h"
+#include "uploadcontroller.h"
 
 namespace chitra {
 
@@ -136,7 +151,8 @@ Backend::Backend(const Options &opts, FilePicker *filePicker, QObject *parent)
       m_opts(opts),
       m_db(QDir(opts.dataDir).filePath(QStringLiteral("catalog.db"))),
       m_cache(&m_db, opts.cacheDir),
-      m_filePicker(filePicker ? filePicker : new PortalFilePicker(this)) {
+      m_filePicker(filePicker ? filePicker : new PortalFilePicker(this)),
+      m_thumbBudgetBytes(ThumbImageProvider::kDefaultThumbBudgetBytes) {
     m_recentSinceMs = recentlyAddedSinceMs(m_opts.today ? m_opts.today() : QDate::currentDate());
     QAccessible::installActivationObserver(this);
     initialize(opts.autoStartICloud);
@@ -733,6 +749,31 @@ void Backend::detachMapTileProvider() {
         m_mapController->setTileProvider(nullptr);
     m_mapTileProvider = nullptr;
 }
+
+FaceImageProvider *Backend::createFaceImageProvider() const {
+    return new FaceImageProvider(m_opts.cacheDir);
+}
+
+qint64 Backend::decodedImageCacheBytes() const {
+    return m_imageProvider ? m_imageProvider->memoryCacheBytes() : 0;
+}
+
+QObject *Backend::mapControllerObject() { return m_mapController.get(); }
+QObject *Backend::infoObject() { return m_info.get(); }
+QObject *Backend::uploadsObject() { return m_uploads.get(); }
+QObject *Backend::albumProposalObject() { return m_albumProposal.get(); }
+
+SyncCapabilities Backend::syncCapabilities() const {
+    return m_icloudSource ? m_icloudSource->capabilities() : SyncCapabilities{};
+}
+
+bool Backend::canFavorite() const { return syncCapabilities().favorite; }
+bool Backend::canHide() const { return syncCapabilities().hide; }
+bool Backend::canDelete() const { return syncCapabilities().remove; }
+bool Backend::canUpload() const { return syncCapabilities().upload; }
+bool Backend::canAlbums() const { return syncCapabilities().albums; }
+
+bool Backend::idleInhibited() const { return m_idleInhibitor && m_idleInhibitor->active(); }
 
 void Backend::setThumbnailViewport(int tiles, int tilePixels) {
     if (tiles <= 0 || tilePixels <= 0)
