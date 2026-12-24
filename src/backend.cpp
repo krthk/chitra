@@ -4393,7 +4393,8 @@ void Backend::exportViewerAsset() {
 
 void Backend::exportCurrentOrSelected() {
     QVector<LightAsset> targets;
-    if (m_viewerOpen && !m_mapViewerAssets.isEmpty()) {
+    if (m_viewerOpen) {
+        // The photo on screen, whatever is still selected in the grid behind it.
         if (auto a = currentViewerLightAsset())
             targets.push_back(*a);
     } else if (selectedCount() > 0) {
@@ -4401,10 +4402,8 @@ void Backend::exportCurrentOrSelected() {
         targets.reserve(indices.size());
         for (int idx : indices)
             targets.push_back(m_rowModel.assetDetail(idx));
-    } else {
-        const int idx = m_viewerOpen ? m_viewerIndex : m_focusedIndex;
-        if (m_rowModel.isLoaded(idx))
-            targets.push_back(m_rowModel.assetDetail(idx));
+    } else if (m_rowModel.isLoaded(m_focusedIndex)) {
+        targets.push_back(m_rowModel.assetDetail(m_focusedIndex));
     }
 
     if (targets.isEmpty() || dropUploadPlaceholders(targets))
