@@ -81,12 +81,26 @@ public:
 private:
     bool ensureOpen(QString *error);
     bool cancelled(int generation) const { return generation < m_minGeneration.load(); }
-    CatalogCounts readCounts(const CatalogFilter &filter, int total, qint64 newCutoffMs, qint64 recentSinceMs) const;
+    CatalogCounts readCounts(const CatalogFilter &filter, int total, qint64 newCutoffMs, qint64 recentSinceMs);
     void post(Message &&msg);
     void deliver();
 
+    // Cached sidebar counts for the last observed PRAGMA data_version on m_db (used only on m_pool).
+    // Skipping the 10-query count pass when nothing wrote to catalog.db avoids ~24-50 ms on view/album/search loads.
+    struct CountsCache {
+        bool valid = false;
+        qint64 dataVersion = 0;
+        Library library = Library::Both;
+        QString sideSourceId;
+        qint64 newCutoffMs = 0;
+        qint64 recentSinceMs = 0;
+        bool hasDeletedExpiry = false;
+        CatalogCounts counts;
+    };
+
     QString m_dbPath;
     std::unique_ptr<CatalogDb> m_db; // used only on the pool thread
+    CountsCache m_countsCache;       // used only on the pool thread
     QThreadPool m_pool;
     std::unique_ptr<CatalogDb> m_albumDb; // used only on the album pool thread
     QThreadPool m_albumPool;

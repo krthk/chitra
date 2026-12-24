@@ -561,4 +561,11 @@ page each, and today's seven sections.
 Every delete asks first, whether it is one photo in the viewer or a selection of any size.
 Not chosen: deleting up to 20 selected photos at once without asking.
 
+**Q53. How should the display cache keep full-size photos at 4K (#545)?** ✅ **Decided
+(2026-12-24):** Option 2: raise the viewer display cache budget to 96 MiB (48 MiB per-image
+limit) so full-size 4K photos — both 16:9 (`3840×2160`, 31.6 MiB) and 4:3 (`3840×2880`,
+42.2 MiB) — are kept in the display cache while the viewer is open. Because the display cache
+is populated only while the viewer is open and cleared on close, steady-state grid RSS remains
+within its 168 MB budget.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

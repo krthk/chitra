@@ -184,16 +184,21 @@ void SearchController::start(const QString &text, const QVector<SearchChip> &chi
     const int generation = m_generation;
     m_plain.removeIf([&](const QString &words) { return !text.contains(words); });
     setRunning(true);
-    m_pool.start([this, generation, text, chips, plain = m_plain, paths = m_paths] {
+    // Read on the GUI thread, after superseded(): what that ended no longer counts as running.
+    const std::optional<QVector<NamedPerson>> named = m_named ? m_named() : std::nullopt;
+    m_pool.start([this, generation, text, chips, plain = m_plain, paths = m_paths, named] {
         QStringList names;
         QString error;
-        query::Catalog catalog(paths.dataDir, paths.cacheDir);
-        if (catalog.open(&error)) {
+        if (named) {
+            for (const NamedPerson &person : *named) {
+                if (!person.pet) // nobody finds pets by their face: the name is a word like any other
+                    names << person.name;
+            }
+        } else if (query::Catalog catalog(paths.dataDir, paths.cacheDir); catalog.open(&error)) {
             const QJsonArray people = catalog.people(false, &error).value(QStringLiteral("people")).toArray();
             for (const QJsonValue &person : people) {
-                if (person[QStringLiteral("pet")].toBool())
-                    continue; // nobody finds pets by their face: the name is a word like any other
-                names << person[QStringLiteral("name")].toString();
+                if (!person[QStringLiteral("pet")].toBool())
+                    names << person[QStringLiteral("name")].toString();
             }
         }
         const SearchQuery query = parseSearch(text, chips, names, QLocale(), QDate::currentDate().year(), plain);

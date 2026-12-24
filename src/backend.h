@@ -741,6 +741,7 @@ private:
     void showPeople();
     void parkGrid();
     ReloadKind missedByGrid() const; // what the photos on screen would still have read
+    bool catalogSettled() const;     // the photos, counts and names in memory are the catalog's
     void showSnapshot(SnapshotPtr snapshot, const CatalogCounts &counts, ReloadKind missed);
     void applySearchFilter(CatalogFilter *filter, const SearchResultPtr &search) const;
     bool restoreParkedGrid();
@@ -922,6 +923,7 @@ private:
     bool m_hasSharedLibrary = false;
     void saveLibrary(Library library);
     CatalogCounts m_counts; // as last read, for ParkedGrid
+    bool m_countsLoaded = false;
     int m_allCount = 0;
     int m_wholeLibraryCount = 0;
     int m_favoritesCount = 0;

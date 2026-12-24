@@ -60,14 +60,27 @@ bool CatalogLoader::ensureOpen(QString *error) {
 }
 
 CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, qint64 newCutoffMs,
-                                        qint64 recentSinceMs) const {
+                                        qint64 recentSinceMs) {
+    const QString sideSourceId = filter.isAlbum() ? QString() : filter.sourceId;
+    const qint64 version = m_db->dataVersion();
+    if (m_countsCache.valid && version > 0 && version == m_countsCache.dataVersion
+        && filter.library == m_countsCache.library
+        && sideSourceId == m_countsCache.sideSourceId
+        && newCutoffMs == m_countsCache.newCutoffMs
+        && recentSinceMs == m_countsCache.recentSinceMs
+        && (!filter.deletedOnly || m_countsCache.hasDeletedExpiry)) {
+        CatalogCounts cached = m_countsCache.counts;
+        if (!filter.deletedOnly)
+            cached.deletedExpiry.clear();
+        return cached;
+    }
+
     CatalogCounts c;
     c.hasSharedLibrary = filter.library != Library::Both || m_db->hasSharedLibrary();
     // An album's counts are the library's; a source's are its own.
     CatalogFilter side;
     side.library = filter.library;
-    if (!filter.isAlbum())
-        side.sourceId = filter.sourceId;
+    side.sourceId = sideSourceId;
     // The view's own total stands in for the count it is; the others are read.
     const bool narrowed = filter.isAlbum() || filter.mediaKinds != 0 || filter.addedSinceMs > 0 || filter.editedOnly
         || filter.heldDeletionsOnly || filter.deletedOnly || filter.hits || filter.firstDay > 0 || filter.lastDay > 0;
@@ -104,6 +117,10 @@ CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, 
             source.sourceId = s.sourceId;
             s.itemCount = m_db->countAssetsForFilter(source);
         }
+    }
+    if (version > 0) {
+        m_countsCache = {true, version, filter.library, sideSourceId, newCutoffMs, recentSinceMs,
+                         filter.deletedOnly, c};
     }
     return c;
 }

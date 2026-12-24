@@ -302,5 +302,9 @@ QVector<DayRun> dayRuns(const QVector<DayGroup> &oldDays, const QVector<DayGroup
 // base plus newly inserted photos (any order), as a new snapshot that shares base's text. Days
 // that received photos are added to touched.
 SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet<int> *touched);
+// Photos of `source` taken on days in [firstDay, lastDay] (0: open-ended; when lastDay > 0,
+// undated photos with localDay <= 0 are excluded, matching CatalogDb::viewFilterSql).
+// Shares source's GridText arenas without copying strings. Requires source.daysMonotonic().
+SnapshotPtr sliceDays(const CatalogSnapshot &source, int firstDay, int lastDay);
 
 } // namespace chitra

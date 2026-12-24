@@ -1349,6 +1349,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
 }
 
 void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
+    m_countsLoaded = true;
     m_counts = counts;
     const bool countsChanged = (counts.all != m_allCount) || (counts.wholeLibrary != m_wholeLibraryCount)
         || (counts.favorites != m_favoritesCount)
@@ -2438,6 +2439,7 @@ SearchController *Backend::search() {
     if (!m_search) {
         m_search = std::make_unique<SearchController>(IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo}, this);
         m_search->setLibrary(m_library);
+        m_search->setNamedSource([this] { return catalogSettled() ? std::optional(m_namedPeople) : std::nullopt; });
         connect(m_search.get(), &SearchController::superseded, this, [this] {
             if (m_people)
                 m_people->cancelOpening(); // the last thing asked for counts
@@ -2562,6 +2564,8 @@ void Backend::showSearch(SearchResultPtr result) {
     CatalogFilter filter;
     filter.library = m_library;
     applySearchFilter(&filter, result);
+    // Whether the photos in memory are the catalog's, the grid's and those parked for it.
+    const bool settled = catalogSettled() && m_parked.missed == ReloadKind::None;
     // The grid on screen stays as it is, and so does everything about the view, until these
     // photos arrive. A read for it is stopped: remember that it still needs one.
     if (m_loadInFlight || m_pendingReload != ReloadKind::None)
@@ -2571,6 +2575,46 @@ void Backend::showSearch(SearchResultPtr result) {
     m_pendingReload = ReloadKind::None;
     m_loadInFlight = true;
     m_pendingSearch = std::move(result);
+
+    // Date-only search over an already-loaded whole-library snapshot: slice its sorted days in
+    // RAM (sub-ms, zero SQLite queries, shared GridText arenas) while keeping the exact async
+    // delivery contract so callers that cancel during SearchController::found still supersede it.
+    // Only while that snapshot is settled: otherwise the catalog has what it lacks, and is read.
+    if (settled && !filter.hits && (filter.firstDay > 0 || filter.lastDay > 0)) {
+        CatalogFilter whole;
+        whole.library = m_library;
+        SnapshotPtr base;
+        if (m_activeView == QLatin1String("all") && currentFilter() == whole
+            && m_snapshotComplete && m_rowModel.snapshot() && m_rowModel.snapshot()->fullyLoaded()) {
+            base = m_rowModel.snapshot();
+        } else if (m_parked.snapshot && m_parked.snapshot->fullyLoaded() && m_parked.filter == whole) {
+            base = m_parked.snapshot;
+        }
+        if (base && base->daysMonotonic()) {
+            SnapshotPtr sliced = sliceDays(*base, filter.firstDay, filter.lastDay);
+            CatalogCounts counts = m_counts;
+            const int generation = m_loadGeneration;
+            QMetaObject::invokeMethod(this, [this, generation, sliced = std::move(sliced), counts = std::move(counts)]() mutable {
+                if (generation != m_loadGeneration)
+                    return;
+                CatalogLoader::Message first;
+                first.kind = CatalogLoader::Message::Kind::FirstPart;
+                first.generation = generation;
+                first.snapshot = std::move(sliced);
+                first.counts = std::move(counts);
+                onLoaderMessage(std::move(first));
+                if (generation != m_loadGeneration)
+                    return;
+                CatalogLoader::Message done;
+                done.kind = CatalogLoader::Message::Kind::LoadDone;
+                done.generation = generation;
+                done.consistent = true;
+                onLoaderMessage(std::move(done));
+            }, Qt::QueuedConnection);
+            return;
+        }
+    }
+
     m_loader->startFullLoad(m_loadGeneration, filter, m_rowModel.newCutoffEpochMs(), m_recentSinceMs);
 }
 
@@ -2604,6 +2648,14 @@ void Backend::parkGrid() {
     m_parked.filter = filter;
     m_parked.counts = m_counts;
     m_parked.missed = std::max(m_parked.missed, m_pendingReload);
+}
+
+// Nothing the app was told of is still to be read into the grid and its counts: no batch from
+// sync waits for its reload or for the pass that follows a sync (rows that changed keep their
+// rowid, and only that pass reads them), and no read runs or is due.
+bool Backend::catalogSettled() const {
+    return m_countsLoaded && !m_loadInFlight && m_pendingReload == ReloadKind::None && !m_batchSinceIdle
+        && !m_reloadCoalesceTimer.isActive();
 }
 
 Backend::ReloadKind Backend::missedByGrid() const {
