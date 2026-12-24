@@ -6,6 +6,7 @@
 
 #include <QByteArray>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QStringList>
 
 #include <functional>
@@ -38,10 +39,17 @@ Downloads downloadFiles(const QVector<chitra::query::CachedFile> &wanted, chitra
                         const std::function<bool(const chitra::query::CachedFile &, const QString &error)> &ended,
                         int stopFd = -1);
 
+// Asks the running app for iCloud's own download link to the photo's original: "url", "size"
+// and, when known, "expires" (Unix seconds), or "error" with the reason. The link is a key to
+// the file for whoever has it, for some minutes: never log it. *answered is false when the app
+// isn't there or kept silent, which takes a minute to find out and is no use asking again.
+QJsonObject requestLink(const chitra::query::CachedFile &file, bool *answered);
+
 // The sizes `export` and the MCP server's `get` are asked for by name: thumb, preview, medium, original.
 QString sizeName(chitra::CacheTier tier);
 std::optional<chitra::CacheTier> sizeTier(const QString &name);
-// The name `export` gives the file: the capture time, then the photo's own name.
+// The name `export` gives the file: the capture time, then the photo's own name, with the
+// cached file's extension if there is one.
 QString exportName(const chitra::query::CachedFile &file);
 constexpr int kDefaultTimeoutSec = 300; // of a download
 

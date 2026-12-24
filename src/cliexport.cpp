@@ -180,10 +180,12 @@ std::optional<CacheTier> sizeTier(const QString &name) {
 // extension is the cached file's, as a HEIC's medium size is a JPEG.
 QString exportName(const CachedFile &file) {
     QString name = chitra::sanitizeExportFilename(file.filename, file.id);
-    const QString suffix = QFileInfo(file.path).suffix();
-    if (QFileInfo(name).suffix().compare(suffix, Qt::CaseInsensitive) != 0)
-        name = QFileInfo(name).completeBaseName() + QLatin1Char('.') + suffix;
-    name = chitra::dragout::nameMatchingContent(name, file.path); // iCloud can serve a HEIC for that JPEG
+    if (!file.path.isEmpty()) {
+        const QString suffix = QFileInfo(file.path).suffix();
+        if (QFileInfo(name).suffix().compare(suffix, Qt::CaseInsensitive) != 0)
+            name = QFileInfo(name).completeBaseName() + QLatin1Char('.') + suffix;
+        name = chitra::dragout::nameMatchingContent(name, file.path); // iCloud can serve a HEIC for that JPEG
+    }
     const QString time = file.captureEpochMs > 0
         ? QDateTime::fromMSecsSinceEpoch(file.captureEpochMs, QTimeZone::fromSecondsAheadOfUtc(file.tzOffsetSec))
               .toString(QStringLiteral("yyyyMMdd-HHmmss"))
@@ -286,6 +288,22 @@ Downloads downloadFiles(const QVector<CachedFile> &wanted, CacheTier tier, int t
         startNext();
     loop.exec();
     return result;
+}
+
+QJsonObject requestLink(const CachedFile &file, bool *answered) {
+    *answered = false;
+    const auto failed = [](const QString &reason) { return QJsonObject{{QStringLiteral("error"), reason}}; };
+    if (!SingleInstance::isRunning())
+        return failed(QStringLiteral("Chitra isn't running"));
+    QEventLoop loop;
+    QDBusPendingCallWatcher watcher(SingleInstance::requestLink(file.source, file.id)); // has a timeout
+    QObject::connect(&watcher, &QDBusPendingCallWatcher::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+    const QDBusPendingReply<QString> reply = watcher;
+    if (reply.isError())
+        return failed(QStringLiteral("Chitra didn't answer: %1").arg(reply.error().message()));
+    *answered = true;
+    return QJsonDocument::fromJson(reply.value().toUtf8()).object();
 }
 
 bool photoIds(const QStringList &arguments, QStringList *ids) {

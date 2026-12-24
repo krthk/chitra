@@ -757,6 +757,7 @@ private:
     void failUnavailableDownloads();
     // One download for another process; `answer` gets an empty string or the reason it failed.
     using DownloadAnswer = std::function<void(const QString &error)>;
+    using LinkAnswer = std::function<void(const QString &json)>;
     struct WaitingDownload {
         QString key; // compositeKey
         CacheTier tier;
@@ -766,7 +767,8 @@ private:
     void downloadForExport(const QString &sourceId, const QString &assetId, const QString &tierName,
                            const QString &caller, const DownloadAnswer &answer);
     void answerDownloads(const QString &key, CacheTier tier, const QString &error);
-    void failWaitingDownloads();
+    void failWaitingDownloads(); // and links
+    void linkForAgent(const QString &sourceId, const QString &assetId, const LinkAnswer &answer);
     void cancelViewportThumbs(QStringList assetIds);
     QString unavailableDownloadReason(CacheTier tier) const;
     void setViewerImageError(const QString &error);
@@ -968,6 +970,7 @@ private:
     QVector<LightAsset> m_pendingExportAssets;
     QMultiHash<QString, WaitingExport> m_waitingExportFiles; // compositeKey -> originals being downloaded
     QList<WaitingDownload> m_waitingDownloads; // a few at a time per `chitra export`
+    QHash<int, LinkAnswer> m_waitingLinks;     // asset_link request id -> who asked
     QSet<QString> m_exportDests;                             // destinations of unfinished exports
     QStringList m_exportFailures;                            // results still shown as an error
     QString m_waitingClipboardKey;

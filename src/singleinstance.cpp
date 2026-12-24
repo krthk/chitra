@@ -24,6 +24,7 @@ constexpr auto kInterface = "org.freedesktop.Application";
 constexpr auto kLibraryInterface = "org.chitra.Library";
 constexpr auto kShowPrefix = "chitra:show/";
 constexpr int kForwardTimeoutMs = 3000;
+constexpr int kLinkTimeoutMs = 60000; // one lookup in iCloud, behind those already asked for
 
 QString objectPath() {
     return QLatin1Char('/') + SingleInstance::serviceName().replace(QLatin1Char('.'), QLatin1Char('/'));
@@ -49,8 +50,8 @@ private:
     SingleInstance *m_owner;
 };
 
-// What the freedesktop interface has no call for: `chitra export` waiting for a download, and
-// `chitra propose` waiting for the user.
+// What the freedesktop interface has no call for: `chitra export` waiting for a download,
+// `chitra mcp` for a link, and `chitra propose` for the user.
 class LibraryAdaptor : public QDBusAbstractAdaptor {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.chitra.Library")
@@ -73,6 +74,14 @@ public slots:
             QDBusConnection::sessionBus().send(message.createReply(error));
         });
         return {}; // not sent: the reply is the one above
+    }
+
+    QString Link(const QString &source, const QString &id, const QDBusMessage &message) {
+        message.setDelayedReply(true);
+        emit m_owner->linkRequested(source, id, [message](const QString &link) {
+            QDBusConnection::sessionBus().send(message.createReply(link));
+        });
+        return {};
     }
 
     QString ProposeAlbum(const QString &title, const QStringList &ids, const QVariantMap &platformData,
@@ -189,6 +198,15 @@ QDBusPendingCall SingleInstance::requestDownload(const QString &sourceId, const 
     msg << sourceId << assetId << tier;
     // A big video takes minutes: the caller decides how long to wait.
     return QDBusConnection::sessionBus().asyncCall(msg, std::numeric_limits<int>::max());
+}
+
+QDBusPendingCall SingleInstance::requestLink(const QString &sourceId, const QString &assetId) {
+    QDBusMessage msg = QDBusMessage::createMethodCall(serviceName(), objectPath(),
+                                                      QString::fromLatin1(kLibraryInterface),
+                                                      QStringLiteral("Link"));
+    msg.setAutoStartService(false);
+    msg << sourceId << assetId;
+    return QDBusConnection::sessionBus().asyncCall(msg, kLinkTimeoutMs);
 }
 
 QDBusPendingCall SingleInstance::requestAlbum(const QString &title, const QStringList &assetIds,

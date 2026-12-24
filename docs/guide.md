@@ -523,6 +523,9 @@ nothing unless you confirm. It can't edit, delete, hide or upload anything.
   folder on this computer. `get` sends them through the connection itself, and shows the
   agent small pictures directly (see [below](#an-agent-on-another-computer)). A file that
   isn't cached is downloaded by the running Chitra app, as with `chitra export`.
+- **For an original over 50 MiB, `get` gives the agent a download link from iCloud.** The link
+  appears in the agent's conversation. It works for about 15 minutes, for anyone who has it,
+  and opens that one file only. Chitra can't make it end sooner.
 - Hidden and deleted photos are never listed, exported or sent.
 - The server itself uploads nothing and opens no network connection. `export` and `get` can
   make the running app download files from iCloud, and `show` and `propose_album` start or
@@ -561,8 +564,11 @@ The agent needs a program that supports MCP resources.
   `preview` the first 20 pictures of a request also come back as images the agent sees at
   once.
 - A file larger than 50 MiB can't be sent, because each one travels as a single message.
-  That is most videos as originals, and some RAW photos. The agent is told the size and can
-  ask for `medium`.
+  That is most videos as originals, and some RAW photos. If Chitra is running and signed in,
+  the agent gets a link instead and downloads the file from iCloud itself, within about
+  15 minutes; after that it asks `get` again. A large video isn't downloaded to your computer
+  first. Without a link (Chitra is closed, or the photo is in a Shared Album) the agent is told
+  the size and why, and can ask for `medium`.
 - A link is read from Chitra's cache and never starts a download itself. If the file has
   left the cache since, the agent asks `get` again.
 - Chitra still opens no network connection: the bridge does, and it is yours to secure.

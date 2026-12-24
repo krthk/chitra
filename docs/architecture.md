@@ -49,7 +49,7 @@ Chitra is split across **two OS processes** communicating over two strict contra
 1. **Control plane:** newline-delimited JSON (`JSONL`) over `stdin`/`stdout` between `SyncBridge` (C++) and `chitra-sync` (Python).
 2. **Data plane:** shared **SQLite database in WAL mode** (bulk writer: `chitra-sync`; the C++ UI reads and makes short writes off the GUI thread) + atomic files in the two-tier disk cache.
 
-**Single instance (F0.5).** A third contract keeps one UI process per catalog: the first `chitra` owns a session-bus name and exports the freedesktop.org `Application` interface (`Activate`, `Open`) at the matching path (`SingleInstance`). A later launch calls `Open(uris, platform_data)` (or `Activate` without arguments), carrying `XDG_ACTIVATION_TOKEN` as `activation-token`, and exits before it builds a window or opens the catalog. The running instance raises its window with that token and emits `openRequested(uris)`: a `chitra:show/<percent-encoded source|id>` URI opens that photo in the viewer (`chitra show`, #18; a first launch with that argument does the same), and other URIs wait for the file-manager entry (#238). The same object also exports `org.chitra.Library`, with `Download(source, id, tier) -> error` for `chitra export` and `ProposeAlbum(title, ids, platform_data) -> json` for `chitra propose album` (see [Album proposals](#album-proposals)). `Download` queues a download behind everything the window waits for (`priority: "export"`) and replies when it has ended, with an empty string or the reason it failed. Any program on the bus can call these, so all of them check `CatalogDb::mayLeaveApp` themselves: a hidden, deleted (also one still held) or unknown photo is never shown, downloaded or proposed for them. The downloads of a caller that leaves the bus are forgotten; a proposal stays on screen for the user to answer. The account's own catalog (`~/.local/share/chitra` under the login's home from the password database, not `$HOME`) takes the plain name `org.chitra.Chitra`, so a file manager can later activate Chitra by name (#238). Any other data directory (a sandboxed `XDG_DATA_HOME` or `HOME`, a QA run, a bench, a test) takes `org.chitra.Chitra.i<hash of the data directory>`, so it never reaches the installed app. No session bus, or a name holder that does not answer, means the app simply starts alone.
+**Single instance (F0.5).** A third contract keeps one UI process per catalog: the first `chitra` owns a session-bus name and exports the freedesktop.org `Application` interface (`Activate`, `Open`) at the matching path (`SingleInstance`). A later launch calls `Open(uris, platform_data)` (or `Activate` without arguments), carrying `XDG_ACTIVATION_TOKEN` as `activation-token`, and exits before it builds a window or opens the catalog. The running instance raises its window with that token and emits `openRequested(uris)`: a `chitra:show/<percent-encoded source|id>` URI opens that photo in the viewer (`chitra show`, #18; a first launch with that argument does the same), and other URIs wait for the file-manager entry (#238). The same object also exports `org.chitra.Library`, with `Download(source, id, tier) -> error` for `chitra export`, `Link(source, id) -> json` for the MCP server's `get` (see [MCP server](#mcp-server-434)) and `ProposeAlbum(title, ids, platform_data) -> json` for `chitra propose album` (see [Album proposals](#album-proposals)). `Download` queues a download behind everything the window waits for (`priority: "export"`) and replies when it has ended, with an empty string or the reason it failed. Any program on the bus can call these, so all of them check `CatalogDb::mayLeaveApp` themselves: a hidden, deleted (also one still held) or unknown photo is never shown, downloaded, linked to or proposed for them. The downloads of a caller that leaves the bus are forgotten; a proposal stays on screen for the user to answer. The account's own catalog (`~/.local/share/chitra` under the login's home from the password database, not `$HOME`) takes the plain name `org.chitra.Chitra`, so a file manager can later activate Chitra by name (#238). Any other data directory (a sandboxed `XDG_DATA_HOME` or `HOME`, a QA run, a bench, a test) takes `org.chitra.Chitra.i<hash of the data directory>`, so it never reaches the installed app. No session bus, or a name holder that does not answer, means the app simply starts alone.
 
 ```mermaid
 flowchart LR
@@ -565,8 +565,28 @@ isn't cached fails at once with "call get first" instead of holding up every lat
 One read is one JSON-RPC message with no ranges, so a file over 50 MiB is refused, by `get`
 (`too_large`, with its size) and by a read. That is also the largest blob the client this
 was built against (Hermes Agent) accepts. The catalog does not record a file's size, so
-`get` learns that an original is too large only once it is in the cache. The base64 is
-written into the reply as it is sent, not held as a JSON value.
+`get` learns that a photo's original is too large only once it is in the cache; for a video it
+asks iCloud first (below). The base64 is written into the reply as it is sent, not held as a
+JSON value.
+
+**Links to files too large to send (#490).** For an original over 50 MiB, `too_large` carries
+the signed link iCloud itself issues, for the agent to download from directly: `url`, `expires`
+when known, and the `name` to save it under, or `no_link` with the reason. `get` asks the
+running app (`org.chitra.Library.Link`), which checks `mayLeaveApp` and has the sidecar look the
+link up ([`asset_link`](sync-protocol.md#links-to-originals-v15)). An uncached video asked for
+as `original` is looked up before any download, and one over the limit is never downloaded to
+this computer. Any other file gets its link once it is found too large.
+
+This is the one place an Apple URL leaves the sidecar. A remote agent has no other way to a
+large video: one message can't carry it, and Chitra opens no port to serve it from. The link is
+a key to that one file for anyone who has it, and it ends up in the agent's conversation. Its
+lifetime is iCloud's (15 minutes observed, and refused with HTTP 410 once past); Chitra can't shorten it or tie the link to whoever
+asked. So every link is looked up afresh, only when `get` is asked for that file, and is never
+logged or stored. Links are the last thing `get` fetches: one it already holds when the same
+call goes on to download other files is looked up again afterwards, because those downloads
+take minutes. An app that gives no answer is not asked for the rest. There is no `resource_link` for it, because a client would try to read that
+through the server. Files that fit in a message, the other sizes, Shared Albums, `export` and
+the command line get no links.
 
 ### Album proposals
 
@@ -951,13 +971,13 @@ parsing, validation and saving all read it. Precedence is **environment variable
 
 When launched in daemon mode (`chitra-sync serve --db <path> --cache-dir <path>`), `chitra-sync` reads one JSON object per line from `stdin` and writes one JSON event/response object per line to `stdout`. All stderr logs pass through `redact_text()`.
 
-The full contract, **Sync Protocol v14**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
+The full contract, **Sync Protocol v15**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
-- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
+- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `asset_link`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
 - **Favorite (v5) & Delete (v7).** Favorite overlays one pending heart without mutating the shared snapshot or writing SQLite; failure, auth loss, sidecar exit or timeout rolls it back. Delete asks for confirmation first, updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.
 - **Pause Sync (v3).** The UI keeps the pause (`icloud/sync_paused` in `settings.ini`): while paused it sends no `sync_start` (sign-in, focus, `R`), and pausing sends `sync_stop`, which ends the running sync at its next checkpoint. While paused with writes on and `canAlbums` off, focus and `R` send `libraries_open` (v9) instead, which only opens the libraries a failed discovery after sign-in left closed. On-demand downloads keep working, so the grid still fills in.
 - **Mass-delete guard (v10).** Deletions iCloud reports are recorded in `pending_deletions` before the sync token passes them, and decided once per sync, after every zone is read: up to max(500, 5% of the library) are applied, more are held until the user chooses Apply. `settle_deletions()` in `db.py` decides. See [Held deletions](sync-protocol.md#held-deletions-v10).
-- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `background_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `deletions_held`, `album_created`, `album_added`, `libraries_failed`, `asset_ready`, `asset_progress`, `asset_failed`, `library_cleared`, `library_removal`, `shutdown`, `error`.
+- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `background_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `deletions_held`, `album_created`, `album_added`, `libraries_failed`, `asset_ready`, `asset_progress`, `asset_failed`, `asset_link`, `library_cleared`, `library_removal`, `shutdown`, `error`.
 - Video playback adds `open_video`/`close_video` and
   `video_stream_ready`/`video_stream_failed`, gated by `hello.video_streaming`.
   The sidecar downloads the video into the cache and an ephemeral loopback range
@@ -966,6 +986,7 @@ The full contract, **Sync Protocol v14**, with every command, event, field and t
   preferred. Seeks fetch from the seek point, a finished download becomes a normal
   cache entry (`asset_ready`), a stream closed early leaves nothing, and failures
   fall back to the complete download. See the protocol for cancellation and limits.
+- `asset_link` (v15), gated by `hello.asset_links`, looks up iCloud's own link to an original for the MCP server's `get`. It is the one Apple URL that leaves the sidecar.
 - Versions only add things; each end ignores what it doesn't know.
 - **Sign-out.** One `SyncServer` instance serves one session. Sign-out closes its catalog connection first (so a sync cut off halfway can't save a position past changes it never stored), then its pyicloud session (`SessionGuard`), deletes the session files, and hands the streams to a new instance. Requests that still hang keep only the retired instance alive; their results can't reach the files, the catalog or the UI. The UI fails whatever was waiting for a download.
 - **Remove the library (v11).** `sign_out` with `remove_library` also deletes the rows, cached files, the image index (`index.db` with its `-wal`/`-shm`), pasted images and catalog backups, then compacts the database so no deleted row can be read from it. A `library-removal` file next to the catalog marks it as under way, so one cut short resumes at the next `hello`. See [Removing the library](sync-protocol.md#removing-the-library-v11).

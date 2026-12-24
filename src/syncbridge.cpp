@@ -64,6 +64,7 @@ void ICloudSource::start(bool autoResume) {
 
     m_stopping = false;
     m_videoStreaming = false;
+    m_assetLinks = false;
     m_schemaErrorReported = false;
     setCapabilities({});
     m_stdoutBuffer.clear();
@@ -199,6 +200,15 @@ void ICloudSource::cancelVideoStream() {
     ++m_videoStreamRequest;
     if (m_videoStreaming && isRunning())
         sendCommand(QStringLiteral("close_video"));
+}
+
+int ICloudSource::requestLink(const QString &assetId) {
+    if (!m_assetLinks || !isRunning())
+        return 0;
+    const int id = m_nextId;
+    sendCommand(QStringLiteral("asset_link"),
+                {{QStringLiteral("asset_id"), assetId}, {QStringLiteral("request_id"), id}});
+    return id;
 }
 
 void ICloudSource::stop() {
@@ -460,6 +470,7 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
     const QString event = obj.value(QStringLiteral("event")).toString();
     if (event == QLatin1String("hello")) {
         m_videoStreaming = obj.value(QStringLiteral("video_streaming")).toBool(false);
+        m_assetLinks = obj.value(QStringLiteral("asset_links")).toBool(false);
         return;
     }
 
@@ -613,6 +624,20 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         }
         emit videoStreamReady(obj.value(QStringLiteral("source_id")).toString(sourceId()),
                               obj.value(QStringLiteral("asset_id")).toString(), url);
+        return;
+    }
+
+    if (event == QLatin1String("asset_link")) {
+        QJsonObject link;
+        if (obj.value(QStringLiteral("url")).toString().isEmpty()) {
+            link.insert(QStringLiteral("error"), obj.value(QStringLiteral("error")).toString(QStringLiteral("no link")));
+        } else {
+            for (const QString &key : {QStringLiteral("url"), QStringLiteral("size"), QStringLiteral("expires")}) {
+                if (obj.contains(key))
+                    link.insert(key, obj.value(key));
+            }
+        }
+        emit assetLink(obj.value(QStringLiteral("request_id")).toInt(), link);
         return;
     }
 

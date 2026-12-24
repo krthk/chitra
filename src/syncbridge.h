@@ -17,7 +17,7 @@
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 14;
+inline constexpr int kSyncProtocolVersion = 15;
 
 // The iCloud writes the sidecar says the UI may offer right now (`capabilities` event).
 // Everything is off until a v2 sidecar says otherwise, and again whenever it stops.
@@ -94,6 +94,9 @@ public:
     void cancelAssetRequests(const QStringList &assetIds, CacheTier tier);
     bool requestVideoStream(const QString &assetId);
     void cancelVideoStream();
+    // Has iCloud's own download link for the original looked up (v15). Returns the request id
+    // its assetLink answer carries, or 0 when nothing was sent.
+    int requestLink(const QString &assetId);
     bool setFavorite(const QString &assetId, bool favorite);
     bool deleteAsset(const QString &assetId);
     // Uploads (v8, docs/sync-protocol.md#uploads-v8). upload() returns the request id that
@@ -143,6 +146,8 @@ signals:
     // The upload's placeholder became this iCloud photo (a new one, or the one iCloud already had).
     void uploadReplaced(qint64 uploadId, const QString &assetId);
     void videoStreamReady(const QString &sourceId, const QString &assetId, const QString &url);
+    // link: "url", "size" and, when known, "expires" (Unix seconds); or "error". Don't log or keep it.
+    void assetLink(int requestId, const QJsonObject &link);
 
 private slots:
     void onReadyReadStdout();
@@ -175,6 +180,7 @@ private:
     QTimer m_deleteTimer;
     int m_videoStreamRequest = 0;
     bool m_videoStreaming = false;
+    bool m_assetLinks = false;
     bool m_stopping = false;
     bool m_schemaErrorReported = false;
     QString m_authState = QStringLiteral("offline");

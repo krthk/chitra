@@ -802,8 +802,8 @@ CachedFile Catalog::find(const QString &id, const QVector<CacheTier> &tiers, QSt
     file.id = id;
     Statement row(m_db->handle(),
                   QStringLiteral("SELECT a.source_id, COALESCE(m.filename, ''), a.capture_epoch_ms, a.tz_offset_sec, "
-                                 "a.edited_checksum, COALESCE(m.thumb_checksum, ''), COALESCE(m.original_checksum, '') "
-                                 "FROM assets a%1 WHERE %2 LIMIT 1")
+                                 "a.edited_checksum, COALESCE(m.thumb_checksum, ''), COALESCE(m.original_checksum, ''), "
+                                 "a.media_kinds FROM assets a%1 WHERE %2 LIMIT 1")
                       .arg(kMastersJoin, kVisibleById),
                   {id});
     if (!row.next()) {
@@ -823,6 +823,7 @@ CachedFile Catalog::find(const QString &id, const QVector<CacheTier> &tiers, QSt
     asset.thumbChecksum = row.text(5);
     asset.originalChecksum = row.text(6);
     file.hasOriginal = !asset.originalChecksum.isEmpty();
+    file.isVideo = (row.integer(7) & MediaVideo) != 0;
     QString cacheError;
     for (const CacheTier tier : tiers) {
         // Without an original in iCloud, sync caches the next best version in its place, under
