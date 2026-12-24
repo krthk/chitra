@@ -101,6 +101,7 @@
 
 #include "fixture_assets.h"
 #include "search_worker.h"
+#include "indexjob.h"
 
 #include <sqlite3.h>
 
@@ -6186,6 +6187,481 @@ private slots:
         backend.search()->run("\"dogs\"");
         QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 250, kWorkerMs);
         QVERIFY(!backend.search()->isCapped());
+    }
+
+    // #467: what the sheet says it would do, from what the worker says is here.
+    void indexJobPlansWhatItWouldDo_data() {
+        QTest::addColumn<QString>("kind");
+        QTest::addColumn<bool>("index"); // there is one
+        QTest::addColumn<QJsonObject>("status");
+        QTest::addColumn<QVariantMap>("plan"); // of it, the parts that aren't 0 or false
+        const auto status = [](const char *index, qint64 model, qint64 faceModel, const char *provider, QJsonObject more = {}) {
+            more.insert("index", index);
+            more.insert("missing_bytes", QJsonObject{{"model", model}, {"face_model", faceModel}});
+            more.insert("provider", provider);
+            return more;
+        };
+        const qint64 model = 755'000'000, faceModel = 39'000'000, models = 794'000'000, runtime = 380'000'000, gpu = 2'400'000'000;
+        QTest::newRow("new") << "faces" << false << status("missing", model, faceModel, "cpu")
+                             << QVariantMap{{"setup", true}, {"download", models}, {"gpu", "no"}};
+        QTest::newRow("new, models here, GPU") << "" << false << status("missing", 0, 0, "cuda")
+                                               << QVariantMap{{"setup", true}, {"gpu", "yes"}, {"gpuDownload", gpu}};
+        QTest::newRow("another version's") << "text" << true << status("mismatch", 0, 0, "cpu")
+                                           << QVariantMap{{"setup", true}, {"gpu", "no"}};
+        QTest::newRow("stopped before the faces") << "faces" << true << status("ok", 0, faceModel, "cpu", {{"pending", 3}})
+                                                  << QVariantMap{{"setup", true}, {"download", faceModel}, {"gpu", "no"}};
+        QTest::newRow("models deleted") << "text" << true << status("ok", model, faceModel, "cpu")
+                                        << QVariantMap{{"setup", true}, {"download", models}, {"gpu", "no"}};
+        QTest::newRow("no software, no index") << "faces" << false << QJsonObject{{"exit", 2}}
+                                               << QVariantMap{{"setup", true}, {"download", models + runtime}, {"atMost", true}, {"gpu", "unknown"}, {"gpuDownload", gpu}};
+        QTest::newRow("no software any more") << "faces" << true << QJsonObject{{"exit", 2}}
+                                              << QVariantMap{{"setup", true}, {"download", models + runtime}, {"atMost", true}, {"gpu", "unknown"}, {"gpuDownload", gpu}};
+        QTest::newRow("it failed") << "faces" << true << QJsonObject{{"code", "internal"}, {"exit", 70}} << QVariantMap{{"problem", "failed"}};
+        const QJsonObject left{{"text", QJsonObject{{"waiting", 700}, {"needs_larger", 700}, {"thumbnail_only", 20}}},
+                               {"faces", QJsonObject{{"waiting", 9000}, {"needs_larger", 9000}}}};
+        QTest::newRow("faces") << "faces" << true << status("ok", 0, 0, "cuda", left)
+                               << QVariantMap{{"gpu", "yes"}, {"gpuDownload", gpu}, {"fetch", 5000}, {"fetchBytes", 500'000'000}, {"left", 4000}};
+        QTest::newRow("text") << "text" << true << status("ok", 0, 0, "cpu", left)
+                              << QVariantMap{{"gpu", "no"}, {"fetch", 500}, {"left", 220}};
+        QTest::newRow("here already") << "faces" << true
+                                      << status("ok", 0, 0, "cpu", {{"faces", QJsonObject{{"waiting", 12}, {"needs_larger", 10}}}})
+                                      << QVariantMap{{"gpu", "no"}, {"local", true}, {"fetch", 10}, {"fetchBytes", 1'000'000}};
+        QTest::newRow("new photos") << "text" << true << status("ok", 0, 0, "cpu", {{"pending", 3}})
+                                    << QVariantMap{{"gpu", "no"}, {"local", true}};
+        QTest::newRow("nothing") << "faces" << true << status("ok", 0, 0, "cpu") << QVariantMap{{"gpu", "no"}};
+    }
+
+    void indexJobPlansWhatItWouldDo() {
+        QFETCH(QString, kind);
+        QFETCH(bool, index);
+        QFETCH(QJsonObject, status);
+        QFETCH(QVariantMap, plan);
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        if (!index)
+            worker.removeIndex();
+        worker.status(status);
+        chitra::IndexJob job({dir.path(), dir.path(), false}, SearchWorker::program(dir.path()), [] { return true; });
+        job.check(kind);
+        QVERIFY(!job.plan().value("ready").toBool());
+        QVERIFY(!job.start()); // it isn't known yet what that would do
+        QTRY_VERIFY_WITH_TIMEOUT(job.plan().value("ready").toBool(), kWorkerMs);
+        QVariantMap got = job.plan();
+        QVERIFY(got.take("ready").toBool());
+        for (auto it = got.begin(); it != got.end();)
+            it = it->toString() == "0" || it->toString() == "false" || it->toString().isEmpty() ? got.erase(it) : std::next(it);
+        QCOMPARE(QJsonObject::fromVariantMap(got), QJsonObject::fromVariantMap(plan));
+        // Asked offline, so that asking downloads nothing, and that is all that ran.
+        QCOMPARE(worker.asked().size(), 1);
+        QVERIFY2(worker.asked().first().startsWith("status --json"), qPrintable(worker.asked().first()));
+        QVERIFY(!job.isRunning());
+        if (plan.contains("problem") || plan.size() == 1)
+            QVERIFY(!job.start());
+    }
+
+    // #467: finding out what it would do must not download anything itself: uv is told to stay
+    // offline. Without uv there is nothing to start.
+    void indexJobAsksWithoutDownloading() {
+        QTemporaryDir dir;
+        const QByteArray oldPath = qgetenv("PATH");
+        const auto restore = qScopeGuard([&] { qputenv("PATH", oldPath); });
+        qputenv("PATH", dir.path().toUtf8());
+        chitra::IndexJob job({dir.path(), dir.path(), false}, {"/bin/false"}, [] { return true; });
+        job.check("faces");
+        QTRY_COMPARE_WITH_TIMEOUT(job.plan().value("problem").toString(), QString("no-uv"), kWorkerMs);
+        QVERIFY(!job.start());
+
+        QFile uv(dir.filePath("uv"));
+        QVERIFY(uv.open(QIODevice::WriteOnly));
+        uv.write("#!/bin/sh\necho \"$@\" >> \"" + dir.filePath("asked").toUtf8() + "\"\nexit 2\n");
+        uv.close();
+        QVERIFY(uv.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        job.check("faces");
+        QTRY_COMPARE_WITH_TIMEOUT(job.plan().value("gpu").toString(), QString("unknown"), kWorkerMs);
+        QFile asked(dir.filePath("asked"));
+        QVERIFY(asked.open(QIODevice::ReadOnly));
+        const QByteArray lines = asked.readAll();
+        QVERIFY2(lines.startsWith("run --offline --script ") && lines.count('\n') == 1, lines.constData());
+    }
+
+    // #467: the sheet says that the log says why. Only a program installed without the script lacks it,
+    // so a copy of this one runs this test.
+    void indexJobLogsAMissingScript() {
+        if (QFile::exists("/usr/share/chitra/index/chitra_index.py"))
+            QSKIP("the script is installed for the whole system");
+        QTemporaryDir dir;
+        if (!qEnvironmentVariableIsSet("CHITRA_TEST_WITHOUT_SCRIPT")) {
+            const QString copy = dir.filePath("a/b/chitra_tests");
+            QVERIFY(QDir().mkpath(dir.filePath("a/b")));
+            QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), copy));
+            QProcess test;
+            auto environment = QProcessEnvironment::systemEnvironment();
+            environment.insert("CHITRA_TEST_WITHOUT_SCRIPT", "1");
+            environment.remove("CHITRA_INDEX_WORKER");
+            test.setProcessEnvironment(environment);
+            test.start(copy, {"indexJobLogsAMissingScript"});
+            QVERIFY(test.waitForFinished(kWorkerMs));
+            QVERIFY2(test.exitCode() == 0, test.readAllStandardOutput().constData());
+            return;
+        }
+        chitra::IndexJob job({dir.path(), dir.path(), false}, {"/bin/false"}, [] { return true; });
+        QSignalSpy logged(&job, &chitra::IndexJob::logged);
+        job.check("");
+        QTRY_COMPARE_WITH_TIMEOUT(job.plan().value("problem").toString(), QString("failed"), kWorkerMs);
+        QCOMPARE(logged.size(), 1);
+        QVERIFY(logged.at(0).at(0).toString().contains("chitra_index.py"));
+    }
+
+    // #467: it starts what the plan says, shows how far it is, and tells how it ended.
+    void indexJobRunsAndSaysHowItEnded_data() {
+        QTest::addColumn<QJsonArray>("lines");
+        QTest::addColumn<int>("exit");
+        QTest::addColumn<QString>("message");
+        QTest::addColumn<bool>("failed");
+        const auto fetched = [](const char *outcome, int remaining) {
+            return QJsonArray{QJsonObject{{"event", "fetch_done"}, {"outcome", outcome}, {"remaining", remaining}}};
+        };
+        const auto error = [](const char *code) { return QJsonArray{QJsonObject{{"error", QJsonObject{{"code", code}, {"message", "m"}}}}}; };
+        QTest::newRow("done") << fetched("done", 0) << 0 << "Chitra has looked at more photos" << false;
+        QTest::newRow("some left") << fetched("done", 1200) << 0 << "Done. 1,200 photos are left for another time." << false;
+        QTest::newRow("some failed") << QJsonArray{QJsonObject{{"event", "fetch_done"}, {"outcome", "done"}, {"remaining", 5}, {"failed", 2}}}
+                                     << 0 << "Done, but 2 photos couldn’t be downloaded. You can try again later." << false;
+        QTest::newRow("offline") << fetched("offline", 5) << 0
+                                 << "Chitra looked at the photos on this computer, but iCloud is offline or signed out." << true;
+        QTest::newRow("timed out") << fetched("timed_out", 5) << 0
+                                   << "Chitra looked at the photos on this computer, but couldn’t download more." << true;
+        QTest::newRow("locked") << error("locked") << 14 << "Chitra is looking at your photos in a terminal already." << true;
+        QTest::newRow("no download") << error("download_failed") << 13
+                                     << "Couldn’t download what search needs. Check your connection and try again." << true;
+        QTest::newRow("broken") << QJsonArray{} << 3 << "Looking at your photos didn’t work. The log says why." << true;
+    }
+
+    void indexJobRunsAndSaysHowItEnded() {
+        QFETCH(QJsonArray, lines);
+        QFETCH(int, exit);
+        QFETCH(QString, message);
+        QFETCH(bool, failed);
+        // Numbers are written as in the app's language, which Translator makes the default.
+        const QLocale oldLocale;
+        const auto restore = qScopeGuard([&] { QLocale::setDefault(oldLocale); });
+        QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.status({{"index", "ok"}, {"provider", "cpu"},
+                       {"faces", QJsonObject{{"waiting", 70}, {"needs_larger", 70}}}});
+        lines.prepend(QJsonObject{{"event", "progress"}, {"stage", "faces"}, {"done", 1000}, {"total", 4000}, {"rate", 10.0}});
+        worker.build(lines, exit);
+        worker.holdBuild(true);
+        bool online = false;
+        chitra::IndexJob job({dir.path(), dir.path(), false}, SearchWorker::program(dir.path()), [&] { return online; });
+        QSignalSpy ended(&job, &chitra::IndexJob::ended);
+        job.check("faces");
+        QTRY_VERIFY_WITH_TIMEOUT(job.plan().value("ready").toBool(), kWorkerMs);
+        QVERIFY(!job.start()); // offline
+        QVERIFY(!job.isRunning());
+        online = true;
+        QVERIFY(job.start());
+        QVERIFY(!job.start()); // one at a time
+        QTRY_COMPARE_WITH_TIMEOUT(job.statusText(), QString("Looking for faces: 1,000 of 4,000"), kWorkerMs);
+        QCOMPARE(job.timeLeft(), QString("About 5 minutes left in this step"));
+        QCOMPARE(worker.asked().mid(1), QStringList{"index --json --fetch-thumbnails --fetch-limit 70"});
+        QCOMPARE(ended.size(), 0);
+        worker.holdBuild(false);
+        QTRY_COMPARE_WITH_TIMEOUT(ended.size(), 1, kWorkerMs);
+        QCOMPARE(ended[0][0].toString(), message);
+        QCOMPARE(ended[0][1].toBool(), failed);
+        QVERIFY(!job.isRunning());
+        QCOMPARE(job.statusText(), QString());
+    }
+
+    // #467: a removal of the library waits until the run is gone, which could make its files anew.
+    void indexJobIsGoneBeforeTheLibraryIs_data() {
+        QTest::addColumn<QString>("state");
+        QTest::addColumn<QByteArray>("command");
+        QTest::addColumn<bool>("quit");
+        QTest::addColumn<bool>("stops");
+        QTest::newRow("another account's") << "account_mismatch" << QByteArray("clear_library") << false << true;
+        QTest::newRow("sign out and remove") << "authenticated" << QByteArray("sign_out") << false << true;
+        QTest::newRow("quitting meanwhile") << "authenticated" << QByteArray("sign_out") << true << true;
+        QTest::newRow("quitting, but it hangs") << "authenticated" << QByteArray("sign_out") << true << false;
+    }
+
+    void indexJobIsGoneBeforeTheLibraryIs() {
+        QFETCH(QString, state);
+        QFETCH(QByteArray, command);
+        QFETCH(bool, quit);
+        QFETCH(bool, stops);
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        opts.program = SearchWorker::program(opts.dataDir);
+        if (!stops) { // the worker of a program, as in the app: both have to go
+            QVERIFY(write(dir.filePath("program.py"), "import signal, subprocess, sys\n"
+                "worker = subprocess.Popen(sys.argv[1:], start_new_session=True)\n"
+                "signal.signal(signal.SIGTERM, lambda *_: worker.terminate())\n"
+                "worker.wait()\n"));
+            opts.program = QStringList{"python3", dir.filePath("program.py")} + opts.program;
+        }
+        opts.autoStartICloud = true;
+        opts.syncExecutable = dir.filePath("sidecar.py");
+        QVERIFY(write(opts.syncExecutable, "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    pid = Path('" + QDir(opts.dataDir).filePath("build-pid").toUtf8() + "')\n"
+            "    stat = Path('/proc', pid.read_text(), 'stat') if pid.exists() else pid\n"
+            "    runs = stat.exists() and stat.read_text().rsplit(')')[-1].split()[0] != 'Z'\n"
+            "    said = msg['cmd'] + (' while the build runs' if runs and msg['cmd'] != 'auth_resume' else '')\n"
+            "    with Path(sys.argv[0]).with_name('commands').open('a') as log: log.write(said + '\\n')\n"
+            "    if msg['cmd'] == 'hello': print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True, 'protocol': 13}), flush=True)\n"
+            "    if msg['cmd'] == 'auth_resume': print(json.dumps({'event': 'auth_state', 'state': '" + state.toUtf8() + "', 'apple_id': 'qa@example.com'}), flush=True)\n"
+            "    if msg['cmd'] == 'shutdown': break\n"));
+        QVERIFY(QFile::setPermissions(opts.syncExecutable, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), syncRows("s", QDate(2025, 1, 3), 3, 2)));
+        SearchWorker worker(opts.dataDir);
+        worker.status({{"index", "missing"}, {"provider", "cpu"}});
+        worker.build({});
+        worker.holdBuild(true);
+        worker.holdStop(true);
+        const auto sent = [&](const QByteArray &what) {
+            QFile log(dir.filePath("commands"));
+            return log.open(QIODevice::ReadOnly) ? int(log.readAll().split('\n').count(what)) : 0;
+        };
+        auto owner = std::make_unique<chitra::Backend>(opts, nullptr);
+        chitra::Backend &backend = *owner;
+        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), state, kWorkerMs);
+        chitra::IndexJob *job = backend.indexJob();
+        job->check("");
+        QTRY_VERIFY_WITH_TIMEOUT(job->plan().value("ready").toBool(), kWorkerMs);
+        QVERIFY(job->start());
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 2, kWorkerMs);
+
+        state == "authenticated" ? backend.signOut(true) : backend.clearLibrary();
+        QVERIFY(backend.isIndexRunning());
+        QVERIFY(!job->start());
+        backend.retryAuth(); // it answers this after anything it was sent before
+        QTRY_COMPARE_WITH_TIMEOUT(sent("auth_resume"), 2, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), state, kWorkerMs);
+        QCOMPARE(sent(command), 0);
+        if (quit) { // what was asked for isn't forgotten
+            std::thread later;
+            if (stops) {
+                later = std::thread([&] {
+                    QThread::msleep(300); // the time to do it too early
+                    worker.holdStop(false);
+                });
+            }
+            owner.reset();
+            if (later.joinable())
+                later.join();
+            QCOMPARE(sent(command + " while the build runs"), 0);
+            QCOMPARE(sent(command), 1);
+            QCOMPARE(worker.stopped(), stops ? 1 : 0);
+            return;
+        }
+        worker.holdStop(false);
+        QTRY_COMPARE_WITH_TIMEOUT(sent(command), 1, kWorkerMs);
+        QCOMPARE(worker.stopped(), 1);
+        QVERIFY(!backend.isIndexRunning());
+        QCOMPARE(backend.authState(), QString("clearing_library"));
+        QVERIFY(!job->start()); // nor while it is being removed
+        QVERIFY(!backend.isIndexRunning());
+    }
+
+    // #467: a search that runs when the build ends may have read the index before: it runs again.
+    void indexJobHasTheRunningSearchRunAgain() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        opts.program = SearchWorker::program(opts.dataDir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 2, 2);
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        SearchWorker worker(opts.dataDir);
+        worker.find({});
+        worker.status({{"index", "ok"}, {"provider", "cpu"}, {"pending", 3}});
+        worker.build({});
+        worker.holdBuild(true);
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 4, kWorkerMs);
+        backend.indexJob()->check("faces");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.indexJob()->plan().value("ready").toBool(), kWorkerMs);
+        QVERIFY(backend.indexJob()->start());
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 2, kWorkerMs);
+        worker.hold(true);
+        backend.search()->run("dogs");
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 3, kWorkerMs); // it will answer: nothing
+        worker.find({rows[1].id});
+        worker.holdBuild(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.isIndexRunning(), kWorkerMs);
+        worker.hold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 1, kWorkerMs);
+        QCOMPARE(backend.rowModel()->compositeKeyAt(0), "icloud|" + rows[1].id);
+        QCOMPARE(worker.asked().size(), 4);
+    }
+
+    // #467: a run that ends while one of the people is looked at: Esc comes back to the new numbers.
+    void indexJobHasPeopleCountedAgain() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        opts.program = SearchWorker::program(opts.dataDir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 2, 2);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Ben');"));
+        SearchWorker worker(opts.dataDir);
+        worker.people({{"p1", 1}});
+        worker.find({rows[0].id});
+        worker.status({{"index", "ok"}, {"provider", "cpu"}, {"pending", 3}});
+        worker.build({});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 4, kWorkerMs);
+        const auto photos = [&] { return backend.people()->people().first().toMap()["photos"].toInt(); };
+        backend.setView("people");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("people"), kWorkerMs);
+        QCOMPARE(photos(), 1);
+        backend.openPerson("p1", "Ben");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
+        worker.people({{"p1", 3}});
+        backend.indexJob()->check("faces");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.indexJob()->plan().value("ready").toBool(), kWorkerMs);
+        QVERIFY(backend.indexJob()->start());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.isIndexRunning(), kWorkerMs);
+        QCOMPARE(backend.activeView(), QString("search")); // it had photos already
+        backend.leaveSearch();
+        QCOMPARE(backend.activeView(), QString("people"));
+        QTRY_COMPARE_WITH_TIMEOUT(photos(), 3, kWorkerMs);
+    }
+
+    // #467: the whole way, with the real `chitra index` in between: Stop reaches the worker, and so
+    // does closing the app. Removing the library stops it too.
+    // What an index run that ends asks of a search meanwhile (runAgain) is about that search alone.
+    void backendSearchRunsAgainOnlyForItself() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 3, 2);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        SearchWorker worker(opts.dataDir);
+        worker.find({rows[1].id});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 6, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        const auto asked = [&](const char *text) {
+            const QString argument = QStringLiteral("--text=") + QLatin1String(text);
+            return int(worker.asked().filter(argument).size());
+        };
+        const auto again = [&] { connect(search, &chitra::SearchController::found, search, [&] { search->runAgain(); }, Qt::SingleShotConnection); };
+
+        // Found, and its photos being read: once more after that.
+        again();
+        search->run("first");
+        QTRY_COMPARE_WITH_TIMEOUT(asked("first"), 2, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!search->isRunning(), kWorkerMs);
+        QCOMPARE(backend.activeView(), QString("search"));
+
+        // Ended by the user: neither that one nor what was there before.
+        worker.hold(true);
+        search->run("second");
+        QTRY_COMPARE_WITH_TIMEOUT(asked("second"), 1, kWorkerMs);
+        search->runAgain();
+        search->cancel();
+        QCoreApplication::sendPostedEvents(search);
+        QVERIFY(!search->isRunning());
+        search->run("second");
+        QTRY_COMPARE_WITH_TIMEOUT(asked("second"), 2, kWorkerMs);
+        search->runAgain();
+        backend.setView("all");
+        QCoreApplication::sendPostedEvents(search);
+        QVERIFY(!search->isRunning());
+        QCOMPARE(asked("first"), 2);
+
+        // Shown, and before it runs again a newer one is started, or that is ended.
+        worker.hold(false);
+        chitra::SearchController alone({opts.dataDir, opts.cacheDir, false});
+        for (const bool ends : {false, true}) {
+            chitra::SearchResultPtr result;
+            connect(&alone, &chitra::SearchController::found, this, [&](const chitra::SearchResultPtr &found) { result = found; }, Qt::SingleShotConnection);
+            alone.run("third");
+            QTRY_VERIFY_WITH_TIMEOUT(result, kWorkerMs);
+            alone.runAgain();
+            alone.show(result);
+            worker.hold(true);
+            alone.run("newer");
+            if (ends)
+                alone.cancel();
+            QCoreApplication::sendPostedEvents(&alone);
+            QCOMPARE(alone.isRunning(), !ends);
+            if (!ends)
+                QTRY_COMPARE_WITH_TIMEOUT(asked("newer"), 1, kWorkerMs);
+            alone.cancel();
+            worker.hold(false);
+            QCOMPARE(asked("third"), ends ? 2 : 1);
+        }
+    }
+
+    void indexJobStopsTheWorker_data() {
+        QTest::addColumn<QString>("how");
+        for (const char *how : {"stop", "quit", "quit, but it hangs", "library removed"})
+            QTest::newRow(how) << how;
+    }
+
+    void indexJobStopsTheWorker() {
+        QFETCH(QString, how);
+        QTemporaryDir home;
+        auto opts = backendOptions(home);
+        opts.dataDir = home.filePath("data/chitra");
+        opts.cacheDir = home.filePath("cache/chitra");
+        opts.program = {QCoreApplication::applicationDirPath() + "/chitra"};
+        const QMap<QByteArray, QByteArray> old{{"XDG_DATA_HOME", qgetenv("XDG_DATA_HOME")}, {"XDG_CACHE_HOME", qgetenv("XDG_CACHE_HOME")}};
+        const auto restore = qScopeGuard([&] {
+            for (auto it = old.cbegin(); it != old.cend(); ++it)
+                it->isNull() ? qunsetenv(it.key()) : qputenv(it.key(), *it);
+        });
+        qputenv("XDG_DATA_HOME", home.filePath("data").toUtf8());
+        qputenv("XDG_CACHE_HOME", home.filePath("cache").toUtf8());
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), syncRows("s", QDate(2025, 1, 3), 3, 2)));
+        SearchWorker worker(opts.dataDir);
+        worker.removeIndex();
+        worker.status({{"index", "missing"}, {"provider", "cpu"}});
+        worker.build({QJsonObject{{"event", "start"}, {"stage", "images"}, {"total", 6}, {"provider", "CPUExecutionProvider"}}}, 0);
+        worker.holdBuild(true);
+        auto backend = std::make_unique<chitra::Backend>(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend->totalCount(), 6, kWorkerMs);
+        QVERIFY(!backend->isIndexRunning());
+        QCOMPARE(worker.asked(), QStringList()); // nothing by itself
+        chitra::IndexJob *job = backend->indexJob();
+        job->check("");
+        QTRY_VERIFY_WITH_TIMEOUT(job->plan().value("ready").toBool(), kWorkerMs);
+        QVERIFY(job->start());
+        QTRY_COMPARE_WITH_TIMEOUT(job->statusText(), QString("Looking at photos: 0 of 6"), kWorkerMs);
+        QVERIFY(backend->isIndexRunning());
+        QVERIFY2(worker.asked().last().startsWith("build --json-progress"), qPrintable(worker.asked().last()));
+        if (how == "stop") {
+            job->stop();
+            QCOMPARE(job->statusText(), QString("Stopping…"));
+            QTRY_VERIFY_WITH_TIMEOUT(!backend->isIndexRunning(), kWorkerMs);
+            QCOMPARE(backend->noticeMessage(), QString("Stopped. What is done is kept."));
+        } else if (how.startsWith("quit")) {
+            const bool hangs = how != "quit";
+            worker.holdStop(hangs);
+            QFile pid(QDir(opts.dataDir).filePath("build-pid"));
+            QVERIFY(pid.open(QIODevice::ReadOnly));
+            QFile stat("/proc/" + QString::fromLatin1(pid.readAll()) + "/stat");
+            QVERIFY(stat.exists());
+            backend.reset();
+            // Gone with the app, or on its way: a dead process waits for its parent to notice.
+            QVERIFY(!stat.open(QIODevice::ReadOnly) || stat.readAll().split(')').last().trimmed().startsWith('Z'));
+            QCOMPARE(worker.stopped(), hangs ? 0 : 1);
+            return;
+        } else {
+            backend->signOut(true);
+            QTRY_VERIFY_WITH_TIMEOUT(!backend->isIndexRunning(), kWorkerMs);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(worker.stopped(), 1, kWorkerMs);
     }
 
     void backendHistoryReturnsToPhotosPlacesAndGridPositions() {

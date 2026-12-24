@@ -131,10 +131,13 @@ class HubModel:
     def path(self, models: Path, file: ModelFile) -> Path:
         return models / self.name / self.revision[:12] / Path(file.name).name
 
-    def downloaded(self, models: Path) -> bool:
+    def missing_bytes(self, models: Path) -> int:
         """Files get their final name only after their checksum matched, so size is enough here."""
-        return all(p.is_file() and p.stat().st_size == f.size
-                   for f in self.files for p in [self.path(models, f)])
+        return sum(f.size for f in self.files for p in [self.path(models, f)]
+                   if not (p.is_file() and p.stat().st_size == f.size))
+
+    def downloaded(self, models: Path) -> bool:
+        return self.missing_bytes(models) == 0
 
     def download(self, models: Path, report: Callable[[dict], None]) -> None:
         total = sum(f.size for f in self.files)
@@ -423,7 +426,10 @@ class Faces:
     threshold = 0.46
 
     def downloaded(self, models: Path) -> bool:
-        return all(part.downloaded(models) for part in self.parts)
+        return self.missing_bytes(models) == 0
+
+    def missing_bytes(self, models: Path) -> int:
+        return sum(part.missing_bytes(models) for part in self.parts)
 
     def download(self, models: Path, report: Callable[[dict], None]) -> None:
         for part in self.parts:
@@ -1368,6 +1374,8 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
         "model": model.name,
         "revision": model.revision,
         "model_downloaded": model.downloaded(args.data_dir / "models"),
+        "missing_bytes": {"model": model.missing_bytes(args.data_dir / "models"),
+                          "face_model": faces.missing_bytes(args.data_dir / "models")},
         "provider": "cpu" if problem else "cuda",
         "provider_reason": problem or "NVIDIA GPU found",
         "text": {key: text[key] for key in ("read", "skipped", "failed", *WAITING, "thumbnail_only")},

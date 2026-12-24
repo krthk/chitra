@@ -20,6 +20,8 @@ public:
     }
     ~SearchWorker() {
         hold(false);
+        holdBuild(false);
+        holdStop(false);
         qunsetenv("CHITRA_INDEX_WORKER");
     }
     void find(const QStringList &ids) { answer({{"ids", QJsonArray::fromStringList(ids)}}); }
@@ -35,6 +37,30 @@ public:
     void failPeople(const QString &code, int exit) {
         write(m_dir.filePath("people.json"), QJsonDocument(QJsonObject{{"code", code}, {"exit", exit}}).toJson());
     }
+    // What `status` says is here, and what a build (`chitra index`, or the worker's own) prints.
+    void status(const QJsonObject &status) { write(m_dir.filePath("status.json"), QJsonDocument(status).toJson()); }
+    void build(const QJsonArray &lines, int exit = 0) {
+        write(m_dir.filePath("build.json"), QJsonDocument(QJsonObject{{"lines", lines}, {"exit", exit}}).toJson());
+    }
+    void holdBuild(bool on) {
+        if (on)
+            write(m_dir.filePath("hold-build"), "");
+        else
+            QFile::remove(m_dir.filePath("hold-build"));
+    }
+    // Told to stop, it says "stopping", and "stopped" when it does.
+    void holdStop(bool on) {
+        if (on)
+            write(m_dir.filePath("hold-stop"), "");
+        else
+            QFile::remove(m_dir.filePath("hold-stop"));
+    }
+    void removeIndex() { QFile::remove(m_dir.filePath("index.db")); }
+    void makeIndex() { write(m_dir.filePath("index.db"), ""); }
+    // For Backend::Options::program: this stand-in, as `chitra`.
+    static QStringList program(const QString &dataDir) {
+        return {QStringLiteral("python3"), QStringLiteral(CHITRA_SOURCE_DIR "/tests/search_worker.py"), dataDir};
+    }
     void hold(bool on) {
         if (on)
             write(m_dir.filePath("hold"), "");
@@ -42,7 +68,7 @@ public:
             QFile::remove(m_dir.filePath("hold"));
     }
     // Every question so far, as its arguments joined with spaces, without the paths. Each comes from a
-    // process of its own, and one told to stop may say so after the next was asked: how many did is stopped().
+    // process of its own, and one told to stop may say so after the next was asked: stopped() counts those.
     QStringList asked() const {
         return entries(false);
     }

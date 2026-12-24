@@ -279,6 +279,10 @@ void ICloudSource::clearLibrary() {
     if (!isRunning())
         return;
     sendCommand(QStringLiteral("clear_library"));
+    if (m_authState == QLatin1String("account_mismatch")) { // the only time it does anything
+        m_authState = QStringLiteral("clearing_library");
+        emit authRequired(m_authState, m_authHint);
+    }
     emit workStopped();
 }
 

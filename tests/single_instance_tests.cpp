@@ -710,6 +710,8 @@ private slots:
                  "elif '--photo=p' in args:\n"
                  "    emit(event='gpu_runtime_download')\n"
                  "    emit(event='warning', code='gpu_runtime', message='using the CPU')\n"
+                 "    emit(event='start', stage='text', total=1)\n"
+                 "    emit(event='progress', stage='text', done=1, total=1)\n"
                  "    emit(event='done', text={'read': 1, 'thumbnail_only': 0})\n"
                  "else:\n"
                  "    emit(event='done', provider=None, text={'read': 0, 'thumbnail_only': 1})\n");
@@ -736,17 +738,23 @@ private slots:
         QCOMPARE(stopped.count("\"cancelled\""), 1);
         QVERIFY(hanging.remove());
 
-        // What the second build has to say about the GPU runtime is passed on, once each.
+        // What the second build has to say about the GPU runtime is passed on, once each, and how far it is.
         process = chitraCli({"index", "--fetch", "--json"});
         QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);
         QCOMPARE(process->exitCode(), 0);
         QStringList events;
         for (const QByteArray &line : process->readAllStandardOutput().trimmed().split('\n'))
-            events << QJsonDocument::fromJson(line).object().value("event").toString();
-        QCOMPARE(events, (QStringList{"done", "start", "gpu_runtime_download", "warning", "progress", "fetch_done"}));
+        {
+            const QJsonObject event = QJsonDocument::fromJson(line).object();
+            events << (event.value("event").toString() + ' ' + event.value("stage").toString()).trimmed();
+        }
+        QCOMPARE(events, (QStringList{"done", "start fetch", "gpu_runtime_download", "warning", "start text", "progress text",
+                                      "progress fetch", "fetch_done"}));
         process = chitraCli({"index", "--fetch"});
         QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);
-        QVERIFY(process->readAllStandardOutput().contains("Installing the GPU runtime (about 2.4 GB, once)"));
+        const QByteArray text = process->readAllStandardOutput();
+        QVERIFY(text.contains("Installing the GPU runtime (about 2.4 GB, once)"));
+        QVERIFY(!text.contains("Reading the text")); // a line for each batch says little
     }
 
     // With no app running, `show` starts one, which opens the photo.

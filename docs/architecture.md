@@ -754,7 +754,7 @@ downloads: with the runtime gone from uv's cache it fails and points at `chitra 
 | Command | Prints with `--json` (`build`: `--json-progress`) |
 |---|---|
 | `build [--limit N] [--batch B] [--cpu] [--photo ID]...` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `failed` counts unreadable images, which stay `pending`. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped`, `waiting`, `needs_larger`, `no_image` and `thumbnail_only` in the whole index, as in `status` but only of photos chosen for their text (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting`, `needs_larger` and `no_image` in the whole index as in `status`, `provider`, `seconds`. `--limit` applies to each stage. `--photo` (repeatable) only reads the text and finds the faces in these photos, where a file large enough or a better one is cached now, and indexes nothing new |
-| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `index_bytes`, `model`, `revision`, `model_downloaded`, `provider`, `provider_reason`, `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with nothing larger than a preview cached), `no_image` (as for text) and `found`, the faces in those `read` |
+| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `index_bytes`, `model`, `revision`, `model_downloaded`, `missing_bytes` (still to download: `model`, and `face_model` for faces), `provider`, `provider_reason`, `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with nothing larger than a preview cached), `no_image` (as for text) and `found`, the faces in those `read` |
 | `query [--text T \| --like [SOURCE:]ID] [--ocr WORDS] [--person NAME... [--min-person S]]... [--from DAY] [--to DAY] [--top N]` | `[{"source", "id", "score"}]`, best first, 20 by default. `--like` includes the photo itself. Scores compare within one query only: a good text match is around 0.1, a similar photo far higher. `--ocr` keeps photos with all the words, each at the start of a word, or `"together"` in quotes, ignoring case and accents, and adds `ocr`, the text around the match. Alone it has no `score` and returns every match unless `--top` is given. `--person` keeps photos with a face like the reference pictures of the people of that name (whole, ignoring case; several can share it) or of the person with that id, more alike than to anyone else's with a name and at least `--min-person` (0.46), and adds `person`, the best similarity (and, when even a person's best match in the index is under 0.50, `person_weak`, their names); without `--text` and `--like` that is the order. With several names after one `--person`, any of those people will do. Repeated, all of them must be in the photo, and `person` is that of the least sure one. `--from` and `--to` (`2024-06-30`, inclusive, the photo's local day) keep to those days before anything is ranked, so `--top` counts only photos of those days; they need one of the other options |
 | `people [--library personal\|shared]` | `{"people": [{"id", "photos"}], "looked_at", "of"}`: for everyone with a name, how many visible photos `query --person` would find by that person's own pictures, each face counted for one person, null when there is none to go by or it is a pet. Faces were looked for in `looked_at` of the `of` visible photos. `--library` counts in one library only |
 | `text [SOURCE:]ID...` | `[{"source", "id", "state", "rendition", "width", "height", "text"}]` in the order asked, `rendition` being `medium`, `original` or `thumb`; null where there is nothing |
@@ -775,7 +775,7 @@ them in the cache, or none of those there shows a face), 21 `pets_not_supported`
 `size`, `medium` or `thumb`: `start` (`stage`: `fetch`, `total`), `progress` (`stage`, `done`, `total`,
 `failed`) after each batch and every 100 downloads within one, and last
 `fetch_done` (`outcome`, `requested`, `fetched`, `failed`, `read`, `faces_read`, `faces_found`, `remaining`, `failures`:
-`[{"id", "reason"}]`). `requested` counts downloads that ended, `read` and `faces_read` the photos read and
+`[{"id", "reason"}]`). Between those come the `start` and `progress` of the builds that look at each batch. `requested` counts downloads that ended, `read` and `faces_read` the photos read and
 looked at since, and `remaining` is what `larger` would still list. With both flags `medium` comes first, and
 `thumb` follows only if its `outcome` is `done`. `outcome` is `done`, `app_not_running`, `offline` (or signed out) or
 `timed_out` (no download ended for 5 minutes); the exit code is 0 for all of them, as the index
@@ -835,6 +835,27 @@ user leaves for anything but one of the people.
   if the library or the people changed meanwhile.
 
 Nothing about people is written: names, merges and pictures are changed in iCloud Photos.
+
+### Setting up search in the app (#467)
+
+`IndexJob` (`src/indexjob.*`, created on first use) runs **this same program as `chitra index --json`**, a
+child process, so the build, the batches of downloads and the events are the
+[command's](#image-index-435-445), and only one place knows them. With `--fetch` or `--fetch-thumbnails` the child asks
+the running app over D-Bus as a terminal would, and the app's sidecar downloads.
+
+1. A button opens `IndexSheet.qml`, which shows `IndexJob::plan`: the worker's `status`, asked offline so that asking
+   downloads nothing. A missing model makes it a set-up, also with an index. If the worker's software isn't there it
+   can't answer, and the plan has the most it can come to (`atMost`, from the sizes in `indexworker.h`). Nothing says
+   whether the graphics card's software is there, so its size is always "up to".
+2. Start, and nothing else, starts the child. Each of its lines moves the status text in the iCloud menu; there is no timer.
+3. Stop, quitting and removing the library send SIGTERM, which `chitra index` passes on. The worker keeps what it wrote.
+   The sidecar is asked to remove the library only once the child is gone, and none starts before that is done: it would
+   make `index.db` anew. Quitting, then or during any run, waits for the child, 3 seconds at most, then kills it and its worker; the window is gone by then.
+4. When it ends, a search that shows no photos runs again, one that is still running does once it has ended, and People on
+   screen counts again.
+
+The worker only reads the catalog, so it may run during a sync. `index.lock` keeps a second build out,
+also one in a terminal; the app then says so.
 
 ### Settings (F0.4)
 

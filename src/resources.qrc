@@ -9,6 +9,8 @@
         <file alias="PhotoSearchField.qml">PhotoSearchField.qml</file>
         <file alias="SearchState.qml">SearchState.qml</file>
         <file alias="CommandBox.qml">CommandBox.qml</file>
+        <file alias="IndexAction.qml">IndexAction.qml</file>
+        <file alias="IndexSheet.qml">IndexSheet.qml</file>
         <file alias="PeopleView.qml">PeopleView.qml</file>
         <file alias="VideoPlayerView.qml">VideoPlayerView.qml</file>
         <file alias="FingerPinchHandler.qml">FingerPinchHandler.qml</file>

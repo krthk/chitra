@@ -64,6 +64,7 @@ Item {
         : backend.authState === "sidecar_missing" ? qsTr("Diagnostics") : qsTr("Sign in to iCloud")
     readonly property bool controlFocused: appMenuButton.activeFocus || quickAction.activeFocus || statusButton.activeFocus || attentionAction.activeFocus
     readonly property bool detailsOpen: details.opened
+    readonly property string indexText: backend.indexRunning ? backend.indexJob.statusText : ""
     // Not only while connected: an expired session, or one iCloud can't be reached for, ends too.
     readonly property bool canSignOut: backend.authState === "authenticated"
         || (backend.appleId !== "" && ["session_expired", "offline", "needs_2fa", "adp_blocked"].includes(backend.authState))
@@ -203,10 +204,10 @@ Item {
                 rightPadding: 0
                 down: pressed || details.opened
                 Accessible.name: qsTr("iCloud status: %1").arg(status.coreLabel(status.coreState))
-                Accessible.description: qsTr("Show account and sync details")
+                Accessible.description: [status.indexText, qsTr("Show account and sync details")].filter(line => line !== "").join("\n")
                 ToolTip.visible: hovered
                 ToolTip.delay: 400
-                ToolTip.text: [status.statusText, status.canSignOut ? backend.appleId : "", qsTr("Show account and sync details")]
+                ToolTip.text: [status.statusText, status.indexText, status.canSignOut ? backend.appleId : "", qsTr("Show account and sync details")]
                     .filter(line => line !== "").join("\n")
                 onClicked: details.opened ? details.close() : details.open()
                 contentItem: Item {
@@ -218,6 +219,18 @@ Item {
                         kind: status.coreState
                         color: status.stateColor
                         animate: status.coreState === "syncing" && status.Window.active && status.visible
+                    }
+                    // Chitra is looking at photos (#467): that isn't iCloud's doing, so the cloud stays as it is.
+                    Rectangle {
+                        objectName: "syncIndexDot"
+                        visible: backend.indexRunning
+                        anchors { right: parent.right; bottom: parent.bottom; margins: 5 }
+                        width: 8
+                        height: 8
+                        radius: 4
+                        color: theme.accent
+                        border.width: 1
+                        border.color: theme.background
                     }
                 }
             }
@@ -284,7 +297,7 @@ Item {
         }
         function actions() {
             // In the order the popup shows them.
-            return [uploadRetryAction, uploadDiscardAction, attentionAction, refreshAction, updatesAction,
+            return [uploadRetryAction, uploadDiscardAction, indexStopAction, attentionAction, refreshAction, updatesAction,
                     signOutAction, removeLibraryAction]
                 .filter(action => action.visible && action.enabled)
         }
@@ -436,6 +449,37 @@ Item {
                 onClicked: {
                     details.close()
                     backend.uploads.discard([])
+                }
+            }
+            Label {
+                objectName: "indexStatusLabel"
+                visible: backend.indexRunning
+                textFormat: Text.PlainText
+                text: status.indexText
+                Layout.fillWidth: true
+                color: theme.foreground
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            Label {
+                objectName: "indexTimeLabel"
+                visible: text !== ""
+                textFormat: Text.PlainText
+                text: backend.indexRunning ? backend.indexJob.timeLeft : ""
+                Layout.fillWidth: true
+                color: theme.colors.muted || theme.foreground
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+            }
+            MenuAction {
+                id: indexStopAction
+                objectName: "indexStopAction"
+                visible: backend.indexRunning
+                enabled: backend.indexRunning && !backend.indexJob.stopping
+                text: qsTr("Stop")
+                onClicked: {
+                    details.close()
+                    backend.indexJob.stop()
                 }
             }
             MenuAction {

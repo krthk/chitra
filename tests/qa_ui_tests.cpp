@@ -681,6 +681,7 @@ struct UiHarness {
         options.handoutDir = dir.filePath("handout");
         if (!QDir().mkpath(options.handoutDir))
             return false;
+        options.program = SearchWorker::program(options.dataDir);
         options.demo = demo;
         options.openSignIn = openSignIn;
         options.openUrl = [this](const QUrl &url) {
@@ -16676,6 +16677,233 @@ for line in sys.stdin:
     }
 
     // The field fits beside the bar's other controls at any width and in either direction.
+    // #467: search is set up from the search that needed it, by keyboard: the sheet says what is
+    // downloaded, only Start starts it, the cloud shows how far it is, and then the search answers.
+    void searchIsSetUpFromTheWindow_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<QSize>("window");
+        QTest::newRow("en") << "en" << QSize(1100, 700);
+        QTest::newRow("de, small") << "de" << QSize(720, 480);
+        QTest::newRow("ar") << "ar" << QSize(1100, 700);
+    }
+
+    void searchIsSetUpFromTheWindow() {
+        QFETCH(QString, language);
+        QFETCH(QSize, window);
+        const bool english = language == "en";
+        UiHarness ui;
+        QVERIFY(ui.init("index-setup-" + language, language, false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        ui.window->resize(window);
+        QTRY_COMPARE(ui.root->size().toSize(), window);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.removeIndex();
+        worker.status({{"index", "missing"}, {"missing_bytes", QJsonObject{{"model", 755'000'000}, {"face_model", 39'000'000}}}, {"provider", "cuda"}});
+        worker.build({QJsonObject{{"event", "progress"}, {"stage", "images"}, {"done", 300}, {"total", 648}, {"rate", 2.0}}});
+        worker.holdBuild(true);
+        worker.find({"2019-03-2"});
+        pressChar(ui.window, '/');
+        typeText(ui.window, "dogs");
+        pressKey(ui.window, Qt::Key_Return);
+        QQuickItem *button = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((button = named(ui.root, "searchStateIndexButton")) && button->isVisible(), kWorkerMs);
+        QVERIFY(named(ui.root, "searchStateCopy")->isVisible()); // the command stays
+        QCOMPARE(worker.asked(), QStringList());
+        auto *dialog = ui.window->findChild<QObject *>("indexDialog");
+        QVERIFY(dialog);
+        QVERIFY(!ui.window->findChild<QObject *>("indexSheet")); // not loaded until it's used
+        const auto tabTo = [&](QQuickItem *item) {
+            for (int i = 0; i < 40 && !item->hasActiveFocus(); ++i)
+                pressKey(ui.window, Qt::Key_Tab);
+            return item->hasActiveFocus();
+        };
+        QVERIFY(tabTo(button));
+        const auto sheetText = [&](const char *name) {
+            auto *item = dialog->property("contentItem").value<QQuickItem *>();
+            auto *label = item ? named(item, qPrintable(QStringLiteral("indexSheet%1").arg(name))) : nullptr;
+            return label && label->isVisible() ? label->property("text").toString() : QString();
+        };
+
+        // Not now.
+        worker.hold(true);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
+        QVERIFY(!sheetText("Checking").isEmpty());
+        auto *start = named(dialog->property("contentItem").value<QQuickItem *>(), "indexStartButton");
+        QVERIFY(start->isVisible() && !start->isEnabled());
+        QVERIFY(!start->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return); // too early: it doesn't say yet what it would do
+        QVERIFY(dialog->property("opened").toBool());
+        QVERIFY(!ui.backend->isIndexRunning());
+        worker.hold(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!sheetText("Download").isEmpty(), kWorkerMs);
+        if (english) {
+            QCOMPARE(sheetText("Download"), QString("First it downloads what it needs for that, about 794 MB."));
+            QCOMPARE(sheetText("Gpu"), QString("It uses your NVIDIA graphics card. What that needs is downloaded if it isn’t here yet, up to 2.4 GB."));
+            QCOMPARE(sheetText("Private"), QString("This happens on this computer, and nothing leaves it."));
+        }
+        settle(ui.window);
+        ui.snapshot("sheet");
+        auto *sheet = dialog->property("contentItem").value<QQuickItem *>();
+        for (const char *name : {"indexStartButton", "indexCancelButton"}) {
+            auto *item = named(sheet, name);
+            const QRectF at = item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
+            QVERIFY(item->isVisible() && QRectF(QPointF(), ui.root->size()).contains(at));
+        }
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), kWorkerMs);
+        QCOMPARE(worker.asked().size(), 1);
+        QVERIFY(!ui.backend->isIndexRunning());
+
+        // Now.
+        QVERIFY(tabTo(button));
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(!sheetText("Download").isEmpty(), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(named(sheet, "indexStartButton")->hasActiveFocus(), kWorkerMs);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), kWorkerMs);
+        QVERIFY(ui.backend->isIndexRunning());
+        auto *state = named(ui.root, "searchStateIndexStatus");
+        if (english)
+            QTRY_COMPARE_WITH_TIMEOUT(state->property("text").toString(), QString("Looking at photos: 300 of 648"), kWorkerMs);
+        else
+            QTRY_VERIFY_WITH_TIMEOUT(state->property("text").toString().contains("648") || state->property("text").toString().contains(QStringLiteral("٦٤٨")), kWorkerMs);
+        QCOMPARE(worker.asked().last(), QString("index --json"));
+        QVERIFY(!named(ui.root, "searchStateCopy")->isVisible()); // it would only say that this one runs
+        QVERIFY(named(ui.root, "syncIndexDot")->isVisible());
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        click(ui.window, named(ui.root, "syncStatusButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(popup->property("opened").toBool(), kWorkerMs);
+        QCOMPARE(popup->findChild<QQuickItem *>("indexStatusLabel")->property("text"), state->property("text"));
+        QVERIFY(popup->findChild<QQuickItem *>("indexStopAction")->isVisible());
+        if (english)
+            QCOMPARE(popup->findChild<QQuickItem *>("indexTimeLabel")->property("text").toString(), QString("About 3 minutes left in this step"));
+        settle(ui.window);
+        ui.snapshot("progress");
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(!popup->property("visible").toBool(), kWorkerMs);
+
+        // The search that waited for it.
+        QCOMPARE(ui.backend->totalCount(), 0);
+        worker.makeIndex();
+        worker.holdBuild(false);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.visibleTile("icloud|2019-03-2"), kWorkerMs);
+        QCOMPARE(ui.backend->totalCount(), 1);
+        QVERIFY(!named(ui.root, "syncIndexDot")->isVisible());
+        if (english)
+            QCOMPARE(ui.backend->noticeMessage(), QString("Search is ready"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #467: a search that found nothing offers more photos where that can help: for text and people.
+    void searchWithoutPhotosOffersMore_data() {
+        QTest::addColumn<QString>("query");
+        QTest::addColumn<bool>("offers");
+        QTest::newRow("text") << "\"receipt\"" << true;
+        QTest::newRow("a person") << "John Adams" << true;
+        QTest::newRow("a description") << "dogs" << false;
+        QTest::newRow("a date") << "1987" << false;
+    }
+
+    void searchWithoutPhotosOffersMore() {
+        QFETCH(QString, query);
+        QFETCH(bool, offers);
+        UiHarness ui;
+        QVERIFY(ui.init("search-more", "en", false, seedPeopleCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({});
+        pressChar(ui.window, '/');
+        typeText(ui.window, query);
+        pressKey(ui.window, Qt::Key_Return);
+        QQuickItem *title = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((title = named(ui.root, "searchStateTitle")) && title->isVisible(), kWorkerMs);
+        auto *button = named(ui.root, "searchStateIndexButton");
+        QCOMPARE(button && button->isVisible(), offers);
+        QVERIFY(!named(ui.root, "searchStateCopy")->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #467: People that were looked for in a part of the library offers more, says how much that is,
+    // needs iCloud for it, can be stopped from the cloud, and counts again.
+    void peopleLookAtMorePhotos_data() {
+        QTest::addColumn<bool>("online");
+        QTest::newRow("online") << true;
+        QTest::newRow("offline") << false;
+    }
+
+    void peopleLookAtMorePhotos() {
+        QFETCH(bool, online);
+        QTemporaryDir script;
+        UiHarness ui;
+        QVERIFY(ui.init(online ? "index-more" : "index-more-offline", "en", true, seedPeopleCatalog,
+                        online ? signOutSidecar(script.path()) : QString(), online));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        if (online)
+            QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.people(peopleCounts(), 600, 648);
+        worker.status({{"index", "ok"}, {"provider", "cuda"},
+                       {"faces", QJsonObject{{"waiting", 7000}, {"needs_larger", 7000}}}});
+        worker.build({QJsonObject{{"event", "progress"}, {"stage", "fetch"}, {"done", 20}, {"total", 5000}}});
+        worker.holdBuild(true);
+        click(ui.window, named(ui.root, "navPeople"));
+        QQuickItem *button = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((button = named(ui.root, "peopleIndexButton")) && button->isVisible(), kWorkerMs);
+        QCOMPARE(button->property("text").toString(), QString("Look at more photos…"));
+        settle(ui.window);
+        for (int i = 0; i < 40 && !button->hasActiveFocus(); ++i)
+            pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(button->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        auto *dialog = ui.window->findChild<QObject *>("indexDialog");
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(), kWorkerMs);
+        auto *sheet = dialog->property("contentItem").value<QQuickItem *>();
+        QTRY_VERIFY_WITH_TIMEOUT(named(sheet, "indexSheetFetch"), kWorkerMs);
+        QCOMPARE(named(sheet, "indexSheetFetch")->property("text").toString(),
+                 QString("It downloads thumbnails of 5,000 photos from iCloud, about 500 MB, and looks for faces in them."));
+        QCOMPARE(named(sheet, "indexSheetLeft")->property("text").toString(), QString("2,000 more are left for another time."));
+        QCOMPARE(bool(named(sheet, "indexSheetOffline")), !online);
+        // An index made with --cpu hasn't got what the graphics card needs.
+        QVERIFY(named(sheet, "indexSheetGpu"));
+        QVERIFY(named(sheet, "indexSheetGpu")->property("text").toString().endsWith("up to 2.4 GB."));
+        QCOMPARE(named(sheet, "indexStartButton")->isEnabled(), online);
+        QTRY_VERIFY_WITH_TIMEOUT(named(sheet, online ? "indexStartButton" : "indexCancelButton")->hasActiveFocus(), kWorkerMs);
+        settle(ui.window);
+        ui.snapshot("sheet");
+        const int asked = worker.asked().size();
+        pressKey(ui.window, Qt::Key_Return);
+        if (!online) { // Return is Cancel's
+            QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), kWorkerMs);
+            QVERIFY(!ui.backend->isIndexRunning());
+            QCOMPARE(worker.asked().size(), asked);
+            return;
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(named(ui.root, "peopleIndexStatus")->property("text").toString(), QString("Downloading from iCloud: 20 of 5,000"), kWorkerMs);
+        QCOMPARE(worker.asked().last(), QString("index --json --fetch-thumbnails --fetch-limit 5000"));
+        settle(ui.window);
+        ui.snapshot("running");
+        worker.people(peopleCounts(), 620, 648);
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        click(ui.window, named(ui.root, "syncStatusButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(popup->property("opened").toBool(), kWorkerMs);
+        auto *stop = popup->findChild<QQuickItem *>("indexStopAction");
+        for (int i = 0; i < 10 && !stop->hasActiveFocus(); ++i)
+            pressKey(ui.window, Qt::Key_Down);
+        QVERIFY(stop->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->isIndexRunning(), kWorkerMs);
+        QCOMPARE(worker.stopped(), 1);
+        QCOMPARE(ui.backend->noticeMessage(), QString("Stopped. What is done is kept."));
+        QTRY_COMPARE_WITH_TIMEOUT(named(ui.root, "peopleNote")->property("text").toString(), QString("Faces checked in 620 of 648 photos so far"), kWorkerMs);
+        ui.warnings.removeIf([](const QString &warning) { return warning.contains("crop-lost"); }); // the fixture's lost picture
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void searchFieldFitsTheToolbar_data() {
         QTest::addColumn<QString>("language");
         QTest::addColumn<int>("width");

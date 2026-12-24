@@ -126,7 +126,14 @@ void SearchController::rerun() {
 }
 
 void SearchController::show(SearchResultPtr result) {
+    const bool again = m_again && result && result == m_found; // its photos were being read already
     stop();
+    if (again) {
+        QMetaObject::invokeMethod(this, [this, generation = m_generation] {
+            if (generation == m_generation) // nothing newer runs, or was stopped
+                rerun();
+        }, Qt::QueuedConnection);
+    }
     const bool changed = m_shown != result;
     m_shown = std::move(result);
     if (!m_shown)
@@ -152,6 +159,8 @@ void SearchController::setRunning(bool running) {
 
 void SearchController::stop() {
     ++m_generation;
+    m_again = false;
+    m_found.reset();
     m_question.stop();
     setRunning(false);
 }
@@ -257,8 +266,13 @@ void SearchController::end(IndexProblem problem, const QString &detail) {
 }
 
 void SearchController::endWith(SearchResult result) {
+    if (m_again) {
+        start(result.query.text, result.query.chips);
+        return;
+    }
     result.library = m_library;
-    emit found(std::make_shared<const SearchResult>(std::move(result)));
+    m_found = std::make_shared<const SearchResult>(std::move(result));
+    emit found(SearchResultPtr(m_found)); // a copy: whoever gets it may stop this
 }
 
 } // namespace chitra

@@ -49,8 +49,8 @@ struct Fetch {
     qsizetype batch; // thumbnails are small, and starting the worker for each batch takes seconds
 };
 constexpr Fetch kFetches[] = {
-    {chitra::CacheTier::Display, "fetch", "medium", 500, 5000, 50},
-    {chitra::CacheTier::Thumb, "fetch-thumbnails", "thumb", 5000, 100000, 1000},
+    {chitra::CacheTier::Display, "fetch", "medium", chitra::indexworker::kFetchLimit, 5000, 50},
+    {chitra::CacheTier::Thumb, "fetch-thumbnails", "thumb", chitra::indexworker::kFetchThumbnailsLimit, 100000, 1000},
 };
 constexpr int kFetchProgressStep = 100; // downloads, within a batch
 constexpr int kFetchTimeoutSec = 300; // as for `chitra export`
@@ -365,8 +365,8 @@ int runWorker(const QStringList &arguments, Progress &progress, const ShowLine &
 // After a build: has the running app download a larger image of the photos that need one, and has
 // the worker look at those again. `done` is the last build's last event, and is replaced. *goOn is
 // false when asking the app for more is of no use now.
-int fetchLarger(const Fetch &what, QJsonObject *done, int limit, bool cpu, Progress &progress, const ShowLine &show,
-                bool *goOn) {
+int fetchLarger(const Fetch &what, QJsonObject *done, int limit, bool cpu, bool json, Progress &progress,
+                const ShowLine &show, bool *goOn) {
     const bool thumbnails = what.tier == chitra::CacheTier::Thumb;
     const QString size = QLatin1String(what.size);
     const auto emitEvent = [&](const QJsonObject &event) {
@@ -472,7 +472,9 @@ int fetchLarger(const Fetch &what, QJsonObject *done, int limit, bool cpu, Progr
             const int code = runWorker(arguments, progress, [&](const QByteArray &text, const QJsonObject &event) {
                 const QString kind = event.value(QStringLiteral("event")).toString();
                 // The GPU runtime can be needed here first, when the build before had nothing to do.
-                if (kind == QLatin1String("warning") || kind == QLatin1String("gpu_runtime_download")
+                // In JSON also how far it is: a batch of thumbnails can take minutes on a processor.
+                if ((json && (kind == QLatin1String("start") || kind == QLatin1String("progress")))
+                    || kind == QLatin1String("warning") || kind == QLatin1String("gpu_runtime_download")
                     || event.contains(QStringLiteral("error")))
                     show(text, event);
                 if (event.value(QStringLiteral("code")).toString() == QLatin1String("gpu_runtime"))
@@ -597,7 +599,7 @@ int runIndex(const QStringList &args) {
         if (code == 0 && goOn && parser.isSet(QLatin1String(what.flag)))
             code = g_stopped ? kCancelled
                              : fetchLarger(what, &last, fetchLimit > 0 ? fetchLimit : what.defaultLimit,
-                                           parser.isSet(QStringLiteral("cpu")), progress, show, &goOn);
+                                           parser.isSet(QStringLiteral("cpu")), json, progress, show, &goOn);
     }
     progress.end();
     return code;

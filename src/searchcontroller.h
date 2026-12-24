@@ -71,6 +71,8 @@ public:
 
     // The same search again: the library it is held to changed.
     void rerun();
+    // Once more when the search that runs has ended: what it reads has changed.
+    void runAgain() { m_again = m_running; }
     // The grid shows this now (null: no search), so the field does too. Stops what is running.
     void show(SearchResultPtr result);
     // Stops a running search, and the field goes back to what the grid shows.
@@ -101,6 +103,8 @@ private:
     QStringList m_plain;   // words turned back into text
     SearchResultPtr m_shown;
     bool m_running = false;
+    bool m_again = false;
+    SearchResultPtr m_found; // told with found(), and not shown yet
     int m_generation = 0;
     IndexQuestion m_question;
     QThreadPool m_pool; // one thread

@@ -2,9 +2,11 @@
 
 In the folder it is given: answers with answer.json ({"ids": [...], "weak": true} or {"code": "...",
 "exit": n} or {"exit": n}), or, asked for people, with people.json (the answer itself, or a "code"
-and "exit" as above), adds its arguments to asked.jsonl, and while the file "hold" exists doesn't
+and "exit" as above), or, asked for its status, with status.json, or, told to build (as the worker,
+or as `chitra index`), with the lines in build.json, and waits while "hold-build" exists; adds its arguments to asked.jsonl, and while the file "hold" exists doesn't
 answer. Told to stop, it adds "stopped" to asked.jsonl."""
 import json
+import os
 from pathlib import Path
 import signal
 import sys
@@ -19,19 +21,31 @@ def note(entry) -> None:
 
 
 def stop(*_) -> None:
+    note("stopping")
+    while (folder / "hold-stop").exists():
+        time.sleep(0.01)
     note("stopped")
     sys.exit(130)
 
 
 signal.signal(signal.SIGTERM, stop)
 asks_people = arguments[0] == "people"
-answer = json.loads((folder / ("people.json" if asks_people else "answer.json")).read_text())
+builds = arguments[0] in ("build", "index")
+name = {"people": "people", "status": "status", "build": "build", "index": "build"}.get(arguments[0], "answer")
+answer = json.loads((folder / f"{name}.json").read_text())
 note(arguments)
+if builds:
+    (folder / "build-pid").write_text(str(os.getpid()))
+    for line in answer["lines"]:
+        print(json.dumps(line), flush=True)
+    while (folder / "hold-build").exists():
+        time.sleep(0.01)
+    sys.exit(answer.get("exit", 0))
 while (folder / "hold").exists():
     time.sleep(0.01)
 if "code" in answer:
     print(json.dumps({"error": {"code": answer["code"], "message": "as the test asked"}}))
-elif asks_people and "people" in answer:
+elif name == "status" or asks_people and "people" in answer:
     print(json.dumps(answer))
 elif "ids" in answer:
     weak = {"person_weak": ["Anna"]} if answer.get("weak") else {}
