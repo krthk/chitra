@@ -538,7 +538,9 @@ themselves (`src/clifetch.cpp`, on the same `ICloudSource` as the app) for the l
 request. The command still never talks to Apple. That sidecar resumes the saved session,
 downloads and looks up links, and refuses every other command: it can't sign in, ask for a
 code, sync or write to iCloud, and it leaves alone what the app's start picks up (held uploads,
-a library removal, stale partial downloads). An answer that needs the user ends the whole
+a library removal, stale partial downloads). Resuming asks iCloud only whether the session is
+still valid: the first download or link that needs the libraries opens them, and the only thing
+it records in the catalog is the files it cached. An answer that needs the user ends the whole
 request with one reason that names the fix; nothing is tried again.
 
 **One sidecar per library.** Every `serve` holds a lock on `chitra-sync.lock` beside the catalog

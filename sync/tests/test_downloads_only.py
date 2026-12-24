@@ -3,10 +3,12 @@ keeps it and the app's sidecar from running at the same time."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import select
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import fake_apple
+from fake_cloudkit import FakeLibrary, FakePhotos, FakeZone
 from test_accounts import ALICE, AccountTestCase
 
 from chitra_sync import onlyone
@@ -28,11 +32,27 @@ class DownloadsOnlyTests(AccountTestCase):
 
     def setUp(self) -> None:
         super().setUp()
+        self.shared = FakeZone("SharedSync-A", count=5, prefix="shared-")
+        self.opened: list[str] = []  # each time the libraries were asked for
+
+        def photos(service: fake_apple._Service) -> FakePhotos:
+            self.opened.append(service.zone.name)
+            return FakePhotos({"root": FakeLibrary(service.zone), "shared:SharedSync-A": FakeLibrary(self.shared)})
+
+        libraries = patch.object(fake_apple._Service, "photos", property(photos))
+        libraries.start()
+        self.addCleanup(libraries.stop)
         self.srv._do_auth_login(ALICE, "pw")
         self.sync()
         self.srv.shutdown()
         self.photo = self.zones[ALICE].asset_name(3)
         self.apple.paths.clear()
+        self.opened.clear()
+
+    def catalog(self) -> list[str]:
+        """Every row but the record of cached files."""
+        with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as db:
+            return [line for line in db.iterdump() if not line.startswith('INSERT INTO "cache_entries"')]
 
     def start(self, **kwargs) -> None:
         self.srv = self.make_server(**kwargs)
@@ -58,6 +78,56 @@ class DownloadsOnlyTests(AccountTestCase):
                       self.table("cache_entries", "cache_key, tier, rel_path"))
         self.assertFalse([p for p in self.apple.paths if "signin" in p])
         self.assertEqual(self.phases("idle"), [])  # no sync
+
+    def test_a_resume_opens_no_library_and_records_nothing(self) -> None:
+        with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as db, db:
+            db.execute("UPDATE sources SET account_id = ''")  # last synced before Chitra recorded the owner
+        before = self.catalog()
+        self.srv = self.make_server(downloads_only=True)
+        self.out.seek(0)
+        self.out.truncate()
+        for zone in (self.zones[ALICE], self.shared):
+            zone.rpc_counts.clear()
+        self.srv._do_auth_resume("")  # to its end, as on the thread auth_resume starts
+        self.assertEqual(self.auth_states()[-1:], ["authenticated"])
+        self.assertIsNone(self.srv._discovery_thread)
+        self.assertIsNone(self.srv._uploader._thread)
+        self.assertEqual(self.opened, [])
+        self.assertEqual((self.zones[ALICE].rpc_counts, self.shared.rpc_counts), ({}, {}))
+        self.assertEqual(self.catalog(), before)
+
+    def test_a_download_or_a_link_opens_the_libraries_itself(self) -> None:
+        before = self.catalog()
+        shared = self.shared.asset_name(2)
+        for asset_id, zone in ((self.photo, self.zones[ALICE]), (shared, self.shared)):
+            for ask in ("fetch_assets", "asset_link"):
+                with self.subTest(zone=zone.name, ask=ask):
+                    self.start_command()
+                    self.wait(self.auth_states, "the session")
+                    self.opened.clear()
+                    zone.rpc_counts.clear()
+                    if ask == "fetch_assets":
+                        self.send(ask, tier="original", asset_ids=[asset_id], priority="high")
+                        self.wait(lambda: self.events("asset_ready"), "the download")
+                        self.assertEqual(self.events("asset_ready")[0]["asset_id"], asset_id)
+                    else:
+                        with patch("chitra_sync.server._original_link", return_value={"url": "https://x.invalid/", "size": 1}):
+                            self.send(ask, asset_id=asset_id, request_id=1)
+                            self.wait(lambda: self.events("asset_link"), "the link")
+                        self.assertEqual(self.events("asset_link")[0].get("url"), "https://x.invalid/")
+                    self.assertEqual(len(self.opened), 1)
+                    self.assertEqual(set(zone.rpc_counts), {"lookup"})  # nothing listed
+                    self.srv.shutdown()
+        self.assertEqual(self.catalog(), before)
+
+    def test_another_accounts_library_stays_closed(self) -> None:
+        with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as db, db:
+            db.execute("UPDATE sources SET account_id = 'someone else'")
+        before = self.catalog()
+        self.start_command()
+        self.wait(self.auth_states, "an answer")
+        self.assertEqual(self.auth_states(), ["account_mismatch"])
+        self.assertEqual(self.catalog(), before)
 
     def test_refuses_everything_else(self) -> None:
         self.start_command()

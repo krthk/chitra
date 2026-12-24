@@ -1819,7 +1819,10 @@ class SyncServer:
             with self._state_lock:
                 if self._session_guard is not guard or self._retired:
                     return
-            mine = self.db.claim_library(_account_id(api), redact_email(self._apple_id), replace=replace_library)
+            if self._downloads_only:  # recording the owner is the app's
+                mine = self.db.library_open_to(_account_id(api))
+            else:
+                mine = self.db.claim_library(_account_id(api), redact_email(self._apple_id), replace=replace_library)
             if mine:
                 try:  # a removal that failed must not resume on the library this sign-in fills
                     self._removal_marker.unlink(missing_ok=True)
@@ -1843,7 +1846,7 @@ class SyncServer:
                 self._auth_ready.clear()
             self._emit_auth_state({"event": "auth_state", "state": "authenticated" if mine else "account_mismatch",
                                    "apple_id": self._apple_id, "hint": ""})
-        if mine:
+        if mine and not self._downloads_only:  # a download or link opens the libraries itself
             self._uploader.kick()
             # canAlbums waits for the libraries, which a paused library never syncs to open.
             self._start_discovery()

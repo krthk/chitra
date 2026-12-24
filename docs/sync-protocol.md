@@ -14,7 +14,8 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 - With `--downloads-only`, which commands use while the app isn't running, it accepts `hello`,
   `auth_resume`, `fetch_assets`, `cancel_fetches`, `asset_link` and `shutdown`, and answers
   anything else with an `error` whose `code` is `downloads_only`. `hello` then has no side
-  effects. Where the file system can't lock, it exits with status 4 instead of serving.
+  effects, and `auth_resume` opens no library: the first download or link does. Where the file
+  system can't lock, it exits with status 4 instead of serving.
 - Commands go to the sidecar's `stdin`, events come back on its `stdout`: one compact JSON
   object per line, UTF-8, `\n`-terminated.
 - `stderr` is a free-form log. Every line passes through `redact_text()`; the UI shows it only
