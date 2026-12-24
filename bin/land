@@ -40,4 +40,39 @@ if [[ "$new_head" != "$head" ]]; then
     exit 1
 fi
 
-exec gh pr merge "$pr" --match-head-commit "$head" "${merge_args[@]}"
+if out=$(gh pr merge "$pr" --match-head-commit "$head" "${merge_args[@]}" 2>&1); then
+    [[ -z "$out" ]] || echo "$out"
+    exit 0
+fi
+echo "$out" >&2
+# GitHub takes a pull request of a stack (one whose base is, or was, another pull request's
+# branch) only through its asynchronous merge API (#567).
+[[ "$out" == *"part of a stack"* ]] || exit 1
+if [[ "${merge_args[*]}" != "--squash" ]]; then
+    echo "land: #$pr is part of a stack, which bin/land merges only with --squash" >&2
+    exit 1
+fi
+
+echo "land: #$pr is part of a stack; asking GitHub to merge it in the background ..."
+api="repos/{owner}/{repo}/pulls/$pr/merge-async"
+IFS=$'\t' read -r status uuid message < <(
+    gh api -X PUT "$api" -f sha="$head" -f merge_method=squash -f merge_action=direct_merge \
+        --jq '[.status, (.details.uuid // "-"), .details.message] | @tsv'
+)
+for _ in $(seq 60); do
+    case "$status" in
+        merged)
+            echo "land: $message"
+            exit 0
+            ;;
+        pending) ;;
+        *)
+            echo "land: GitHub did not merge #$pr ($status): $message" >&2
+            exit 1
+            ;;
+    esac
+    sleep "${CHITRA_LAND_POLL_SECONDS:-5}"
+    IFS=$'\t' read -r status message < <(gh api "$api/$uuid" --jq '[.status, .details.message] | @tsv')
+done
+echo "land: GitHub has not said how the merge of #$pr ended; look at the pull request" >&2
+exit 1
