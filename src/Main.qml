@@ -7073,9 +7073,10 @@ ApplicationWindow {
         width: Math.min(1232, win.width - 48)
         height: Math.min(implicitHeight, maxHeight)
         x: Math.round((win.width - width) / 2)
-        // Centered as it is unfiltered: a filter shortens it from the bottom.
-        y: Math.round((win.height - Math.min(maxHeight, (win.shortcutsPanel ? win.shortcutsPanel.fullHeight : 0)
-                                                        + topPadding + bottomPadding)) / 2)
+        // Centered as it is unfiltered: a filter shortens it from the bottom. (Taller than that
+        // only once the window has been made narrower under a filter: centered as it is, then.)
+        y: Math.round((win.height - Math.max(height, Math.min(maxHeight, (win.shortcutsPanel ? win.shortcutsPanel.fullHeight : 0)
+                                                                         + topPadding + bottomPadding))) / 2)
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background

@@ -1656,6 +1656,35 @@ for line in sys.stdin:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // A filter keeps the panel where the whole list put it. A window made narrower meanwhile
+    // (a tiling desktop does that) stacks the matches in fewer columns: taller than that list
+    // was, and still inside the window.
+    void shortcutsPanelStaysInsideAWindowMadeNarrower() {
+        UiHarness ui;
+        QVERIFY(ui.init("shortcuts-narrower", "en", false, seedMultiYearCatalog));
+        ui.window->resize(1280, 1000); // tall: the whole list in three columns leaves room below
+        QTRY_COMPARE(ui.window->size(), QSize(1280, 1000));
+        settle(ui.window);
+        pressChar(ui.window, '?');
+        auto *help = ui.window->findChild<QObject *>("help");
+        QTRY_VERIFY(help->property("opened").toBool());
+        settle(ui.window);
+        const QStringList all = shortcutKeys(ui.root);
+        pressChar(ui.window, ' '); // a filter that every shortcut passes
+        settle(ui.window);
+        QCOMPARE(named(ui.root, "shortcutFilter")->property("text").toString(), QString(" "));
+        QCOMPARE(shortcutKeys(ui.root), all);
+        const qreal wide = help->property("height").toReal();
+        const QSize narrow(ui.window->minimumWidth(), 1000);
+        ui.window->resize(narrow);
+        QTRY_COMPARE(ui.root->width(), qreal(narrow.width()));
+        settle(ui.window);
+        QVERIFY(help->property("height").toReal() > wide); // the case this is about
+        QVERIFY(help->property("y").toReal() >= 0);
+        QVERIFY(help->property("y").toReal() + help->property("height").toReal() <= ui.root->height());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // The heading for where the user is stands out: Select with photos selected, the
     // viewer's while it is open, otherwise none.
     void shortcutsPanelMarksWhereYouAre() {

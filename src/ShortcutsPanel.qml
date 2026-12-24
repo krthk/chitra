@@ -91,7 +91,9 @@ Item {
                 { combos: [["Esc"]], action: qsTr("End the search") },
                 { combos: [["Ctrl", "Shift", "I"]], action: qsTr("Add photos to iCloud"), hidden: !canUpload },
                 { combos: [["Ctrl", "V"]], action: qsTr("Add what you copied"), hidden: !canUpload },
-                { combos: [["Ctrl", "Z"]], action: qsTr("Take back the files just added"), hidden: !canUpload },
+                // Works for files already added, whatever has become of adding since.
+                { combos: [["Ctrl", "Z"]], action: qsTr("Take back the files just added"),
+                  hidden: !canUpload && backendRef.uploads.undoText === "" },
                 { combos: [["R"]], action: qsTr("Refresh library"), hidden: demo },
                 { combos: [["Shift", "R"]], action: qsTr("Pause or resume library updates"), hidden: demo }
             ] },
@@ -216,6 +218,7 @@ Item {
             font.pixelSize: 11
             font.bold: true
             color: root.fg
+            Accessible.ignored: true // the row says its keys
         }
     }
 
