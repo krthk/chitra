@@ -80,7 +80,14 @@ void AlbumsModel::setRows(const QVector<AlbumRow> &rows) {
     if (rows == m_rows)
         return;
     const int countBefore = count();
+    updateRows(rows);
+    ++m_revision;
+    emit revisionChanged();
+    if (count() != countBefore)
+        emit countChanged();
+}
 
+void AlbumsModel::updateRows(const QVector<AlbumRow> &rows) {
     // Each current row's place in the new list, -1 for a row that goes.
     QHash<std::pair<QString, QString>, int> places;
     places.reserve(rows.size());
@@ -108,8 +115,6 @@ void AlbumsModel::setRows(const QVector<AlbumRow> &rows) {
         beginResetModel();
         m_rows = rows;
         endResetModel();
-        if (count() != countBefore)
-            emit countChanged();
         return;
     }
 
@@ -140,8 +145,6 @@ void AlbumsModel::setRows(const QVector<AlbumRow> &rows) {
             emit dataChanged(index(i), index(i), {ModelDataRole});
         }
     }
-    if (count() != countBefore)
-        emit countChanged();
 }
 
 } // namespace chitra

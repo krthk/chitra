@@ -1449,6 +1449,7 @@ ApplicationWindow {
         // The sidebar album under the pointer, if any: {albumId, title, kind}.
         property var sidebarTarget: null
         function openAlbumShared(): bool {
+            const _revision = backend.sharedAlbums.revision // contains() asked again when the list changes
             return backend.activeView === "album" && backend.sharedAlbums.contains(backend.activeAlbumId)
         }
         function albumAt(x, y) {

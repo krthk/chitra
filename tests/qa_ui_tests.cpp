@@ -5843,6 +5843,75 @@ for line in sys.stdin:
         QCOMPARE(uploads().last().value("album_id").toString(), created);
     }
 
+    // The sidebar's list can arrive after its album is open, and can swap one album for another
+    // without changing length. The hint of a drag already over the window follows it.
+    void uploadDropHintFollowsTheSharedAlbumList_data() {
+        QTest::addColumn<bool>("replaces");
+        QTest::newRow("arrives") << false;
+        QTest::newRow("replaces") << true;
+    }
+
+    void uploadDropHintFollowsTheSharedAlbumList() {
+        QFETCH(bool, replaces);
+        UiHarness ui;
+        const QString script = ui.dir.filePath("sidecar.py");
+        QVERIFY(writeFile(script, "#!/usr/bin/env python3\n"
+                                  "import json, sys\n"
+                                  "def emit(obj):\n"
+                                  "    print(json.dumps(obj), flush=True)\n"
+                                  "resumes = 0\n"
+                                  "for line in sys.stdin:\n"
+                                  "    msg = json.loads(line)\n"
+                                  "    if msg.get('cmd') == 'hello':\n"
+                                  "        emit({'event': 'hello', 'id': msg['id'], 'protocol': 8, 'ok': True})\n"
+                                  "    elif msg.get('cmd') == 'auth_resume':\n"
+                                  "        resumes += 1\n"
+                                  "        if resumes == 1:\n"
+                                  "            emit({'event': 'auth_state', 'state': 'authenticated'})\n"
+                                  "            emit({'event': 'capabilities', 'canUpload': True, 'canAlbums': True})\n"
+                                  "        else:\n"
+                                  "            emit({'event': 'albums_updated'})\n"));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("upload-hint-list", "en", false, [&](const QString &dataDir, const QString &) {
+            {
+                chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+                if (!db.open())
+                    return false;
+            }
+            return execCatalog(dataDir,
+                               "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
+                               " ('icloud-shared', 'icloud_shared', 'Shared');")
+                && (!replaces || execCatalog(dataDir, "INSERT INTO albums (source_id, album_id, zone_name, kind, title) "
+                                                      "VALUES ('icloud-shared', 'SH0', '', 'shared', 'Old');"));
+        }, script, true));
+        QTRY_VERIFY(ui.backend->canUpload() && ui.backend->canAlbums());
+        QTRY_COMPARE(ui.backend->sharedAlbums().size(), replaces ? 1 : 0);
+        ui.backend->openAlbum("icloud-shared", "SH1");
+        QTRY_VERIFY(!ui.backend->viewLoading());
+
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg"))});
+        const QPointF at(ui.window->width() / 2.0, ui.window->height() / 2.0);
+        QDragEnterEvent enter(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &enter);
+        auto *label = named(ui.root, "uploadDropHintLabel");
+        QTRY_COMPARE(label->property("text").toString(), QString("Drop to add 1 item to “SH1”"));
+
+        QVERIFY(execCatalog(ui.dir.filePath("data"),
+                            "DELETE FROM albums WHERE album_id = 'SH0';"
+                            "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES"
+                            " ('icloud-shared', 'SH1', '', 'shared', 'Family');"));
+        ui.backend->retryAuth();
+        QTRY_VERIFY(ui.backend->sharedAlbums().size() == 1
+                    && ui.backend->sharedAlbums().first().toMap().value("albumId").toString() == "SH1");
+        QTRY_COMPARE(label->property("text").toString(), QString("Shared albums can’t take photos from Chitra yet."));
+
+        QDropEvent drop(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &drop);
+        QTRY_VERIFY2(ui.backend->errorMessage().contains("Shared albums"), qPrintable(ui.backend->errorMessage()));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // #436: the sheet an album proposal opens. Its photos are the proposed ones, drawn; keys and
     // mouse answer it; the grid gets the focus back.
     void albumProposalSheet_data() {
