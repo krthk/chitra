@@ -6379,18 +6379,28 @@ private slots:
         QTest::addColumn<QString>("state");
         QTest::addColumn<QByteArray>("command");
         QTest::addColumn<bool>("quit");
-        QTest::newRow("another account's") << "account_mismatch" << QByteArray("clear_library") << false;
-        QTest::newRow("sign out and remove") << "authenticated" << QByteArray("sign_out") << false;
-        QTest::newRow("quitting meanwhile") << "authenticated" << QByteArray("sign_out") << true;
+        QTest::addColumn<bool>("stops");
+        QTest::newRow("another account's") << "account_mismatch" << QByteArray("clear_library") << false << true;
+        QTest::newRow("sign out and remove") << "authenticated" << QByteArray("sign_out") << false << true;
+        QTest::newRow("quitting meanwhile") << "authenticated" << QByteArray("sign_out") << true << true;
+        QTest::newRow("quitting, but it hangs") << "authenticated" << QByteArray("sign_out") << true << false;
     }
 
     void indexJobIsGoneBeforeTheLibraryIs() {
         QFETCH(QString, state);
         QFETCH(QByteArray, command);
         QFETCH(bool, quit);
+        QFETCH(bool, stops);
         QTemporaryDir dir;
         auto opts = backendOptions(dir);
         opts.program = SearchWorker::program(opts.dataDir);
+        if (!stops) { // the worker of a program, as in the app: both have to go
+            QVERIFY(write(dir.filePath("program.py"), "import signal, subprocess, sys\n"
+                "worker = subprocess.Popen(sys.argv[1:], start_new_session=True)\n"
+                "signal.signal(signal.SIGTERM, lambda *_: worker.terminate())\n"
+                "worker.wait()\n"));
+            opts.program = QStringList{"python3", dir.filePath("program.py")} + opts.program;
+        }
         opts.autoStartICloud = true;
         opts.syncExecutable = dir.filePath("sidecar.py");
         QVERIFY(write(opts.syncExecutable, "#!/usr/bin/env python3\n"
@@ -6398,7 +6408,11 @@ private slots:
             "from pathlib import Path\n"
             "for line in sys.stdin:\n"
             "    msg = json.loads(line)\n"
-            "    with Path(sys.argv[0]).with_name('commands').open('a') as log: log.write(msg['cmd'] + '\\n')\n"
+            "    pid = Path('" + QDir(opts.dataDir).filePath("build-pid").toUtf8() + "')\n"
+            "    stat = Path('/proc', pid.read_text(), 'stat') if pid.exists() else pid\n"
+            "    runs = stat.exists() and stat.read_text().rsplit(')')[-1].split()[0] != 'Z'\n"
+            "    said = msg['cmd'] + (' while the build runs' if runs and msg['cmd'] != 'auth_resume' else '')\n"
+            "    with Path(sys.argv[0]).with_name('commands').open('a') as log: log.write(said + '\\n')\n"
             "    if msg['cmd'] == 'hello': print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True, 'protocol': 13}), flush=True)\n"
             "    if msg['cmd'] == 'auth_resume': print(json.dumps({'event': 'auth_state', 'state': '" + state.toUtf8() + "', 'apple_id': 'qa@example.com'}), flush=True)\n"
             "    if msg['cmd'] == 'shutdown': break\n"));
@@ -6431,8 +6445,19 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), state, kWorkerMs);
         QCOMPARE(sent(command), 0);
         if (quit) { // what was asked for isn't forgotten
+            std::thread later;
+            if (stops) {
+                later = std::thread([&] {
+                    QThread::msleep(300); // the time to do it too early
+                    worker.holdStop(false);
+                });
+            }
             owner.reset();
+            if (later.joinable())
+                later.join();
+            QCOMPARE(sent(command + " while the build runs"), 0);
             QCOMPARE(sent(command), 1);
+            QCOMPARE(worker.asked().last(), stops ? QString("stopped") : QString("index --json"));
             return;
         }
         worker.holdStop(false);

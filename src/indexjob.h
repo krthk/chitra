@@ -60,6 +60,7 @@ public:
     // Its library is going: stops it without a word.
     void abandon();
     // Stops it, and calls `then` once its process is gone, instead of ended(): at once if there is none.
+    // Also when this is destroyed before that: it then waits for the process, and kills one that takes too long.
     void stopThen(std::function<void()> then);
 
 signals:

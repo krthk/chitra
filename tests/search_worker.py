@@ -6,6 +6,7 @@ and "exit" as above), or, asked for its status, with status.json, or, told to bu
 or as `chitra index`), with the lines in build.json, and waits while "hold-build" exists; adds its arguments to asked.jsonl, and while the file "hold" exists doesn't
 answer. Told to stop, it adds "stopped" to asked.jsonl."""
 import json
+import os
 from pathlib import Path
 import signal
 import sys
@@ -34,6 +35,7 @@ name = {"people": "people", "status": "status", "build": "build", "index": "buil
 answer = json.loads((folder / f"{name}.json").read_text())
 note(arguments)
 if builds:
+    (folder / "build-pid").write_text(str(os.getpid()))
     for line in answer["lines"]:
         print(json.dumps(line), flush=True)
     while (folder / "hold-build").exists():

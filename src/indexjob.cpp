@@ -1,6 +1,7 @@
 #include "indexjob.h"
 
 #include <QCoreApplication>
+#include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
@@ -10,9 +11,47 @@
 #include <cmath>
 #include <utility>
 
+#include <csignal>
+#include <poll.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
 namespace chitra {
 
 namespace {
+
+// The window is going away: long enough for the worker to finish the photo it is at.
+constexpr int kQuitMs = 3000;
+
+QList<pid_t> childrenOf(pid_t pid) {
+    QList<pid_t> out;
+    QFile list(QStringLiteral("/proc/%1/task/%1/children").arg(pid));
+    if (list.open(QIODevice::ReadOnly)) {
+        const QList<QByteArray> children = list.readAll().simplified().split(' ');
+        for (const QByteArray &child : children) {
+            if (const pid_t id = child.toInt(); id > 1)
+                out << id << childrenOf(id);
+        }
+    }
+    return out;
+}
+
+// `chitra index`, uv and the worker. Returns once they are gone: a killed process isn't at once.
+void killAll(QProcess *process) {
+    const QList<pid_t> below = childrenOf(pid_t(process->processId()));
+    QList<pollfd> alive;
+    for (const pid_t pid : below) {
+        if (const int fd = int(syscall(SYS_pidfd_open, pid, 0)); fd >= 0)
+            alive << pollfd{fd, POLLIN, 0};
+        ::kill(pid, SIGKILL);
+    }
+    process->kill();
+    process->waitForFinished(-1);
+    for (pollfd &one : alive) {
+        ::poll(&one, 1, kQuitMs);
+        ::close(one.fd);
+    }
+}
 
 QString sized(qint64 bytes) {
     return QLocale().formattedDataSize(bytes, bytes < 1'000'000'000 ? 0 : 1, QLocale::DataSizeSIFormat);
@@ -51,10 +90,21 @@ IndexJob::IndexJob(const IndexQuestion::Paths &paths, const QStringList &command
 
 IndexJob::~IndexJob() {
     m_pool.waitForDone();
+    const auto then = std::exchange(m_then, nullptr);
+    if (then && m_process) {
+        m_process->disconnect(this);
+        if (!m_process->waitForFinished(kQuitMs))
+            killAll(m_process);
+        delete std::exchange(m_process, nullptr);
+    }
     abandon();
+    if (then)
+        then();
 }
 
 void IndexJob::abandon() {
+    if (m_then)
+        return; // it is stopping, and what waits for that needs to know when
     if (QProcess *process = std::exchange(m_process, nullptr)) {
         // It passes SIGTERM on to the worker, and nobody waits for them: should this process be
         // gone first, the kernel tells both.
@@ -65,8 +115,6 @@ void IndexJob::abandon() {
         m_stopping = false;
         emit runningChanged();
     }
-    if (const auto then = std::exchange(m_then, nullptr))
-        then();
 }
 
 void IndexJob::stopThen(std::function<void()> then) {
