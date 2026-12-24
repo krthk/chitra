@@ -1,5 +1,7 @@
 // Click-through UI tests: gestures. Run with `chitra_ui_tests GestureUiTests [testFunction...]`.
 #include "ui_test_support.h"
+#include "infopanel.h"
+#include "mapcontroller.h"
 
 class GestureUiTests : public UiTestBase {
     Q_OBJECT

@@ -1,5 +1,6 @@
 // Core tests: catalog. Run with `chitra_tests CatalogTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "mapcontroller.h"
 
 class CatalogTests : public ChitraTestBase {
     Q_OBJECT

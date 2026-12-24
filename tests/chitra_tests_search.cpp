@@ -1,5 +1,10 @@
 // Core tests: search. Run with `chitra_tests SearchTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "autoindex.h"
+#include "indexjob.h"
+#include "peoplecontroller.h"
+#include "searchcontroller.h"
+#include "syncbridge.h"
 
 class SearchTests : public ChitraTestBase {
     Q_OBJECT

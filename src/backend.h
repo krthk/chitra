@@ -28,36 +28,40 @@
 #include <optional>
 
 #include "albumsmodel.h"
-#include "autoindex.h"
 #include "cachelimit.h"
 #include "cachemanager.h"
 #include "catalogloader.h"
 #include "catalogdb.h"
 #include "config.h"
 #include "dragout.h"
-#include "filepicker.h"
-#include "idleinhibitor.h"
-#include "indexjob.h"
-#include "infopanel.h"
-#include "albumproposal.h"
-#include "uploadcontroller.h"
-#include "mapcontroller.h"
-#include "maptileprovider.h"
 #include "navhistory.h"
 #include "photorowmodel.h"
-#include "portalrequest.h"
-#include "previewpreparation.h"
-#include "peoplecontroller.h"
-#include "searchcontroller.h"
-#include "syncbridge.h"
-#include "thumbimageprovider.h"
-#include "thumbnailcap.h"
+#include "searchquery.h"
 #include "thumbwatchers.h"
+#include "types.h"
 
 namespace chitra {
 
+class AlbumProposal;
+class AutoIndex;
+class FaceImageProvider;
+class FilePicker;
+class ICloudSource;
+class IdleInhibitor;
+class IndexJob;
+class InfoPanel;
+class MapController;
+class MapTileProvider;
+class PeopleController;
+class PortalRequest;
+class PreviewPreparation;
+class SearchController;
 class SettingsStore;
 class SingleInstance;
+class ThumbImageProvider;
+class UploadController;
+struct SyncCapabilities;
+struct ThumbnailDiskUsage;
 
 class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_OBJECT
@@ -266,15 +270,15 @@ public:
     void detachImageProvider() { m_imageProvider = nullptr; }
     MapTileProvider *createMapTileProvider();
     void detachMapTileProvider();
-    FaceImageProvider *createFaceImageProvider() const { return new FaceImageProvider(m_opts.cacheDir); }
-    qint64 decodedImageCacheBytes() const { return m_imageProvider ? m_imageProvider->memoryCacheBytes() : 0; }
+    FaceImageProvider *createFaceImageProvider() const;
+    qint64 decodedImageCacheBytes() const;
 
     PhotoRowModel *rowModel() { return &m_rowModel; }
     QObject *rowModelObject() { return &m_rowModel; }
     MapController *mapController() { return m_mapController.get(); }
-    QObject *mapControllerObject() { return m_mapController.get(); }
+    QObject *mapControllerObject();
     InfoPanel *info() { return m_info.get(); }
-    QObject *infoObject() { return m_info.get(); }
+    QObject *infoObject();
     SearchController *search();
     QObject *searchObject();
     PeopleController *people();
@@ -290,9 +294,9 @@ public:
     int peopleCount() const;
     bool isPeopleOpening() const;
     UploadController *uploads() { return m_uploads.get(); }
-    QObject *uploadsObject() { return m_uploads.get(); }
+    QObject *uploadsObject();
     AlbumProposal *albumProposal() { return m_albumProposal.get(); }
-    QObject *albumProposalObject() { return m_albumProposal.get(); }
+    QObject *albumProposalObject();
     CatalogDb *database() { return &m_db; }
     CacheManager *cacheManager() { return &m_cache; }
     ICloudSource *icloudSource() { return m_icloudSource.get(); }
@@ -310,7 +314,7 @@ public:
     QVariantList sharedAlbums() const { return m_sharedAlbums.rows(); }
     QString albumSortOrder() const { return m_albumSortOrder; }
     Q_INVOKABLE void setAlbumSortOrder(const QString &order);
-    bool canFavorite() const { return syncCapabilities().favorite; }
+    bool canFavorite() const;
     // What Favorite and Delete act on: the viewer's photo, else the selection, else the focused
     // photo, as that photo's map (of several, the first) with
     //   available: iCloud takes the change here at all; enabled: it can be made now;
@@ -318,14 +322,14 @@ public:
     // isFavorite: every one of them is.
     QVariantMap favoriteTarget() const;
     Q_INVOKABLE void toggleFavorite();
-    bool canHide() const { return syncCapabilities().hide; }
-    bool canDelete() const { return syncCapabilities().remove; }
+    bool canHide() const;
+    bool canDelete() const;
     QVariantMap deleteTarget() const;
     // The asset ids Delete would move to Recently Deleted, for the window to ask about; empty when it can't.
     Q_INVOKABLE QStringList deletableIds() const;
     Q_INVOKABLE void deleteAssets(const QStringList &assetIds);
-    bool canUpload() const { return syncCapabilities().upload; }
-    bool canAlbums() const { return syncCapabilities().albums; }
+    bool canUpload() const;
+    bool canAlbums() const;
     int totalCount() const { return m_rowModel.totalAssets(); }
     QString library() const;
     void setLibrary(const QString &key);
@@ -352,7 +356,7 @@ public:
     bool slideshowRunning() const { return m_slideshowRunning; }
     int slideshowIntervalMs() const;
     // The portal holds idle off for the running slideshow.
-    bool idleInhibited() const { return m_idleInhibitor && m_idleInhibitor->active(); }
+    bool idleInhibited() const;
     int viewerIndex() const { return m_viewerIndex; }
     int viewerTotalCount() const { return m_mapViewerAssets.isEmpty() ? m_rowModel.totalAssets() : int(m_mapViewerAssets.size()); }
     QVariantMap viewerAsset() const;
@@ -667,9 +671,7 @@ signals:
     void navigationPositionRequested(int row, int year, int month, bool dateJump, qreal offset = 0, bool correction = false);
 
 private:
-    SyncCapabilities syncCapabilities() const {
-        return m_icloudSource ? m_icloudSource->capabilities() : SyncCapabilities{};
-    }
+    SyncCapabilities syncCapabilities() const;
 
     enum class PickerPurpose {
         None,
@@ -1159,7 +1161,7 @@ private:
     quint64 m_configGeneration = 0; // the newest read or in-app change of config.toml
     CacheLimit m_cacheLimit;                      // from the last pass; 0 until then
     std::atomic<bool> m_stopping{false};
-    qint64 m_thumbBudgetBytes = ThumbImageProvider::kDefaultThumbBudgetBytes;
+    qint64 m_thumbBudgetBytes; // ThumbImageProvider's default until the grid reports its viewport
     int m_thumbTilePixels = 0;
     qint64 m_lastOriginalsBytes = -1;
 };

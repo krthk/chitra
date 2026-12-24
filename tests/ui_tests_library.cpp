@@ -1,5 +1,8 @@
 // Click-through UI tests: library. Run with `chitra_ui_tests LibraryUiTests [testFunction...]`.
 #include "ui_test_support.h"
+#include "albumproposal.h"
+#include "infopanel.h"
+#include "mapcontroller.h"
 
 class LibraryUiTests : public UiTestBase {
     Q_OBJECT

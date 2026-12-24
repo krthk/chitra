@@ -1,5 +1,11 @@
 // Core tests: media. Run with `chitra_tests MediaTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "mapcontroller.h"
+#include "maptileprovider.h"
+#include "previewpreparation.h"
+#include "syncbridge.h"
+#include "thumbimageprovider.h"
+#include "thumbnailcap.h"
 
 class MediaTests : public ChitraTestBase {
     Q_OBJECT

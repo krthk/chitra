@@ -1,5 +1,6 @@
 // Core tests: export. Run with `chitra_tests ExportTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "infopanel.h"
 
 class ExportTests : public ChitraTestBase {
     Q_OBJECT

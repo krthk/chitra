@@ -137,10 +137,8 @@ endfunction()
 function(chitra_test_suite name prefix support)
   file(GLOB domain_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/${prefix}_*.cpp")
   list(REMOVE_ITEM domain_files "${CMAKE_SOURCE_DIR}/tests/${prefix}_main.cpp")
-  set(support_files tests/${support}.h tests/test_runner.cpp tests/test_runner.h tests/throw_trace.cpp)
-  if(EXISTS "${CMAKE_SOURCE_DIR}/tests/${support}.cpp")
-    list(APPEND support_files tests/${support}.cpp)
-  endif()
+  set(support_files tests/${support}.h tests/${support}.cpp tests/test_runner.cpp tests/test_runner.h
+      tests/throw_trace.cpp)
   add_executable(${name} tests/${prefix}_main.cpp ${support_files} ${domain_files})
   # -rdynamic names our own frames in backtraces (tests/throw_trace.cpp prints one when an
   # allocation fails, #345), in every build type: CI runs Release.

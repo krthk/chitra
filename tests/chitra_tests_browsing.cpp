@@ -1,5 +1,8 @@
 // Core tests: browsing. Run with `chitra_tests BrowsingTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "infopanel.h"
+#include "mapcontroller.h"
+#include "maptileprovider.h"
 
 class BrowsingTests : public ChitraTestBase {
     Q_OBJECT
