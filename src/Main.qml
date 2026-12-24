@@ -4115,7 +4115,10 @@ ApplicationWindow {
                             function viewAnchor() {
                                 if (gridList.count <= 0)
                                     return null
-                                const row = gridList.indexAt(16, gridList.contentY + 8)
+                                let row = gridList.indexAt(16, gridList.contentY + 8)
+                                // Either probe can rest in the gap between two rows.
+                                if (row < 0)
+                                    row = gridList.indexAt(16, gridList.contentY + 8 + gridList.spacing + 1)
                                 if (row < 0)
                                     return null
                                 const header = backend.rowModel.assetIndexAt(row, 0) < 0
@@ -4123,7 +4126,9 @@ ApplicationWindow {
                                                      : backend.rowModel.assetIndexAt(row, 0)
                                 const focused = backend.focusedIndex
                                 const focusedRow = focused >= 0 ? backend.rowModel.rowForAssetIndex(focused) : -1
-                                const lastRow = gridList.indexAt(16, gridList.contentY + gridList.height - 8)
+                                let lastRow = gridList.indexAt(16, gridList.contentY + gridList.height - 8)
+                                if (lastRow < 0)
+                                    lastRow = gridList.indexAt(16, gridList.contentY + gridList.height - 8 - gridList.spacing - 1)
                                 const focusVisible = focusedRow >= row && (lastRow < 0 || focusedRow <= lastRow)
                                 return { asset: asset, header: header, focused: focusVisible ? focused : -1,
                                          atTop: gridList.atYBeginning }
