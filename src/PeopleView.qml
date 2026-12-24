@@ -26,14 +26,10 @@ Item {
     readonly property string autoState: !backendRef || backendRef.autoIndex.state === "off" ? "" : backendRef.autoIndex.state
     readonly property string note: {
         const _lang = root.languageKey
-        if (root.needsIndex && root.autoState !== "") {
-            switch (root.autoState) {
-            case "stopped": return qsTr("Getting search ready was stopped. It goes on the next time you start Chitra.")
-            case "battery": return qsTr("Getting search ready waits until this computer is plugged in.")
-            case "failed": return root.backendRef.autoIndex.failure || qsTr("Search needs uv")
-            default: return qsTr("Search is being prepared")
-            }
-        }
+        if (root.needsIndex && action.why !== "")
+            return action.why
+        if (root.needsIndex && root.autoState !== "" && (root.autoState !== "idle" || action.waitingFor !== ""))
+            return qsTr("Search is being prepared")
         switch (root.problem) {
         case "": break
         case "no-index":
@@ -130,6 +126,7 @@ Item {
                 themeObj: root.themeObj
                 languageKey: root.languageKey
                 setup: root.problem !== "" && root.problem !== "no-faces"
+                needed: root.needsIndex
                 onRequested: root.indexRequested()
             }
             Item { Layout.fillWidth: true }

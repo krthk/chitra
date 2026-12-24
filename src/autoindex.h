@@ -2,10 +2,12 @@
 // previews were prepared, it looks whether photos wait to be indexed, and runs `chitra index`
 // (IndexJob) one bounded step after the other until none do: the photos on this computer, then
 // thumbnails for faces, then larger images for text. No timer: if it can't go on, the next of those
-// moments tries again.
+// moments, or iCloud being there again, tries again.
 
 #pragma once
 
+#include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QString>
 #include <QThreadPool>
@@ -13,6 +15,7 @@
 
 #include <functional>
 
+#include "cachelimit.h"
 #include "indexquestion.h"
 
 namespace chitra {
@@ -26,6 +29,11 @@ class AutoIndex : public QObject {
     Q_PROPERTY(QString state READ state NOTIFY changed)
     // Of "failed": why; "" when it is that uv isn't installed.
     Q_PROPERTY(QString failure READ failure NOTIFY changed)
+    // Of "idle": why it doesn't go on although photos may wait. "checking": that isn't known yet |
+    // "photos": none has an image here yet | "offline": iCloud is, or signed out | "setting": it may not
+    // download any | "room": the cache has none beside what the user opened | "downloads": they didn't
+    // help lately | "terminal": `chitra index` runs in one | "": nothing is left
+    Q_PROPERTY(QString waitingFor READ waitingFor NOTIFY changed)
     // Photos still to be downloaded for it, those of the running step included.
     Q_PROPERTY(int left READ left NOTIFY changed)
     // It works on this computer for the first time, and the user hasn't dismissed being told so.
@@ -33,6 +41,10 @@ class AutoIndex : public QObject {
     // What is downloaded besides photos, for that: bytes, 0 when nothing is. Both are at most.
     Q_PROPERTY(double softwareBytes READ softwareBytes NOTIFY changed)
     Q_PROPERTY(double gpuBytes READ gpuBytes NOTIFY changed)
+    // About how much the photos still to be downloaded are, in bytes; -1 while that isn't known. That of the
+    // larger ones for text is only known once the photos here were looked at: textKnown.
+    Q_PROPERTY(double photoBytes READ photoBytes NOTIFY changed)
+    Q_PROPERTY(bool textKnown READ isTextKnown NOTIFY changed)
     // search.index = "auto": photos are downloaded, too.
     Q_PROPERTY(bool downloadsPhotos READ downloadsPhotos NOTIFY changed)
 
@@ -41,8 +53,10 @@ public:
         IndexQuestion::Paths paths;
         std::function<IndexJob *()> job; // created when it is first needed
         std::function<bool()> canDownload;
-        std::function<qint64()> largeImageBudget; // the cache's share for them, in bytes
+        std::function<bool()> mayRun;      // false while the library is being removed
+        std::function<CacheLimit()> cacheLimit;
         QString powerSupplies = QStringLiteral("/sys/class/power_supply");
+        qint64 downloadsAgainMs = 3'600'000; // after downloads that didn't help
     };
     // What a look at the catalog, the cache and the power supply says. Reads only.
     struct Look {
@@ -52,6 +66,7 @@ public:
         QByteArray settled;      // the fingerprint when there was none left…
         int settledLevel = -1;   // …and how far that went (Level)
         bool introduced = false;
+        qint64 thumbBytes = 0, previewBytes = 0;
         qint64 ownLargeBytes = 0; // larger images the user opened, not those downloaded for the index
     };
     enum Level { Local, Thumbnails, Everything };
@@ -61,7 +76,10 @@ public:
 
     QString state() const { return m_state; }
     QString failure() const { return m_failure; }
+    QString waitingFor() const { return m_waitingFor; }
     int left() const { return m_left; }
+    double photoBytes() const { return m_photoBytes; }
+    bool isTextKnown() const { return m_textKnown; }
     bool isIntroducing() const { return m_introducing; }
     double softwareBytes() const { return m_softwareBytes; }
     double gpuBytes() const { return m_gpuBytes; }
@@ -73,6 +91,13 @@ public:
     void consider();
     // The index turned out not to answer, whatever was remembered about it. Once per start.
     void doubt();
+    // The first image is here. Cheap: called for each.
+    void imageArrived() {
+        if (m_waitingFor == QLatin1String("photos") && !std::exchange(m_sawImage, true))
+            consider();
+    }
+    // The library is going: forgets what it is about to do. A run is IndexJob's to end.
+    void cancel();
     // The user wants it now: after a stop or a failure, or on battery.
     Q_INVOKABLE void resume();
     // Until then, or the next start of the app.
@@ -81,13 +106,15 @@ public:
     // The run in progress is its own.
     bool isWorking() const { return m_state == QLatin1String("working"); }
     bool isBusy() const { return m_busy; }
-    bool isRestarting() const { return m_restart; }
+    // It stopped that run itself, for a changed setting or because the computer was unplugged.
+    bool isInterrupting() const { return m_restart || m_unplugged; }
 
     static Look look(const IndexQuestion::Paths &paths, const QString &powerSupplies);
     static bool onBattery(const QString &powerSupplies);
     // An image downloaded for the index is the first to go when the cache is full: before all the
-    // user opened. Unless they opened it since `sinceMs`, it counts as used long ago.
-    static void yieldImage(const QString &dbPath, const QString &sourceId, const QString &assetId, qint64 sinceMs);
+    // user opened. If it was last used while it was downloaded, from `fromMs` to `toMs`, it counts as
+    // used long ago; else the user opened it.
+    static void yieldImage(const QString &dbPath, const QString &sourceId, const QString &assetId, qint64 fromMs, qint64 toMs);
 
 signals:
     void changed();
@@ -99,14 +126,22 @@ private:
     void planned();
     void step(const QString &kind, int fetch);
     void ended(const QString &message, bool failed);
+    void progressed();
     void rest(const QString &state, const QString &failure = {});
+    void waitFor(const QString &what); // rests as "idle"
+    int faceRoom() const;  // thumbnails that can be downloaded without taking the user's images' place
+    bool textRoom() const; // the same of a batch of larger images
+    int reach() const;     // the Level that can be reached now
     void setState(const QString &state);
 
     const Host m_host;
     QString m_mode = QStringLiteral("manual");
     QString m_state = QStringLiteral("off");
     QString m_failure;
+    QString m_waitingFor = QStringLiteral("checking");
     int m_left = 0;
+    double m_photoBytes = -1;
+    bool m_textKnown = false;
     bool m_introducing = false;
     bool m_introduced = false;
     qint64 m_softwareBytes = 0;
@@ -118,12 +153,17 @@ private:
     bool m_planning = false;  // the job was asked what there is to do
     bool m_stepping = false;  // the job runs for this
     bool m_restart = false;   // the setting changed: that run is stopped, not the work
-    bool m_forced = false;    // also on battery, and whatever was remembered
+    bool m_unplugged = false; // the same, because the computer was
+    bool m_wanted = false;    // by the user: also on battery
+    bool m_recheck = false;   // whatever was remembered
     bool m_doubted = false;
+    bool m_sawImage = false;
     bool m_noDownloads = false; // they stopped arriving: not before the next consider()
     QString m_lastStep;
-    int m_before = 0; // photos to download before the last step
-    bool m_stuckFaces = false, m_stuckText = false; // a step didn't help: not again before the next start
+    QByteArray m_localDone;     // the fingerprint before the last run over the photos here, once it ended well
+    QDeadlineTimer m_facesAgain, m_textAgain; // a step didn't help: not again before
+    QElapsedTimer m_powerSeen;  // when the power supply was looked at during a step
+    int m_generation = 0;       // of looks
     Look m_look;
     QThreadPool m_pool; // one thread
 };

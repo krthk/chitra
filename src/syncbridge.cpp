@@ -1,5 +1,6 @@
 #include "syncbridge.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -347,6 +348,10 @@ void ICloudSource::requestAssets(const QStringList &assetIds, CacheTier tier, bo
     }
     if (ids.isEmpty())
         return;
+    if (tier == CacheTier::Display && !m_forIndex.isEmpty()) {
+        for (const QString &id : assetIds)
+            m_forIndex.remove(id);
+    }
     sendCommand(QStringLiteral("fetch_assets"), {
         {QStringLiteral("tier"), cacheTierName(tier)},
         {QStringLiteral("asset_ids"), ids},
@@ -354,7 +359,11 @@ void ICloudSource::requestAssets(const QStringList &assetIds, CacheTier tier, bo
     });
 }
 
-void ICloudSource::requestForExport(const QString &assetId, CacheTier tier) {
+void ICloudSource::requestForExport(const QString &assetId, CacheTier tier, bool forIndex) {
+    if (forIndex) // Qt rounds the time where the sidecar cuts it off, so its clock can be 1 ms behind
+        m_forIndex.insert(assetId, QDateTime::currentMSecsSinceEpoch() - 1);
+    else if (tier == CacheTier::Display)
+        m_forIndex.remove(assetId);
     sendCommand(QStringLiteral("fetch_assets"), {
         {QStringLiteral("tier"), cacheTierName(tier)},
         {QStringLiteral("asset_ids"), QJsonArray{assetId}},

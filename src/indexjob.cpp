@@ -104,6 +104,7 @@ IndexJob::~IndexJob() {
 }
 
 void IndexJob::abandon() {
+    cancelCheck();
     if (m_then)
         return; // it is stopping, and what waits for that needs to know when
     if (QProcess *process = std::exchange(m_process, nullptr)) {
@@ -120,6 +121,7 @@ void IndexJob::abandon() {
 }
 
 void IndexJob::stopThen(std::function<void()> then) {
+    cancelCheck();
     if (!m_process) {
         then();
         return;
@@ -192,14 +194,15 @@ void IndexJob::takeStatus(const QJsonObject &status) {
         plan.insert(QStringLiteral("local"), status.value(QStringLiteral("pending")).toInteger() > 0
                                                  || of("text", "waiting") > of("text", "needs_larger")
                                                  || of("faces", "waiting") > of("faces", "needs_larger"));
-        if (m_kind == QLatin1String("all")) {
-            plan.insert(QStringLiteral("faces"), forFaces);
-            plan.insert(QStringLiteral("text"), forText);
-        } else {
+        if (m_kind != QLatin1String("all")) {
             plan.insert(QStringLiteral("fetch"), fetch);
             plan.insert(QStringLiteral("fetchBytes"), text ? 0 : fetch * indexworker::kThumbnailBytes);
             plan.insert(QStringLiteral("left"), needed - fetch);
         }
+    }
+    if (m_kind == QLatin1String("all")) {
+        plan.insert(QStringLiteral("faces"), forFaces);
+        plan.insert(QStringLiteral("text"), forText);
     }
     setPlan(plan);
 }
@@ -223,21 +226,23 @@ bool IndexJob::startStep(const QString &kind, int fetch) {
         return false;
     m_setup = m_plan.value(QStringLiteral("setup")).toBool();
     m_downloadSkipped = false;
-    launch(kind, fetch);
+    launch(kind, fetch, /*makeWay=*/true);
     return true;
 }
 
-void IndexJob::launch(const QString &kind, int fetch) {
+void IndexJob::launch(const QString &kind, int fetch, bool makeWay) {
     indexworker::Command command;
     command.program = m_command.first();
     command.arguments = m_command.mid(1) << QStringLiteral("index") << QStringLiteral("--json");
     if (fetch > 0)
         command.arguments << (kind == QLatin1String("text") ? QStringLiteral("--fetch") : QStringLiteral("--fetch-thumbnails"))
                           << QStringLiteral("--fetch-limit") << QString::number(fetch);
+    if (fetch > 0 && makeWay && kind == QLatin1String("text"))
+        command.arguments << QStringLiteral("--make-way");
     m_errorCode.clear();
     m_outcome.clear();
     m_left = 0;
-    m_failed = 0;
+    m_failed = m_read = 0;
     m_stopping = m_wasStopped = m_succeeded = false;
     m_process = new QProcess(this);
     indexworker::prepare(*m_process, command, /*background=*/true);
@@ -285,6 +290,7 @@ void IndexJob::show(const QJsonObject &event) {
         m_outcome = event.value(QStringLiteral("outcome")).toString();
         m_left = event.value(QStringLiteral("remaining")).toInteger();
         m_failed = int(event.value(QStringLiteral("failed")).toInteger());
+        m_read = int(event.value(QStringLiteral("read")).toInteger() + event.value(QStringLiteral("faces_read")).toInteger());
         if (m_failed > 0)
             emit logged(QStringLiteral("%1 photos could not be downloaded; the first: %2")
                             .arg(m_failed)
@@ -330,7 +336,7 @@ void IndexJob::finished() {
         && process->exitCode() == 0;
     const bool stopped = std::exchange(m_stopping, false);
     m_succeeded = ok;
-    m_wasStopped = stopped && !ok;
+    m_wasStopped = stopped; // also when it was done before it noticed
     m_statusText.clear();
     m_timeLeft.clear();
     emit statusChanged();
@@ -341,6 +347,10 @@ void IndexJob::finished() {
         return;
     }
 
+    if (stopped) {
+        emit ended(tr("Stopped. What is done is kept."), false);
+        return;
+    }
     if (ok) {
         if (m_downloadSkipped || m_outcome == QLatin1String("offline")) // the first as the sheet said: no failure
             emit ended(tr("Chitra looked at the photos on this computer, but iCloud is offline or signed out."), !m_downloadSkipped);
@@ -352,10 +362,6 @@ void IndexJob::finished() {
             emit ended(tr("Done. %Ln photos are left for another time.", nullptr, int(m_left)), false);
         else
             emit ended(m_setup ? tr("Search is ready") : tr("Chitra has looked at more photos"), false);
-        return;
-    }
-    if (stopped) {
-        emit ended(tr("Stopped. What is done is kept."), false);
         return;
     }
     if (m_errorCode.isEmpty())

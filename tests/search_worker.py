@@ -2,9 +2,9 @@
 
 In the folder it is given: answers with answer.json ({"ids": [...], "weak": true} or {"code": "...",
 "exit": n} or {"exit": n}), or, asked for people, with people.json (the answer itself, or a "code"
-and "exit" as above), or, asked for its status, with status.json (from a list: with its first, until the last), or, told to build (as the worker,
-or as `chitra index`), with the lines in build.json, and waits while "hold-build" exists; adds its arguments to asked.jsonl, and while the file "hold" exists doesn't
-answer. Told to stop, it adds "stopped" to asked.jsonl."""
+and "exit" as above), or, asked for its status, with status.json or, told to build (as the worker,
+or as `chitra index`), with the lines in build.json (each from a list: with its first, until the last), and waits while "hold-build" exists; adds its arguments to asked.jsonl, and while the file "hold" exists doesn't
+answer. Told to stop, it adds "stopped" to asked.jsonl, and ends as if it were done while "finishes-on-stop" exists."""
 import json
 import os
 from pathlib import Path
@@ -25,7 +25,7 @@ def stop(*_) -> None:
     while (folder / "hold-stop").exists():
         time.sleep(0.01)
     note("stopped")
-    sys.exit(130)
+    sys.exit(0 if (folder / "finishes-on-stop").exists() else 130)
 
 
 signal.signal(signal.SIGTERM, stop)

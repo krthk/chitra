@@ -17114,7 +17114,8 @@ for line in sys.stdin:
         QVERIFY(ui.init("auto-index-" + language, language, false, [&](const QString &dataDir, const QString &rootDir) {
             worker = std::make_unique<SearchWorker>(dataDir);
             worker->removeIndex();
-            worker->status({{"index", "missing"}, {"missing_bytes", QJsonObject{{"model", 1'100'000'000}, {"face_model", 39'000'000}}}, {"provider", "cpu"}});
+            worker->status({{"index", "missing"}, {"missing_bytes", QJsonObject{{"model", 1'100'000'000}, {"face_model", 39'000'000}}}, {"provider", "cpu"},
+                            {"faces", QJsonObject{{"waiting", 12'000}, {"needs_larger", 12'000}}}});
             worker->build({QJsonObject{{"event", "progress"}, {"stage", "images"}, {"done", 300}, {"total", 648}, {"rate", 2.0}}});
             worker->holdBuild(true);
             worker->find({"2019-03-2"});
@@ -17141,7 +17142,7 @@ for line in sys.stdin:
             QCOMPARE(textOf("indexNoticeText"),
                      QString("Chitra is getting search ready, so that you can find photos by what is in them. This happens on this computer, "
                              "and nothing leaves it. First it downloads what it needs for that, up to 1.1 GB. Then it downloads photos from "
-                             "iCloud that aren’t here: small ones to find faces, about 100 kB each, and larger ones to read text, a few MB each."));
+                             "iCloud that aren’t here: about 1.2 GB to find faces, and larger ones to read text, a few MB each. How many of those isn’t known yet."));
         }
         ui.snapshot("notice");
         const auto focusOn = [&](const char *name) {
@@ -17222,7 +17223,90 @@ for line in sys.stdin:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // The notice says how much is downloaded: in all once that is known, and that it isn't before.
+    void searchNoticeAddsUpTheDownloads_data() {
+        QTest::addColumn<QJsonArray>("statuses");
+        QTest::addColumn<QString>("says");
+        const QJsonObject missing{{"index", "missing"}, {"provider", "cpu"}}, ready{{"index", "ok"}, {"provider", "cpu"}, {"pending", 0},
+            {"faces", QJsonObject{{"waiting", 12'000}, {"needs_larger", 12'000}}}, {"text", QJsonObject{{"waiting", 400}, {"needs_larger", 400}}}};
+        QTest::newRow("known") << QJsonArray{missing, ready} << "Then it downloads photos from iCloud that aren’t here, to find faces and read text: about 2.4 GB in all.";
+        QTest::newRow("not yet") << QJsonArray{missing} << "small ones to find faces, about 100 kB each, and larger ones to read text, a few MB each. How many isn’t known yet.";
+    }
+    void searchNoticeAddsUpTheDownloads() {
+        QFETCH(QJsonArray, statuses);
+        QFETCH(QString, says);
+        std::unique_ptr<SearchWorker> worker;
+        QTemporaryDir sidecar;
+        UiHarness ui;
+        ui.autoIndex = true;
+        QVERIFY(ui.init("auto-index-notice", "en", true, [&](const QString &dataDir, const QString &rootDir) {
+            worker = std::make_unique<SearchWorker>(dataDir);
+            worker->removeIndex();
+            worker->statuses(statuses);
+            worker->build({});
+            worker->holdBuild(true);
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "INSERT OR IGNORE INTO cache_entries (cache_key, tier, rel_path) VALUES ('t', 'thumb', 'thumbs/t');");
+        }, recordingSidecar(sidecar.path()), true));
+        if (statuses.size() > 1) { // the first run is over, and the notice still there
+            QTRY_COMPARE_WITH_TIMEOUT(worker->asked().filter("index --json").size(), 1, kWorkerMs);
+            worker->holdBuild(false);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "indexNoticeText") && named(ui.root, "indexNoticeText")->isVisible(), kWorkerMs);
+        QTRY_VERIFY2_WITH_TIMEOUT(named(ui.root, "indexNoticeText") && named(ui.root, "indexNoticeText")->property("text").toString().endsWith(says),
+                                  qPrintable(ui.backend->autoIndex()->property("state").toString()), kWorkerMs);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // #481: what needs the user is said, with what to do, in Search and People.
+    void searchSaysWhatItWaitsFor_data() {
+        QTest::addColumn<QByteArray>("mode");
+        QTest::addColumn<QByteArray>("sql");
+        QTest::addColumn<QString>("detail");
+        QTest::addColumn<QString>("button");
+        const QByteArray image = "INSERT OR IGNORE INTO cache_entries (cache_key, tier, rel_path) VALUES ('t', 'thumb', 'thumbs/t');";
+        QTest::newRow("no photo is here") << QByteArray("auto") << QByteArray("DELETE FROM cache_entries;")
+            << "No photos are on this computer yet. Chitra looks at them as they arrive." << "";
+        QTest::newRow("offline") << QByteArray("auto") << image
+            << "Chitra looked at the photos on this computer, but iCloud is offline or signed out." << "";
+        QTest::newRow("not allowed") << QByteArray("local") << image
+            << "This needs photos that aren’t on this computer, and Chitra is set not to download them by itself." << "Look at more photos…";
+    }
+
+    void searchSaysWhatItWaitsFor() {
+        QFETCH(QByteArray, mode);
+        QFETCH(QByteArray, sql);
+        QFETCH(QString, detail);
+        QFETCH(QString, button);
+        std::unique_ptr<SearchWorker> worker;
+        UiHarness ui;
+        ui.autoIndex = true;
+        QVERIFY(ui.init("auto-index-waits", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            worker = std::make_unique<SearchWorker>(dataDir);
+            worker->status({{"index", "ok"}, {"provider", "cpu"}, {"text", QJsonObject{{"waiting", 30}, {"needs_larger", 30}}}});
+            worker->fail("ocr_missing", 70);
+            return seedPeopleCatalog(dataDir, rootDir) && execCatalog(dataDir, sql);
+        }));
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->autoIndex()->property("state").toString() == "idle", kWorkerMs);
+        ui.backend->setSetting("search.index", QString::fromUtf8(mode));
+        pressChar(ui.window, '/');
+        typeText(ui.window, "\"invoice\"");
+        pressKey(ui.window, Qt::Key_Return);
+        const auto textOf = [&](const char *name) {
+            auto *item = named(ui.root, name);
+            return item && item->isVisible() ? item->property("text").toString() : QString();
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(textOf("searchStateText"), detail, kWorkerMs);
+        QCOMPARE(textOf("searchStateTitle"), QString("Search isn’t ready yet"));
+        QCOMPARE(textOf("searchStateIndexButton"), button);
+        if (!button.isEmpty()) {
+            click(ui.window, named(ui.root, "searchStateIndexButton"));
+            QTRY_COMPARE_WITH_TIMEOUT(ui.backend->indexJob()->plan().value("ready").toBool(), true, kWorkerMs);
+        }
+        ui.warnings.removeIf([](const QString &line) { return line.contains("Photo not cached while offline."); });
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void searchSaysWhyItIsNotReady_data() {
         QTest::addColumn<bool>("battery");
         QTest::addColumn<QString>("problem");

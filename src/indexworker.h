@@ -16,6 +16,7 @@ inline constexpr qint64 kModelBytes = 794'000'000;
 inline constexpr qint64 kRuntimeBytes = 380'000'000;
 inline constexpr qint64 kGpuRuntimeBytes = 2'400'000'000;
 inline constexpr qint64 kThumbnailBytes = 100'000;
+inline constexpr qint64 kLargerImageBytes = 3'000'000; // to add up many: one can be half or twice that
 // How many photos --fetch and --fetch-thumbnails download in one run, unless told otherwise.
 inline constexpr int kFetchLimit = 500;
 inline constexpr int kFetchThumbnailsLimit = 5000;

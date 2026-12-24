@@ -276,11 +276,11 @@ software, about 1.2 GB and with an NVIDIA graphics card up to 2.4 GB more. A not
 - **The [iCloud menu](#syncing-with-icloud) says how far it is** while it runs, about how long it still takes, and lets you **Stop** it.
   What is done is kept, and the next time goes on from there. Closing Chitra stops it as well. After **Stop**, it
   goes on when you start Chitra the next time, or when you choose **Continue** there, in Search or in People.
-- **It keeps out of the way.** It runs at the lowest priority, and doesn't start on battery: the next sync or start
-  with the computer plugged in does. If something goes wrong, the iCloud menu, Search and People say what, and it
+- **It keeps out of the way.** It runs at the lowest priority, and not on battery: it stops soon after you unplug the
+  computer, and the next sync or start with it plugged in goes on. If something goes wrong, the iCloud menu, Search and People say what, and it
   isn't tried again before the next start unless you choose **Try again**.
 - **It keeps to the [cache limit](#settings).** Larger images downloaded for this are the first to go when the cache is
-  full, before any photo you opened, and none are downloaded when what you opened leaves no room.
+  full, before any photo you opened, and nothing is downloaded that would take the place of those. Search then says so.
 - **Decide how much it may do** in **Preferences → Search**: *Automatic*, *Automatic, without downloading photos* (only
   photos already on this computer; the models and software are still downloaded) or *Only when I start it*.
 

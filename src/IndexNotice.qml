@@ -27,8 +27,15 @@ Rectangle {
             lines.push(qsTr("First it downloads what it needs for that, up to %1.").arg(sized(auto.softwareBytes)))
         if (auto.gpuBytes > 0)
             lines.push(qsTr("With an NVIDIA graphics card, that is up to %1 more.").arg(sized(auto.gpuBytes)))
-        if (auto.downloadsPhotos) // indexworker.h has the sizes
-            lines.push(qsTr("Then it downloads photos from iCloud that aren’t here: small ones to find faces, about %1 each, and larger ones to read text, a few MB each.").arg(sized(1e5)))
+        // indexworker.h has the sizes
+        if (auto.downloadsPhotos && auto.textKnown && auto.photoBytes >= 0) {
+            if (auto.photoBytes > 0)
+                lines.push(qsTr("Then it downloads photos from iCloud that aren’t here, to find faces and read text: about %1 in all.").arg(sized(auto.photoBytes)))
+        } else if (auto.downloadsPhotos && auto.photoBytes > 0) {
+            lines.push(qsTr("Then it downloads photos from iCloud that aren’t here: about %1 to find faces, and larger ones to read text, a few MB each. How many of those isn’t known yet.").arg(sized(auto.photoBytes)))
+        } else if (auto.downloadsPhotos) {
+            lines.push(qsTr("Then it downloads photos from iCloud that aren’t here: small ones to find faces, about %1 each, and larger ones to read text, a few MB each. How many isn’t known yet.").arg(sized(1e5)))
+        }
         return lines.join(" ")
     }
 

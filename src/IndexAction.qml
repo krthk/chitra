@@ -1,6 +1,6 @@
 // What a search without photos and People offer when the image index is missing or covers a part of
 // the library (#467): how far the run has come and Stop, or the button that starts one: by opening the
-// sheet or, when search gets ready by itself (#481), only after it had to stop.
+// sheet or, when search gets ready by itself (#481), only where that doesn't go on.
 
 import QtQuick
 import QtQuick.Controls
@@ -14,13 +14,37 @@ RowLayout {
     property string languageKey: "en"
     property string namePrefix: ""
     property bool setup: false // else: more photos
+    property bool needed: false // what is on screen can't do without it
     signal requested()
 
     // The demo's sample library is as it is.
     readonly property var auto: backendRef ? backendRef.autoIndex : null
     readonly property bool automatic: Boolean(auto) && auto.state !== "off"
+    // AutoIndex.waitingFor, where it rests.
+    readonly property string waitingFor: automatic && auto.state === "idle" ? auto.waitingFor : ""
     readonly property bool possible: Boolean(backendRef) && !backendRef.demoMode
-                                     && (!automatic || running || ["stopped", "battery", "failed"].includes(auto.state))
+                                     && (!automatic || running || ["stopped", "battery", "failed"].includes(auto.state)
+                                         || ["setting", "room", "downloads"].includes(waitingFor)
+                                         || (needed && auto.state === "idle" && waitingFor === ""))
+    // Why it doesn't go on by itself; "" while it does, or when nothing is left for it.
+    readonly property string why: {
+        const _lang = root.languageKey
+        switch (!automatic ? "" : waitingFor !== "" ? waitingFor : auto.state) {
+        case "stopped": return qsTr("Getting search ready was stopped. It goes on the next time you start Chitra.")
+        case "battery": return qsTr("Getting search ready waits until this computer is plugged in.")
+        case "failed": return auto.failure || qsTr("Search needs uv")
+        case "photos": return qsTr("No photos are on this computer yet. Chitra looks at them as they arrive.")
+        case "offline": return qsTr("Chitra looked at the photos on this computer, but iCloud is offline or signed out.")
+        case "setting": return qsTr("This needs photos that aren’t on this computer, and Chitra is set not to download them by itself.")
+        case "room": return qsTr("This needs more photos from iCloud, and the cache has no room for them next to those you opened. You can raise the cache limit in Preferences.")
+        case "downloads": return qsTr("The photos this needs couldn’t be downloaded from iCloud. Chitra tries again later.")
+        case "terminal": return qsTr("Chitra is looking at your photos in a terminal already.")
+        default: return ""
+        }
+    }
+    readonly property bool goesOn: automatic && ["stopped", "battery"].includes(auto.state)
+    // Through resume(), without the sheet.
+    readonly property bool resumes: automatic && (auto.state !== "idle" || waitingFor === "downloads")
     readonly property bool running: Boolean(backendRef) && (backendRef.indexRunning || auto.state === "working")
     spacing: 12
 
@@ -47,8 +71,8 @@ RowLayout {
         implicitWidth: label.implicitWidth + 28
         text: {
             const _lang = root.languageKey
-            if (!root.running && root.automatic)
-                return root.auto.state === "failed" ? qsTr("Try again") : qsTr("Continue")
+            if (!root.running && root.resumes)
+                return root.goesOn ? qsTr("Continue") : qsTr("Try again")
             return root.running ? qsTr("Stop") : root.setup ? qsTr("Set up search…") : qsTr("Look at more photos…")
         }
         Accessible.role: Accessible.Button
@@ -60,7 +84,7 @@ RowLayout {
                 root.auto.stop()
             else if (root.running)
                 root.backendRef.indexJob.stop()
-            else if (root.automatic)
+            else if (root.resumes)
                 root.auto.resume()
             else
                 root.requested()

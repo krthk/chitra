@@ -22,6 +22,10 @@ namespace {
 // Larger images are asked for 50 at a time (cliindex.cpp), a few MB each: with less room than this for
 // them, they would push out what the user opened.
 constexpr qint64 kLargeImageRoom = 250'000'000;
+// Fewer thumbnails than this aren't worth a run.
+constexpr int kFewThumbnails = 100;
+// How often a run's progress makes it look whether the computer still is plugged in.
+constexpr qint64 kPowerSeenMs = 30'000;
 // Milliseconds since 1970 that no use of the app has: an image downloaded for the index gets its time
 // in seconds instead, which sorts it before all the user opened, and after older ones of its kind.
 constexpr qint64 kLongAgoMs = 100'000'000'000;
@@ -107,12 +111,16 @@ AutoIndex::Look AutoIndex::look(const IndexQuestion::Paths &paths, const QString
         // New images. Larger ones the user opened are left out: they rarely matter, and every one would count.
         && catalog.rows("SELECT tier, COUNT(*), MAX(rowid) FROM cache_entries WHERE tier IN ('thumb', 'preview') "
                         "GROUP BY tier;", [&](sqlite3_stmt *row) { images = true; note(row); });
+    catalog.rows(QByteArray("SELECT SUM(size_bytes) FILTER (WHERE tier = 'thumb'), SUM(size_bytes) FILTER (WHERE tier = 'preview'), "
+                            "SUM(size_bytes) FILTER (WHERE tier IN ('display', 'original', 'video') AND last_access_epoch_ms > "
+                            + QByteArray::number(kLongAgoMs) + ") FROM cache_entries;").constData(), [&](sqlite3_stmt *row) {
+        out.thumbBytes = sqlite3_column_int64(row, 0);
+        out.previewBytes = sqlite3_column_int64(row, 1);
+        out.ownLargeBytes = sqlite3_column_int64(row, 2);
+    });
     out.photos = read && images
         && catalog.rows("SELECT 1 FROM assets WHERE source_id = 'icloud' AND is_deleted = 0 AND is_hidden = 0 LIMIT 1;",
                         [&](sqlite3_stmt *) { images = false; }) && !images;
-    catalog.rows(QByteArray("SELECT SUM(size_bytes) FROM cache_entries WHERE tier IN ('display', 'original', 'video') "
-                            "AND last_access_epoch_ms > " + QByteArray::number(kLongAgoMs)).constData(),
-                 [&](sqlite3_stmt *row) { out.ownLargeBytes = sqlite3_column_int64(row, 0); });
     out.fingerprint = QCryptographicHash::hash(seen, QCryptographicHash::Sha1).toHex();
     const QSettings settings(settingsPath(paths.dataDir), QSettings::IniFormat);
     out.settled = settings.value(kSettledKey).toByteArray();
@@ -121,21 +129,23 @@ AutoIndex::Look AutoIndex::look(const IndexQuestion::Paths &paths, const QString
     return out;
 }
 
-void AutoIndex::yieldImage(const QString &dbPath, const QString &sourceId, const QString &assetId, qint64 sinceMs) {
+void AutoIndex::yieldImage(const QString &dbPath, const QString &sourceId, const QString &assetId, qint64 fromMs,
+                           qint64 toMs) {
     const Reader catalog(dbPath, SQLITE_OPEN_READWRITE);
     sqlite3_stmt *stmt = nullptr;
     // Its key in the cache is that of its edited version, if it has one.
     if (!catalog.db
         || sqlite3_prepare_v2(catalog.db,
                               "UPDATE cache_entries SET last_access_epoch_ms = last_access_epoch_ms / 1000 "
-                              "WHERE tier = 'display' AND last_access_epoch_ms >= ?3 AND cache_key IN (?1 || '|' || ?2, "
+                              "WHERE tier = 'display' AND last_access_epoch_ms BETWEEN ?3 AND ?4 AND cache_key IN (?1 || '|' || ?2, "
                               "(SELECT edited_checksum FROM assets WHERE source_id = ?1 AND asset_id = ?2));",
                               -1, &stmt, nullptr) != SQLITE_OK)
         return;
     const QByteArray source = sourceId.toUtf8(), asset = assetId.toUtf8();
     sqlite3_bind_text(stmt, 1, source.constData(), int(source.size()), SQLITE_STATIC);
     sqlite3_bind_text(stmt, 2, asset.constData(), int(asset.size()), SQLITE_STATIC);
-    sqlite3_bind_int64(stmt, 3, sinceMs);
+    sqlite3_bind_int64(stmt, 3, fromMs);
+    sqlite3_bind_int64(stmt, 4, toMs);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
 }
@@ -169,6 +179,28 @@ void AutoIndex::setMode(const QString &mode) {
     consider();
 }
 
+int AutoIndex::faceRoom() const {
+    const CacheLimit limit = m_host.cacheLimit();
+    // Thumbnails up to their share take room from the larger images; above it, only from each other.
+    const qint64 growth = std::max<qint64>(0, limit.thumbCapBytes - m_look.thumbBytes);
+    const qint64 room = limit.limitBytes - m_look.previewBytes - std::min(m_look.thumbBytes, limit.thumbCapBytes) - m_look.ownLargeBytes;
+    if (growth == 0 || growth <= room)
+        return indexworker::kFetchThumbnailsLimit;
+    const qint64 fit = room / indexworker::kThumbnailBytes;
+    return fit < kFewThumbnails ? 0 : int(std::min<qint64>(fit, indexworker::kFetchThumbnailsLimit));
+}
+
+bool AutoIndex::textRoom() const {
+    const CacheLimit limit = m_host.cacheLimit();
+    return limit.limitBytes - m_look.previewBytes - std::min(m_look.thumbBytes, limit.thumbCapBytes) - m_look.ownLargeBytes >= kLargeImageRoom;
+}
+
+int AutoIndex::reach() const {
+    if (!downloadsPhotos() || m_noDownloads || !m_host.canDownload() || !m_facesAgain.hasExpired() || faceRoom() == 0)
+        return Local;
+    return !m_textAgain.hasExpired() || !textRoom() ? Thumbnails : Everything;
+}
+
 void AutoIndex::consider() {
     if (m_mode == QLatin1String("manual") || m_state == QLatin1String("stopped") || m_state == QLatin1String("failed"))
         return;
@@ -176,6 +208,8 @@ void AutoIndex::consider() {
         m_again = true;
         return;
     }
+    if (!m_host.mayRun())
+        return;
     m_busy = true;
     m_noDownloads = false;
     m_lastStep.clear();
@@ -184,20 +218,34 @@ void AutoIndex::consider() {
 
 void AutoIndex::doubt() {
     if (m_state == QLatin1String("idle") && !std::exchange(m_doubted, true)) {
-        m_forced = true;
+        m_recheck = true;
+        m_waitingFor = QStringLiteral("checking");
+        emit changed();
         consider();
     }
+}
+
+void AutoIndex::cancel() {
+    ++m_generation;
+    m_again = false;
+    m_localDone.clear();
+    if (m_busy && !m_stepping)
+        waitFor(QStringLiteral("checking"));
 }
 
 void AutoIndex::resume() {
     if (m_mode == QLatin1String("manual") || m_busy)
         return;
-    m_forced = true;
+    m_wanted = m_recheck = true;
+    m_localDone.clear();
+    m_facesAgain = m_textAgain = QDeadlineTimer();
+    m_waitingFor = QStringLiteral("checking");
     setState(QStringLiteral("idle"));
     consider();
 }
 
 void AutoIndex::stop() {
+    m_unplugged = false; // the user's word counts
     if (m_stepping)
         m_host.job()->stop(); // ended() goes on from there
     else if (isWorking()) // between two steps
@@ -210,24 +258,32 @@ void AutoIndex::dismissIntroduction() {
 }
 
 void AutoIndex::begin() {
-    m_pool.start([this, paths = m_host.paths, supplies = m_host.powerSupplies] {
+    m_pool.start([this, generation = ++m_generation, paths = m_host.paths, supplies = m_host.powerSupplies] {
         const Look seen = look(paths, supplies);
-        QMetaObject::invokeMethod(this, [this, seen] { looked(seen); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, generation, seen] {
+            if (m_busy && generation == m_generation)
+                looked(seen);
+        }, Qt::QueuedConnection);
     });
 }
 
 void AutoIndex::looked(const Look &look) {
-    if (!m_busy)
-        return;
     m_look = look;
     m_introduced |= look.introduced;
-    const bool downloads = downloadsPhotos() && !m_noDownloads && m_host.canDownload();
-    const int level = !downloads ? Local : m_host.largeImageBudget() - look.ownLargeBytes < kLargeImageRoom ? Thumbnails : Everything;
-    if (!look.photos || (!m_forced && look.settled == look.fingerprint && look.settledLevel >= level)) {
-        rest(QStringLiteral("idle"));
+    if (!m_host.mayRun()) {
+        waitFor(QStringLiteral("checking"));
         return;
     }
-    if (look.battery && !m_forced) {
+    if (!look.photos) {
+        waitFor(QStringLiteral("photos"));
+        return;
+    }
+    // Only before the first step: one can end without a trace in the fingerprint, and others remain.
+    if (!m_recheck && m_lastStep.isEmpty() && look.settled == look.fingerprint && look.settledLevel >= reach()) {
+        waitFor(m_waitingFor == QLatin1String("checking") ? QString() : m_waitingFor); // as before
+        return;
+    }
+    if (look.battery && !m_wanted) {
         rest(QStringLiteral("battery"));
         return;
     }
@@ -235,13 +291,14 @@ void AutoIndex::looked(const Look &look) {
     if (!std::exchange(m_connected, true)) {
         connect(job, &IndexJob::planChanged, this, &AutoIndex::planned);
         connect(job, &IndexJob::ended, this, &AutoIndex::ended);
+        connect(job, &IndexJob::statusChanged, this, &AutoIndex::progressed);
         connect(job, &IndexJob::abandoned, this, [this] {
             if (m_stepping)
-                rest(QStringLiteral("idle"));
+                waitFor(QStringLiteral("checking"));
         });
     }
     if (job->isRunning()) { // the user's, from before the setting changed
-        rest(QStringLiteral("idle"));
+        waitFor(QStringLiteral("checking"));
         return;
     }
     m_planning = true;
@@ -255,61 +312,63 @@ void AutoIndex::planned() {
     const QVariantMap plan = job->plan();
     if (job->kind() != QLatin1String("all") || plan.isEmpty()) { // asked for something else since
         m_planning = false;
-        rest(QStringLiteral("idle"));
+        waitFor({});
         return;
     }
     if (!plan.value(QStringLiteral("ready")).toBool())
         return;
-    m_planning = false;
+    m_planning = m_recheck = false;
     if (const QString problem = plan.value(QStringLiteral("problem")).toString(); !problem.isEmpty()) {
         rest(QStringLiteral("failed"), problem == QLatin1String("no-uv") ? QString() : tr("Looking at your photos didn’t work. The log says why."));
         return;
     }
     const bool setup = plan.value(QStringLiteral("setup")).toBool();
     const int faces = plan.value(QStringLiteral("faces")).toInt(), text = plan.value(QStringLiteral("text")).toInt();
-    const bool wasLocal = m_lastStep == QLatin1String("local");
-    if (setup && wasLocal) { // it ended well, and nothing came of it
+    if (setup && m_lastStep == QLatin1String("local")) { // it ended well, and nothing came of it
         rest(QStringLiteral("failed"), tr("Looking at your photos didn’t work. The log says why."));
         return;
     }
-    m_stuckFaces |= m_lastStep == QLatin1String("faces") && faces >= m_before;
-    m_stuckText |= m_lastStep == QLatin1String("text") && text >= m_before;
     const bool downloads = downloadsPhotos() && !m_noDownloads && m_host.canDownload();
-    const bool room = m_host.largeImageBudget() - m_look.ownLargeBytes >= kLargeImageRoom;
-    const int wantFaces = downloads && !m_stuckFaces ? faces : 0;
-    const int wantText = downloads && room && !m_stuckText ? text : 0;
+    const int wantFaces = downloads && m_facesAgain.hasExpired() && faceRoom() > 0 ? faces : 0;
+    const int wantText = downloads && m_textAgain.hasExpired() && textRoom() ? text : 0;
     if (setup) {
         m_softwareBytes = plan.value(QStringLiteral("download")).toLongLong();
         m_gpuBytes = plan.value(QStringLiteral("gpuDownload")).toLongLong();
     }
+    m_textKnown = !setup && !plan.value(QStringLiteral("local")).toBool();
+    m_photoBytes = !plan.contains(QStringLiteral("faces")) ? -1
+        : (faceRoom() > 0 ? double(faces) * indexworker::kThumbnailBytes : 0)
+            + (textRoom() ? double(text) * indexworker::kLargerImageBytes : 0);
     m_left = wantFaces + wantText;
-    if (setup || (plan.value(QStringLiteral("local")).toBool() && !wasLocal)) {
-        m_before = 0;
+    // What arrived while the photos here were looked at is looked at, too. What is left of the same
+    // ones can't be read.
+    if (setup || (plan.value(QStringLiteral("local")).toBool() && m_localDone != m_look.fingerprint)) {
         step(QStringLiteral("local"), 0);
     } else if (wantFaces > 0) {
-        m_before = faces;
-        step(QStringLiteral("faces"), std::min(wantFaces, indexworker::kFetchThumbnailsLimit));
+        step(QStringLiteral("faces"), std::min(wantFaces, faceRoom()));
     } else if (wantText > 0) {
-        m_before = text;
         step(QStringLiteral("text"), std::min(wantText, indexworker::kFetchLimit));
     } else {
         // Nothing left that can be done now: not asked again until something changes.
-        const int level = !downloads ? Local : !room ? Thumbnails : Everything;
-        m_pool.start([path = settingsPath(m_host.paths.dataDir), fingerprint = m_look.fingerprint, level] {
+        m_pool.start([path = settingsPath(m_host.paths.dataDir), fingerprint = m_look.fingerprint, level = reach()] {
             QSettings settings(path, QSettings::IniFormat);
             settings.setValue(kSettledKey, fingerprint);
             settings.setValue(kSettledLevelKey, level);
         });
-        rest(QStringLiteral("idle"));
+        waitFor(faces + text == 0        ? QString()
+                : !downloadsPhotos()     ? QStringLiteral("setting")
+                : !downloads             ? QStringLiteral("offline")
+                : (faces > 0 && faceRoom() == 0) || (text > 0 && !textRoom()) ? QStringLiteral("room")
+                                         : QStringLiteral("downloads"));
     }
 }
 
 void AutoIndex::step(const QString &kind, int fetch) {
     m_lastStep = kind;
     m_stepping = true;
+    m_powerSeen.invalidate();
     if (!m_host.job()->startStep(kind, fetch)) {
-        m_stepping = false;
-        rest(QStringLiteral("idle"));
+        waitFor(QStringLiteral("checking"));
         return;
     }
     if (!std::exchange(m_introduced, true)) {
@@ -321,40 +380,69 @@ void AutoIndex::step(const QString &kind, int fetch) {
     setState(QStringLiteral("working"));
 }
 
+// Of the running step. Whoever is on battery now gets it back; no timer looks for that.
+void AutoIndex::progressed() {
+    if (!m_stepping || m_wanted || m_unplugged || m_host.job()->isStopping()
+        || (m_powerSeen.isValid() && !m_powerSeen.hasExpired(kPowerSeenMs)))
+        return;
+    m_powerSeen.start();
+    m_pool.start([this, generation = m_generation, supplies = m_host.powerSupplies] {
+        if (!onBattery(supplies))
+            return;
+        QMetaObject::invokeMethod(this, [this, generation] {
+            if (m_stepping && generation == m_generation && !m_host.job()->isStopping()) {
+                m_unplugged = true;
+                m_host.job()->stop();
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
 void AutoIndex::ended(const QString &message, bool failed) {
     if (!std::exchange(m_stepping, false))
         return;
     IndexJob *job = m_host.job();
+    const bool unplugged = std::exchange(m_unplugged, false);
     if (std::exchange(m_restart, false)) {
         rest(m_mode == QLatin1String("manual") ? QStringLiteral("off") : QStringLiteral("idle"));
         consider();
         return;
     }
     if (job->wasStopped()) {
-        rest(QStringLiteral("stopped"));
+        rest(unplugged ? QStringLiteral("battery") : QStringLiteral("stopped"));
         return;
     }
     if (job->errorCode() == QLatin1String("locked")) { // `chitra index` runs in a terminal: it does the work
-        rest(QStringLiteral("idle"));
+        waitFor(QStringLiteral("terminal"));
         return;
     }
     if (failed && !job->succeeded()) {
         rest(QStringLiteral("failed"), message);
         return;
     }
-    m_noDownloads |= failed; // it did what it could without them
+    if (m_lastStep == QLatin1String("local"))
+        m_localDone = m_look.fingerprint;
+    else if (failed) // the connection, not the photos: it did what it could without them
+        m_noDownloads = true;
+    else if (job->photosRead() == 0) // iCloud has none, each failed, or the cache dropped them unread
+        (m_lastStep == QLatin1String("faces") ? m_facesAgain : m_textAgain).setRemainingTime(m_host.downloadsAgainMs);
     begin();
 }
 
 void AutoIndex::rest(const QString &state, const QString &failure) {
     m_busy = false;
     m_planning = false;
-    m_stepping = false;
-    m_forced = false;
+    m_stepping = m_restart = m_unplugged = false;
+    m_wanted = false;
     m_failure = failure;
     setState(state);
     if (std::exchange(m_again, false))
         consider();
+}
+
+void AutoIndex::waitFor(const QString &what) {
+    m_waitingFor = what;
+    rest(QStringLiteral("idle"));
 }
 
 } // namespace chitra

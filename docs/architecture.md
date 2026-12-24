@@ -887,7 +887,8 @@ Nothing about people is written: names, merges and pictures are changed in iClou
 ### Keeping the index up to date (#481)
 
 `AutoIndex` (`src/autoindex.*`) runs `IndexJob`, below, until no photo waits, unless `search.index` is `manual`. There is no
-timer: it looks when the first photos are on screen, when a sync ends and when previews were prepared.
+timer: it looks when the first photos are on screen, when a sync ends, when previews were prepared, when iCloud can be
+reached again, and once when the first thumbnail arrives on a computer without any.
 
 - **Looking is cheap and off the GUI thread.** A hash of the app's version, whether `index.db` exists, the newest
   asset, each zone's sync token and the number of cached thumbnails and previews is compared with the one kept in
@@ -895,14 +896,23 @@ timer: it looks when the first photos are on screen, when a sync ends and when p
   `status` only when they differ, or when less was allowed then (`index/settled_level`: iCloud offline, no room for larger images).
   Search and People finding no usable index asks for one more look per start.
 - **Steps**: photos on this computer, then at most 5,000 thumbnails for faces, then at most 500 larger images for text,
-  each followed by another `status`. A download step that leaves as many waiting as before isn't repeated until the
-  next start, so an image iCloud doesn't have, or the cache dropped, isn't fetched in a loop.
+  each followed by another look and `status`: photos that arrived meanwhile are looked at, too. A download step that
+  ended normally but gave the index nothing (iCloud has no such image, or the cache dropped it) isn't repeated for an
+  hour or until the next start: a time compared the next time it looks. Nothing is remembered as done that wasn't: a
+  dropped connection only ends the pass, and the next one goes on.
+- **`waitingFor`** says why it rests although photos may wait (none here yet, iCloud offline, the setting, no room in the
+  cache, downloads that didn't help, `chitra index` in a terminal), for Search and People. They offer what helps.
 - **It holds** after Stop and after a failure until the next start (or Continue / Try again), and on battery
-  (`/sys/class/power_supply`, read as part of the look) until the next one. `IndexJob` runs it at nice 19 and
+  (`/sys/class/power_supply`, read as part of the look) until the next one. While a step runs, its progress has the
+  power supply read again, at most every 30 seconds; unplugged, the step is stopped, unless the user chose Continue. An index
+  found missing by a search overrides what was remembered, not the battery. A removal of the library cancels all of it. `IndexJob` runs it at nice 19 and
   idle I/O priority, which the worker inherits.
-- **The cache limit stays in charge.** `chitra index --fetch` asks for the larger images as tier `index`; once here,
-  each gets a last-access time long past, so eviction takes them before anything the user opened, and opening one makes it
-  the user's. They are only fetched while the budget for large images has 250 MB that the user's don't use.
+- **The cache limit stays in charge.** With `--make-way`, an internal flag only these runs pass, `chitra index --fetch` asks for the
+  larger images as tier `index`. Once here, also when the run was stopped meanwhile, each gets a last-access time long
+  past, so eviction takes them before anything the user opened; one the user asks for or opens is theirs. They are only
+  fetched while the cache has 250 MB for large images that the user's don't use: a batch has to stay until it was read.
+  Thumbnails are fetched as far as they don't take that room from the user's images; once they fill their own share
+  (`cachelimit.h`), new ones only replace those of the oldest photos.
 - **Off** in tests (`Backend::Options::autoIndex`), with `CHITRA_OFFLINE=1`, in the bench and in the demo; the QA
   launchers set `CHITRA_SEARCH_INDEX=manual`.
 

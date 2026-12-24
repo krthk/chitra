@@ -718,7 +718,7 @@ private slots:
         QStringList asked;
         for (const QList<QVariant> &request : std::as_const(requested))
             asked << request.at(1).toString() + ' ' + request.at(2).toString();
-        QCOMPARE(asked, (QStringList{"bad index", "p58 index", "p57 index"})); // the build itself read p59
+        QCOMPARE(asked, (QStringList{"bad display", "p58 display", "p57 display"})); // the build itself read p59
         result = lastLine(*process);
         QCOMPARE(result.value("outcome").toString(), QStringLiteral("done"));
         QCOMPARE(result.value("fetched").toInt(), 2);
@@ -868,7 +868,7 @@ private slots:
 
         // Those that can't be read at all come before "read", which is newer.
         QVERIFY(index({"--fetch", "--fetch-limit", "2", "--json"}));
-        QCOMPARE(asked(), (QStringList{"text1 index", "text0 index"}));
+        QCOMPARE(asked(), (QStringList{"text1 display", "text0 display"}));
         QCOMPARE(fetchDone().size(), 1);
         QJsonObject result = fetchDone().first();
         QCOMPARE(result["size"].toString(), QStringLiteral("medium"));
@@ -881,7 +881,7 @@ private slots:
         QCOMPARE(QJsonDocument::fromJson(search->readAllStandardOutput()).object()["total"].toInt(), 2);
 
         // Both: text first, the limit for each. One that has no data is reported and not asked for again.
-        QVERIFY(index({"--fetch-thumbnails", "--fetch", "--fetch-limit", "3", "--json"}));
+        QVERIFY(index({"--fetch-thumbnails", "--fetch", "--make-way", "--fetch-limit", "3", "--json"}));
         QCOMPARE(asked(), (QStringList{"read index", "empty thumb", "face2 thumb", "face1 thumb"}));
         QCOMPARE(fetchDone().size(), 2);
         QCOMPARE(fetchDone().first()["remaining"].toInt(), 0);

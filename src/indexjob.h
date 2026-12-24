@@ -31,7 +31,8 @@ class IndexJob : public QObject {
     //   local: photos on this computer wait to be looked at
     //   fetch, fetchBytes, left: photos to download from iCloud, how much that is (0: not known), and
     //   how many are left for another time
-    //   Asked for "all" (AutoIndex): faces, text: photos to download for these, instead of the last three
+    //   Asked for "all" (AutoIndex): faces, text: photos to download for these, instead of the last three;
+    //   also with setup, when the text isn't known yet
     Q_PROPERTY(QVariantMap plan READ plan NOTIFY planChanged)
     Q_PROPERTY(bool running READ isRunning NOTIFY runningChanged)
     Q_PROPERTY(bool stopping READ isStopping NOTIFY statusChanged)
@@ -63,12 +64,13 @@ public:
     bool wasStopped() const { return m_wasStopped; }
     bool wasSetup() const { return m_setup; }
     bool succeeded() const { return m_succeeded; } // the photos here were looked at, whatever became of the downloads
+    int photosRead() const { return m_read; } // of those downloaded, for their text or faces
     QString errorCode() const { return m_errorCode; }
     // It ends the batch it is at; everything done so far is kept.
     Q_INVOKABLE void stop();
-    // Its library is going: stops it without a word.
+    // Its library is going: stops it without a word, and a check.
     void abandon();
-    // Stops it, and calls `then` once its process is gone, instead of ended(): at once if there is none.
+    // Stops it and a check, and calls `then` once its process is gone, instead of ended(): at once if there is none.
     // Also when this is destroyed before that, which waits for a run to end and kills one that takes too long.
     void stopThen(std::function<void()> then);
 
@@ -84,7 +86,8 @@ signals:
 
 private:
     void setPlan(QVariantMap plan);
-    void launch(const QString &kind, int fetch);
+    // makeWay: the larger images are the first to leave a full cache; there has to be room for a batch.
+    void launch(const QString &kind, int fetch, bool makeWay = false);
     void takeStatus(const QJsonObject &status);
     void readLines();
     void show(const QJsonObject &event);
@@ -111,6 +114,7 @@ private:
     QString m_outcome; // of the downloads
     qint64 m_left = 0;
     int m_failed = 0; // of the downloads
+    int m_read = 0;
     bool m_downloadSkipped = false; // iCloud was offline from the start
     QThreadPool m_pool; // one thread
 };

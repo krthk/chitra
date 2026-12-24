@@ -208,10 +208,10 @@ void Backend::initialize(bool autoStartICloud) {
     m_autoIndex = std::make_unique<AutoIndex>(AutoIndex::Host{
         IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo}, [this] { return indexJob(); },
         [this] { return canDownload() && downloadCanArrive(CacheTier::Display); },
+        [this] { return m_authState != QLatin1String("clearing_library"); },
         [this] { // until the cache was measured, the least there can be
-            return m_cacheLimit.limitBytes > 0 ? m_cacheLimit.tier2BudgetBytes
-                                               : qint64(double(cachelimit::kFloorBytes) * (1 - cachelimit::kThumbShare));
-        }, m_opts.powerSupplies});
+            return m_cacheLimit.limitBytes > 0 ? m_cacheLimit : cachelimit::compute(cachelimit::kFloorBytes, 0, -1, 0, 0);
+        }, m_opts.powerSupplies, m_opts.indexDownloadsAgainMs});
     connect(m_autoIndex.get(), &AutoIndex::logged, this, &Backend::appendDebugLog);
     QQmlEngine::setObjectOwnership(m_autoIndex.get(), QQmlEngine::CppOwnership);
     // Open straight in the chosen view: set before the first catalog load, so there is no
@@ -753,6 +753,15 @@ void Backend::attachSource(ICloudSource *source) {
                 // Deliver directly to the waiting QQuickImageResponse — do NOT reset or rebuild
                 // the row Repeater, which would flicker sibling tiles!
                 const QString key = sourceId + QLatin1Char('|') + assetId;
+                if (tier == CacheTier::Display) {
+                    // Not the photo on screen: the user is looking at that one.
+                    if (const qint64 asked = m_icloudSource->takeIndexRequest(assetId); asked > 0 && !(m_viewerOpen && m_viewer.key == key))
+                        m_ioPool.start([db = m_db.dbPath(), sourceId, assetId, asked, now = QDateTime::currentMSecsSinceEpoch()] {
+                            AutoIndex::yieldImage(db, sourceId, assetId, asked, now);
+                        });
+                } else if (tier == CacheTier::Thumb) {
+                    m_autoIndex->imageArrived();
+                }
                 if (m_previews)
                     m_previews->assetReady(sourceId, assetId, tier, localPath);
                 const bool deliveredToWaiter = m_imageProvider
@@ -924,8 +933,10 @@ void Backend::attachSource(ICloudSource *source) {
         emit authChanged();
         if (!canDownload())
             failUnavailableDownloads();
-        if (stateChanged && state == QLatin1String("authenticated"))
+        if (stateChanged && state == QLatin1String("authenticated")) {
             requestMissingAlbumCovers();
+            m_autoIndex->consider(); // also when no sync follows
+        }
     });
 
     connect(source, &ICloudSource::libraryRemovalProgress, this, &Backend::setLibraryRemovalPercent);
@@ -2088,6 +2099,8 @@ void Backend::refreshCacheStats() {
 void Backend::applyCacheStats(const ThumbnailDiskUsage &usage, const CacheLimit &limit) {
     const bool limitChanged = limit.limitBytes != m_cacheLimit.limitBytes || limit.lowDisk != m_cacheLimit.lowDisk;
     m_cacheLimit = limit;
+    if (limitChanged && m_autoIndex->waitingFor() == QLatin1String("room"))
+        m_autoIndex->consider();
     if (!usage.ok) {
         if (limitChanged)
             emit cacheChanged();
@@ -2363,7 +2376,7 @@ IndexJob *Backend::indexJob() {
         connect(m_indexJob.get(), &IndexJob::ended, this, [this](const QString &message, bool failed) {
             // What runs by itself reports in the cloud's menu and in Search, but for the day it is ready.
             const bool quiet = m_autoIndex->isWorking() && !m_indexJob->wasStopped() && (failed || !m_indexJob->wasSetup());
-            if (!quiet && !m_autoIndex->isRestarting()) {
+            if (!quiet && !m_autoIndex->isInterrupting()) {
                 if (failed)
                     setError(message);
                 else
@@ -2400,6 +2413,7 @@ void Backend::doubtIndex(const QString &problem) {
 }
 
 void Backend::whenIndexStopped(std::function<void()> then) {
+    m_autoIndex->cancel();
     if (m_indexJob)
         m_indexJob->stopThen(std::move(then));
     else
@@ -4302,19 +4316,8 @@ void Backend::downloadForExport(const QString &sourceId, const QString &assetId,
         answer(kOfflineAnswer);
         return;
     }
-    DownloadAnswer whenDone = answer;
-    if (forIndex)
-        // Qt rounds the time where the sidecar cuts it off, so its clock can be 1 ms behind.
-        whenDone = [this, answer, sourceId, assetId, since = QDateTime::currentMSecsSinceEpoch() - 1](const QString &error) {
-            // Not the photo on screen: the user is looking at that one.
-            if (error.isEmpty() && !(m_viewerOpen && m_viewer.key == sourceId + QLatin1Char('|') + assetId))
-                m_ioPool.start([db = m_db.dbPath(), sourceId, assetId, since] {
-                    AutoIndex::yieldImage(db, sourceId, assetId, since);
-                });
-            answer(error);
-        };
-    m_waitingDownloads.push_back({sourceId + QLatin1Char('|') + assetId, *tier, caller, whenDone});
-    m_icloudSource->requestForExport(assetId, *tier);
+    m_waitingDownloads.push_back({sourceId + QLatin1Char('|') + assetId, *tier, caller, answer});
+    m_icloudSource->requestForExport(assetId, *tier, forIndex);
 }
 
 void Backend::answerDownloads(const QString &key, CacheTier tier, const QString &error) {
@@ -4909,6 +4912,7 @@ void Backend::setLibraryRemovalPercent(int percent) {
 void Backend::onLibraryCleared() {
     ++m_libraryRemovals; // also one resumed at startup, or a copy begun since signOut()
     setHeldDeletions(0, false);
+    m_autoIndex->cancel();
     if (m_indexJob)
         m_indexJob->abandon();
     // Nothing of the old library may stay reachable: views, history, details or pixels.

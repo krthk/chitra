@@ -230,6 +230,7 @@ public:
         // they are about that; the real app has it on.
         bool autoIndex = false;
         QString powerSupplies = QStringLiteral("/sys/class/power_supply");
+        qint64 indexDownloadsAgainMs = 3'600'000; // AutoIndex::Host::downloadsAgainMs
         // The desktop portal's bus name, asked to hold off idle during a slideshow and to
         // choose an app for Open with. Empty: never asked (tests, unless they give a fake
         // portal's name).
