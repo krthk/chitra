@@ -1938,7 +1938,9 @@ QVariantMap Backend::writeTarget(bool capable) const {
             asset = m_rowModel.assetAt(m_rowModel.findAsset(photos.assets.first()));
             asset.insert(QStringLiteral("isFavorite"), photos.notFavorite.isEmpty());
         }
-        here = here && !(m_activeView == QLatin1String("album") && m_activeAlbumSourceId == QLatin1String("icloud_shared"));
+        // Shared Albums take no changes, whether opened as an album or from Sources.
+        here = here && m_activeSourceId != QLatin1String("icloud_shared")
+            && !(m_activeView == QLatin1String("album") && m_activeAlbumSourceId == QLatin1String("icloud_shared"));
     } else {
         asset = m_viewerOpen ? viewerAsset() : m_rowModel.assetAt(m_focusedIndex);
         here = here && asset.value(QStringLiteral("sourceId")).toString() == QLatin1String("icloud")
@@ -4310,7 +4312,6 @@ void Backend::finishClipboardFiles(const QString &reason) {
         const QMutexLocker oneAtATime(staging);
         if (outdated())
             return;
-        dragout::pruneStaging(root, 0);
         const QString batchDir = QDir(root).filePath(
             QStringLiteral("%1-%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(id));
         QString err;
@@ -4318,6 +4319,13 @@ void Backend::finishClipboardFiles(const QString &reason) {
         if (outdated()) { // the sidecar may have emptied the folder already
             QDir(batchDir).removeRecursively();
             return;
+        }
+        // The copy before this one goes only now, and only if this one has files to take its
+        // place: until then, and after a copy that failed, the clipboard still names its files.
+        const QFileInfoList batches = QDir(root).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QFileInfo &batch : batches) {
+            if (urls.isEmpty() == (batch.absoluteFilePath() == batchDir))
+                QDir(batch.absoluteFilePath()).removeRecursively();
         }
         if (!self)
             return;

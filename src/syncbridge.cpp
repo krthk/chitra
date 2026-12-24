@@ -108,8 +108,9 @@ bool ICloudSource::startAssetWrite(bool deletion, const QStringList &assetIds, Q
     args.insert(QStringLiteral("source_id"), QStringLiteral("icloud"));
     args.insert(QStringLiteral("asset_ids"), QJsonArray::fromStringList(assetIds));
     sendCommand(deletion ? QStringLiteral("delete_asset") : QStringLiteral("set_favorite"), args);
-    // The sidecar sends 100 photos at a time.
-    m_assetWriteTimer.start(45000 * int((assetIds.size() + 99) / 100));
+    // The sidecar sends 100 photos at a time, each library's by themselves: one request more
+    // when the photos are from both.
+    m_assetWriteTimer.start(45000 * (int((assetIds.size() + 99) / 100) + 1));
     return true;
 }
 

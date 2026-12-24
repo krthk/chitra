@@ -17737,6 +17737,7 @@ private slots:
         };
         QVERIFY(seed("icloud", 0, 503));
         QVERIFY(seed("upload", -1, 0)); // the newest: a file still on its way to iCloud
+        QVERIFY(seed("icloud_shared", 600, 602)); // two photos of a Shared Album
         const QString script = dir.filePath("favorite.py");
         QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
@@ -17882,6 +17883,16 @@ private slots:
         QTRY_COMPARE(backend.totalCount(), 1);
         QCOMPARE(backend.selectedCount(), 1);
         QVERIFY(backend.isSelected(index("p5")));
+
+        // Shared Albums take no changes: opened from Sources, a selection there is offered none.
+        QVERIFY(mode("success"));
+        backend.showSource("icloud_shared");
+        QTRY_COMPARE(backend.totalCount(), 2);
+        backend.selectAll();
+        QCOMPARE(backend.selectedCount(), 2);
+        QVERIFY(!backend.favoriteTarget().value("available").toBool());
+        QVERIFY(!backend.deleteTarget().value("available").toBool());
+        QCOMPARE(backend.deletableIds(), QStringList());
     }
 
     // #161: signed out, the sidecar holds downloads until the next sign-in. A drag, a copy or

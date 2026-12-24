@@ -220,7 +220,7 @@ between fit and full detail.
 | `Ctrl+S` | Export original photo(s) |
 | `Ctrl+O` | Open the current photo or video with another app |
 | `F` | Favorite/unfavorite the current photo or video, or the selected ones (iCloud writes enabled) |
-| `Del` / `Backspace` | Move the current photo or video to iCloud Recently Deleted after confirmation, or the selected ones (asks above 20; iCloud writes enabled) |
+| `Del` / `Backspace` | Move the current photo or video to iCloud Recently Deleted after confirmation, or the selected ones (iCloud writes enabled) |
 | `Ctrl+Shift+I` / drop files on the window | Add photos and videos to iCloud (iCloud writes enabled) |
 | `Ctrl+V` | Add the copied photo or files to iCloud (iCloud writes enabled) |
 | `Ctrl+Z` | Take back the files just added, before they upload |
