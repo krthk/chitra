@@ -40,9 +40,15 @@ def is_doc(path: str) -> bool:
 def affects(path: str, profile: str) -> bool:
     if is_doc(path):
         return False
+    if profile == "sanitizer":
+        # Pure-Python test suites and packaging never run under ASan/UBSan.
+        # sync/src and share/index still feed instrumented C++ tests.
+        return not (
+            path.startswith(("sync/tests/", "bench/tests/", "packaging/"))
+            or re.fullmatch(r"tests/test_qa[^/]*\.py", path)
+        )
     if profile.startswith("bench"):
-        # The bench runs the app without the sidecar, and builds no test. The other files in
-        # tests/ count: journeys.json names the metrics each journey needs.
+        # The bench runs the app without the sidecar, and builds no test.
         return not (path.startswith(("sync/", "packaging/")) or re.fullmatch(r"tests/[^/]+\.(cpp|py)", path))
     return True
 

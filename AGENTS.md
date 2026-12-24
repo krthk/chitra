@@ -174,7 +174,6 @@ cd sync && uv sync --frozen && cd ..   # once per checkout or worktree, before t
 ./bin/build                            # Release build into build/
 ./bin/test                             # full ctest suite (C++, QML UI, sidecar, migrations, runner)
 ./bin/qa --container pr                # optional: CI's `pr` job in its pinned container, to debug a CI failure
-./bin/qa ci                            # optional: reproduce everything PR CI runs (pr + sanitizer + bench)
 ```
 
 CMake picks the sidecar's Python when it configures `build/`. If `sync/.venv` didn't
@@ -211,12 +210,12 @@ only after the change has landed):
 
 Rules that keep this cheap and honest:
 
-- **Local results must match CI.** `bin/qa ci` and `bin/qa --container <profile>` run in
+- **Local results must match CI.** `bin/qa --container <profile>` runs in
   the image built from `ci/` (a dated Arch snapshot, the same one CI installs). A host
   run is labelled "unpinned" in its scorecard and may not reproduce in CI.
 - **CI is the only merge gate.** Several agents share the owner's machine, so the broad
   and timing-sensitive checks run on CI, on runners that do nothing else. Use
-  `bin/qa --container <profile>` or `bin/qa ci` to reproduce a CI-only failure; a local
+  `bin/qa --container <profile>` to reproduce a CI-only failure; a local
   bench verdict is advisory when other work shares the machine.
 - **CI workflows stay safe for a public repository.** No self-hosted runners, and no
   `pull_request_target` workflow that runs a PR's code: both would run strangers' code
@@ -247,10 +246,8 @@ Rules that keep this cheap and honest:
   file and read the summary (`tail`, `grep -E 'FAIL|Error|error:'`). Use
   `-V`/verbose output only for the one test you are debugging.
 - Don't run two heavy profiles at once on the same machine (they compete for
-  CPU, and bench numbers become meaningless). If you run `bin/qa ci`, it schedules its
-  own profiles so the bench runs alone; don't run anything else heavy beside it.
-  `release` already includes everything in `pr`, so if you need `release`, you
-  don't need a separate `pr` run.
+  CPU, and bench numbers become meaningless). `release` already includes everything in
+  `pr`, so if you need `release`, you don't need a separate `pr` run.
 - A passing tier never excuses a skipped higher tier at its trigger point. Report
   what you didn't run as NOT_RUN with the reason.
 

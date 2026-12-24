@@ -10,7 +10,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import qa_scope  # noqa: E402
 
 FILES = ["README.md", "THIRD_PARTY_NOTICES.md", "docs/qa.md", "src/main.cpp", "sync/src/server.py",
-         "tests/chitra_tests.cpp", "tests/journeys.json", "share/migrations/001.sql", "bench/noise.json"]
+         "sync/tests/test_server.py", "tests/chitra_tests.cpp", "tests/test_qa.py",
+         "share/migrations/001.sql", "bench/noise.json"]
 ENV = {"GITHUB_BASE_REF": "master"}
 
 
@@ -57,8 +58,15 @@ class ScopeTests(unittest.TestCase):
             self.commit()
             self.assertEqual(self.skipped(), ["bench-runtime", "bench-static"], name)
 
+    def test_pure_python_test_changes_skip_sanitizer_and_bench(self):
+        for name in ("sync/tests/test_server.py", "tests/test_qa.py"):
+            self.write(name, "new")
+            self.commit()
+            self.assertEqual(self.skipped(), ["sanitizer", "bench-runtime", "bench-static"], name)
+            self.git("reset", "-q", "--hard", "master")
+
     def test_anything_else_runs_every_job(self):
-        for name in ("src/main.cpp", "share/migrations/001.sql", "bench/noise.json", "tests/journeys.json",
+        for name in ("src/main.cpp", "share/migrations/001.sql", "bench/noise.json",
                      "THIRD_PARTY_NOTICES.md", "src/notes.md", "ci/arch-snapshot", ".github/workflows/test.yml",
                      "scripts/qa.py", "a-new-top-level-file"):
             self.write(name, "new")

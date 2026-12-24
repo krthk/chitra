@@ -108,7 +108,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 - [ ] No new work on the GUI thread (I/O, decoding, SQL writes); verified by the GUI-thread watchdog (F0.2).
 - [ ] Optional subsystems are not loaded at startup (`bin/bench --startup-modules` shows an unchanged module list).
 - [ ] Acceptance-criteria table written per the chitra-qa change-risk checklist, with evidence for each row.
-- [ ] CI's `pr` (core journeys included), `sanitizer`, `bench-runtime` and `bench-static` jobs pass on the PR. Report any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected.
+- [ ] CI's `pr`, `sanitizer`, `bench-runtime` and `bench-static` jobs pass on the PR. Report any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected.
 - [ ] Unit/QML tests added; `bin/test` green; `qmllint` clean. iCloud writes are tested against a mocked CloudKit.
 - [ ] Respects the library model: no Chitra-only user data, and no path that deletes local data except an iCloud deletion or expiry, or a confirmed change of account.
 - [ ] Every new shortcut appears in the `?` overlay and the [user guide](guide.md#keyboard-and-mouse); all new user-visible strings use `qsTr`/`tr` and appear in every catalog in `src/i18n/*.json` (`python3 scripts/i18n.py check` and `bin/test` pass).

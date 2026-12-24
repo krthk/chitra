@@ -21,8 +21,6 @@ def _load(name: str, filename: str):
 
 
 qa = _load("chitra_qa", "qa.py")
-qa_journeys = _load("chitra_qa_journeys", "qa_journeys.py")
-qa_ci = _load("chitra_qa_ci", "qa_ci.py")
 qa_bench_base = _load("chitra_qa_bench_base", "qa_bench_base.py")
 ROOT = SCRIPTS_DIR.parent
 qa_smoke = _load("chitra_qa_smoke", "qa_smoke.py")
@@ -118,9 +116,6 @@ else:
         self.assertIn("NOT_RUN", text)
         self.assertIn("desktop", text.lower())
         self.assertFalse(report["passed"])
-        checklist = (self.root / "release-checklist.md").read_text()
-        self.assertIn("NOT_RUN", checklist)
-        self.assertIn("./bin/qa desktop", checklist)
 
     def test_upload_probe_is_only_offered_with_the_host_live_probe(self):
         for argv in (["pr", "--uploads"], ["live-probe", "--uploads", "--container"]):
@@ -170,6 +165,11 @@ else:
             self.assertEqual(len(build_type_flags), 1, f"Duplicate CMAKE_BUILD_TYPE for {profile}: {cmd}")
             expected = "-DCMAKE_BUILD_TYPE=Debug" if profile == "sanitizer" else "-DCMAKE_BUILD_TYPE=Release"
             self.assertEqual(build_type_flags[0], expected)
+            if profile == "sanitizer":
+                cxx_flags = [arg for arg in cmd if isinstance(arg, str) and arg.startswith("-DCMAKE_CXX_FLAGS=")]
+                self.assertEqual(len(cxx_flags), 1)
+                self.assertIn("-O1", cxx_flags[0])
+                self.assertIn("-fsanitize=address,undefined", cxx_flags[0])
 
     def test_a_tree_from_another_generator_is_rebuilt_from_scratch(self):
         build = self.root / "build/qa-pr"
@@ -275,13 +275,41 @@ else:
         # A TIMEOUT property beats ctest --timeout: it capped the release matrix at 180 s, not 600 (#95).
         self.assertNotRegex((ROOT / "CMakeLists.txt").read_text(), r"TIMEOUT \d")
 
-    def test_source_manifest_detects_edits_to_untracked_files(self):
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        source = self.root / "new_source.cpp"
-        source.write_text("before")
-        before = qa.source_manifest(self.root)
-        source.write_text("after")
-        self.assertNotEqual(before, qa.source_manifest(self.root))
+    def test_unexpected_skips_fail_in_pinned_environment_and_on_unreadable_xml(self):
+        reports = self.root / "reports"
+        reports.mkdir()
+        (reports / "ui__part0.xml").write_text(
+            '<testsuite><testcase name="largeLibraryScrubberScale"><skipped message="minimal"/></testcase>'
+            '<testcase name="okTest"/></testsuite>'
+        )
+        artifacts = self.root / "out-ok"
+        artifacts.mkdir()
+        report = {"profile": "pr", "environment": {"pinned": True},
+                  "steps": [{"name": "tests", "status": "PASS", "log": "tests.log"}]}
+        qa.check_unexpected_skips(report, artifacts, reports)
+        self.assertEqual(report["steps"][-1]["status"], "PASS")
+
+        # An unexpected skip fails in pinned environments.
+        (reports / "core.xml").write_text(
+            '<testsuite><testcase name="dbusTest"><skipped message="no session bus"/></testcase></testsuite>'
+        )
+        artifacts_bad = self.root / "out-bad"
+        artifacts_bad.mkdir()
+        report_bad = {"profile": "pr", "environment": {"pinned": True},
+                      "steps": [{"name": "tests", "status": "PASS", "log": "tests.log"}]}
+        qa.check_unexpected_skips(report_bad, artifacts_bad, reports)
+        self.assertEqual(report_bad["steps"][-1]["status"], "FAIL")
+        self.assertIn("unexpected QSKIP in core::dbusTest", (artifacts_bad / "skips.log").read_text())
+
+        # Unreadable XML (crashed suite) fails even on an unpinned host.
+        (reports / "core.xml").write_text("<testsuite><testcase name=")
+        artifacts_crash = self.root / "out-crash"
+        artifacts_crash.mkdir()
+        report_crash = {"profile": "pr", "environment": {"pinned": False},
+                        "steps": [{"name": "tests", "status": "PASS", "log": "tests.log"}]}
+        qa.check_unexpected_skips(report_crash, artifacts_crash, reports)
+        self.assertEqual(report_crash["steps"][-1]["status"], "FAIL")
+        self.assertIn("unreadable JUnit report core.xml", (artifacts_crash / "skips.log").read_text())
 
     def test_linter_tool_failure_cannot_be_hidden_by_allowed_warning(self):
         tool = self.root / "qmllint"
@@ -320,114 +348,6 @@ else:
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class JourneyTests(unittest.TestCase):
-    JOURNEYS = [{"id": "albums", "name": "Albums", "qt": ["ui::albums", "core::albumQueries"],
-                 "steps": ["installed-smoke"], "bench": ["album_sort_call_p50_ms"]}]
-
-    def test_every_journey_names_tests_and_metrics_that_exist(self):
-        sources = {"chitra_tests": ROOT / "tests/chitra_tests.cpp", "chitra_ui_tests": ROOT / "tests/qa_ui_tests.cpp"}
-        sys.path.insert(0, str(ROOT / "bench"))
-        import benchlib
-        qa_source = (SCRIPTS_DIR / "qa.py").read_text()
-        journeys = qa_journeys.load(ROOT / "tests/journeys.json")
-        self.assertGreaterEqual(len(journeys), 8)
-        for journey in journeys:
-            for test in journey.get("qt", []):
-                suite, function = test.split("::")
-                self.assertIn(suite, sources, test)
-                self.assertIn(f"void {function}()", sources[suite].read_text(), f"{journey['id']}: {test}")
-            for metric in journey.get("bench", []):
-                self.assertTrue(metric in benchlib.POLICY or metric.startswith("startup_modules."), metric)
-            for step in journey.get("steps", []):
-                self.assertIn(f'("{step}"', qa_source, step)
-
-    def test_qt_junit_folds_data_rows_and_reports_skips(self):
-        reports = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: __import__("shutil").rmtree(reports))
-        (reports / "ui.xml").write_text("""<testsuite name="QaUiTests">
-          <testcase name="albums(dark)"/><testcase name="albums(rtl)"><failure message="x"/></testcase>
-          <testcase name="video"><skipped message="no ffmpeg"/></testcase>
-          <testcase name="scrub(a)"><skipped/></testcase><testcase name="scrub(b)"/>
-        </testsuite>""")
-        self.assertEqual(qa_journeys.qt_results(reports),
-                         {"ui::albums": "fail", "ui::video": "skip", "ui::scrub": "pass"})
-        (reports / "core.xml").write_text("<testsuite><testcase name=")  # crashed mid-write
-        results = qa_journeys.qt_results(reports)
-        [row] = qa_journeys.evaluate([{"id": "j", "name": "J", "qt": ["core::anything"]}], results, {}, None)
-        self.assertEqual(row["status"], "FAIL")
-        self.assertIn("unreadable report for core", row["detail"])
-
-    def test_partition_reports_keep_missing_failed_and_unreadable_tests_red(self):
-        with tempfile.TemporaryDirectory() as temp:
-            reports = Path(temp)
-            first = reports / "ui__part0.xml"
-            second = reports / "ui__part_gestures.xml"
-            first.write_text('<testsuite><testcase name="albums(dark)"/></testsuite>')
-            second.write_text('<testsuite><testcase name="video"/><testcase name="albums(rtl)"><failure/></testcase></testsuite>')
-            results = qa_journeys.qt_results(reports)
-            self.assertEqual(results, {"ui::albums": "fail", "ui::video": "pass"})
-            second.unlink()
-            journey = [{"id": "j", "name": "J", "qt": ["ui::video"]}]
-            [row] = qa_journeys.evaluate(journey, qa_journeys.qt_results(reports), {}, None)
-            self.assertIn("missing test ui::video", row["detail"])
-            second.write_text('<testsuite><testcase name=')
-            [row] = qa_journeys.evaluate(journey, qa_journeys.qt_results(reports), {}, None)
-            self.assertIn("unreadable report for ui", row["detail"])
-
-    @staticmethod
-    def bench(verdicts: dict, parts=("runtime",)) -> dict:
-        return {"verdicts": verdicts, "parts": list(parts),
-                "metric_parts": {"album_sort_call_p50_ms": "runtime", "album_sort_instructions": "static"}}
-
-    def test_journey_fails_on_missing_skipped_failed_or_bench_failure(self):
-        ok_qt = {"ui::albums": "pass", "core::albumQueries": "pass"}
-        steps = {"installed-smoke": "PASS"}
-        [row] = qa_journeys.evaluate(self.JOURNEYS, ok_qt, steps, self.bench({"album_sort_call_p50_ms": "ok"}))
-        self.assertEqual((row["status"], row["detail"]), ("PASS", ""))
-        [row] = qa_journeys.evaluate(self.JOURNEYS, ok_qt, steps, self.bench({"album_sort_call_p50_ms": "accepted"}))
-        self.assertEqual(row["status"], "PASS", "a regression accepted with Perf-Accepted passes")
-        for qt, bench, expected in [
-            ({"ui::albums": "pass"}, {"album_sort_call_p50_ms": "ok"}, "missing test core::albumQueries"),
-            ({**ok_qt, "ui::albums": "skip"}, {"album_sort_call_p50_ms": "ok"}, "skipped: ui::albums"),
-            ({**ok_qt, "ui::albums": "fail"}, {"album_sort_call_p50_ms": "ok"}, "failed: ui::albums"),
-            (ok_qt, {"album_sort_call_p50_ms": "fail"}, "bench failed"),
-            (ok_qt, {}, "not measured"),
-        ]:
-            [row] = qa_journeys.evaluate(self.JOURNEYS, qt, steps, self.bench(bench))
-            self.assertEqual(row["status"], "FAIL", expected)
-            self.assertIn(expected, row["detail"])
-
-    def test_parts_a_profile_does_not_run_are_unchecked_not_failed(self):
-        [row] = qa_journeys.evaluate(self.JOURNEYS, {"ui::albums": "pass", "core::albumQueries": "pass"},
-                                     {"installed-smoke": "PASS"}, None)
-        self.assertEqual(row["status"], "PASS")
-        self.assertIn("not checked here: bench", row["detail"])
-        [row] = qa_journeys.evaluate(self.JOURNEYS, None, {}, self.bench({"album_sort_call_p50_ms": "ok"}))
-        self.assertEqual(row["status"], "PASS")
-        # The static bench job doesn't measure album timings: unchecked there, not "not measured".
-        journeys = [{"id": "a", "name": "A", "bench": ["album_sort_call_p50_ms", "album_sort_instructions"]}]
-        [row] = qa_journeys.evaluate(journeys, None, {}, self.bench({"album_sort_instructions": "ok"}, ["static"]))
-        self.assertEqual(row["status"], "PASS")
-        self.assertIn("album_sort_call_p50_ms (runtime bench)", row["detail"])
-
-    def test_bench_verdicts_merge_both_parts(self):
-        tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: __import__("shutil").rmtree(tmp))
-        import json
-        for part, metric, verdict in (("runtime", "album_sort_call_p50_ms", "ok"),
-                                      ("static", "album_sort_instructions", "fail")):
-            (tmp / f"{part}.json").write_text(json.dumps({
-                "parts": [part], "metric_parts": self.bench({})["metric_parts"],
-                "rows": [{"metric": metric, "status": verdict}, {"metric": "sanity", "status": "fail"}]}))
-        bench = qa_journeys.bench_results([tmp / "runtime.json", tmp / "static.json"])
-        self.assertEqual(bench["parts"], ["runtime", "static"])
-        self.assertEqual(bench["verdicts"], {"album_sort_call_p50_ms": "ok", "album_sort_instructions": "fail"})
-
-    def test_ci_shares_cores(self):
-        self.assertEqual(qa_ci.split_jobs(24, 3), 8)
-        self.assertEqual(qa_ci.split_jobs(2, 3), 1)
 
 
 class TempRepoTestCase(unittest.TestCase):
