@@ -6380,6 +6380,107 @@ for line in sys.stdin:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // What is typed into the sign-in and verification sheets reaches the sidecar as typed, by
+    // Return and by the button, and an incomplete form sends nothing. Everything is synthetic.
+    void signInAndCodeAreSentAsTyped_data() {
+        QTest::addColumn<bool>("byButton");
+        QTest::newRow("return") << false;
+        QTest::newRow("button") << true;
+    }
+
+    void signInAndCodeAreSentAsTyped() {
+        QFETCH(bool, byButton);
+        UiHarness ui;
+        const QString script = ui.dir.filePath("sidecar.py");
+        QVERIFY(writeFile(script, "#!/usr/bin/env python3\n"
+                                  "import json, sys\n"
+                                  "def emit(obj):\n"
+                                  "    print(json.dumps(obj), flush=True)\n"
+                                  "answers = {'auth_resume': 'needs_login', 'auth_login': 'needs_2fa', 'auth_2fa': 'authenticated'}\n"
+                                  "for line in sys.stdin:\n"
+                                  "    msg = json.loads(line)\n"
+                                  "    with open(__file__ + '.commands', 'a') as log:\n"
+                                  "        log.write(line)\n"
+                                  "    if msg.get('cmd') == 'hello':\n"
+                                  "        emit({'event': 'hello', 'id': msg['id'], 'protocol': 8, 'ok': True})\n"
+                                  "    elif msg.get('cmd') in answers:\n"
+                                  "        emit({'event': 'auth_state', 'state': answers[msg['cmd']]})\n"));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("sign-in-typed", "en", false, seedMultiYearCatalog, script, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
+        const auto sent = [&](const QString &cmd) {
+            QList<QJsonObject> out;
+            for (const QByteArray &line : fixtures::readFile(script + ".commands").split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("cmd").toString() == cmd)
+                    out << o;
+            }
+            return out;
+        };
+        const auto submit = [&](const char *field, const char *button) {
+            if (byButton) {
+                click(ui.window, named(ui.root, button));
+            } else {
+                named(ui.root, field)->forceActiveFocus();
+                pressKey(ui.window, Qt::Key_Return);
+            }
+        };
+
+        auto *signIn = ui.window->findChild<QObject *>("signInDialog");
+        QVERIFY(signIn && QMetaObject::invokeMethod(signIn, "open"));
+        QTRY_VERIFY(signIn->property("opened").toBool());
+        auto *sheet = named(ui.root, "signInSheet");
+        auto *appleId = named(ui.root, "appleIdField");
+        auto *password = named(ui.root, "passwordField");
+        QVERIFY(sheet && appleId && password);
+        QTRY_VERIFY(appleId->hasActiveFocus());
+        settle(ui.window);
+
+        const QString incomplete = QStringLiteral("Enter both your Apple Account email and password.");
+        submit("passwordField", "signInSubmitButton"); // nothing typed
+        QCOMPARE(sheet->property("validationError").toString(), incomplete);
+        QVERIFY(signIn->property("opened").toBool());
+        appleId->forceActiveFocus();
+        typeText(ui.window, "tester@example.com");
+        QCOMPARE(sheet->property("validationError").toString(), QString()); // typing clears it
+        submit("passwordField", "signInSubmitButton"); // no password
+        QCOMPARE(sheet->property("validationError").toString(), incomplete);
+        QVERIFY(signIn->property("opened").toBool());
+
+        appleId->forceActiveFocus();
+        pressKey(ui.window, Qt::Key_Return); // goes on to the password
+        QVERIFY(password->hasActiveFocus());
+        typeText(ui.window, "synthetic-secret");
+        submit("passwordField", "signInSubmitButton");
+        QTRY_VERIFY(!signIn->property("visible").toBool());
+        QTRY_COMPARE(sent("auth_login").size(), 1);
+        QCOMPARE(sent("auth_login").first().value("apple_id").toString(), QString("tester@example.com"));
+        QCOMPARE(sent("auth_login").first().value("password").toString(), QString("synthetic-secret"));
+        QCOMPARE(password->property("text").toString(), QString());
+
+        // The sidecar asks for a code, and the second dialog opens by itself.
+        auto *twoFactor = ui.window->findChild<QObject *>("twoFactorDialog");
+        QTRY_VERIFY(twoFactor && twoFactor->property("opened").toBool());
+        auto *codeSheet = named(ui.root, "twoFactorSheet");
+        auto *code = named(ui.root, "twoFactorCodeField");
+        QVERIFY(codeSheet && code);
+        QTRY_VERIFY(code->hasActiveFocus());
+        settle(ui.window);
+        submit("twoFactorCodeField", "twoFactorSubmitButton");
+        QCOMPARE(codeSheet->property("validationError").toString(), QString("Enter the 6-digit verification code."));
+        QVERIFY(twoFactor->property("opened").toBool());
+        code->forceActiveFocus();
+        typeText(ui.window, "123456");
+        submit("twoFactorCodeField", "twoFactorSubmitButton");
+        QTRY_VERIFY(!twoFactor->property("visible").toBool());
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        // The empty forms sent nothing: these are all the sidecar ever got.
+        QCOMPARE(sent("auth_2fa").size(), 1);
+        QCOMPARE(sent("auth_2fa").first().value("code").toString(), QString("123456"));
+        QCOMPARE(sent("auth_login").size(), 1);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void icloudAuthSyncBannerAndMediaBadges_data() {
         scrubberViewportAndReflow_data();
     }
