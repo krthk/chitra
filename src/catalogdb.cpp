@@ -1462,7 +1462,7 @@ qint64 CatalogDb::tierTotalBytes(const QVector<CacheTier> &tiers) const {
 
 QStringList CatalogDb::evictTiersOverBudget(const QVector<CacheTier> &tiers, qint64 budgetBytes,
                                             const QString &excludeKey,
-                                            std::optional<CacheTier> excludeTier) {
+                                            std::optional<CacheTier> excludeTier, const QSet<QString> &keep) {
     QMutexLocker locker(&m_mutex);
     QStringList evicted;
     if (!m_db || tiers.isEmpty() || budgetBytes < 0)
@@ -1537,6 +1537,8 @@ QStringList CatalogDb::evictTiersOverBudget(const QVector<CacheTier> &tiers, qin
                     && (!excludeTier.has_value() || v.tier == excludeTierName)) {
                     continue;
                 }
+                if (keep.contains(v.relPath))
+                    continue;
                 total -= v.size;
                 victims.push_back(std::move(v));
             }

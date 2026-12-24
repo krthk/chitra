@@ -115,6 +115,7 @@ flowchart LR
 - **Zero UI stalls:** If Apple rate-limits, times out on 2FA/PCS, or `chitra-sync` crashes, the Qt Quick window stays responsive at 60/120fps and keeps browsing cached photos.
 - **Drop-in replaceability:** Any executable implementing the JSONL contract and writing to `catalog.db` + cache dirs can replace `chitra-sync` (e.g., a future Rust binary) with zero C++/QML changes.
 - **Redacted diagnostics:** Secrets (passwords, session cookies, signed URLs) never cross into QML and are scrubbed before hitting any log sink.
+- **The same boundary without a window (#500):** `chitra export` and `chitra mcp` can start a `chitra-sync` for one request while the app is closed. A lock keeps it to one sidecar per library ([details](#downloads-without-the-app-500)).
 - **Demo mode stays outside it (#178):** `chitra --demo` is a separate `chitra` process with no sidecar at all. It copies the sample library (`share/chitra/demo`, built by `tools/demo/build_demo.py`) into a temporary folder, gives Backend that folder as its data and cache directories, and points `XDG_CACHE_HOME` there so Qt's own caches stay out of `~/.cache/chitra` too. With no sidecar there are no capabilities, so no iCloud writes. It takes no part in single instance (no bus name claimed or forwarded to), so it never stands in for the real library's window; if the demo can't start, it prints the error to stderr and exits non-zero without touching the real library or single instance. Quitting removes the folder; **Sign in to iCloud** quits and starts normal `chitra --sign-in` with the environment from before the demo. Entering or leaving the demo starts the next process only after this one's window, Backend, sidecar and bus name are gone, so the successor claims the name and never shares the catalog with a sidecar that is still stopping.
 
 ---
@@ -524,10 +525,41 @@ unless every photo the filters allow (counted then, without the ranking) is in t
 `export` copies files that `CacheManager` resolves inside the cache. For the rest it calls
 `org.chitra.Library.Download` on the running app, eight at a time, and copies each file
 when its reply comes, before the cache limit can evict it. It never starts the app
-(`setAutoStartService(false)`), and the app answers at once when it is offline or signed
+(`setAutoStartService(false)`): with none running it [downloads by itself](#downloads-without-the-app-500).
+The app answers at once when it is offline or signed
 out, because the sidecar would hold the request until the next sign-in. An `original` is
 only exported from a cache entry under the original's checksum: when iCloud lists no
 original, the sidecar caches the next best version under the photo's own key instead.
+
+### Downloads without the app (#500)
+
+While no app runs, `export` and the MCP server's `get` start `chitra-sync serve --downloads-only`
+themselves (`src/clifetch.cpp`, on the same `ICloudSource` as the app) for the length of one
+request. The command still never talks to Apple. That sidecar resumes the saved session,
+downloads and looks up links, and refuses every other command: it can't sign in, ask for a
+code, sync or write to iCloud, and it leaves alone what the app's start picks up (held uploads,
+a library removal, stale partial downloads). An answer that needs the user ends the whole
+request with one reason that names the fix; nothing is tried again.
+
+**One sidecar per library.** Every `serve` holds a lock on `chitra-sync.lock` beside the catalog
+from before it opens the catalog until its process is gone (`sync/src/chitra_sync/onlyone.py`).
+The kernel releases it even after a crash. A later sidecar blocks on the lock without polling,
+and stops waiting when whoever started it closes its stdin. So a second command queues behind
+the first, within its `--timeout`. The app starts normally on what is cached and shows iCloud as
+resuming until its sidecar's turn comes. The command watches for the app's bus name: it sends
+nothing new, lets the files in flight finish (two at most, six thumbnails), stops its sidecar,
+and has the app do the rest. That needs the session bus, so without one the command downloads
+nothing.
+
+The sidecar records downloads as it does for the app, so a file counts as last used when it was
+downloaded, and copying it doesn't count again. The command applies the cache limit with the
+app's own pass (`src/cachepass.cpp`), 3 s after a download and at the end. That pass spares
+the files `get` answers with, which the client reads next, and is left to the app while
+`config.toml` can't be read. The catalog connection the command reads photos with stays read-only.
+
+What it needs to be signed in is the session folder in the data directory. The desktop keyring
+is asked only for the Apple Account of a sign-in made by a version that kept it there, and only
+until the app has started once since.
 
 ### MCP server (#434)
 
@@ -550,7 +582,7 @@ files through the protocol. The server advertises `resources`, with one template
 `original`, as `export` names them). `resources/list` is empty, because a library is too
 large to list. The `get` tool is the one tool that is not a command line. It shares
 `export`'s first step (`cli::fetchFiles`: the cache lookup, the hidden and deleted
-exclusion, the downloads through the running app and their timeout) and, where `export`
+exclusion, the downloads and their timeout) and, where `export`
 copies each file, returns a `resource_link` to it, and for `thumb` and `preview` the first
 20 pictures inline as `image` blocks (none over 1 MiB). A link carries the file's name as a third path
 segment, because clients name the file they save after the URI's last segment; a read
@@ -581,7 +613,8 @@ JSON value.
 **Links to files too large to send (#490).** For an original over the read limit, `too_large`
 carries the signed link iCloud itself issues, for the agent to download from directly: `url`, `expires`
 when known, and the `name` to save it under, or `no_link` with the reason. `get` asks the
-running app (`org.chitra.Library.Link`), which checks `mayLeaveApp` and has the sidecar look the
+running app (`org.chitra.Library.Link`; without one, [a sidecar of its own](#downloads-without-the-app-500)),
+which checks `mayLeaveApp` and has the sidecar look the
 link up ([`asset_link`](sync-protocol.md#links-to-originals-v15)). An uncached video asked for
 as `original` is looked up before any download, and one over the limit is never downloaded to
 this computer. Any other file gets its link once it is found too large.

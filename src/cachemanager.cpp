@@ -169,12 +169,12 @@ QString CacheManager::registerExistingFile(const QString &cacheKey, CacheTier ti
 }
 
 int CacheManager::enforceOriginalsBudget(const QString &excludeKey,
-                                         std::optional<CacheTier> excludeTier) {
+                                         std::optional<CacheTier> excludeTier, const QSet<QString> &keep) {
     if (!m_db)
         return 0;
     const qint64 budget = m_originalsBudgetBytes.load(std::memory_order_relaxed);
     const QStringList victims = m_db->evictTiersOverBudget(
-        {CacheTier::Display, CacheTier::Original, CacheTier::Video}, budget, excludeKey, excludeTier);
+        {CacheTier::Display, CacheTier::Original, CacheTier::Video}, budget, excludeKey, excludeTier, keep);
     for (const QString &rel : victims) {
         const QString abs = resolveContainedPath(rel);
         if (!abs.isEmpty())

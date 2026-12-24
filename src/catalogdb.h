@@ -5,6 +5,7 @@
 #include <QCoreApplication>
 #include <QHash>
 #include <QMutex>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -147,9 +148,11 @@ public:
     // Longest wait for the write lock before an eviction pass gives up (it is retried).
     static constexpr int kEvictLockWaitMs = 100;
     // Removes oldest cache_entries across tiers until total <= budgetBytes; returns evicted rel_paths.
+    // Never one whose rel_path is in `keep`.
     QStringList evictTiersOverBudget(const QVector<CacheTier> &tiers, qint64 budgetBytes,
                                      const QString &excludeKey = QString(),
-                                     std::optional<CacheTier> excludeTier = std::nullopt);
+                                     std::optional<CacheTier> excludeTier = std::nullopt,
+                                     const QSet<QString> &keep = {});
     // Deletes all cache_entries for the given tiers in one transaction and returns their rel_paths.
     QStringList clearTiers(const QVector<CacheTier> &tiers);
 

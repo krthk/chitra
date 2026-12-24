@@ -2888,11 +2888,12 @@ private slots:
         QVERIFY(execSql(dbPath, "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES "
                                 "('o-a4','original','originals/a4.jpg');"));
         const QJsonObject result = get({"a4"}, "original");
+        const QString noBus = "Chitra can't be asked for it: the session bus can't be reached";
         QCOMPARE(result.value("content").toArray().size(), 1);
         QCOMPARE(McpClient::data(result).value("files").toArray(), QJsonArray());
         QCOMPARE(McpClient::data(result).value("too_large").toArray(),
                  (QJsonArray{QJsonObject{{"id", "a4"}, {"size", "original"}, {"bytes", size},
-                                         {"name", "20220101-120000_IMG_4.JPG"}, {"no_link", "Chitra isn't running"}}}));
+                                         {"name", "20220101-120000_IMG_4.JPG"}, {"no_link", noBus}}}));
         const QJsonObject refused = read("chitra://asset/a4/original");
         QCOMPARE(McpClient::errorCode(refused), -32602);
         QVERIFY(refused.value("error").toObject().value("message").toString().contains(QString::number(size)));
@@ -3220,7 +3221,7 @@ private slots:
         QCOMPARE(read(to + "/20240501-130000_IMG_2.MOV"), QByteArray("bytes of originals/a2.mov"));
         QCOMPARE(json().value("missing").toArray().size(), 1);
         QCOMPARE(json().value("missing").toArray().at(0).toObject().value("id").toString(), QString("a3"));
-        QVERIFY2(err.contains("open Chitra"), err.constData());
+        QVERIFY2(err.contains("session bus"), err.constData());
         // The link leaving the cache counts as not cached.
         QCOMPARE(run({"export", "a4", "--to", to, "--size", "medium", "--json"}), 3);
         QCOMPARE(exported(), QStringList());

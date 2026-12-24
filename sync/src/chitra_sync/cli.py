@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .onlyone import wait_for_turn
 from .probe import ProbeResult, default_session_dir, run_probe
 from .redact import RedactingTextIO, redact_email, redact_text
 from .schema import SchemaError
@@ -95,6 +96,11 @@ def build_parser() -> argparse.ArgumentParser:
     serve_cmd.add_argument("--db", type=Path, required=True, help="Path to SQLite WAL catalog.db")
     serve_cmd.add_argument("--cache-dir", type=Path, required=True, help="Path to two-tier disk cache root")
     serve_cmd.add_argument("--session-dir", type=Path, default=None, help="Directory for iCloud session cookies")
+    serve_cmd.add_argument(
+        "--downloads-only",
+        action="store_true",
+        help="Resume the saved session and download what is asked for; refuse everything else",
+    )
     return parser
 
 
@@ -127,12 +133,25 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr = redacted_err
         sys.stdout = sys.stderr
         try:
+            turn = wait_for_turn(args.db.parent, sys.stdin.fileno())
+        except OSError as exc:
+            redacted_err.write(f"Could not make sure this is the only chitra-sync: {exc.strerror}\n")
+            redacted_err.flush()
+            if args.downloads_only:
+                return 4  # kExitNotLockable in src/syncbridge.cpp
+            # The app has to work on a file system without locks too, and there it is alone:
+            # the commands' own sidecars are the ones that stay away.
+        else:
+            if turn is None:
+                return 0
+        try:
             server = SyncServer(
                 db_path=args.db,
                 cache_dir=args.cache_dir,
                 session_dir=args.session_dir or default_session_dir(),
                 out_stream=proto_out,
                 err_stream=redacted_err,
+                downloads_only=args.downloads_only,
             )
         except SchemaError as exc:
             # The catalog is too new or its upgrade was rolled back: say why, then quit
