@@ -5140,6 +5140,73 @@ private slots:
         QTRY_COMPARE(again.rowModel()->compositeKeyAt(again.focusedIndex()), QString("icloud|late-0988-000"));
     }
 
+    // #478: Back to a grid whose top photo comes after the first part of the load. Its place in
+    // its day puts it there at once, and the photo itself decides when it has loaded.
+    void backReturnsToAPhotoBeyondTheFirstPart_data() {
+        QTest::addColumn<QString>("change"); // while away
+        QTest::addColumn<bool>("moves");     // once the photo has loaded
+        QTest::addColumn<bool>("exact");
+        QTest::newRow("nothing changed") << "" << false << true;
+        QTest::newRow("a newer photo that day is gone") << "newer" << true << true;
+        QTest::newRow("the photo is gone") << "top" << true << false;
+    }
+    void backReturnsToAPhotoBeyondTheFirstPart() {
+        QFETCH(QString, change);
+        QFETCH(bool, moves);
+        QFETCH(bool, exact);
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("far", QDate(2026, 11, 30), 100, 30))); // 3,000 photos
+        QSemaphore rest;
+        std::atomic<bool> held = false;
+        opts.afterLoaderFirstPart = [&] { if (held) rest.acquire(); };
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        const auto release = qScopeGuard([&] { rest.release(100); });
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_COMPARE(model->loadedCount(), 3000);
+        model->setColumns(5);
+        const int top = 2500 + 15; // the fourth row of its day
+        const int row = model->rowForAssetIndex(top);
+        const QString key = model->compositeKeyAt(top);
+        QCOMPARE(model->rowAt(row).startIndex, top);
+        backend.noteViewportTop(row, 2026, 9, 37);
+        backend.setView("favorites");
+        QTRY_VERIFY(backend.activeView() == "favorites" && !backend.viewLoading());
+        if (!change.isEmpty()) {
+            const int gone = change == "top" ? top : top - 15; // read from the other view's catalog
+            const QString id = QString("far-%1-%2").arg(gone / 30, 4, 10, QChar('0')).arg(gone % 30, 3, 10, QChar('0'));
+            QVERIFY(execSql(dbPath, QString("DELETE FROM assets WHERE asset_id = '%1';").arg(id).toUtf8()));
+        }
+
+        held = true;
+        QSignalSpy positions(&backend, &chitra::Backend::navigationPositionRequested);
+        backend.goBack();
+        QTRY_VERIFY(backend.activeView() == "all" && !backend.viewLoading());
+        QVERIFY(!model->isLoaded(top));
+        QCOMPARE(positions.count(), 1);
+        QCOMPARE(positions.at(0).at(0).toInt(), row);
+        QCOMPARE(positions.at(0).at(4).toReal(), 37.0);
+        QCOMPARE(positions.at(0).at(5).toBool(), false);
+        backend.noteViewportTop(row, 2026, 9, 37); // as the window says once it is there
+        held = false;
+        rest.release(100);
+        QTRY_COMPARE(model->loadedCount(), change.isEmpty() ? 3000 : 2999);
+        QCoreApplication::processEvents();
+        QCOMPARE(positions.count(), moves ? 2 : 1);
+        if (exact) {
+            QCOMPARE(positions.last().at(0).toInt(), model->rowForAssetIndex(model->indexForKey(key)));
+            QCOMPARE(positions.last().at(4).toReal(), 37.0);
+        } else {
+            QVERIFY(model->rowAt(positions.last().at(0).toInt()).localDay == 20260908);
+            QCOMPARE(positions.last().at(4).toReal(), 0.0);
+        }
+        if (moves)
+            QCOMPARE(positions.last().at(5).toBool(), true);
+    }
+
     void searchReadsWhatWasTyped_data() {
         QTest::addColumn<QString>("typed");
         QTest::addColumn<QString>("expected");
@@ -6206,6 +6273,8 @@ private slots:
                              << QVariantMap{{"setup", true}, {"download", models}, {"gpu", "no"}};
         QTest::newRow("new, models here, GPU") << "" << false << status("missing", 0, 0, "cuda")
                                                << QVariantMap{{"setup", true}, {"gpu", "yes"}, {"gpuDownload", gpu}};
+        QTest::newRow("new, GPU software here too") << "" << false << status("missing", 0, 0, "cuda", {{"gpu_runtime_downloaded", true}})
+                                                    << QVariantMap{{"setup", true}, {"gpu", "yes"}};
         QTest::newRow("another version's") << "text" << true << status("mismatch", 0, 0, "cpu")
                                            << QVariantMap{{"setup", true}, {"gpu", "no"}};
         QTest::newRow("stopped before the faces") << "faces" << true << status("ok", 0, faceModel, "cpu", {{"pending", 3}})
@@ -6372,6 +6441,35 @@ private slots:
         QCOMPARE(ended[0][1].toBool(), failed);
         QVERIFY(!job.isRunning());
         QCOMPARE(job.statusText(), QString());
+    }
+
+    // #478: offline, it looks at what is here and leaves the download out, also when iCloud comes back.
+    void indexJobLooksAtLocalPhotosOffline() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.status({{"index", "ok"}, {"provider", "cpu"}, {"pending", 3},
+                       {"faces", QJsonObject{{"waiting", 70}, {"needs_larger", 70}}}});
+        worker.build({});
+        bool online = false;
+        chitra::IndexJob job({dir.path(), dir.path(), false}, SearchWorker::program(dir.path()), [&] { return online; });
+        QSignalSpy ended(&job, &chitra::IndexJob::ended);
+        const auto run = [&] {
+            job.check("faces");
+            QTRY_VERIFY_WITH_TIMEOUT(job.plan().value("ready").toBool(), kWorkerMs);
+            QVERIFY(job.start());
+            const bool wasOnline = std::exchange(online, true);
+            QTRY_COMPARE_WITH_TIMEOUT(ended.size(), 1, kWorkerMs);
+            online = wasOnline;
+        };
+        run();
+        QCOMPARE(worker.asked().last(), QString("index --json"));
+        QCOMPARE(ended[0][0].toString(), QString("Chitra looked at the photos on this computer, but iCloud is offline or signed out."));
+        QCOMPARE(ended[0][1].toBool(), false); // as it said it would
+        ended.clear();
+        online = true;
+        run();
+        QCOMPARE(worker.asked().last(), QString("index --json --fetch-thumbnails --fetch-limit 70"));
+        QCOMPARE(ended[0][0].toString(), QString("Chitra has looked at more photos"));
     }
 
     // #467: a removal of the library waits until the run is gone, which could make its files anew.
@@ -6730,14 +6828,11 @@ private slots:
         QVERIFY(!backend.canGoBack());
         QVERIFY(backend.canGoForward());
 
-        // The grid's position comes back by photo after a round trip through an album.
-        int topRow = model->rowForAssetIndex(1500);
-        backend.noteViewportTop(topRow, 2024, 6);
-        if (model->rowAt(topRow).isHeader)
-            ++topRow;
-        int expectedRow = model->rowForAssetIndex(model->rowAt(topRow).startIndex);
-        if (expectedRow > 0 && model->rowAt(expectedRow - 1).isHeader)
-            --expectedRow;
+        // The grid's position comes back by photo after a round trip through an album: the same row,
+        // not its day's heading above it, and as far scrolled past the top.
+        const int topRow = model->rowForAssetIndex(1500);
+        QVERIFY(!model->rowAt(topRow).isHeader && model->rowAt(topRow - 1).isHeader);
+        backend.noteViewportTop(topRow, 2024, 6, 12.5);
         backend.openAlbum("icloud", "al1");
         QVERIFY(!backend.canGoForward()); // a new step drops the forward ones
         QTRY_COMPARE(backend.totalCount(), 2);
@@ -6748,7 +6843,8 @@ private slots:
         QTRY_COMPARE(model->loadedCount(), 2500);
         QTRY_COMPARE(model->compositeKeyAt(backend.focusedIndex()), key(2400));
         QCOMPARE(positions.count(), 1);
-        QCOMPARE(positions.at(0).at(0).toInt(), expectedRow);
+        QCOMPARE(positions.at(0).at(0).toInt(), topRow);
+        QCOMPARE(positions.at(0).at(4).toReal(), 12.5);
         backend.goForward();
         QCOMPARE(backend.activeAlbumId(), QString("al1"));
         QTRY_COMPARE(backend.totalCount(), 2);

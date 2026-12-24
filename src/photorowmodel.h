@@ -145,6 +145,8 @@ public:
     // The photo at the locator's date or the next older one, using only the day skeleton
     // when that day hasn't loaded yet; -1 when the view is empty.
     int indexNear(const AssetLocator &locator) const;
+    // The flat index of the nth photo of a day, loaded or not; -1 when the day has fewer.
+    int indexInDay(int localDay, int n) const;
     // Go to date: the first photo in grid order of the oldest day on or after localDay
     // (yyyymmdd). When every dated photo is older, the newest one, and *earlier is set.
     // Undated photos never match; -1 when the view has no dated photo. Reads only the day

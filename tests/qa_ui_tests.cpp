@@ -16354,6 +16354,204 @@ for line in sys.stdin:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // So that Recently Added shows them all.
+    static bool makeAllRecent(const QString &dataDir) {
+        return execCatalog(dataDir, qPrintable(QStringLiteral("UPDATE assets SET added_epoch_ms = %1;").arg(QDateTime::currentMSecsSinceEpoch() - 1000)));
+    }
+
+    // #478: whoever goes elsewhere while the field has the keyboard, typing or waiting for a search,
+    // has the keys for what is there then.
+    void leavingTheSearchFieldHandsOverTheKeyboard_data() {
+        QTest::addColumn<QString>("to");
+        QTest::addColumn<bool>("running");
+        for (const char *to : {"navFavorites", "navRecent", "navAll", "navPeople", "rail", "show"}) {
+            QTest::addRow("%s, typing", to) << to << false;
+            QTest::addRow("%s, searching", to) << to << true;
+        }
+    }
+    void leavingTheSearchFieldHandsOverTheKeyboard() {
+        QFETCH(QString, to);
+        QFETCH(bool, running);
+        UiHarness ui;
+        QVERIFY(ui.init("search-left", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedPeopleCatalog(dataDir, rootDir) && makeAllRecent(dataDir)
+                && execCatalog(dataDir, "UPDATE assets SET is_favorite = 1;");
+        }));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.people(peopleCounts());
+        worker.find({"2019-03-2"});
+        worker.hold(running);
+        pressChar(ui.window, '/');
+        auto *input = named(ui.root, "searchInput");
+        QTRY_VERIFY(input && input->hasActiveFocus());
+        typeText(ui.window, "dogs");
+        if (running) {
+            pressKey(ui.window, Qt::Key_Return);
+            QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
+        }
+        QVERIFY(input->hasActiveFocus());
+        if (to == "show") {
+            ui.backend->openViewerForKeys({"icloud|2026-12-3"});
+            QTRY_VERIFY_WITH_TIMEOUT(!input->hasActiveFocus(), kWorkerMs);
+            QVERIFY(ui.backend->viewerOpen());
+            pressKey(ui.window, Qt::Key_Escape);
+            QVERIFY(!ui.backend->viewerOpen());
+        } else if (to == "rail") {
+            auto *march = ui.scrollScrubberToMonth(2019, 3);
+            QVERIFY(march);
+            click(ui.window, march);
+            QTRY_VERIFY_WITH_TIMEOUT(ui.visibleTile("icloud|2019-03-0"), kWorkerMs);
+            QTRY_VERIFY_WITH_TIMEOUT(!input->hasActiveFocus(), kWorkerMs);
+        } else {
+            click(ui.window, named(ui.root, qPrintable(to)));
+            worker.hold(false); // for the question of People
+            QTRY_VERIFY_WITH_TIMEOUT(!input->hasActiveFocus(), kWorkerMs);
+        }
+        QVERIFY(!ui.backend->search()->isRunning());
+        if (to == "navPeople") {
+            QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("people"), kWorkerMs);
+            QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "peopleGrid") && named(ui.root, "peopleGrid")->hasActiveFocus(), kWorkerMs);
+        } else {
+            QTRY_VERIFY_WITH_TIMEOUT(ui.backend->totalCount() > 0, kWorkerMs);
+            settle(ui.window);
+            const int focused = ui.backend->focusedIndex();
+            pressKey(ui.window, Qt::Key_Right);
+            QTRY_COMPARE_WITH_TIMEOUT(ui.backend->focusedIndex(), qMax(0, focused) + 1, kWorkerMs);
+        }
+        if (to == "navFavorites" || to == "navRecent" || to == "navPeople") {
+            QTest::keyClick(ui.window, Qt::Key_Left, Qt::AltModifier);
+            QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
+        }
+        ui.warnings.removeIf([](const QString &line) { return line.contains("image://face/crop-lost"); }); // its file is gone
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The clear button empties the field to type in it again: that isn't going elsewhere.
+    void clearingTheSearchKeepsTheKeyboard() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-clear", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        pressChar(ui.window, '/');
+        typeText(ui.window, "2019");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
+        settle(ui.window);
+        click(ui.window, named(ui.root, "searchClearButton"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 648, kWorkerMs);
+        settle(ui.window);
+        typeText(ui.window, "dogs");
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString("dogs"));
+    }
+
+    // The same with another search on its way, which clearing ends too.
+    void clearingTheSearchWhileAnotherRunsKeepsTheKeyboard() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-clear-running", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.makeIndex();
+        pressChar(ui.window, '/');
+        typeText(ui.window, "2019");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
+        settle(ui.window);
+        worker.hold(true);
+        pressChar(ui.window, '/');
+        typeText(ui.window, " dogs");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->search()->isRunning(), kWorkerMs);
+        click(ui.window, named(ui.root, "searchClearButton"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 648, kWorkerMs);
+        settle(ui.window);
+        typeText(ui.window, "cats");
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString("cats"));
+    }
+
+    // #478: the exact place, known only once its photo has loaded, doesn't pull back a grid that was
+    // scrolled in the meantime.
+    void aLatePlaceLeavesAScrolledGridAlone() {
+        UiHarness ui;
+        QVERIFY(ui.init("late-place", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        auto *grid = named(ui.root, "gridList");
+        const auto top = [&] {
+            int row = -1;
+            QMetaObject::invokeMethod(grid, "indexAt", Q_RETURN_ARG(int, row), Q_ARG(qreal, 16.0),
+                                      Q_ARG(qreal, grid->property("contentY").toReal() + 8));
+            return row;
+        };
+        emit ui.backend->navigationPositionRequested(20, 0, 0, false, 0);
+        settle(ui.window);
+        QCOMPARE(top(), 20);
+        emit ui.backend->navigationPositionRequested(22, 0, 0, false, 0, true);
+        settle(ui.window);
+        QCOMPARE(top(), 22);
+        wheel(ui.window, grid, 120);
+        QTRY_VERIFY(top() < 22);
+        emit ui.backend->navigationPositionRequested(24, 0, 0, false, 0, true);
+        settle(ui.window);
+        QVERIFY(top() < 22);
+    }
+
+    // #478: Escape after a search puts the grid back to the pixel, also with a row half scrolled out.
+    void escapeRestoresTheScrollOffset_data() {
+        QTest::addColumn<QString>("view");
+        QTest::addColumn<QString>("mode");
+        QTest::addColumn<int>("past"); // pixels scrolled on after the keys
+        for (const char *mode : {"days", "all"}) {
+            for (int past : {0, 37, 90}) {
+                QTest::addRow("all photos, %s, %d", mode, past) << "all" << mode << past;
+                QTest::addRow("recent, %s, %d", mode, past) << "recent" << mode << past;
+            }
+        }
+    }
+    void escapeRestoresTheScrollOffset() {
+        QFETCH(QString, view);
+        QFETCH(QString, mode);
+        QFETCH(int, past);
+        UiHarness ui;
+        QVERIFY(ui.init("search-offset", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir) && makeAllRecent(dataDir);
+        }));
+        ui.backend->setGridGranularity(mode);
+        ui.backend->setView(view);
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        auto *grid = named(ui.root, "gridList");
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        SearchWorker worker(ui.dir.filePath("data"));
+        pressKey(ui.window, Qt::Key_PageDown);
+        pressKey(ui.window, Qt::Key_PageDown);
+        pressKey(ui.window, Qt::Key_Right);
+        settle(ui.window);
+        grid->setProperty("contentY", grid->property("contentY").toReal() + past);
+        settle(ui.window);
+        const int focused = ui.backend->focusedIndex();
+        // contentY itself may be counted from elsewhere after the photos were replaced.
+        const auto place = [&] {
+            auto *tile = ui.visibleTile(ui.backend->rowModel()->compositeKeyAt(focused));
+            return tile ? tile->mapToItem(grid, QPointF()) : QPointF(-1e6, -1e6);
+        };
+        const QPointF before = place();
+        QVERIFY(before.y() > -1000 && !grid->property("atYBeginning").toBool());
+        pressChar(ui.window, '/');
+        typeText(ui.window, "2019");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->totalCount() > 0 && ui.backend->totalCount() < 648, kWorkerMs);
+        settle(ui.window);
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->activeView(), view);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 648, kWorkerMs);
+        settle(ui.window);
+        QCOMPARE(ui.backend->focusedIndex(), focused);
+        QCOMPARE(place(), before);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void searchSaysWhyThereAreNoPhotos_data() {
         QTest::addColumn<QString>("code");
         QTest::addColumn<QString>("heading");
@@ -16410,6 +16608,92 @@ for line in sys.stdin:
         pressKey(ui.window, Qt::Key_Escape);
         QCOMPARE(ui.backend->activeView(), QString("all"));
         QCOMPARE(ui.backend->totalCount(), 648);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #478: opened from People, a person without photos leads back there, and there is nothing to reword.
+    void aPersonWithoutPhotosSaysWhereEscapeGoes_data() {
+        QTest::addColumn<QString>("code");
+        QTest::addColumn<QString>("heading");
+        QTest::addColumn<QString>("explanation");
+        QTest::newRow("none found") << "" << "No photos match" << "Chitra didn\u2019t recognize John Adams in any photo it has looked at.";
+        QTest::newRow("no picture") << "no_face_crops" << "Can\u2019t recognize John Adams yet"
+                                    << "Chitra goes by the pictures of a face that iCloud keeps, and has none here. They arrive as your library syncs.";
+    }
+    void aPersonWithoutPhotosSaysWhereEscapeGoes() {
+        QFETCH(QString, code);
+        QFETCH(QString, heading);
+        QFETCH(QString, explanation);
+        UiHarness ui;
+        QVERIFY(ui.init("person-none", "en", true, seedPeopleCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.people(peopleCounts(), 600, 648);
+        code.isEmpty() ? worker.find({}) : worker.fail(code, 70);
+        const auto text = [&](const char *name) {
+            auto *item = named(ui.root, name);
+            return item && item->isVisible() ? item->property("text").toString() : QString();
+        };
+        click(ui.window, named(ui.root, "navPeople"));
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "person_p-adams"), kWorkerMs);
+        settle(ui.window);
+        click(ui.window, named(ui.root, "person_p-adams"));
+        QTRY_COMPARE_WITH_TIMEOUT(text("searchStateTitle"), heading, kWorkerMs);
+        QCOMPARE(text("searchStateText"), explanation);
+        QCOMPARE(text("searchStateEscape"), QString("Press Esc to go back to People."));
+        settle(ui.window);
+        ui.snapshot(code.isEmpty() ? "none" : "no-picture");
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("people"), kWorkerMs);
+
+        // From the photos the same search leads back to them, and more words can be taken away.
+        click(ui.window, named(ui.root, "navAll"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
+        pressChar(ui.window, '/');
+        typeText(ui.window, "john adams dogs");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(text("searchStateEscape"), QString("Press Esc to go back to your photos."), kWorkerMs);
+        if (code.isEmpty())
+            QCOMPARE(text("searchStateText"), QString("Try other words, or remove a part of the search."));
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        ui.warnings.removeIf([](const QString &line) { return line.contains("image://face/crop-lost"); }); // its file is gone
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #478: offline, what is on this computer can be looked at all the same, and the sheet says what isn't.
+    void moreOfThisComputersPhotosOffline() {
+        UiHarness ui;
+        QVERIFY(ui.init("index-more-local", "en", true, seedPeopleCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.people(peopleCounts(), 600, 648);
+        worker.status({{"index", "ok"}, {"provider", "cuda"}, {"gpu_runtime_downloaded", true}, {"pending", 3},
+                       {"faces", QJsonObject{{"waiting", 7000}, {"needs_larger", 7000}}}});
+        worker.build({});
+        click(ui.window, named(ui.root, "navPeople"));
+        QQuickItem *button = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((button = named(ui.root, "peopleIndexButton")) && button->isVisible(), kWorkerMs);
+        settle(ui.window);
+        click(ui.window, button);
+        auto *dialog = ui.window->findChild<QObject *>("indexDialog");
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(), kWorkerMs);
+        auto *sheet = dialog->property("contentItem").value<QQuickItem *>();
+        QTRY_VERIFY_WITH_TIMEOUT(named(sheet, "indexSheetOffline"), kWorkerMs);
+        QCOMPARE(named(sheet, "indexSheetOffline")->property("text").toString(),
+                 QString("It downloads no photos this time, because iCloud is offline or signed out."));
+        QVERIFY(named(sheet, "indexSheetWhat"));
+        QVERIFY(!named(sheet, "indexSheetFetch") && !named(sheet, "indexSheetLeft"));
+        QVERIFY(!named(sheet, "indexSheetGpu")); // what the graphics card needs is here
+        QTRY_VERIFY_WITH_TIMEOUT(named(sheet, "indexStartButton")->hasActiveFocus(), kWorkerMs);
+        settle(ui.window);
+        ui.snapshot("sheet");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->noticeMessage(),
+                                  QString("Chitra looked at the photos on this computer, but iCloud is offline or signed out."), kWorkerMs);
+        QCOMPARE(ui.backend->errorMessage(), QString());
+        QVERIFY(worker.asked().contains("index --json"));
+        ui.warnings.removeIf([](const QString &line) { return line.contains("image://face/crop-lost"); }); // its file is gone
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

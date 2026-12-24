@@ -29,6 +29,9 @@ struct NavEntry {
     // Grid position: the photo at the top of the grid (Days/All) and the focused photo, by
     // identity so photos synced in above them don't shift where Back lands.
     AssetLocator top;
+    int topInDay = -1;        // its place among the photos of its day, for while they load
+    bool topIsHeader = false; // the heading of its day is at the top
+    qreal topOffset = 0;      // how far that row was scrolled past the top, in pixels
     AssetLocator focus;
     // The date at the top of Years/Months.
     int topYear = 0;
@@ -66,7 +69,7 @@ public:
     int size() const { return int(m_entries.size()); }
     int index() const { return m_index; }
     const NavEntry *current() const { return m_index >= 0 ? &m_entries.at(m_index) : nullptr; }
-    const NavEntry *previous() const { return canGoBack() ? &m_entries.at(m_index - 1) : nullptr; }
+    const NavEntry *previous(int steps = 1) const { return m_index >= steps ? &m_entries.at(m_index - steps) : nullptr; }
 
     // Leaves `leaving` (the place as it is now) for `arriving`: drops any forward steps.
     void navigate(NavEntry leaving, NavEntry arriving);
