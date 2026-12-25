@@ -193,7 +193,8 @@ void IndexJob::takeStatus(const QJsonObject &status) {
         plan.insert(QStringLiteral("local"), status.value(QStringLiteral("pending")).toInteger() > 0
                                                  || status.value(QStringLiteral("sharper")).toInteger() > 0
                                                  || of("text", "waiting") > of("text", "needs_larger") || of("text", "larger_here") > 0
-                                                 || of("faces", "waiting") > of("faces", "needs_larger") || of("faces", "crops") > 0);
+                                                 || of("faces", "waiting") > of("faces", "needs_larger") || of("faces", "crops") > 0
+                                                 || status.value(QStringLiteral("faces"))[QLatin1String("names_due")].toBool());
         if (m_kind != QLatin1String("all")) {
             plan.insert(QStringLiteral("fetch"), fetch);
             plan.insert(QStringLiteral("fetchBytes"), text ? 0 : fetch * indexworker::kThumbnailBytes);

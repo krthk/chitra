@@ -621,9 +621,15 @@ $ chitra people --photos
   `--min-score 0.55` gives a shorter, surer list. When even someone's best match is doubtful, the search says so
   (`person_weak` in the JSON).
 - **Pets** that iCloud Photos knows are listed by `chitra people` but can't be searched for.
-- **A face counts for one person only**: whoever's reference pictures it is most like, among everyone you have
-  named. So naming the people who look alike makes both easier to tell apart. A `--min-score` below the usual
-  0.46 finds more photos, but never a face that is more like someone else.
+- **Your corrections in Apple Photos count.** When you confirm who a face is, or say "Not Ana" and pick someone else,
+  Chitra learns it at the next sync and names the faces again by itself. Each face is compared with the faces most
+  like it in photos from the same months, and names spread from the faces you confirmed and from the reference
+  pictures to the faces strongly alike; a face nothing reaches goes to whoever's reference pictures it is most like.
+  This tells apart children who look alike at the same age far better: in a test on faces confirmed by hand, wrong
+  names fell from about one in four to one in fifty. Correcting a few photos of someone in each period of their
+  life helps most.
+- **A face counts for one person only**, and a person is in a photo once. So naming the people who look alike makes
+  both easier to tell apart. A `--min-score` below the usual 0.46 finds no more photos.
 - **Some photos are missed**: faces turned away, someone much younger than in the reference pictures
   (children change fast), and faces smaller than about a twenty-fifth of the picture's longer side
   when only the thumbnail is on this computer. After you open more photos, `chitra index` looks at

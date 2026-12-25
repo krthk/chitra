@@ -243,6 +243,12 @@ class ModelTest(unittest.TestCase):
                     with self.subTest(person=person):
                         print(f"{done['provider']}  {person}: {[(photo, round(score, 2)) for photo, score in own.items()]}")
                         self.assertEqual(own.keys(), photos[person])
+            # The names the build stored (#679) find the same: these photos have no date, so no face links to another.
+            named: dict[str, set[str]] = {}
+            for person, photo in rows(library, "SELECT n.person, p.asset_id FROM face_names n JOIN face_photos p ON p.id = n.photo"):
+                named.setdefault(person, set()).add(photo)
+            self.assertEqual(named, {portrait["file"]: photos[portrait["person"]] for portrait in portraits
+                                     if portrait["file"].startswith("crop-")})
 
     def test_the_helper_gives_the_vectors_of_the_model_as_it_is(self):
         """What keeps its memory low (SiglipTexts) changes no bit of them, and does keep it low (#561)."""

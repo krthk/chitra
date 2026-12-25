@@ -30,6 +30,13 @@ chitra_index = importlib.util.module_from_spec(spec)
 sys.modules["chitra_index"] = chitra_index
 spec.loader.exec_module(chitra_index)
 
+# Naming the faces needs numpy, which the worker's own environment has (its script header) and the sidecar's, which runs
+# most of these tests, doesn't. There a build names nothing, as one from before names did: tests/test_index_names.py
+# runs where it can (CMakeLists.txt gives it the worker's numpy).
+HAS_NUMPY = importlib.util.find_spec("numpy") is not None
+if not HAS_NUMPY:
+    chitra_index.name_all_faces = lambda db, faces, args: None
+
 
 def vector(text: str) -> bytes:
     """Of the first line: an image may hold text below it."""
@@ -108,7 +115,8 @@ class FakeReader:
 
 
 class FakeFaces:
-    """Finds a face in each "face <vector>" line of an image."""
+    """Finds a face in each "face <vector>" line of an image, 10 pixels wide at "@ <x> <y>" if the line says, in an
+    image of the size a line "size <width> <height>" gives."""
     name = "fake-faces"
     fail_download = False
 
@@ -145,13 +153,19 @@ class FakeFaceReader:
         return text
 
     def size(self, image: str) -> tuple[int, int]:
-        return len(image), 1
+        sizes = [line.split()[1:] for line in image.splitlines() if line.startswith("size ")]
+        return tuple(map(int, sizes[0])) if sizes else (len(image), 1)
 
     def read(self, image: str) -> list:
         stop_after("KILL_AFTER_FACES", len(self.faces.looked_at))
         self.faces.looked_at.append(image)
-        return [chitra_index.Face(n, 0, 50, 60, 0.9, vector(line[5:]))
-                for n, line in enumerate(image.splitlines()) if line.startswith("face ")]
+        found = []
+        for n, line in enumerate(image.splitlines()):
+            if line.startswith("face "):
+                face, _, at = line[5:].partition("@")
+                x, y = map(int, at.split()) if at else (n, 0)
+                found.append(chitra_index.Face(x, y, *((10, 10) if at else (50, 60)), 0.9, vector(face)))
+        return found
 
 
 def stop_after(variable: str, done: int) -> None:
@@ -272,6 +286,12 @@ class WorkerTest(unittest.TestCase):
         code, lines = self.run_worker("status", "--json")
         self.assertEqual(code, 0, lines)
         return lines[0]
+
+    def face_status(self) -> dict:
+        """What `status` says of faces, but whether they are to be named again (tests/test_index_names.py)."""
+        faces = self.status()["faces"]
+        del faces["names_due"]
+        return faces
 
     def larger(self, size: str) -> list[str]:
         code, lines = self.run_worker("larger", size, "--json")

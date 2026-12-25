@@ -291,6 +291,18 @@ set_tests_properties(chitra_index_tests PROPERTIES LABELS "pure-python")
 add_test(NAME chitra_index_faces_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_index_faces.py" -v)
 set_tests_properties(chitra_index_faces_tests PROPERTIES LABELS "pure-python")
+# Naming the faces (#679) needs numpy, which the worker gets from its own script header and the sidecar's Python
+# lacks: through uv, with the worker's pin. Then also with the built binary. Without uv the tests skip themselves.
+find_program(CHITRA_UV uv)
+if(CHITRA_UV)
+  set(chitra_index_python "${CHITRA_UV}" run --quiet --no-project --exclude-newer 2026-12-23T00:00:00Z
+      --with numpy==2.5.5 --python "${CHITRA_SYNC_PYTHON}" python)
+else()
+  set(chitra_index_python "${CHITRA_SYNC_PYTHON}")
+endif()
+add_test(NAME chitra_index_names_tests
+  COMMAND ${chitra_index_python} -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_index_names.py" -v)
+set_tests_properties(chitra_index_names_tests PROPERTIES ENVIRONMENT "CHITRA_BINARY=$<TARGET_FILE:chitra>")
 # The commands that drive it, in the built binary.
 add_test(NAME chitra_cli_index_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_cli_index.py" -v)

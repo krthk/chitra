@@ -1102,6 +1102,7 @@ struct Catalog::Person {
     bool merged = false;  // into another, who has their crops
     qint64 crops = 0;
     QStringList cached; // those of the crops that are here
+    QStringList others; // who was merged into them
 };
 
 bool Catalog::readPeople(QHash<QString, Person> *people, QString *error) {
@@ -1110,15 +1111,19 @@ bool Catalog::readPeople(QHash<QString, Person> *people, QString *error) {
                    QStringLiteral("SELECT person_id, CASE WHEN full_name <> '' THEN full_name ELSE display_name END, "
                                   "merge_target, detection_type FROM people WHERE source_id = 'icloud'"));
     while (rows.next()) {
-        people->insert(rows.text(0), {rows.text(1), rows.integer(3) == 3, false, 0, {}});
+        people->insert(rows.text(0), {rows.text(1), rows.integer(3) == 3, false, 0, {}, {}});
         targets.insert(rows.text(0), rows.text(2));
     }
     if (!rows.check(error))
         return false;
 
     const auto resolved = [&targets](const QString &id) { return CatalogDb::mergedInto(targets, id); };
-    for (auto person = people->begin(); person != people->end(); ++person)
-        person->merged = resolved(person.key()) != person.key();
+    for (auto person = people->begin(); person != people->end(); ++person) {
+        const QString into = resolved(person.key());
+        person->merged = into != person.key();
+        if (const auto root = people->find(into); person->merged && root != people->end())
+            root->others << person.key();
+    }
     Statement crops(m_db->handle(), QStringLiteral("SELECT person_id, crop_id, cached FROM face_crops WHERE source_id = 'icloud'"));
     while (crops.next()) {
         const auto person = people->find(resolved(crops.text(0)));
@@ -1138,7 +1143,7 @@ bool Catalog::readFaces(const QVector<QStringList> &names, IndexReader &index, I
     QVector<PersonFaces> named;
     for (auto person = all.cbegin(); person != all.cend(); ++person) {
         if (!person->name.isEmpty() && !person->merged)
-            named.append({person.key(), person->name, person->pet, person->crops > person->cached.size(), person->cached});
+            named.append({person.key(), person->name, person->pet, person->crops > person->cached.size(), person->cached, person->others});
     }
     std::sort(named.begin(), named.end(), [](const PersonFaces &a, const PersonFaces &b) { return a.id < b.id; });
     if (index.readPeople(named, m_cacheDir, names, people))

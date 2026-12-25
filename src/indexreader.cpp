@@ -187,6 +187,7 @@ public:
         return QString::fromUtf8(value.data(), qsizetype(value.size()));
     }
     qint64 integer(int column) const { return sqlite3_column_int64(m_stmt, column); }
+    double real(int column) const { return sqlite3_column_double(m_stmt, column); }
     const void *blob(int column) const { return sqlite3_column_blob(m_stmt, column); }
     qsizetype size(int column) const { return sqlite3_column_bytes(m_stmt, column); }
 
@@ -467,6 +468,25 @@ bool IndexReader::readPeople(const QVector<PersonFaces> &everyone, const QString
         }
         unread.push_back(isUnread);
         faceless.push_back(!person.crops.isEmpty() && !person.waiting && !isMissing && !people->all.last().known);
+        for (const QString &id : person.merged)
+            people->ids.insert(id.toUtf8(), int(people->all.size()) - 1);
+        people->ids.insert(person.id.toUtf8(), int(people->all.size()) - 1);
+    }
+    // The names a build gave the faces, of those people then: whom a sync merged since is still found. Who was named
+    // since has none until the next build, which a change of names starts by itself.
+    Statement stored(m_db, "SELECT value FROM meta WHERE key = 'names'");
+    people->named = stored.next() && stored.text(0) == view(model.name);
+    if (stored.failed())
+        return failRead();
+    if (people->named) {
+        Statement named(m_db, "SELECT DISTINCT person FROM face_names");
+        while (named.next()) {
+            const std::string_view id = named.text(0);
+            if (const int person = people->ids.value(QByteArray::fromRawData(id.data(), qsizetype(id.size())), -1); person >= 0)
+                people->all[person].known = true;
+        }
+        if (named.failed())
+            return failRead();
     }
     for (qsizetype i = 0; i < names.size(); ++i) {
         const QVector<int> &who = people->wanted[i];
@@ -483,8 +503,24 @@ bool IndexReader::readPeople(const QVector<PersonFaces> &everyone, const QString
     return true;
 }
 
+bool IndexReader::namedFaces(const People &people, const std::vector<bool> &wanted, double least, const std::function<bool(qint64 photo)> &skips,
+                             const std::function<void(qint64 photo, int person, float score)> &found) {
+    Statement rows(m_db, "SELECT photo, person, score FROM face_names ORDER BY photo");
+    while (rows.next()) {
+        const qint64 photo = rows.integer(0);
+        const std::string_view id = rows.text(1);
+        const int person = people.ids.value(QByteArray::fromRawData(id.data(), qsizetype(id.size())), -1);
+        const float score = float(rows.real(2));
+        if (person >= 0 && wanted[size_t(person)] && score >= float(least) && !skips(photo))
+            found(photo, person, score);
+    }
+    return rows.failed() ? failRead() : true;
+}
+
 bool IndexReader::matchFaces(const People &people, const std::vector<bool> &wanted, double least, const std::function<bool(qint64 photo)> &skips,
                              const std::function<void(qint64 photo, int person, float score)> &found) {
+    if (people.named)
+        return namedFaces(people, wanted, least, skips, found);
     const qsizetype dim = faceModel().dim;
     // Those of the wanted first: most faces aren't like any of them, and needn't be compared with the others.
     std::vector<size_t> order;

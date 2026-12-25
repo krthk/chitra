@@ -2066,6 +2066,71 @@ private slots:
         QCOMPARE(find({{"Ben"}}), QString("no_face_crops"));
     }
 
+    // #679: once a build has named every face, a search and People look the names up, with their scores.
+    void personSearchGoesByStoredNames() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 6, 1);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name, merge_target) VALUES ('icloud', 'p1', 'Ben', ''), "
+                                "('icloud', 'p2', 'Cy', ''), ('icloud', 'p3', 'Dee', ''), ('icloud', 'p4', 'Eve', '');"));
+        SearchWorker worker(opts.dataDir);
+        worker.faces("p1", {rows[0].id, rows[2].id}, 0.55);
+        worker.faces("p2", {rows[0].id, rows[1].id}, 0.48);
+        QString error;
+        chitra::query::Catalog catalog(opts.dataDir, opts.cacheDir);
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        const auto find = [&](const QVector<QStringList> &people, std::optional<double> least = {}) {
+            chitra::IndexReader index(opts.dataDir);
+            chitra::query::IndexSearch wanted;
+            wanted.people = people;
+            wanted.minPerson = least;
+            error.clear();
+            if (!index.open(false))
+                return index.failure().code;
+            const chitra::query::Matches matches = catalog.match({}, index, wanted, 100, &error);
+            QStringList out;
+            for (const auto &photo : matches.photos)
+                out << QStringLiteral("%1:%2").arg(std::find_if(rows.begin(), rows.end(), [&](const SyncRow &row) { return row.id == photo.id; })
+                                                       - rows.begin()).arg(QString::number(photo.person.value_or(-1), 'g', 2));
+            out.sort();
+            return index.failure().code + out.join(' ') + (matches.weakPeople.isEmpty() ? QString() : " doubtful: " + matches.weakPeople.join(','));
+        };
+        const auto counted = [&] {
+            chitra::IndexReader index(opts.dataDir);
+            QString wrong;
+            const auto counts = index.open(false) ? catalog.countPhotos(chitra::Library::Both, index, &wrong) : chitra::IndexReader::PeopleCounts();
+            QStringList out;
+            for (const char *person : {"p1", "p2", "p3", "p4"})
+                out << QString::number(counts.photos.value(person, -1));
+            return out.join(' ') + wrong;
+        };
+        QCOMPARE(find({{"Ben"}}), QString("0:0.55 2:0.55"));
+        QCOMPARE(counted(), QString("2 2 -1 -1"));
+
+        // Who the faces were given to: Ben's confirmed face, one reached along a link, Cy's, and Eve, who has no
+        // reference picture but a face somebody confirmed. Dee was named, and has since been merged into Ben.
+        worker.names({{"p1", rows[1].id, 1}, {"p1", rows[3].id, 0.7}, {"p3", rows[4].id, 0.9}, {"p2", rows[0].id, 0.48},
+                      {"p4", rows[5].id, 1}});
+        QVERIFY(execSql(dbPath, "UPDATE people SET merge_target = 'p1' WHERE person_id = 'p3';"));
+        QCOMPARE(find({{"Ben"}}), QString("1:1 3:0.7 4:0.9"));
+        QCOMPARE(find({{"Ben"}}, 0.8), QString("1:1 4:0.9"));
+        QCOMPARE(find({{"Ben"}}, 0.2), QString("1:1 3:0.7 4:0.9")); // nothing more: who isn't named isn't anybody's
+        QCOMPARE(find({{"Cy"}}), QString("0:0.48 doubtful: Cy"));
+        QCOMPARE(find({{"Ben"}, {"Cy"}}), QString(" doubtful: Cy")); // in no photo together
+        QCOMPARE(find({{"Ben", "Cy"}}), QString("0:0.48 1:1 3:0.7 4:0.9"));
+        QCOMPARE(find({{"Eve"}}), QString("5:1"));
+        QCOMPARE(counted(), QString("3 1 -1 1")); // as many as a search finds; Dee is Ben's
+
+        // Names of another face model's faces mean nothing: as before they were stored.
+        worker.names({{"p1", rows[1].id, 1}}, "older");
+        QCOMPARE(find({{"Ben"}}), QString("0:0.55 2:0.55"));
+        QCOMPARE(find({{"Eve"}}), QString("no_face_crops"));
+        QCOMPARE(counted(), QString("2 2 -1 -1"));
+    }
+
     // #560: "looked at" counts the photos that are still what the index saw, as the worker's build has it.
     void peopleCountPhotosAsTheyAreNow() {
         QTemporaryDir dir;
@@ -3222,6 +3287,15 @@ private slots:
             QTRY_VERIFY2_WITH_TIMEOUT(lib.asked() == asked, qPrintable(change.what + (": " + lib.asked().join(", "))), kWorkerMs);
             QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
         }
+        // #679: a face somebody confirmed in Photos, after which the faces are to be named again.
+        QJsonObject unnamed = lib.status(0, 0);
+        unnamed["faces"] = QJsonObject{{"waiting", 0}, {"needs_larger", 0}, {"crops", 0}, {"names_due", true}};
+        lib.worker->statuses({unnamed, lib.status(0, 0)});
+        QVERIFY(write(lib.dir.filePath("people.sql"), "INSERT INTO asset_faces VALUES ('icloud', 'a1', 0, 'p1', 0.5, 0.5, 0.1, '');"));
+        QVERIFY(lib.sync());
+        asked += QStringList({"status", "index --json", "status"});
+        QTRY_VERIFY2_WITH_TIMEOUT(lib.asked() == asked, qPrintable(lib.asked().join(", ")), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
     }
 
     // The faces confirmed in photos (#695) are read after the people, and for long the first time: the new

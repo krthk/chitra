@@ -65,11 +65,11 @@ class FacesTest(WorkerTest):
         self.library.add("small", b"1 0 0 0\n" + ANA, tier="preview")
         self.library.add("none", None)
         self.build()
-        self.assertEqual(self.status()["faces"], {"found": 3, "read": 3, "failed": 0, "crops": 0, "waiting": 1, "needs_larger": 1, "no_image": 1})
+        self.assertEqual(self.face_status(), {"found": 3, "read": 3, "failed": 0, "crops": 0, "waiting": 1, "needs_larger": 1, "no_image": 1})
         self.faces.name = "fake-faces-2"
         done = self.build("--limit", "1")["faces"]
         self.assertEqual((done["read"], done["waiting"], done["needs_larger"]), (1, 3, 1))
-        self.assertEqual(self.status()["faces"], {"found": 1, "read": 1, "failed": 0, "crops": 0, "waiting": 3, "needs_larger": 1, "no_image": 1})
+        self.assertEqual(self.face_status(), {"found": 1, "read": 1, "failed": 0, "crops": 0, "waiting": 3, "needs_larger": 1, "no_image": 1})
 
     def test_status_counts_the_faces_of_the_photos_it_counts(self):
         for asset in ("kept", "hidden", "deleted", "edited"):
@@ -78,7 +78,7 @@ class FacesTest(WorkerTest):
         self.library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'hidden'")
         self.library.sql("UPDATE assets SET is_deleted = 1 WHERE asset_id = 'deleted'")
         self.library.sql("UPDATE masters SET thumb_checksum = 'new' WHERE master_id = 'm-edited'")
-        self.assertEqual(self.status()["faces"], {"found": 2, "read": 1, "failed": 0, "crops": 0, "waiting": 0, "needs_larger": 0, "no_image": 1})
+        self.assertEqual(self.face_status(), {"found": 2, "read": 1, "failed": 0, "crops": 0, "waiting": 0, "needs_larger": 0, "no_image": 1})
 
     def test_only_pictures_of_people_with_a_name_count(self):
         def crops() -> list[str]:
@@ -149,7 +149,7 @@ class FacesTest(WorkerTest):
         self.add_photo("hidden", ANA, is_hidden=1)
         self.build()
         self.assertEqual(self.index("SELECT asset_id FROM face_photos"), [("p",)])
-        self.assertEqual(self.status()["faces"], {"found": 1, "read": 1, "failed": 0, "crops": 0, "waiting": 0, "needs_larger": 0, "no_image": 0})
+        self.assertEqual(self.face_status(), {"found": 1, "read": 1, "failed": 0, "crops": 0, "waiting": 0, "needs_larger": 0, "no_image": 0})
 
     def test_faces_of_hidden_deleted_and_edited_photos_leave_even_when_the_build_then_fails(self):
         self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA)
@@ -213,7 +213,7 @@ class FacesTest(WorkerTest):
         FakeFaceReader.read.side_effect = lambda image: []
         done = self.build()["faces"]
         self.assertEqual((done["read"], done["failed"], done["waiting"]), (1, 0, 0))
-        self.assertEqual(self.status()["faces"], {"found": 0, "read": 1, "failed": 1, "crops": 0, "waiting": 0, "needs_larger": 0, "no_image": 0})
+        self.assertEqual(self.face_status(), {"found": 0, "read": 1, "failed": 1, "crops": 0, "waiting": 0, "needs_larger": 0, "no_image": 0})
 
     def test_looking_stops_and_resumes(self):
         self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA)

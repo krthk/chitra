@@ -124,6 +124,9 @@ AutoIndex::Look AutoIndex::look(const IndexQuestion::Paths &paths, const QString
         note(row);
         seen += '|' + IndexReader::cropVersion(paths.cacheDir, QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(row, 0))));
     });
+    // And the faces confirmed in Apple Photos (asset_faces): few, and only names are made of them.
+    catalog.rows("SELECT asset_id, n, person_id, not_person_id, center_x, center_y FROM asset_faces WHERE source_id = 'icloud' "
+                 "ORDER BY asset_id, n;", note);
     out.fingerprint = QCryptographicHash::hash(seen, QCryptographicHash::Sha1).toHex() + '/';
     seen.clear();
     // Larger ones, also those the user opened, apart: they only matter while photos wait for one.
