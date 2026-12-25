@@ -666,6 +666,14 @@ the sheet closes, so a sync or another selection changes neither. `AlbumPickerSh
 loaded while it is open. Only a row in it (`album_add`) or its Create button (`album_create`,
 then `album_add` if there are photos) leads to a write; the menus, `A` and the buttons only open it.
 
+Photos of the Shared Library are taken like Personal ones (#627). Albums belong to the Personal
+library alone, and iCloud keeps a `CPLAsset` of the same record name in `PrimarySync` for every
+Shared Library photo (it has `linkedShareZoneName` and no media). Photos' relation for such a
+member is a `CPLContainerRelation` in `PrimarySync` named `<asset>-IN-<album>`, with the fields
+of a Personal photo's, so the sidecar writes the one record for both. Read on a real account,
+2026-12-24. Such a member never awaits a listing (below): no listing shows it, and the relation
+feed alone adds and removes it.
+
 `AlbumWrite` (`src/albumwrite.*`) sends those commands for both the picker and the proposal, and
 sorts the reply into added, not added and not confirmed. It never sends anything again: a sidecar that exits, or a create
 that fails, may have changed iCloud all the same, and the message says to check. The two take
@@ -700,8 +708,8 @@ processes photo-zone deltas before listing Shared Albums. Shared Albums retain
 their change-tag skip, but a reactivated album clears its stored tag atomically so
 its deleted memberships are fetched again even if the remote tag is unchanged.
 
-An album's listing decides its members, with one exception: a photo Chitra added, until a
-listing has shown it once (`album_assets.awaiting_listing`, migration 013). iCloud can store
+An album's listing decides its members, with one exception: a photo of the Personal library that
+Chitra added, until a listing has shown it once (`album_assets.awaiting_listing`, migration 013). iCloud can store
 such a photo's relation and leave it out of the listing (#303). Each album sync therefore first
 looks those relations up by record name, 50 per request and none when no photo is waiting, and
 removes the ones iCloud says are gone (deleted, marked deleted or not found). A lookup that

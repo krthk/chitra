@@ -726,14 +726,16 @@ QVector<CatalogDb::AlbumCandidate> CatalogDb::albumCandidates(const QStringList 
                         return QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(stmt, column)));
                     };
                     candidate.filename = text(1);
-                    candidate.problem = text(0) == QLatin1String("PrimarySync")
+                    // The Personal and the Shared Library, as the sidecar's album_candidates.
+                    const QString zone = text(0);
+                    candidate.problem = zone == QLatin1String("PrimarySync") || zone.startsWith(QLatin1String("SharedSync"))
                         ? QString()
-                        : QStringLiteral("in the Shared Library: only photos of the Personal Library can be added");
+                        : QStringLiteral("not in the Personal or the Shared Library");
                 }
             }
             sqlite3_finalize(stmt);
         } else if (mayLeaveApp(QStringLiteral("icloud_shared"), assetId)) {
-            candidate.problem = QStringLiteral("in a Shared Album: only photos of the Personal Library can be added");
+            candidate.problem = QStringLiteral("in a Shared Album: only photos of your own library can be added");
         }
         found.push_back(candidate);
     }

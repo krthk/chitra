@@ -1708,7 +1708,10 @@ class SyncDatabase:
 
     def add_album_member(self, album_id: str, asset_id: str) -> None:
         """A photo Chitra just put in an album in iCloud. It awaits the album's listing, which can
-        leave it out (#303): until one shows it, only ``merge_album_relations`` removes it."""
+        leave it out (#303): until one shows it, only ``merge_album_relations`` removes it.
+
+        A Shared Library photo awaits nothing: no listing ever shows it or takes it out
+        (``replace_album_members``), and its relations come with ``merge_album_relations``."""
         self.add_album_members(album_id, [asset_id])
 
     def add_album_members(self, album_id: str, asset_ids: Iterable[str]) -> None:
@@ -1716,16 +1719,21 @@ class SyncDatabase:
         now_ms = int(time.time() * 1000)
         with self._write() as cur:
             cur.executemany("INSERT INTO album_assets (source_id, album_id, asset_id, position, added_epoch_ms,"
-                            " awaiting_listing) VALUES ('icloud', ?, ?, 1024, ?, 1)"
-                            " ON CONFLICT(source_id, album_id, asset_id) DO UPDATE SET awaiting_listing = 1",
+                            " awaiting_listing) VALUES ('icloud', ?1, ?2, 1024, ?3, NOT EXISTS (SELECT 1 FROM assets"
+                            " WHERE source_id = 'icloud' AND asset_id = ?2 AND substr(zone_name, 1, 10) = 'SharedSync'))"
+                            " ON CONFLICT(source_id, album_id, asset_id) DO UPDATE SET"
+                            " awaiting_listing = excluded.awaiting_listing",
                             [(album_id, asset_id, now_ms) for asset_id in asset_ids])
 
-    def personal_assets(self, asset_ids: Iterable[str]) -> set[str]:
+    def album_candidates(self, asset_ids: Iterable[str]) -> set[str]:
         """Those of these photos that a user album can take: live, not hidden, not reported
-        deleted (a deletion waits in pending_deletions first), in the Personal library (Shared Library photos live in another zone, Shared Albums' in another source)."""
+        deleted (a deletion waits in pending_deletions first), in the Personal or the Shared
+        Library. A Shared Library photo has a record of the same name in the Personal zone, which
+        is what Photos' own album relations name (#627). Shared Albums' photos are in another source."""
         with self._lock:
             return {asset_id for asset_id in asset_ids if self._conn.execute(
-                "SELECT 1 FROM assets WHERE source_id = 'icloud' AND asset_id = ? AND zone_name = 'PrimarySync'"
+                "SELECT 1 FROM assets WHERE source_id = 'icloud' AND asset_id = ?"
+                " AND (zone_name = 'PrimarySync' OR substr(zone_name, 1, 10) = 'SharedSync')"
                 " AND is_deleted = 0 AND is_hidden = 0 AND NOT EXISTS (SELECT 1 FROM pending_deletions p"
                 " WHERE p.source_id = 'icloud' AND p.asset_id = assets.asset_id)", (asset_id,)).fetchone()}
 

@@ -1177,16 +1177,18 @@ private slots:
         QSignalSpy asked(proposal, &chitra::AlbumProposal::asked);
         QTRY_VERIFY(backend->canAlbums());
 
-        // Only photos that can be added are shown; cancelling sends nothing.
+        // Only photos that can be added are shown, those of the Shared Library among them (#627);
+        // cancelling sends nothing.
         proposal->propose("  <b>Trip</b> ", {"P2", "HID", "P1", "P2", "DEL", "HELD", "SLIB", "SALB", "nope"}, "token", answer);
         QTRY_VERIFY(proposal->asking());
         QCOMPARE(asked.size(), 1);
         QCOMPARE(asked.first().first().toString(), QString("token"));
         QCOMPARE(proposal->title(), QString("<b>Trip</b>"));
-        QCOMPARE(proposal->photos().size(), 2);
+        QCOMPARE(proposal->photos().size(), 3);
         QCOMPARE(proposal->photos().at(0).toMap().value("key").toString(), QString("icloud|P2"));
         QCOMPARE(proposal->photos().at(1).toMap().value("key").toString(), QString("icloud|P1"));
-        QCOMPARE(proposal->leftOut(), 6);
+        QCOMPARE(proposal->photos().at(2).toMap().value("key").toString(), QString("icloud|SLIB"));
+        QCOMPARE(proposal->leftOut(), 5);
         QVERIFY(answers.isEmpty());
 
         // A second one meanwhile is refused; the first stays.
@@ -1202,8 +1204,7 @@ private slots:
         QCOMPARE(answers.last().value("requested").toInt(), 8);
         QCOMPARE(skipped(), (QStringList{"HID: no photo with this id", "DEL: no photo with this id",
                                          "HELD: no photo with this id",
-                                         "SLIB: in the Shared Library: only photos of the Personal Library can be added",
-                                         "SALB: in a Shared Album: only photos of the Personal Library can be added",
+                                         "SALB: in a Shared Album: only photos of your own library can be added",
                                          "nope: no photo with this id"}));
         QVERIFY(!proposal->asking());
         proposal->create(); // too late
@@ -1376,8 +1377,8 @@ private slots:
         QTRY_COMPARE(rig.backend->userAlbums().size(), 3);
         chitra::AlbumPicker *picker = rig.picker();
 
-        // Photos of the Shared Library and uploads are left out and counted, and so
-        // is one hidden since it was read.
+        // Uploads are left out and counted, and so is one hidden since it was read. A photo of
+        // the Shared Library goes in like any other (#627).
         rig.select({"P3", "SLIB", "HID", "upload|u1", "P1"});
         QCOMPARE(rig.backend->selectedCount(), 5);
         QVERIFY(execSql(rig.dbPath(), "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'HID';"));
@@ -1387,8 +1388,8 @@ private slots:
         picker->open();
         QVERIFY(picker->checking());
         QTRY_VERIFY(picker->asking());
-        QCOMPARE(picker->count(), 2);
-        QCOMPARE(picker->leftOut(), 3);
+        QCOMPARE(picker->count(), 3);
+        QCOMPARE(picker->leftOut(), 2);
 
         // The albums photos can go into, also inside a folder; no folder, no Shared Album.
         const auto offered = [&] {
@@ -1409,7 +1410,7 @@ private slots:
         QVERIFY(rig.commands().isEmpty());
 
         // Selecting something else while the sheet is up changes nothing about what is sent.
-        rig.select({"P3", "P1"});
+        rig.select({"P3", "SLIB", "P1"});
         picker->open();
         QTRY_VERIFY(picker->asking());
         rig.select({"P2", "P4"});
@@ -1418,7 +1419,7 @@ private slots:
         QVERIFY(picker->asking());
         picker->addTo("TRIP");
         QVERIFY(!picker->asking());
-        QCOMPARE(rig.backend->noticeMessage(), QString("Adding 2 photos to “Trip”…"));
+        QCOMPARE(rig.backend->noticeMessage(), QString("Adding 3 photos to “Trip”…"));
         // While that is under way another is refused, with one line, and so is a second answer.
         picker->addTo("TRIP");
         picker->open();
@@ -1427,19 +1428,19 @@ private slots:
         picker->openNew();
         QCOMPARE(rig.backend->noticeMessage(), QString("Still adding the last photos. Try again in a moment."));
         QVERIFY(!picker->asking() && !picker->checking());
-        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Added 2 photos to “Trip”."));
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Added 3 photos to “Trip”."));
         QVERIFY(picker->idle());
         QTest::qWait(100);
         QCOMPARE(rig.commands().size(), 1);
         QCOMPARE(rig.commands().first().value("cmd").toString(), QString("album_add"));
         QCOMPARE(rig.commands().first().value("album_id").toString(), QString("TRIP"));
-        QCOMPARE(AlbumRig::ids(rig.commands().first()), (QStringList{"P1", "P3"})); // in the grid's order
+        QCOMPARE(AlbumRig::ids(rig.commands().first()), (QStringList{"P1", "P3", "SLIB"})); // in the grid's order
         QCOMPARE(rig.backend->selectedCount(), 2); // kept
         QCOMPARE(rig.backend->activeView(), QString("all"));
 
         // They are in the album. It isn't offered while it is open.
         rig.backend->openAlbum("icloud", "TRIP");
-        QTRY_COMPARE(rig.shown(), (QStringList{"P1", "P3", "P4"}));
+        QTRY_COMPARE(rig.shown(), (QStringList{"P1", "P3", "P4", "SLIB"}));
         rig.select({"P1"});
         picker->open();
         QTRY_VERIFY(picker->asking());
@@ -1648,8 +1649,9 @@ private slots:
             rig.backend->clearSelection();
             rig.backend->setFocusedIndex(rig.index("upload|u1"));
             QVERIFY(refuses(rig, false));
-            // Nothing that can be added: one line, and no sheet.
-            rig.select({"SLIB"});
+            // Nothing that can be added (hidden since it was read): one line, and no sheet.
+            rig.select({"HID"});
+            QVERIFY(execSql(rig.dbPath(), "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'HID';"));
             QVERIFY(rig.backend->albumTarget().value("enabled").toBool());
             rig.picker()->open();
             QTRY_COMPARE(rig.backend->errorMessage(), QString("These photos can’t be added to an album."));

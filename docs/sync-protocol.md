@@ -127,7 +127,7 @@ file-based paths. There is no adaptive quality.
 | `delete_asset` | `source_id`: `icloud`, `asset_ids` (1 to 500) | v7; several photos since v16. Soft-delete photos and videos to iCloud Recently Deleted (`CPLAsset.isDeleted = 1`, never expunged). Replies `delete_result` |
 | `deletions_apply` | `revision` (int) | v10. Follow the deletions the mass-delete guard holds. If it holds another set than `revision` by now, nothing is applied and `deletions_held` asks again. Changes only the catalog, so it works signed out; see [Held deletions](#held-deletions-v10) |
 | `album_create` | `title` (non-blank, no control characters, at most 4096 bytes) | v8. Create a user album at the top of the Personal library (needs `canAlbums`). Replies `album_created` |
-| `album_add` | `album_id`, `asset_ids` (1 to 500 distinct ids) | v13. Add photos already in the Personal library to a live user album of it (needs `canAlbums`); see [Adding photos to an album](#adding-photos-to-an-album-v13). Replies `album_added` |
+| `album_add` | `album_id`, `asset_ids` (1 to 500 distinct ids) | v13. Add photos already in the Personal or the Shared Library to a live user album of the Personal library (needs `canAlbums`); see [Adding photos to an album](#adding-photos-to-an-album-v13). Replies `album_added` |
 | `upload` | `files` (each: `path`, and optional ints `capture_ms`, `tz_offset_sec`, `width`, `height`), `hold` (bool), optional `album_id` | v8. Queue files for upload to the Personal library, and into a user album with `album_id` (needs `canAlbums`); see [Uploads](#uploads-v8). Replies `upload_queued` |
 | `upload_release` | `upload_ids` | v8. The Undo window closed: held files may upload |
 | `upload_retry` | `upload_ids` | v8. Queue failed uploads again |
@@ -160,8 +160,9 @@ permanent removal).
 
 `album_add` writes, for each photo, the `CPLContainerRelation` record an upload into an album
 writes, up to 100 in one `records/modify` request that is not atomic: one photo iCloud turns
-down doesn't stop the others. Only live, unhidden photos of `PrimarySync` whose deletion iCloud hasn't reported are sent; any other
-id is `not_addable`. A record iCloud was too busy for is sent again as above, alone; one that
+down doesn't stop the others. Only live, unhidden photos of `PrimarySync` or a `SharedSync-*` zone whose deletion iCloud hasn't reported are sent; any other
+id is `not_addable`. The record goes to `PrimarySync` for both: a Shared Library photo has a `CPLAsset` of
+the same name there, which Photos' own relations name (#627). A record iCloud was too busy for is sent again as above, alone; one that
 conflicts already is in the album, so it counts as added. A record iCloud refuses is
 `refused`. One that the answer leaves out is `not_confirmed`, whatever the other records say, and
 so are a request's photos when it fails without any answer per record. Either ends the command

@@ -2104,7 +2104,8 @@ class SyncServer:
                          name="chitra-album-add").start()
 
     def _write_album_add(self, reply: dict[str, Any], ids: list[str]) -> None:
-        """Put photos of the Personal library in one of its albums, a batch at a time.
+        """Put photos of the Personal or the Shared Library in an album of the Personal library, a
+        batch at a time. The relation goes to the Personal zone for both, as Photos writes it.
 
         Every photo ends in ``added`` (iCloud confirmed it, and it is in the catalog) or in
         ``failed``. The first request that fails as a whole, or whose answer leaves a photo out,
@@ -2122,7 +2123,7 @@ class SyncServer:
                 self.db.add_album_members(album_id, confirmed)
 
         try:
-            mine = self.db.personal_assets(ids)
+            mine = self.db.album_candidates(ids)
             failed = {i: "not_addable" for i in ids if i not in mine}
             wanted = [i for i in ids if i in mine]
             lib = self._uploader._personal_library() if wanted else None

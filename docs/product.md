@@ -574,7 +574,7 @@ within its 168 MB budget.
 Yes. The owner asked for it and left the touchpoints to the implementer. A sheet lists your
 albums with a field to narrow them down, and **New Album…**. It opens from `A`, the photo menu
 in the grid, the viewer's menu and the bar above selected photos; the **+** beside My Albums makes an empty
-album. It is offered only while iCloud takes album changes, for photos of your own library, up to
+album. It is offered only while iCloud takes album changes, for photos of your Personal and Shared Library (#627), up to
 500 at a time, and nothing is sent before an album or Create is chosen; no album is highlighted
 until you type or press an arrow key, so `A` then `Enter` adds nothing. Not chosen, or later:
 dragging photos onto a sidebar album, an Undo window, and a submenu of albums. Renaming,
