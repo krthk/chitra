@@ -167,6 +167,9 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     // How far authState "clearing_library" is, in percent.
     Q_PROPERTY(int libraryRemovalPercent READ libraryRemovalPercent NOTIFY libraryRemovalChanged)
     Q_PROPERTY(QString syncPhase READ syncPhase NOTIFY syncChanged)
+    // How the last sync of this session ended: "" before the first, "ok" or "failed", and when it was "ok".
+    Q_PROPERTY(QString syncOutcome READ syncOutcome NOTIFY syncOutcomeChanged)
+    Q_PROPERTY(QDateTime syncedAt READ syncedAt NOTIFY syncOutcomeChanged)
     Q_PROPERTY(int syncSynced READ syncSynced NOTIFY syncChanged)
     Q_PROPERTY(int syncTotal READ syncTotal NOTIFY syncChanged)
     Q_PROPERTY(bool syncBusy READ syncBusy NOTIFY syncChanged)
@@ -399,6 +402,8 @@ public:
     QString appleId() const { return m_appleId; }
     int libraryRemovalPercent() const { return m_libraryRemovalPercent; }
     QString syncPhase() const { return m_syncPhase; }
+    QString syncOutcome() const { return m_syncOutcome; }
+    QDateTime syncedAt() const { return m_syncedAt; }
     int syncSynced() const { return m_syncSynced; }
     int syncTotal() const { return m_syncTotal; }
     bool syncBusy() const {
@@ -653,6 +658,7 @@ signals:
     void favoriteChanged();
     void deleteChanged();
     void syncChanged();
+    void syncOutcomeChanged();
     void heldDeletionsChanged();
     void noticeChanged();
     void debugLogChanged();
@@ -815,6 +821,7 @@ private:
     void failWaitingExports();
     void failUnavailableDownloads();
     QString unavailableDownloadReason(CacheTier tier) const;
+    QString noDownloadReason() const;
     void setViewerImageError(const QString &error);
     void setHeldDeletions(int count, bool ignored);
     void endSlideshow();
@@ -1039,6 +1046,8 @@ private:
     // Cache bytes the running Sign Out and Remove frees, for its closing notice; -1 without one.
     qint64 m_removingBytes = -1;
     QString m_syncPhase = QStringLiteral("idle");
+    QString m_syncOutcome;
+    QDateTime m_syncedAt;
     QString m_backgroundPhase;
     int m_backgroundDone = 0;
     int m_backgroundTotal = 0;

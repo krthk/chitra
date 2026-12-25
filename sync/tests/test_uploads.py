@@ -385,7 +385,7 @@ class UploadQueueTests(unittest.TestCase):
         self.assertEqual(self.server._sync_next_mode, "incremental")
         self.server._sync_running, self.server._sync_next_mode = False, None
 
-        # Paused library updates stay paused.
+        # Syncing that was paused stays so.
         self.server.handle_command({"cmd": "sync_stop"})
         self.upload(self.file("c.jpg"))
         self.assertEqual(syncs, ["incremental"])

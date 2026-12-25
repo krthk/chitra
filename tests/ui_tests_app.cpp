@@ -1135,7 +1135,13 @@ private slots:
         QTRY_COMPARE(marked(), 0);
         QTRY_COMPARE(offset(), 0.0);
 
-        // And the scroll bar, dragged until Viewing is at the top: after a jump too.
+        // And the scroll bar, dragged until Viewing is at the top: after a jump too. In a lower window, or
+        // with short texts the page ends there, and then it marks Search.
+        const QSize usual = ui.window->size();
+        ui.window->resize(usual - QSize(0, 200));
+        QTRY_COMPARE(ui.root->height(), usual.height() - 200.0);
+        QTRY_VERIFY(maximum() > headingY("viewing") + 60);
+        settle(ui.window);
         click(ui.window, control("preferencesSection_library"));
         QTRY_COMPARE(marked(), 0);
         auto *bar = control("preferencesScrollBar");
@@ -1149,6 +1155,9 @@ private slots:
         QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, to);
         QTRY_VERIFY(qAbs(offset() - headingY("viewing")) < 12);
         QCOMPARE(marked(), 1);
+        ui.window->resize(usual);
+        QTRY_COMPARE(ui.root->height(), qreal(usual.height()));
+        settle(ui.window);
 
         // Up and Down in the list move the mark and the page.
         click(ui.window, control("preferencesSection_library"));
@@ -1455,7 +1464,7 @@ private slots:
     }
 
     // #279: a reset for each setting away from its default, by keyboard and mouse, removing the lines and keeping the rest of config.toml; none for a setting
-    // the environment sets. "Open config file" creates a missing file from defaultsText()
+    // the environment sets. "Open Config File" creates a missing file from defaultsText()
     // and hands it to the opener (a stub here), and says so when that fails.
     void preferencesResetAndOpenConfig_data() {
         preferencesSheet_data();
@@ -1509,7 +1518,7 @@ private slots:
         QCOMPARE(resetIface->role(), QAccessible::Button);
         QCOMPARE(resetIface->text(QAccessible::Name),
                  QCoreApplication::translate("PreferencesSheet", "Reset %1 to its default")
-                     .arg(QCoreApplication::translate("PreferencesSheet", "Prepare previews in the background")));
+                     .arg(QCoreApplication::translate("PreferencesSheet", "Download previews ahead of time")));
         QVERIFY(ui.snapshot("preferences-reset"));
 
         // Keyboard: back from the switch to its reset; Space resets it, the line goes, the
@@ -1566,7 +1575,7 @@ private slots:
         openButton->forceActiveFocus(Qt::TabFocusReason);
         pressKey(ui.window, Qt::Key_Return);
         const QString expectedOpenErr = QCoreApplication::translate(
-            "chitra::Backend", "Couldn't open %1. Is there an app for text files?").arg(configPath);
+            "chitra::Backend", "Couldn’t open %1. Is there an app for text files?").arg(configPath);
         QTRY_COMPARE(footer->property("text").toString(), expectedOpenErr);
         QCOMPARE(ui.openedUrls.size(), 2);
         QCOMPARE(QString::fromUtf8(saved()), chitra::config::defaultsText());
@@ -1630,7 +1639,7 @@ private slots:
         previews->forceActiveFocus(Qt::TabFocusReason);
         pressKey(ui.window, Qt::Key_Space);
         const QString saveError = QCoreApplication::translate(
-            "chitra::Backend", "Couldn't save the setting to config.toml. Diagnostics (D) has details.");
+            "chitra::Backend", "Couldn’t save the setting to config.toml. See Diagnostics for details.");
         QTRY_COMPARE(footer->property("text").toString(), saveError);
         QVERIFY(footer->isVisible());
         settle(ui.window);
@@ -1655,7 +1664,7 @@ private slots:
         QVERIFY(write("[cache]\nlimit_gb = \"lots\"\n"));
         QTRY_COMPARE(footer->property("text").toString(),
                      QCoreApplication::translate(
-                         "chitra::Backend", "Check config.toml: Chitra can't use all of it. Diagnostics (D) has details."));
+                         "chitra::Backend", "Some settings in config.toml aren’t valid. See Diagnostics for details."));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

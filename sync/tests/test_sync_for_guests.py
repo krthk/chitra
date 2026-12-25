@@ -303,6 +303,40 @@ class WhatASyncReadTests(unittest.TestCase):
     def names(self, *keys: int) -> set[str]:
         return {self.zone.asset_name(key) for key in keys}
 
+    def test_the_app_hears_once_a_sync_whether_the_library_is_up_to_date(self) -> None:
+        """#335: that is all it shows of a failure the next sync makes good."""
+        told: list[tuple[Any, ...]] = []
+        emit = self.srv._emit
+
+        def listen(event: dict[str, Any], clients: Any = None) -> None:
+            if event["event"] in ("sync_outcome", "error"):
+                told.append((event["event"], event.get("ok", event.get("reason"))))
+            emit(event, clients)
+
+        self.srv._emit = listen  # type: ignore[method-assign]
+        self.begin_crawl()  # iCloud goes away halfway
+        self.assertEqual(told, [("error", "sync_failed"), ("sync_outcome", False)])
+        told.clear()
+        self.srv._run_sync("incremental")
+        self.assertEqual(told, [("sync_outcome", True)])
+        told.clear()
+        with patch.object(self.srv, "_session_libraries", side_effect=Fault("network down")):
+            self.srv._run_sync("incremental")
+        self.assertEqual(told, [("error", "sync_failed"), ("sync_outcome", False)])
+        told.clear()
+        self.srv._sync_cancel.set()  # the user paused it: neither
+        self.srv._run_sync("incremental")
+        self.assertEqual(told, [])
+        self.srv._sync_cancel.clear()
+
+        def paused_meanwhile(**_: Any) -> Any:
+            self.srv._sync_cancel.set()
+            raise Fault("network down")
+
+        with patch.object(self.srv, "_session_libraries", side_effect=paused_meanwhile):
+            self.srv._run_sync("incremental")
+        self.assertNotIn("sync_outcome", [event for event, _ in told])
+
     def app_syncs(self) -> None:
         self.srv._start_sync(mode="incremental")
         self.srv._sync_thread.join(GUARD_SEC)

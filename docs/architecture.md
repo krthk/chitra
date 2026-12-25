@@ -1151,7 +1151,7 @@ reached again, and once when the first thumbnail arrives on a computer without a
 - **Progress counts the library**, not the run: `IndexJob` adds what `status` said was looked at before. Photos looked at
   again count once, and a step with nothing but those (`again` in the worker's `start`) counts only them.
 - **The sheet comes first.** While its plan is open or its run goes on, this waits, and looks again after either.
-- **It holds** after Stop (also of the sheet's run) and after a failure until the next start (or Continue / Try again), and on battery
+- **It holds** after Stop (also of the sheet's run) and after a failure until the next start (or Continue / Retry), and on battery
   (`/sys/class/power_supply`, read as part of the look) until the next one. While a step runs, its progress has the
   power supply read again, at most every 30 seconds; unplugged, the step is stopped, unless the user chose Continue. An index
   found missing by a search overrides what was remembered, not the battery. A removal of the library cancels all of it. `IndexJob` runs it at nice 19 and
@@ -1249,7 +1249,7 @@ parsing, validation and saving all read it. Precedence is **environment variable
   sheet, since translations need literal strings; a UI test checks every schema entry
   has its row. A setting away from its default, and a section with one, offer a reset
   (built from the schema too), which sends `setSetting(id, null)`: that always removes
-  the line, even one that spells out the default. *Open config file* (Q34) runs
+  the line, even one that spells out the default. *Open Config File* (Q34) runs
   `config::Writer::createDefaults` on the I/O pool, under the save lock: a missing file
   is written beside its place and `link()`ed in, so it appears whole and never replaces
   a file (one that appears meanwhile included). Settings still waiting to be saved go
@@ -1277,7 +1277,7 @@ parsing, validation and saving all read it. Precedence is **environment variable
 
 In `sync/src/chitra_sync/`, `relay.py` is `serve`, `hub.py` the server's side of the socket with its clients and roles, and `onlyone.py` the locks; `server.py` runs the protocol, sign-in, sync and the resolver that looks assets up for downloads; `downloader.py` owns the download queue, its workers and cancellation, under its own lock; and `records.py` turns CloudKit records into catalog rows and URLs without making a request.
 
-The full contract, **Sync Protocol v20**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
+The full contract, **Sync Protocol v21**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
 - Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `work_after_close`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `asset_link`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
 - **Favorite (v5) & Delete (v7).** Both take 1 to 500 photos and answer for each one (v16); the sidecar writes them 100 at a time. Favorite overlays the pending hearts without mutating the shared snapshot or writing SQLite; a photo iCloud refuses, auth loss, sidecar exit or timeout rolls back what wasn't confirmed. Delete updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.

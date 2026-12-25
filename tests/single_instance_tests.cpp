@@ -1908,8 +1908,8 @@ private slots:
         QCOMPARE(sync.value("done"), QJsonValue(20));
         QCOMPARE(sync.value("total"), QJsonValue(80));
         const QByteArray text = cli({"status"})->readAllStandardOutput();
-        for (const char *line : {"The Chitra window is closed. Work goes on", "Syncing with iCloud (20 of 80)", "Uploading: 2 files left",
-                                 "1 upload failed", "needs you to sign in", "1 deletion from iCloud held", "are paused",
+        for (const char *line : {"The Chitra window is closed. Work continues", "Syncing with iCloud (20 of 80)", "Uploading: 2 files left",
+                                 "1 upload failed", "needs you to sign in", "1 deletion from iCloud held", "Sync is paused",
                                  "Work ends with the window"})
             QVERIFY2(text.contains(line), text);
 
@@ -1979,7 +1979,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 2, 30000);
         auto stop = chitraCli({"stop"});
         QCOMPARE(finish(*stop), 0);
-        QCOMPARE(stop->readAllStandardOutput(), QByteArray("Stopped. The next start of Chitra goes on from there.\n"));
+        QCOMPARE(stop->readAllStandardOutput(), QByteArray("Stopped. Chitra continues from there the next time it starts.\n"));
         QVERIFY(!lib.alone());
         QCOMPARE(lib.index().value("waiting_for"), QJsonValue("app"));
         auto again = chitraCli({"stop"});
@@ -1995,7 +1995,7 @@ private slots:
         QCOMPARE(lib.index().value("waiting_for"), QJsonValue("battery"));
         auto text = chitraCli({"status"});
         finish(*text);
-        QVERIFY(text->readAllStandardOutput().contains("while on battery"));
+        QVERIFY(text->readAllStandardOutput().contains("paused on battery"));
         lib.open();
         QTRY_COMPARE_WITH_TIMEOUT(lib.app->autoIndex()->state(), QStringLiteral("battery"), 15000);
         lib.close();

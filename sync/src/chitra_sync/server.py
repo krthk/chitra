@@ -128,7 +128,7 @@ GC_COLLECT_EVERY_PAGES = 20
 SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 20
+PROTOCOL_VERSION = 21
 # All that a guest (`serve --downloads-only`) may do. No sign-in and no code: what needs the user
 # waits for the app. No write to iCloud either, and a sync only when _refuse_sync has nothing against it.
 DOWNLOADS_ONLY_COMMANDS = frozenset({"hello", "auth_resume", "fetch_assets", "cancel_fetches", "asset_link",
@@ -536,7 +536,7 @@ class SyncServer:
         # didn't store: it gives way to a sync_start, queued the same way.
         self._sync_backfilling = False
         self._failed_face_crops: set[str] = set()  # not downloaded by an earlier people pass
-        # The user paused library updates: as the app's `hello` says, then sync_stop until sync_start.
+        # The user paused syncing: as the app's `hello` says, then sync_stop until sync_start.
         self._sync_paused = previous._sync_paused if previous else False
         # The same without what _rest() adds, which stops no guest's sync.
         self._user_paused = previous._user_paused if previous else False
@@ -545,6 +545,7 @@ class SyncServer:
         self._sync_reading = False  # the running sync has yet to read all the photos' changes: who asks now is answered by it. Under _state_lock.
         self._sync_changes = [0, 0]  # photos that it added or changed, and deleted. Under _batch_lock.
         self._sync_failure = ""  # what went wrong in it
+        self._sync_told = False  # the app knows how it went
         # The running sync's session, for _sync_lost_session and _sync_loop. Only the sync thread uses it.
         self._sync_session: Session = (None, None)
 
@@ -1443,7 +1444,8 @@ class SyncServer:
                 try:  # a removal that failed must not resume on the library this sign-in fills
                     self._removal_marker.unlink(missing_ok=True)
                 except OSError as exc:
-                    self._emit({"event": "error", "code": "auth", "message": redact_text(f"Could not sign in: {exc}")})
+                    self._emit({"event": "error", "code": "auth", "reason": "sign_in_failed",
+                                "message": redact_text(f"Could not sign in: {exc}")})
                     self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
                     return
             with self._state_lock:
@@ -1577,7 +1579,8 @@ class SyncServer:
             with self._state_lock:
                 self._mismatched_api = api
                 self._clearing = False
-            self._emit({"event": "error", "code": "clear_library", "message": redact_text(f"Could not clear the library: {exc}")})
+            self._emit({"event": "error", "code": "clear_library", "reason": "clear_library",
+                        "message": redact_text(f"Could not clear the library: {exc}")})
             self._emit_auth_state({"event": "auth_state", "state": "account_mismatch", "apple_id": self._apple_id, "hint": ""})
 
     def _delete_cached_files(self) -> None:
@@ -1792,7 +1795,7 @@ class SyncServer:
                 "event": "auth_state",
                 "state": "adp_blocked",
                 "apple_id": apple_id,
-                "hint": "Enable Settings → [Your Name] → iCloud → Access iCloud Data on the Web, then retry.",
+                "hint": "Advanced Data Protection is blocking Chitra. On your iPhone, turn on Settings → your name → iCloud → Access iCloud Data on the Web, then retry.",
                 "hint_code": "adp_web_access",
             })
             return
@@ -1803,17 +1806,17 @@ class SyncServer:
             return
         except (PyiCloudSecurityKeyException, PyiCloudSecurityKeyTimeoutException):
             self._emit({"event": "error", "code": "auth", "reason": "security_keys_unsupported",
-                        "message": "Hardware security keys are not yet supported for iCloud sign-in."})
+                        "message": "Chitra doesn’t support signing in with security keys yet."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
         except PyiCloudServiceNotActivatedException:
             self._emit({"event": "error", "code": "auth", "reason": "photos_not_enabled",
-                        "message": "iCloud Photos is not enabled on this Apple Account."})
+                        "message": "iCloud Photos is turned off for this Apple Account."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
         except PyiCloudConnectionException:
             self._emit({"event": "error", "code": "auth", "reason": "icloud_unreachable",
-                        "message": "Could not reach Apple's iCloud servers. Check your internet connection and retry."})
+                        "message": "Couldn’t reach iCloud. Check your internet connection and try again."})
             self._emit_auth_state({"event": "auth_state", "state": "offline", "apple_id": apple_id, "hint": ""})
             return
         except PyiCloudFailedLoginException:
@@ -1822,7 +1825,8 @@ class SyncServer:
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
         except Exception as exc:
-            self._emit({"event": "error", "code": "auth", "message": redact_text(f"iCloud sign-in failed: {exc}")})
+            self._emit({"event": "error", "code": "auth", "reason": "sign_in_failed",
+                        "message": redact_text(f"iCloud sign-in failed: {exc}")})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
 
@@ -1832,7 +1836,7 @@ class SyncServer:
 
         if getattr(api, "requires_2sa", False) and not getattr(api, "requires_2fa", False):
             self._emit({"event": "error", "code": "auth", "reason": "legacy_2sa_unsupported",
-                        "message": "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA)."})
+                        "message": "Chitra needs two-factor authentication. Turn it on for your Apple Account, then sign in again."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
 
@@ -1865,14 +1869,14 @@ class SyncServer:
             ok = bool(api.validate_2fa_code(code))
             if not ok:
                 self._emit({"event": "error", "code": "auth", "reason": "invalid_2fa_code",
-                            "message": "Invalid 2FA verification code."})
+                            "message": "That code isn’t right. Try again."})
                 self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
                 return
             if not getattr(api, "is_trusted_session", False):
                 api.trust_session()
         except PyiCloudConnectionException:
             self._emit({"event": "error", "code": "auth", "reason": "icloud_unreachable",
-                        "message": "Could not reach Apple's iCloud servers. Check your internet connection and retry."})
+                        "message": "Couldn’t reach iCloud. Check your internet connection and try again."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
             return
         except (
@@ -1883,11 +1887,13 @@ class SyncServer:
             PyiCloudFailedLoginException,
             PyiCloudException,
         ) as exc:
-            self._emit({"event": "error", "code": "auth", "message": redact_text(f"2FA failed: {exc}")})
+            self._emit({"event": "error", "code": "auth", "reason": "sign_in_failed",
+                        "message": redact_text(f"2FA failed: {exc}")})
             self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
             return
         except Exception as exc:
-            self._emit({"event": "error", "code": "auth", "message": redact_text(f"2FA error: {exc}")})
+            self._emit({"event": "error", "code": "auth", "reason": "sign_in_failed",
+                        "message": redact_text(f"2FA error: {exc}")})
             self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
             return
 
@@ -1934,6 +1940,7 @@ class SyncServer:
         """This sync has read every photo library's changes. Whoever waits is answered: the albums and
         the passes after them are not waited for."""
         self.db.note_synced()
+        self._tell_outcome(ok=True)
         with self._state_lock:
             self._sync_reading = False
             askers = self._take_askers_locked()
@@ -1944,7 +1951,16 @@ class SyncServer:
         with self._state_lock:
             self._sync_reading = False
             askers = self._take_askers_locked()
-        self._answer_askers(askers, self._refuse_sync(0) or "failed")
+        reason = self._refuse_sync(0) or "failed"
+        if reason == "failed":
+            self._tell_outcome(ok=False)
+        self._answer_askers(askers, reason)
+
+    def _tell_outcome(self, *, ok: bool) -> None:
+        """Once a sync, to the app: whether the library is up to date. One cut short says nothing."""
+        if not self._sync_told and not self._sync_stopping():
+            self._sync_told = True
+            self._emit({"event": "sync_outcome", "ok": ok})
 
     def _start_sync(self, *, mode: str, unless_paused: bool = False) -> None:
         with self._state_lock:
@@ -1974,7 +1990,7 @@ class SyncServer:
 
     def _sync_after_upload(self) -> None:
         """An uploaded photo couldn't be read back: fetch it with an incremental pass, after
-        the one running if any, unless the user paused library updates."""
+        the one running if any, unless the user paused syncing."""
         with self._state_lock:
             if self._sync_paused or self._api is None:
                 return
@@ -2521,6 +2537,7 @@ class SyncServer:
             self._favorite_overrides.clear()
             self._deleted_overrides.clear()
         self._sync_failure = ""
+        self._sync_told = False
         try:
             # Before the first request: a sign-in during this sync opens a newer session.
             self._sync_session = self._current_session()
@@ -2532,6 +2549,7 @@ class SyncServer:
                 self._sync_session = getattr(exc, "chitra_session", self._sync_session)
                 if not self._sync_lost_session(exc):
                     self._sync_failed("network", f"Sync discovery failed: {_sync_error_text(exc)}")
+                    self._tell_outcome(ok=False)
                 return
             if self._scope_unlisted is not None and ("root" not in libs or (
                     not any(key.startswith("shared:") for key in libs) and self.db.has_shared_library())):
@@ -2713,7 +2731,7 @@ class SyncServer:
 
     def _sync_failed(self, code: str, message: str) -> None:
         self._sync_failure = redact_text(message)
-        self._emit({"event": "error", "code": code, "message": self._sync_failure})
+        self._emit({"event": "error", "code": code, "reason": "sync_failed", "message": self._sync_failure})
 
     def _settle_deletions(self) -> None:
         """Follow the deletions this sync reported, or hold them and tell the UI (F2.14)."""
@@ -3464,7 +3482,8 @@ class SyncServer:
                 return None
             # The albums wait for the next sync, which lists them again; the photos still sync.
             self._log(f"Album listing failed in {zone_name}: {exc}")
-            self._emit({"event": "error", "code": "network", "message": redact_text(f"Album sync error: {_sync_error_text(exc)}")})
+            self._emit({"event": "error", "code": "network", "reason": "sync_failed",
+                        "message": redact_text(f"Album sync error: {_sync_error_text(exc)}")})
             return None
 
         if self._sync_stopping():

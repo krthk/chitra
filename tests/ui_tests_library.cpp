@@ -1069,7 +1069,7 @@ private slots:
         QVERIFY(ui.snapshot("import-undo"));
         // A placeholder has nothing to copy yet: it says so instead of waiting on a download.
         pressKey(ui.window, Qt::Key_C, Qt::ControlModifier);
-        QTRY_VERIFY2(ui.backend->noticeMessage().contains("on its way"), qPrintable(ui.backend->noticeMessage()));
+        QTRY_VERIFY2(ui.backend->noticeMessage().contains("still uploading"), qPrintable(ui.backend->noticeMessage()));
         QVERIFY(!ui.backend->info()->property("open").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
@@ -1552,12 +1552,12 @@ private slots:
         settle(ui.window);
         auto *item = named(ui.root, "contextMenuItem_addToAlbum");
         QVERIFY(item && item->isVisible() && item->isEnabled());
-        QCOMPARE(QAccessible::queryAccessibleInterface(item)->text(QAccessible::Name), QString("Add 2 photos to an album…"));
+        QCOMPARE(QAccessible::queryAccessibleInterface(item)->text(QAccessible::Name), QString("Add 2 Photos to an Album…"));
         click(ui.window, item);
         QVERIFY(pickerOpens(ui));
         // Albums only, also from the closed folder: no folder and no Shared Album.
         QCOMPARE(pickerRows(ui), (QStringList{"Inner", "Trip", "Tripod"}));
-        QCOMPARE(pickerDialog(ui)->property("title").toString(), QString("Add 2 photos to an album"));
+        QCOMPARE(pickerDialog(ui)->property("title").toString(), QString("Add 2 Photos to an Album"));
         QVERIFY(ui.snapshot("open"));
         // No album is chosen yet: Return right after opening adds to none.
         QCOMPARE(named(ui.root, "albumPickerSheet")->property("highlight").toInt(), -1);
@@ -2027,7 +2027,7 @@ private slots:
         QCoreApplication::sendEvent(ui.window, &drop);
         auto *toast = named(ui.root, "noticeToast");
         QTRY_VERIFY(toast->isVisible());
-        QVERIFY2(ui.backend->errorMessage().contains("writes = true"), qPrintable(ui.backend->errorMessage()));
+        QVERIFY2(ui.backend->errorMessage().contains("Allow changes to iCloud"), qPrintable(ui.backend->errorMessage()));
         pressKey(ui.window, Qt::Key_V, Qt::ControlModifier);
         QTest::qWait(50);
         QVERIFY(!QFile::exists(ui.dir.filePath("upload.commands")));

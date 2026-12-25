@@ -289,6 +289,26 @@ Rules that keep this cheap and honest:
   and `architecture.md` when a contract changes; close the issue (`Closes #N`) when you
   finish it.
 
+### Text in the app
+
+Readers know computers, but don't write software and haven't seen the code.
+
+- Say what happened to their photos and what to do next, not how Chitra works. No "sidecar",
+  "catalog", "geotagged", exit codes or raw errors: those go to Diagnostics. "Cache" is fine for the
+  setting, "downloaded" is better for photos.
+- One idea in a sentence, one sentence where one will do. A setting has a short name, and help that says what changes for the
+  user. Leave out what the control already shows.
+- One word for one thing: **sync** (not updates or refresh), **scan** photos and **prepare search**, **upload**, **thumbnail** (in the grid)
+  and **preview** (its small stand-in), **Diagnostics**, **Retry**.
+- Buttons and menu items are verbs in Title Case and say what they do (**Remove**, not **Apply**).
+  Everything else is in sentence case. "…" ends an item that asks for more, and work under way.
+- Contractions, curly quotes and apostrophes (“ ” ’), US spelling, no "please". An error says "Couldn’t …"
+  and then the way out.
+- A tooltip is one short line. What needs more goes in the menu or sheet it opens.
+- What Chitra repairs by itself gets no message over the photos (Q62).
+
+`python3 scripts/i18n.py check` catches the part a script can.
+
 ## Finish and converge
 
 Once the intended work is complete, prioritize getting the PR merged. Evaluate

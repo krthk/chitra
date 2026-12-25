@@ -42,47 +42,46 @@ Item {
     readonly property var paragraphs: {
         const _lang = root.languageKey
         if (!ready)
-            return [{ name: "Checking", text: qsTr("Checking what is needed…") }]
+            return [{ name: "Checking", text: qsTr("Checking what’s needed…") }]
         if (problem === "no-uv")
-            return [{ name: "Problem", text: qsTr("Chitra looks at your photos with a tool called uv, which isn’t installed. Install it with your package manager, then search again.") }]
+            return [{ name: "Problem", text: qsTr("Chitra scans your photos with uv, a free tool that isn’t installed yet. Install it with your package manager, then try again.") }]
         if (problem !== "")
-            return [{ name: "Problem", text: qsTr("Looking at your photos didn’t work. The log says why.") }]
+            return [{ name: "Problem", text: qsTr("Couldn’t scan your photos. See Diagnostics for details.") }]
         if (nothing)
-            return [{ name: "Nothing", text: qsTr("Chitra has looked at every photo it can.") }]
+            return [{ name: "Nothing", text: qsTr("All available photos have been scanned.") }]
         if (!setup && fetch > 0 && !connected && !plan.local) // nothing it could do now
-            return [{ name: "Offline", text: qsTr("Chitra looked at the photos on this computer, but iCloud is offline or signed out."), warns: true }]
+            return [{ name: "Offline", text: qsTr("The photos on this computer are scanned. The rest need iCloud, which is offline or signed out."), warns: true }]
         const out = []
         const graphicsCard = () => {
             if (plan.gpu === "yes" && plan.gpuDownload > 0)
-                out.push({ name: "Gpu", text: qsTr("It uses your NVIDIA graphics card. What that needs is downloaded if it isn’t here yet, up to %1.").arg(sized(plan.gpuDownload)) })
+                out.push({ name: "Gpu", text: qsTr("Downloads up to %1 more to use your NVIDIA graphics card.").arg(sized(plan.gpuDownload)) })
         }
         if (setup) {
-            out.push({ name: "What", text: qsTr("Chitra looks at each photo once, so that you can search by what is in it, by the text in it and by the people you named.") })
+            out.push({ name: "What", text: qsTr("Chitra scans your photos so you can search by what’s in them, their text and the people you’ve named.") })
             if (plan.download > 0)
-                out.push({ name: "Download", text: (plan.atMost ? qsTr("First it downloads what it needs for that, up to %1.")
-                                                                : qsTr("First it downloads what it needs for that, about %1.")).arg(sized(plan.download)) })
+                out.push({ name: "Download", text: (plan.atMost ? qsTr("Downloads up to %1 first.")
+                                                                : qsTr("Downloads about %1 first.")).arg(sized(plan.download)) })
             if (plan.gpu === "unknown")
-                out.push({ name: "Gpu", text: qsTr("If this computer has an NVIDIA graphics card that can help, it uses it and downloads another %1. Otherwise the processor does the work, which takes longer.").arg(sized(plan.gpuDownload)) })
+                out.push({ name: "Gpu", text: qsTr("With a supported NVIDIA graphics card, it’s faster and downloads another %1.").arg(sized(plan.gpuDownload)) })
             else if (plan.gpu === "no")
-                out.push({ name: "Gpu", text: qsTr("The processor does the work, which can take a while in a large library.") })
+                out.push({ name: "Gpu", text: qsTr("This can take a while in a large library.") })
             graphicsCard()
         } else {
             if (plan.local)
-                out.push({ name: "What", text: qsTr("Chitra looks at the photos on this computer that it hasn’t looked at yet.") })
+                out.push({ name: "What", text: qsTr("Chitra scans the new photos on this computer.") })
             // What is on this computer can be looked at all the same.
             const skipped = fetch > 0 && !connected
             if (skipped)
-                out.push({ name: "Offline", text: qsTr("It downloads no photos this time, because iCloud is offline or signed out."), warns: true })
+                out.push({ name: "Offline", text: qsTr("No photos are downloaded this time, because iCloud is offline or signed out."), warns: true })
             else if (fetch > 0 && root.kind === "text")
-                out.push({ name: "Fetch", text: qsTr("It downloads screen-size images of %Ln photos that seem to have text in them from iCloud, a few MB each, and reads them.", "", fetch) })
+                out.push({ name: "Fetch", text: qsTr("Downloads larger versions of %Ln photos from iCloud, a few MB each, to read their text.", "", fetch) })
             else if (fetch > 0)
-                out.push({ name: "Fetch", text: qsTr("It downloads thumbnails of %Ln photos from iCloud, about %1, and looks for faces in them.", "", fetch).arg(sized(plan.fetchBytes)) })
+                out.push({ name: "Fetch", text: qsTr("Downloads thumbnails of %Ln photos from iCloud, about %1, to find faces.", "", fetch).arg(sized(plan.fetchBytes)) })
             graphicsCard()
             if (plan.left > 0 && !skipped)
                 out.push({ name: "Left", text: qsTr("%Ln more are left for another time.", "", plan.left) })
         }
-        out.push({ name: "Private", text: qsTr("This happens on this computer, and nothing leaves it.") })
-        out.push({ name: "Stop", text: qsTr("You can go on using Chitra, and stop at any time: what is done is kept. The cloud at the top shows how far it is.") })
+        out.push({ name: "Private", text: qsTr("Your photos stay on this computer. You can stop at any time and continue later.") })
         return out
     }
 
@@ -193,7 +192,7 @@ Item {
             enabled: root.canStart
             opacity: enabled ? 1 : 0.5
             text: qsTr("Start")
-            Accessible.description: root.canStart ? "" : root.ready ? qsTr("iCloud is offline or signed out.") : qsTr("Checking what is needed…")
+            Accessible.description: root.canStart ? "" : root.ready ? qsTr("iCloud is offline or signed out.") : qsTr("Checking what’s needed…")
             onClicked: root.begin()
         }
     }

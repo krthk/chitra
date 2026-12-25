@@ -1026,9 +1026,9 @@ private slots:
         QTest::addColumn<QString>("heading");
         QTest::addColumn<bool>("command");
         QTest::newRow("no index") << "index_missing" << "Search isn\u2019t set up yet" << true;
-        QTest::newRow("faces not looked for") << "faces_missing" << "Your photos haven\u2019t been checked for faces yet" << true;
+        QTest::newRow("faces not looked for") << "faces_missing" << "Your photos haven\u2019t been scanned for faces yet" << true;
         QTest::newRow("nothing found") << "" << "No photos match" << false;
-        QTest::newRow("failed") << "internal" << "The search didn\u2019t work" << false;
+        QTest::newRow("failed") << "internal" << "Couldn\u2019t search your photos" << false;
     }
     void searchSaysWhyThereAreNoPhotos() {
         QFETCH(QString, code);
@@ -1085,9 +1085,9 @@ private slots:
         QTest::addColumn<QString>("code");
         QTest::addColumn<QString>("heading");
         QTest::addColumn<QString>("explanation");
-        QTest::newRow("none found") << "" << "No photos match" << "Chitra didn\u2019t recognize John Adams in any photo it has looked at.";
+        QTest::newRow("none found") << "" << "No photos match" << "John Adams wasn\u2019t found in any photo scanned so far.";
         QTest::newRow("no picture") << "no_face_crops" << "Can\u2019t recognize John Adams yet"
-                                    << "Chitra goes by the pictures of a face that iCloud keeps, and has none here. They arrive as your library syncs.";
+                                    << "Chitra needs this person’s face picture from iCloud. It arrives as your library syncs.";
     }
     void aPersonWithoutPhotosSaysWhereEscapeGoes() {
         QFETCH(QString, code);
@@ -1154,7 +1154,7 @@ private slots:
         auto *sheet = dialog->property("contentItem").value<QQuickItem *>();
         QTRY_VERIFY_WITH_TIMEOUT(named(sheet, "indexSheetOffline"), kWorkerMs);
         QCOMPARE(named(sheet, "indexSheetOffline")->property("text").toString(),
-                 QString("It downloads no photos this time, because iCloud is offline or signed out."));
+                 QString("No photos are downloaded this time, because iCloud is offline or signed out."));
         QVERIFY(named(sheet, "indexSheetWhat"));
         QVERIFY(!named(sheet, "indexSheetFetch") && !named(sheet, "indexSheetLeft"));
         QVERIFY(!named(sheet, "indexSheetGpu")); // what the graphics card needs is here
@@ -1163,7 +1163,7 @@ private slots:
         ui.snapshot("sheet");
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->noticeMessage(),
-                                  QString("Chitra looked at the photos on this computer, but iCloud is offline or signed out."), kWorkerMs);
+                                  QString("The photos on this computer are scanned. The rest need iCloud, which is offline or signed out."), kWorkerMs);
         QCOMPARE(ui.backend->errorMessage(), QString());
         QVERIFY(worker.asked().contains("index --json"));
         ui.warnings.removeIf([](const QString &line) { return line.contains("image://face/crop-lost"); }); // its file is gone
@@ -1237,7 +1237,7 @@ private slots:
         QVERIFY(!named(ui.root, "photoCountLabel")->isVisible());
         QVERIFY(!named(ui.root, "emptyState")->isVisible());
         QVERIFY(!named(ui.root, "scrubberRail")->isVisible());
-        QCOMPARE(named(ui.root, "peopleNote")->property("text").toString(), QString("Faces checked in 600 of 648 photos so far"));
+        QCOMPARE(named(ui.root, "peopleNote")->property("text").toString(), QString("Scanned 600 of 648 photos for faces so far"));
         const auto text = [&](const char *person, const char *part) {
             auto *cell = named(ui.root, qPrintable(QStringLiteral("person_%1").arg(person)));
             auto *item = cell ? named(cell, part) : nullptr;
@@ -1303,7 +1303,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(ui.hasVisibleLibraryFocus(), kWorkerMs);
         auto *note = named(ui.root, "byFaceNote");
         QVERIFY(note->isVisible());
-        QVERIFY(note->property("text").toString().startsWith("Found by likeness"));
+        QVERIFY(note->property("text").toString().startsWith("Matched by face"));
         QVERIFY(note->mapToScene(QPointF(0, note->height())).y() <= named(ui.root, "gridArea")->mapToScene(QPointF()).y()); // over no photo
         QCOMPARE(named(ui.root, "searchChips")->property("count").toInt(), 1);
         ui.snapshot("person");
@@ -1371,7 +1371,7 @@ private slots:
         QVERIFY(!named(named(ui.root, "person_p-washington"), "count")->property("text").toString().contains("photo"));
         auto *note = named(ui.root, "peopleNote");
         QVERIFY(note->isVisible());
-        QCOMPARE(note->property("text").toString(), QString("Your photos haven\u2019t been checked for faces yet"));
+        QCOMPARE(note->property("text").toString(), QString("Your photos haven\u2019t been scanned for faces yet"));
         auto *copy = named(ui.root, "peopleCopy");
         QVERIFY(copy->isVisible());
         QVERIFY(note->mapToScene(QPointF(0, note->height())).y() <= grid->mapToScene(QPointF()).y());
@@ -1390,7 +1390,7 @@ private slots:
         worker.faces("p-washington", {"2019-03-2"}, 0.48);
         click(ui.window, named(named(ui.root, "person_p-washington"), "face"));
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
-        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "byFaceNote")->property("text").toString().startsWith("Chitra isn\u2019t sure"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "byFaceNote")->property("text").toString().startsWith("These are weak matches"), kWorkerMs);
         // Forward and back with the view unloaded in between.
         ui.backend->setView("all");
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 648, kWorkerMs);
@@ -1478,7 +1478,7 @@ private slots:
         click(ui.window, named(ui.root, "navPeople"));
         QQuickItem *button = nullptr;
         QTRY_VERIFY_WITH_TIMEOUT((button = named(ui.root, "peopleIndexButton")) && button->isVisible(), kWorkerMs);
-        QCOMPARE(button->property("text").toString(), QString("Look at more photos…"));
+        QCOMPARE(button->property("text").toString(), QString("Scan More Photos…"));
         settle(ui.window);
         for (int i = 0; i < 40 && !button->hasActiveFocus(); ++i)
             pressKey(ui.window, Qt::Key_Tab);
@@ -1492,11 +1492,11 @@ private slots:
         QCOMPARE(bool(named(sheet, "indexSheetFetch")), online); // no promise that can't be kept
         if (online) {
             QCOMPARE(named(sheet, "indexSheetFetch")->property("text").toString(),
-                     QString("It downloads thumbnails of 5,000 photos from iCloud, about 500 MB, and looks for faces in them."));
+                     QString("Downloads thumbnails of 5,000 photos from iCloud, about 500 MB, to find faces."));
             QCOMPARE(named(sheet, "indexSheetLeft")->property("text").toString(), QString("2,000 more are left for another time."));
             // An index made with --cpu hasn't got what the graphics card needs.
             QVERIFY(named(sheet, "indexSheetGpu"));
-            QVERIFY(named(sheet, "indexSheetGpu")->property("text").toString().endsWith("up to 2.4 GB."));
+            QVERIFY(named(sheet, "indexSheetGpu")->property("text").toString().contains("up to 2.4 GB"));
         }
         QCOMPARE(named(sheet, "indexStartButton")->isEnabled(), online);
         QTRY_VERIFY_WITH_TIMEOUT(named(sheet, online ? "indexStartButton" : "indexCancelButton")->hasActiveFocus(), kWorkerMs);
@@ -1526,8 +1526,8 @@ private slots:
         pressKey(ui.window, Qt::Key_Return);
         QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->isIndexRunning(), kWorkerMs);
         QCOMPARE(worker.stopped(), 1);
-        QCOMPARE(ui.backend->noticeMessage(), QString("Stopped. What is done is kept."));
-        QTRY_COMPARE_WITH_TIMEOUT(named(ui.root, "peopleNote")->property("text").toString(), QString("Faces checked in 620 of 648 photos so far"), kWorkerMs);
+        QCOMPARE(ui.backend->noticeMessage(), QString("Stopped. Your progress is saved."));
+        QTRY_COMPARE_WITH_TIMEOUT(named(ui.root, "peopleNote")->property("text").toString(), QString("Scanned 620 of 648 photos for faces so far"), kWorkerMs);
         ui.warnings.removeIf([](const QString &warning) { return warning.contains("crop-lost"); }); // the fixture's lost picture
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }

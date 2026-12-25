@@ -683,7 +683,7 @@ Item {
                         Label {
                             text: {
                                 const _lang = root.languageKey
-                                return qsTr("%Ln active months", "", Number(yearCard.modelData.activeMonths || 0))
+                                return qsTr("%Ln months with photos", "", Number(yearCard.modelData.activeMonths || 0))
                             }
                             font.pixelSize: 11
                             color: root.mutedColor
@@ -694,7 +694,7 @@ Item {
                         Label {
                             text: {
                                 const _lang = root.languageKey
-                                return qsTr("View months →")
+                                return qsTr("View Months →")
                             }
                             font.pixelSize: 11
                             font.bold: true

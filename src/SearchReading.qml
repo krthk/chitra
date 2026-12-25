@@ -188,7 +188,7 @@ FocusScope { // the window asks it whether the keyboard is here
                     Accessible.name: text
                     Accessible.description: {
                         const _lang = root.languageKey
-                        return turns ? qsTr("Read it another way") : ""
+                        return turns ? qsTr("Change how this is understood") : ""
                     }
                     onClicked: root.turn(modelData.part, activeFocus)
                     onActiveFocusChanged: {

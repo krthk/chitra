@@ -187,7 +187,7 @@ Item {
                     visible: root.width >= 680
                     text: {
                         const _l = root.languageKey
-                        return qsTr("%Ln geotagged photos", "", root.controller ? root.controller.totalGeoCount : 0)
+                        return qsTr("%Ln photos with a location", "", root.controller ? root.controller.totalGeoCount : 0)
                     }
                     font.pixelSize: 13
                     color: root.mutedColor
@@ -1081,7 +1081,7 @@ Item {
                             horizontalAlignment: Text.AlignHCenter
                             text: {
                                 const _l = root.languageKey
-                                return qsTr("No photos with location yet")
+                                return qsTr("No photos with a location yet")
                             }
                             font.pixelSize: 16
                             font.bold: true
@@ -1096,7 +1096,7 @@ Item {
                             color: root.mutedColor
                             text: {
                                 const _l = root.languageKey
-                                return qsTr("Photos with GPS coordinates from iCloud appear here automatically as your library syncs.")
+                                return qsTr("Photos with a location appear here as your library syncs.")
                             }
                         }
                     }

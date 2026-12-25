@@ -498,7 +498,7 @@ in stays in the app.
 field that also runs commands, and no bar at all). At rest the bar holds the title,
 count and new-photos badge, the Years / Months / Days / All Photos control, a search
 field, and two icons: Info and Add (Q29's Import…).
-- **Refresh has no button.** Sync on window focus, `R` and *Check now* in the iCloud
+- **Refresh has no button.** Sync on window focus, `R` and *Sync Now* in the iCloud
   menu remain.
 - **The search field takes the bar while it is in use.** Clicking it (or `/`) grows it
   from the title to the icons, and the grouping control and new-photos badge step aside
@@ -622,5 +622,11 @@ without the window": still nothing periodic, and no process stays.
 (2026-12-25):** No. Any index work starts it, as the app would do if it stayed open. On a real library that
 was a run of 20 to 24 s whose worker peaked at about 2 GB after most sessions, which is accepted. No
 threshold or other heuristic: the rule stays "work waits, so it runs". `icloud.work_after_close` turns it off.
+
+**Q62. What does the app call syncing, and does a failed sync interrupt (#335)?** ✅ **Decided (2026-12-25):**
+It is "sync" everywhere ("Sync Now", "Pause Sync"), no longer "library updates". A sync that couldn't read
+everything runs again by itself, so it shows no message over the photos: the iCloud menu says "Couldn't finish
+syncing" until one succeeds, and Diagnostics has the details. What needs the user (signing in, a code, the wrong
+account) still asks. All text in the app follows the [rules for it](../AGENTS.md#text-in-the-app).
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

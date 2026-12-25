@@ -107,7 +107,7 @@ QString explain(const QString &reason) {
     if (reason == QLatin1String("sign_in"))
         return QStringLiteral("iCloud needs you to sign in: open Chitra");
     if (reason == QLatin1String("paused"))
-        return QStringLiteral("library updates are paused in Chitra");
+        return QStringLiteral("sync is paused in Chitra");
     if (reason == QLatin1String("removing"))
         return QStringLiteral("the library is being removed from this computer");
     return QStringLiteral("the last sync failed");
@@ -230,7 +230,7 @@ int runSync(const QStringList &args) {
             "Reads what is new in iCloud and waits until the library here is up to date, whether or not\n"
             "Chitra's window is open. Does nothing within 5 minutes of the last sync.\n"
             "\n"
-            "  --timeout    Wait no longer than this; the sync goes on in the background\n"
+            "  --timeout    Wait no longer than this; the sync continues in the background\n"
             "\n"
             "The other commands start a sync like this by themselves when the last one is more than 5\n"
             "minutes ago, and don't wait for it."));
@@ -302,7 +302,7 @@ int runSync(const QStringList &args) {
     } else if (outcome.name == QLatin1String("recent")) {
         out(QStringLiteral("Up to date: the last sync was less than %1 minutes ago.").arg(kSyncEverySec / 60));
     } else if (outcome.name == QLatin1String("running")) {
-        out(QStringLiteral("Still syncing. It goes on in the background; `chitra status` shows how far it is."));
+        out(QStringLiteral("Still syncing in the background; `chitra status` shows its progress."));
     } else {
         note(QStringLiteral("not synced: %1").arg(outcome.message.isEmpty() ? explain(outcome.name) : outcome.message));
     }

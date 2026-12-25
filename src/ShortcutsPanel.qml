@@ -48,12 +48,12 @@ Item {
             ] },
             { id: "views", title: qsTr("Views"), rows: [
                 { combos: [["1"], ["2"], ["3"], ["4"]], action: qsTr("Switch Years / Months / Days / All Photos") },
-                { combos: [["+"], ["-"], ["0"], ["Ctrl", "="], ["Ctrl", "-"], ["Ctrl", "0"]], action: qsTr("Zoom gallery tiles in, out, or back to Auto") },
-                { combos: [["Ctrl", "wheel"], ["pinch"]], action: qsTr("Resize tiles, out to Months and Years") },
-                { combos: [["P"]], action: qsTr("Open or close Places map") },
+                { combos: [["+"], ["-"], ["0"], ["Ctrl", "="], ["Ctrl", "-"], ["Ctrl", "0"]], action: qsTr("Larger, smaller or automatic thumbnails") },
+                { combos: [["Ctrl", "wheel"], ["pinch"]], action: qsTr("Resize thumbnails, out to Months and Years") },
+                { combos: [["P"]], action: qsTr("Open or close Places") },
                 { combos: [["+"], ["-"], ["0"]], action: qsTr("Zoom the map") },
                 { combos: [["T"]], action: qsTr("Switch timeline style") },
-                { combos: [["S"]], action: qsTr("Toggle sidebar") },
+                { combos: [["S"]], action: qsTr("Show or hide the sidebar") },
                 { combos: [["I"]], action: qsTr("Show or hide photo info; hold to peek") },
                 { combos: [["Shift", "L"]], action: qsTr("Switch between both libraries, Personal and Shared"), hidden: !(b && b.hasSharedLibrary) }
             ] },
@@ -61,16 +61,16 @@ Item {
                 { combos: [["X"]], action: qsTr("Select or deselect the photo") },
                 { combos: [["Shift", "X"]], action: qsTr("Select or deselect the photo’s whole day") },
                 { combos: [["Ctrl", "A"]], action: qsTr("Select every photo in the view") },
-                { combos: [["Shift", "Click"]], action: qsTr("Select up to here") },
+                { combos: [["Shift", "Click"]], action: qsTr("Select a range") },
                 { combos: [["Ctrl", "Click"]], action: qsTr("Add or remove one") },
                 { combos: [["Esc"]], action: qsTr("Clear the selection") }
             ] },
             { id: "photos", title: qsTr("Photos"), rows: [
                 { combos: [["Enter"], ["Space"]], action: qsTr("Open photo") },
-                { combos: [["F"]], action: qsTr("Toggle favorite photo or video"), hidden: !(b && b.canFavorite) },
+                { combos: [["F"]], action: qsTr("Add to or remove from favorites"), hidden: !(b && b.canFavorite) },
                 { combos: [["A"]], action: qsTr("Add photos to an album"), hidden: !(b && b.canAlbums) },
                 { combos: [["Ctrl", "C"]], action: qsTr("Copy photo or video to clipboard") },
-                { combos: [["Ctrl", "S"]], action: qsTr("Export original photo(s)") },
+                { combos: [["Ctrl", "S"]], action: qsTr("Export originals") },
                 { combos: [["Ctrl", "O"]], action: qsTr("Open photo or video with another app") },
                 { combos: [["Del"], ["Backspace"]], action: qsTr("Delete photo or video"), hidden: !(b && b.canDelete) },
                 { combos: [["Menu"], ["Shift", "F10"]], action: qsTr("Open context menu") }
@@ -85,19 +85,19 @@ Item {
                 { combos: [["Shift", "Space"], ["Hold"]], action: qsTr("Play Live Photo") },
                 { combos: [["M"]], action: qsTr("Mute or unmute video") },
                 { combos: [["Shift", "S"]], action: qsTr("Slideshow: Esc ends, ← → step, Space pauses") },
-                { combos: [["Esc"]], action: qsTr("Fit the photo, then close it") }
+                { combos: [["Esc"]], action: qsTr("Zoom to fit, then close") }
             ] },
             { id: "search", title: qsTr("Search and add"), rows: [
                 { combos: [["/"], ["Ctrl", "F"]], action: qsTr("Search photos, or places in Places") },
-                { combos: [["↓"]], action: qsTr("Read what you type another way") },
-                { combos: [["Esc"]], action: qsTr("End the search") },
+                { combos: [["↓"]], action: qsTr("Change how a word is understood") },
+                { combos: [["Esc"]], action: qsTr("Clear the search") },
                 { combos: [["Ctrl", "Shift", "I"]], action: qsTr("Add photos to iCloud"), hidden: !canUpload },
-                { combos: [["Ctrl", "V"]], action: qsTr("Add what you copied"), hidden: !canUpload },
+                { combos: [["Ctrl", "V"]], action: qsTr("Add copied photos or files"), hidden: !canUpload },
                 // Works for files already added, whatever has become of adding since.
-                { combos: [["Ctrl", "Z"]], action: qsTr("Take back the files just added"),
+                { combos: [["Ctrl", "Z"]], action: qsTr("Undo adding files"),
                   hidden: !canUpload && !(b && b.uploads.undoText !== "") },
-                { combos: [["R"]], action: qsTr("Refresh library"), hidden: demo },
-                { combos: [["Shift", "R"]], action: qsTr("Pause or resume library updates"), hidden: demo }
+                { combos: [["R"]], action: qsTr("Sync now"), hidden: demo },
+                { combos: [["Shift", "R"]], action: qsTr("Pause or resume syncing"), hidden: demo }
             ] },
             { id: "chitra", title: "Chitra", rows: [
                 { combos: [["Ctrl", ","]], action: qsTr("Preferences") },
@@ -380,7 +380,7 @@ Item {
             visible: !root.anyMatch
             Layout.fillWidth: true
             Layout.fillHeight: true
-            text: qsTr("No shortcut for that.")
+            text: qsTr("No matching shortcuts.")
             font.pixelSize: 13
             color: root.muted
             horizontalAlignment: Text.AlignLeft

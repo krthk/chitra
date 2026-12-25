@@ -276,7 +276,7 @@ void ICloudSource::signOut(bool removeLibrary) {
     // It may still be starting; what it is sent waits for it.
     if (m_process.state() == QProcess::NotRunning) { // nothing can be deleted, so don't say it was
         if (m_syncExecutable.isEmpty()) // else onProcessError() said why
-            emit errorOccurred(tr("Could not find chitra-sync. Reinstall Chitra or set CHITRA_SYNC_BIN."));
+            emit errorOccurred(tr("Part of Chitra is missing, so it can’t sync. Reinstall Chitra."));
         return;
     }
     sendCommand(QStringLiteral("sign_out"),
@@ -452,8 +452,10 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
     emit backgroundProgress({}, 0, 0);
     emit workStopped();
     // A schema error event already explains why the sidecar quit; keep that message on screen.
-    if ((exitStatus != QProcess::NormalExit || exitCode != 0) && !m_schemaErrorReported)
-        emit errorOccurred(tr("iCloud sync stopped unexpectedly (code %1). Open Diagnostics (D) for details.").arg(exitCode));
+    if ((exitStatus != QProcess::NormalExit || exitCode != 0) && !m_schemaErrorReported) {
+        emit debugLogLine(QStringLiteral("chitra-sync exited with code %1").arg(exitCode));
+        emit errorOccurred(tr("Sync stopped unexpectedly. Your photos on this computer are safe."));
+    }
 }
 
 void ICloudSource::onProcessError(QProcess::ProcessError error) {
@@ -467,10 +469,11 @@ void ICloudSource::onProcessError(QProcess::ProcessError error) {
     emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
     emit backgroundProgress({}, 0, 0);
     emit workStopped();
+    emit debugLogLine(QStringLiteral("chitra-sync (%1): %2").arg(m_process.program(), m_process.errorString()));
     if (error == QProcess::FailedToStart)
-        emit errorOccurred(tr("Could not start chitra-sync. Reinstall Chitra or check CHITRA_SYNC_BIN."));
+        emit errorOccurred(tr("Part of Chitra is missing, so it can’t sync. Reinstall Chitra."));
     else
-        emit errorOccurred(tr("iCloud sync process error. Open Diagnostics (D) for details."));
+        emit errorOccurred(tr("Sync stopped unexpectedly. Your photos on this computer are safe."));
 }
 
 void ICloudSource::setCapabilities(const SyncCapabilities &caps) {
@@ -574,6 +577,11 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         // Paused, the sidecar opens the libraries after signing in by itself.
         if (m_authState == QLatin1String("authenticated") && !m_syncPaused)
             refresh();
+        return;
+    }
+
+    if (event == QLatin1String("sync_outcome")) {
+        emit syncOutcome(obj.value(QStringLiteral("ok")).toBool(false));
         return;
     }
 
@@ -710,9 +718,16 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
     if (event == QLatin1String("error")) {
         if (obj.value(QStringLiteral("code")).toString().startsWith(QLatin1String("schema_")))
             m_schemaErrorReported = true;
+        // The next sync tries again: the iCloud menu shows it (syncOutcome), and no message does (#335).
+        if (obj.value(QStringLiteral("reason")) == QLatin1String("sync_failed")) {
+            emit debugLogLine(obj.value(QStringLiteral("message")).toString());
+            return;
+        }
         m_lastErrorReason = obj.value(QStringLiteral("reason")).toString();
         m_lastErrorFallback = obj.value(QStringLiteral("message")).toString();
         const QString message = localizedError(m_lastErrorReason, m_lastErrorFallback);
+        if (message != m_lastErrorFallback)
+            emit debugLogLine(m_lastErrorFallback);
         if (obj.value(QStringLiteral("code")) == QLatin1String("command_failed"))
             emit commandFailed(message);
         if (!message.isEmpty())
@@ -722,11 +737,11 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
 
 QString ICloudSource::localizedAuthHint(const QString &hintCode, const QString &fallback) {
     if (hintCode == QLatin1String("adp_blocked"))
-        return tr("Advanced Data Protection is blocking web access.");
+        return tr("Advanced Data Protection is blocking Chitra.");
     if (hintCode == QLatin1String("adp_web_access"))
-        return tr("Enable Settings → [Your Name] → iCloud → Access iCloud Data on the Web, then retry.");
+        return tr("Advanced Data Protection is blocking Chitra. On your iPhone, turn on Settings → your name → iCloud → Access iCloud Data on the Web, then retry.");
     if (hintCode == QLatin1String("credentials_required"))
-        return tr("Enter both your Apple Account email and password.");
+        return tr("Enter your Apple Account email and password.");
     if (hintCode == QLatin1String("enter_2fa_code"))
         return tr("Enter the 6-digit verification code sent to your trusted Apple device.");
     if (hintCode == QLatin1String("sign_in_first"))
@@ -736,21 +751,25 @@ QString ICloudSource::localizedAuthHint(const QString &hintCode, const QString &
 
 QString ICloudSource::localizedError(const QString &reason, const QString &fallback) {
     if (reason == QLatin1String("remove_library"))
-        return tr("Could not remove the whole library from this computer. Chitra tries again the next time it starts.");
+        return tr("Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.");
     if (reason == QLatin1String("account_locked"))
         return tr("This Apple Account is locked. Unlock it at iforgot.apple.com, then try again.");
     if (reason == QLatin1String("security_keys_unsupported"))
-        return tr("Hardware security keys are not yet supported for iCloud sign-in.");
+        return tr("Chitra doesn’t support signing in with security keys yet.");
     if (reason == QLatin1String("photos_not_enabled"))
-        return tr("iCloud Photos is not enabled on this Apple Account.");
+        return tr("iCloud Photos is turned off for this Apple Account.");
     if (reason == QLatin1String("icloud_unreachable"))
-        return tr("Could not reach Apple's iCloud servers. Check your internet connection and retry.");
+        return tr("Couldn’t reach iCloud. Check your internet connection and try again.");
     if (reason == QLatin1String("invalid_credentials"))
         return tr("Incorrect Apple Account email or password.");
     if (reason == QLatin1String("legacy_2sa_unsupported"))
-        return tr("Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA).");
+        return tr("Chitra needs two-factor authentication. Turn it on for your Apple Account, then sign in again.");
     if (reason == QLatin1String("invalid_2fa_code"))
-        return tr("Invalid 2FA verification code.");
+        return tr("That code isn’t right. Try again.");
+    if (reason == QLatin1String("sign_in_failed"))
+        return tr("Couldn’t sign in to iCloud. See Diagnostics for details.");
+    if (reason == QLatin1String("clear_library"))
+        return tr("Couldn’t clear the old library. See Diagnostics for details.");
     return fallback;
 }
 
