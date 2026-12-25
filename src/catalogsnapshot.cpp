@@ -19,6 +19,22 @@ QString toQString(std::string_view v) {
     return v.empty() ? QString() : QString::fromUtf8(v.data(), qsizetype(v.size()));
 }
 
+quint64 editedChecksumHash(std::string_view sourceId, std::string_view assetId, std::string_view editedChecksum) {
+    quint64 h = 14695981039346656037ULL;
+    const auto mix = [&](std::string_view s) {
+        for (unsigned char c : s) {
+            h ^= c;
+            h *= 1099511628211ULL;
+        }
+        h ^= 0xffULL;
+        h *= 1099511628211ULL;
+    };
+    mix(sourceId);
+    mix(assetId);
+    mix(editedChecksum);
+    return h;
+}
+
 void freeSnapshot(CatalogSnapshot *snap) {
     const auto free = [snap] {
         if (const auto hook = g_snapshotFreed.load())
@@ -69,8 +85,7 @@ GridAsset GridText::add(const GridAssetRow &row) {
         m_arenas.push_back(QByteArray());
         m_startArena = false;
     }
-    const std::string_view fields[FieldCount] = {row.assetId, row.filename, row.thumbChecksum, row.editedChecksum,
-                                                 row.originalChecksum};
+    const std::string_view fields[FieldCount] = {row.assetId, row.filename, row.thumbChecksum};
     qsizetype total = 0;
     for (const auto &f : fields)
         total += qsizetype(f.size()) + 1;
@@ -146,8 +161,7 @@ QString GridPhoto::compositeKey() const {
 }
 
 GridAssetRow GridPhoto::row() const {
-    return {*this, source(), field(GridText::AssetId), field(GridText::Filename), field(GridText::ThumbChecksum),
-            field(GridText::EditedChecksum), field(GridText::OriginalChecksum)};
+    return {*this, source(), field(GridText::AssetId), field(GridText::Filename), field(GridText::ThumbChecksum)};
 }
 
 LightAsset GridPhoto::toLightAsset() const {
@@ -156,8 +170,8 @@ LightAsset GridPhoto::toLightAsset() const {
     a.assetId = assetId();
     a.filename = string(GridText::Filename);
     a.thumbChecksum = string(GridText::ThumbChecksum);
-    a.editedChecksum = string(GridText::EditedChecksum);
-    a.originalChecksum = string(GridText::OriginalChecksum);
+    // editedChecksum and originalChecksum stay out of grid RAM (#537); actions read them via
+    // CatalogDb::getAsset on a worker thread.
     a.captureEpochMs = captureEpochMs;
     a.addedEpochMs = addedEpochMs;
     a.localDay = localDay;
@@ -183,12 +197,21 @@ bool gridOrderBefore(const GridPhoto &a, const GridPhoto &b) {
     return a.field(GridText::AssetId) > b.field(GridText::AssetId);
 }
 
+void GridPhotos::noteEditedChecksum(const GridAssetRow &row) {
+    if (!row.editedChecksum.empty())
+        editedHash ^= editedChecksumHash(row.sourceId, row.assetId, row.editedChecksum);
+}
+
+void GridPhotos::add(const GridAssetRow &row) {
+    items.push_back(text.add(row));
+    noteEditedChecksum(row);
+}
+
 void GridPhotos::add(const LightAsset &a) {
     const QByteArray sourceId = a.sourceId.toUtf8(), assetId = a.assetId.toUtf8(), filename = a.filename.toUtf8(),
-                     thumb = a.thumbChecksum.toUtf8(), edited = a.editedChecksum.toUtf8(),
-                     original = a.originalChecksum.toUtf8();
+                     thumb = a.thumbChecksum.toUtf8(), edited = a.editedChecksum.toUtf8();
     const auto view = [](const QByteArray &utf8) { return std::string_view(utf8.constData(), size_t(utf8.size())); };
-    GridAssetRow r{{}, view(sourceId), view(assetId), view(filename), view(thumb), view(edited), view(original)};
+    GridAssetRow r{{}, view(sourceId), view(assetId), view(filename), view(thumb), view(edited)};
     r.asset.captureEpochMs = a.captureEpochMs;
     r.asset.setAddedEpochMs(a.addedEpochMs);
     r.asset.localDay = a.localDay;
@@ -245,26 +268,48 @@ bool CatalogSnapshot::daysMonotonic() const {
     return true;
 }
 
-QSet<int> changedDays(const CatalogSnapshot &oldSnap, const CatalogSnapshot &newSnap) {
+QSet<int> changedDays(const CatalogSnapshot &oldSnap, const CatalogSnapshot &newSnap,
+                      bool *membershipChanged) {
     QSet<int> touched;
+    bool membership = oldSnap.size() != newSnap.size();
     const auto &od = oldSnap.days;
     const auto &nd = newSnap.days;
     int i = 0, j = 0;
     while (i < od.size() || j < nd.size()) {
         if (j >= nd.size() || (i < od.size() && od[i].localDay > nd[j].localDay)) {
             touched.insert(od[i++].localDay);
+            membership = true;
         } else if (i >= od.size() || nd[j].localDay > od[i].localDay) {
             touched.insert(nd[j++].localDay);
+            membership = true;
         } else {
             const DayGroup &a = od[i++];
             const DayGroup &b = nd[j++];
             bool same = a.count == b.count;
-            for (int k = 0; same && k < a.count; ++k)
-                same = oldSnap.photo(a.first + k) == newSnap.photo(b.first + k);
+            if (!same)
+                membership = true;
+            for (int k = 0; same && k < a.count; ++k) {
+                if (oldSnap.photo(a.first + k) != newSnap.photo(b.first + k)) {
+                    same = false;
+                    if (!membership) {
+                        for (int m = k; m < a.count; ++m) {
+                            const GridPhoto om = oldSnap.photo(a.first + m);
+                            const GridPhoto nm = newSnap.photo(b.first + m);
+                            if (om.field(GridText::AssetId) != nm.field(GridText::AssetId)
+                                || om.sourceId() != nm.sourceId()) {
+                                membership = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             if (!same)
                 touched.insert(a.localDay);
         }
     }
+    if (membershipChanged)
+        *membershipChanged = membership;
     return touched;
 }
 
@@ -315,6 +360,8 @@ SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet
     });
     SnapshotPtr next = makeSnapshot();
     next->text = base.text;
+    next->editedHash = base.editedHash;
+    next->editedHashValid = base.editedHashValid;
     next->items.reserve(base.items.size() + inserted.items.size());
     int i = 0, j = 0;
     while (i < base.size() || j < inserted.size()) {
@@ -326,6 +373,7 @@ SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet
             next->add(inserted.photo(j++).row());
         }
     }
+    next->editedHash ^= inserted.editedHash;
     next->text.squeeze();
     next->loaded = next->size();
     next->maxRowid = base.maxRowid;
@@ -357,6 +405,13 @@ SnapshotPtr sliceDays(const CatalogSnapshot &source, int firstDay, int lastDay) 
     for (auto it = begin; it != end; ++it)
         out->days.push_back({it->localDay, it->first - firstAsset, it->count});
     out->loaded = out->size();
+    if (out->size() == source.size()) {
+        out->editedHash = source.editedHash;
+        out->editedHashValid = source.editedHashValid;
+    } else {
+        out->editedHash = 0;
+        out->editedHashValid = false;
+    }
     return out;
 }
 

@@ -413,6 +413,8 @@ void PhotoRowModel::fillLoaded(int from, const GridPhotos &chunk) {
     const int end = from + chunk.size();
     std::copy(chunk.items.cbegin(), chunk.items.cend(), m_snap->items.begin() + from);
     m_snap->text = chunk.text;
+    m_snap->editedHash ^= chunk.editedHash;
+    m_snap->editedHashValid = m_snap->editedHashValid && chunk.editedHashValid;
     m_snap->loaded = qMax(m_snap->loaded, end);
     const int firstRow = qMax(0, rowForAssetIndex(from) - 1);
     const int lastRow = rowForAssetIndex(end - 1);
@@ -498,28 +500,32 @@ AssetLocator PhotoRowModel::locatorAt(int flatIndex) const {
 }
 
 int PhotoRowModel::findAsset(const AssetLocator &locator, bool moved) const {
+    return m_snap ? findAssetInSnapshot(*m_snap, locator, moved) : -1;
+}
+
+int PhotoRowModel::findAssetInSnapshot(const CatalogSnapshot &snap, const AssetLocator &locator, bool moved) {
     QByteArray src, id;
-    if (!m_snap || !locator.isValid() || !splitKey(locator.key, &src, &id))
+    if (!locator.isValid() || !splitKey(locator.key, &src, &id))
         return -1;
-    const auto &items = m_snap->items;
+    const auto &items = snap.items;
     const auto begin = items.cbegin();
-    const auto end = items.cbegin() + m_snap->loaded;
+    const auto end = items.cbegin() + snap.loaded;
     // Grid order is (localDay DESC, captureEpochMs DESC, ...): find the first photo at the
     // locator's position, then check the few that share it. A search's order has no such place.
-    auto it = m_snap->ranked ? end : std::lower_bound(begin, end, locator, [](const GridAsset &a, const AssetLocator &l) {
+    auto it = snap.ranked ? end : std::lower_bound(begin, end, locator, [](const GridAsset &a, const AssetLocator &l) {
         if (a.localDay != l.localDay)
             return a.localDay > l.localDay;
         return a.captureEpochMs > l.captureEpochMs;
     });
     for (; it != end && it->localDay == locator.localDay && it->captureEpochMs == locator.captureEpochMs; ++it) {
-        if (GridPhoto(*it, m_snap->text).hasKey(view(src), view(id)))
+        if (GridPhoto(*it, snap.text).hasKey(view(src), view(id)))
             return int(it - begin);
     }
-    if (!moved && !m_snap->ranked)
+    if (!moved && !snap.ranked)
         return -1;
     // The photo's date changed (or it is gone): look everywhere.
     for (auto scan = begin; scan != end; ++scan) {
-        if (GridPhoto(*scan, m_snap->text).hasKey(view(src), view(id)))
+        if (GridPhoto(*scan, snap.text).hasKey(view(src), view(id)))
             return int(scan - begin);
     }
     return -1;

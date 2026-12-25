@@ -1,5 +1,6 @@
 // Core tests: media. Run with `chitra_tests MediaTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "infopanel.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
 #include "previewpreparation.h"
@@ -353,13 +354,13 @@ private slots:
 
             // From the viewer: it stays open after, and the video's clip comes back.
             backend.openViewer(3);
-            QVERIFY(!backend.viewerMediaUrl().isEmpty());
+            QTRY_VERIFY(!backend.viewerMediaUrl().isEmpty());
             backend.startSlideshow();
             QVERIFY(backend.viewerMediaUrl().isEmpty());
             QTRY_VERIFY(backend.idleInhibited());
             backend.stopSlideshow();
             QVERIFY(backend.viewerOpen());
-            QVERIFY(!backend.viewerMediaUrl().isEmpty());
+            QTRY_VERIFY(!backend.viewerMediaUrl().isEmpty());
             QTRY_COMPARE(portal.closed().size(), 2);
 
             // Whatever closes the viewer ends the slideshow in it.
@@ -642,7 +643,7 @@ private slots:
         // The viewer asks for the video's clip; a slideshow starts before it lands.
         backend.openViewer(0);
         QCOMPARE(backend.viewerAsset().value("compositeKey").toString(), QString("icloud|vid"));
-        QVERIFY(backend.viewerMediaLoading());
+        QTRY_VERIFY(backend.viewerMediaLoading());
         backend.startSlideshow();
         QVERIFY(backend.slideshowRunning());
         QVERIFY(!backend.viewerMediaLoading());
@@ -2268,7 +2269,7 @@ private slots:
 
         backend.closeViewer();
         backend.openViewer(0);
-        QVERIFY(backend.viewerMediaUrl().startsWith("file:"));
+        QTRY_VERIFY(backend.viewerMediaUrl().startsWith("file:"));
         QVERIFY(backend.viewerMediaUrl().endsWith("videos/test.mp4"));
         // Commands reach the sidecar in order: its reply to this one reports how many
         // open_video commands preceded it (101 = just the first open).
@@ -2688,12 +2689,12 @@ private slots:
 
         // 3. Step to a downloaded video (index 2): plays its cached file immediately.
         backend.stepViewer(1);
-        QCOMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(cachedVidPath).toString());
+        QTRY_COMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(cachedVidPath).toString());
         QVERIFY(backend.viewerMediaError().isEmpty());
 
         // 4. Step to a downloaded Live Photo (index 3): finds its cached clip and plays on toggle.
         backend.stepViewer(1);
-        QCOMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(cachedLiveMov).toString());
+        QTRY_COMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(cachedLiveMov).toString());
         QVERIFY(!backend.viewerLivePlaying());
         backend.toggleLivePhotoPlayback();
         QVERIFY(backend.viewerLivePlaying());
@@ -2874,7 +2875,7 @@ private slots:
 
         backend.copyAssetToClipboard(0);
         backend.openViewer(1);
-        QCOMPARE(readFile(QUrl(backend.viewerMediaUrl()).toLocalFile()), QByteArray("clip"));
+        QTRY_COMPARE(readFile(QUrl(backend.viewerMediaUrl()).toLocalFile()), QByteArray("clip"));
         QTRY_COMPARE(backend.noticeMessage(), QString("Copied photo to clipboard")); // the right file, decoded
         const std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
         const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
@@ -3906,6 +3907,91 @@ private slots:
         QTRY_VERIFY(offline.viewerOriginalFailed());
         QVERIFY(!offline.viewerOriginalLoading());
         QCOMPARE(offline.errorMessage(), QString());
+    }
+
+    // #537: viewer read-ahead and InfoPanel EXIF fallback read editedChecksum/originalChecksum
+    // from SQLite on their workers even though GridPhoto::toLightAsset() omits them.
+    void workerChecksumLookupsCoverReadAheadAndInfoExif() {
+        using chitra::CacheTier;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir().mkpath(dir.filePath("data")) && QDir().mkpath(dir.filePath("cache")));
+        const QByteArray plainThumb = tinyJpeg(); // no EXIF
+        const QByteArray exifDisplay = jpegWithApp1(tinyJpeg(), iphoneExifTiff(true));
+        const QString dbPath = dir.filePath("data/catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            chitra::LightAsset first = lightAsset("first", 20261209, 1765000003000LL);
+            first.sourceId = "icloud";
+            first.filename = "IMG_1.JPG";
+            chitra::LightAsset edited = lightAsset("edited", 20261209, 1765000002000LL);
+            edited.sourceId = "icloud";
+            edited.filename = "IMG_2.JPG";
+            edited.flags = chitra::FlagEdited;
+            edited.thumbChecksum = "th_edited";
+            edited.originalChecksum = "orig_edited";
+            // Unedited photo with a medium/display checksum (records.py populates edited_checksum
+            // even when has_adjustments = 0): read-ahead must decode it without re-fetching.
+            chitra::LightAsset uneditedWithCs = lightAsset("unedited_cs", 20261209, 1765000001000LL);
+            uneditedWithCs.sourceId = "icloud";
+            uneditedWithCs.filename = "IMG_3.JPG";
+            uneditedWithCs.originalChecksum = "orig_unedited";
+            chitra::LightAsset fb = lightAsset("fallback", 20261208, 1764900000000LL);
+            fb.sourceId = "icloud";
+            fb.filename = "IMG_FB.JPG";
+            fb.originalChecksum = "missing_orig_cs";
+            QVERIFY(fixtures::seedAssets(db, "icloud", {first, edited, uneditedWithCs, fb}));
+            QVERIFY(execSql(dbPath, "UPDATE assets SET has_adjustments = 1, edited_checksum = 'edit_cs' WHERE asset_id = 'edited';"));
+            QVERIFY(execSql(dbPath, "UPDATE assets SET has_adjustments = 0, edited_checksum = 'unedited_disp_cs' WHERE asset_id = 'unedited_cs';"));
+            QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'missing_disp_cs' WHERE asset_id = 'fallback';"));
+            chitra::CacheManager cache(&db, dir.filePath("cache"));
+            QVERIFY(!cache.storeBytes("icloud|first", CacheTier::Display, "jpg", plainThumb).isEmpty());
+            QVERIFY(!cache.storeBytes("th_edited", CacheTier::Thumb, "jpg", plainThumb).isEmpty());
+            QVERIFY(!cache.storeBytes("edit_cs", CacheTier::Display, "jpg", exifDisplay).isEmpty());
+            QVERIFY(!cache.storeBytes("unedited_disp_cs", CacheTier::Display, "jpg", plainThumb).isEmpty());
+
+            // Also verify lookupViewerPaths falls back to composite-key rows when a checksum-keyed
+            // file is missing on disk.
+            const QString missingDisp = cache.storeBytes("missing_disp_cs", CacheTier::Display, "jpg", plainThumb);
+            const QString fallbackDisp = cache.storeBytes("icloud|fallback", CacheTier::Display, "jpg", plainThumb);
+            const QString missingOrig = cache.storeBytes("missing_orig_cs", CacheTier::Original, "jpg", plainThumb);
+            const QString fallbackOrig = cache.storeBytes("icloud|fallback", CacheTier::Original, "jpg", plainThumb);
+            QVERIFY(!missingDisp.isEmpty() && !fallbackDisp.isEmpty() && !missingOrig.isEmpty() && !fallbackOrig.isEmpty());
+            QVERIFY(QFile::remove(missingDisp));
+            QVERIFY(QFile::remove(missingOrig));
+            const auto fbPaths = cache.lookupViewerPaths("icloud", "fallback");
+            QCOMPARE(fbPaths.displayPath, fallbackDisp);
+            QCOMPARE(fbPaths.displayKey, QString("icloud|fallback"));
+            QCOMPARE(fbPaths.originalPath, fallbackOrig);
+            QCOMPARE(fbPaths.originalKey, QString("icloud|fallback"));
+            QVERIFY(execSql(dbPath, "DELETE FROM assets WHERE asset_id = 'fallback';"));
+        }
+
+        FakeFilePicker picker;
+        chitra::Backend backend(backendOptions(dir), &picker);
+        QTRY_COMPARE(backend.totalCount(), 3);
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+
+        // Open photo 0 and let viewer read-ahead decode neighbour 1 (cached only under edit_cs).
+        backend.openViewer(0);
+        const QString firstUrl = backend.viewerAsset().value("displayUrl").toString();
+        const QString firstId = QUrl(firstUrl).toString(QUrl::RemoveScheme | QUrl::RemoveAuthority).mid(1);
+        const auto firstResp = requestImage(provider.get(), firstId, QSize(16, 12));
+        QVERIFY(firstResp && firstResp->errorString().isEmpty());
+        QTRY_VERIFY(!backend.viewerReadAheadPending());
+        const qint64 bytesAfterFirstReadAhead = provider->displayCacheBytes();
+        QVERIFY(bytesAfterFirstReadAhead > firstResp->textureFactory()->image().sizeInBytes());
+
+        // Step onto photo 1: InfoPanel falls back from the EXIF-less thumb to edit_cs display JPEG,
+        // and read-ahead decodes unedited photo 2 from its checksum-keyed Display JPEG.
+        backend.stepViewer(1);
+        QTRY_COMPARE(backend.info()->details().value("camera").toString(), QString("Apple iPhone 16 Pro"));
+        QTRY_VERIFY(!backend.viewerReadAheadPending());
+        QVERIFY(provider->displayCacheBytes() > bytesAfterFirstReadAhead);
+        backend.closeViewer();
     }
 };
 

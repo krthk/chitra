@@ -66,14 +66,14 @@ struct GridAsset {
 static_assert(std::is_trivially_copyable_v<GridAsset> && sizeof(GridAsset) == 32);
 
 // A photo on its way into GridPhotos: its numbers, and its text wherever the reader has it.
+// editedChecksum is hashed into GridPhotos::editedHash for change detection, never kept in RAM.
 struct GridAssetRow {
     GridAsset asset;
     std::string_view sourceId;
     std::string_view assetId;
     std::string_view filename;
     std::string_view thumbChecksum;
-    std::string_view editedChecksum;
-    std::string_view originalChecksum;
+    std::string_view editedChecksum = {};
 };
 
 // The text of many photos, in blocks (arenas) that hold each photo's fields one after the other,
@@ -81,7 +81,7 @@ struct GridAssetRow {
 // was: at most its last, partly filled arena is copied.
 class GridText {
 public:
-    enum Field { AssetId, Filename, ThumbChecksum, EditedChecksum, OriginalChecksum, FieldCount };
+    enum Field { AssetId, Filename, ThumbChecksum, FieldCount };
 
     // A photo's text goes to the last arena until that one is this big.
     static constexpr qsizetype kArenaBytes = 4 * 1024 * 1024;
@@ -141,11 +141,16 @@ bool gridOrderBefore(const GridPhoto &a, const GridPhoto &b);
 struct GridPhotos {
     QVector<GridAsset> items;
     GridText text;
+    // Order-independent hash of non-empty edited_checksums so verify detects edit-only updates
+    // without keeping checksum strings in RAM (#537).
+    quint64 editedHash = 0;
+    bool editedHashValid = true; // false for RAM-only day slices that never read edited_checksum
 
     int size() const { return int(items.size()); }
     bool isEmpty() const { return items.isEmpty(); }
     GridPhoto photo(int i) const { return GridPhoto(items.at(i), text); }
-    void add(const GridAssetRow &row) { items.push_back(text.add(row)); }
+    void noteEditedChecksum(const GridAssetRow &row);
+    void add(const GridAssetRow &row);
     void add(const LightAsset &a); // without the flags only the grid keeps
 };
 
@@ -296,7 +301,9 @@ struct DayRun {
 };
 
 // Days (by localDay) whose photos differ between the snapshots, or that exist in only one.
-QSet<int> changedDays(const CatalogSnapshot &oldSnap, const CatalogSnapshot &newSnap);
+// If membershipChanged is given, sets whether any photo was added, removed, or moved days/slots.
+QSet<int> changedDays(const CatalogSnapshot &oldSnap, const CatalogSnapshot &newSnap,
+                      bool *membershipChanged = nullptr);
 // Groups the touched days into runs. Both snapshots' days must be monotonic.
 QVector<DayRun> dayRuns(const QVector<DayGroup> &oldDays, const QVector<DayGroup> &newDays, const QSet<int> &touched);
 // base plus newly inserted photos (any order), as a new snapshot that shares base's text. Days

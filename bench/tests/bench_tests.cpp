@@ -197,10 +197,11 @@ private slots:
 
         // The newest assets, which the bench steps through in the viewer, have a cached display image.
         for (int i = 0; i < 40; ++i) {
-            const chitra::LightAsset &a = assets.at(i);
-            const QString key = a.editedChecksum.isEmpty() ? a.compositeKey() : a.editedChecksum;
+            const auto stored = backend.database()->getAsset(assets.at(i).sourceId, assets.at(i).assetId);
+            QVERIFY2(stored.has_value(), qPrintable(assets.at(i).compositeKey()));
+            const QString key = stored->editedChecksum.isEmpty() ? stored->compositeKey() : stored->editedChecksum;
             QVERIFY2(!backend.cacheManager()->lookupPath(key, chitra::CacheTier::Display, false).isEmpty(),
-                     qPrintable(a.compositeKey()));
+                     qPrintable(stored->compositeKey()));
         }
 
         // The sidebar lists the folder, its albums and the shared albums; the shared

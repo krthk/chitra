@@ -129,18 +129,59 @@ QString CacheManager::lookupPath(const QString &cacheKey, CacheTier tier, bool t
     if (!m_db)
         return {};
     const QString abs = findUnder(reader ? *reader : *m_db, canonicalRoot(), cacheKey, tier);
-    if (abs.isEmpty() || !touchLru || tier == CacheTier::Thumb || tier == CacheTier::Preview
-        || tier == CacheTier::PreviewSource)
-        return abs;
+    if (touchLru)
+        noteUse(abs, cacheKey, tier);
+    return abs;
+}
+
+void CacheManager::noteUse(const QString &absPath, const QString &cacheKey, CacheTier tier) const {
+    if (absPath.isEmpty() || cacheKey.isEmpty() || tier == CacheTier::Thumb
+        || tier == CacheTier::Preview || tier == CacheTier::PreviewSource)
+        return;
     {
         QMutexLocker lock(&m_usesMutex);
-        m_uses.insert(QDir(canonicalRoot()).relativeFilePath(abs), {cacheKey, tier, QDateTime::currentMSecsSinceEpoch()});
+        m_uses.insert(QDir(canonicalRoot()).relativeFilePath(absPath),
+                      {cacheKey, tier, QDateTime::currentMSecsSinceEpoch()});
         if (std::exchange(m_usesWriteQueued, true))
-            return abs;
+            return;
     }
     if (m_scheduleUseWrite)
         m_scheduleUseWrite();
-    return abs;
+}
+
+CacheManager::ViewerPaths CacheManager::lookupViewerPaths(const QString &sourceId, const QString &assetId,
+                                                          const CatalogDb *reader) const {
+    ViewerPaths out;
+    if (!m_db)
+        return out;
+    const QString root = canonicalRoot();
+    const QString compositeKey = sourceId + QLatin1Char('|') + assetId;
+    const CatalogDb::ViewerCacheRelPaths rel = (reader ? *reader : *m_db).lookupViewerCacheRelPaths(sourceId, assetId);
+    const auto resolve = [&](const QString &relPath) {
+        const QString abs = resolveContainedPath(root, relPath);
+        return !abs.isEmpty() && QFileInfo::exists(abs) ? abs : QString();
+    };
+    const auto pick = [&](const QString &primaryRel, const QString &primaryKey,
+                          const QString &fallbackRel, QString *matchedKey) -> QString {
+        if (!primaryRel.isEmpty()) {
+            if (const QString abs = resolve(primaryRel); !abs.isEmpty()) {
+                *matchedKey = primaryKey;
+                return abs;
+            }
+        }
+        if (!fallbackRel.isEmpty()) {
+            if (const QString abs = resolve(fallbackRel); !abs.isEmpty()) {
+                *matchedKey = compositeKey;
+                return abs;
+            }
+        }
+        return {};
+    };
+    out.displayPath = pick(rel.displayChecksumRelPath, rel.displayChecksumKey,
+                           rel.displayCompositeRelPath, &out.displayKey);
+    out.originalPath = pick(rel.originalChecksumRelPath, rel.originalChecksumKey,
+                            rel.originalCompositeRelPath, &out.originalKey);
+    return out;
 }
 
 void CacheManager::writeUses(int waitMs) {

@@ -218,6 +218,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
             }
             if (!firstSent) {
                 snap->items[idx++] = snap->text.add(row);
+                snap->noteEditedChecksum(row);
                 if (idx >= kFirstPartRows)
                     sendFirst();
             } else {
@@ -262,6 +263,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         const qint64 maxRowid = m_db->maxAssetRowid();
         SnapshotPtr next;
         QSet<int> touched;
+        bool membershipChanged = false;
         // Photos enter and leave an album or Recently Deleted without a new rowid, and those a
         // search found are a fixed list.
         if (filter.isAlbum() || filter.deletedOnly || filter.hits)
@@ -274,6 +276,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
                 inserted.add(row);
                 return !cancelled(generation);
             });
+            membershipChanged = !inserted.isEmpty();
             next = inserted.isEmpty() ? makeSnapshot(*base)
                                       : mergeInserted(*base, std::move(inserted), &touched);
             // Updates, tombstones and hard deletes don't show up as new rowids; a count that
@@ -294,7 +297,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
             });
             next->text.squeeze();
             next->rebuildDays();
-            touched = changedDays(*base, *next);
+            touched = changedDays(*base, *next, &membershipChanged);
         }
         if (cancelled(generation) || !next) {
             m_db->endRead();
@@ -312,6 +315,8 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         m.generation = generation;
         m.counts = counts;
         m.changed = !touched.isEmpty();
+        m.editedChanged = verify && !membershipChanged && base->editedHashValid
+            && base->editedHash != next->editedHash;
         if (m.changed) {
             if (base->daysMonotonic() && next->daysMonotonic())
                 m.runs = dayRuns(base->days, next->days, touched);

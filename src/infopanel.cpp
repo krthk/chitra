@@ -229,8 +229,11 @@ void InfoPanel::mergeFetched(QVariantMap &d, const Fetched &f) {
 
 InfoPanel::Fetched InfoPanel::fetch(const LightAsset &a) const {
     Fetched f;
+    QString editedChecksum = a.editedChecksum;
     if (m_db) {
         const CatalogDb::AssetExtras x = m_db->loadAssetExtras(a.sourceId, a.assetId);
+        if (x.found)
+            editedChecksum = x.editedChecksum;
         f.albums = x.albumTitles;
         if (x.latitude && x.longitude && !(*x.latitude == 0 && *x.longitude == 0)) {
             f.hasLocation = true;
@@ -247,7 +250,7 @@ InfoPanel::Fetched InfoPanel::fetch(const LightAsset &a) const {
         f.hadThumbnail = !path.isEmpty();
         ExifInfo e = ExifReader::readFile(path);
         if (!e.hasCamera()) {
-            const QString displayKey = a.editedChecksum.isEmpty() ? a.compositeKey() : a.editedChecksum;
+            const QString displayKey = editedChecksum.isEmpty() ? a.compositeKey() : editedChecksum;
             e = ExifReader::readFile(m_cache->lookupPath(displayKey, CacheTier::Display, false));
         }
         f.exif = exifMap(e);

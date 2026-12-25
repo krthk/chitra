@@ -44,6 +44,19 @@ public:
     // `reader`: another connection to the same catalog to look in, not the shared one.
     QString lookupPath(const QString &cacheKey, CacheTier tier, bool touchLru = true,
                        const CatalogDb *reader = nullptr) const;
+    struct ViewerPaths {
+        QString displayPath;
+        QString displayKey;
+        QString originalPath;
+        QString originalKey;
+    };
+    // Resolves the viewer's cached display and (for unedited photos) original files in one
+    // SQLite statement without touching LRU, falling back to the composite key if the primary
+    // file is missing or rejected.
+    ViewerPaths lookupViewerPaths(const QString &sourceId, const QString &assetId,
+                                  const CatalogDb *reader = nullptr) const;
+    // Notes a larger cached file as just used for LRU (same bookkeeping as lookupPath(..., true)).
+    void noteUse(const QString &absPath, const QString &cacheKey, CacheTier tier) const;
     // Called, on the thread that noted a use, when writeUses() should run on a pool thread. Set
     // before other threads look files up; without it uses are recorded by the next eviction.
     void setUseWriteScheduler(std::function<void()> schedule) { m_scheduleUseWrite = std::move(schedule); }

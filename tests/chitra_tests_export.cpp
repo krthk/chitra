@@ -85,7 +85,7 @@ private slots:
         QTRY_COMPARE(backend.rowModel()->loadedCount(), 60);
         backend.selectAll();
         backend.beginDragOut(10);
-        QCOMPARE(backend.dragOutCount(), 0);
+        QTRY_COMPARE(backend.dragOutCount(), 0);
         QVERIFY(backend.noticeMessage().contains("Too many of these photos still need downloading"));
         // Fifty is still allowed.
         backend.clearNotice();
@@ -93,6 +93,7 @@ private slots:
             backend.toggleSelected(i);
         QCOMPARE(backend.selectedCount(), 50);
         backend.beginDragOut(10);
+        QTRY_VERIFY(!backend.errorMessage().isEmpty()); // offline, not refused as too many
         QVERIFY(!backend.noticeMessage().contains("Too many"));
     }
 
@@ -935,6 +936,7 @@ private slots:
         backend.clearNotice();
         backend.beginDragOut(3);
         QVERIFY(backend.dragOutPreparing());
+        QTRY_VERIFY(QGuiApplication::overrideCursor() != nullptr); // off-thread lookup finished and download queued
         backend.endDragGesture();
         QVERIFY(!backend.dragOutPreparing());
         QVERIFY(backend.noticeMessage().contains("Still downloading"));
@@ -978,7 +980,8 @@ private slots:
 
         // A failure, then successes.
         QString out = h.exportTo("one", {0, 1, 2});
-        QCOMPARE(backend.noticeMessage(), QString("Downloading 2 originals for export…"));
+        QTRY_COMPARE(backend.noticeMessage(), QString("Downloading 2 originals for export…"));
+        QVERIFY(h.waitForFetch("original a") && h.waitForFetch("original b"));
         QTRY_COMPARE(filesIn(out), QStringList{"cached.HEIC=original-cached"});
         QVERIFY(h.sidecar("fail a"));
         QTRY_VERIFY(backend.debugLogs().join('\n').contains("icloud|a original"));
@@ -989,6 +992,7 @@ private slots:
 
         // A success, then a failure. "a" can be tried again.
         out = h.exportTo("two", {3, 1});
+        QVERIFY(h.waitForFetch("original c") && h.waitForFetch("original a", 2));
         QVERIFY(h.sidecar("ready c"));
         QTRY_COMPARE(filesIn(out), QStringList{"c.HEIC=original-c"});
         QVERIFY(backend.errorMessage().isEmpty());
@@ -997,27 +1001,32 @@ private slots:
 
         // Every photo fails.
         h.exportTo("three", {1, 4});
+        QVERIFY(h.waitForFetch("original a", 3) && h.waitForFetch("original d"));
         QVERIFY(h.sidecar("fail a"));
         QVERIFY(h.sidecar("fail d"));
         QTRY_COMPARE(backend.errorMessage(), QString("Exported 0 of 2 photos. CDN said no"));
 
         // Every photo works.
         h.exportTo("four", {0, 4});
+        QVERIFY(h.waitForFetch("original d", 2));
         QVERIFY(h.sidecar("ready d"));
         QTRY_COMPARE(backend.noticeMessage(), QString("Exported 2 photos"));
         QCOMPARE(backend.errorMessage(), QString());
 
         // One photo, by name.
         h.exportTo("five", {5});
+        QVERIFY(h.waitForFetch("original e"));
         QVERIFY(h.sidecar("fail e"));
         QTRY_COMPARE(backend.errorMessage(), QString("Could not export single.heic. CDN said no"));
         out = h.exportTo("five", {5});
+        QVERIFY(h.waitForFetch("original e", 2));
         QVERIFY(h.sidecar("ready e"));
         QTRY_COMPARE(backend.noticeMessage(), QString("Exported single.heic"));
         QCOMPARE(filesIn(out), QStringList{"single.heic=original-e"});
 
         // The folder goes away before the download lands.
         out = h.exportTo("six", {0, 6});
+        QVERIFY(h.waitForFetch("original f"));
         QTRY_COMPARE(filesIn(out), QStringList{"cached.HEIC=original-cached"});
         QVERIFY(QDir(out).removeRecursively());
         QVERIFY(h.sidecar("ready f"));
@@ -1032,6 +1041,7 @@ private slots:
         // The same photo in two exports: one download serves both.
         const QString one = h.exportTo("one", {1, 2});
         const QString two = h.exportTo("two", {1, 3});
+        QVERIFY(h.waitForFetch("original a", 2) && h.waitForFetch("original b") && h.waitForFetch("original c"));
         QVERIFY(h.sidecar("ready a"));
         QTRY_COMPARE(filesIn(one), QStringList{"a.HEIC=original-a"});
         QTRY_COMPARE(filesIn(two), QStringList{"a.HEIC=original-a"});
@@ -1051,6 +1061,7 @@ private slots:
         // Into one folder, a name still being downloaded is taken.
         const QString shared = h.exportTo("shared", {4, 5});
         h.exportTo("shared", {4, 6});
+        QVERIFY(h.waitForFetch("original d", 2));
         QVERIFY(h.sidecar("ready d"));
         QTRY_COMPARE(filesIn(shared), QStringList({"d.HEIC=original-d", "d_1.HEIC=original-d"}));
     }
@@ -1188,10 +1199,12 @@ private slots:
 
         // Not downloaded yet: fetched first. A failed download says so; trying again works.
         backend.openWith(1);
-        QCOMPARE(backend.noticeMessage(), QString("Downloading original to open it…"));
+        QTRY_COMPARE(backend.noticeMessage(), QString("Downloading original to open it…"));
+        QVERIFY(h.waitForFetch("original a"));
         QVERIFY(h.sidecar("fail a"));
         QTRY_COMPARE(backend.errorMessage(), QString("Could not open a.HEIC. CDN said no"));
         backend.openWith(1);
+        QVERIFY(h.waitForFetch("original a", 2));
         QVERIFY(h.sidecar("ready a"));
         QTRY_COMPARE(portal.opened().size(), 5);
         QCOMPARE(portal.opened().last().bytes, QByteArray("original-a"));
@@ -1201,6 +1214,7 @@ private slots:
         portal.holdOpen = true;
         backend.openWith(2);
         backend.openWith(3);
+        QVERIFY(h.waitForFetch("original c"));
         QVERIFY(h.sidecar("ready b"));
         QVERIFY(h.sidecar("ready c"));
         QTRY_COMPARE(portal.opened().size(), 6);
@@ -1240,23 +1254,26 @@ private slots:
         chitra::Backend &backend = *h.backend;
 
         backend.openWith(1);
+        QVERIFY(h.waitForFetch("original a"));
         QVERIFY(h.sidecar("auth session_expired"));
         QTRY_COMPARE(backend.errorMessage(), gone);
         backend.clearNotice();
         backend.openWith(1);
-        QCOMPARE(backend.errorMessage(), gone);
+        QTRY_COMPARE(backend.errorMessage(), gone);
         QVERIFY(h.sidecar("auth authenticated"));
         QVERIFY(h.waitForAuth("authenticated"));
         backend.openWith(1);
+        QVERIFY(h.waitForFetch("original a", 2));
         QVERIFY(h.sidecar("ready a"));
         QTRY_COMPARE(opened.size(), 1);
         QCOMPARE(readFile(opened.at(0).toLocalFile()), QByteArray("original-a"));
 
         // The sidecar crashes while it downloads: nothing opens when it is back.
         backend.openWith(2);
+        QVERIFY(h.waitForFetch("original b"));
         QVERIFY(h.sidecar("crash now"));
         QVERIFY(h.waitForAuth("offline"));
-        QVERIFY(!backend.errorMessage().isEmpty());
+        QTRY_VERIFY(!backend.errorMessage().isEmpty());
         QCOMPARE(opened.size(), 1);
     }
 
@@ -1311,26 +1328,33 @@ private slots:
         chitra::Backend &backend = *h.backend;
 
         QString out = h.exportTo("expired", {0, 1});
+        QVERIFY(h.waitForFetch("original a"));
         QTRY_COMPARE(filesIn(out), QStringList{"cached.HEIC=original-cached"});
         QVERIFY(h.sidecar("auth session_expired"));
         QTRY_COMPARE(backend.errorMessage(), "Exported 1 of 2 photos. " + gone);
         QCOMPARE(filesIn(out), QStringList{"cached.HEIC=original-cached"});
 
         // Started while signed out: the sidecar would queue it until the next sign-in.
+        backend.clearNotice();
         h.exportTo("still-expired", {0, 1});
         QTRY_COMPARE(backend.errorMessage(), "Exported 1 of 2 photos. " + gone);
+        backend.clearNotice();
         h.exportTo("still-expired-single", {1});
         QTRY_COMPARE(backend.errorMessage(), "Could not export single.heic. " + gone);
 
         QVERIFY(h.sidecar("auth authenticated"));
         QVERIFY(h.waitForAuth("authenticated"));
+        backend.clearNotice();
         h.exportTo("signed-out", {1, 2});
+        QVERIFY(h.waitForFetch("original a", 2) && h.waitForFetch("original b"));
         backend.signOut();
         QTRY_COMPARE(backend.errorMessage(), "Exported 0 of 2 photos. " + gone);
 
         QVERIFY(h.sidecar("auth authenticated"));
         QVERIFY(h.waitForAuth("authenticated"));
+        backend.clearNotice();
         h.exportTo("crashed", {1, 2});
+        QVERIFY(h.waitForFetch("original a", 3) && h.waitForFetch("original b", 2));
         QVERIFY(h.sidecar("crash now"));
         QVERIFY(h.waitForAuth("offline"));
         QTRY_VERIFY2(backend.errorMessage().contains("iCloud sync stopped unexpectedly"), qPrintable(backend.errorMessage()));
@@ -1373,6 +1397,234 @@ private slots:
         QVERIFY(cut.toUtf8().size() <= 240 && cut.toUtf8().size() > 230);
         QCOMPARE(cut, QString::fromUtf8("🏔").repeated((cut.size() - 5) / 2) + ".HEIC");
         QVERIFY(chitra::sanitizeExportFilename("a." + QString(400, 'x'), "asset-1").size() <= 240);
+    }
+
+    // #528 / #537: a large cached selection's file and checksum lookups run off the GUI thread,
+    // never querying SQLite on the GUI thread, and releasing early cancels cleanly.
+    void dragLargeCachedSelectionRunsOffTheGuiThread() {
+        constexpr int kCount = 5000;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto opts0 = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts0.dataDir) && QDir().mkpath(opts0.cacheDir));
+        const QString dbPath = QDir(opts0.dataDir).filePath("catalog.db");
+        const QString rel = QStringLiteral("originals/ab/cd/shared.jpg");
+        const QString abs = QDir(opts0.cacheDir).filePath(rel);
+        QVERIFY(QDir().mkpath(QFileInfo(abs).absolutePath()));
+        QVERIFY(writeTestImage(abs, Qt::green, 32, 24));
+        const qint64 bytes = QFileInfo(abs).size();
+        QVERIFY(seedICloudCatalog(dbPath, {}));
+        const QByteArray seq = "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < "
+            + QByteArray::number(kCount) + "), p AS (SELECT i, printf('%05d', i) AS id FROM n) ";
+        QVERIFY(execSql(dbPath, "BEGIN;"
+            + seq + "INSERT INTO masters (source_id, master_id, filename, item_type, width, height, original_checksum, thumb_checksum) "
+            "SELECT 'icloud', 'm' || id, 'IMG_' || id || '.JPG', 'image', 32, 24, 'orig_' || id, 'th_' || id FROM p;"
+            + seq + "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, added_epoch_ms) "
+            "SELECT 'icloud', 'a' || id, 'PrimarySync', 'm' || id, 1765000000000 - i, 20261130 - i / 500, 1 FROM p;"
+            + seq + "INSERT INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) "
+            "SELECT 'orig_' || id, 'original', '" + rel.toUtf8() + "', " + QByteArray::number(bytes) + ", 1 FROM p;"
+            "COMMIT;"));
+
+        QThreadPool *pool = nullptr;
+        auto opts = opts0;
+        opts.onIoPool = [&](QThreadPool *p) { pool = p; };
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), kCount);
+        QVERIFY(pool->waitForDone(10000));
+
+        QList<QList<QUrl>> launched;
+        backend.setDragLauncher([&](const QList<QUrl> &urls, const QImage &) { launched.push_back(urls); });
+
+        struct Trace {
+            QThread *gui = QThread::currentThread();
+            std::atomic<int> guiSql{0};
+        } trace;
+        sqlite3 *shared = backend.database()->handle();
+        sqlite3_trace_v2(shared, SQLITE_TRACE_STMT, [](unsigned, void *ctx, void *, void *) {
+            auto *t = static_cast<Trace *>(ctx);
+            if (QThread::currentThread() == t->gui)
+                ++t->guiSql;
+            return 0;
+        }, &trace);
+        const auto untrace = qScopeGuard([shared] { sqlite3_trace_v2(shared, 0, nullptr, nullptr); });
+
+        backend.selectAll();
+        QCOMPARE(backend.selectedCount(), kCount);
+
+        backend.beginDragOut(0);
+        QCOMPARE(trace.guiSql.load(), 0);
+        QVERIFY(backend.dragOutPreparing());
+        QCOMPARE(backend.dragOutCount(), kCount);
+        // Releasing early cancels the lookup/staging cleanly without launching a drag.
+        backend.endDragGesture();
+        QVERIFY(!backend.dragOutPreparing());
+        QVERIFY(pool->waitForDone(15000));
+        QCoreApplication::processEvents();
+        QCOMPARE(launched.size(), 0);
+
+        // Full drag of a large cached selection completes off-thread and hands over all files.
+        backend.beginDragOut(0);
+        QCOMPARE(trace.guiSql.load(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(launched.size(), 1, 20000);
+        QCOMPARE(launched.at(0).size(), kCount);
+        QCOMPARE(QFileInfo(launched.at(0).first().toLocalFile()).fileName(), QString("IMG_00000.JPG"));
+        QCOMPARE(QFileInfo(launched.at(0).last().toLocalFile()).fileName(), QString("IMG_04999.JPG"));
+
+        // #528: copying the same 5,000-photo cached selection also runs off the GUI thread,
+        // with zero GUI-thread SQL, and puts all staged files on the clipboard.
+        QGuiApplication::clipboard()->clear();
+        backend.clearNotice();
+        backend.copyAssetToClipboard();
+        QCOMPARE(trace.guiSql.load(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(QGuiApplication::clipboard()->mimeData()
+                                     && QGuiApplication::clipboard()->mimeData()->urls().size() == kCount,
+                                 20000);
+        QCOMPARE(backend.noticeMessage(), QString("Copied %1 photos").arg(QLocale().toString(kCount)));
+        const QMimeData *copiedMime = QGuiApplication::clipboard()->mimeData();
+        QCOMPARE(QFileInfo(copiedMime->urls().first().toLocalFile()).fileName(), QString("IMG_00000.JPG"));
+        QCOMPARE(QFileInfo(copiedMime->urls().last().toLocalFile()).fileName(), QString("IMG_04999.JPG"));
+    }
+
+    // #537: video open, clipboard copy (photo & video), open-with, export and drag-out resolve
+    // original/edited checksums via CatalogDb::getAsset on m_ioPool with zero GUI-thread SQL,
+    // and a newer clipboard copy supersedes one whose lookup is still queued.
+    void allChecksumDependentActionsResolveOffTheGuiThread() {
+        using chitra::CacheTier;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir().mkpath(dir.filePath("data")) && QDir().mkpath(dir.filePath("cache"))
+                && QDir().mkpath(dir.filePath("out")) && QDir().mkpath(dir.filePath("handout")));
+        const auto jpeg = [](QRgb color) {
+            QImage img(24, 16, QImage::Format_RGB32);
+            img.fill(color);
+            QByteArray bytes;
+            QBuffer buffer(&bytes);
+            buffer.open(QIODevice::WriteOnly);
+            img.save(&buffer, "JPG");
+            return bytes;
+        };
+        const QByteArray editBytes = jpeg(0xffd02040);
+        const QByteArray origPhotoBytes = jpeg(0xff2040d0);
+        const QByteArray origVideoBytes = QByteArray("video-original-bytes");
+        const QString dbPath = dir.filePath("data/catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            const auto make = [](const char *id, const char *name, const char *orig, quint8 flags, qint64 ts) {
+                chitra::LightAsset a = lightAsset(id, 20261209, ts);
+                a.sourceId = "icloud";
+                a.filename = name;
+                a.originalChecksum = orig;
+                a.flags = flags;
+                return a;
+            };
+            // Grid order newest first: 0 edited, 1 orig-photo, 2 orig-video.
+            QVERIFY(fixtures::seedAssets(db, "icloud", {
+                make("edited", "IMG_E.JPG", "orig_e", chitra::FlagEdited, 1765000003000LL),
+                make("orig-photo", "IMG_O.JPG", "orig_p", chitra::FlagNone, 1765000002000LL),
+                make("orig-video", "CLIP.MOV", "orig_v", chitra::FlagVideo, 1765000001000LL),
+            }));
+            QVERIFY(execSql(dbPath, "UPDATE assets SET has_adjustments = 1, edited_checksum = 'edit_cs' WHERE asset_id = 'edited';"));
+            chitra::CacheManager cache(&db, dir.filePath("cache"));
+            QVERIFY(!cache.storeBytes("edit_cs", CacheTier::Display, "jpg", editBytes).isEmpty());
+            QVERIFY(!cache.storeBytes("orig_e", CacheTier::Original, "JPG", origPhotoBytes).isEmpty());
+            QVERIFY(!cache.storeBytes("orig_p", CacheTier::Original, "JPG", origPhotoBytes).isEmpty());
+            QVERIFY(!cache.storeBytes("orig_v", CacheTier::Original, "MOV", origVideoBytes).isEmpty());
+        }
+
+        QThreadPool *pool = nullptr;
+        QList<QUrl> opened;
+        auto opts = backendOptions(dir);
+        opts.onIoPool = [&](QThreadPool *p) { pool = p; };
+        opts.openUrl = [&](const QUrl &u) { opened << u; return true; };
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QTRY_COMPARE(backend.totalCount(), 3);
+        QVERIFY(pool->waitForDone(10000));
+
+        // Grid snapshot holds neither editedChecksum nor originalChecksum in RAM.
+        for (int i = 0; i < 3; ++i) {
+            QCOMPARE(backend.rowModel()->assetDetail(i).editedChecksum, QString());
+            QCOMPARE(backend.rowModel()->assetDetail(i).originalChecksum, QString());
+        }
+
+        struct Trace {
+            QThread *gui = QThread::currentThread();
+            std::atomic<int> guiSql{0};
+        } trace;
+        sqlite3 *shared = backend.database()->handle();
+        sqlite3_trace_v2(shared, SQLITE_TRACE_STMT, [](unsigned, void *ctx, void *, void *) {
+            auto *t = static_cast<Trace *>(ctx);
+            if (QThread::currentThread() == t->gui)
+                ++t->guiSql;
+            return 0;
+        }, &trace);
+        const auto untrace = qScopeGuard([shared] { sqlite3_trace_v2(shared, 0, nullptr, nullptr); });
+
+        // 1. Video open resolves original_checksum off the GUI thread.
+        backend.openViewer(2);
+        QCOMPARE(trace.guiSql.load(), 0);
+        QTRY_VERIFY(backend.viewerMediaUrl().startsWith("file:"));
+        QCOMPARE(readFile(QUrl(backend.viewerMediaUrl()).toLocalFile()), origVideoBytes);
+        backend.closeViewer();
+
+        // 2. Clipboard copy resolves edited_checksum, original_checksum photo, and original_checksum video.
+        QGuiApplication::clipboard()->clear();
+        backend.copyAssetToClipboard(0);
+        QCOMPARE(trace.guiSql.load(), 0);
+        QTRY_COMPARE(backend.noticeMessage(), QString("Copied photo to clipboard"));
+        QVERIFY(QGuiApplication::clipboard()->image().pixelColor(4, 4).red() > 180);
+
+        backend.clearNotice();
+        backend.copyAssetToClipboard(1);
+        QCOMPARE(trace.guiSql.load(), 0);
+        QTRY_COMPARE(backend.noticeMessage(), QString("Copied photo to clipboard"));
+        QVERIFY(QGuiApplication::clipboard()->image().pixelColor(4, 4).blue() > 180);
+
+        backend.clearNotice();
+        backend.copyAssetToClipboard(2);
+        QCOMPARE(trace.guiSql.load(), 0);
+        QTRY_COMPARE(backend.noticeMessage(), QString("Copied video to clipboard"));
+        const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
+        QVERIFY(mime && mime->urls().size() == 1);
+        QCOMPARE(readFile(mime->urls().first().toLocalFile()), origVideoBytes);
+
+        // 3. Superseded clipboard copy while m_ioPool is busy lands only the newer copy,
+        // and cached video playback still opens without waiting for m_ioPool.
+        QVERIFY(pool->waitForDone(10000));
+        QSemaphore started, release;
+        const auto unpark = qScopeGuard([&] { release.release(16); pool->waitForDone(10000); });
+        const int workers = pool->maxThreadCount();
+        for (int i = 0; i < workers; ++i)
+            pool->start([&] { started.release(); release.tryAcquire(1, 10000); });
+        QVERIFY(started.tryAcquire(workers, 10000));
+        backend.openViewer(2);
+        QTRY_VERIFY(backend.viewerMediaUrl().startsWith("file:"));
+        QCOMPARE(readFile(QUrl(backend.viewerMediaUrl()).toLocalFile()), origVideoBytes);
+        backend.closeViewer();
+        backend.clearNotice();
+        backend.copyAssetToClipboard(0); // red edited photo (queued, superseded)
+        backend.copyAssetToClipboard(1); // blue original photo (winner)
+        release.release(workers);
+        QTRY_COMPARE(backend.noticeMessage(), QString("Copied photo to clipboard"));
+        QVERIFY(pool->waitForDone(10000));
+        QCoreApplication::processEvents();
+        QVERIFY(QGuiApplication::clipboard()->image().pixelColor(4, 4).blue() > 180);
+
+        // 4. Open with resolves original_checksum off the GUI thread.
+        backend.openWith(1);
+        QCOMPARE(trace.guiSql.load(), 0);
+        QTRY_COMPARE(opened.size(), 1);
+        QCOMPARE(readFile(opened.first().toLocalFile()), origPhotoBytes);
+
+        // 5. Export resolves original_checksum off the GUI thread.
+        picker.nextSavePath = dir.filePath("out/IMG_O.JPG");
+        backend.setFocusedIndex(1);
+        backend.exportCurrentOrSelected();
+        QCOMPARE(trace.guiSql.load(), 0);
+        QTRY_COMPARE(readFile(dir.filePath("out/IMG_O.JPG")), origPhotoBytes);
     }
 };
 

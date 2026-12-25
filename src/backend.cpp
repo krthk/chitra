@@ -926,7 +926,7 @@ void Backend::attachSource(ICloudSource *source) {
 
                 if (tier == CacheTier::Display && m_waitingClipboardKey == key) {
                     m_waitingClipboardKey.clear();
-                    startAsyncClipboardCopy(localPath);
+                    startAsyncClipboardCopy(localPath, m_clipboardCopy.load());
                 }
                 onClipboardFile(key, tier, localPath, {});
 
@@ -959,13 +959,17 @@ void Backend::attachSource(ICloudSource *source) {
                 // A slideshow shows the still: a clip that lands meanwhile isn't played.
                 // A video playing from the loopback stream keeps playing: changing the player's
                 // source restarts it, and cancelling would cut the stream it reads. The file is
-                // cached now, so the next open plays it locally (resolveVideoFile).
+                // cached now, so the next open plays it locally.
                 const bool playingFromStream = m_viewerMediaUrl.startsWith(QLatin1String("http://127.0.0.1:"))
                     && m_waitingVideoKey == key;
-                if (tier == CacheTier::Video && playingFromStream && m_viewerOpen && key == m_viewer.key)
+                if (tier == CacheTier::Video && playingFromStream && m_viewerOpen && key == m_viewer.key) {
                     m_finishedStreamKey = key; // not a pending download any more: sign-out or offline leave it playing
+                    m_finishedStreamPath = localPath;
+                }
                 if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key && !m_slideshowRunning
                     && !playingFromStream) {
+                    m_viewerMediaGen->fetch_add(1, std::memory_order_relaxed); // invalidate any cache-miss lookup still returning
+                    m_viewerMediaChecking = false;
                     if (m_icloudSource)
                         m_icloudSource->cancelVideoStream();
                     m_waitingVideoKey.clear();
@@ -1156,6 +1160,7 @@ void Backend::onAssetFailed(const QString &sourceId, const QString &assetId, Cac
 }
 
 void Backend::failPendingTransfersForSource(const QString &sourceId) {
+    ++m_transferSessionGen;
     QStringList failedDisplayKeys;
     if (m_imageProvider)
         failedDisplayKeys = m_imageProvider->failAllWaitersForSource(sourceId);
@@ -1190,8 +1195,7 @@ void Backend::failPendingTransfersForSource(const QString &sourceId) {
         // The download behind the stream finished and the file is cached, but the stream is gone:
         // the sidecar exited, or closed it on sign-out. Play the file: the player starts over
         // (a rare case), but the viewer neither goes blank nor shows an error.
-        const auto cur = currentViewerLightAsset();
-        const QString cached = cur ? resolveVideoFile(*cur) : QString();
+        const QString cached = m_finishedStreamPath;
         if (m_viewerOpen && m_viewer.key == m_waitingVideoKey && !cached.isEmpty()) {
             cancelViewerVideoRequest();
             m_viewerMediaUrl = QUrl::fromLocalFile(cached).toString();
@@ -1249,17 +1253,24 @@ bool Backend::downloadCanArrive(CacheTier tier) const {
 }
 
 bool Backend::transferWaitsFor(const QString &key, CacheTier tier) const {
-    if (tier == CacheTier::Original && (m_waitingExportFiles.contains(key) || m_openWith.waitingKey == key))
+    if (tier == CacheTier::Original
+        && (m_waitingExportFiles.contains(key) || m_exportLookupKeys.contains(key)
+            || m_openWith.waitingKey == key || m_openWith.lookupKey == key))
         return true;
     if (key == m_waitingClipboardKey && tier == CacheTier::Display)
         return true;
     if (const auto file = m_clipboardPending.constFind(key);
         file != m_clipboardPending.cend() && m_clipboardFiles.at(file.value()).fetchTier == tier)
         return true;
+    if (key == m_clipboardLookupKey && tier == m_clipboardLookupTier)
+        return true;
     for (const WaitingDownload &waiting : m_waitingDownloads) {
         if (waiting.key == key && waiting.tier == tier)
             return true;
     }
+    if (m_dragOut.active && !m_dragOut.lookupKey.isEmpty()
+        && m_dragOut.lookupKey == key && m_dragOut.lookupTier == tier)
+        return true;
     const auto drag = m_dragOut.pending.constFind(key);
     if (drag == m_dragOut.pending.cend())
         return false;
@@ -1448,6 +1459,15 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
             m_rowModel.applyUpdate(std::move(msg.snapshot), msg.runs, msg.reset);
         else
             m_rowModel.adoptEquivalentSnapshot(std::move(msg.snapshot));
+        if (msg.editedChanged) {
+            // An edited_checksum change without a thumbnail or flag change still invalidates
+            // display pixels cached or being read ahead for the old edit (#537).
+            dropViewerReadAhead();
+            if (m_imageProvider)
+                m_imageProvider->releaseDisplayCache();
+            if (m_viewerOpen)
+                scheduleViewerContentProbe();
+        }
         applyCounts(msg.counts, msg.changed);
         reconcileFavoriteWrite();
         if (msg.changed)
@@ -3130,25 +3150,6 @@ void Backend::closeViewer() {
     emit viewerChanged();
 }
 
-// Runs on m_ioPool: each call can cost catalog queries and stat()s (#10).
-QString Backend::viewerTierPath(const CacheManager &cache, const LightAsset &asset, CacheTier tier) {
-    if (tier == CacheTier::Original) {
-        if (asset.isEdited())
-            return {};
-        if (!asset.originalChecksum.isEmpty()) {
-            if (const QString p = cache.lookupPath(asset.originalChecksum, CacheTier::Original, false); !p.isEmpty())
-                return p;
-        }
-        return cache.lookupPath(asset.compositeKey(), CacheTier::Original, false);
-    }
-    const QString primary = !asset.editedChecksum.isEmpty() ? asset.editedChecksum : asset.compositeKey();
-    if (const QString p = cache.lookupPath(primary, CacheTier::Display, false); !p.isEmpty())
-        return p;
-    if (primary != asset.compositeKey())
-        return cache.lookupPath(asset.compositeKey(), CacheTier::Display, false);
-    return {};
-}
-
 void Backend::resetViewerZoomFetch() {
     if (m_viewerOriginalLoading && !m_viewerOriginalKey.isEmpty()) {
         // The same original download may be an export, a copy or a drag-out. Cancelling it
@@ -3238,8 +3239,9 @@ void Backend::scheduleViewerContentProbe() {
     m_ioPool.start([self, cache, gen, meta, edited, a = *asset] {
         if (!self)
             return;
-        const QString displayPath = viewerTierPath(*cache, a, CacheTier::Display);
-        const QString originalPath = edited ? QString() : viewerTierPath(*cache, a, CacheTier::Original);
+        const CacheManager::ViewerPaths paths = cache->lookupViewerPaths(a.sourceId, a.assetId);
+        const QString &displayPath = paths.displayPath;
+        const QString originalPath = edited ? QString() : paths.originalPath;
         const QSize display = displayPath.isEmpty() ? QSize() : region::orientedSize(displayPath);
         const QSize original = originalPath.isEmpty() ? QSize() : region::orientedSize(originalPath);
         QSize content = meta;
@@ -3301,7 +3303,7 @@ void Backend::requestViewerOriginal() {
     m_ioPool.start([self, cache, gen, a = *asset] {
         if (!self)
             return;
-        const QString path = viewerTierPath(*cache, a, CacheTier::Original);
+        const QString path = cache->lookupViewerPaths(a.sourceId, a.assetId).originalPath;
         QMetaObject::invokeMethod(
             self.data(),
             [self, gen, cached = !path.isEmpty(), a] {
@@ -3436,24 +3438,125 @@ void Backend::endSlideshow() {
     emit slideshowChanged();
 }
 
-QString Backend::resolveVideoFile(const LightAsset &asset) {
-    if (asset.sourceId == QLatin1String("upload")) // still waiting to upload: play the file itself
-        return m_uploads->pathForAsset(asset.assetId);
-    if (const QString cached = m_cache.lookupPath(asset.compositeKey(), CacheTier::Video); !cached.isEmpty())
+namespace {
+// Runs on m_ioPool: grid snapshots omit original/edited checksums (#537).
+QString resolveVideoFileOnWorker(const CatalogDb &db, const CacheManager &cache,
+                                 const QString &sourceId, const QString &assetId, bool isVideo) {
+    const QString key = sourceId + QLatin1Char('|') + assetId;
+    if (const QString cached = cache.lookupPath(key, CacheTier::Video); !cached.isEmpty())
         return cached;
-    if (asset.isVideo()) {
-        if (!asset.originalChecksum.isEmpty()) {
-            if (const QString orig = m_cache.lookupPath(asset.originalChecksum, CacheTier::Original); !orig.isEmpty())
+    if (isVideo) {
+        if (const auto full = db.getAsset(sourceId, assetId); full && !full->originalChecksum.isEmpty()) {
+            if (const QString orig = cache.lookupPath(full->originalChecksum, CacheTier::Original); !orig.isEmpty())
                 return orig;
         }
-        if (const QString orig = m_cache.lookupPath(asset.compositeKey(), CacheTier::Original); !orig.isEmpty())
+        if (const QString orig = cache.lookupPath(key, CacheTier::Original); !orig.isEmpty())
             return orig;
     }
     return {};
 }
 
+QString resolveExportableFileOnWorker(const CatalogDb &db, const CacheManager &cache,
+                                      const LightAsset &asset, const CatalogDb *reader = nullptr) {
+    const CatalogDb &readDb = reader ? *reader : db;
+    const auto stored = readDb.getAsset(asset.sourceId, asset.assetId);
+    const QString &origChecksum = stored ? stored->originalChecksum : asset.originalChecksum;
+    if (!origChecksum.isEmpty()) {
+        if (const QString p = cache.lookupPath(origChecksum, CacheTier::Original, false, reader); !p.isEmpty())
+            return p;
+    }
+    return cache.lookupPath(asset.compositeKey(), CacheTier::Original, false, reader);
+}
+
+void createOpenWithCopyOnWorker(const QString &root, const QString &srcPath, const QString &name,
+                                QString *copyOut, QString *errOut, QDBusUnixFileDescriptor *fdOut) {
+    handout::prune(root);
+    *copyOut = handout::create(root, srcPath, name, errOut);
+    if (QFile file(*copyOut); !copyOut->isEmpty() && file.open(QIODevice::ReadOnly))
+        fdOut->setFileDescriptor(file.handle());
+}
+
+struct ClipboardStaged {
+    QList<QUrl> urls;
+    QString err;
+    bool outdated = false;
+};
+
+ClipboardStaged stageClipboardFilesOnWorker(const QVector<dragout::Source> &sources, const QString &root,
+                                            int id, const std::atomic<int> *newest,
+                                            const std::atomic<int> *removals, int before,
+                                            QMutex *staging) {
+    ClipboardStaged out;
+    const auto outdated = [&] { return id != newest->load() || before != removals->load(); };
+    // One at a time: an older copy must not sweep away the files a newer one has just put down.
+    const QMutexLocker oneAtATime(staging);
+    if (outdated()) {
+        out.outdated = true;
+        return out;
+    }
+    const QString batchDir = QDir(root).filePath(
+        QStringLiteral("%1-%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(id));
+    out.urls = dragout::stageFiles(sources, batchDir, &out.err, outdated);
+    if (outdated()) { // the sidecar may have emptied the folder already
+        QDir(batchDir).removeRecursively();
+        out.outdated = true;
+        return out;
+    }
+    // The copy before this one goes only now, and only if this one has files to take its
+    // place: until then, and after a copy that failed, the clipboard still names its files.
+    const QFileInfoList batches = QDir(root).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QFileInfo &batch : batches) {
+        if (out.urls.isEmpty() == (batch.absoluteFilePath() == batchDir))
+            QDir(batch.absoluteFilePath()).removeRecursively();
+    }
+    return out;
+}
+
+QList<int> selectedIndicesInSnapshot(const CatalogSnapshot &snap, bool selectAll,
+                                     const QHash<QString, AssetLocator> &selectedKeys,
+                                     const std::function<bool()> &stop) {
+    if (snap.ranked) {
+        // Ranked searches have no date order, so resolve in one linear pass instead of O(K*N).
+        QList<int> indices;
+        indices.reserve(selectAll ? snap.loaded : selectedKeys.size());
+        for (int i = 0; i < snap.loaded; ++i) {
+            if (stop())
+                return {};
+            const bool inKeys = selectedKeys.contains(snap.photo(i).compositeKey());
+            if (selectAll ? !inKeys : inKeys)
+                indices.push_back(i);
+        }
+        return indices;
+    }
+    QList<int> keyed;
+    keyed.reserve(selectedKeys.size());
+    for (const AssetLocator &locator : selectedKeys) {
+        if (stop())
+            return {};
+        const int idx = PhotoRowModel::findAssetInSnapshot(snap, locator);
+        if (idx >= 0 && idx < snap.loaded)
+            keyed.push_back(idx);
+    }
+    std::sort(keyed.begin(), keyed.end());
+    if (!selectAll)
+        return keyed;
+    QList<int> indices;
+    const int n = snap.loaded;
+    indices.reserve(n);
+    auto out = keyed.cbegin();
+    for (int i = 0; i < n; ++i) {
+        if (out != keyed.cend() && *out == i)
+            ++out;
+        else
+            indices.push_back(i);
+    }
+    return indices;
+}
+} // namespace
+
 void Backend::cancelViewerVideoRequest() {
     m_finishedStreamKey.clear();
+    m_finishedStreamPath.clear();
     if (m_waitingVideoKey.isEmpty())
         return;
     if (m_icloudSource)
@@ -3467,6 +3570,8 @@ void Backend::cancelViewerVideoRequest() {
 }
 
 void Backend::clearViewerMedia(bool cancelPending) {
+    m_viewerMediaGen->fetch_add(1, std::memory_order_relaxed);
+    m_viewerMediaChecking = false;
     if (cancelPending)
         cancelViewerVideoRequest();
     const bool hadState = !m_viewerMediaUrl.isEmpty() || m_viewerMediaLoading
@@ -3516,15 +3621,66 @@ void Backend::prepareViewerMedia() {
     if (!a.isVideo() && !a.isLivePhoto())
         return;
 
-    const QString existing = resolveVideoFile(a);
+    startViewerMediaLookup(a, false);
+}
+
+void Backend::startViewerMediaLookup(const LightAsset &a, bool wantLivePlay) {
+    const int sessionGen = m_transferSessionGen;
+    if (a.sourceId == QLatin1String("upload")) { // still waiting to upload: play the file itself
+        if (wantLivePlay)
+            m_pendingLivePlay = true;
+        finishViewerMediaLookup(a, m_uploads->pathForAsset(a.assetId), sessionGen);
+        return;
+    }
+    const std::shared_ptr<std::atomic<int>> genToken = m_viewerMediaGen;
+    const int gen = genToken->fetch_add(1, std::memory_order_relaxed) + 1;
+    m_viewerMediaChecking = true;
+    if (wantLivePlay) {
+        m_pendingLivePlay = true;
+        m_viewerMediaError.clear();
+    }
+    QPointer<Backend> self(this);
+    // Use m_viewportPool so cached video playback never waits behind large file copies on m_ioPool.
+    // ~Backend waits for m_viewportPool before m_db and m_cache go away.
+    const CatalogDb *db = &m_db;
+    const CacheManager *cache = &m_cache;
+    m_viewportPool.start([self, db, cache, genToken, gen, sessionGen, a] {
+        if (!self || genToken->load(std::memory_order_relaxed) != gen)
+            return;
+        const QString existing = resolveVideoFileOnWorker(*db, *cache, a.sourceId, a.assetId, a.isVideo());
+        if (genToken->load(std::memory_order_relaxed) != gen)
+            return;
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, genToken, gen, sessionGen, a, existing] {
+                if (!self || gen != genToken->load(std::memory_order_relaxed) || !self->m_viewerOpen
+                    || self->m_slideshowRunning)
+                    return;
+                self->m_viewerMediaChecking = false;
+                if (existing.isEmpty() && !self->m_viewerMediaUrl.isEmpty())
+                    return; // assetReady already installed a playback URL
+                self->finishViewerMediaLookup(a, existing, sessionGen);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void Backend::finishViewerMediaLookup(const LightAsset &a, const QString &existing, int sessionGen) {
     if (!existing.isEmpty()) {
         m_viewerMediaUrl = QUrl::fromLocalFile(existing).toString();
+        m_viewerMediaError.clear();
+        m_viewerMediaLoading = false;
+        if (m_pendingLivePlay) {
+            m_pendingLivePlay = false;
+            m_viewerLivePlaying = true;
+        }
         emit viewerMediaChanged();
         return;
     }
 
+    const bool retired = sessionGen != m_transferSessionGen;
     if (a.isVideo()) {
-        if (m_icloudSource && m_icloudSource->isRunning() && canDownload()) {
+        if (!retired && m_icloudSource && m_icloudSource->isRunning() && canDownload()) {
             m_viewerMediaLoading = true;
             m_waitingVideoKey = a.compositeKey();
             m_waitingVideoSourceId = a.sourceId;
@@ -3532,7 +3688,29 @@ void Backend::prepareViewerMedia() {
             if (!m_icloudSource->requestVideoStream(a.assetId))
                 requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Video, true);
         } else {
-            m_viewerMediaError = unavailableDownloadReason(CacheTier::Video);
+            m_viewerMediaError = retired ? tr("Sync stopped before video finished downloading.")
+                                         : unavailableDownloadReason(CacheTier::Video);
+        }
+        emit viewerMediaChanged();
+        return;
+    }
+
+    if (m_pendingLivePlay) {
+        if (!retired && m_icloudSource && m_icloudSource->isRunning() && canDownload()) {
+            m_viewerMediaLoading = true;
+            m_viewerMediaError.clear();
+            if (m_waitingVideoKey != a.compositeKey()) {
+                cancelViewerVideoRequest();
+                m_waitingVideoKey = a.compositeKey();
+                m_waitingVideoSourceId = a.sourceId;
+                m_waitingVideoAssetId = a.assetId;
+                requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Video, true);
+            }
+        } else {
+            m_pendingLivePlay = false;
+            m_viewerMediaLoading = false;
+            m_viewerMediaError = retired ? tr("Sync stopped before video finished downloading.")
+                                         : unavailableDownloadReason(CacheTier::Video);
         }
         emit viewerMediaChanged();
         return;
@@ -3540,7 +3718,7 @@ void Backend::prepareViewerMedia() {
 
     // Live Photo: silently prefetch the small companion clip when online so press-and-hold
     // or Shift+Space starts immediately, without showing a spinner until requested.
-    if (a.isLivePhoto() && m_icloudSource && m_icloudSource->isRunning()
+    if (!retired && a.isLivePhoto() && m_icloudSource && m_icloudSource->isRunning()
         && m_authState == QLatin1String("authenticated")) {
         m_waitingVideoKey = a.compositeKey();
         m_waitingVideoSourceId = a.sourceId;
@@ -3577,6 +3755,7 @@ QString Backend::unavailableDownloadReason(CacheTier tier) const {
 // gone, those downloads won't arrive until the next sign-in, so they end now. Thumbnails keep
 // waiting in the sidecar and arrive with that sign-in.
 void Backend::failUnavailableDownloads() {
+    ++m_transferSessionGen;
     failWaitingExports();
     failWaitingDownloads();
     if (!m_waitingClipboardKey.isEmpty()) {
@@ -3665,11 +3844,6 @@ void Backend::startLivePhotoPlayback() {
     if (!a.isLivePhoto() || a.isVideo())
         return;
 
-    if (m_viewerMediaUrl.isEmpty()) {
-        const QString existing = resolveVideoFile(a);
-        if (!existing.isEmpty())
-            m_viewerMediaUrl = QUrl::fromLocalFile(existing).toString();
-    }
     if (!m_viewerMediaUrl.isEmpty()) {
         m_viewerMediaError.clear();
         m_viewerMediaLoading = false;
@@ -3680,22 +3854,19 @@ void Backend::startLivePhotoPlayback() {
         }
         return;
     }
-
-    if (m_icloudSource && m_icloudSource->isRunning() && canDownload()) {
+    if (m_viewerMediaChecking) {
+        m_pendingLivePlay = true;
+        m_viewerMediaError.clear();
+        return;
+    }
+    if (m_waitingVideoKey == a.compositeKey() && m_icloudSource && m_icloudSource->isRunning() && canDownload()) {
         m_pendingLivePlay = true;
         m_viewerMediaLoading = true;
         m_viewerMediaError.clear();
-        if (m_waitingVideoKey != a.compositeKey()) {
-            cancelViewerVideoRequest();
-            m_waitingVideoKey = a.compositeKey();
-            m_waitingVideoSourceId = a.sourceId;
-            m_waitingVideoAssetId = a.assetId;
-            requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Video, true);
-        }
-    } else {
-        m_viewerMediaError = unavailableDownloadReason(CacheTier::Video);
+        emit viewerMediaChanged();
+        return;
     }
-    emit viewerMediaChanged();
+    startViewerMediaLookup(a, true);
 }
 
 void Backend::stopLivePhotoPlayback() {
@@ -4302,16 +4473,19 @@ constexpr int kMaxHandoutDownloads = 50;
 } // namespace
 
 void Backend::copyAssetToClipboard(int flatIndex) {
-    ++m_clipboardCopy; // a newer copy replaces one still downloading or being written
+    const int id = ++m_clipboardCopy; // a newer copy replaces one still downloading or being written
     m_waitingClipboardKey.clear();
+    m_clipboardLookupKey.clear();
     m_clipboardPending.clear();
     if (flatIndex < 0 && !m_viewerOpen && selectedCount() > 0) {
-        const QList<int> indices = selectedIndices();
-        if (indices.size() > 1) {
-            copySelectionToClipboard(indices);
+        if (selectedCount() > 1) {
+            if (!m_rowModel.snapshot())
+                return;
+            // Shallow COW copy so PhotoRowModel::fillLoaded on the GUI thread cannot race with the worker.
+            copySelectionToClipboard(id, makeSnapshot(*m_rowModel.snapshot()), m_selectAll, m_selectedKeys);
             return;
         }
-        flatIndex = indices.value(0, -1);
+        flatIndex = selectedIndices().value(0, -1);
     }
     const std::optional<LightAsset> maybeAsset = actionTarget(flatIndex);
     if (!maybeAsset)
@@ -4319,98 +4493,262 @@ void Backend::copyAssetToClipboard(int flatIndex) {
     if (QVector<LightAsset> one{*maybeAsset}; dropUploadPlaceholders(one))
         return;
 
-    const LightAsset &a = *maybeAsset;
+    const LightAsset a = *maybeAsset;
+    const int sessionGen = m_transferSessionGen;
+    m_clipboardLookupKey = a.compositeKey();
+    m_clipboardLookupTier = a.isVideo() ? CacheTier::Video : CacheTier::Display;
 
-    // A video goes out as a file, like a drag: its display image is only the poster frame.
-    if (a.isVideo()) {
-        m_clipboardFiles.clear();
-        m_clipboardIsVideo = true;
-        m_clipboardLeftOut = 0;
-        if (addClipboardFile(a)) {
-            downloadClipboardFiles({});
-        } else {
-            setNotice(tr("Downloading video for clipboard…"));
-            downloadClipboardFiles({a});
-        }
-        return;
-    }
-
-    const QString displayKey = !a.editedChecksum.isEmpty() ? a.editedChecksum : a.compositeKey();
-    QString path = m_cache.lookupPath(displayKey, CacheTier::Display);
-    if (path.isEmpty())
-        path = m_cache.lookupPath(a.compositeKey(), CacheTier::Display);
-    if (path.isEmpty() && !a.originalChecksum.isEmpty())
-        path = m_cache.lookupPath(a.originalChecksum, CacheTier::Original);
-
-    if (path.isEmpty()) {
-        m_waitingClipboardKey = a.compositeKey();
-        setNotice(tr("Downloading photo for clipboard…"));
-        requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Display, true);
-        return;
-    }
-
-    startAsyncClipboardCopy(path);
-}
-
-void Backend::startAsyncClipboardCopy(const QString &localPath) {
+    const QString root = QDir(m_cache.cacheRoot()).filePath(QStringLiteral("clipboard"));
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);
-    m_ioPool.start([self, localPath, locker, id = m_clipboardCopy.load()] {
-        const QImage img = CacheManager::decodeImage(localPath);
-        if (!self)
+    // ~Backend waits for m_ioPool before m_db, m_cache, mutex and atomics go away.
+    const CatalogDb *db = &m_db;
+    const CacheManager *cache = &m_cache;
+    const std::atomic<int> *newest = &m_clipboardCopy;
+    const std::atomic<int> *removals = &m_libraryRemovals;
+    QMutex *staging = &m_clipboardStaging;
+    const int before = removals->load();
+    m_ioPool.start([self, db, cache, newest, removals, staging, before, id, sessionGen, a, root, locker] {
+        if (!self || id != newest->load())
+            return;
+        const auto stored = db->getAsset(a.sourceId, a.assetId);
+        const LightAsset full = stored ? *stored : a;
+
+        // A video goes out as a file, like a drag: its display image is only the poster frame.
+        if (full.isVideo()) {
+            const dragout::Source src = dragout::resolveSource(full, *cache);
+            if (!src.path.isEmpty()) {
+                ClipboardStaged staged = stageClipboardFilesOnWorker({src}, root, id, newest, removals, before, staging);
+                if (staged.outdated || !self)
+                    return;
+                QMetaObject::invokeMethod(
+                    self.data(),
+                    [self, id, urls = std::move(staged.urls), err = std::move(staged.err), locker] {
+                        if (self)
+                            self->finishClipboardFilesUi(id, urls, err, true, 0, urls.isEmpty() ? 1 : 0);
+                    },
+                    Qt::QueuedConnection);
+                return;
+            }
+            if (!self || id != newest->load())
+                return;
+            QMetaObject::invokeMethod(
+                self.data(),
+                [self, id, sessionGen, full, src, locker] {
+                    if (!self || id != self->m_clipboardCopy.load())
+                        return;
+                    self->m_clipboardLookupKey.clear();
+                    if (sessionGen != self->m_transferSessionGen) {
+                        self->setError(tr("iCloud is offline or signed out."));
+                        return;
+                    }
+                    self->m_clipboardFiles = {src};
+                    self->m_clipboardIsVideo = true;
+                    self->m_clipboardLeftOut = 0;
+                    self->m_clipboardPending = {{full.compositeKey(), 0}};
+                    self->setNotice(tr("Downloading video for clipboard…"));
+                    self->downloadClipboardFiles({full});
+                },
+                Qt::QueuedConnection);
+            return;
+        }
+
+        const QString displayKey = !full.editedChecksum.isEmpty() ? full.editedChecksum : full.compositeKey();
+        QString path = cache->lookupPath(displayKey, CacheTier::Display);
+        if (path.isEmpty() && displayKey != full.compositeKey())
+            path = cache->lookupPath(full.compositeKey(), CacheTier::Display);
+        if (path.isEmpty() && !full.originalChecksum.isEmpty())
+            path = cache->lookupPath(full.originalChecksum, CacheTier::Original);
+
+        if (!path.isEmpty()) {
+            const QImage img = CacheManager::decodeImage(path);
+            if (!self || id != newest->load())
+                return;
+            QMetaObject::invokeMethod(
+                self.data(),
+                [self, id, img, locker] {
+                    if (self)
+                        self->finishClipboardImage(id, img);
+                },
+                Qt::QueuedConnection);
+            return;
+        }
+
+        if (!self || id != newest->load())
             return;
         QMetaObject::invokeMethod(
             self.data(),
-            [self, img, locker, id] {
-                if (!self || id != self->m_clipboardCopy) // a newer copy has the clipboard
+            [self, id, sessionGen, full, locker] {
+                if (!self || id != self->m_clipboardCopy.load())
                     return;
-                if (img.isNull()) {
-                    self->setError(tr("Could not decode image for clipboard."));
+                self->m_clipboardLookupKey.clear();
+                if (sessionGen != self->m_transferSessionGen) {
+                    self->setError(tr("iCloud is offline or signed out."));
                     return;
                 }
-                if (QGuiApplication::clipboard()) {
-                    QGuiApplication::clipboard()->setImage(img);
-                    self->setNotice(tr("Copied photo to clipboard"));
-                }
+                self->m_waitingClipboardKey = full.compositeKey();
+                self->setNotice(tr("Downloading photo for clipboard…"));
+                self->requestAssetFromSource(full.sourceId, full.assetId, CacheTier::Display, true);
             },
             Qt::QueuedConnection);
     });
 }
 
-void Backend::copySelectionToClipboard(const QList<int> &indices) {
+void Backend::finishClipboardImage(int id, const QImage &img) {
+    if (id != m_clipboardCopy.load())
+        return;
+    m_clipboardLookupKey.clear();
+    if (img.isNull()) {
+        setError(tr("Could not decode image for clipboard."));
+        return;
+    }
+    if (QGuiApplication::clipboard()) {
+        QGuiApplication::clipboard()->setImage(img);
+        setNotice(tr("Copied photo to clipboard"));
+    }
+}
+
+void Backend::startAsyncClipboardCopy(const QString &localPath, int id) {
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    const std::atomic<int> *newest = &m_clipboardCopy;
+    m_ioPool.start([self, localPath, id, newest, locker] {
+        if (!self || id != newest->load())
+            return;
+        const QImage img = CacheManager::decodeImage(localPath);
+        if (!self || id != newest->load())
+            return;
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, id, img, locker] {
+                if (self)
+                    self->finishClipboardImage(id, img);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void Backend::copySelectionToClipboard(int id, SnapshotPtr snap, bool selectAll,
+                                       QHash<QString, AssetLocator> selectedKeys) {
     m_clipboardFiles.clear();
     m_clipboardIsVideo = false;
     m_clipboardLeftOut = 0;
-    QVector<LightAsset> missing;
-    for (int idx : indices) {
-        const LightAsset a = m_rowModel.assetDetail(idx);
-        if (a.sourceId == QLatin1String("upload")) // see dropUploadPlaceholders()
-            ++m_clipboardLeftOut;
-        else if (!addClipboardFile(a))
-            missing.push_back(a);
-        // As for a drag; looking up the rest of a large selection would stall the window.
+    const int sessionGen = m_transferSessionGen;
+
+    const QString root = QDir(m_cache.cacheRoot()).filePath(QStringLiteral("clipboard"));
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    // ~Backend waits for m_ioPool before m_db, m_cache, mutex and atomics go away.
+    const CatalogDb *db = &m_db;
+    const QString dbPath = m_db.dbPath();
+    const CacheManager *cache = &m_cache;
+    const std::atomic<int> *newest = &m_clipboardCopy;
+    const std::atomic<int> *removals = &m_libraryRemovals;
+    const std::atomic<bool> *stopping = &m_stopping;
+    QMutex *staging = &m_clipboardStaging;
+    const int before = removals->load();
+
+    // Selection scanning, checksum/cache lookups and staging all run on m_ioPool (#528, #537).
+    m_ioPool.start([self, db, dbPath, cache, newest, removals, stopping, staging, before, id, sessionGen,
+                    snap = std::move(snap), selectAll, selectedKeys = std::move(selectedKeys), root, locker] {
+        const auto cancelled = [&] { return id != newest->load() || stopping->load(); };
+        if (!self || cancelled())
+            return;
+
+        const QList<int> indices = selectedIndicesInSnapshot(*snap, selectAll, selectedKeys, cancelled);
+        if (cancelled())
+            return;
+        std::unique_ptr<CatalogDb> localDb;
+        const CatalogDb *reader = nullptr;
+        if (indices.size() > 1) {
+            localDb = std::make_unique<CatalogDb>(dbPath);
+            if (localDb->openReadOnly())
+                reader = localDb.get();
+        }
+        const CatalogDb &readDb = reader ? *reader : *db;
+
+        QVector<dragout::Source> sources;
+        QHash<QString, int> pending;
+        QVector<LightAsset> missing;
+        int leftOut = 0;
+        sources.reserve(indices.size());
+        for (int idx : indices) {
+            if (cancelled())
+                return;
+            const GridPhoto photo = snap->photo(idx);
+            if (photo.source() == "upload") { // see dropUploadPlaceholders()
+                ++leftOut;
+                continue;
+            }
+            const LightAsset base = photo.toLightAsset();
+            const auto stored = readDb.getAsset(base.sourceId, base.assetId);
+            const LightAsset &full = stored ? *stored : base;
+            sources.push_back(dragout::resolveSource(full, *cache, dragout::Format::Auto, reader));
+            if (sources.last().path.isEmpty()) {
+                pending.insert(full.compositeKey(), int(sources.size()) - 1);
+                missing.push_back(full);
+                if (missing.size() > kMaxHandoutDownloads)
+                    break;
+            }
+        }
+        if (!self || cancelled())
+            return;
+
         if (missing.size() > kMaxHandoutDownloads) {
-            m_clipboardPending.clear();
-            setNotice(tr("Too many photos to download for copying. Use Export."));
+            QMetaObject::invokeMethod(
+                self.data(),
+                [self, id, locker] {
+                    if (self && id == self->m_clipboardCopy.load())
+                        self->setNotice(tr("Too many photos to download for copying. Use Export."));
+                },
+                Qt::QueuedConnection);
             return;
         }
-    }
-    if (m_clipboardFiles.isEmpty()) {
-        setNotice(tr("Left out %Ln files still on their way to iCloud.", "", m_clipboardLeftOut));
-        return;
-    }
-    if (!missing.isEmpty())
-        setNotice(tr("Downloading %Ln photos…", "", int(missing.size())));
-    downloadClipboardFiles(missing);
-}
+        if (sources.isEmpty()) {
+            QMetaObject::invokeMethod(
+                self.data(),
+                [self, id, leftOut, locker] {
+                    if (self && id == self->m_clipboardCopy.load() && leftOut > 0)
+                        self->setNotice(tr("Left out %Ln files still on their way to iCloud.", "", leftOut));
+                },
+                Qt::QueuedConnection);
+            return;
+        }
 
-// Whether the photo's file is here already.
-bool Backend::addClipboardFile(const LightAsset &asset) {
-    m_clipboardFiles.push_back(dragout::resolveSource(asset, m_cache));
-    if (!m_clipboardFiles.last().path.isEmpty())
-        return true;
-    m_clipboardPending.insert(asset.compositeKey(), int(m_clipboardFiles.size()) - 1);
-    return false;
+        if (missing.isEmpty()) {
+            ClipboardStaged staged = stageClipboardFilesOnWorker(sources, root, id, newest, removals, before, staging);
+            if (staged.outdated || !self)
+                return;
+            const int failed = int(sources.size() - staged.urls.size());
+            QMetaObject::invokeMethod(
+                self.data(),
+                [self, id, urls = std::move(staged.urls), err = std::move(staged.err), leftOut, failed, locker] {
+                    if (self)
+                        self->finishClipboardFilesUi(id, urls, err, false, leftOut, failed);
+                },
+                Qt::QueuedConnection);
+            return;
+        }
+
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, id, sessionGen, sources = std::move(sources), pending = std::move(pending),
+             missing = std::move(missing), leftOut, locker] {
+                if (!self || id != self->m_clipboardCopy.load())
+                    return;
+                self->m_clipboardFiles = sources;
+                self->m_clipboardIsVideo = false;
+                self->m_clipboardLeftOut = leftOut;
+                if (sessionGen != self->m_transferSessionGen) {
+                    self->finishClipboardFiles(tr("iCloud is offline or signed out."));
+                    return;
+                }
+                self->m_clipboardPending = pending;
+                self->setNotice(tr("Downloading %Ln photos…", "", int(missing.size())));
+                self->downloadClipboardFiles(missing);
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 void Backend::downloadClipboardFiles(const QVector<LightAsset> &missing) {
@@ -4460,52 +4798,41 @@ void Backend::finishClipboardFiles(const QString &reason) {
     QPointer<Backend> self(this);
     const std::atomic<int> *removals = &m_libraryRemovals; // ~Backend waits for m_ioPool
     const std::atomic<int> *newest = &m_clipboardCopy;
-    m_ioPool.start([self, sources, isVideo, leftOut = m_clipboardLeftOut, root, locker, removals, before = removals->load(), newest,
-                    id = newest->load(), staging = &m_clipboardStaging] {
-        const auto outdated = [&] { return id != newest->load() || before != removals->load(); };
-        // One at a time: an older copy must not sweep away the files a newer one has just put down.
-        const QMutexLocker oneAtATime(staging);
-        if (outdated())
+    m_ioPool.start([self, sources, isVideo, leftOut = m_clipboardLeftOut, root, locker, removals,
+                    before = removals->load(), newest, id = newest->load(), staging = &m_clipboardStaging] {
+        ClipboardStaged staged = stageClipboardFilesOnWorker(sources, root, id, newest, removals, before, staging);
+        if (staged.outdated || !self)
             return;
-        const QString batchDir = QDir(root).filePath(
-            QStringLiteral("%1-%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(id));
-        QString err;
-        const QList<QUrl> urls = dragout::stageFiles(sources, batchDir, &err, outdated);
-        if (outdated()) { // the sidecar may have emptied the folder already
-            QDir(batchDir).removeRecursively();
-            return;
-        }
-        // The copy before this one goes only now, and only if this one has files to take its
-        // place: until then, and after a copy that failed, the clipboard still names its files.
-        const QFileInfoList batches = QDir(root).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
-        for (const QFileInfo &batch : batches) {
-            if (urls.isEmpty() == (batch.absoluteFilePath() == batchDir))
-                QDir(batch.absoluteFilePath()).removeRecursively();
-        }
-        if (!self)
-            return;
+        const int failed = int(sources.size() - staged.urls.size());
         QMetaObject::invokeMethod(
             self.data(),
-            [self, urls, err, isVideo, leftOut, id, failed = int(sources.size() - urls.size()), locker] {
-                if (!self || id != self->m_clipboardCopy)
-                    return;
-                if (!err.isEmpty())
-                    self->appendDebugLog(QStringLiteral("Copy to clipboard: %1").arg(err));
-                if (!urls.isEmpty() && QGuiApplication::clipboard()) {
-                    auto *mime = new QMimeData;
-                    mime->setUrls(urls);
-                    QGuiApplication::clipboard()->setMimeData(mime);
-                }
-                if (failed > 0)
-                    self->setError(isVideo ? err : tr("Couldn't copy %Ln photos", "", failed));
-                else if (leftOut > 0)
-                    self->setNotice(tr("Left out %Ln files still on their way to iCloud.", "", leftOut));
-                else
-                    self->setNotice(isVideo ? tr("Copied video to clipboard")
-                                            : tr("Copied %Ln photos", "", int(urls.size())));
+            [self, id, urls = std::move(staged.urls), err = std::move(staged.err), isVideo, leftOut, failed, locker] {
+                if (self)
+                    self->finishClipboardFilesUi(id, urls, err, isVideo, leftOut, failed);
             },
             Qt::QueuedConnection);
     });
+}
+
+void Backend::finishClipboardFilesUi(int id, const QList<QUrl> &urls, const QString &err,
+                                     bool isVideo, int leftOut, int failed) {
+    if (id != m_clipboardCopy.load())
+        return;
+    m_clipboardLookupKey.clear();
+    if (!err.isEmpty())
+        appendDebugLog(QStringLiteral("Copy to clipboard: %1").arg(err));
+    if (!urls.isEmpty() && QGuiApplication::clipboard()) {
+        auto *mime = new QMimeData;
+        mime->setUrls(urls);
+        QGuiApplication::clipboard()->setMimeData(mime);
+    }
+    if (failed > 0)
+        setError(isVideo ? err : tr("Couldn't copy %Ln photos", "", failed));
+    else if (leftOut > 0)
+        setNotice(tr("Left out %Ln files still on their way to iCloud.", "", leftOut));
+    else
+        setNotice(isVideo ? tr("Copied video to clipboard")
+                          : tr("Copied %Ln photos", "", int(urls.size())));
 }
 
 void Backend::openWith(int flatIndex) {
@@ -4520,21 +4847,56 @@ void Backend::openWith(int flatIndex) {
     // been chosen already, with the portal's answer on its way.
     if (m_openWith.request && m_openWith.request->pending())
         m_openWith.request.reset();
-    ++m_openWith.id;
+    const int id = ++m_openWith.id;
+    const int sessionGen = m_transferSessionGen;
     m_openWith.waitingKey.clear();
+    m_openWith.lookupKey = target->compositeKey();
     m_openWith.name = sanitizeExportFilename(target->filename, target->assetId);
-    if (const QString path = resolveExportableFile(*target); !path.isEmpty()) {
-        stageOpenWith(path);
-        return;
-    }
-    // Signed out, the sidecar would hold it until the next sign-in.
-    if (!canDownload()) {
-        failOpenWith(tr("iCloud is offline or signed out."));
-        return;
-    }
-    m_openWith.waitingKey = target->compositeKey();
-    setNotice(tr("Downloading original to open it…"));
-    requestAssetFromSource(target->sourceId, target->assetId, CacheTier::Original, true);
+
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    const CatalogDb *db = &m_db;
+    const CacheManager *cache = &m_cache;
+    const std::atomic<int> *newest = &m_openWith.id; // ~Backend waits for m_ioPool
+    m_ioPool.start([self, db, cache, newest, id, sessionGen, asset = *target, name = m_openWith.name,
+                    root = m_opts.handoutDir, locker] {
+        if (!self || id != newest->load())
+            return;
+        const QString srcPath = resolveExportableFileOnWorker(*db, *cache, asset);
+        if (!srcPath.isEmpty()) {
+            if (id != newest->load())
+                return; // a newer request took over: a long video is slow to copy
+            QString copy, err;
+            QDBusUnixFileDescriptor fd;
+            createOpenWithCopyOnWorker(root, srcPath, name, &copy, &err, &fd);
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(
+                self.data(),
+                [self, id, copy, err, fd, locker] {
+                    if (self)
+                        self->finishOpenWithStaging(id, copy, err, fd);
+                },
+                Qt::QueuedConnection);
+            return;
+        }
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, id, sessionGen, asset, locker] {
+                if (!self || id != self->m_openWith.id)
+                    return;
+                self->m_openWith.lookupKey.clear();
+                // Signed out or retired session: do not start a download in a later session.
+                if (sessionGen != self->m_transferSessionGen || !self->canDownload()) {
+                    self->failOpenWith(tr("iCloud is offline or signed out."));
+                    return;
+                }
+                self->m_openWith.waitingKey = asset.compositeKey();
+                self->setNotice(tr("Downloading original to open it…"));
+                self->requestAssetFromSource(asset.sourceId, asset.assetId, CacheTier::Original, true);
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 void Backend::stageOpenWith(const QString &srcPath) {
@@ -4545,33 +4907,35 @@ void Backend::stageOpenWith(const QString &srcPath) {
                     root = m_opts.handoutDir] {
         if (id != newest->load())
             return; // a newer request took over: a long video is slow to copy
-        handout::prune(root);
-        QString err;
-        const QString copy = handout::create(root, srcPath, name, &err);
+        QString copy, err;
         QDBusUnixFileDescriptor fd;
-        if (QFile file(copy); !copy.isEmpty() && file.open(QIODevice::ReadOnly))
-            fd.setFileDescriptor(file.handle());
+        createOpenWithCopyOnWorker(root, srcPath, name, &copy, &err, &fd);
         if (!self)
             return;
         QMetaObject::invokeMethod(
             self.data(),
             [self, id, copy, err, fd, locker] {
-                if (!self)
-                    return;
-                if (id != self->m_openWith.id) { // a newer request took over
-                    if (!copy.isEmpty())
-                        self->m_ioPool.start([copy] { handout::remove(copy); });
-                    return;
-                }
-                if (copy.isEmpty()) {
-                    self->failOpenWith(err);
-                    return;
-                }
-                self->m_openWith.copy = copy;
-                self->chooseAppForCopy(fd);
+                if (self)
+                    self->finishOpenWithStaging(id, copy, err, fd);
             },
             Qt::QueuedConnection);
     });
+}
+
+void Backend::finishOpenWithStaging(int id, const QString &copy, const QString &err,
+                                    const QDBusUnixFileDescriptor &fd) {
+    if (id != m_openWith.id) { // a newer request took over
+        if (!copy.isEmpty())
+            m_ioPool.start([copy] { handout::remove(copy); });
+        return;
+    }
+    m_openWith.lookupKey.clear();
+    if (copy.isEmpty()) {
+        failOpenWith(err);
+        return;
+    }
+    m_openWith.copy = copy;
+    chooseAppForCopy(fd);
 }
 
 void Backend::chooseAppForCopy(const QDBusUnixFileDescriptor &fd) {
@@ -4630,34 +4994,97 @@ bool Backend::openInDefaultApp(const QUrl &url) {
 }
 
 void Backend::startExport(const QVector<QPair<LightAsset, QString>> &items) {
+    if (items.isEmpty())
+        return;
     auto run = std::make_shared<ExportRun>();
     run->total = int(items.size());
-    QVector<QPair<QString, QString>> copies;
-    QVector<LightAsset> toDownload;
+    const int sessionGen = m_transferSessionGen;
+    QStringList lookupKeys;
+    lookupKeys.reserve(items.size());
     for (const auto &[asset, destPath] : items) {
         m_exportDests.insert(destPath);
-        const QString srcPath = resolveExportableFile(asset);
-        if (srcPath.isEmpty()) {
-            m_waitingExportFiles.insert(asset.compositeKey(), {destPath, run});
-            toDownload.push_back(asset);
-        } else {
-            copies.push_back({srcPath, destPath});
-        }
+        const QString key = asset.compositeKey();
+        ++m_exportLookupKeys[key];
+        lookupKeys.push_back(key);
     }
 
-    if (!copies.isEmpty())
-        copyExportFiles(run, copies);
-    if (toDownload.isEmpty())
-        return;
-    showExportMessage(run->total == 1 ? tr("Downloading original for export…")
-                                      : tr("Downloading %Ln originals for export…", "", int(toDownload.size())));
-    // Signed out, the sidecar would hold these until the next sign-in.
-    if (!canDownload()) {
-        failWaitingExports();
-        return;
-    }
-    for (const LightAsset &asset : std::as_const(toDownload))
-        requestAssetFromSource(asset.sourceId, asset.assetId, CacheTier::Original, true);
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    const CatalogDb *db = &m_db;
+    const QString dbPath = m_db.dbPath();
+    const CacheManager *cache = &m_cache;
+    m_ioPool.start([self, db, dbPath, cache, run, sessionGen, items, lookupKeys = std::move(lookupKeys), locker] {
+        if (!self)
+            return;
+        std::unique_ptr<CatalogDb> localDb;
+        const CatalogDb *reader = nullptr;
+        if (items.size() > 1) {
+            localDb = std::make_unique<CatalogDb>(dbPath);
+            if (localDb->openReadOnly())
+                reader = localDb.get();
+        }
+        QVector<QPair<QString, QString>> copies;
+        QVector<QPair<LightAsset, QString>> toDownload;
+        for (const auto &[asset, destPath] : items) {
+            const QString srcPath = resolveExportableFileOnWorker(*db, *cache, asset, reader);
+            if (srcPath.isEmpty())
+                toDownload.push_back({asset, destPath});
+            else
+                copies.push_back({srcPath, destPath});
+        }
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, run, sessionGen, toDownload, lookupKeys, locker] {
+                if (!self)
+                    return;
+                for (const QString &key : lookupKeys) {
+                    if (auto it = self->m_exportLookupKeys.find(key); it != self->m_exportLookupKeys.end()) {
+                        if (--(*it) <= 0)
+                            self->m_exportLookupKeys.erase(it);
+                    }
+                }
+                if (toDownload.isEmpty())
+                    return;
+                if (sessionGen != self->m_transferSessionGen || !self->canDownload()) {
+                    QStringList dests;
+                    dests.reserve(toDownload.size());
+                    for (const auto &[asset, destPath] : toDownload)
+                        dests << destPath;
+                    self->finishExportFiles(run, dests, int(dests.size()), tr("iCloud is offline or signed out."));
+                    return;
+                }
+                for (const auto &[asset, destPath] : toDownload)
+                    self->m_waitingExportFiles.insert(asset.compositeKey(), {destPath, run});
+                self->showExportMessage(run->total == 1
+                                            ? tr("Downloading original for export…")
+                                            : tr("Downloading %Ln originals for export…", "", int(toDownload.size())));
+                for (const auto &[asset, destPath] : toDownload)
+                    self->requestAssetFromSource(asset.sourceId, asset.assetId, CacheTier::Original, true);
+            },
+            Qt::QueuedConnection);
+        if (copies.isEmpty())
+            return;
+        int failed = 0;
+        QString firstErr;
+        QStringList destPaths;
+        destPaths.reserve(copies.size());
+        for (const auto &[srcPath, destPath] : copies) {
+            QString err;
+            copyBytesAtomically(srcPath, destPath, &err);
+            if (!err.isEmpty() && ++failed == 1)
+                firstErr = err;
+            destPaths << destPath;
+        }
+        if (!self)
+            return;
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, run, destPaths, failed, firstErr, locker] {
+                if (self)
+                    self->finishExportFiles(run, destPaths, failed, firstErr);
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 void Backend::copyExportFiles(const std::shared_ptr<ExportRun> &run, const QVector<QPair<QString, QString>> &copies) {
@@ -4800,14 +5227,6 @@ void Backend::showExportMessage(const QString &msg) {
         setError(msg);
 }
 
-QString Backend::resolveExportableFile(const LightAsset &asset) const {
-    if (!asset.originalChecksum.isEmpty()) {
-        if (const QString p = m_cache.lookupPath(asset.originalChecksum, CacheTier::Original, false); !p.isEmpty())
-            return p;
-    }
-    return m_cache.lookupPath(asset.compositeKey(), CacheTier::Original, false);
-}
-
 void Backend::exportViewerAsset() {
     if (!m_viewerOpen)
         return;
@@ -4935,6 +5354,24 @@ namespace {
 // Receiving apps may read a dropped file well after the drop (a browser reads it when the
 // page does), so staged batches stay for an hour and are swept on the next drag or start.
 constexpr qint64 kDragStagingMaxAgeSecs = 3600;
+
+struct DragStaged {
+    QList<QUrl> urls;
+    QImage preview;
+    QString firstErr;
+};
+
+DragStaged stageDragBatchOnWorker(const QString &root, const QString &batchDir,
+                                  const QVector<dragout::Source> &sources, const QString &thumbPath,
+                                  const QColor &accent, const QColor &accentText, qreal dpr,
+                                  const std::shared_ptr<std::atomic<bool>> &released) {
+    DragStaged out;
+    dragout::pruneStaging(root, kDragStagingMaxAgeSecs);
+    out.urls = dragout::stageFiles(sources, batchDir, &out.firstErr, [&] { return released->load(); });
+    if (!released->load())
+        out.preview = dragout::composePreview(thumbPath, int(sources.size()), accent, accentText, dpr);
+    return out;
+}
 } // namespace
 
 QString Backend::dragStagingRoot() const {
@@ -4945,67 +5382,221 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
     if (m_dragOut.active)
         return;
 
-    QVector<LightAsset> assets;
     std::optional<LightAsset> pressed;
+    std::optional<LightAsset> singleAsset;
+    SnapshotPtr selectionSnap;
+    bool selectAll = false;
+    QHash<QString, AssetLocator> selectedKeys;
+    int count = 0;
+
     if (flatIndex < 0) {
         pressed = currentViewerLightAsset();
-        if (pressed)
-            assets.push_back(*pressed);
+        if (!pressed)
+            return;
+        if (pressed->sourceId == QLatin1String("upload")) {
+            setNotice(tr("This file is still on its way to iCloud."));
+            return;
+        }
+        singleAsset = *pressed;
+        count = 1;
     } else if (m_rowModel.isLoaded(flatIndex)) {
         pressed = m_rowModel.assetDetail(flatIndex);
         if (isSelected(flatIndex)) {
-            const QList<int> indices = selectedIndices();
-            assets.reserve(indices.size());
-            for (int idx : indices)
-                assets.push_back(m_rowModel.assetDetail(idx));
+            count = selectedCount();
+            if (count <= 0 || !m_rowModel.snapshot())
+                return;
+            // Shallow COW copy so PhotoRowModel::fillLoaded on the GUI thread cannot race with the worker.
+            selectionSnap = makeSnapshot(*m_rowModel.snapshot());
+            selectAll = m_selectAll;
+            selectedKeys = m_selectedKeys;
         } else {
-            assets.push_back(*pressed);
+            if (pressed->sourceId == QLatin1String("upload")) {
+                setNotice(tr("This file is still on its way to iCloud."));
+                return;
+            }
+            singleAsset = *pressed;
+            count = 1;
         }
-    }
-    if (assets.isEmpty() || !pressed || dropUploadPlaceholders(assets))
+    } else {
         return;
+    }
 
-    QVector<dragout::Source> sources;
-    QHash<QString, int> pending;
-    sources.reserve(assets.size());
     const dragout::Format format = dragout::formatFromSetting(m_config.value(QStringLiteral("drag.format")).toString());
-    for (const LightAsset &a : std::as_const(assets)) {
-        sources.push_back(dragout::resolveSource(a, m_cache, format));
-        if (sources.last().path.isEmpty())
-            pending.insert(a.compositeKey(), int(sources.size()) - 1);
-        if (pending.size() > kMaxHandoutDownloads)
-            break; // refused below: looking up the rest of a large selection would stall the drag
-    }
-    if (pending.size() > kMaxHandoutDownloads) {
-        setNotice(tr("Too many of these photos still need downloading to drag them. Drag fewer, or use Export."));
-        return;
-    }
-
-    const QString thumbKey = pressed->thumbChecksum.isEmpty() ? pressed->compositeKey() : pressed->thumbChecksum;
-    const QString thumbPath = m_cache.lookupPath(thumbKey, CacheTier::Thumb, false);
-
+    const int sessionGen = m_transferSessionGen;
     m_dragOut.active = true;
     m_dragOut.id = ++m_dragOutSeq;
+    m_dragOut.count = count;
+    m_dragOut.lookupKey = singleAsset ? singleAsset->compositeKey() : QString();
+    if (singleAsset) {
+        if (singleAsset->isVideo()) {
+            m_dragOut.lookupTier = CacheTier::Video;
+        } else {
+            const QString name = sanitizeExportFilename(singleAsset->filename, singleAsset->assetId);
+            const bool orig = format == dragout::Format::Original
+                || (format == dragout::Format::Auto && !singleAsset->isEdited()
+                    && dragout::isWebFriendlyImage(QFileInfo(name).suffix()));
+            m_dragOut.lookupTier = orig ? CacheTier::Original : CacheTier::Display;
+        }
+    }
     m_dragOut.released = std::make_shared<std::atomic<bool>>(false);
-    m_dragOut.sources = std::move(sources);
-    m_dragOut.pending = std::move(pending);
-    m_dragOut.thumbPath = thumbPath;
+    m_dragOut.sources.clear();
+    m_dragOut.pending.clear();
+    m_dragOut.thumbPath.clear();
     m_dragOut.accent = accent;
     m_dragOut.accentText = accentText;
-
-    for (const LightAsset &a : std::as_const(assets)) {
-        const auto it = m_dragOut.pending.constFind(a.compositeKey());
-        if (it != m_dragOut.pending.cend())
-            requestAssetFromSource(a.sourceId, a.assetId, m_dragOut.sources.at(it.value()).fetchTier, true);
-    }
-    if (!m_dragOut.active) // a download that can't arrive ended it, and said why
-        return;
     emit dragOutChanged();
 
-    if (m_dragOut.pending.isEmpty())
-        stageDragOut();
-    else
-        setDragBusyCursor(true);
+    const int id = m_dragOut.id;
+    const auto released = m_dragOut.released;
+    const QString thumbKey = pressed->thumbChecksum.isEmpty() ? pressed->compositeKey() : pressed->thumbChecksum;
+    const QString root = dragStagingRoot();
+    const QString batchDir = QDir(root).filePath(
+        QStringLiteral("%1-%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(id));
+    const auto *gui = qobject_cast<QGuiApplication *>(QCoreApplication::instance());
+    const qreal dpr = gui ? gui->devicePixelRatio() : 1.0;
+
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    const CatalogDb *db = &m_db;
+    const QString dbPath = m_db.dbPath();
+    const CacheManager *cache = &m_cache;
+    const std::atomic<bool> *stopping = &m_stopping;
+
+    // Selection scanning, checksum/cache lookups and staging all run on m_ioPool (#528, #537).
+    m_ioPool.start([self, db, dbPath, cache, stopping, id, sessionGen, released, format, thumbKey, root, batchDir,
+                    accent, accentText, dpr, singleAsset, selectionSnap, selectAll, selectedKeys, locker] {
+        const auto cancelled = [&] { return released->load() || stopping->load(); };
+        if (!self || cancelled())
+            return;
+
+        QVector<LightAsset> assets;
+        int skippedUploads = 0;
+        if (singleAsset) {
+            assets.push_back(*singleAsset);
+        } else {
+            const QList<int> indices = selectedIndicesInSnapshot(*selectionSnap, selectAll, selectedKeys, cancelled);
+            if (cancelled())
+                return;
+            assets.reserve(indices.size());
+            for (int idx : indices) {
+                if (cancelled())
+                    return;
+                const GridPhoto photo = selectionSnap->photo(idx);
+                if (photo.source() == "upload") {
+                    ++skippedUploads;
+                    continue;
+                }
+                assets.push_back(photo.toLightAsset());
+            }
+            if (assets.isEmpty()) {
+                QMetaObject::invokeMethod(
+                    self.data(),
+                    [self, id, skippedUploads, locker] {
+                        if (!self || !self->m_dragOut.active || self->m_dragOut.id != id)
+                            return;
+                        self->resetDragOut();
+                        if (skippedUploads > 0)
+                            self->setNotice(tr("This file is still on its way to iCloud."));
+                    },
+                    Qt::QueuedConnection);
+                return;
+            }
+        }
+
+        std::unique_ptr<CatalogDb> localDb;
+        const CatalogDb *reader = nullptr;
+        if (assets.size() > 1) {
+            localDb = std::make_unique<CatalogDb>(dbPath);
+            if (localDb->openReadOnly())
+                reader = localDb.get();
+        }
+        const CatalogDb &readDb = reader ? *reader : *db;
+
+        struct PendingFetch {
+            QString sourceId;
+            QString assetId;
+            CacheTier tier;
+        };
+        QVector<dragout::Source> sources;
+        QHash<QString, int> pending;
+        QVector<PendingFetch> pendingFetches;
+        sources.reserve(assets.size());
+        for (const LightAsset &a : std::as_const(assets)) {
+            if (cancelled())
+                return;
+            const auto stored = readDb.getAsset(a.sourceId, a.assetId);
+            const LightAsset &full = stored ? *stored : a;
+            sources.push_back(dragout::resolveSource(full, *cache, format, reader));
+            if (sources.last().path.isEmpty()) {
+                pending.insert(full.compositeKey(), int(sources.size()) - 1);
+                pendingFetches.push_back({full.sourceId, full.assetId, sources.last().fetchTier});
+                if (pending.size() > kMaxHandoutDownloads)
+                    break; // refused below: looking up the rest of a large selection would stall the drag
+            }
+        }
+        if (cancelled())
+            return;
+        if (pending.size() > kMaxHandoutDownloads) {
+            QMetaObject::invokeMethod(
+                self.data(),
+                [self, id, locker] {
+                    if (!self || !self->m_dragOut.active || self->m_dragOut.id != id)
+                        return;
+                    self->resetDragOut();
+                    self->setNotice(tr("Too many of these photos still need downloading to drag them. Drag fewer, or use Export."));
+                },
+                Qt::QueuedConnection);
+            return;
+        }
+
+        const QString thumbPath = cache->lookupPath(thumbKey, CacheTier::Thumb, false, reader);
+        if (cancelled())
+            return;
+
+        if (pending.isEmpty()) {
+            DragStaged staged = stageDragBatchOnWorker(root, batchDir, sources, thumbPath,
+                                                       accent, accentText, dpr, released);
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(
+                self.data(),
+                [self, id, batchDir, urls = std::move(staged.urls), preview = std::move(staged.preview),
+                 firstErr = std::move(staged.firstErr), skippedUploads, locker] {
+                    if (self)
+                        self->finishDragStaging(id, batchDir, urls, preview, firstErr, skippedUploads);
+                },
+                Qt::QueuedConnection);
+            return;
+        }
+
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, id, sessionGen, sources = std::move(sources), pending = std::move(pending),
+             pendingFetches = std::move(pendingFetches), thumbPath, skippedUploads, locker] {
+                if (!self || !self->m_dragOut.active || self->m_dragOut.id != id)
+                    return;
+                self->m_dragOut.lookupKey.clear();
+                if (sessionGen != self->m_transferSessionGen) {
+                    self->resetDragOut();
+                    self->setError(tr("iCloud is offline or signed out."));
+                    return;
+                }
+                if (skippedUploads > 0)
+                    self->setNotice(tr("Left out %Ln files still on their way to iCloud.", "", skippedUploads));
+                self->m_dragOut.sources = sources;
+                self->m_dragOut.pending = pending;
+                self->m_dragOut.count = int(self->m_dragOut.sources.size());
+                self->m_dragOut.thumbPath = thumbPath;
+                emit self->dragOutChanged();
+                for (const PendingFetch &pf : pendingFetches) {
+                    self->requestAssetFromSource(pf.sourceId, pf.assetId, pf.tier, true);
+                    if (!self->m_dragOut.active || self->m_dragOut.id != id)
+                        return; // a download that can't arrive ended it, and said why
+                }
+                self->setDragBusyCursor(true);
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 void Backend::endDragGesture() {
@@ -5050,6 +5641,8 @@ void Backend::onDragAssetFailed(const QString &key, CacheTier tier, const QStrin
 void Backend::resetDragOut() {
     const bool wasActive = m_dragOut.active;
     m_dragOut.active = false;
+    m_dragOut.count = 0;
+    m_dragOut.lookupKey.clear();
     if (m_dragOut.released)
         m_dragOut.released->store(true);
     m_dragOut.sources.clear();
@@ -5087,37 +5680,41 @@ void Backend::stageDragOut() {
     QPointer<Backend> self(this);
     m_ioPool.start([self, id, root, batchDir, sources, thumbPath, accent, accentText, dpr, locker,
                     released = m_dragOut.released] {
-        dragout::pruneStaging(root, kDragStagingMaxAgeSecs);
-
-        QString firstErr;
-        const QList<QUrl> urls = dragout::stageFiles(sources, batchDir, &firstErr, [&] { return released->load(); });
-        const QImage preview = dragout::composePreview(thumbPath, int(sources.size()), accent, accentText, dpr);
+        DragStaged staged = stageDragBatchOnWorker(root, batchDir, sources, thumbPath,
+                                                   accent, accentText, dpr, released);
         if (!self)
             return;
         QMetaObject::invokeMethod(
             self.data(),
-            [self, id, batchDir, urls, preview, firstErr, locker] {
-                if (!self)
-                    return;
-                if (!self->m_dragOut.active || self->m_dragOut.id != id) {
-                    // Released, or a newer drag began: nobody will read these copies.
-                    self->m_ioPool.start([batchDir] { QDir(batchDir).removeRecursively(); });
-                    return;
-                }
-                self->resetDragOut();
-                if (!firstErr.isEmpty())
-                    self->appendDebugLog(QStringLiteral("Drag staging: %1").arg(firstErr));
-                if (urls.isEmpty()) {
-                    self->setError(tr("Could not prepare the photos for dragging."));
-                    return;
-                }
-                if (self->m_dragLauncher)
-                    self->m_dragLauncher(urls, preview);
-                else
-                    self->launchSystemDrag(urls, preview);
+            [self, id, batchDir, urls = std::move(staged.urls), preview = std::move(staged.preview),
+             firstErr = std::move(staged.firstErr), locker] {
+                if (self)
+                    self->finishDragStaging(id, batchDir, urls, preview, firstErr);
             },
             Qt::QueuedConnection);
     });
+}
+
+void Backend::finishDragStaging(int id, const QString &batchDir, const QList<QUrl> &urls,
+                                const QImage &preview, const QString &firstErr, int skippedUploads) {
+    if (!m_dragOut.active || m_dragOut.id != id) {
+        // Released, or a newer drag began: nobody will read these copies.
+        m_ioPool.start([batchDir] { QDir(batchDir).removeRecursively(); });
+        return;
+    }
+    resetDragOut();
+    if (skippedUploads > 0)
+        setNotice(tr("Left out %Ln files still on their way to iCloud.", "", skippedUploads));
+    if (!firstErr.isEmpty())
+        appendDebugLog(QStringLiteral("Drag staging: %1").arg(firstErr));
+    if (urls.isEmpty()) {
+        setError(tr("Could not prepare the photos for dragging."));
+        return;
+    }
+    if (m_dragLauncher)
+        m_dragLauncher(urls, preview);
+    else
+        launchSystemDrag(urls, preview);
 }
 
 void Backend::launchSystemDrag(const QList<QUrl> &urls, const QImage &preview) {

@@ -389,6 +389,10 @@ private slots:
         const QString dbPath = dir.filePath("catalog.db");
         const QVector<SyncRow> seed = syncRows("a", QDate(2026, 11, 30), 100, 50); // 5,000 photos
         QVERIFY(seedICloudCatalog(dbPath, seed));
+        // Seed nonempty edited_checksum in the first-part window (< 2,000 rows) before full load
+        // so an unchanged verify and a first-part checksum clear both exercise editedHash.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'first-part-e1' WHERE asset_id = '"
+                                    + seed.at(5).id.toUtf8() + "';"));
 
         chitra::CatalogLoader loader(dbPath);
         QVector<chitra::CatalogLoader::Message> messages;
@@ -433,7 +437,7 @@ private slots:
         QVERIFY(db.open());
         QCOMPARE(modelRows(model), referenceRows(db.loadLightAssets(), 6));
         const auto record = [](const chitra::LightAsset &a) {
-            return QStringList{a.sourceId, a.assetId, a.filename, a.thumbChecksum, a.editedChecksum, a.originalChecksum,
+            return QStringList{a.sourceId, a.assetId, a.filename, a.thumbChecksum,
                                QString::number(a.captureEpochMs), QString::number(a.addedEpochMs), QString::number(a.localDay),
                                QString::number(a.width), QString::number(a.height), QString::number(a.flags)};
         };
@@ -466,12 +470,27 @@ private slots:
             return m;
         };
 
-        // Inserts (a crawl page and photos from today) come through the rowid delta.
+        // Unchanged verify right after chunked full load must match the first-part editedHash too
+        // (without adopting its single-arena snapshot so the delta test below still checks arena sharing).
+        {
+            messages.clear();
+            loader.startUpdate(1, all, 0, 0, model.snapshot(), true);
+            QVERIFY(loader.waitAndDeliver(10000));
+            QVERIFY(!messages.isEmpty());
+            QVERIFY(!messages.first().changed);
+            QVERIFY(!messages.first().editedChanged);
+        }
+
+        // Inserts (a crawl page and photos from today) come through the rowid delta; adding
+        // photos with nonempty edited_checksum must not claim existing renditions changed.
         QVector<SyncRow> fresh = syncRows("b", QDate(2026, 12, 8), 2, 3);
         fresh += syncRows("c", QDate(2026, 6, 1), 1, 4);
         QVERIFY(execSql(dbPath, syncUpsertSql(fresh)));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'fresh-e1' WHERE asset_id = '"
+                                    + fresh.first().id.toUtf8() + "';"));
         auto m = update(false);
         QVERIFY(m.changed);
+        QVERIFY(!m.editedChanged);
         QVERIFY(!m.reset);
         QCOMPARE(m.counts.all, 5010);
         QCOMPARE(modelRows(model), referenceRows(db.loadLightAssets(), 6));
@@ -497,21 +516,65 @@ private slots:
         // Read again without a change, into arenas of its own: the same photos.
         m = update(true);
         QVERIFY(!m.changed);
-        // An edit changes only a photo's text.
+        // A thumbnail or filename update changes only a photo's text; edited/original checksums
+        // stay out of grid RAM (#537), while editedHash still detects checksum-only re-edits.
         QVERIFY(execSql(dbPath, "UPDATE assets SET has_adjustments = 1, edited_checksum = 'e-1' WHERE asset_id = '"
                                     + seed.at(4000).id.toUtf8() + "';"));
-        QVERIFY(update(true).changed);
-        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'e-2' WHERE asset_id = '" + seed.at(4000).id.toUtf8() + "';"));
-        QVERIFY(update(true).changed);
-        QCOMPARE(model.assetDetail(model.indexForKey("icloud|" + seed.at(4000).id)).editedChecksum, QString("e-2"));
+        m = update(true);
+        QVERIFY(m.changed);
+        QVERIFY(m.editedChanged);
+        QCOMPARE(model.assetDetail(model.indexForKey("icloud|" + seed.at(4000).id)).editedChecksum, QString());
+        QCOMPARE(model.assetDetail(model.indexForKey("icloud|" + seed.at(4000).id)).originalChecksum, QString());
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'e-2' WHERE asset_id = '"
+                                    + seed.at(4000).id.toUtf8() + "';"));
+        m = update(true);
+        QVERIFY(!m.changed);
+        QVERIFY(m.editedChanged);
+        QVERIFY(execSql(dbPath, "UPDATE masters SET thumb_checksum = 'th-2' WHERE master_id = "
+                                    "(SELECT master_id FROM assets WHERE asset_id = '" + seed.at(4000).id.toUtf8() + "');"));
+        m = update(true);
+        QVERIFY(m.changed);
+        QVERIFY(!m.editedChanged);
+        QCOMPARE(model.assetDetail(model.indexForKey("icloud|" + seed.at(4000).id)).thumbChecksum, QString("th-2"));
         QCOMPARE(wrongRecord(), QString());
 
-        // A tombstone changes the count, so even a delta falls back to reading everything.
+        // Clearing the first-part photo's edited_checksum is also detected without a flag change.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = '' WHERE asset_id = '"
+                                    + seed.at(5).id.toUtf8() + "';"));
+        m = update(true);
+        QVERIFY(!m.changed);
+        QVERIFY(m.editedChanged);
+
+        // A RAM-only day slice has no per-row edited_checksums: an unchanged verify must not
+        // spuriously report editedChanged, and adopts a valid hash for subsequent verifies.
+        {
+            chitra::CatalogFilter novFilter;
+            novFilter.firstDay = 20261101;
+            novFilter.lastDay = 20261130;
+            const chitra::SnapshotPtr sliced = chitra::sliceDays(*model.snapshot(), novFilter.firstDay, novFilter.lastDay);
+            QVERIFY(!sliced->isEmpty());
+            QVERIFY(!sliced->editedHashValid);
+            messages.clear();
+            loader.startUpdate(1, novFilter, 0, 0, sliced, true);
+            QVERIFY(loader.waitAndDeliver(10000));
+            QVERIFY(!messages.isEmpty());
+            QVERIFY(!messages.first().changed);
+            QVERIFY(!messages.first().editedChanged);
+            QVERIFY(messages.first().snapshot->editedHashValid);
+        }
+
+        // A tombstone changes the count, so even a delta falls back to reading everything;
+        // removing a photo with a nonempty edited_checksum is a membership change, not an edit.
         SyncRow gone = seed.at(20);
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'gone-e1' WHERE asset_id = '"
+                                    + gone.id.toUtf8() + "';"));
+        m = update(true);
+        QVERIFY(m.editedChanged);
         gone.deleted = true;
         QVERIFY(execSql(dbPath, syncUpsertSql({gone})));
         m = update(false);
         QVERIFY(m.changed);
+        QVERIFY(!m.editedChanged);
         QCOMPARE(model.totalAssets(), 5009);
         QCOMPARE(modelRows(model), referenceRows(db.loadLightAssets(), 6));
         QCOMPARE(wrongRecord(), QString());
@@ -561,8 +624,8 @@ private slots:
                 const QString source = i > kSecondChunk && i % 2 ? "upload" : "icloud";
                 const chitra::LightAsset a = model.assetDetail(i);
                 if (a.sourceId != source || a.assetId != "a" + id || a.filename != "IMG_" + id + ".HEIC"
-                    || a.thumbChecksum != "t" + id || a.originalChecksum != "o" + id
-                    || a.editedChecksum != (i % 3 ? QString() : "e" + id))
+                    || a.thumbChecksum != "t" + id || !a.originalChecksum.isEmpty()
+                    || !a.editedChecksum.isEmpty())
                     QFAIL(qPrintable(QString("after delivery %1, photo %2 reads %3 %4 %5 %6 %7 %8").arg(starts.size()).arg(i)
                                          .arg(a.sourceId, a.assetId, a.filename, a.thumbChecksum, a.editedChecksum, a.originalChecksum)));
             }
@@ -626,8 +689,8 @@ private slots:
             const chitra::LightAsset want = photo(n < kFirst ? "icloud" : sources[(n - kFirst) % kEach % 3], n);
             const chitra::LightAsset got = snap->photo(i).toLightAsset();
             if (got.compositeKey() != want.compositeKey() || got.filename != want.filename
-                || got.thumbChecksum != want.thumbChecksum || got.editedChecksum != want.editedChecksum
-                || got.originalChecksum != want.originalChecksum)
+                || got.thumbChecksum != want.thumbChecksum || !got.editedChecksum.isEmpty()
+                || !got.originalChecksum.isEmpty())
                 QFAIL(qPrintable(QString("photo %1 is %2").arg(n).arg(got.compositeKey())));
             if (n < kFirst && first->photo(kFirst - 1 - n) != snap->photo(i))
                 QFAIL(qPrintable(QString("photo %1 differs from the first snapshot's").arg(n)));
@@ -2103,7 +2166,7 @@ private slots:
         };
         chitra::GridText text;
         const auto store = [](chitra::GridText &to, const std::pair<chitra::GridAsset, std::string> &p) {
-            return to.add({p.first, "icloud", p.second, "IMG.HEIC", "tc", "", ""});
+            return to.add({p.first, "icloud", p.second, "IMG.HEIC", "tc"});
         };
         auto makeAsset = [&](const std::string &id, int localDay, qint64 epochMs, int w, int h, int flags) {
             return store(text, makeRow(id, localDay, epochMs, w, h, flags));
@@ -2812,6 +2875,58 @@ private slots:
         reloaded.refreshNow();
         QTRY_COMPARE(ids(reloaded.userAlbums()), QStringList({"u-zebra", "u-beta", "f-trips", "u-mid", "u-empty"}));
         QCOMPARE(ids(reloaded.sharedAlbums()), QStringList({"sh-old", "sh-new", "sh-zero"}));
+    }
+
+    // #537: GridText omits originalChecksum and editedChecksum so the grid keeps only the text
+    // it actually reads in RAM, while GridAsset stays <= 32 trivially copyable bytes.
+    void gridTextOmitsEditedAndOriginalChecksums() {
+        static_assert(std::is_trivially_copyable_v<chitra::GridAsset>);
+        static_assert(sizeof(chitra::GridAsset) <= 32);
+
+        constexpr int kPhotos = 1000;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, {}));
+        const QByteArray longOrig(64, 'O');
+        const QByteArray longEdit(64, 'E');
+        const QByteArray seq = "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < "
+            + QByteArray::number(kPhotos) + "), p AS (SELECT i, printf('%04d', i) AS id FROM n) ";
+        QVERIFY(execSql(dbPath, "BEGIN;"
+            + seq + "INSERT INTO masters (source_id, master_id, filename, item_type, width, height, original_checksum, thumb_checksum) "
+            "SELECT 'icloud', 'm' || id, 'IMG_' || id || '.HEIC', 'image', 4032, 3024, '" + longOrig + "' || id, 't' || id FROM p;"
+            + seq + "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, added_epoch_ms, "
+            "has_adjustments, edited_checksum) SELECT 'icloud', 'a' || id, 'PrimarySync', 'm' || id, 1765000000000 - i, "
+            "20261130, 1, 1, '" + longEdit + "' || id FROM p;"
+            "COMMIT;"));
+
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        chitra::CatalogSnapshot snap;
+        QVERIFY(db.streamGridAssets({}, -1, [&](const chitra::GridAssetRow &row) { snap.add(row); return true; }));
+        snap.text.squeeze();
+        snap.loaded = snap.size();
+        QCOMPARE(snap.size(), kPhotos);
+
+        qsizetype arenaBytes = 0;
+        for (const QByteArray &arena : snap.text.arenas())
+            arenaBytes += arena.size();
+        // Each photo carries only assetId (5) + filename (13) + thumbChecksum (5) + 3 NULs = 26 bytes,
+        // nowhere near the 136 bytes of original + edited checksums omitted per photo.
+        QCOMPARE(arenaBytes, qsizetype(kPhotos * (5 + 13 + 5 + 3)));
+
+        const chitra::LightAsset gridDetail = snap.photo(0).toLightAsset();
+        QCOMPARE(gridDetail.assetId, QString("a0000"));
+        QCOMPARE(gridDetail.filename, QString("IMG_0000.HEIC"));
+        QCOMPARE(gridDetail.thumbChecksum, QString("t0000"));
+        QCOMPARE(gridDetail.originalChecksum, QString());
+        QCOMPARE(gridDetail.editedChecksum, QString());
+
+        // CatalogDb::getAsset still returns the full checksums on demand.
+        const auto stored = db.getAsset("icloud", "a0000");
+        QVERIFY(stored.has_value());
+        QCOMPARE(stored->originalChecksum, QString::fromLatin1(longOrig) + "0000");
+        QCOMPARE(stored->editedChecksum, QString::fromLatin1(longEdit) + "0000");
     }
 };
 
