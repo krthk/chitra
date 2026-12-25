@@ -1,20 +1,16 @@
-"""`serve --downloads-only`, the sidecar a command starts for itself (#500), and the lock that
-keeps it and the app's sidecar from running at the same time."""
+"""What a guest, `serve --downloads-only`, gets from the server and may never do (#500), when no
+app is connected. test_shared_server.py has the app and guests side by side."""
 
 from __future__ import annotations
 
 import contextlib
 import json
 import os
-import select
 import signal
 import sqlite3
-import subprocess
 import sys
 import tempfile
-import time
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -22,16 +18,18 @@ import fake_apple
 from fake_cloudkit import FakeLibrary, FakePhotos, FakeZone
 from test_accounts import ALICE, AccountTestCase
 
-from chitra_sync import onlyone
+from chitra_sync import cli, onlyone
+from chitra_sync.server import SyncServer
 
 GUARD_SEC = 30.0  # against a hang, not a timing assertion
 
 
 class DownloadsOnlyTests(AccountTestCase):
-    """The app has signed in and synced before; its sidecar is gone."""
+    """The app has signed in and synced before, and has gone."""
 
     def setUp(self) -> None:
         super().setUp()
+        self.client: str | None = None
         self.shared = FakeZone("SharedSync-A", count=5, prefix="shared-")
         self.opened: list[str] = []  # each time the libraries were asked for
 
@@ -54,8 +52,17 @@ class DownloadsOnlyTests(AccountTestCase):
         with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as db:
             return [line for line in db.iterdump() if not line.startswith('INSERT INTO "cache_entries"')]
 
+    def make_server(self, **kwargs) -> SyncServer:
+        """Its events all land in ``self.out``, the guest's answers and what only the app would get."""
+        return super().make_server(outlet=SimpleNamespace(send=self.record), **kwargs)
+
+    def record(self, payload: dict, _clients: object) -> None:
+        self.out.write(json.dumps(payload) + "\n")
+
     def start(self, **kwargs) -> None:
+        """A new server, with one client: the app, or a guest."""
         self.srv = self.make_server(**kwargs)
+        self.client = None if kwargs.get("app_here", True) else "a guest"
         self.srv._open_asset_download = lambda asset, version: SimpleNamespace(content=b"the file")
         self.out.seek(0)
         self.out.truncate()
@@ -63,7 +70,10 @@ class DownloadsOnlyTests(AccountTestCase):
         self.send("auth_resume")
 
     def start_command(self) -> None:
-        self.start(downloads_only=True)
+        self.start(app_here=False)
+
+    def send(self, cmd: str, **fields) -> None:
+        self.srv = self.srv.handle_command({"cmd": cmd, **fields}, self.client) or self.srv
 
     def session_bytes(self) -> dict[str, bytes]:
         return {p.name: p.read_bytes() for p in self.sessions.iterdir()}
@@ -83,7 +93,7 @@ class DownloadsOnlyTests(AccountTestCase):
         with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as db, db:
             db.execute("UPDATE sources SET account_id = ''")  # last synced before Chitra recorded the owner
         before = self.catalog()
-        self.srv = self.make_server(downloads_only=True)
+        self.srv = self.make_server(app_here=False)
         self.out.seek(0)
         self.out.truncate()
         for zone in (self.zones[ALICE], self.shared):
@@ -203,80 +213,15 @@ class DownloadsOnlyTests(AccountTestCase):
         self.wait(lambda: "authenticated" in self.auth_states(), "the app's session")
 
 
-class OneSidecarTests(unittest.TestCase):
-    """Real processes: `chitra-sync serve` as the app and the commands start it."""
-
-    def setUp(self) -> None:
+class NotShareableTests(unittest.TestCase):
+    def test_without_locks_only_the_app_serves(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-
-    def serve(self, *extra: str) -> subprocess.Popen[bytes]:
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "chitra_sync.cli", "serve", "--db", str(self.root / "data" / "catalog.db"),
-             "--cache-dir", str(self.root / "cache"), "--session-dir", str(self.root / "session"), *extra],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
-            env={**os.environ, "HOME": str(self.root), "XDG_DATA_HOME": str(self.root / "xdg")})
-
-        def stop() -> None:
-            if proc.poll() is None:
-                proc.kill()
-            proc.wait()
-            proc.stdin.close()
-            proc.stdout.close()
-
-        self.addCleanup(stop)
-        proc.stdin.write(b'{"id":1,"cmd":"hello"}\n')
-        return proc
-
-    def assert_serving(self, proc: subprocess.Popen[bytes]) -> None:
-        self.assertTrue(select.select([proc.stdout], [], [], GUARD_SEC)[0], "no answer")
-        self.assertEqual(json.loads(proc.stdout.readline())["event"], "hello")
-
-    def assert_waiting(self, proc: subprocess.Popen[bytes]) -> None:
-        """Blocked on the lock, as the kernel lists it, with nothing of the library open."""
-        deadline = time.monotonic() + GUARD_SEC
-        while not any(" -> " in line and f" {proc.pid} " in line for line in Path("/proc/locks").read_text().splitlines()):
-            self.assertIsNone(proc.poll())
-            self.assertLess(time.monotonic(), deadline, "never waited for the lock")
-            time.sleep(0.01)
-        opened = [os.readlink(fd) for fd in Path(f"/proc/{proc.pid}/fd").iterdir()]
-        self.assertEqual([p for p in opened if "catalog.db" in p], [])
-        self.assertEqual(select.select([proc.stdout], [], [], 0)[0], [])
-
-    def test_the_next_one_waits_until_the_first_is_gone(self) -> None:
-        command = self.serve("--downloads-only")
-        self.assert_serving(command)
-        app = self.serve()
-        self.assert_waiting(app)
-        command.stdin.close()
-        self.assertEqual(command.wait(GUARD_SEC), 0)
-        self.assert_serving(app)
-
-        # Killed, it lets go too.
-        second = self.serve("--downloads-only")
-        self.assert_waiting(second)
-        app.send_signal(signal.SIGKILL)
-        app.wait(GUARD_SEC)
-        self.assert_serving(second)
-
-    def test_one_that_waits_ends_with_whoever_started_it(self) -> None:
-        app = self.serve()
-        self.assert_serving(app)
-        command = self.serve("--downloads-only")
-        self.assert_waiting(command)
-        command.stdin.close()
-        self.assertEqual(command.wait(GUARD_SEC), 0)
-        self.assertIsNone(app.poll())
-
-    def test_without_locks_only_the_app_serves(self) -> None:
-        from chitra_sync import cli
-
-        args = ["serve", "--db", str(self.root / "data" / "catalog.db"), "--cache-dir", str(self.root / "cache"),
-                "--session-dir", str(self.root / "session")]
+        args = ["serve", "--db", f"{tmp.name}/data/catalog.db", "--cache-dir", f"{tmp.name}/cache",
+                "--session-dir", f"{tmp.name}/session"]
         with patch.object(onlyone.fcntl, "flock", side_effect=OSError(95, "Operation not supported")), \
-                patch.object(cli, "SyncServer") as server, patch.object(sys, "stdin", open(os.devnull)) as stdin, \
-                patch.object(sys, "stderr"), patch.object(sys, "stdout"):
+                patch("chitra_sync.server.SyncServer") as server, patch.object(sys, "stdin", open(os.devnull)) as stdin, \
+                patch.object(sys, "stderr"), patch.object(sys, "stdout"), patch.object(signal, "signal"):
             self.addCleanup(stdin.close)
             server.return_value.run_forever.return_value = 0
             self.assertEqual(cli.main([*args, "--downloads-only"]), 4)

@@ -147,7 +147,7 @@ private slots:
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 16);
+            QCOMPARE(sent.first().value("protocol").toInt(), 17);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -169,7 +169,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 16);
+            QCOMPARE(sent.first().value("protocol").toInt(), 17);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -552,7 +552,7 @@ private slots:
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(backend.totalCount(), 30);
-            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 16);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 17);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
             QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library
@@ -713,6 +713,8 @@ private slots:
             QVERIFY(!backend.syncPaused());
             QTRY_COMPARE(commands("sync_start").size(), 1);
             QCOMPARE(commands("sync_start").first().value("mode").toString(), QString("incremental"));
+            QCOMPARE(commands("hello").size(), 1);
+            QCOMPARE(commands("hello").first().value("sync_paused"), QJsonValue(false));
 
             QSignalSpy changed(&backend, &chitra::Backend::syncChanged);
             backend.toggleSyncPaused();
@@ -722,13 +724,15 @@ private slots:
             QTRY_COMPARE(QSettings(settingsPath, QSettings::IniFormat).value("icloud/sync_paused").toBool(), true);
         }
 
-        // Paused across a restart: nothing asks the sidecar for a catalog sync.
+        // Paused across a restart: the sidecar hears of it, and nothing asks it for a catalog sync.
         QVERIFY(QFile::remove(logPath));
         {
             chitra::Backend backend(opts, &picker);
             QVERIFY(backend.syncPaused());
             expectNoSyncAfterFocusAndRefresh(backend);
             QCOMPARE(commands("sync_stop").size(), 0); // nothing was running to stop
+            QCOMPARE(commands("hello").size(), 1);
+            QCOMPARE(commands("hello").first().value("sync_paused"), QJsonValue(true));
 
             // Resuming asks for an incremental sync, which continues an interrupted crawl.
             backend.setSyncPaused(false);

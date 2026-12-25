@@ -30,7 +30,7 @@ from pyicloud.services.photos.service import BasePhotoAlbum, BasePhotoLibrary, P
 from chitra_sync import records as records_mod
 from chitra_sync import downloader as downloader_mod
 from chitra_sync import server as server_mod
-from chitra_sync.db import compute_local_day, sharded_rel_path
+from chitra_sync.db import PARTIAL_PREFIX, compute_local_day, sharded_rel_path
 from chitra_sync.redact import redact_text
 from chitra_sync.downloader import Downloader
 from chitra_sync.server import SyncServer
@@ -989,8 +989,15 @@ class SyncServerTests(unittest.TestCase):
                 load_apple_id_fn=lambda: None,
             )
             try:
+                writing = cache_dir / "thumbs" / f"{PARTIAL_PREFIX}123"  # a download in flight
+                writing.write_bytes(b"part")
+                srv.handle_command({"id": 1, "cmd": "hello"})
+                sweep = next((t for t in threading.enumerate() if t.name == "chitra-sweep"), None)
+                if sweep is not None:
+                    sweep.join(timeout=30)
                 self.assertFalse(orphan_tmp.exists())
                 self.assertTrue(kept.exists())
+                self.assertTrue(writing.exists())
             finally:
                 srv.shutdown()
 
@@ -2793,7 +2800,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
     def test_hello_announces_its_version_and_a_baseline_with_everything_off(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         events = _parse_events(self.out)
-        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 16, "ok": True,
+        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 17, "ok": True,
                                      "video_streaming": True, "asset_links": True})
         # Not signed in yet: nothing may be offered, whatever the switch says.
         self.assertEqual(events[1], self._all(False))

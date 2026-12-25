@@ -372,7 +372,7 @@ class UploadQueueTests(unittest.TestCase):
     def test_a_photo_that_cannot_be_read_back_yet_is_fetched_by_a_sync(self):
         self.icloud.read_back_fails = True
         syncs = []
-        self.server._start_sync = lambda *, mode: syncs.append(mode)
+        self.server._start_sync = lambda *, mode, **_: syncs.append(mode)
         self.server._api = object()
         self.upload(self.file("a.jpg"))
         self.assertEqual(self.states()[-1], ("a.jpg", "done", ""))
@@ -390,6 +390,35 @@ class UploadQueueTests(unittest.TestCase):
         self.upload(self.file("c.jpg"))
         self.assertEqual(syncs, ["incremental"])
         self.server._api = None
+
+    def test_an_app_that_starts_paused_gets_no_sync_from_an_upload(self):
+        self.icloud.read_back_fails = True
+        syncs = []
+
+        def upload(name):
+            self.server._start_sync = lambda *, mode, **_: syncs.append(mode)
+            self.server._api = object()
+            self.upload(self.file(name))
+            self.assertEqual(self.states()[-1], (name, "done", ""))
+            self.server._api = None
+
+        self.server.handle_command({"cmd": "hello", "id": 2, "icloud_writes": True, "sync_paused": True})
+        upload("a.jpg")
+        self.server.handle_command({"cmd": "hello", "id": 1, "sync_paused": False}, "a guest")
+        upload("b.jpg")
+        self.assertEqual(syncs, [])
+
+        # The server that takes over after a sign-out hears no other hello.
+        self.server = self.server.handle_command({"cmd": "sign_out", "id": 3})
+        self.server.db.claim_library("", "synthetic")
+        self.server._libraries = {"primary": self.icloud}
+        self.server._auth_ready.set()
+        upload("c.jpg")
+        self.assertEqual(syncs, [])
+
+        self.server.handle_command({"cmd": "sync_start", "mode": "incremental"})  # resumed
+        upload("d.jpg")
+        self.assertEqual(syncs, ["incremental"] * 2)
 
     def test_a_duplicate_keeps_the_photos_details(self):
         # pyicloud reads an upload back without the fields asset_details comes from.
@@ -498,6 +527,36 @@ class UploadQueueTests(unittest.TestCase):
         self.assertEqual(self.members("TRIP"), [("icloud", "A_a")])
         self.assertEqual(self.states()[-1], ("a.jpg", "done", ""))
         self.assertTrue(self.events("albums_updated"))
+
+    def test_the_upload_running_as_the_app_leaves_finishes_and_the_next_waits(self):
+        """With a guest still connected, the server goes on without the app (#617)."""
+        self.album("TRIP")
+        self.icloud.during_upload = lambda _path: self.server.client_left(None)
+        for name in ("a.jpg", "b.jpg"):
+            self.server.db.enqueue_uploads([{"path": self.file(name)}], album_id="TRIP")
+        self.server._uploader.kick()
+        self.drain()
+        self.assertEqual(self.icloud.relations, [("CPLContainerRelation", "A_a-IN-TRIP", "PrimarySync")])
+        self.assertEqual(self.states()[-1], ("a.jpg", "done", ""))
+        self.assertEqual([Path(r["path"]).name for r in self.server.db.pending_uploads()], ["b.jpg"])
+
+        self.icloud.during_upload = None
+        self.server.handle_command({"cmd": "hello", "id": 2, "icloud_writes": True})
+        self.drain()
+        self.assertEqual(self.states()[-1], ("b.jpg", "done", ""))
+
+    def test_an_upload_that_ends_after_the_app_left_starts_no_sync(self):
+        self.icloud.read_back_fails = True  # or it would ask for one
+        self.icloud.during_upload = lambda _path: self.server.client_left(None)
+        self.server._api = object()
+        with patch.object(self.server, "_run_sync") as run_sync:
+            self.server.db.enqueue_uploads([{"path": self.file("a.jpg")}])
+            self.server._uploader.kick()
+            self.drain()
+            self.assertEqual(self.states()[-1][:2], ("a.jpg", "done"))
+            if self.server._sync_thread is not None:
+                self.server._sync_thread.join(timeout=5)
+            run_sync.assert_not_called()
 
     def test_a_duplicate_dropped_on_an_album_adds_the_photo_icloud_has(self):
         self.album("TRIP")

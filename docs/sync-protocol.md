@@ -1,4 +1,4 @@
-# Sync Protocol v16 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v17 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
@@ -8,20 +8,75 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 ## Transport
 
 - The UI starts `chitra-sync serve --db <catalog.db> --cache-dir <cache root> --session-dir <dir>`.
-- `serve` waits until no other `chitra-sync` serves the same catalog (a lock on
-  `chitra-sync.lock` beside it) before it opens anything or answers. It ends quietly if its
-  `stdin` is closed meanwhile.
-- With `--downloads-only`, which commands use while the app isn't running, it accepts `hello`,
-  `auth_resume`, `fetch_assets`, `cancel_fetches`, `asset_link` and `shutdown`, and answers
-  anything else with an `error` whose `code` is `downloads_only`. `hello` then has no side
-  effects, and `auth_resume` opens no library: the first download or link does. Where the file
-  system can't lock, it exits with status 4 instead of serving.
+- `serve` does no work itself: it connects its `stdin` and `stdout` to the library's one server,
+  and starts that when there is none. See [One server, several clients](#one-server-several-clients).
+- With `--downloads-only`, which commands use while the app isn't running, the client is a guest:
+  it may send `hello`, `auth_resume`, `fetch_assets`, `cancel_fetches`, `asset_link` and
+  `shutdown`, and gets an `error` whose `code` is `downloads_only` for anything else.
 - Commands go to the sidecar's `stdin`, events come back on its `stdout`: one compact JSON
   object per line, UTF-8, `\n`-terminated.
 - `stderr` is a free-form log. Every line passes through `redact_text()`; the UI shows it only
   in the debug log.
 - Commands carry an increasing integer `id`. Replies to a command (`hello`, `shutdown`, some
   `error`s) echo it; most events are unsolicited and have no `id`.
+
+## One server, several clients
+
+One server process per catalog serves the app and the commands (#617). `serve` finds it at the
+Unix socket `chitra-sync.sock` beside the catalog (mode 0600). Both ends check that the
+other is the same user's; if it isn't, `serve` sends nothing and exits with status 1. If nobody
+answers there, it starts the server, which holds `chitra-sync.lock` from before it opens the
+catalog until its process is gone. `chitra-sync.start.lock` is held while a server is looked for and started, so clients that start at once end up on the same one. While an earlier
+server is still on its way out, `serve` waits for the lock, and ends quietly if its `stdin` is
+closed meanwhile.
+
+**On the socket.** The client's first line says who it is, `{"role": "app" | "guest", "version":
+"<chitra-sync's>", "db": …, "cache_dir": …, "session_dir": …}`, with the canonical paths of its catalog
+and its two folders.
+The server's first line is `welcome`. After that the client sends commands as on `stdin`. The server sends a line of one of three kinds: an event (`{…`), for
+`serve`'s `stdout`; a log line (`#…`), for its `stderr`; or `=N`, which ends the connection and is
+the status `serve` exits with. Log lines go to every client, and the first client also gets the last
+200 lines logged before it came. A connection that ends without a welcome (the server is stopping,
+or is of another version) makes `serve` start the next server.
+
+A client whose catalog or folders aren't the server's own is refused, because it would get another
+catalog's photos, or look for downloads where this server puts none: it gets the `welcome`, an
+`error` with the code `other_folders`, and `serve` exits with status 1.
+
+**Two roles.**
+
+| | `app` | `guest` (`--downloads-only`) |
+|---|---|---|
+| Connections | One at a time; a second gets an `error` with the code `app_connected` and `serve` exits with status 1 | Any number |
+| Commands | All | The six above |
+| `hello` | Starts what waits for the app: held uploads, held deletions, an unfinished library removal, the sweep of partial files left by a process that was cut short | Only the reply, without `video_streaming` |
+| `auth_resume` | Also records the library's owner, moves the upload queue and opens the libraries, whoever resumed the session | Opens nothing: the first download or link does |
+| Receives | Every event but the answers to a guest's commands | The answers to its own commands, `auth_state`, and `asset_ready`, `asset_failed` and `asset_progress` for what it asked for and hasn't cancelled |
+| Leaving | Its sync, video, downloads and waiting uploads stop. An upload or other write that is already running finishes | Its downloads and links stop |
+
+- Commands of all clients run one at a time, in the order they arrive. `id` and `request_id`
+  belong to a connection: two clients may use the same ones.
+- A command that fails unexpectedly, for example because a field has the wrong type, is answered
+  with an `error` whose code is `command_failed` and that carries its `id`. The server goes on.
+- A download that several clients want runs once, as urgently as the most urgent of them asked,
+  and is answered to each. `cancel_fetches` takes back only the sender's request.
+- An `auth_resume` doesn't touch a session that is open or being opened: it is answered with the
+  current `auth_state`, or with the outcome. For a guest that holds for every state but
+  `offline`, which is tried again. An `auth_login` replaces a resume under way, which then changes
+  nothing and reports nothing.
+- When the session ends by `sign_out` or `clear_library`, a guest's requests end with
+  `asset_failed`, or an `asset_link` with an `error`. So do those it sends while signed out.
+
+**Lifetime.** `shutdown`, or a closed `stdin`, ends one connection. The server ends when its last
+client has gone, when no client comes within 10 s of its start, and on SIGTERM or SIGINT. It first
+removes the socket, then stops its work and exits within 2.5 s, whatever still hangs. The last
+client's `serve` waits for that for up to 1 s. When a client of another version connects, the
+server answers its guests' open requests with a failure and ends, and that client starts a server
+of its own version.
+
+**Where the catalog can't be shared**, because its file system has no locks or no sockets,
+`--downloads-only` exits with status 4, and for the app `serve` is the server itself, as the only
+process. It holds `chitra-sync.lock` if the file system has locks, so a command waits for it.
 
 ## Versions and compatibility
 
@@ -43,6 +98,7 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 | 14 | `background_progress` |
 | 15 | `asset_link`; correlated `asset_link` event; `hello.asset_links` |
 | 16 | `set_favorite` and `delete_asset` take `asset_ids`, and their results list each photo |
+| 17 | `hello.sync_paused` |
 
 Except for v16, which changed two commands in place (the UI and the sidecar ship together, and
 an older sidecar refuses the new form as `invalid_request` without writing anything), versions
@@ -57,7 +113,7 @@ extra fields and event fields they don't know, so either side can be older:
 
 A change that would break an older peer (renaming or removing anything, changing a
 field's meaning) needs a new major design, not a version bump. Any change here must also
-update both ends' contract tests: `AccountMismatchTests` and `RemoveLibraryTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` and `BatchWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `AssetLinkTests` in `sync/tests/test_asset_links.py`, `DecisionTests` in `sync/tests/test_mass_delete.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
+update both ends' contract tests: `SharedServerTests` in `sync/tests/test_shared_server.py`, `AccountMismatchTests` and `RemoveLibraryTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` and `BatchWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `AssetLinkTests` in `sync/tests/test_asset_links.py`, `DecisionTests` in `sync/tests/test_mass_delete.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
 `sync/tests/test_server.py`, and `syncProtocolV2CapabilitiesComeFromTheSidecar`,
 `pauseSyncStopsCatalogSyncAndSurvivesRestart`, `pausedFocusOpensTheLibrariesButNeverSyncs`, `heldDeletionsAreAskedAboutUntilDecided` `uploadsShowAtOnceWaitForUndoAndRetryFailures` and `selectionFavoriteAndDeleteFollowEachPhotosAnswer` in
 `tests/chitra_tests_sync.cpp`, and `favoritePhotoAndVideoWriteAndRollback` and `uploadDropPasteImportAndUndoInTheWindow`
@@ -111,17 +167,17 @@ file-based paths. There is no adaptive quality.
 
 | Command | Fields | Effect |
 |---|---|---|
-| `hello` | `protocol` (int, the UI's version), `icloud_writes` (bool, v2) | Handshake; always the first command. Replies with `hello`, then `capabilities` |
+| `hello` | `protocol` (int, the UI's version), `icloud_writes` (bool, v2), `sync_paused` (bool, v17: library updates are paused, until a `sync_start`; a guest's is ignored) | Handshake; always the first command, after the first line on the socket, which `serve` sends. Replies with `hello`, then `capabilities` |
 | `auth_resume` | `apple_id` (optional; else the one saved by the last sign-in) | Reuse the cached trusted session. Never prompts or sends a password. `offline` when iCloud can't be reached, `session_expired` when it refuses the session. While `offline`, window focus and `R` send it again; nothing retries on its own |
 | `auth_login` | `apple_id`, `password` | SRP login. The password lives in memory only and is never logged |
 | `auth_2fa` | `code` | Submit the 6-digit code and trust the session |
-| `sign_out` | `remove_library` (bool, v11, optional) | Stop all work, drop the session cookies and saved Apple ID, then `sync_progress` `idle` and `auth_state` `needs_login`. Queued downloads are dropped without an `asset_failed` each. A request that is still running is not waited for; its result is discarded. Touches the catalog and cache only with `remove_library`, see [Removing the library](#removing-the-library-v11) |
+| `sign_out` | `remove_library` (bool, v11, optional) | Stop all work, drop the session cookies and saved Apple ID, then `sync_progress` `idle` and `auth_state` `needs_login`. The app's queued downloads are dropped without an `asset_failed` each. A request that is still running is not waited for; its result is discarded. Touches the catalog and cache only with `remove_library`, see [Removing the library](#removing-the-library-v11) |
 | `clear_library` | — | v6. Answers `account_mismatch`: replace the old account's library with the new account's. See below. Ignored in any other state |
 | `sync_start` | `mode`: `incremental` \| `full` | Start a sync unless one is running; ignored while signed out. One that arrives while a stopped sync winds down runs right after it |
 | `sync_stop` | — | v3. Stop the running sync at its next checkpoint (an interrupted crawl resumes from there on the next `sync_start`), then `sync_progress` `idle`. Drops a `sync_start` queued behind an earlier stop. Downloads are unaffected. A no-op when nothing runs |
 | `libraries_open` | — | v9. Open the libraries again if the Personal library isn't open, without a sync: no `sync_progress`, no saved position, and the pause stays. While paused, window focus and `R` send it instead of `sync_start`, only when signed in with writes on and `canAlbums` off. Ignored while signed out or the session isn't usable, once the Personal library is open, and while a discovery (sign-in's, a sync's, a download's or a write's) is under way: that one's result stands for it. A refused session ends as a sync's would; any other failure waits for the next `libraries_open`, sync or write |
 | `fetch_assets` | `tier`: `thumb` \| `preview_source` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` \| `export` | Queue downloads (see the download queue in architecture.md §6). `high`: the user waits for it (the viewer, an export, thumbnails on screen). `normal`: background thumbnails and the viewer's read-ahead of its neighbours. A `normal` `display`/`original`/`video` fetch starts only while another viewer worker stays free; a `normal` `display` fetch is dropped while two are already waiting or running. `export` (v12): `chitra export`. Its `display`/`original` fetches wait behind the read-ahead and also leave a viewer worker free, but are never dropped; its thumbnails wait behind those on screen only |
-| `cancel_fetches` | `tier`, `asset_ids` | Drop queued downloads the UI no longer needs |
+| `cancel_fetches` | `tier`, `asset_ids` | Drop downloads the client no longer needs |
 | `asset_link` | `asset_id`, `request_id` (int) | v15. Look up iCloud's own download link to the original; see [Links to originals](#links-to-originals-v15). Replies with the `asset_link` event |
 | `set_favorite` | `source_id`: `icloud`, `asset_ids` (1 to 500), `favorite` (bool) | v5; several photos since v16. Favorite/unfavorite photos and videos; see write rules below. Replies `favorite_result` |
 | `delete_asset` | `source_id`: `icloud`, `asset_ids` (1 to 500) | v7; several photos since v16. Soft-delete photos and videos to iCloud Recently Deleted (`CPLAsset.isDeleted = 1`, never expunged). Replies `delete_result` |
@@ -132,7 +188,7 @@ file-based paths. There is no adaptive quality.
 | `upload_release` | `upload_ids` | v8. The Undo window closed: held files may upload |
 | `upload_retry` | `upload_ids` | v8. Queue failed uploads again |
 | `upload_discard` | `upload_ids` | v8. Forget held, queued or failed uploads (Undo, Discard; never the one uploading). The files are untouched |
-| `shutdown` | — | Reply `shutdown`, finish in-flight work, checkpoint the WAL and exit 0 |
+| `shutdown` | — | Reply `shutdown` and end this client's connection; the last one ends the server |
 
 The `set_favorite` (v5) and `delete_asset` (v7) writes take `source_id: "icloud"` and
 `asset_ids`, 1 to 500 of them, repeats counting once (plus a strict boolean `favorite` for
@@ -226,7 +282,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `asset_failed` | `source_id`, `asset_id`, `tier`, `reason` | A download gave up; `reason` is redacted, user-readable text |
 | `asset_link` | `source_id`, `asset_id`, `request_id`, and either `url`, `size` (bytes) and, when known, `expires` (Unix seconds), or `error` (a short English reason) | v15. The one answer to an `asset_link` command |
 | `shutdown` | `id`, `ok` | Reply to `shutdown` |
-| `error` | `id` (optional), `code`, `message`, `reason` (optional) | `code` is one of `auth`, `network`, `protocol` (unparseable line), `unknown_cmd`, `schema_error`, `schema_too_new`, `schema_migration_failed`, `clear_library` (v6). Schema errors are sent before the sidecar exits with status 3. `message` is redacted. When `reason` is one of `account_locked`, `security_keys_unsupported`, `photos_not_enabled`, `icloud_unreachable`, `invalid_credentials`, `legacy_2sa_unsupported`, `invalid_2fa_code` or `remove_library` (v11), the UI translates it locally and falls back to `message` otherwise |
+| `error` | `id` (optional), `code`, `message`, `reason` (optional) | `code` is one of `auth`, `network`, `protocol` (unparseable line), `unknown_cmd`, `schema_error`, `schema_too_new`, `schema_migration_failed`, `clear_library` (v6), `downloads_only`, `app_connected`, `other_folders`, `command_failed`. Schema errors are sent before the sidecar exits with status 3. `message` is redacted. When `reason` is one of `account_locked`, `security_keys_unsupported`, `photos_not_enabled`, `icloud_unreachable`, `invalid_credentials`, `legacy_2sa_unsupported`, `invalid_2fa_code` or `remove_library` (v11), the UI translates it locally and falls back to `message` otherwise |
 
 ## One account per library (v6)
 
@@ -394,7 +450,8 @@ pending work survives restarts, crashes and lost sessions.
   meanwhile), and keeps the uploaded bytes as the cached `original`, videos included,
   with an `asset_ready` like any download, so nothing downloads again. A file changed
   since it was sent isn't kept. If the read-back fails, `done` comes without the records
-  and the sidecar starts an incremental sync to bring the photo in.
+  and the sidecar starts an incremental sync to bring the photo in, unless library updates
+  are paused.
 - **Albums**: with `album_id`, each placeholder is also a member of that album (an
   `album_assets` row of the `upload` source), and after upload the photo joins the album in
   iCloud (a `CPLContainerRelation`, then an `albums_updated`). The album must be a live user

@@ -1,8 +1,8 @@
-"""One sidecar per library at a time.
+"""One sidecar server per library, and where to find it.
 
-The app's sidecar and one that a command starts for its downloads (#500) would otherwise write
-the same catalog, cache and iCloud session. Each `serve` holds a lock beside the catalog from
-before it opens anything until its process is gone, however it goes: the kernel lets go of it.
+A server holds a lock beside the catalog from before it opens anything until its process is
+gone, however it goes: the kernel lets go of it. Two of them would write the same catalog,
+cache and iCloud session. Everyone else is its client, over a socket beside the lock.
 """
 
 from __future__ import annotations
@@ -10,21 +10,44 @@ from __future__ import annotations
 import fcntl
 import os
 import select
+import socket
+import struct
 import threading
 from pathlib import Path
 
 LOCK_NAME = "chitra-sync.lock"
+START_LOCK_NAME = "chitra-sync.start.lock"  # held while looking for a server and starting one
+SOCKET_NAME = "chitra-sync.sock"
 
 
-def wait_for_turn(data_dir: Path, stdin_fd: int) -> int | None:
-    """Wait until no other sidecar serves ``data_dir``, however long that takes.
+def default_session_dir() -> Path:
+    """Return the XDG data directory for iCloud session cookies (0700)."""
+    xdg_data = os.environ.get("XDG_DATA_HOME")
+    base = Path(xdg_data) if xdg_data else Path.home() / ".local" / "share"
+    return base / "chitra" / "icloud-session"
+
+
+def socket_path(dir_fd: int) -> str:
+    """The socket in the open directory ``dir_fd``, however long that directory's own path is:
+    a socket's address holds 107 bytes."""
+    return f"/proc/self/fd/{dir_fd}/{SOCKET_NAME}"
+
+
+def peer_is_us(sock: socket.socket) -> bool:
+    """Whether the process at the other end of this Unix socket is the same user's."""
+    _pid, uid, _gid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    return uid == os.getuid()
+
+
+def wait_for_turn(data_dir: Path, stdin_fd: int, name: str = LOCK_NAME) -> int | None:
+    """Wait until nobody else holds the lock ``name`` in ``data_dir``, however long that takes.
 
     Returns the lock's file descriptor, to keep open, or None when whoever started this
     process closed ``stdin_fd`` meanwhile: nobody needs it any more. Raises OSError when
     the file system can't lock.
     """
     data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock = os.open(data_dir / LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    lock = os.open(data_dir / name, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return lock

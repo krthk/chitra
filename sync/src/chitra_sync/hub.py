@@ -1,0 +1,385 @@
+"""The library's server: one SyncServer and the clients connected to it.
+
+`chitra-sync serve` (relay.py) connects each client over a Unix socket beside the catalog. The
+app has at most one connection and may send everything; a guest (`--downloads-only`) may only
+download. docs/sync-protocol.md describes the socket.
+
+Two threads. One reads the sockets and accepts clients; the main one runs their commands, one
+at a time in the order they arrived, so SyncServer has one caller as it always had. Events are
+written by whichever thread of SyncServer has one, without ever waiting for a client.
+"""
+
+from __future__ import annotations
+
+import collections
+import contextlib
+import json
+import os
+import queue
+import select
+import signal
+import socket
+import threading
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Hashable, Iterable, NamedTuple
+
+from . import __version__
+from .onlyone import SOCKET_NAME, peer_is_us, socket_path
+from .redact import redact_text
+
+if TYPE_CHECKING:
+    from .server import SyncServer
+
+FIRST_CLIENT_SEC = 10.0  # a server that nobody connects to ends
+# From the last client's end to this process's, whatever still hangs: the next one waits for it.
+EXIT_SEC = 2.5
+MAX_UNSENT_BYTES = 16 * 1024 * 1024  # a client this far behind has stopped reading
+EARLY_LOG_LINES = 200
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+
+
+class _Asked(NamedTuple):
+    """Stands for an `id` or `request_id` while SyncServer has it: every client counts from 1,
+    and the answer that carries this goes to the one that sent it."""
+
+    conn: _Conn
+    value: Any
+
+
+class _Conn:
+    """One connection. ``client`` is what SyncServer knows it as: None for the app."""
+
+    def __init__(self, sock: socket.socket) -> None:
+        self.sock = sock
+        self.client: Hashable = self
+        self.known = False  # it said who it is and was welcomed
+        self.reading = True  # its end is still open
+        self.done = False  # to be closed once it has been sent what is left
+        self.received = b""
+        self.unsent = bytearray()
+
+
+class Hub:
+    """SyncServer's outlet (``send``) and the text stream it logs to (``write``)."""
+
+    def __init__(self, data_dir: Path, paths: dict[str, str]) -> None:
+        """Listen in ``data_dir``, whose lock this process holds. OSError where sockets can't be.
+
+        ``paths`` are the catalog and the cache and session folders, as a client's first line names them.
+        """
+        self._paths = paths
+        self._dir = os.open(data_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        self._lock = threading.Lock()  # the last one taken; nothing is called while it is held
+        self._listener: socket.socket | None = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        umask = os.umask(0o177)
+        try:
+            with contextlib.suppress(FileNotFoundError):  # left by a server that crashed
+                os.unlink(SOCKET_NAME, dir_fd=self._dir)
+            self._listener.bind(socket_path(self._dir))
+        except OSError:
+            self._listener.close()
+            os.close(self._dir)
+            raise
+        finally:
+            os.umask(umask)
+        self._listener.listen(16)
+        self._listener.setblocking(False)
+        self._conns: list[_Conn] = []
+        self._app: _Conn | None = None
+        self._early_log: collections.deque[str] | None = collections.deque(maxlen=EARLY_LOG_LINES)
+        # (connection, its command, or None once it has left); None to stop
+        self._commands: queue.SimpleQueue[tuple[_Conn, dict[str, Any] | None] | None] = queue.SimpleQueue()
+        self._woken, self._wake_fd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+
+    # --- What SyncServer calls, on any thread ----------------------------------------------
+
+    def send(self, payload: dict[str, Any], clients: Iterable[Hashable] | None) -> None:
+        asked: _Conn | None = None
+        for key in ("id", "request_id"):
+            value = payload.get(key)
+            if isinstance(value, _Asked):
+                asked = value.conn
+                payload = {**payload, key: value.value}
+        line = json.dumps(payload, separators=(",", ":")).encode() + b"\n"
+        with self._lock:
+            if asked is not None:
+                to = [asked]
+            elif clients is not None:
+                to = [self._app if c is None else c for c in clients]
+            else:
+                to = [c for c in self._conns if c is self._app or (c.known and payload.get("event") == "auth_state")]
+            for conn in to:
+                if conn is not None:
+                    self._write_locked(conn, line)
+
+    def write(self, text: str) -> int:
+        """Log lines, for every client's stderr. What is logged before there is one, the first gets."""
+        with self._lock:
+            for line in text.splitlines():
+                if self._early_log is not None:
+                    self._early_log.append(line)
+                for conn in self._conns:
+                    if conn.known:
+                        self._log_locked(conn, line)
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+    def _log_locked(self, conn: _Conn, line: str) -> None:
+        self._write_locked(conn, b"#" + line.encode(errors="replace") + b"\n")
+
+    def _write_locked(self, conn: _Conn, data: bytes) -> None:
+        if conn.done:
+            return
+        if not conn.unsent:
+            try:
+                data = data[conn.sock.send(data):]
+            except BlockingIOError:
+                pass
+            except OSError:
+                return  # it is gone, which the reading thread sees too
+            if not data:
+                return
+        conn.unsent += data
+        if len(conn.unsent) > MAX_UNSENT_BYTES:
+            conn.unsent.clear()
+            with contextlib.suppress(OSError):
+                conn.sock.shutdown(socket.SHUT_RDWR)
+        self._wake()
+
+    # --- The main thread -------------------------------------------------------------------
+
+    def run(self, server: SyncServer) -> None:
+        """Serve until the last client has gone, or SIGTERM or SIGINT, then stop ``server``."""
+        # The kernel may give a signal to any thread, and a Python handler would then wait for this
+        # one to wake up. The number written to this pipe wakes the reading thread, which stops.
+        for signum in STOP_SIGNALS:
+            signal.signal(signum, lambda *_: None)
+        signal.set_wakeup_fd(self._wake_fd)
+
+        def log_thread_error(args: threading.ExceptHookArgs) -> None:
+            server._log(f"Unhandled thread error in {args.thread}: {args.exc_type.__name__}: {args.exc_value}")
+
+        threading.excepthook = log_thread_error
+        threading.Thread(target=self._serve_sockets, daemon=True, name="chitra-clients").start()
+        while (item := self._commands.get()) is not None:
+            conn, msg = item
+            if msg is not None and msg.get("cmd") == "shutdown":
+                # Only this client leaves (see _take), the app too. SyncServer would stop for everyone.
+                self.send({"event": "shutdown", "id": msg["id"], "ok": True}, (conn.client,))
+            elif msg is not None:
+                try:
+                    server = server.handle_command(msg, conn.client) or server
+                except Exception as exc:  # e.g. a field of the wrong type: the sender's problem only
+                    if server._retired:
+                        raise  # a sign-out that got no successor: nothing here works any more
+                    what = f"{msg.get('cmd')} failed: {type(exc).__name__}"
+                    server._log(f"{what}: {exc}")
+                    self.send({"event": "error", "id": msg["id"], "code": "command_failed",
+                               "message": redact_text(what)}, (conn.client,))
+            else:
+                server.client_left(conn.client)
+                self._end(conn, 0)
+        server.shutdown()
+
+    def _end(self, conn: _Conn, status: int) -> None:
+        """Have the client's `serve` exit with ``status``."""
+        with self._lock:
+            self._write_locked(conn, b"=%d\n" % status)
+            conn.done = True
+        self._wake()
+
+    def say_goodbye(self, status: int) -> None:
+        """Send every client what is left for it, and that this is the end."""
+        self.close()
+        with self._lock:
+            for conn in self._conns:
+                if conn.known:
+                    self._write_locked(conn, b"=%d\n" % status)
+                    with contextlib.suppress(OSError):
+                        conn.sock.settimeout(0.2)
+                        conn.sock.sendall(conn.unsent)
+                    conn.unsent.clear()
+
+    def close(self) -> None:
+        """Take no more clients: a new one starts the next server, which waits for this one's lock."""
+        with self._lock:
+            if self._listener is not None:
+                self._listener.close()
+                self._listener = None
+                with contextlib.suppress(OSError):
+                    os.unlink(SOCKET_NAME, dir_fd=self._dir)
+
+    # --- The reading thread ----------------------------------------------------------------
+
+    def _wake(self) -> None:
+        with contextlib.suppress(BlockingIOError):
+            os.write(self._wake_fd, b"\0")  # no signal's number
+
+    def _serve_sockets(self) -> None:
+        first_client_by: float | None = time.monotonic() + FIRST_CLIENT_SEC
+        while True:
+            poll = select.poll()
+            poll.register(self._woken, select.POLLIN)
+            watched: dict[int, _Conn] = {}
+            with self._lock:
+                listener = self._listener
+                for conn in list(self._conns):
+                    if conn.done and not conn.unsent:
+                        self._conns.remove(conn)
+                        if conn is self._app:
+                            self._app = None
+                        conn.sock.close()
+                    elif conn.reading or conn.unsent:  # else its hang-up would end every wait
+                        watched[conn.sock.fileno()] = conn
+                        poll.register(conn.sock, (select.POLLIN if conn.reading else 0)
+                                      | (select.POLLOUT if conn.unsent else 0))
+            if listener is not None:
+                poll.register(listener, select.POLLIN)
+            if self._early_log is None:
+                first_client_by = None
+            wait = None if first_client_by is None else max(0.0, first_client_by - time.monotonic()) * 1000
+            ready = dict(poll.poll(wait))
+            woken_by = os.read(self._woken, 4096) if self._woken in ready else b""
+            if any(signum in woken_by for signum in STOP_SIGNALS) or (not ready and listener is not None):
+                self._stop()
+                first_client_by = None
+            for fd, events in ready.items():
+                if fd in watched:
+                    self._attend(watched[fd], events)
+            if self._listener is not None and self._listener.fileno() in ready:
+                self._accept(self._listener)
+
+    def _attend(self, conn: _Conn, events: int) -> None:
+        if conn.unsent:
+            with self._lock:
+                try:
+                    del conn.unsent[:conn.sock.send(conn.unsent)]
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    conn.unsent.clear()
+        if conn.reading and events & ~select.POLLOUT:
+            self._read(conn)
+
+    def _accept(self, listener: socket.socket) -> None:
+        try:
+            sock, _ = listener.accept()
+        except OSError:
+            return
+        if not peer_is_us(sock):
+            sock.close()
+            return
+        sock.setblocking(False)
+        with self._lock:
+            self._conns.append(_Conn(sock))
+
+    def _read(self, conn: _Conn) -> bool:
+        """Take what the client sent; False when there is nothing more for now."""
+        try:
+            data = conn.sock.recv(1 << 18)
+        except BlockingIOError:
+            return False
+        except OSError:
+            data = b""
+        *lines, conn.received = (conn.received + (data or b"\n")).split(b"\n")
+        for line in lines:
+            if conn.reading and line.strip():
+                self._take(conn, line)
+        if not data and conn.reading:
+            self._left(conn)
+        return bool(data)
+
+    def _take(self, conn: _Conn, line: bytes) -> None:
+        try:
+            msg = json.loads(line)
+        except (ValueError, RecursionError) as exc:
+            if conn.known:
+                self.send({"event": "error", "code": "protocol", "message": f"Invalid JSON: {exc}"}, (conn.client,))
+                return
+            msg = None
+        if not conn.known:
+            self._introduce(conn, msg)
+        elif isinstance(msg, dict):
+            for key in ("id", "request_id"):
+                msg[key] = _Asked(conn, msg.get(key))
+            self._commands.put((conn, msg))
+            if msg.get("cmd") == "shutdown":  # concerns this client only
+                self._left(conn)
+
+    def _introduce(self, conn: _Conn, msg: Any) -> None:
+        """The first line: who the client is."""
+        role = msg.get("role") if isinstance(msg, dict) else None
+        if role not in ("app", "guest"):
+            self._left(conn)
+            return
+        if msg.get("version") != __version__:
+            # Chitra was updated. The client gets no welcome and starts its own version, which
+            # waits until this server is gone.
+            self._left(conn)
+            self._stop()
+            return
+        if any(msg.get(name) != path for name, path in self._paths.items()):
+            # It would get another catalog's photos, or look for its files where this server puts none.
+            self._refuse(conn, "other_folders",
+                         "This folder is in use with another catalog, cache folder or session folder")
+            return
+        before = self._app
+        if role == "app" and before is not None:
+            while before.reading and self._read(before):  # it may have left just now
+                pass
+        if self._listener is None:  # stopping: no welcome, as above
+            self._left(conn)
+            return
+        if role == "app" and before is not None and before.reading:
+            self._refuse(conn, "app_connected", "Chitra is already connected to this library")
+            return
+        with self._lock:
+            self._write_locked(conn, b"welcome\n")
+            conn.known = True
+            if role == "app":
+                conn.client = None
+                self._app = conn
+            early, self._early_log = self._early_log or (), None
+            for line in early:
+                self._log_locked(conn, line)
+
+    def _refuse(self, conn: _Conn, code: str, message: str) -> None:
+        """Turn away a client that no other server would serve either; its `serve` exits with 1."""
+        error = json.dumps({"event": "error", "code": code, "message": message}).encode()
+        with self._lock:
+            self._write_locked(conn, b"welcome\n" + error + b"\n=1\n")
+        self._left(conn)
+
+    def _left(self, conn: _Conn) -> None:
+        conn.reading = False
+        if not conn.known:
+            conn.done = True
+            return
+        with self._lock:
+            last = not any(c.known and c.reading for c in self._conns)
+        if last:  # its connection stays open until this process has gone, which its `serve` waits for
+            self._stop()
+        else:
+            self._commands.put((conn, None))
+
+    def _stop(self) -> None:
+        """Take no more clients, and end once the commands that came before this are done."""
+        if self._listener is None:
+            return
+        self.close()
+
+        def leave() -> None:
+            time.sleep(EXIT_SEC)
+            # Tell who is still there that this is no crash, without waiting for anything that hangs.
+            if self._lock.acquire(timeout=0.1):
+                for conn in self._conns:
+                    if conn.known and not conn.done:
+                        with contextlib.suppress(OSError):
+                            conn.sock.send(conn.unsent + b"=0\n", socket.MSG_DONTWAIT)
+            os._exit(0)
+
+        threading.Thread(target=leave, daemon=True, name="chitra-exit").start()
+        self._commands.put(None)

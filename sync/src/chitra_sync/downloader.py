@@ -15,9 +15,9 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Hashable, Iterable
 
-from .db import SyncDatabase, sharded_rel_path
+from .db import PARTIAL_PREFIX, SyncDatabase, sharded_rel_path
 from .records import _cache_plan_for_info
 from .redact import redact_text
 
@@ -64,6 +64,9 @@ class _Fetch:
     active: bool = False
     cancelled: bool = False
     requeue_prio: int | None = None
+    # Who waits for it, each with the priority and order it asked for. None stands for the app
+    # and for what the sync itself queues, whose events are the app's too.
+    wanted: dict[Hashable, tuple[int, int]] = dataclasses.field(default_factory=dict)
 
 
 class Downloader:
@@ -73,6 +76,9 @@ class Downloader:
     matches it (cancelled, or superseded by a higher-priority request) are stale and
     skipped, and the heaps are compacted when they pile up. Viewer/export tiers use
     a dedicated heap and worker pool so thumbnail bursts never starve viewer loads.
+
+    Clients that want the same (asset_id, tier) share one _Fetch: it is as urgent as the
+    most urgent of them, answered to each, and cancelled when the last one gives up.
 
     All of that is guarded by the downloader's own lock (_lock / _cond), which is the last
     one taken: callers may hold theirs (the resolver holds its condition while asking
@@ -90,7 +96,7 @@ class Downloader:
         cache_dir: Path,
         stop_event: threading.Event,
         auth_ready: threading.Event,
-        emit: Callable[[dict[str, Any]], None],
+        emit: Callable[[dict[str, Any], Iterable[Hashable] | None], None],
         log: Callable[[str], None],
         download: Callable[..., int],
         current_session: Callable[[], Any],
@@ -100,7 +106,7 @@ class Downloader:
         on_queue_moved: Callable[[], None],
         on_cancel: Callable[[], None],
     ) -> None:
-        """``download(asset_id, candidate_versions, *, target, tier, gen)`` writes the file
+        """``emit(event, clients)``: None for whoever gets unsolicited events. ``download(asset_id, candidate_versions, *, target, tier, gen)`` writes the file
         and returns its size, 0 if there was nothing to write. ``report_refused(session, exc)``
         is False when the refused session was already replaced, so the fetch is queued again.
         ``on_queue_moved`` says the head of the thumbnail queue may have changed, ``on_cancel``
@@ -169,8 +175,9 @@ class Downloader:
         asset_ids: list[str],
         priority: int,
         order_ms: dict[str, int] | None = None,
+        client: Hashable = None,
     ) -> None:
-        """Queue downloads; a re-request at a higher priority moves the item up at once.
+        """Queue downloads for ``client``; a re-request at a higher priority moves the item up at once.
 
         Viewer/export and on-screen requests are served first-come first-served;
         eager and background thumbnails newest capture first.
@@ -194,7 +201,7 @@ class Downloader:
                         and self._read_ahead_downloads_locked() >= READ_AHEAD_DOWNLOADS
                     ):
                         continue
-                    st = _Fetch(gen=next(self._dl_gen), prio=priority)
+                    st = _Fetch(gen=next(self._dl_gen), prio=priority, wanted={client: (priority, order)})
                     self._fetch_state[key] = st
                     heapq.heappush(target_heap, (priority, order, next(self._dl_seq), aid, tier, st.gen))
                 elif st.active:
@@ -207,21 +214,21 @@ class Downloader:
                         # abandoning it, so queue it once more when it finishes. Whoever
                         # wanted it before is gone: it is as urgent as this request.
                         st.cancelled = False
+                        st.wanted = {client: (priority, order)}
                         st.prio = priority
                         st.requeue_prio = priority
                     else:
                         # Already running, so nothing moves up; but if the user now waits
                         # for it (stepped onto a neighbour read ahead), uploads wait for it
                         # too, and so does a queuing again after a refused session.
+                        self._want_locked(st, client, priority, order)
                         st.prio = min(st.prio, priority)
                         if st.requeue_prio is not None:
                             st.requeue_prio = min(st.requeue_prio, priority)
-                elif priority < st.prio:
-                    # Supersede the queued entry; the old heap entry becomes stale.
-                    st.gen = next(self._dl_gen)
-                    st.prio = priority
-                    heapq.heappush(target_heap, (priority, order, next(self._dl_seq), aid, tier, st.gen))
-                    self._dl_stale += 1
+                else:
+                    self._want_locked(st, client, priority, order)
+                    if priority < st.prio:
+                        self._move_locked(key, st)
             self._compact_heap_locked()
             self._cond.notify_all()
         if tier in ("thumb", "preview_source"):
@@ -235,22 +242,87 @@ class Downloader:
             if tier == "display" and st.prio == PRIO_BACKGROUND and not st.cancelled
         )
 
-    def cancel_fetches(self, *, tier: str, asset_ids: list[str]) -> None:
+    @staticmethod
+    def _want_locked(st: _Fetch, client: Hashable, priority: int, order: int) -> None:
+        if client not in st.wanted or priority < st.wanted[client][0]:
+            st.wanted[client] = (priority, order)
+
+    def _move_locked(self, key: tuple[str, str], st: _Fetch) -> None:
+        """Queue the waiting ``st`` again as its most urgent client asked; the old heap entry becomes stale."""
+        st.gen = next(self._dl_gen)
+        st.prio, order = min(st.wanted.values())
+        heapq.heappush(self._heap_for_tier(key[1]), (st.prio, order, next(self._dl_seq), *key, st.gen))
+        self._dl_stale += 1
+
+    def cancel_fetches(self, *, tier: str, asset_ids: list[str], client: Hashable = None) -> None:
         with self._cond:
-            for aid in asset_ids:
-                key = (aid, tier)
-                st = self._fetch_state.get(key)
-                if st is None:
-                    continue
-                if st.active:
-                    st.cancelled = True
-                    st.requeue_prio = None
-                else:
-                    del self._fetch_state[key]
-                    self._dl_stale += 1
-            self._compact_heap_locked()
-            self._cond.notify_all()  # an upload may wait for these (wait_for_onscreen_fetches)
+            self._unwant_locked([(aid, tier) for aid in asset_ids], client)
         self._on_cancel()
+
+    def drop_client(self, client: Hashable) -> None:
+        """``client`` has gone: cancel whatever nobody else wants."""
+        with self._cond:
+            self._unwant_locked(list(self._fetch_state), client)
+        self._on_cancel()
+
+    def _unwant_locked(self, keys: list[tuple[str, str]], client: Hashable) -> None:
+        for key in keys:
+            st = self._fetch_state.get(key)
+            if st is None or st.wanted.pop(client, None) is None:
+                continue
+            if st.wanted:  # only as urgent as whoever is left
+                prio = min(st.wanted.values())[0]
+                if st.active:
+                    st.prio = prio
+                    if st.requeue_prio is not None:
+                        st.requeue_prio = prio
+                elif prio != st.prio:
+                    self._move_locked(key, st)
+            elif st.active:
+                st.cancelled = True
+                st.requeue_prio = None
+            else:
+                del self._fetch_state[key]
+                self._dl_stale += 1
+        self._compact_heap_locked()
+        self._cond.notify_all()  # an upload may wait for these (wait_for_onscreen_fetches)
+
+    def fail_guests(self, reason: str) -> None:
+        """Answer every client but the app, whose requests end here."""
+        failed: list[tuple[str, str, Hashable]] = []
+        with self._cond:
+            for key, st in list(self._fetch_state.items()):
+                for client in [c for c in st.wanted if c is not None]:
+                    failed.append((*key, client))
+                    self._unwant_locked([key], client)
+        self.report_failed(failed, reason)
+
+    def report_failed(self, failed: list[tuple[str, str, Hashable]], reason: str) -> None:
+        """Answer (asset, tier, client) requests that no download will."""
+        infos = self._db.lookup_assets_zone_batch(aid for aid, _, _ in failed) if failed else {}
+        for aid, tier, client in failed:
+            source_id = str((infos.get(aid) or {}).get("source_id") or "icloud")
+            self._emit({"event": "asset_failed", "source_id": source_id, "asset_id": aid, "tier": tier,
+                        "reason": reason}, (client,))
+
+    def _waiting(self, key: tuple[str, str], gen: int, *, answered: bool = False) -> tuple[Hashable, ...] | None:
+        """Who waits for the running download ``key``; None when it isn't one from the queue.
+
+        With ``answered`` they no longer do: a request that comes after this, before the
+        worker is done, is a new one and gets its own answer (see download_one). Nobody is
+        answered by a download that runs again, because it was cancelled and then wanted
+        after all: the next run answers.
+        """
+        with self._cond:
+            st = self._fetch_state.get(key)
+            if st is None or not st.active or st.gen != gen:
+                return None
+            if not answered:
+                return tuple(st.wanted)
+            if st.requeue_prio is not None:
+                return ()
+            clients, st.wanted = tuple(st.wanted), {}
+            return clients
 
     def _compact_heap_locked(self) -> None:
         if self._dl_stale < QUEUE_COMPACT_MIN_STALE or self._dl_stale < len(self._fetch_state):
@@ -362,6 +434,11 @@ class Downloader:
     def download_one(self, asset_id: str, tier: str, gen: int = 0) -> None:
         key = (asset_id, tier)
         source_id = "icloud"
+
+        def answer(event: str, **fields: Any) -> None:
+            self._emit({"event": event, "source_id": source_id, "asset_id": asset_id, "tier": tier, **fields},
+                       self._waiting(key, gen, answered=True))
+
         session = self._current_session()  # before any request
         try:
             if self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen)):
@@ -375,14 +452,7 @@ class Downloader:
             abs_path = self._cache_dir / rel_path
             if abs_path.is_file() and abs_path.stat().st_size > 0:
                 self._db.record_cache_entry(cache_key, tier, rel_path, abs_path.stat().st_size)
-                self._emit({
-                    "event": "asset_ready",
-                    "source_id": source_id,
-                    "asset_id": asset_id,
-                    "tier": tier,
-                    "cache_key": cache_key,
-                    "rel_path": rel_path,
-                })
+                answer("asset_ready", cache_key=cache_key, rel_path=rel_path)
                 return
 
             written_bytes = self._download(
@@ -395,48 +465,25 @@ class Downloader:
             if self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen)):
                 return
             if not written_bytes:
-                self._emit({
-                    "event": "asset_failed",
-                    "source_id": source_id,
-                    "asset_id": asset_id,
-                    "tier": tier,
-                    "reason": "Download returned no data",
-                })
+                answer("asset_failed", reason="Download returned no data")
                 return
 
             self._db.record_cache_entry(cache_key, tier, rel_path, written_bytes)
-            self._emit({
-                "event": "asset_ready",
-                "source_id": source_id,
-                "asset_id": asset_id,
-                "tier": tier,
-                "cache_key": cache_key,
-                "rel_path": rel_path,
-            })
+            answer("asset_ready", cache_key=cache_key, rel_path=rel_path)
         except _VideoInImageTierError as exc:
             self._log(f"Blocked video payload in image tier ({tier} {asset_id}): {exc}")
-            self._emit({
-                "event": "asset_failed",
-                "source_id": source_id,
-                "asset_id": asset_id,
-                "tier": tier,
-                "reason": str(exc),
-            })
+            answer("asset_failed", reason=str(exc))
         except Exception as exc:
             self._log(f"Download failed ({tier} {asset_id}): {exc}")
             if self._is_refusal(exc) and not self._report_refused(session, exc) and self.requeue_fetch(key, gen):
                 return  # a replaced session's refusal: download it again under the newer one
-            self._emit({
-                "event": "asset_failed",
-                "source_id": source_id,
-                "asset_id": asset_id,
-                "tier": tier,
-                "reason": redact_text(self._error_text(exc)),
-            })
+            answer("asset_failed", reason=redact_text(self._error_text(exc)))
         finally:
             with self._cond:
                 st = self._fetch_state.get(key)
                 if st is not None and st.active and st.gen == gen:
+                    if st.wanted and not st.cancelled and st.requeue_prio is None:
+                        st.requeue_prio = min(st.wanted.values())[0]  # asked for since the answer
                     self._dl_active[asset_id] -= 1
                     if self._dl_active[asset_id] <= 0:
                         del self._dl_active[asset_id]
@@ -488,7 +535,7 @@ class Downloader:
                     expected_total = 0
         last_progress_mono = 0.0
         target.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(prefix=".chitra_", dir=str(target.parent))
+        fd, tmp_name = tempfile.mkstemp(prefix=PARTIAL_PREFIX, dir=str(target.parent))
         total_bytes = 0
         replaced = False
         try:
@@ -522,7 +569,7 @@ class Downloader:
                                     "tier": tier,
                                     "received": total_bytes,
                                     "total": expected_total,
-                                })
+                                }, self._waiting((asset_id, tier), gen))
                 else:
                     raw = resp.content if hasattr(resp, "content") else bytes(resp)
                     if not raw:

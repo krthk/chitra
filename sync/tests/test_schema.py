@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import os
 import sqlite3
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
 
-from chitra_sync import cli, schema
+from chitra_sync import schema
 from chitra_sync.db import SyncDatabase
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -443,21 +442,16 @@ class MigrateTests(unittest.TestCase):
         conn = sqlite3.connect(str(self.db))
         conn.execute(f"PRAGMA user_version = {self.latest + 1}")
         conn.close()
-        out = io.StringIO()
-        saved_stderr = sys.stderr
-        try:
-            with redirect_stdout(out):
-                rc = cli.main([
-                    "serve", "--db", str(self.db), "--cache-dir", str(self.tmp / "cache"),
-                    "--session-dir", str(self.tmp / "session"),
-                ])
-        finally:
-            sys.stderr = saved_stderr  # serve wraps stderr in a redacting stream
-        self.assertEqual(rc, 3)
-        events = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+        proc = subprocess.run(
+            [sys.executable, "-m", "chitra_sync.cli", "serve", "--db", str(self.db), "--cache-dir",
+             str(self.tmp / "cache"), "--session-dir", str(self.tmp / "session")],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 3, proc.stderr)
+        events = [json.loads(line) for line in proc.stdout.splitlines()]
         self.assertEqual(events[0]["event"], "error")
         self.assertEqual(events[0]["code"], "schema_too_new")
         self.assertIn("newer version of Chitra", events[0]["message"])
+        self.assertIn("newer version of Chitra", proc.stderr)
 
     def test_loser_waits_for_the_lock_then_skips(self) -> None:
         # Hold the write lock as another process mid-migration would, then finish its job.

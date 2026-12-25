@@ -4,18 +4,24 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import signal
 import sys
+import traceback
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, TextIO
 
 from . import __version__
-from .onlyone import wait_for_turn
-from .probe import ProbeResult, default_session_dir, run_probe
-from .redact import RedactingTextIO, redact_email, redact_text
-from .schema import SchemaError
-from .server import SyncServer
+
+# `serve` is a process of its own beside the server, for as long as the app runs, so what only the
+# others need is imported by them.
+if TYPE_CHECKING:
+    from .probe import ProbeResult
 
 
 def _print_human_report(res: ProbeResult) -> None:
+    from .redact import redact_email
+
     print()
     print(f"Chitra iCloud Probe — {redact_email(res.apple_id) if res.apple_id else '(no account)'}")
     print(f"  Session dir     : {res.session_dir}")
@@ -92,10 +98,13 @@ def build_parser() -> argparse.ArgumentParser:
     probe_cmd.add_argument("--samples", type=int, default=5, help="Number of newest items to inspect (default: 5)")
     probe_cmd.add_argument("--json", action="store_true", help="Emit redacted JSON report")
 
-    serve_cmd = sub.add_parser("serve", help="Run the JSON-lines sync sidecar daemon for Chitra")
-    serve_cmd.add_argument("--db", type=Path, required=True, help="Path to SQLite WAL catalog.db")
-    serve_cmd.add_argument("--cache-dir", type=Path, required=True, help="Path to two-tier disk cache root")
-    serve_cmd.add_argument("--session-dir", type=Path, default=None, help="Directory for iCloud session cookies")
+    serve_cmd = sub.add_parser("serve", help="Speak the sync protocol on stdin and stdout, for Chitra")
+    server_cmd = sub.add_parser("server")  # what `serve` starts and connects to: see relay.py and hub.py
+    server_cmd.add_argument("--lock-fd", type=int, required=True)
+    for cmd in (serve_cmd, server_cmd):
+        cmd.add_argument("--db", type=Path, required=True, help="Path to SQLite WAL catalog.db")
+        cmd.add_argument("--cache-dir", type=Path, required=True, help="Path to two-tier disk cache root")
+        cmd.add_argument("--session-dir", type=Path, default=None, required=cmd is server_cmd, help="Directory for iCloud session cookies")
     serve_cmd.add_argument(
         "--downloads-only",
         action="store_true",
@@ -104,11 +113,121 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _make_server(args: argparse.Namespace, out: TextIO, log: TextIO, **kwargs: Any) -> Any:
+    """The SyncServer for ``args``, or None once ``out`` says why this catalog can't be served."""
+    from .redact import redact_text
+    from .schema import SchemaError
+    from .server import SyncServer
+
+    try:
+        return SyncServer(
+            db_path=args.db,
+            cache_dir=args.cache_dir,
+            session_dir=args.session_dir,
+            out_stream=out,
+            err_stream=log,
+            **kwargs,
+        )
+    except SchemaError as exc:
+        # The catalog is too new or its upgrade was rolled back: say why, then quit
+        # instead of syncing into a schema this version doesn't understand.
+        message = redact_text(str(exc))
+        out.write(json.dumps({"event": "error", "code": exc.code, "message": message}) + "\n")
+        out.flush()
+        sys.stderr.write(message + "\n")
+        sys.stderr.flush()
+        return None
+
+
+def _serve(args: argparse.Namespace) -> int:
+    from . import relay
+    from .onlyone import default_session_dir
+
+    signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl+C in a command's terminal: no traceback
+    args.session_dir = args.session_dir or default_session_dir()
+    server_args = ["--db", str(args.db), "--cache-dir", str(args.cache_dir), "--session-dir", str(args.session_dir)]
+    code = relay.serve(args.db.parent, server_args, _paths(args), guest=args.downloads_only)
+    if code is not None:
+        return code
+    if args.downloads_only:
+        return relay.EXIT_NOT_SHAREABLE
+    # The app has to work on a file system without locks or sockets too, and there it is
+    # alone: the commands are the ones that stay away. So it is served from here.
+    return _serve_alone(args)
+
+
+def _paths(args: argparse.Namespace) -> dict[str, str]:
+    return {name: os.path.realpath(getattr(args, name)) for name in ("db", "cache_dir", "session_dir")}
+
+
+def _serve_alone(args: argparse.Namespace) -> int:
+    from .onlyone import wait_for_turn
+    from .redact import RedactingTextIO
+
+    try:
+        if wait_for_turn(args.db.parent, 0) is None:  # held until this process ends
+            return 0
+    except OSError:
+        pass  # no locks here: the commands stay away for the same reason
+
+    # Protect the JSON-lines protocol channel and redact all third-party stderr/stdout output.
+    proto_out = sys.stdout
+    sys.stdout = sys.stderr = redacted_err = RedactingTextIO(sys.stderr)
+    server = _make_server(args, proto_out, redacted_err)
+    return 3 if server is None else server.run_forever()
+
+
+def _run_server(args: argparse.Namespace) -> int:
+    """The library's server. Its stdout and stderr lead to the `serve` that started it until it
+    says "ready"; from then on it logs to its clients."""
+    from .hub import Hub
+    from .redact import RedactingTextIO
+    from .relay import EXIT_NOT_SHAREABLE
+
+    os.set_inheritable(args.lock_fd, False)
+    starter = sys.stdout
+    sys.stdout = sys.stderr = RedactingTextIO(sys.stderr)
+    try:
+        hub = Hub(args.db.parent, _paths(args))
+    except OSError as exc:
+        sys.stderr.write(f"Could not listen for clients beside the catalog: {exc.strerror}\n")
+        sys.stderr.flush()
+        return EXIT_NOT_SHAREABLE
+    log = RedactingTextIO(hub)
+    try:
+        server = _make_server(args, starter, log, outlet=hub, app_here=False)
+        if server is None:
+            return 3
+        sys.stdout = sys.stderr = log
+        try:
+            starter.write("ready\n")
+            starter.flush()
+        except BrokenPipeError:
+            pass  # it left meanwhile; another client may come
+        nowhere = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(nowhere, 1)
+        os.dup2(nowhere, 2)
+        os.close(nowhere)
+        code = 0
+        try:
+            hub.run(server)
+        except Exception:
+            traceback.print_exc()
+            code = 1
+        hub.say_goodbye(code)
+        os._exit(code)  # not waiting for threads that still wait for iCloud
+    finally:
+        hub.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
     if args.command == "probe":
+        from .probe import run_probe
+        from .redact import RedactingTextIO
+
         redacted_err = RedactingTextIO(sys.stderr)
         sys.stderr = redacted_err
         try:
@@ -127,42 +246,9 @@ def main(argv: list[str] | None = None) -> int:
             redacted_err.flush()
 
     if args.command == "serve":
-        # Protect the JSON-lines protocol channel and redact all third-party stderr/stdout output.
-        proto_out = sys.stdout
-        redacted_err = RedactingTextIO(sys.stderr)
-        sys.stderr = redacted_err
-        sys.stdout = sys.stderr
-        try:
-            turn = wait_for_turn(args.db.parent, sys.stdin.fileno())
-        except OSError as exc:
-            redacted_err.write(f"Could not make sure this is the only chitra-sync: {exc.strerror}\n")
-            redacted_err.flush()
-            if args.downloads_only:
-                return 4  # kExitNotLockable in src/syncbridge.cpp
-            # The app has to work on a file system without locks too, and there it is alone:
-            # the commands' own sidecars are the ones that stay away.
-        else:
-            if turn is None:
-                return 0
-        try:
-            server = SyncServer(
-                db_path=args.db,
-                cache_dir=args.cache_dir,
-                session_dir=args.session_dir or default_session_dir(),
-                out_stream=proto_out,
-                err_stream=redacted_err,
-                downloads_only=args.downloads_only,
-            )
-        except SchemaError as exc:
-            # The catalog is too new or its upgrade was rolled back: say why, then quit
-            # instead of syncing into a schema this version doesn't understand.
-            message = redact_text(str(exc))
-            proto_out.write(json.dumps({"event": "error", "code": exc.code, "message": message}) + "\n")
-            proto_out.flush()
-            redacted_err.write(message + "\n")
-            redacted_err.flush()
-            return 3
-        return server.run_forever()
+        return _serve(args)
+    if args.command == "server":
+        return _run_server(args)
 
     parser.print_help()
     return 1

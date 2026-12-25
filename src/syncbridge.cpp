@@ -88,6 +88,7 @@ void ICloudSource::start(bool autoResume) {
     sendCommand(QStringLiteral("hello"), {
         {QStringLiteral("protocol"), kSyncProtocolVersion},
         {QStringLiteral("icloud_writes"), m_icloudWrites},
+        {QStringLiteral("sync_paused"), m_syncPaused},
     });
     if (autoResume) {
         m_authState = QStringLiteral("resuming");
