@@ -567,6 +567,11 @@ void Writer::set(const QString &id, const QVariant &value) {
     m_pending.insert(id, value);
 }
 
+bool Writer::hasPending() {
+    QMutexLocker lock(&m_pendingMutex);
+    return m_saving || !m_pending.isEmpty();
+}
+
 bool Writer::flush(QString *error) {
     QMutexLocker fileLock(&m_fileMutex);
     return flushLocked(error);
@@ -606,6 +611,7 @@ bool Writer::flushLocked(QString *error) {
     {
         QMutexLocker lock(&m_pendingMutex);
         pending.swap(m_pending);
+        m_saving = !pending.isEmpty();
     }
     if (pending.isEmpty())
         return true;
@@ -628,8 +634,11 @@ bool Writer::flushLocked(QString *error) {
             ini.sync();
             retired = ini.status() == QSettings::NoError;
         }
-        if (retired)
+        if (retired) {
+            QMutexLocker lock(&m_pendingMutex);
+            m_saving = false;
             return true;
+        }
         if (error)
             *error = QStringLiteral("Couldn't save the setting: settings.ini can't be changed");
     } else if (error && !readError.isEmpty()) {
@@ -643,6 +652,7 @@ bool Writer::flushLocked(QString *error) {
     for (auto it = pending.cbegin(); it != pending.cend(); ++it)
         if (!m_pending.contains(it.key()))
             m_pending.insert(it.key(), it.value());
+    m_saving = false;
     return false;
 }
 

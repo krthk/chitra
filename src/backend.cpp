@@ -5488,7 +5488,7 @@ void Backend::setSetting(const QString &id, const QVariant &value) {
 
 void Backend::openConfigFile() {
     if (!m_configWriter) {
-        emit configFileOpenFailed(tr("This session has no config.toml."));
+        reportConfigProblem(tr("This session has no config.toml."));
         return;
     }
     QPointer<Backend> self(this);
@@ -5501,7 +5501,7 @@ void Backend::openConfigFile() {
                 return;
             if (created == config::Created::Failed) {
                 self->appendDebugLog(error);
-                emit self->configFileOpenFailed(tr("Couldn't create %1. Diagnostics (D) has details.").arg(path));
+                self->reportConfigProblem(tr("Couldn't create %1. Diagnostics (D) has details.").arg(path));
                 return;
             }
             if (created == config::Created::New)
@@ -5514,7 +5514,7 @@ void Backend::openConfigFile() {
             const QUrl url = QUrl::fromLocalFile(path);
             if (!self->openInDefaultApp(url)) {
                 self->appendDebugLog(QStringLiteral("Couldn't open %1: no app took it").arg(path));
-                emit self->configFileOpenFailed(tr("Couldn't open %1. Is there an app for text files?").arg(path));
+                self->reportConfigProblem(tr("Couldn't open %1. Is there an app for text files?").arg(path));
             }
         }, Qt::QueuedConnection);
     });
@@ -5538,9 +5538,16 @@ void Backend::saveSetting(const QString &id, const QVariant &value) {
                 return;
             if (!saved) {
                 self->appendDebugLog(error);
-                self->setError(tr("Couldn't save the setting to config.toml. Diagnostics (D) has details."));
+                // Saves run on a pool of two and can report out of order: a newer one, or a
+                // reload, may have written this one's values already.
+                if (!self->m_configWriter->hasPending())
+                    return;
+                const QString problem = tr("Couldn't save the setting to config.toml. Diagnostics (D) has details.");
+                self->setError(problem);
+                self->reportConfigProblem(problem, true);
                 return;
             }
+            self->settleSaveProblem();
             // Read the file again once saved: a read this change discarded may have carried
             // an edit made on disk meanwhile, and an unchanged file sends no new event.
             self->m_configDebounce.start();
@@ -5571,7 +5578,10 @@ void Backend::reloadConfig() {
         // settings.ini keep applying, and move once the file can be saved.
         config::Values values = writer->reload();
         QMetaObject::invokeMethod(qApp, [self, generation, values = std::move(values)] {
-            if (self && self->m_configGeneration == generation)
+            if (!self)
+                return;
+            self->settleSaveProblem(); // a reload saves what was waiting, once the file is fixed
+            if (self->m_configGeneration == generation)
                 self->applyConfig(values);
         }, Qt::QueuedConnection);
     });
@@ -5606,9 +5616,27 @@ void Backend::reportConfigWarnings(const QStringList &warnings) {
     m_configWarnings = warnings;
     for (const QString &line : warnings)
         appendDebugLog(line);
+    if (warnings.isEmpty())
+        return;
+    const QString problem = tr("Check config.toml: Chitra can't use all of it. Diagnostics (D) has details.");
     // Only logged while an error is up: a notice would replace it before it is read.
-    if (!warnings.isEmpty() && m_errorMessage.isEmpty() && m_exportFailures.isEmpty())
-        setNotice(tr("Check config.toml: Chitra can't use all of it. Diagnostics (D) has details."));
+    if (m_errorMessage.isEmpty() && m_exportFailures.isEmpty())
+        setNotice(problem);
+    reportConfigProblem(problem);
+}
+
+// Which problem Preferences shows is decided here, as each is sent: the callbacks of a save and
+// of opening the file can come back in either order.
+void Backend::reportConfigProblem(const QString &message, bool failedSave) {
+    m_saveProblemShown = failedSave;
+    emit configProblem(message);
+}
+
+// Takes a failed save back from Preferences' footer once nothing waits to be saved any more,
+// whichever save or reload wrote it. Other problems stay.
+void Backend::settleSaveProblem() {
+    if (m_saveProblemShown && m_configWriter && !m_configWriter->hasPending())
+        reportConfigProblem({});
 }
 
 void Backend::setNotice(const QString &msg) {

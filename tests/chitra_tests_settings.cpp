@@ -4,6 +4,11 @@
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+
 class SettingsTests : public ChitraTestBase {
     Q_OBJECT
 
@@ -422,6 +427,43 @@ private slots:
             QCOMPARE(config::withValue(refused, "cache.limit_gb", 5.0), QString(refused));
             QCOMPARE(config::withValue(refused, "cache.prepare_previews", true), QString(refused));
         }
+    }
+
+    // #311: Preferences asks the writer whether a setting is still unsaved, from the GUI thread
+    // while saves run on others. A save in progress holds the values it took: they count as
+    // unsaved until it has finished, or a failure reported meanwhile would be dropped.
+    void configWriterCountsASaveInProgressAsPending() {
+        namespace config = chitra::config;
+        QTemporaryDir dir;
+        // A named pipe as the file: the save's read waits until this thread opens the other
+        // end, which tells the test, without a clock, that the save holds the values.
+        const QByteArray path = QFile::encodeName(dir.filePath("config.toml"));
+        QCOMPARE(::mkfifo(path.constData(), 0600), 0);
+        config::Writer writer(QString::fromLocal8Bit(path), QString());
+        QVERIFY(!writer.hasPending());
+        writer.set("cache.limit_gb", 7.0);
+        QVERIFY(writer.hasPending());
+
+        bool saved = true;
+        std::thread save([&] { saved = writer.flush(); });
+        const int fd = ::open(path.constData(), O_WRONLY); // returns once the save is reading
+        const bool pendingWhileSaving = writer.hasPending();
+        // A file Chitra won't edit: the save fails, and the value waits again.
+        const QByteArray text = "cache = { prepare_previews = false }\n";
+        const bool wrote = fd >= 0 && ::write(fd, text.constData(), text.size()) == text.size();
+        if (fd >= 0)
+            ::close(fd);
+        save.join();
+        QVERIFY(wrote);
+        QVERIFY(pendingWhileSaving);
+        QVERIFY(!saved);
+        QVERIFY(writer.hasPending());
+
+        // Saved to a file that can be edited: nothing waits.
+        QVERIFY(QFile::remove(QString::fromLocal8Bit(path)));
+        QVERIFY(writer.flush());
+        QVERIFY(!writer.hasPending());
+        QVERIFY(config::readText(QString::fromLocal8Bit(path)).contains("limit_gb = 7"));
     }
 
     // The writer saves through a temporary file and rename: a save that fails leaves the
@@ -1571,7 +1613,13 @@ private slots:
         bool openerWorks = true;
         opts.openUrl = [&](const QUrl &url) { opened << url; return openerWorks; };
         chitra::Backend backend(opts, new FakeFilePicker);
-        QSignalSpy failed(&backend, &chitra::Backend::configFileOpenFailed);
+        // What opening reported. A mistake in the file is reported on the same signal whenever
+        // its reload runs, which must not be counted here.
+        QStringList failed;
+        connect(&backend, &chitra::Backend::configProblem, &backend, [&](const QString &message) {
+            if (message.contains(opts.configPath))
+                failed << message;
+        });
         const QString defaults = chitra::config::defaultsText();
 
         QVERIFY(!QFile::exists(opts.configPath));
@@ -1579,7 +1627,7 @@ private slots:
         QTRY_COMPARE(opened.size(), 1);
         QCOMPARE(opened.first(), QUrl::fromLocalFile(opts.configPath));
         QCOMPARE(chitra::config::readText(opts.configPath), defaults);
-        QCOMPARE(failed.count(), 0);
+        QCOMPARE(failed.size(), 0);
         QVERIFY(backend.debugLogs().join('\n').contains("Created " + opts.configPath));
 
         // Settings changed and reset in that file: back to it exactly, defaults in force.
@@ -1605,8 +1653,8 @@ private slots:
         // No app takes it: the sheet is told.
         openerWorks = false;
         backend.openConfigFile();
-        QTRY_COMPARE(failed.count(), 1);
-        QVERIFY2(failed.last().first().toString().contains(opts.configPath), qPrintable(failed.last().first().toString()));
+        QTRY_COMPARE(failed.size(), 1);
+        QVERIFY2(failed.last().startsWith("Couldn't open"), qPrintable(failed.last()));
 
         // It can't be made: the sheet is told, and nothing is opened.
         QVERIFY(QFile::remove(opts.configPath));
@@ -1617,10 +1665,62 @@ private slots:
         });
         openerWorks = true;
         backend.openConfigFile();
-        QTRY_COMPARE(failed.count(), 2);
-        QVERIFY2(failed.last().first().toString().startsWith("Couldn't create"), qPrintable(failed.last().first().toString()));
+        QTRY_COMPARE(failed.size(), 2);
+        QVERIFY2(failed.last().startsWith("Couldn't create"), qPrintable(failed.last()));
         QCOMPARE(opened.size(), 3);
         QVERIFY(!QFile::exists(opts.configPath));
+    }
+
+    // #311: Preferences covers the toast, so a failed save and a mistake made in the file
+    // while the app runs are also sent to it. A failed save is taken back once its value is in
+    // the file, which fixing the file is enough for.
+    void configProblemsAreReportedToPreferences() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        // Valid, but the writer leaves an inline table alone: saving under it fails.
+        QVERIFY(writeConfig(opts, "cache = { prepare_previews = false }\n"));
+        opts.openUrl = [](const QUrl &) { return false; }; // no app takes the file
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QSignalSpy problems(&backend, &chitra::Backend::configProblem);
+
+        backend.setSetting("cache.limit_gb", 7);
+        QTRY_COMPARE(problems.count(), 1);
+        const QString saveError = QCoreApplication::translate(
+            "chitra::Backend", "Couldn't save the setting to config.toml. Diagnostics (D) has details.");
+        QCOMPARE(problems.last().first().toString(), saveError);
+        QCOMPARE(backend.errorMessage(), saveError);
+
+        // The file is fixed in the editor: the reload saves what was waiting, with no other change.
+        QVERIFY(writeConfig(opts, "[cache]\nprepare_previews = false\n"));
+        QTRY_COMPARE(problems.count(), 2);
+        QCOMPARE(problems.last().first().toString(), QString());
+        QVERIFY(chitra::config::readText(opts.configPath).contains("limit_gb = 7"));
+
+        // Another save that works says nothing: it mustn't take back anything else.
+        backend.setSetting("cache.limit_gb", 9);
+        QTRY_VERIFY(chitra::config::readText(opts.configPath).contains("limit_gb = 9"));
+
+        // A failed save, then "Open config file" that fails: the footer shows the latter, and a
+        // save that works afterwards leaves it there.
+        QVERIFY(writeConfig(opts, "cache = { prepare_previews = false }\n"));
+        backend.setSetting("cache.limit_gb", 10);
+        QTRY_COMPARE(problems.count(), 3);
+        QCOMPARE(problems.last().first().toString(), saveError);
+        backend.openConfigFile();
+        QTRY_COMPARE(problems.count(), 4);
+        QVERIFY2(problems.last().first().toString().startsWith("Couldn't open"),
+                 qPrintable(problems.last().first().toString()));
+        QVERIFY(writeConfig(opts, "[cache]\nprepare_previews = false\n"));
+        backend.setSetting("cache.limit_gb", 11);
+        QTRY_VERIFY(chitra::config::readText(opts.configPath).contains("limit_gb = 11"));
+        QCOMPARE(problems.count(), 4);
+
+        QVERIFY(writeConfig(opts, "[cache]\nlimit_gb = \"lots\"\n"));
+        QTRY_COMPARE(problems.count(), 5);
+        QCOMPARE(problems.last().first().toString(),
+                 QCoreApplication::translate(
+                     "chitra::Backend", "Check config.toml: Chitra can't use all of it. Diagnostics (D) has details."));
     }
 
     // #279 review: a setting still waiting to be saved goes into the file the editor gets,
