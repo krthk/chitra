@@ -170,6 +170,8 @@ class ZoneState:
     details_backfill_rowid: int = 0
     people_backfilled: bool = False
     people_sync_token: str | None = None
+    faces_backfilled: bool = False
+    faces_sync_token: str | None = None
 
 
 @dataclass(frozen=True)
@@ -197,6 +199,17 @@ class FaceCropRow:
     checksum: str = ""
     size_bytes: int = 0
     modified_epoch_ms: int = 0
+
+
+@dataclass(frozen=True)
+class AssetFace:
+    """A person's face that somebody confirmed or corrected in a photo (020)."""
+
+    person_id: str
+    center_x: float
+    center_y: float  # from the top
+    size: float
+    not_person_id: str = ""
 
 
 def _upsert_sql(table: str, row: type, extra: str = "") -> str:
@@ -370,6 +383,7 @@ class SyncDatabase:
         self._delete_in_chunks("asset_details", mine, key="source_id, asset_id")  # WITHOUT ROWID
         self._delete_in_chunks("people", mine, key="source_id, person_id")
         self._delete_in_chunks("face_crops", mine, key="source_id, crop_id")
+        self._delete_in_chunks("asset_faces", mine, key="source_id, asset_id, n")
         self.drop_unused_cache_entries()
 
     def drop_unused_cache_entries(self) -> None:
@@ -427,7 +441,8 @@ class SyncDatabase:
                 """
                 SELECT zone_name, sync_token, total_remote_count, initial_crawl_done,
                        last_sync_epoch_ms, crawl_offset, media_kinds_backfilled, media_kinds_backfill_rowid,
-                       details_backfilled, details_backfill_rowid, people_backfilled, people_sync_token
+                       details_backfilled, details_backfill_rowid, people_backfilled, people_sync_token,
+                       faces_backfilled, faces_sync_token
                 FROM sync_zones WHERE source_id = ? AND zone_name = ?
                 """,
                 (source_id, zone_name),
@@ -447,6 +462,8 @@ class SyncDatabase:
             details_backfill_rowid=int(row["details_backfill_rowid"] or 0),
             people_backfilled=bool(row["people_backfilled"]),
             people_sync_token=row["people_sync_token"],
+            faces_backfilled=bool(row["faces_backfilled"]),
+            faces_sync_token=row["faces_sync_token"],
         )
 
     def upsert_zone_state(
@@ -1656,6 +1673,60 @@ class SyncDatabase:
                 cur.execute("UPDATE sync_zones SET people_backfilled = 0 WHERE source_id = 'icloud' AND zone_name = ?",
                             (zone_name,))
         return lost
+
+    # The faces confirmed in Apple Photos (020)
+    def owe_faces(self, zone_name: str, *, from_start: bool = False) -> None:
+        """Have the zone's faces read, from where the last reading ended or from the start."""
+        with self._write() as cur:
+            cur.execute(
+                """
+                UPDATE sync_zones SET faces_backfilled = 0,
+                                      faces_sync_token = CASE WHEN ? THEN NULL ELSE faces_sync_token END
+                WHERE source_id = 'icloud' AND zone_name = ?
+                """,
+                (from_start, zone_name),
+            )
+
+    def faces_done(self, zone_name: str) -> None:
+        with self._write() as cur:
+            cur.execute("UPDATE sync_zones SET faces_backfilled = 1 WHERE source_id = 'icloud' AND zone_name = ?",
+                        (zone_name,))
+
+    def store_faces_page(self, zone_name: str, sync_token: str, faces: dict[str, list[AssetFace]]) -> int:
+        """Make each of these photos have exactly these faces, and move the zone's position past
+        the page that said so. Returns how many photos that changed."""
+        with self._write() as cur:
+            stored: dict[str, list[AssetFace]] = {}
+            for asset_id, *face in cur.execute(
+                    "SELECT asset_id, person_id, center_x, center_y, size, not_person_id FROM asset_faces"
+                    " WHERE source_id = 'icloud' AND asset_id IN (SELECT value FROM json_each(?))"
+                    " ORDER BY asset_id, n", (json.dumps(list(faces)),)):
+                stored.setdefault(asset_id, []).append(AssetFace(*face))
+            changed = [asset_id for asset_id, now in faces.items() if now != stored.get(asset_id, [])]
+            cur.executemany("DELETE FROM asset_faces WHERE source_id = 'icloud' AND asset_id = ?",
+                            [(asset_id,) for asset_id in changed])
+            cur.executemany("INSERT INTO asset_faces (source_id, asset_id, n, person_id, center_x, center_y, size,"
+                            " not_person_id) VALUES ('icloud', ?, ?, ?, ?, ?, ?, ?)",
+                            [(asset_id, n, *astuple(face)) for asset_id in changed
+                             for n, face in enumerate(faces[asset_id])])
+            cur.execute("UPDATE sync_zones SET faces_sync_token = ? WHERE source_id = 'icloud' AND zone_name = ?",
+                        (sync_token, zone_name))
+        return len(changed)
+
+    def drop_faces_of_gone_photos(self) -> int:
+        """Drop the faces of photos that iCloud no longer has, not even in Recently Deleted. The
+        photo's record needn't say so: a Shared Library photo's faces come from another record.
+        Returns how many photos had any."""
+        with self._lock:
+            gone = self._conn.execute(  # from the few faces to their photos, not the other way round
+                "SELECT DISTINCT f.asset_id FROM asset_faces f CROSS JOIN assets a"
+                " ON a.source_id = f.source_id AND a.asset_id = f.asset_id"
+                " WHERE f.source_id = 'icloud' AND a.is_deleted = 1 AND a.in_recently_deleted = 0").fetchall()
+        if gone:
+            with self._write() as cur:
+                cur.executemany("DELETE FROM asset_faces WHERE source_id = 'icloud' AND asset_id = ?",
+                                [(r[0],) for r in gone])
+        return len(gone)
 
     def record_cache_entry(self, cache_key: str, tier: str, rel_path: str, size_bytes: int, *,
                            make_way: bool = False) -> None:

@@ -1,0 +1,1 @@
+../../../../share/migrations/020_asset_faces.sql
