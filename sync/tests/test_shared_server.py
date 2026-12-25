@@ -1,0 +1,614 @@
+"""One `chitra-sync` server for the app and the commands (#617): real `serve` processes and the
+server they start, on a temporary library with a fake iCloud (fake_icloud/sitecustomize.py)."""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import select
+import signal
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+from typing import Any, Callable
+
+from test_accounts import ALICE, AccountTestCase
+
+from chitra_sync import onlyone
+from chitra_sync.downloader import PRIO_BACKGROUND, PRIO_VIEWER_OR_EXPORT
+
+GUARD_SEC = 30.0  # against a hang, not a timing assertion
+TESTS = Path(__file__).parent
+
+
+class Client:
+    """A `serve` process, spoken to as the app and the commands do."""
+
+    def __init__(self, test: SharedServerTests, *extra: str, version: str = "") -> None:
+        self.test = test
+        self.events: list[dict[str, Any]] = []
+        self.received = b""
+        self.log = test.root / f"log-{len(test.clients)}"
+        with self.log.open("wb") as log:
+            self.proc = subprocess.Popen(
+                [sys.executable, "-m", "chitra_sync.cli", "serve", "--db", str(test.db), "--cache-dir",
+                 str(test.root / "cache"), "--session-dir", str(test.sessions), *extra],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, bufsize=0, start_new_session=True,
+                env={**test.env, "FAKE_VERSION": version})
+        test.clients.append(self)
+
+    def send(self, cmd: str, id: int = 1, **fields: Any) -> None:
+        self.proc.stdin.write(json.dumps({"id": id, "cmd": cmd, **fields}).encode() + b"\n")
+
+    def read(self) -> bool:
+        """Take the next output; False at its end."""
+        self.test.assertTrue(select.select([self.proc.stdout], [], [], GUARD_SEC)[0],
+                             f"no more events after {self.events}\n{self.log.read_text()}")
+        data = os.read(self.proc.stdout.fileno(), 65536)
+        *lines, self.received = (self.received + data).split(b"\n")
+        self.events += map(json.loads, lines)
+        return bool(data)
+
+    def wait(self, event: str, **fields: Any) -> dict[str, Any]:
+        """The first such event, read already or to come."""
+        while not (found := self.got(event, **fields)):
+            self.test.assertTrue(self.read(), f"ended without {event} {fields}: {self.events}\n{self.log.read_text()}")
+        return found[0]
+
+    def got(self, event: str, **fields: Any) -> list[dict[str, Any]]:
+        return [e for e in self.events if e["event"] == event and fields.items() <= e.items()]
+
+    def settle(self) -> None:
+        """Until the server has run everything sent so far, and its answers are here."""
+        self.test.barriers += 1
+        self.send("no_such_command", id=10_000 + self.test.barriers)
+        self.wait("error", id=10_000 + self.test.barriers)
+
+    def start(self) -> Client:
+        self.send("hello", protocol=16, icloud_writes=True)
+        self.wait("hello")
+        return self
+
+    def sign_in(self) -> Client:
+        self.start()
+        self.send("auth_resume", id=2)
+        self.wait("auth_state", state="authenticated")
+        return self
+
+    def fetch(self, *assets: str, tier: str = "original", priority: str = "high") -> None:
+        self.send("fetch_assets", id=3, tier=tier, asset_ids=list(assets), priority=priority)
+
+    def end(self) -> int:
+        """Close stdin and return the exit code."""
+        self.proc.stdin.close()
+        return self.exit_code()
+
+    def exit_code(self) -> int:
+        while self.read():
+            pass
+        return self.proc.wait(GUARD_SEC)
+
+    def close(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait()
+        self.proc.stdin.close()
+        self.proc.stdout.close()
+
+
+class SharedServerTests(AccountTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.clients: list[Client] = []
+        self.barriers = 0
+        # The sign-in that an earlier run of the app saved, and its library. The path of its
+        # folder doesn't fit in a socket's address.
+        self.db = self.root / ("a-long-name-" * 10) / "catalog.db"
+        self.db.parent.mkdir()
+        self.srv.shutdown()
+        self.srv = self.make_server(db_path=self.db, load_apple_id_fn=None, save_apple_id_fn=None,
+                                    clear_apple_id_fn=None)
+        self.srv._do_auth_login(ALICE, "pw")
+        self.sync()
+        self.srv.shutdown()
+        self.a, self.b, self.c, self.d = (self.zones[ALICE].asset_name(n) for n in (3, 4, 5, 6))
+        self.hold, self.hang = self.root / "hold", self.root / "hang"
+        self.env = {**os.environ, "HOME": str(self.root), "XDG_DATA_HOME": str(self.root / "xdg"),
+                    "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring", "FAKE_ICLOUD": str(self.root),
+                    "PYTHONPATH": os.pathsep.join(map(str, (TESTS / "fake_icloud", TESTS, TESTS.parent / "src")))}
+        self.addCleanup(self.stop_everything)
+
+    def stop_everything(self) -> None:
+        for client in self.clients:
+            client.close()
+        for pidfd in self.servers():
+            with contextlib.suppress(ProcessLookupError):
+                signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+            self.assert_gone(pidfd)
+
+    def app(self, **kwargs: Any) -> Client:
+        return Client(self, **kwargs)
+
+    def guest(self, **kwargs: Any) -> Client:
+        return Client(self, "--downloads-only", **kwargs)
+
+    def journal(self, what: str) -> list[str]:
+        path = self.root / "journal"
+        lines = path.read_text().splitlines() if path.exists() else []
+        return [line.split(" ", 1)[1] for line in lines if line.startswith(what + " ")]
+
+    def wait_journal(self, what: str, *entries: str) -> None:
+        self.wait_until(lambda: set(entries) <= set(self.journal(what)), f"{what} {entries}")
+
+    def wait_until(self, condition: Callable[[], Any], what: str) -> None:
+        deadline = time.monotonic() + GUARD_SEC
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, f"timed out waiting for {what}")
+            time.sleep(0.005)
+
+    def servers(self) -> list[int]:
+        """A pidfd for each server started so far that hasn't been reaped."""
+        found = []
+        for pid in self.journal("server"):
+            with contextlib.suppress(ProcessLookupError):
+                found.append(os.pidfd_open(int(pid)))
+                self.addCleanup(os.close, found[-1])
+        return found
+
+    def assert_gone(self, pidfd: int) -> None:
+        self.assertTrue(select.select([pidfd], [], [], GUARD_SEC)[0], "the server stayed")
+
+    def assert_running(self, pidfd: int) -> None:
+        self.assertEqual(select.select([pidfd], [], [], 0)[0], [])
+
+    def rows(self, sql: str) -> list[tuple]:
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            return db.execute(sql).fetchall()
+
+    def change(self, sql: str, *values: Any) -> None:
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
+            db.execute(sql, values)
+
+    # --- Answers ---------------------------------------------------------------------------
+
+    def test_each_gets_the_answers_to_its_own_commands(self) -> None:
+        app, guest = self.app().sign_in(), self.guest().sign_in()
+        self.assertEqual(len(self.journal("server")), 1)
+        self.assertTrue(app.wait("hello")["video_streaming"])
+        self.assertNotIn("video_streaming", guest.wait("hello"))
+
+        app.send("asset_link", id=7, asset_id=self.a, request_id=1)
+        guest.send("asset_link", id=7, asset_id=self.b, request_id=1)
+        self.assertEqual(app.wait("asset_link", request_id=1)["url"], f"https://links.example/{self.a}")
+        self.assertEqual(guest.wait("asset_link", request_id=1)["url"], f"https://links.example/{self.b}")
+        app.send("set_favorite", id=8, source_id="elsewhere", asset_ids=[self.a], favorite=True)
+        guest.send("set_favorite", id=8, source_id="icloud", asset_ids=[self.a], favorite=True)
+        self.assertEqual(app.wait("favorite_result", id=8)["code"], "invalid_request")
+        self.assertEqual(guest.wait("error", id=8)["code"], "downloads_only")
+        app.fetch(self.a)
+        guest.fetch(self.b)
+        app.wait("asset_ready", asset_id=self.a)
+        guest.wait("asset_ready", asset_id=self.b)
+        app.proc.stdin.write(b"not json\n")
+        app.wait("error", code="protocol")
+        app.send("sync_start", mode="incremental")
+        app.wait("sync_progress", phase="idle")
+        for client, others in ((app, self.b), (guest, self.a)):
+            client.settle()
+            self.assertEqual([e for e in client.events if e.get("asset_id") == others], [])
+            self.assertEqual(len(client.got("asset_link")), 1)
+        self.assertEqual(app.got("error", id=8), [])
+        self.assertLessEqual({e["event"] for e in guest.events},
+                             {"hello", "error", "auth_state", "asset_link", "asset_ready"})
+        self.assertEqual([e["code"] for e in guest.got("error")], ["downloads_only"] * 2)
+
+    def test_a_second_client_leaves_the_open_session_alone(self) -> None:
+        self.hang.touch()
+        guest = self.guest().start()
+        guest.send("auth_resume")
+        self.wait_until(lambda: self.journal("session"), "the resume to ask iCloud")
+        app = self.app().start()
+        app.send("auth_resume")
+        app.settle()  # while the guest's is under way
+        self.assertEqual(app.got("auth_state"), [])
+        self.hang.unlink()
+        app.wait("auth_state", state="authenticated")
+        guest.wait("auth_state", state="authenticated")
+        late = self.guest().sign_in()
+        app.send("auth_resume")
+        for client in (app, guest, late):
+            client.settle()
+        self.assertEqual([len(c.got("auth_state")) for c in (app, guest, late)], [2, 1, 1])
+        self.assertEqual(len(self.journal("session")), 1)
+
+    def test_a_second_app_is_turned_away(self) -> None:
+        app = self.app().start()
+        second = self.app()
+        second.wait("error", code="app_connected")
+        self.assertEqual(second.exit_code(), 1)
+        app.settle()
+
+    # --- Shared downloads ------------------------------------------------------------------
+
+    def test_a_photo_both_want_is_downloaded_once(self) -> None:
+        self.hold.touch()
+        app, guest = self.app().sign_in(), self.guest().sign_in()
+        for client in (guest, app):
+            client.fetch(self.a)
+            client.settle()
+        self.hold.unlink()
+        for client in (guest, app):
+            path = self.root / "cache" / client.wait("asset_ready", asset_id=self.a)["rel_path"]
+            self.assertTrue(path.read_bytes().endswith(b"file"))
+            client.settle()
+            self.assertEqual(len(client.got("asset_ready")), 1)
+        self.assertEqual(self.journal("download"), [self.a])
+
+    def test_one_that_gives_up_leaves_the_others_request_alive(self) -> None:
+        def cancel(client: Client) -> None:
+            client.send("cancel_fetches", tier="original", asset_ids=[self.a])
+            client.settle()
+
+        for gives_up, how in (("app", cancel), ("guest", cancel), ("app", Client.end), ("guest", Client.end),
+                              ("guest", Client.close)):
+            with self.subTest(gives_up=gives_up, how=how.__name__):
+                (self.root / "journal").unlink(missing_ok=True)
+                for cached in (self.root / "cache" / "originals").rglob("*.*"):
+                    cached.unlink()
+                self.hold.touch()
+                clients = {"app": self.app().sign_in(), "guest": self.guest().sign_in()}
+                server, = self.servers()
+                for client in clients.values():
+                    client.fetch(self.a)
+                    client.settle()
+                self.wait_journal("download", self.a)
+                quitter = clients.pop(gives_up)
+                how(quitter)
+                stays, = clients.values()
+                stays.settle()
+                self.hold.unlink()
+                stays.wait("asset_ready", asset_id=self.a)
+                self.assertEqual(self.journal("download"), [self.a])
+                if how is cancel:
+                    quitter.settle()
+                    quitter.end()
+                self.assertEqual(quitter.got("asset_ready"), [])
+                stays.end()
+                self.assert_gone(server)
+
+    def test_a_client_that_leaves_takes_its_requests_with_it(self) -> None:
+        self.hold.touch()
+        app, guest = self.app().sign_in(), self.guest().sign_in()
+        guest.fetch(self.a, self.b, self.c)  # two at a time: the last one waits
+        self.wait_journal("download", self.a, self.b)
+        self.assertEqual(guest.end(), 0)
+        app.fetch(self.d)  # behind it
+        self.wait_journal("download", self.d)
+        self.hold.unlink()
+        app.wait("asset_ready", asset_id=self.d)
+        self.assertEqual(sorted(self.journal("download")), [self.a, self.b, self.d])
+        app.settle()
+        self.assertEqual({e["asset_id"] for e in app.events if "asset_id" in e}, {self.d})
+
+    # --- The two roles ---------------------------------------------------------------------
+
+    def test_a_guest_may_only_download_and_cannot_stop_the_server(self) -> None:
+        picked = self.root / "picked.jpg"
+        picked.write_bytes(b"jpeg")
+        self.srv = self.make_server(db_path=self.db)
+        self.srv.db.enqueue_uploads([{"path": str(picked)}], hold=True)
+        self.srv.shutdown()
+        guest, other = self.guest().sign_in(), self.guest().sign_in()
+        for n, cmd in enumerate(("auth_login", "sign_out", "clear_library", "upload_release", "sync_start",
+                                 "delete_asset", "deletions_apply")):
+            guest.send(cmd, id=20 + n, upload_ids=[1])
+            self.assertEqual(guest.wait("error", id=20 + n)["code"], "downloads_only")
+        guest.send("shutdown", id=30)
+        guest.wait("shutdown", id=30, ok=True)
+        self.assertEqual(guest.exit_code(), 0)
+        other.fetch(self.a)
+        other.wait("asset_ready", asset_id=self.a)
+        self.assertEqual(self.rows("SELECT state FROM upload_queue"), [("held",)])
+
+    def test_the_app_gets_its_whole_start_on_a_server_a_guest_started(self) -> None:
+        picked = self.root / "picked.jpg"
+        picked.write_bytes(b"jpeg")
+        self.srv = self.make_server(db_path=self.db)
+        self.srv.db.enqueue_uploads([{"path": str(picked)}], hold=True)
+        self.srv.shutdown()
+        self.change("INSERT INTO pending_deletions (source_id, asset_id, held) VALUES ('icloud', ?, 1)", self.b)
+        self.change("UPDATE sources SET account_id = ''")  # last synced before Chitra recorded the owner
+        stale = self.root / "cache" / ".chitra_stale"
+        stale.write_bytes(b"part")
+        self.hold.touch()
+        guest = self.guest().sign_in()
+        guest.fetch(self.a)
+        self.wait_journal("download", self.a)
+        self.assertTrue(stale.exists())
+        self.assertEqual(self.rows("SELECT account_id FROM sources WHERE source_id = 'icloud'"), [("",)])
+        self.assertEqual(self.rows("SELECT state FROM upload_queue"), [("held",)])
+
+        app = self.app().sign_in()
+        app.wait("deletions_held", count=1, notify=True)
+        self.assertEqual(app.got("upload_state")[0]["state"], "queued")
+        self.assertNotEqual(self.rows("SELECT account_id FROM sources WHERE source_id = 'icloud'"), [("",)])
+        self.wait_until(lambda: "Swept 1 orphaned" in app.log.read_text(), "the sweep, in the app's log")
+        self.assertFalse(stale.exists())
+        self.hold.unlink()
+        guest.wait("asset_ready", asset_id=self.a)
+        app.settle()
+        guest.settle()
+        self.assertEqual(guest.got("deletions_held") + guest.got("upload_state") + guest.got("capabilities"), [])
+        self.assertEqual(len(self.journal("server")), 1)
+
+    def test_the_app_opens_the_libraries_of_a_session_a_guest_resumed(self) -> None:
+        guest = self.guest().sign_in()
+        guest.settle()
+        self.assertEqual(self.journal("libraries"), [])
+        self.app().sign_in()
+        self.wait_journal("libraries", "opened")
+        self.assertEqual(len(self.journal("session")), 1)
+
+    def test_the_app_finishes_a_library_removal_on_a_server_a_guest_started(self) -> None:
+        marker = self.db.with_name("library-removal")
+        marker.touch()
+        guest = self.guest().start()
+        guest.send("auth_resume")
+        guest.wait("auth_state", state="needs_login")
+        self.assertTrue(marker.exists())
+        app = self.app().start()
+        app.wait("library_cleared")
+        app.wait("auth_state", state="needs_login")
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM assets"), [(0,)])
+
+    def test_the_app_can_come_back_while_a_guest_stays(self) -> None:
+        self.hold.touch()
+        guest = self.guest().sign_in()
+        guest.fetch(self.a)
+        for _ in range(3):
+            app = self.app().sign_in()
+            app.settle()
+            self.assertEqual(app.end(), 0)
+        self.hold.unlink()
+        guest.wait("asset_ready", asset_id=self.a)
+        self.assertEqual(len(self.journal("server")), 1)
+
+    def test_the_apps_shutdown_leaves_the_server_working_for_a_guest(self) -> None:
+        for closes_stdin in (True, False):
+            with self.subTest(closes_stdin=closes_stdin):
+                (self.root / "journal").unlink(missing_ok=True)
+                for cached in (self.root / "cache" / "originals").rglob("*.*"):
+                    cached.unlink()
+                self.hold.touch()
+                guest, app = self.guest().sign_in(), self.app().sign_in()
+                server, = self.servers()
+                guest.fetch(self.a)
+                self.wait_journal("download", self.a)
+                app.send("shutdown", id=9)
+                if closes_stdin:  # as ICloudSource::stop() does
+                    app.proc.stdin.close()
+                self.assertEqual(app.exit_code(), 0)
+                self.assertEqual(len(app.got("shutdown", id=9, ok=True)), 1)
+                guest.settle()
+                self.hold.unlink()
+                guest.wait("asset_ready", asset_id=self.a)
+                self.assertEqual(self.journal("download"), [self.a])
+
+                app = self.app().sign_in()
+                app.send("sync_start", mode="incremental")
+                app.wait("sync_progress", phase="changes")
+                app.wait("sync_progress", phase="idle")
+                app.fetch(self.b)
+                app.wait("asset_ready", asset_id=self.b)
+                self.assertEqual(len(self.journal("server")), 1)
+                self.assertEqual((guest.end(), app.end()), (0, 0))
+                self.assert_gone(server)
+
+    def test_signing_out_answers_what_a_guest_waits_for(self) -> None:
+        for remove in (False, True):
+            with self.subTest(remove_library=remove):
+                (self.root / "journal").unlink(missing_ok=True)
+                self.hold.touch()
+                if remove:  # the first round signed out
+                    self.srv = self.make_server(db_path=self.db, load_apple_id_fn=None, save_apple_id_fn=None,
+                                                clear_apple_id_fn=None)
+                    self.srv._do_auth_login(ALICE, "pw")
+                    self.srv.shutdown()
+                app, guest = self.app().sign_in(), self.guest().sign_in()
+                server, = self.servers()
+                guest.fetch(self.a, self.b, self.c)
+                guest.send("asset_link", asset_id=self.d, request_id=5)
+                self.wait_journal("link", self.d)
+                self.wait_journal("download", self.a, self.b)
+                app.send("sign_out", **({"remove_library": True} if remove else {}))
+                for asset in (self.a, self.b, self.c):
+                    guest.wait("asset_failed", asset_id=asset, tier="original")
+                self.assertIn("error", guest.wait("asset_link", request_id=5))
+                guest.wait("auth_state", state="needs_login")
+                app.wait("auth_state", state="needs_login")
+                guest.fetch(self.d)  # as if sent before it heard
+                guest.wait("asset_failed", asset_id=self.d)
+                self.assertEqual(app.got("asset_failed"), [])
+                self.assertEqual(self.rows("SELECT COUNT(*) FROM assets"), [(0 if remove else 120,)])
+                app.end()
+                guest.end()
+                self.assert_gone(server)
+
+    # --- One server ------------------------------------------------------------------------
+
+    def test_two_that_start_at_once_share_one_server(self) -> None:
+        for _ in range(5):
+            (self.root / "journal").unlink(missing_ok=True)
+            clients = [self.guest(), self.app(), self.guest()]
+            for client in clients:
+                client.send("hello")
+            for client in clients:
+                client.wait("hello")
+            server, = self.servers()
+            for client in clients:
+                self.assertEqual(client.end(), 0)
+            self.assert_gone(server)
+
+    def test_the_server_is_gone_after_its_last_client(self) -> None:
+        def shut_down(client: Client) -> None:
+            client.send("shutdown", id=9)
+            client.wait("shutdown", id=9)
+            self.assertEqual(client.exit_code(), 0)
+
+        def stop_server(client: Client) -> None:
+            signal.pidfd_send_signal(self.servers()[0], signal.SIGTERM)
+            self.assertEqual(client.exit_code(), 0)
+
+        ways: dict[str, Callable[[Client], Any]] = {
+            "stdin closed": lambda client: self.assertEqual(client.end(), 0), "shutdown": shut_down,
+            "killed": Client.close, "server terminated": stop_server}
+        for name, way in ways.items():
+            for busy in (False, True):
+                with self.subTest(name, busy=busy):
+                    (self.root / "journal").unlink(missing_ok=True)
+                    app = self.app().start()
+                    server, = self.servers()
+                    self.assertEqual(stat.S_IMODE((self.db.parent / onlyone.SOCKET_NAME).stat().st_mode), 0o600)
+                    if busy:  # with a request that never ends
+                        self.hang.touch()
+                        app.send("auth_resume")
+                        self.wait_until(lambda: self.journal("session"), "the resume to ask iCloud")
+                    way(app)
+                    self.assert_gone(server)
+                    self.hang.unlink(missing_ok=True)
+                    self.assertFalse((self.db.parent / onlyone.SOCKET_NAME).exists())
+
+    def test_a_server_that_cannot_stop_is_gone_all_the_same(self) -> None:
+        self.env["FAKE_HUB"] = json.dumps({"EXIT_SEC": 0.3})
+        (self.root / "stuck").touch()
+        app = self.app().start()
+        server, = self.servers()
+        app.proc.stdin.close()
+        self.assert_gone(server)
+        self.assertEqual(self.journal("shutdown"), ["stuck"])  # it was the deadline that ended it
+        self.assertEqual(app.exit_code(), 0)
+        self.assert_lock_free()
+
+    def test_a_server_that_nobody_connects_to_ends(self) -> None:
+        lock = onlyone.wait_for_turn(self.db.parent, 0)
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "chitra_sync.cli", "server", "--db", str(self.db), "--cache-dir",
+             str(self.root / "cache"), "--session-dir", str(self.sessions), "--lock-fd", str(lock)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, pass_fds=(lock,),
+            env={**self.env, "FAKE_HUB": json.dumps({"FIRST_CLIENT_SEC": 0.2})})
+        os.close(lock)
+        self.addCleanup(proc.stdout.close)
+        self.assertEqual(proc.stdout.read(), b"ready\n")
+        self.assertEqual(proc.wait(GUARD_SEC), 0)
+        self.assertFalse((self.db.parent / onlyone.SOCKET_NAME).exists())
+        self.assert_lock_free()
+
+    def assert_lock_free(self) -> None:
+        with (self.db.parent / onlyone.LOCK_NAME).open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_the_server_outlives_the_client_that_started_it(self) -> None:
+        guest = self.guest().start()
+        app = self.app().sign_in()
+        server, = self.servers()
+        os.killpg(guest.proc.pid, signal.SIGINT)  # Ctrl+C in the command's terminal
+        self.assertEqual(guest.exit_code(), -signal.SIGINT)
+        app.fetch(self.a)
+        app.wait("asset_ready", asset_id=self.a)
+        self.assert_running(server)
+
+    def test_a_crashed_server_is_replaced(self) -> None:
+        app = self.app().start()
+        server, = self.servers()
+        signal.pidfd_send_signal(server, signal.SIGKILL)
+        self.assertEqual(app.exit_code(), 1)
+        self.assertTrue((self.db.parent / onlyone.SOCKET_NAME).exists())
+        self.app().sign_in()
+
+    def test_a_client_of_another_version_gets_a_server_of_its_own(self) -> None:
+        self.hold.touch()
+        old = self.guest(version="0.0.1").sign_in()
+        old.fetch(self.a)
+        self.wait_journal("download", self.a)
+        app = self.app().start()
+        self.assertEqual(old.exit_code(), 0)
+        old.wait("asset_failed", asset_id=self.a)
+        servers = self.journal("server")
+        self.assertEqual(len(servers), 2)
+        app.settle()
+
+    def test_one_that_waits_for_the_lock_ends_with_whoever_started_it(self) -> None:
+        lock = onlyone.wait_for_turn(self.db.parent, 0)  # a server on its way out
+        self.addCleanup(lambda: lock is not None and os.close(lock))
+        guest, app = self.guest(), self.app()
+        for client in (guest, app):
+            client.send("hello")
+        self.wait_until(lambda: self.blocked(guest) and self.blocked(app), "both to wait")
+        self.assertEqual(guest.end(), 0)
+        self.assertEqual((guest.events, self.journal("server")), ([], []))
+        os.close(lock)
+        lock = None
+        app.wait("hello")
+
+    def blocked(self, client: Client) -> bool:
+        """Waiting for a lock, as the kernel lists it."""
+        return any(" -> " in line and f" {client.proc.pid} " in line
+                   for line in Path("/proc/locks").read_text().splitlines())
+
+
+class SharedFetchTests(AccountTestCase):
+    """How urgent a shared fetch is, signed out so that nothing is taken from the queue."""
+
+    def fetch(self, client: str | None, priority: str) -> None:
+        self.srv.handle_command({"cmd": "fetch_assets", "tier": "original", "asset_ids": ["p"],
+                                 "priority": priority}, client)
+
+    def cancel(self, client: str | None) -> None:
+        self.srv.handle_command({"cmd": "cancel_fetches", "tier": "original", "asset_ids": ["p"]}, client)
+
+    def test_as_urgent_as_the_most_urgent_that_is_left(self) -> None:
+        downloads = self.srv._downloader
+        self.fetch(None, "normal")
+        self.fetch("guest", "high")
+        self.assertEqual(downloads._fetch_state["p", "original"].prio, PRIO_VIEWER_OR_EXPORT)
+        self.cancel("guest")
+        self.assertEqual(downloads._fetch_state["p", "original"].prio, PRIO_BACKGROUND)
+        self.cancel("guest")  # not its to cancel
+        with downloads._cond:
+            self.assertEqual(downloads._pop_fetch_locked(viewer_only=True)[:2], ("p", "original"))
+            self.assertIsNone(downloads._pop_fetch_locked(viewer_only=True))
+        self.cancel(None)
+        self.assertTrue(downloads._fetch_state["p", "original"].cancelled)
+
+    def test_the_apps_stream_has_only_what_is_the_apps(self) -> None:
+        for clients in (None, (None,), ("guest", None), ("guest",), ()):
+            self.srv._emit({"event": "asset_ready", "clients": repr(clients)}, clients)
+        self.assertEqual([e["clients"] for e in self.events("asset_ready")], ["None", "(None,)", "('guest', None)"])
+
+    def test_a_request_that_comes_as_another_is_answered_gets_its_own_answer(self) -> None:
+        answered: list[tuple[str, Any]] = []
+
+        class Outlet:
+            def send(_, payload: dict[str, Any], clients: Any) -> None:
+                if payload["event"] == "asset_failed":
+                    answered.append((payload["asset_id"], clients))
+                    if len(answered) == 1:  # the worker isn't done with this download yet
+                        self.fetch("late", "high")
+
+        self.srv.shutdown()
+        self.srv = self.make_server(outlet=Outlet())
+        self.fetch("first", "high")
+        self.srv._auth_ready.set()  # with no session: every download fails
+        self.wait(lambda: len(answered) >= 2, "both answers")
+        self.assertEqual(answered, [("p", ("first",)), ("p", ("late",))])
+
+
+if __name__ == "__main__":
+    unittest.main()

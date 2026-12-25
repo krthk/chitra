@@ -19,6 +19,8 @@ import threading
 import time
 from typing import Any, Callable
 
+from .db import PARTIAL_PREFIX
+
 
 REQUEST_TIMEOUT = 10  # seconds a client may take to send its request; never applies to the body
 # What a handler has passed to its socket must track what the player has really read, to
@@ -129,7 +131,7 @@ class PlayableDownload:
         self._on_complete = on_complete
         self._on_failed = on_failed
         self.target.parent.mkdir(parents=True, exist_ok=True)
-        self._fd, self._tmp = tempfile.mkstemp(prefix=".chitra_", dir=str(self.target.parent))
+        self._fd, self._tmp = tempfile.mkstemp(prefix=PARTIAL_PREFIX, dir=str(self.target.parent))
         self._cond = threading.Condition()
         self.retired = threading.Event()  # set once close() has finished cleaning up
         # Everything below is guarded by _cond.

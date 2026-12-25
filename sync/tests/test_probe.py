@@ -440,9 +440,12 @@ class ProbeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with (
                 patch("sys.stdin", fake_in),
+                patch("signal.signal"),
                 patch("sys.stdout", captured_out),
                 patch("sys.stderr", captured_err),
-                patch("chitra_sync.cli.SyncServer", _ChattyServer),
+                patch("chitra_sync.server.SyncServer", _ChattyServer),
+                # Where files can't be locked, the app is served from `serve` itself.
+                patch("chitra_sync.onlyone.fcntl.flock", side_effect=OSError(95, "Operation not supported")),
             ):
                 code = cli.main(["serve", "--db", f"{tmp}/c.db", "--cache-dir", f"{tmp}/cache", "--session-dir", f"{tmp}/sess"])
 

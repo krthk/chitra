@@ -45,8 +45,8 @@ Running `chitra probe` and `chitra probe --recheck` against a real iCloud accoun
 
 ## 3. High-Level System Architecture & Process Boundaries
 
-Chitra is split across **two OS processes** communicating over two strict contracts:
-1. **Control plane:** newline-delimited JSON (`JSONL`) over `stdin`/`stdout` between `SyncBridge` (C++) and `chitra-sync` (Python).
+Chitra is split across the **UI process** and the **sidecar**, communicating over two strict contracts:
+1. **Control plane:** newline-delimited JSON (`JSONL`) between `SyncBridge` (C++) and `chitra-sync` (Python). `SyncBridge` starts `chitra-sync serve` and speaks over its `stdin`/`stdout`. That small process relays the lines to the library's one sidecar server over a Unix socket, and starts the server when there is none (#617).
 2. **Data plane:** shared **SQLite database in WAL mode** (bulk writer: `chitra-sync`; the C++ UI reads and makes short writes off the GUI thread) + atomic files in the two-tier disk cache.
 
 **Single instance (F0.5).** A third contract keeps one UI process per catalog: the first `chitra` owns a session-bus name and exports the freedesktop.org `Application` interface (`Activate`, `Open`) at the matching path (`SingleInstance`). A later launch calls `Open(uris, platform_data)` (or `Activate` without arguments), carrying `XDG_ACTIVATION_TOKEN` as `activation-token`, and exits before it builds a window or opens the catalog. The running instance raises its window with that token and emits `openRequested(uris)`: a `chitra:show/<percent-encoded source|id>` URI opens that photo in the viewer (`chitra show`, #18; a first launch with that argument does the same), and other URIs wait for the file-manager entry (#238). The same object also exports `org.chitra.Library`, with `Download(source, id, tier) -> error` for `chitra export`, `Link(source, id) -> json` for the MCP server's `get` (see [MCP server](#mcp-server-434)) and `ProposeAlbum(title, ids, platform_data) -> json` for `chitra propose album` (see [Album proposals](#album-proposals)). `Download` (tier `thumb`, `display`, `original`, or `index` for a `display` image that [makes way](#keeping-the-index-up-to-date-481)) queues a download behind everything the window waits for (`priority: "export"`) and replies when it has ended, with an empty string or the reason it failed. Any program on the bus can call these, so all of them check `CatalogDb::mayLeaveApp` themselves: a hidden, deleted (also one still held) or unknown photo is never shown, downloaded, linked to or proposed for them. The downloads of a caller that leaves the bus are forgotten; a proposal stays on screen for the user to answer. The account's own catalog (`~/.local/share/chitra` under the login's home from the password database, not `$HOME`) takes the plain name `org.chitra.Chitra`, so a file manager can later activate Chitra by name (#238). Any other data directory (a sandboxed `XDG_DATA_HOME` or `HOME`, a QA run, a bench, a test) takes `org.chitra.Chitra.i<hash of the data directory>`, so it never reaches the installed app. No session bus, or a name holder that does not answer, means the app simply starts alone.
@@ -81,12 +81,14 @@ flowchart LR
         Session["0700 Session Folder (cookies, tokens, Apple ID)"]
     end
 
-    subgraph SyncProc["Process 2: chitra-sync (Python Sidecar)"]
-        CLI["JSONL Loop / probe CLI"]
+    subgraph SyncProc["chitra-sync (Python Sidecar)"]
+        Relay["serve: relay (relay.py), one per client"]
+        CLI["Server: clients and JSONL dispatch (hub.py)"]
         Auth["Apple SRP-6a + 2FA + PCS/ADP Handler"]
         CKSync["CloudKit Sync Engine (PrimarySync + SharedSync)"]
         Downloader["Concurrent Asset Downloader"]
 
+        Relay <-- "Unix socket" --> CLI
         CLI --> Auth
         CLI --> CKSync
         CLI --> Downloader
@@ -101,7 +103,7 @@ flowchart LR
     RowModel -- "Read-only SQL" --> DB
     CacheMgr -- "Read/Write + LRU evict" --> ThumbDir
     CacheMgr -- "Read/Write + LRU evict" --> OrigDir
-    SyncBridge <-- "Control Plane: stdio JSONL" --> CLI
+    SyncBridge <-- "Control Plane: stdio JSONL" --> Relay
     CKSync -- "Write SQL (WAL batches)" --> DB
     Downloader -- "Atomic rename" --> ThumbDir
     Downloader -- "Atomic rename" --> OrigDir
@@ -115,7 +117,7 @@ flowchart LR
 - **Zero UI stalls:** If Apple rate-limits, times out on 2FA/PCS, or `chitra-sync` crashes, the Qt Quick window stays responsive at 60/120fps and keeps browsing cached photos.
 - **Drop-in replaceability:** Any executable implementing the JSONL contract and writing to `catalog.db` + cache dirs can replace `chitra-sync` (e.g., a future Rust binary) with zero C++/QML changes.
 - **Redacted diagnostics:** Secrets (passwords, session cookies, signed URLs) never cross into QML and are scrubbed before hitting any log sink.
-- **The same boundary without a window (#500):** `chitra export` and `chitra mcp` can start a `chitra-sync` for one request while the app is closed. A lock keeps it to one sidecar per library ([details](#downloads-without-the-app-500)).
+- **The same boundary without a window (#500):** `chitra export` and `chitra mcp` can start `chitra-sync` for one request while the app is closed. Whoever needs it connects to the one server of the library, which ends with its last client ([details](#downloads-without-the-app-500)).
 - **Demo mode stays outside it (#178):** `chitra --demo` is a separate `chitra` process with no sidecar at all. It copies the sample library (`share/chitra/demo`, built by `tools/demo/build_demo.py`) into a temporary folder, gives Backend that folder as its data and cache directories, and points `XDG_CACHE_HOME` there so Qt's own caches stay out of `~/.cache/chitra` too. With no sidecar there are no capabilities, so no iCloud writes. It takes no part in single instance (no bus name claimed or forwarded to), so it never stands in for the real library's window; if the demo can't start, it prints the error to stderr and exits non-zero without touching the real library or single instance. Quitting removes the folder; **Sign in to iCloud** quits and starts normal `chitra --sign-in` with the environment from before the demo. Entering or leaving the demo starts the next process only after this one's window, Backend, sidecar and bus name are gone, so the successor claims the name and never shares the catalog with a sidecar that is still stopping.
 
 ---
@@ -538,23 +540,33 @@ original, the sidecar caches the next best version under the photo's own key ins
 
 While no app runs, `export` and the MCP server's `get` start `chitra-sync serve --downloads-only`
 themselves (`src/clifetch.cpp`, on the same `ICloudSource` as the app) for the length of one
-request. The command still never talks to Apple. That sidecar resumes the saved session,
-downloads and looks up links, and refuses every other command: it can't sign in, ask for a
-code, sync or write to iCloud, and it leaves alone what the app's start picks up (held uploads,
-a library removal, stale partial downloads). Resuming asks iCloud only whether the session is
-still valid: the first download or link that needs the libraries opens them, and the only thing
-it records in the catalog is the files it cached. An answer that needs the user ends the whole
+request. The command still never talks to Apple. That makes it a *guest* of the sidecar, which
+resumes the saved session for it, downloads and looks up links, and refuses it every other
+command: a guest can't sign in, send a code, sync or write to iCloud, and what the app's start
+picks up (held uploads, a library removal, held deletions, stale partial downloads) waits for the
+app. Resuming asks iCloud only whether the session is still valid: the first download or link that
+needs the libraries opens them, and the only thing recorded in the catalog for a guest is the
+files it cached. An answer that needs the user ends the whole
 request with one reason that names the fix; nothing is tried again.
 
-**One sidecar per library.** Every `serve` holds a lock on `chitra-sync.lock` beside the catalog
-from before it opens the catalog until its process is gone (`sync/src/chitra_sync/onlyone.py`).
-The kernel releases it even after a crash. A later sidecar blocks on the lock without polling,
-and stops waiting when whoever started it closes its stdin. So a second command queues behind
-the first, within its `--timeout`. The app starts normally on what is cached and shows iCloud as
-resuming until its sidecar's turn comes. The command watches for the app's bus name: it sends
-nothing new, lets the files in flight finish (two at most, six thumbnails), stops its sidecar,
-and has the app do the rest. That needs the session bus, so without one the command downloads
-nothing.
+**One sidecar per library (#617).** One server process serves the app and every command, over
+the socket `chitra-sync.sock` beside the catalog. Each `serve` is a relay between its own stdio
+and that socket (`relay.py`), and the first one starts the server, in a session of its own so that
+it outlives its starter. The server holds a lock on `chitra-sync.lock` from before it opens the
+catalog until its process is gone; the kernel releases it even after a crash. A server on its way
+out takes no more clients, and a relay that comes then waits for the lock without polling, and
+stops waiting when whoever started it closes its stdin. The server ends when its last client has
+gone. The clients' commands run one at a time (`hub.py`), and an answer goes to the client that
+asked. A download two clients want is done once and answered to both, and one of them giving up or
+leaving doesn't cancel it for the other. The app gets its whole start also on a server that a
+command started. When it leaves while a command stays, its sync, video and waiting uploads stop as
+they do without the command. [sync-protocol.md](sync-protocol.md#one-server-several-clients)
+has the details.
+
+Commands still ask a running app over D-Bus. One that is downloading by itself when the app
+starts watches for the app's bus name: it sends nothing new, lets the files in flight finish (two
+at most, six thumbnails), disconnects, and has the app do the rest. That needs the session bus, so
+without one the command downloads nothing.
 
 The sidecar records downloads as it does for the app, so a file counts as last used when it was
 downloaded, and copying it doesn't count again. The command applies the cache limit with the
@@ -1170,9 +1182,9 @@ parsing, validation and saving all read it. Precedence is **environment variable
 
 ## 6. Sidecar Control Plane Protocol (`chitra` ↔ `chitra-sync`)
 
-When launched in daemon mode (`chitra-sync serve --db <path> --cache-dir <path>`), `chitra-sync` reads one JSON object per line from `stdin` and writes one JSON event/response object per line to `stdout`. All stderr logs pass through `redact_text()`.
+`chitra-sync serve --db <path> --cache-dir <path>` reads one JSON object per line from `stdin` and writes one JSON event/response object per line to `stdout`, relaying both to the library's server. All stderr logs pass through `redact_text()`.
 
-In `sync/src/chitra_sync/`, `server.py` runs the protocol, sign-in, sync and the resolver that looks assets up for downloads; `downloader.py` owns the download queue, its workers and cancellation, under its own lock; and `records.py` turns CloudKit records into catalog rows and URLs without making a request.
+In `sync/src/chitra_sync/`, `relay.py` is `serve`, `hub.py` the server's side of the socket with its clients and roles, and `onlyone.py` the locks; `server.py` runs the protocol, sign-in, sync and the resolver that looks assets up for downloads; `downloader.py` owns the download queue, its workers and cancellation, under its own lock; and `records.py` turns CloudKit records into catalog rows and URLs without making a request.
 
 The full contract, **Sync Protocol v16**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 

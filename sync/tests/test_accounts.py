@@ -54,9 +54,9 @@ class AccountTestCase(unittest.TestCase):
             return True
 
         srv = SyncServer(
-            db_path=self.root / "catalog.db", cache_dir=self.root / "cache", session_dir=self.sessions,
+            cache_dir=self.root / "cache", session_dir=self.sessions,
             out_stream=self.out, err_stream=io.StringIO(), service_factory=self.apple.service,
-            **{"load_apple_id_fn": lambda: self.saved_id, "save_apple_id_fn": save, "clear_apple_id_fn": clear, **kwargs},
+            **{"db_path": self.root / "catalog.db", "load_apple_id_fn": lambda: self.saved_id, "save_apple_id_fn": save, "clear_apple_id_fn": clear, **kwargs},
         )
         self.addCleanup(lambda: self.srv.shutdown())
         return srv

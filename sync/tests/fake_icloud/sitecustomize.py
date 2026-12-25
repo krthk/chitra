@@ -1,0 +1,78 @@
+"""Gives real `chitra-sync` processes a fake iCloud: test_shared_server.py puts this folder on
+their PYTHONPATH, where Python imports a module of this name at start-up.
+
+In $FAKE_ICLOUD, `journal` gets a line for each thing the server does, and these files steer it:
+  hold     while it exists, downloads and links don't end (a download notices being cancelled)
+  hang     while it exists, iCloud answers no request about the session
+  stuck    if it exists, SyncServer.shutdown() never returns
+$FAKE_VERSION, if set, is the version of the process, and $FAKE_HUB, as JSON, replaces constants
+of hub.py.
+"""
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+if version := os.environ.get("FAKE_VERSION"):
+    import chitra_sync
+
+    chitra_sync.__version__ = version
+
+if "server" in sys.orig_argv:
+    from fake_apple import FakeApple, _Service
+    from fake_cloudkit import FakeZone
+
+    from chitra_sync import hub, server
+
+    home = Path(os.environ["FAKE_ICLOUD"])
+
+    def journal(*words: str) -> None:
+        with (home / "journal").open("a") as f:
+            f.write(" ".join(words) + "\n")
+
+    class Apple(FakeApple):
+        def answer(self, api, request):
+            journal("session", str(request.url).rsplit("/", 1)[-1].split("?")[0])
+            while (home / "hang").exists():
+                time.sleep(0.01)
+            return super().answer(api, request)
+
+    def photos(service, opened=_Service.photos.fget):
+        journal("libraries", "opened")
+        return opened(service)
+
+    class Download:
+        def __init__(self, asset_id: str) -> None:
+            self.asset_id = asset_id
+
+        def iter_content(self, _size: int):
+            journal("download", self.asset_id)
+            yield b"the "
+            while (home / "hold").exists():
+                yield b"."
+                time.sleep(0.01)
+            yield b"file"
+
+    def link(asset) -> dict:
+        journal("link", asset.asset_id)
+        while (home / "hold").exists():
+            time.sleep(0.01)
+        return {"url": f"https://links.example/{asset.asset_id}", "size": 1}
+
+    def shutdown(self, really=server.SyncServer.shutdown) -> None:
+        if (home / "stuck").exists():
+            journal("shutdown", "stuck")
+            while True:
+                time.sleep(60)
+        really(self)
+
+    vars(hub).update(json.loads(os.environ.get("FAKE_HUB", "{}")))
+    server.SyncServer.shutdown = shutdown
+    apple = Apple({"alice@example.com": ("1001", FakeZone(count=120, prefix="alice-"))})
+    _Service.photos = property(photos)
+    server.PyiCloudService = apple.service
+    server._original_link = link
+    server.SyncServer._open_asset_download = lambda self, asset, version: Download(asset.asset_id)
+    journal("server", str(os.getpid()))

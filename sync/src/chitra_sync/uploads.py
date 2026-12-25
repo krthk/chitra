@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 import requests
 
-from .db import sharded_rel_path
+from .db import PARTIAL_PREFIX, sharded_rel_path
 
 if TYPE_CHECKING:
     from .server import Session, SyncServer
@@ -298,8 +298,8 @@ class Uploader:
             if not unchanged():
                 return None
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            # A ".chitra_" name: if this is interrupted, the next start sweeps it away.
-            fd, tmp = tempfile.mkstemp(prefix=".chitra_", dir=str(target.parent))
+            # If this is interrupted, the app's next start sweeps it away.
+            fd, tmp = tempfile.mkstemp(prefix=PARTIAL_PREFIX, dir=str(target.parent))
             os.close(fd)
             shutil.copyfile(path, tmp)
             # Edited during the copy, or signed out meanwhile (the cache is someone else's now).

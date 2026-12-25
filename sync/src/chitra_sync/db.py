@@ -28,6 +28,12 @@ CACHE_TIER_DIRS = {
 }
 
 
+# Names of files being written in the cache: this process's own, and what any left behind when it
+# was cut short, which the app's start sweeps away (SyncServer._sweep_partials).
+PARTIAL_MARK = ".chitra_"
+PARTIAL_PREFIX = f"{PARTIAL_MARK}{os.urandom(4).hex()}_"
+
+
 def sharded_rel_path(tier: str, cache_key: str, ext: str) -> str:
     """Match C++ CacheManager::shardedRelPath byte-for-byte."""
     tier_dir = CACHE_TIER_DIRS.get(tier, "thumbs")
