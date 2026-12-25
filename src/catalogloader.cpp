@@ -312,6 +312,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         m.generation = generation;
         m.counts = counts;
         m.changed = !touched.isEmpty();
+        m.editedChanged = base->editedHash != next->editedHash;
         if (m.changed) {
             if (base->daysMonotonic() && next->daysMonotonic())
                 m.runs = dayRuns(base->days, next->days, touched);

@@ -514,16 +514,24 @@ void ThumbImageProvider::readAhead(const DisplayPrefetch &item, const QSize &req
         if (m_displayCache.object(memKey)) // already there; now recently used
             return;
     }
-    const bool upload = item.asset.sourceId == QLatin1String("upload");
-    // Grid snapshots omit original/edited checksums (#537); read the catalog row on this worker.
-    const std::optional<LightAsset> stored = (!upload && m_db)
-        ? reader()->getAsset(item.asset.sourceId, item.asset.assetId)
-        : std::nullopt;
-    const LightAsset &asset = stored ? *stored : item.asset;
+    const LightAsset &asset = item.asset;
+    const bool upload = asset.sourceId == QLatin1String("upload");
     // Marks the file used in the disk cache's LRU, as showing it would: a step onto it
-    // finds it in memory and never looks.
-    const QString path = upload ? (m_db ? reader()->uploadPath(asset.assetId) : QString())
-                                : resolveDiskPath(asset, CacheTier::Display);
+    // finds it in memory and never looks. Unedited photos try the composite key first (1 SQL
+    // statement); only edited photos or a display cache miss read the catalog row for checksums.
+    QString path;
+    if (upload) {
+        path = m_db ? reader()->uploadPath(asset.assetId) : QString();
+    } else if (!asset.isEdited() && m_cache) {
+        path = m_cache->lookupPath(asset.compositeKey(), CacheTier::Display, true, reader());
+        if (path.isEmpty()) {
+            const std::optional<LightAsset> stored = m_db ? reader()->getAsset(asset.sourceId, asset.assetId) : std::nullopt;
+            path = resolveDiskPath(stored ? *stored : asset, CacheTier::Original);
+        }
+    } else {
+        const std::optional<LightAsset> stored = m_db ? reader()->getAsset(asset.sourceId, asset.assetId) : std::nullopt;
+        path = resolveDiskPath(stored ? *stored : asset, CacheTier::Display);
+    }
     if (path.isEmpty() || !QFileInfo::exists(path)) {
         // Downloaded behind everything the user waits for, and never cancelled: a step
         // onto it later decodes it from disk. Not once the viewer has moved on.

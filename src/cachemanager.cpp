@@ -143,6 +143,22 @@ QString CacheManager::lookupPath(const QString &cacheKey, CacheTier tier, bool t
     return abs;
 }
 
+CacheManager::ViewerPaths CacheManager::lookupViewerPaths(const QString &sourceId, const QString &assetId,
+                                                          const CatalogDb *reader) const {
+    ViewerPaths out;
+    if (!m_db)
+        return out;
+    const QString root = canonicalRoot();
+    const CatalogDb::ViewerCacheRelPaths rel = (reader ? *reader : *m_db).lookupViewerCacheRelPaths(sourceId, assetId);
+    const auto resolve = [&](const QString &relPath) {
+        const QString abs = resolveContainedPath(root, relPath);
+        return !abs.isEmpty() && QFileInfo::exists(abs) ? abs : QString();
+    };
+    out.displayPath = resolve(rel.displayRelPath);
+    out.originalPath = resolve(rel.originalRelPath);
+    return out;
+}
+
 void CacheManager::writeUses(int waitMs) {
     QHash<QString, Use> uses;
     {

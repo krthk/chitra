@@ -143,6 +143,13 @@ public:
                           const QString &relPath, qint64 sizeBytes, qint64 nowEpochMs);
     // Empty when there is no entry, and on a database error, which sets *error (if given).
     QString lookupCacheRelPath(const QString &cacheKey, CacheTier tier, QString *error = nullptr) const;
+    // Resolves the viewer's cached display and (for unedited photos) original relative paths
+    // in one indexed SQL statement so viewer stepping avoids per-tier round trips (#537).
+    struct ViewerCacheRelPaths {
+        QString displayRelPath;
+        QString originalRelPath;
+    };
+    ViewerCacheRelPaths lookupViewerCacheRelPaths(const QString &sourceId, const QString &assetId) const;
     bool hasCacheEntry(const QString &cacheKey, CacheTier tier) const;
     bool removeCacheEntry(const QString &cacheKey, CacheTier tier, const QString &expectedRelPath);
     // Whether any photo still has this thumbnail. Reads the whole table: for rare checks only.
@@ -177,6 +184,7 @@ private:
     // finalized by close().
     mutable sqlite3_stmt *m_assetStmt = nullptr;
     mutable sqlite3_stmt *m_cachePathStmt = nullptr;
+    mutable sqlite3_stmt *m_viewerPathsStmt = nullptr;
     mutable QMutex m_mutex;
 };
 

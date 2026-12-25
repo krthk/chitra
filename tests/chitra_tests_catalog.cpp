@@ -498,15 +498,24 @@ private slots:
         m = update(true);
         QVERIFY(!m.changed);
         // A thumbnail or filename update changes only a photo's text; edited/original checksums
-        // stay out of grid RAM (#537).
+        // stay out of grid RAM (#537), while editedHash still detects checksum-only re-edits.
         QVERIFY(execSql(dbPath, "UPDATE assets SET has_adjustments = 1, edited_checksum = 'e-1' WHERE asset_id = '"
                                     + seed.at(4000).id.toUtf8() + "';"));
-        QVERIFY(update(true).changed);
+        m = update(true);
+        QVERIFY(m.changed);
+        QVERIFY(m.editedChanged);
         QCOMPARE(model.assetDetail(model.indexForKey("icloud|" + seed.at(4000).id)).editedChecksum, QString());
         QCOMPARE(model.assetDetail(model.indexForKey("icloud|" + seed.at(4000).id)).originalChecksum, QString());
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'e-2' WHERE asset_id = '"
+                                    + seed.at(4000).id.toUtf8() + "';"));
+        m = update(true);
+        QVERIFY(!m.changed);
+        QVERIFY(m.editedChanged);
         QVERIFY(execSql(dbPath, "UPDATE masters SET thumb_checksum = 'th-2' WHERE master_id = "
                                     "(SELECT master_id FROM assets WHERE asset_id = '" + seed.at(4000).id.toUtf8() + "');"));
-        QVERIFY(update(true).changed);
+        m = update(true);
+        QVERIFY(m.changed);
+        QVERIFY(!m.editedChanged);
         QCOMPARE(model.assetDetail(model.indexForKey("icloud|" + seed.at(4000).id)).thumbChecksum, QString("th-2"));
         QCOMPARE(wrongRecord(), QString());
 

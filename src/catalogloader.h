@@ -39,6 +39,7 @@ public:
         QVector<DayRun> runs;      // Update
         bool reset = false;        // Update: too many runs, or days not comparable
         bool changed = false;      // Update: any photo added, removed or changed
+        bool editedChanged = false; // Update: any edited_checksum changed (#537)
         bool consistent = true;    // LoadDone: rows matched the skeleton
         CatalogCounts counts;      // FirstPart, Update
         QVector<AlbumInfo> albums; // Albums: every active album with live counts (unsorted)

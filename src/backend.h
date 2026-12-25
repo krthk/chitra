@@ -775,13 +775,12 @@ private:
     ICloudSource *sourceForId(const QString &sourceId) const;
     void prepareViewerMedia();
     void startViewerMediaLookup(const LightAsset &asset, bool wantLivePlay);
-    void finishViewerMediaLookup(const LightAsset &asset, const QString &existing);
+    void finishViewerMediaLookup(const LightAsset &asset, const QString &existing, int sessionGen);
     void noteViewerPhoto(bool userStep = true);
     void readViewerNeighboursAhead();
     void dropViewerReadAhead();
     void resetViewerZoomFetch();
     void scheduleViewerContentProbe();
-    static QString viewerTierPath(const CacheManager &cache, const LightAsset &asset, CacheTier tier);
     void clearViewerMedia(bool cancelPending = true);
     void cancelViewerVideoRequest();
     void cancelActiveViewportThumbs();
@@ -1067,8 +1066,10 @@ private:
     QStringList m_debugLogs;
 
     PickerPurpose m_pickerPurpose = PickerPurpose::None;
+    int m_transferSessionGen = 0; // bumped when sync/auth retires in-flight downloads
     QVector<LightAsset> m_pendingExportAssets;
     QMultiHash<QString, WaitingExport> m_waitingExportFiles; // compositeKey -> originals being downloaded
+    QHash<QString, int> m_exportLookupKeys;                  // compositeKey -> active off-thread export lookups
     QList<WaitingDownload> m_waitingDownloads; // a few at a time per `chitra export`
     struct WaitingLink {
         QString assetId;
@@ -1101,6 +1102,8 @@ private:
         bool active = false;         // button held, files not handed to the system drag yet
         int id = 0;                  // stale lookup and staging results are dropped by id
         int count = 0;               // photos in this drag (known before worker resolution)
+        QString lookupKey;           // single-item lookup key, kept alive by transferWaitsFor
+        CacheTier lookupTier = CacheTier::Display;
         std::shared_ptr<std::atomic<bool>> released; // tells the lookup/staging worker to stop
         QVector<dragout::Source> sources;
         QHash<QString, int> pending; // compositeKey -> index in sources, awaiting download

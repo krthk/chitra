@@ -19,6 +19,22 @@ QString toQString(std::string_view v) {
     return v.empty() ? QString() : QString::fromUtf8(v.data(), qsizetype(v.size()));
 }
 
+quint64 editedChecksumHash(std::string_view sourceId, std::string_view assetId, std::string_view editedChecksum) {
+    quint64 h = 14695981039346656037ULL;
+    const auto mix = [&](std::string_view s) {
+        for (unsigned char c : s) {
+            h ^= c;
+            h *= 1099511628211ULL;
+        }
+        h ^= 0xffULL;
+        h *= 1099511628211ULL;
+    };
+    mix(sourceId);
+    mix(assetId);
+    mix(editedChecksum);
+    return h;
+}
+
 void freeSnapshot(CatalogSnapshot *snap) {
     const auto free = [snap] {
         if (const auto hook = g_snapshotFreed.load())
@@ -181,11 +197,17 @@ bool gridOrderBefore(const GridPhoto &a, const GridPhoto &b) {
     return a.field(GridText::AssetId) > b.field(GridText::AssetId);
 }
 
+void GridPhotos::add(const GridAssetRow &row) {
+    items.push_back(text.add(row));
+    if (!row.editedChecksum.empty())
+        editedHash ^= editedChecksumHash(row.sourceId, row.assetId, row.editedChecksum);
+}
+
 void GridPhotos::add(const LightAsset &a) {
     const QByteArray sourceId = a.sourceId.toUtf8(), assetId = a.assetId.toUtf8(), filename = a.filename.toUtf8(),
-                     thumb = a.thumbChecksum.toUtf8();
+                     thumb = a.thumbChecksum.toUtf8(), edited = a.editedChecksum.toUtf8();
     const auto view = [](const QByteArray &utf8) { return std::string_view(utf8.constData(), size_t(utf8.size())); };
-    GridAssetRow r{{}, view(sourceId), view(assetId), view(filename), view(thumb)};
+    GridAssetRow r{{}, view(sourceId), view(assetId), view(filename), view(thumb), view(edited)};
     r.asset.captureEpochMs = a.captureEpochMs;
     r.asset.setAddedEpochMs(a.addedEpochMs);
     r.asset.localDay = a.localDay;
@@ -312,6 +334,7 @@ SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet
     });
     SnapshotPtr next = makeSnapshot();
     next->text = base.text;
+    next->editedHash = base.editedHash;
     next->items.reserve(base.items.size() + inserted.items.size());
     int i = 0, j = 0;
     while (i < base.size() || j < inserted.size()) {
@@ -323,6 +346,7 @@ SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet
             next->add(inserted.photo(j++).row());
         }
     }
+    next->editedHash ^= inserted.editedHash;
     next->text.squeeze();
     next->loaded = next->size();
     next->maxRowid = base.maxRowid;

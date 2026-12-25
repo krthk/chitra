@@ -1591,7 +1591,8 @@ private slots:
         QVERIFY(mime && mime->urls().size() == 1);
         QCOMPARE(readFile(mime->urls().first().toLocalFile()), origVideoBytes);
 
-        // 3. Superseded clipboard copy while m_ioPool is busy lands only the newer copy.
+        // 3. Superseded clipboard copy while m_ioPool is busy lands only the newer copy,
+        // and cached video playback still opens without waiting for m_ioPool.
         QVERIFY(pool->waitForDone(10000));
         QSemaphore started, release;
         const auto unpark = qScopeGuard([&] { release.release(16); pool->waitForDone(10000); });
@@ -1599,6 +1600,10 @@ private slots:
         for (int i = 0; i < workers; ++i)
             pool->start([&] { started.release(); release.tryAcquire(1, 10000); });
         QVERIFY(started.tryAcquire(workers, 10000));
+        backend.openViewer(2);
+        QTRY_VERIFY(backend.viewerMediaUrl().startsWith("file:"));
+        QCOMPARE(readFile(QUrl(backend.viewerMediaUrl()).toLocalFile()), origVideoBytes);
+        backend.closeViewer();
         backend.clearNotice();
         backend.copyAssetToClipboard(0); // red edited photo (queued, superseded)
         backend.copyAssetToClipboard(1); // blue original photo (winner)

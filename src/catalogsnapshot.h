@@ -66,12 +66,14 @@ struct GridAsset {
 static_assert(std::is_trivially_copyable_v<GridAsset> && sizeof(GridAsset) == 32);
 
 // A photo on its way into GridPhotos: its numbers, and its text wherever the reader has it.
+// editedChecksum is hashed into GridPhotos::editedHash for change detection, never kept in RAM.
 struct GridAssetRow {
     GridAsset asset;
     std::string_view sourceId;
     std::string_view assetId;
     std::string_view filename;
     std::string_view thumbChecksum;
+    std::string_view editedChecksum = {};
 };
 
 // The text of many photos, in blocks (arenas) that hold each photo's fields one after the other,
@@ -139,11 +141,14 @@ bool gridOrderBefore(const GridPhoto &a, const GridPhoto &b);
 struct GridPhotos {
     QVector<GridAsset> items;
     GridText text;
+    // Order-independent hash of non-empty edited_checksums so verify detects edit-only updates
+    // without keeping checksum strings in RAM (#537).
+    quint64 editedHash = 0;
 
     int size() const { return int(items.size()); }
     bool isEmpty() const { return items.isEmpty(); }
     GridPhoto photo(int i) const { return GridPhoto(items.at(i), text); }
-    void add(const GridAssetRow &row) { items.push_back(text.add(row)); }
+    void add(const GridAssetRow &row);
     void add(const LightAsset &a); // without the flags only the grid keeps
 };
 
