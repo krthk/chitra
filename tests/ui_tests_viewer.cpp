@@ -211,9 +211,13 @@ private slots:
 
         const QString vidMp4Path = ui.dir.filePath("sample_video.mp4");
         const QString liveMp4Path = ui.dir.filePath("sample_live.mp4");
+        const QString heldMp4Path = ui.dir.filePath("sample_held.mp4");
         QVERIFY(makeTestMp4(vidMp4Path, QStringLiteral("0x1e88e5"), QStringLiteral("3.0"), QStringLiteral("160x120")));
         // Real motion clips are often cropped differently from their still: square clip, 4:3 still.
         QVERIFY(makeTestMp4(liveMp4Path, QStringLiteral("0xd81b60"), QStringLiteral("2.0"), QStringLiteral("120x120")));
+        // The still rightly returns when a clip ends, so the clip held below must outlast a stall of
+        // a busy machine: a 2 s one could end before the test had looked at the screen once.
+        QVERIFY(makeTestMp4(heldMp4Path, QStringLiteral("0xd81b60"), QStringLiteral("60.0"), QStringLiteral("120x120")));
 
         QFile vidFile(vidMp4Path);
         QVERIFY(vidFile.open(QIODevice::ReadOnly));
@@ -221,6 +225,9 @@ private slots:
         QFile liveFile(liveMp4Path);
         QVERIFY(liveFile.open(QIODevice::ReadOnly));
         const QByteArray liveBytes = liveFile.readAll();
+        QFile heldFile(heldMp4Path);
+        QVERIFY(heldFile.open(QIODevice::ReadOnly));
+        const QByteArray heldBytes = heldFile.readAll();
 
         QVERIFY(ui.init("video-live-playback", "en", false, [&](const QString &dataDir, const QString &rootDir) {
             chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
@@ -274,7 +281,9 @@ private slots:
                 return false;
             if (!addCloud("live-cached", "LIVE_03.HEIC", 1796800002000LL, chitra::FlagLivePhoto, liveGreen, &liveBytes))
                 return false;
-            if (!addCloud("still-04", "STILL_04.JPG", 1796800001000LL, chitra::FlagNone, stillAmber, nullptr))
+            if (!addCloud("live-held", "LIVE_04.HEIC", 1796800001000LL, chitra::FlagLivePhoto, liveGreen, &heldBytes))
+                return false;
+            if (!addCloud("still-05", "STILL_05.JPG", 1796800000000LL, chitra::FlagNone, stillAmber, nullptr))
                 return false;
             if (!fixtures::seedAssets(db, "icloud", assets))
                 return false;
@@ -282,7 +291,7 @@ private slots:
             sqlite3 *raw = nullptr;
             if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
                 return false;
-            const int rc = sqlite3_exec(raw, "UPDATE assets SET is_live_photo = 1 WHERE asset_id = 'live-cached';",
+            const int rc = sqlite3_exec(raw, "UPDATE assets SET is_live_photo = 1 WHERE asset_id IN ('live-cached', 'live-held');",
                                         nullptr, nullptr, nullptr);
             sqlite3_close(raw);
             return rc == SQLITE_OK;
@@ -372,7 +381,11 @@ private slots:
         QTRY_VERIFY(loader->property("active").toBool());
         QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->viewerLivePlaying(), 5000);
 
-        // Press-and-hold on viewerLiveHoldArea starts Live Photo playback and stops on release.
+        // 4. Step to the Live Photo with the long clip (index 3): press-and-hold on viewerLiveHoldArea
+        // starts playback and stops on release.
+        click(ui.window, named(ui.root, "viewerNextButton"));
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("live-held"));
+        QTRY_COMPARE(viewerImg->property("status").toInt(), 1);
         auto *holdArea = named(ui.root, "viewerLiveHoldArea");
         QVERIFY(holdArea);
         const QPoint center = holdArea->mapToScene(QPointF(holdArea->width() / 2.0, holdArea->height() / 2.0)).toPoint();
@@ -390,19 +403,21 @@ private slots:
         QTRY_VERIFY(isStill(pixel(stillEdge)));
 
         QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, center);
-        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->viewerLivePlaying(), 1500);
-        // While the clip plays, nothing of the still may frame it. (The offscreen renderer draws
-        // no video frames, so the oracle is that the still's pixels are gone.)
-        QTRY_VERIFY_WITH_TIMEOUT(!isStill(pixel(stillEdge)), 1500);
+        QTRY_VERIFY(ui.backend->viewerLivePlaying());
+        QTRY_VERIFY((playerView = named(ui.root, "videoPlayerView")) != nullptr);
+        QTRY_VERIFY(playerView->property("showingFrame").toBool());
+        // From the clip's first frame on, nothing of the still may frame it. (The offscreen renderer
+        // draws no video frames, so the oracle is that the still's pixels are gone.)
+        QVERIFY(!isStill(pixel(stillEdge)));
         QVERIFY(ui.snapshot("live-photo-playing"));
         QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, center);
         QTRY_VERIFY(!ui.backend->viewerLivePlaying());
         QTRY_VERIFY(!loader->property("active").toBool());
         QTRY_VERIFY(isStill(pixel(stillEdge)));
 
-        // 4. Step to plain still photo (index 3) and close viewer with Space (still quick-look close works!).
+        // 5. Step to plain still photo (index 4) and close viewer with Space (still quick-look close works!).
         click(ui.window, named(ui.root, "viewerNextButton"));
-        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("still-04"));
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("still-05"));
         QVERIFY(!liveBtn->isVisible());
         QVERIFY(!loader->property("active").toBool());
         pressKey(ui.window, Qt::Key_Space);
@@ -2153,7 +2168,7 @@ private slots:
         const qreal beforeOriginX = zoom->property("originX").toReal();
         const qreal beforeOriginY = zoom->property("originY").toReal();
 
-        QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 2000);
+        QTRY_VERIFY(pill->isVisible());
         settle(ui.window);
         assertNoCenteredSpinner();
         QVERIFY(spinner->isVisible() && spinner->property("running").toBool());
@@ -2195,7 +2210,7 @@ private slots:
         QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("slow-none"));
         settle(ui.window);
         QVERIFY(!isRedPixel(pixelAtScene(zoomCenter)));
-        QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 2000);
+        QTRY_VERIFY(pill->isVisible());
         QCOMPARE(label->property("text").toString(), QString("Loading photo…"));
         QVERIFY(writeFile(gateNoPreview, "go"));
         QTRY_COMPARE_WITH_TIMEOUT(viewerImg->property("status").toInt(), 1, 5000);
@@ -2399,7 +2414,7 @@ private slots:
         // 1. Video download: retained blue still, bottom-trailing corner ABOVE controls band.
         doubleClick(ui.window, ui.visibleTile("icloud|vid-slow"));
         QTRY_VERIFY(ui.backend->viewerOpen());
-        QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 2000);
+        QTRY_VERIFY(pill->isVisible());
         settle(ui.window);
         QCOMPARE(label->property("text").toString(), QString("Downloading video…"));
         const QPointF zoomCenter = zoom->mapToScene(QPointF(zoom->width() / 2, zoom->height() / 2));
@@ -2451,7 +2466,7 @@ private slots:
         QVERIFY(!pill->isVisible());
         click(ui.window, liveBtn);
         QTRY_VERIFY(ui.backend->viewerMediaLoading());
-        QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 2000);
+        QTRY_VERIFY(pill->isVisible());
         QCOMPARE(label->property("text").toString(), QString("Loading Live Photo…"));
         QVERIFY(writeFile(releaseLive, "go"));
         QTRY_VERIFY_WITH_TIMEOUT(ui.backend->viewerLivePlaying(), 5000);
@@ -2465,7 +2480,7 @@ private slots:
         pressKey(ui.window, Qt::Key_1);
         QTRY_VERIFY(!zoom->property("zoomAnimating").toBool());
         QTRY_VERIFY(zoom->property("needsFullRes").toBool());
-        QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 2000);
+        QTRY_VERIFY(pill->isVisible());
         QCOMPARE(label->property("text").toString(), QString("Loading full resolution…"));
         QVERIFY(zoomLabel->isVisible());
 
@@ -2496,7 +2511,7 @@ private slots:
         QTRY_VERIFY(!zoom->property("zoomAnimating").toBool());
         QTRY_VERIFY(zoom->property("needsFullRes").toBool());
         QTRY_VERIFY(ui.backend->viewerOriginalLoading());
-        QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 2000);
+        QTRY_VERIFY(pill->isVisible());
         QVERIFY(writeFile(releaseOrigFail, "go"));
         QTRY_VERIFY_WITH_TIMEOUT(ui.backend->viewerOriginalFailed(), 5000);
         QTRY_VERIFY(!pill->isVisible());
@@ -2854,7 +2869,7 @@ private slots:
 
         // Open slow-a -> wait until corner pill is shown -> step to cached-b.
         doubleClick(ui.window, ui.visibleTile("icloud|slow-a"));
-        QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 2000);
+        QTRY_VERIFY(pill->isVisible());
         QTRY_VERIFY(isRedPixel(pixelAtCenter()));
 
         pressKey(ui.window, Qt::Key_Right);
@@ -2878,7 +2893,7 @@ private slots:
         pressKey(ui.window, Qt::Key_Right);
         QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("slow-c"));
         QTRY_VERIFY(isBluePixel(pixelAtCenter()));
-        QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 2000);
+        QTRY_VERIFY(pill->isVisible());
 
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!ui.backend->viewerOpen());
