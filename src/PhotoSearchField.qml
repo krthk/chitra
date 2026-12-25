@@ -24,6 +24,9 @@ FocusScope {
     property bool arriving: false // the grid is about to show a search's photos
 
     property bool clearing: false
+    // What is typed is not searched for yet: the bar shows how it is read (SearchReading).
+    readonly property bool showsReading: edited && search !== null && search.reading.length > 0
+    property var reading: null // SearchReading, while it is there
 
     signal answered() // they are there, or why there are none
     signal departed() // the user went elsewhere: the keyboard is for what is there
@@ -31,6 +34,23 @@ FocusScope {
     function focusText() {
         input.forceActiveFocus(Qt.ShortcutFocusReason)
         input.selectAll()
+    }
+
+    function focusInput() {
+        input.forceActiveFocus(Qt.OtherFocusReason)
+    }
+
+    function focusClear() {
+        clearButton.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    // The next reading of a part of what is typed; -1: of the last one with others.
+    function turn(part) {
+        if (!search.turn(part))
+            return false
+        if (reading)
+            input.Accessible.announce(reading.spoken, Accessible.Polite)
+        return true
     }
 
     function submit() {
@@ -64,6 +84,7 @@ FocusScope {
         const words = search.takeLastChipAsText()
         input.text = words + (rest.length > 0 ? " " + rest : "")
         input.cursorPosition = words.length
+        search.read(input.text)
     }
 
     function showQuery() {
@@ -73,6 +94,7 @@ FocusScope {
 
     function clear() {
         edited = false
+        search.stopReading()
         input.text = ""
         clearing = true // whoever clears it says where the keyboard goes
         backendRef.endSearch()
@@ -81,8 +103,11 @@ FocusScope {
 
     function chipName(chip) {
         const _lang = root.languageKey
-        return (chip.kind === "person" ? qsTr("Person: %1")
-                : chip.kind === "date" ? qsTr("Date: %1") : qsTr("Text in photos: %1")).arg(chip.label)
+        const forms = {
+            person: qsTr("Person: %1"), date: qsTr("Date: %1"), words: qsTr("Text in photos: %1"), place: qsTr("Place: %1"),
+            album: qsTr("Album: %1"), kind: qsTr("Kind: %1"), camera: qsTr("Camera: %1")
+        }
+        return forms[chip.kind].arg(chip.label)
     }
 
     Component.onCompleted: showQuery()
@@ -102,6 +127,7 @@ FocusScope {
             if (root.arriving)
                 return
             root.edited = false
+            root.search.stopReading()
             root.showQuery()
             if (!root.clearing)
                 root.departed()
@@ -215,12 +241,21 @@ FocusScope {
                 return (root.search ? root.search.chips : []).map(chip => root.chipName(chip)).join(", ") || root.placeholder
             }
 
-            onTextEdited: root.edited = true
+            maximumLength: 500 // read anew on every keystroke
+            onTextEdited: {
+                root.edited = true
+                root.search.read(text)
+            }
+            onActiveFocusChanged: if (activeFocus) root.search.prepare()
             onAccepted: root.submit()
             Keys.onPressed: event => {
                 if (event.key === Qt.Key_Backspace && cursorPosition === 0 && selectedText === "" && chipList.count > 0) {
                     event.accepted = true
                     root.unchip()
+                } else if (event.key === Qt.Key_Down && root.showsReading) {
+                    event.accepted = root.turn(-1)
+                } else if (event.key === Qt.Key_Tab && root.showsReading && root.reading) {
+                    event.accepted = root.reading.focusEnd(true)
                 }
             }
 
@@ -249,6 +284,7 @@ FocusScope {
             Accessible.name: qsTr("Clear search")
             Keys.onReturnPressed: clicked()
             Keys.onEnterPressed: clicked()
+            Keys.onBacktabPressed: event => event.accepted = root.showsReading && root.reading && root.reading.focusEnd(false)
             onClicked: {
                 input.forceActiveFocus(Qt.OtherFocusReason)
                 root.clear()

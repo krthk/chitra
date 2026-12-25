@@ -503,6 +503,8 @@ field, and two icons: Info and Add (Q29's Import…).
 - **The search field takes the bar while it is in use.** Clicking it (or `/`) grows it
   from the title to the icons, and the grouping control and new-photos badge step aside
   until the search ends. This was the owner's own combination of the first two options.
+  Since #566 it leaves the leading part of the bar to how what is typed is read, in the count's
+  place, for as long as it is typed in, and takes all the room again for the results.
 - **Actions on photos appear only while photos are selected.** A selection bar takes the
   top bar's place, in the same row, so the photos don't move and nothing floats over
   them. It offers what works on a selection today (Export, Info, clear); Favorite, Copy

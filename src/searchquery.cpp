@@ -17,14 +17,15 @@ namespace {
 
 constexpr int kFirstYear = 1900; // a smaller number is more likely part of a description
 
-struct Token {
-    QString text;
-    bool taken = false; // by a chip, or kept as plain text
-    bool plain = false;
-};
-
+// Without regard to case, nor to accents: those on Latin, Greek and Cyrillic letters, as marks of other
+// scripts (Hindi's vowels, Japanese's voiced sounds) make another word.
 QString fold(const QString &text) {
-    return text.normalized(QString::NormalizationForm_C).simplified().toCaseFolded();
+    const bool plain = std::all_of(text.cbegin(), text.cend(), [](QChar c) { return c.unicode() < 0x80; });
+    if (plain)
+        return text.simplified().toLower();
+    QString out = text.normalized(QString::NormalizationForm_KD);
+    out.removeIf([](QChar c) { return c.unicode() >= 0x300 && c.unicode() < 0x370; });
+    return out.normalized(QString::NormalizationForm_C).simplified().toCaseFolded();
 }
 
 // The word as names are compared: "Anna," and "Anna's" are Anna.
@@ -94,59 +95,15 @@ DateQuery readDate(QString text, const QLocale &locale, int thisYear) {
     return query.isValid() && query.year >= kFirstYear && query.year <= thisYear + 1 ? query : DateQuery{};
 }
 
-class Reader {
-public:
-    explicit Reader(const QString &text) {
-        for (const QString &word : text.split(QLatin1Char(' '), Qt::SkipEmptyParts))
-            m_tokens << Token{word, word == kBreak};
-    }
-
-    // Longest first, and within a length from the left: calls take(words) with every run of up
-    // to `most` free words, which are gone when it returns true.
-    template <typename Take> void scan(qsizetype most, Take take) {
-        for (qsizetype n = std::min(most, m_tokens.size()); n > 0; --n) {
-            for (qsizetype i = 0; i + n <= m_tokens.size(); ++i) {
-                QStringList words;
-                for (qsizetype k = i; k < i + n && !m_tokens[k].taken; ++k)
-                    words << m_tokens[k].text;
-                if (words.size() != n || !take(words))
-                    continue;
-                for (qsizetype k = i; k < i + n; ++k)
-                    m_tokens[k].taken = true;
-            }
-        }
-    }
-
-    void keepPlain(const QString &phrase) {
-        const QStringList words = phrase.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-        for (qsizetype i = 0; !words.isEmpty() && i + words.size() <= m_tokens.size(); ++i) {
-            const auto same = [&](qsizetype k) { return !m_tokens[i + k].taken && m_tokens[i + k].text == words[k]; };
-            qsizetype k = 0;
-            while (k < words.size() && same(k))
-                ++k;
-            if (k < words.size())
-                continue;
-            for (k = 0; k < words.size(); ++k)
-                m_tokens[i + k].taken = m_tokens[i + k].plain = true;
-            return;
-        }
-    }
-
-    // What is left: nothing when chips were taken out and only joining words remain.
-    QString rest(bool hasChips) const {
-        QStringList words;
-        bool meant = !hasChips;
-        for (const Token &token : m_tokens) {
-            if (token.taken && !token.plain)
-                continue;
-            words << token.text;
-            meant = meant || token.plain || !joiningWords().contains(fold(token.text));
-        }
-        return meant ? words.join(QLatin1Char(' ')) : QString();
-    }
-
-private:
-    QVector<Token> m_tokens;
+struct Token {
+    explicit Token(const QString &word)
+        : text(word), key(nameWord(word)), digit(std::any_of(word.cbegin(), word.cend(), [](QChar c) { return c.isDigit(); })),
+          taken(word == kBreak) {}
+    QString text;
+    QString key;
+    bool digit;
+    bool taken; // by a chip, or kept as plain text
+    bool plain = false;
 };
 
 } // namespace
@@ -159,63 +116,107 @@ const SearchChip *SearchQuery::date() const {
     return nullptr;
 }
 
-SearchQuery parseSearch(const QString &typed, const QVector<SearchChip> &before, const QStringList &names,
-                        const QLocale &locale, int thisYear, const QStringList &plain) {
-    SearchQuery out;
-    out.chips = before;
+bool SearchQuery::isViewFilter() const {
+    int kinds = 0;
+    for (const SearchChip &chip : chips) {
+        if (chip.kind != SearchChip::Date && chip.kind != SearchChip::MediaType)
+            return false;
+        kinds += chip.kind == SearchChip::MediaType && chip.id != SearchChip::kFavorites;
+    }
+    return text.isEmpty() && kinds <= 1;
+}
+
+void SearchNames::addUnspaced(const QString &name) {
+    if (name.size() < 2 || name.contains(QLatin1Char(' ')) || !isUnspaced(name) || m_unspaced.contains(name))
+        return;
+    const auto shorter = std::find_if(m_unspaced.cbegin(), m_unspaced.cend(), [&](const QString &other) { return other.size() < name.size(); });
+    m_unspaced.insert(shorter, name);
+}
+
+void SearchNames::addPerson(const QString &name) {
+    const QString whole = name.simplified();
+    const QStringList parts = whole.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    if (parts.isEmpty())
+        return;
+    if (parts.size() > 1)
+        add({whole}, {SearchChip::Person, whole, {}, {whole}});
+    const QString first = nameWord(parts.first());
+    // "The Smiths" and "Dr. Lee" don't go by their first word.
+    static const QSet<QString> noFirstName{QStringLiteral("the"), QStringLiteral("my"), QStringLiteral("mr"),
+                                           QStringLiteral("mrs"), QStringLiteral("ms"), QStringLiteral("dr")};
+    if (first.isEmpty() || (parts.size() > 1 && (first.size() < 2 || noFirstName.contains(first))))
+        return;
+    QVector<SearchChip> &called = m_called[first];
+    auto sharing = std::find_if(called.begin(), called.end(), [](const SearchChip &chip) { return chip.kind == SearchChip::Person; });
+    if (sharing == called.end())
+        sharing = called.insert(called.begin(), SearchChip{SearchChip::Person, parts.first(), {}, {}});
+    else if (parts.size() == 1)
+        sharing->label = whole;
+    if (!sharing->names.contains(whole))
+        sharing->names << whole;
+    if (parts.size() == 1)
+        addUnspaced(whole);
+}
+
+void SearchNames::add(const QStringList &names, const SearchChip &meaning) {
+    for (const QString &name : names) {
+        const QStringList parts = name.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        const QString key = nameKey(parts);
+        if (key.trimmed().isEmpty()) // punctuation only, which stands between words
+            continue;
+        QVector<SearchChip> &called = m_called[key];
+        const auto same = std::find_if(called.begin(), called.end(), [&](const SearchChip &chip) {
+            return chip.kind == meaning.kind && (chip.kind == SearchChip::Album || chip.sameAs(meaning));
+        });
+        if (same == called.end())
+            called << meaning;
+        else if (meaning.kind == SearchChip::Album && same->names != meaning.names)
+            same->names << meaning.names; // the title says no more than that it is one of these
+        m_longest = std::max(m_longest, parts.size());
+        addUnspaced(name.simplified());
+    }
+}
+
+QVector<SearchTurn> SearchReading::turned(int index, QVector<SearchTurn> turns) const {
+    if (index < 0 || index >= parts.size())
+        return turns;
+    const Part &part = parts[index];
+    turns.removeIf([&](const SearchTurn &turn) { return turn.words == part.words && turn.nth == part.nth; });
+    const qsizetype next = (part.now + 1) % (part.meanings.size() + 1);
+    if (next == part.meanings.size())
+        turns << SearchTurn{part.words, part.nth, true, {}};
+    else if (next > 0)
+        turns << SearchTurn{part.words, part.nth, false, part.meanings[next]};
+    return turns;
+}
+
+SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before, const SearchNames &names,
+                         const QLocale &locale, int thisYear, const QVector<SearchTurn> &turns) {
+    SearchReading out;
+    out.query.chips = before;
     QString text = typed.simplified();
 
     // Quoted words first: nothing in them is a date or a name.
     static const QRegularExpression quoted(QStringLiteral("[\"\u201c\u201d\u201e\u00ab\u00bb]([^\"\u201c\u201d\u201e\u00ab\u00bb]*)[\"\u201c\u201d\u201e\u00ab\u00bb]"));
-    QVector<SearchChip> words;
+    QVector<SearchChip> phrases; // for each break
     for (auto match = quoted.match(text); match.hasMatch(); match = quoted.match(text)) {
         const QString phrase = match.captured(1).simplified();
-        if (std::any_of(phrase.cbegin(), phrase.cend(), [](QChar c) { return c.isLetterOrNumber() || c.isSurrogate(); }))
-            words << SearchChip{SearchChip::Words, phrase, QLatin1Char('"') + phrase + QLatin1Char('"'), {}, 0, 0};
+        phrases << SearchChip{SearchChip::Words, phrase, QLatin1Char('"') + phrase + QLatin1Char('"'), {}};
         text.replace(match.capturedStart(), match.capturedLength(), QStringLiteral(" %1 ").arg(kBreak));
     }
 
-    // Each name by what it can be called: whole, or by a first name, which several can share.
-    struct Called {
-        QString label;
-        QStringList people;
-    };
-    QHash<QString, Called> called;
-    qsizetype longest = 1;
-    QStringList unspaced;
-    for (const QString &name : names) {
-        const QString whole = name.simplified();
-        const QStringList parts = whole.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-        if (parts.isEmpty())
-            continue;
-        longest = std::max(longest, parts.size());
-        if (parts.size() > 1)
-            called[nameKey(parts)] = {whole, {whole}};
-        const QString first = nameWord(parts.first());
-        // "The Smiths" and "Dr. Lee" don't go by their first word.
-        static const QSet<QString> noFirstName{QStringLiteral("the"), QStringLiteral("my"), QStringLiteral("mr"),
-                                               QStringLiteral("mrs"), QStringLiteral("ms"), QStringLiteral("dr")};
-        if (first.isEmpty() || (parts.size() > 1 && (first.size() < 2 || noFirstName.contains(first))))
-            continue;
-        Called &sharing = called[first];
-        if (sharing.label.isEmpty() || parts.size() == 1)
-            sharing.label = parts.first();
-        if (!sharing.people.contains(whole))
-            sharing.people << whole;
-        if (parts.size() == 1 && whole.size() > 1 && isUnspaced(whole))
-            unspaced << whole;
-    }
-    // Such a name can be anywhere in a run of characters: set it apart.
-    std::sort(unspaced.begin(), unspaced.end(), [](const QString &a, const QString &b) { return a.size() > b.size(); });
-    // Longest first, and no part of one is another's: where each begins, and its length.
+    // Set names in scripts without spaces apart. Longest first, and no part of one is another's:
+    // where each begins, and its length.
     QMap<qsizetype, qsizetype> apart;
-    for (const QString &name : std::as_const(unspaced)) {
-        for (qsizetype at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + name.size())) {
-            const auto after = apart.lowerBound(at);
-            const bool free = (after == apart.cend() || after.key() >= at + name.size())
-                && (after == apart.cbegin() || std::prev(after).key() + std::prev(after).value() <= at);
-            if (free)
-                apart.insert(at, name.size());
+    if (isUnspaced(text)) {
+        for (const QString &name : names.unspaced()) {
+            for (qsizetype at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + name.size())) {
+                const auto after = apart.lowerBound(at);
+                const bool free = (after == apart.cend() || after.key() >= at + name.size())
+                    && (after == apart.cbegin() || std::prev(after).key() + std::prev(after).value() <= at);
+                if (free)
+                    apart.insert(at, name.size());
+            }
         }
     }
     for (auto it = apart.cend(); it != apart.cbegin();) { // from the end, so the places stay right
@@ -224,41 +225,170 @@ SearchQuery parseSearch(const QString &typed, const QVector<SearchChip> &before,
         text.insert(it.key(), QLatin1Char(' '));
     }
 
-    Reader reader(text);
-    for (const QString &phrase : plain)
-        reader.keepPlain(phrase);
+    QVector<Token> tokens;
+    for (const QString &word : text.split(QLatin1Char(' '), Qt::SkipEmptyParts))
+        tokens << Token(word);
 
-    std::optional<SearchChip> date;
-    reader.scan(5, [&](const QStringList &run) {
-        const QString text = run.join(QLatin1Char(' '));
-        const DateQuery query = date ? DateQuery{} : readDate(text, locale, thisYear);
-        if (!query.isValid())
-            return false;
-        date = SearchChip{SearchChip::Date, describeDateQuery(query, locale), text, {}, query.firstLocalDay(), query.lastLocalDay()};
+    const auto wordsAt = [&](qsizetype from, qsizetype count) {
+        QStringList words;
+        for (qsizetype k = from; k < from + count; ++k)
+            words << tokens[k].text;
+        return words.join(QLatin1Char(' '));
+    };
+    const auto standsAt = [&](const QStringList &words, qsizetype from) {
+        for (qsizetype k = 0; k < words.size(); ++k) {
+            if (tokens[from + k].text != words[k])
+                return false;
+        }
         return true;
-    });
-    if (date) {
-        const auto old = std::find_if(out.chips.begin(), out.chips.end(), [](const SearchChip &chip) { return chip.kind == SearchChip::Date; });
-        if (old != out.chips.end())
+    };
+    const auto nthOf = [&](qsizetype from, qsizetype count) {
+        const QStringList words = wordsAt(from, count).split(QLatin1Char(' '));
+        int nth = 0;
+        for (qsizetype i = 0; i < from; ++i)
+            nth += standsAt(words, i);
+        return nth;
+    };
+    bool dated = false; // one date at most
+    const auto meaningsAt = [&](qsizetype from, qsizetype count) {
+        QVector<SearchChip> meanings;
+        QStringList keys;
+        bool digit = false;
+        for (qsizetype k = from; k < from + count; ++k) {
+            keys << tokens[k].key;
+            digit = digit || tokens[k].digit;
+        }
+        const QString words = wordsAt(from, count);
+        if (!dated && digit && count <= 5) {
+            if (const DateQuery query = readDate(words, locale, thisYear); query.isValid())
+                meanings << SearchChip{SearchChip::Date, describeDateQuery(query, locale), {}, {}, query.firstLocalDay(), query.lastLocalDay()};
+        }
+        meanings += names.meanings(keys.join(QLatin1Char(' ')));
+        for (SearchChip &meaning : meanings)
+            meaning.typed = words;
+        return meanings;
+    };
+    struct Found {
+        qsizetype from, count;
+        SearchReading::Part part;
+    };
+    QVector<Found> found;
+    const auto take = [&](qsizetype from, qsizetype count, bool plain) {
+        for (qsizetype k = from; k < from + count; ++k) {
+            tokens[k].taken = true;
+            tokens[k].plain = plain;
+        }
+    };
+
+    for (const SearchTurn &turn : turns) {
+        if (!turn.plain)
+            continue;
+        const QStringList words = turn.words.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        int nth = 0;
+        for (qsizetype i = 0; i + words.size() <= tokens.size(); ++i) {
+            if (!standsAt(words, i) || nth++ != turn.nth)
+                continue;
+            if (std::none_of(tokens.cbegin() + i, tokens.cbegin() + i + words.size(), [](const Token &token) { return token.taken; })) {
+                take(i, words.size(), true);
+                found.append({i, words.size(), {turn.words, turn.nth, {}, 0}});
+            }
+            break;
+        }
+    }
+
+    // Longest first, and within a length from the left.
+    QVector<SearchChip> read;
+    for (qsizetype count = std::min(std::max<qsizetype>(5, names.longest()), tokens.size()); count > 0; --count) {
+        for (qsizetype from = 0; from + count <= tokens.size(); ++from) {
+            if (std::any_of(tokens.cbegin() + from, tokens.cbegin() + from + count, [](const Token &token) { return token.taken; }))
+                continue;
+            const QVector<SearchChip> meanings = meaningsAt(from, count);
+            if (meanings.isEmpty())
+                continue;
+            SearchReading::Part part{wordsAt(from, count), nthOf(from, count), meanings, 0};
+            for (const SearchTurn &turn : turns) {
+                if (turn.plain || turn.words != part.words || turn.nth != part.nth)
+                    continue;
+                for (qsizetype i = 0; i < meanings.size(); ++i) {
+                    if (meanings[i].sameAs(turn.meaning))
+                        part.now = i;
+                }
+            }
+            const SearchChip &meant = meanings[part.now];
+            dated = dated || meant.kind == SearchChip::Date;
+            read << meant;
+            take(from, count, false);
+            found.append({from, count, part});
+        }
+    }
+    dated = false; // a date made a plain word can be the date again, in place of another
+    for (Found &one : found) {
+        if (tokens[one.from].plain) {
+            one.part.meanings = meaningsAt(one.from, one.count);
+            one.part.now = one.part.meanings.size();
+        }
+    }
+    found.removeIf([](const Found &one) { return one.part.meanings.isEmpty(); });
+    std::sort(found.begin(), found.end(), [](const Found &a, const Found &b) { return a.from < b.from; });
+
+    // The chips: a new date in the place of the old, then names, then quoted words.
+    QVector<SearchChip> &chips = out.query.chips;
+    const auto isDate = [](const SearchChip &chip) { return chip.kind == SearchChip::Date; };
+    if (const auto date = std::find_if(read.begin(), read.end(), isDate); date != read.end()) {
+        if (const auto old = std::find_if(chips.begin(), chips.end(), isDate); old != chips.end())
             *old = *date;
         else
-            out.chips << *date;
+            chips << *date;
+        read.erase(date);
     }
-    reader.scan(longest, [&](const QStringList &run) {
-        const auto found = called.constFind(nameKey(run));
-        if (found == called.constEnd())
-            return false;
-        const auto same = [&](const SearchChip &chip) { return chip.kind == SearchChip::Person && chip.names == found->people; };
-        if (std::none_of(out.chips.cbegin(), out.chips.cend(), same))
-            out.chips << SearchChip{SearchChip::Person, found->label, run.join(QLatin1Char(' ')), found->people, 0, 0};
-        return true;
-    });
-    for (const SearchChip &chip : std::as_const(words)) {
-        const auto same = [&](const SearchChip &other) { return other.kind == SearchChip::Words && other.label == chip.label; };
-        if (std::none_of(out.chips.cbegin(), out.chips.cend(), same))
-            out.chips << chip;
+    const auto addOnce = [&](const SearchChip &chip) {
+        if (std::none_of(chips.cbegin(), chips.cend(), [&](const SearchChip &other) { return other.sameAs(chip); }))
+            chips << chip;
+    };
+    for (const SearchChip &chip : std::as_const(read))
+        addOnce(chip);
+    const auto says = [](const SearchChip &phrase) {
+        return std::any_of(phrase.label.cbegin(), phrase.label.cend(), [](QChar c) { return c.isLetterOrNumber() || c.isSurrogate(); });
+    };
+    for (const SearchChip &phrase : std::as_const(phrases)) {
+        if (says(phrase))
+            addOnce(phrase);
     }
-    out.text = reader.rest(!out.chips.isEmpty());
+
+    // What is left describes the picture: nothing when only joining words remain between chips.
+    QStringList words;
+    bool meant = chips.isEmpty();
+    for (const Token &token : std::as_const(tokens)) {
+        if (token.taken && !token.plain)
+            continue;
+        words << token.text;
+        meant = meant || token.plain || !joiningWords().contains(fold(token.text));
+    }
+    if (meant)
+        out.query.text = words.join(QLatin1Char(' '));
+
+    qsizetype phrase = 0, next = 0, described = -1;
+    for (qsizetype at = 0; at < tokens.size(); ++at) {
+        const bool begins = next < found.size() && found[next].from == at;
+        if (tokens[at].text == kBreak) {
+            const SearchChip &chip = phrases[phrase++];
+            if (says(chip))
+                out.pieces.append({chip, {}, -1});
+        } else if (!tokens[at].taken || tokens[at].plain) {
+            if (described < 0 && !out.query.text.isEmpty()) {
+                described = out.pieces.size();
+                out.pieces.append({std::nullopt, out.query.text, -1});
+            }
+            if (begins && described >= 0)
+                out.pieces[described].part = int(next);
+        } else if (begins) {
+            out.pieces.append({found[next].part.meanings[found[next].part.now], {}, int(next)});
+        }
+        if (begins) {
+            out.parts << found[next].part;
+            ++next;
+        }
+    }
     return out;
 }
 

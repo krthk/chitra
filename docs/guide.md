@@ -63,14 +63,26 @@ opens Chitra's sign-in.
   - The name of someone you named in iCloud Photos finds photos of them. A first name is
     enough; if several people share it, photos of any of them count.
   - A year, a month and year or a full date keeps to those days: `2019`, `June 2021`.
+  - A country, state or province where you took photos keeps to those from there: `Japan`, `Bavaria`.
+    These are the names on Chitra's map, which are in English. Cities are found in **Places**.
+  - The title of one of your albums keeps to its photos (a Shared Album's doesn't: search covers your library).
+  - `videos`, `screenshots`, `favorites` and the other **Media Types** keep to those, by their names in
+    your language or in English.
+  - A camera keeps to the photos it took: `iPhone 15 Pro`.
   - `"Quoted words"` find text in photos, such as signs and receipts. With plain words too,
     none of those photos is left out for scoring low: the words only put them in order.
 
+  While you type, the bar says how it is read, in the place of the count: *Will search: Person: Rose
+  Carter, photos of “garden”, Place: Japan*. Names count when they are whole, in capitals or not, with
+  accents or without. Where words can mean several things, that part is a button: click it for the next
+  meaning, or press `↓` for the last such part (`Tab` reaches them all). The last meaning is always the
+  plain word. `Enter` searches for what the bar says.
+
   Names, dates and quoted words become chips, and everything has to match: `Anna 2019 snow`.
   Remove one with its `×`, or press `Backspace` before the text to turn the last one back
-  into words; a name or date turned back this way counts as a plain word from then on.
-  `Esc` ends the search and goes back to where you were. Everything but dates needs
-  Chitra to look at your photos first, on this computer. It does that
+  into words; a name or date turned back this way counts as a plain word until you turn it with `↓`.
+  `Esc` ends the search and goes back to where you were. Descriptions, quoted
+  words and people need Chitra to look at your photos first, on this computer. It does that
   [by itself](#getting-search-ready). Nothing you search for leaves this computer.
 - **People** in the sidebar: everyone you named in iCloud Photos, with their picture and in how
   many photos Chitra finds them, most first. Move with the arrow keys; `Enter` or a click shows
@@ -211,6 +223,7 @@ between fit and full detail.
 | `+` / `-` / `0` / `1` | Zoom gallery tiles, a photo, or the map: in, out, auto/fit, or 100% (`Ctrl++` / `Ctrl+=` / `Ctrl+-` / `Ctrl+0` also work in the gallery) |
 | `1` / `2` / `3` / `4` | Switch Years / Months / Days / All Photos views (in grid) |
 | `/` or `Ctrl+F` | [Search](#find-photos) your photos, or places when in Places |
+| `↓` in the search field | Read the last part with several meanings [another way](#find-photos) |
 | `Ctrl+G` | Go to a date: type `2019`, `2019-07`, `Jul 2019`, `2019-07-14` or `14 July 2019` |
 | `T` | Switch timeline rail style |
 | `Enter` / `Space` | Open or close viewer; play/pause video |

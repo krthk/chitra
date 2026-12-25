@@ -53,7 +53,7 @@ ColumnLayout {
         case "no-picture": return qsTr("Can’t recognize %1 yet").arg(root.person)
         case "no-uv": return qsTr("Search needs uv")
         case "no-runtime": return qsTr("Search needs to be set up again")
-        case "sample-library": return qsTr("The sample library can only be searched by date")
+        case "sample-library": return qsTr("The sample library can’t be searched by what is in the photos")
         default: return qsTr("The search didn’t work")
         }
     }
@@ -74,7 +74,7 @@ ColumnLayout {
         case "no-picture": return qsTr("Chitra goes by the pictures of a face that iCloud keeps, and has none here. They arrive as your library syncs.")
         case "no-uv": return qsTr("Chitra looks at your photos with a tool called uv, which isn’t installed. Install it with your package manager, then search again.")
         case "no-runtime": return qsTr("Some of what it runs on is missing, and has to be downloaded again.")
-        case "sample-library": return qsTr("Try a year, or a month and a year. In your own library you can also search for what is in the photos.")
+        case "sample-library": return qsTr("Try a date, a place, an album or a kind such as videos. In your own library you can also search for what is in the photos.")
         default: return qsTr("Try again. If it keeps happening, the log says why.")
         }
     }

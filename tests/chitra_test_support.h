@@ -771,13 +771,28 @@ inline QByteArray syncUpsertSql(const QVector<SyncRow> &rows) {
 inline QString described(const chitra::SearchQuery &query) {
     QStringList parts;
     for (const chitra::SearchChip &chip : query.chips) {
-        parts << (chip.kind == chitra::SearchChip::Person ? "person(" + chip.names.join('|') + ')'
-                  : chip.kind == chitra::SearchChip::Date ? QStringLiteral("date(%1-%2)").arg(chip.firstDay).arg(chip.lastDay)
-                                                          : "words(" + chip.label + ')');
+        parts << (chip.kind == chitra::SearchChip::Person  ? "person(" + chip.names.join('|') + ')'
+                  : chip.kind == chitra::SearchChip::Date  ? QStringLiteral("date(%1-%2)").arg(chip.firstDay).arg(chip.lastDay)
+                  : chip.kind == chitra::SearchChip::Album ? "album(" + chip.names.join('|') + ')'
+                  : chip.kind == chitra::SearchChip::Place ? "place(" + chip.label + ')'
+                  : chip.kind == chitra::SearchChip::MediaType ? "kind(" + chip.label + ')'
+                  : chip.kind == chitra::SearchChip::Camera ? "camera(" + chip.label + ')'
+                                                            : "words(" + chip.label + ')');
     }
     if (!query.text.isEmpty())
         parts << "text(" + query.text + ')';
     return parts.join(' ');
+}
+
+inline chitra::SearchQuery parseSearch(const QString &typed, const QVector<chitra::SearchChip> &before, const QStringList &people,
+                                       const QLocale &locale, int thisYear, const QStringList &plain = {}) {
+    chitra::SearchNames names;
+    for (const QString &person : people)
+        names.addPerson(person);
+    QVector<chitra::SearchTurn> turns;
+    for (const QString &words : plain)
+        turns << chitra::SearchTurn{words, 0, true, {}};
+    return chitra::readSearch(typed, before, names, locale, thisYear, turns).query;
 }
 
 // Counts the database pages (SQLite page-cache hits and misses) that statements read on

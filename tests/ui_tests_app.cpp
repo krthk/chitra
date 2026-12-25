@@ -1966,7 +1966,7 @@ for line in sys.stdin:
             {"select", {"X", "Shift+X", "Ctrl+A", "Shift+Click", "Ctrl+Click", "Esc"}},
             {"photos", {"Enter / Space", "Ctrl+C", "Ctrl+S", "Ctrl+O", "Menu / Shift+F10"}},
             {"viewer", {"← / →", "← / → / ↑ / ↓ / H / J / K / L", "+ / - / 0 / 1", "Space", "← / →", ", / .", "Shift+Space / Hold", "M", "Shift+S", "Esc"}},
-            {"search", {"/ / Ctrl+F", "Esc", "R", "Shift+R"}},
+            {"search", {"/ / Ctrl+F", "↓", "Esc", "R", "Shift+R"}},
             {"chitra", {"Ctrl+,", "D", "?", "Q"}},
         };
         auto *scroll = named(ui.root, "helpScroll");

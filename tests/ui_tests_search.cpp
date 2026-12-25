@@ -232,6 +232,335 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #566: a library where "Japan" is a place and an album, and "Rose" a person.
+    static bool seedNamesCatalog(const QString &dataDir, const QString &rootDir) {
+        return seedMultiYearCatalog(dataDir, rootDir)
+            && execCatalog(dataDir,
+                "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Rose Carter');"
+                "UPDATE assets SET latitude = 35.68, longitude = 139.69 WHERE asset_id IN ('2019-03-0', '2019-03-1', '2019-03-2');"
+                "UPDATE assets SET media_kinds = 128 WHERE asset_id IN ('2019-03-1', '2026-12-2');"
+                "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'a1', 'album', 'Japan'), ('icloud', 'a2', 'album', 'Garden Party');"
+                "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'a1', '2018-01-4'), ('icloud', 'a1', '2018-01-5'), "
+                "('icloud', 'a2', '2020-05-1');"
+                "INSERT INTO asset_details (source_id, asset_id, camera_make, camera_model) VALUES ('icloud', '2019-03-2', 'Canon', 'PowerShot 9'), "
+                "('icloud', '2021-07-3', 'Canon', 'PowerShot 9');");
+    }
+
+    // The pieces of the line as they are drawn, in order.
+    static QList<QQuickItem *> readingPieces(const UiHarness &ui) {
+        QList<QQuickItem *> out;
+        QQuickItem *row = named(ui.root, "searchReadingRow");
+        for (QQuickItem *item : row && row->isVisible() ? row->childItems() : QList<QQuickItem *>()) {
+            if (item->objectName().startsWith("searchReadingPiece"))
+                out << item;
+        }
+        return out;
+    }
+    static QString readingShown(const UiHarness &ui) {
+        QStringList out;
+        for (QQuickItem *piece : readingPieces(ui))
+            out << piece->property("text").toString();
+        return out.join(" | ");
+    }
+
+    void searchByNameShowsItsPhotos_data() {
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<QStringList>("shown");
+        QTest::addColumn<QStringList>("kinds");
+        QTest::newRow("place") << "japan" << QStringList{"2019-03-0", "2019-03-1", "2019-03-2"} << QStringList{"place"};
+        QTest::newRow("album") << "garden party" << QStringList{"2020-05-1"} << QStringList{"album"};
+        QTest::newRow("kind") << "screenshots" << QStringList{"2026-12-2", "2019-03-1"} << QStringList{"kind"};
+        QTest::newRow("camera") << "powershot 9" << QStringList{"2021-07-3", "2019-03-2"} << QStringList{"camera"};
+        // The index has them in another order, and better matches that aren't from there.
+        QTest::newRow("place and description") << "dogs japan" << QStringList{"2019-03-2", "2019-03-0"} << QStringList{"place"};
+        QTest::newRow("album and description") << "garden party dogs" << QStringList{"2020-05-1"} << QStringList{"album"};
+        QTest::newRow("kind and description") << "screenshots dogs" << QStringList{"2019-03-1", "2026-12-2"} << QStringList{"kind"};
+        QTest::newRow("camera and description") << "dogs powershot 9" << QStringList{"2019-03-2", "2021-07-3"} << QStringList{"camera"};
+        QTest::newRow("person and place") << "rose japan" << QStringList{"2019-03-0", "2019-03-1", "2019-03-2"} << QStringList{"person", "place"};
+    }
+    void searchByNameShowsItsPhotos() {
+        QFETCH(QString, typed);
+        QFETCH(QStringList, shown);
+        QFETCH(QStringList, kinds);
+        UiHarness ui;
+        QVERIFY(ui.init("search-names", "en", false, seedNamesCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({"2022-02-2", "2019-03-2", "2021-07-3", "2019-03-0", "2020-05-1", "2019-03-1", "2026-12-2"},
+                    typed == "dogs japan" ? QList<double>{0.9, 0.5, 0.4, 0.3, 0.2, 0.01, 0.01}
+                                                                             : QList<double>{0.9, 0.5, 0.4, 0.3, 0.2, 0.15, 0.1});
+        worker.faces("p1", {"2022-02-2", "2019-03-0", "2019-03-1", "2019-03-2"});
+        pressChar(ui.window, '/');
+        typeText(ui.window, typed);
+        QTRY_VERIFY_WITH_TIMEOUT(!readingPieces(ui).isEmpty(), kWorkerMs);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
+        QStringList found;
+        for (int i = 0; i < ui.backend->rowModel()->totalAssets(); ++i)
+            found << ui.backend->rowModel()->compositeKeyAt(i).section('|', 1);
+        QCOMPARE(found, shown);
+        for (const QString &id : std::as_const(shown))
+            QTRY_VERIFY_WITH_TIMEOUT(ui.visibleTile("icloud|" + id), kWorkerMs);
+        QStringList chips;
+        for (const QVariant &chip : ui.backend->search()->chips())
+            chips << chip.toMap().value("kind").toString();
+        QCOMPARE(chips, kinds);
+        QVERIFY(readingPieces(ui).isEmpty()); // the count again
+        auto *count = named(ui.root, "photoCountLabel");
+        QTRY_VERIFY(count->isVisible());
+        QCOMPARE(count->property("text").toString(), QStringLiteral("%1 item%2").arg(shown.size()).arg(shown.size() == 1 ? "" : "s"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Every keystroke is read, and moves neither the photos nor the field.
+    void searchReadingFollowsTheKeystrokes() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-reading", "en", false, seedNamesCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        ui.window->resize(1400, 800);
+        QTRY_COMPARE(ui.root->width(), 1400.0);
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(QMetaObject::invokeMethod(grid, "positionViewAtIndex", Q_ARG(int, ui.backend->rowModel()->rowForAssetIndex(300)), Q_ARG(int, 0)));
+        settle(ui.window);
+        const auto photos = [&] { return std::pair(grid->property("contentY").toReal(), sceneRect(named(ui.root, "gridArea"))); };
+        const auto before = photos();
+        QVERIFY(before.first > 1000);
+        pressChar(ui.window, '/');
+        settle(ui.window);
+        auto *count = named(ui.root, "photoCountLabel");
+        QVERIFY(count->isVisible());
+        const QRectF field = sceneRect(named(ui.root, "searchBox")), counted = sceneRect(count);
+        QCOMPARE(photos(), before);
+
+        const QList<std::pair<QString, QString>> steps{
+            {"rose", "Person: Rose Carter"},
+            {" garden", "Person: Rose Carter | photos of “garden”"},
+            {" japan", "Person: Rose Carter | photos of “garden” | Place: Japan"},
+            {" 2024", "Person: Rose Carter | photos of “garden” | Place: Japan | Date: 2024"},
+            {" \"exit\"", "Person: Rose Carter | photos of “garden” | Place: Japan | Date: 2024 | Text in photos: exit"},
+        };
+        typeText(ui.window, "r");
+        QTRY_COMPARE_WITH_TIMEOUT(readingShown(ui), QString("photos of “r”"), kWorkerMs); // the names are here
+        pressKey(ui.window, Qt::Key_Backspace);
+        QVERIFY(readingPieces(ui).isEmpty());
+        QVERIFY(count->isVisible());
+        for (const auto &[typed, line] : steps) {
+            for (const QChar c : typed) {
+                typeText(ui.window, QString(c));
+                QVERIFY(!readingPieces(ui).isEmpty());
+                QVERIFY(!count->isVisible());
+                settle(ui.window);
+                QCOMPARE(photos(), before);
+                QCOMPARE(sceneRect(named(ui.root, "searchBox")), field);
+            }
+            QCOMPARE(readingShown(ui), line);
+        }
+        // In the count's place, on its line, one after the other.
+        QVERIFY(named(ui.root, "searchReadingLead")->isVisible() || named(ui.root, "searchReadingCut")->isVisible());
+        const QRectF line = sceneRect(named(ui.root, "searchReading"));
+        QCOMPARE(line.left(), counted.left());
+        QVERIFY(qAbs(line.center().y() - counted.center().y()) <= 1);
+        QVERIFY(line.right() <= field.left());
+        qreal x = -10000;
+        for (QQuickItem *piece : readingPieces(ui)) {
+            QVERIFY(sceneRect(piece).left() > x);
+            x = sceneRect(piece).right();
+        }
+        QVERIFY(ui.snapshot("line"));
+        QCOMPARE(worker.asked().size(), 0);
+
+        // What is left unsearched when the photos are clicked stays, and Escape clears it.
+        click(ui.window, ui.visibleTile(ui.backend->rowModel()->compositeKeyAt(302)));
+        QVERIFY(!named(ui.root, "searchInput")->hasActiveFocus());
+        QVERIFY(!readingPieces(ui).isEmpty());
+        pressKey(ui.window, Qt::Key_Escape); // the selection, if the click made one
+        if (!readingPieces(ui).isEmpty())
+            pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(readingPieces(ui).isEmpty());
+        QVERIFY(count->isVisible());
+        QVERIFY(named(ui.root, "searchInput")->property("text").toString().isEmpty());
+        QCOMPARE(ui.backend->totalCount(), 648);
+
+        // Also text that reads as nothing.
+        pressChar(ui.window, '/');
+        typeText(ui.window, "\"\"");
+        click(ui.window, ui.visibleTile(ui.backend->rowModel()->compositeKeyAt(302)));
+        for (int i = 0; i < 2; ++i) // the selection, if the click made one
+            pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(named(ui.root, "searchInput")->property("text").toString().isEmpty());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Down, a click and the keyboard alone turn a part, down to the plain word; Enter runs what is shown.
+    void searchReadingsCanBeTurned() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-turned", "en", false, seedNamesCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({"2022-02-2", "2019-03-2"}, {0.9, 0.5});
+        ui.window->resize(1400, 800);
+        QTRY_COMPARE(ui.root->width(), 1400.0);
+        const auto shown = [&] {
+            QStringList ids;
+            for (int i = 0; i < ui.backend->rowModel()->totalAssets(); ++i)
+                ids << ui.backend->rowModel()->compositeKeyAt(i).section('|', 1);
+            return ids;
+        };
+        const auto start = [&](const QString &typed, const QString &line) {
+            pressKey(ui.window, Qt::Key_Escape);
+            pressChar(ui.window, '/');
+            typeText(ui.window, typed);
+            QTRY_COMPARE_WITH_TIMEOUT(readingShown(ui), line, kWorkerMs);
+        };
+        const auto focused = [&](const char *name) {
+            auto *item = named(ui.root, name);
+            return item && item->hasActiveFocus();
+        };
+
+        // Down: the last part that has other readings, round to the first again.
+        start("rose japan", "Person: Rose Carter | Place: Japan");
+        pressKey(ui.window, Qt::Key_Down);
+        QCOMPARE(readingShown(ui), QString("Person: Rose Carter | Album: Japan"));
+        pressKey(ui.window, Qt::Key_Down);
+        QCOMPARE(readingShown(ui), QString("Person: Rose Carter | photos of “japan”"));
+        pressKey(ui.window, Qt::Key_Down);
+        QCOMPARE(readingShown(ui), QString("Person: Rose Carter | Place: Japan"));
+        QVERIFY(focused("searchInput"));
+
+        // Enter runs the reading on the line.
+        start("japan", "Place: Japan");
+        pressKey(ui.window, Qt::Key_Down);
+        QCOMPARE(readingShown(ui), QString("Album: Japan"));
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), QStringList({"2018-01-4", "2018-01-5"}), kWorkerMs);
+        QTRY_VERIFY(ui.visibleTile("icloud|2018-01-4"));
+
+        // A click, without taking the keyboard from the field. The words join the description.
+        start("japan dogs", "Place: Japan | photos of “dogs”");
+        settle(ui.window);
+        click(ui.window, readingPieces(ui).first());
+        QCOMPARE(readingShown(ui), QString("Album: Japan | photos of “dogs”"));
+        settle(ui.window);
+        click(ui.window, readingPieces(ui).first());
+        QCOMPARE(readingShown(ui), QString("photos of “japan dogs”"));
+        QVERIFY(focused("searchInput"));
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), QStringList({"2022-02-2", "2019-03-2"}), kWorkerMs);
+        QVERIFY2(worker.asked().last().contains("--text=japan dogs"), qPrintable(worker.asked().last()));
+
+        // Tab: from the field to the parts in order, past the one without a choice, then the clear button.
+        start("rose garden japan", "Person: Rose Carter | photos of “garden” | Place: Japan");
+        pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(focused("searchReadingPiece0"));
+        QVERIFY(!named(ui.root, "granularitySwitcher")->isVisible()); // still in the search
+        pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(focused("searchReadingPiece2"));
+        pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(focused("searchClearButton"));
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QVERIFY(focused("searchReadingPiece2"));
+        // Enter and Space turn it, and the keyboard stays on it, also as a word in the description.
+        pressKey(ui.window, Qt::Key_Return);
+        QCOMPARE(readingShown(ui), QString("Person: Rose Carter | photos of “garden” | Album: Japan"));
+        QVERIFY(focused("searchReadingPiece2"));
+        pressKey(ui.window, Qt::Key_Space);
+        QCOMPARE(readingShown(ui), QString("Person: Rose Carter | photos of “garden japan”"));
+        QVERIFY(focused("searchReadingPiece1"));
+        auto *accessible = QAccessible::queryAccessibleInterface(named(ui.root, "searchReadingPiece1"));
+        QCOMPARE(accessible->role(), QAccessible::Button);
+        QCOMPARE(accessible->text(QAccessible::Name), QString("photos of “garden japan”"));
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QVERIFY(focused("searchReadingPiece0"));
+        pressKey(ui.window, Qt::Key_Return);
+        QCOMPARE(readingShown(ui), QString("photos of “rose garden japan”"));
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QVERIFY(focused("searchInput"));
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(worker.asked().last().contains("--text=rose garden japan"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+
+        // The line follows the catalog, and the keyboard stays on the part it was on.
+        start("rose garden japan", "Person: Rose Carter | photos of “garden” | Place: Japan");
+        pressKey(ui.window, Qt::Key_Tab);
+        pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(focused("searchReadingPiece2"));
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'a3', 'album', 'Garden');"));
+        ui.backend->search()->catalogChanged();
+        QTRY_COMPARE_WITH_TIMEOUT(readingShown(ui), QString("Person: Rose Carter | Album: Garden | Place: Japan"), kWorkerMs);
+        QVERIFY(focused("searchReadingPiece2"));
+        pressKey(ui.window, Qt::Key_Return);
+        QCOMPARE(readingShown(ui), QString("Person: Rose Carter | Album: Garden | Album: Japan"));
+
+        // A chip turned back into words says so, and can be the place again.
+        start("japan", "Place: Japan");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), QStringList({"2019-03-0", "2019-03-1", "2019-03-2"}), kWorkerMs);
+        pressChar(ui.window, '/');
+        pressKey(ui.window, Qt::Key_Backspace);
+        QCOMPARE(readingShown(ui), QString("photos of “japan”"));
+        pressKey(ui.window, Qt::Key_Down);
+        QCOMPARE(readingShown(ui), QString("Place: Japan"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // One row, inside its place in the bar; what is being typed stays in sight.
+    void searchReadingFitsTheBar_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<int>("width");
+        for (const char *language : {"en", "ar", "de"}) {
+            for (const int width : {1400, 720})
+                QTest::addRow("%s-%d", language, width) << QString(language) << width;
+        }
+    }
+    void searchReadingFitsTheBar() {
+        QFETCH(QString, language);
+        QFETCH(int, width);
+        UiHarness ui;
+        QVERIFY(ui.init(QStringLiteral("search-reading-%1-%2").arg(language).arg(width), language, false, seedNamesCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        ui.window->resize(width, 600);
+        QTRY_COMPARE(ui.root->width(), qreal(width));
+        const bool rtl = language == "ar";
+        pressChar(ui.window, '/');
+        typeText(ui.window, "rose japan 2024");
+        QTRY_COMPARE_WITH_TIMEOUT(readingPieces(ui).size(), 3, kWorkerMs);
+        settle(ui.window);
+        const auto check = [&] {
+            const QRectF line = sceneRect(named(ui.root, "searchReading")), last = sceneRect(readingPieces(ui).last());
+            QVERIFY(line.width() > 60);
+            QVERIFY(sceneRect(named(ui.root, "gridBar")).contains(line));
+            for (const char *other : {"viewHeading", "searchBox", "gridInfoButton"}) {
+                auto *item = named(ui.root, other);
+                QVERIFY2(!item->isVisible() || !sceneRect(item).intersects(line), other);
+            }
+            QVERIFY(last.left() >= line.left() - 0.5 && last.right() <= line.right() + 0.5);
+            const QRectF first = sceneRect(readingPieces(ui).first());
+            QVERIFY(rtl ? first.left() > last.left() : first.left() < last.left()); // from the side one reads from
+        };
+        check();
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(ui.snapshot("short"));
+        typeText(ui.window, " a long walk in the hills on a rainy day with two brown dogs and a red umbrella");
+        QTRY_COMPARE(readingPieces(ui).size(), 4);
+        settle(ui.window);
+        QVERIFY(named(ui.root, "searchReadingCut")->isVisible());
+        QVERIFY(!named(ui.root, "searchReadingLead")->isVisible());
+        check();
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(ui.snapshot("long"));
+        // All of it is there to be read out, and the keyboard brings back what is out of sight.
+        QVERIFY(QAccessible::queryAccessibleInterface(named(ui.root, "searchReading"))->text(QAccessible::Name).contains("Rose Carter"));
+        pressKey(ui.window, Qt::Key_Tab);
+        settle(ui.window);
+        const QRectF line = sceneRect(named(ui.root, "searchReading")), first = sceneRect(readingPieces(ui).first());
+        QVERIFY(readingPieces(ui).first()->hasActiveFocus());
+        QVERIFY(first.left() >= line.left() - 0.5 && first.right() <= line.right() + 0.5);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // So that Recently Added shows them all.
     static bool makeAllRecent(const QString &dataDir) {
         return execCatalog(dataDir, qPrintable(QStringLiteral("UPDATE assets SET added_epoch_ms = %1;").arg(QDateTime::currentMSecsSinceEpoch() - 1000)));
@@ -1826,7 +2155,8 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // #494: the search field has the bar's room from the title to the icons while it is used.
+    // #494: the search field has the bar's room from the title to the icons while it is used, but for
+    // what stands before it while it is typed in: how that is read (#566).
     void searchFieldFillsTheBarWhileInUse_data() {
         QTest::addColumn<QString>("language");
         QTest::addColumn<int>("width");
@@ -1867,7 +2197,7 @@ private slots:
             QCOMPARE(sceneRect(heading), title);
         };
         // From the last thing of the title to the first icon, but for the bar's own spacing.
-        const auto fills = [&] {
+        const auto fills = [&](bool typing) {
             settle(ui.window);
             QVERIFY(!badge->isVisible());
             QVERIFY(!switcher->isVisible());
@@ -1877,9 +2207,9 @@ private slots:
             const QRectF icon = sceneRect(named(ui.root, "gridInfoButton"));
             const qreal lead = rtl ? before.left() - field.right() : field.left() - before.right();
             const qreal trail = rtl ? field.left() - icon.right() : icon.left() - field.right();
-            QVERIFY2(lead >= 0 && lead <= 12, qPrintable(QString::number(lead)));
+            QVERIFY2(typing ? lead >= 100 : lead >= 0 && lead <= 12, qPrintable(QString::number(lead)));
             QVERIFY2(trail >= 0 && trail <= 12, qPrintable(QString::number(trail)));
-            QVERIFY(field.width() > resting);
+            QVERIFY2(typing ? field.width() >= 200 : field.width() > resting, qPrintable(QString::number(field.width())));
             QCOMPARE(area->mapToScene(QPointF()).y(), photosAt); // the photos never move for it
         };
         atRest();
@@ -1890,7 +2220,7 @@ private slots:
         click(ui.window, box);
         auto *input = named(ui.root, "searchInput");
         QTRY_VERIFY(input && input->hasActiveFocus());
-        fills();
+        fills(true);
         if (QTest::currentTestFailed())
             return;
         QCOMPARE(sceneRect(heading), title);
@@ -1909,12 +2239,12 @@ private slots:
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 2, kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(ui.hasVisibleLibraryFocus(), kWorkerMs);
-        fills();
+        fills(false);
         if (QTest::currentTestFailed())
             return;
         QCOMPARE(input->property("text").toString(), QString("dogs"));
         click(ui.window, ui.visibleTile("icloud|2018-01-5"));
-        fills();
+        fills(false);
         if (QTest::currentTestFailed())
             return;
         QVERIFY(ui.snapshot("results"));

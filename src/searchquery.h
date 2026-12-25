@@ -1,15 +1,18 @@
-// What the search field holds (#465), and how what the user typed is read: "quoted words" are
-// text in photos, a date is a date, the name of someone named in iCloud Photos is that person,
-// and what is left describes the picture. Pure: names and locale are passed in.
+// What the search field holds (#465), and how what the user typed is read (#566): "quoted words" are
+// text in photos, a date is a date, a name is the person, place, album, kind or camera called that,
+// and what is left describes the picture. Where words can be several of these the user can choose.
+// Pure: names and locale are passed in.
 
 #pragma once
 
+#include <QHash>
 #include <QLocale>
 #include <QString>
 #include <QStringList>
 #include <QVector>
 
 #include <memory>
+#include <optional>
 
 #include "catalogsnapshot.h"
 #include "indexquestion.h"
@@ -17,13 +20,23 @@
 namespace chitra {
 
 struct SearchChip {
-    enum Kind { Person, Date, Words };
+    enum Kind { Person, Date, Words, Place, Album, MediaType, Camera };
     Kind kind = Person;
     QString label;     // as shown: "Anna", "June 2021", "green market"
     QString typed;     // what the user wrote for it, to turn it back into text
-    QStringList names; // Person: any of these people, by their full names, or one by id (openPerson)
+    // Person: any of these people, by their full names, or one by id (openPerson). Album: any of these
+    // ids, which share the title. Camera: its "make model".
+    QStringList names;
     int firstDay = 0;  // Date: the days it covers, as local_day (yyyymmdd)
     int lastDay = 0;
+    int id = 0;        // Place: in Regions. MediaType: a MediaKind bit, or kFavorites
+
+    static constexpr int kFavorites = 0;
+
+    bool sameAs(const SearchChip &other) const { // whatever was typed for it
+        return kind == other.kind && names == other.names && firstDay == other.firstDay && lastDay == other.lastDay && id == other.id
+            && (kind != Words || label == other.label);
+    }
 };
 
 struct SearchQuery {
@@ -32,17 +45,67 @@ struct SearchQuery {
 
     bool isEmpty() const { return chips.isEmpty() && text.isEmpty(); }
     const SearchChip *date() const;
+    // Dates, favorites and one kind of photo, which every view can be held to: no list of photos needed.
+    bool isViewFilter() const;
 };
 
-// Reads `text` typed after `before`'s chips, which stay; a new date replaces theirs. `plain`:
-// words that were turned back into text, and stay text.
-SearchQuery parseSearch(const QString &text, const QVector<SearchChip> &before, const QStringList &names,
-                        const QLocale &locale, int thisYear, const QStringList &plain = {});
+// What can be meant by name, ready to look up on every keystroke.
+class SearchNames {
+public:
+    void addPerson(const QString &name); // whole, or by a first name, which several can share
+    // By any of `names`. Words with several meanings are read in the order those were added.
+    void add(const QStringList &names, const SearchChip &meaning);
+
+    QVector<SearchChip> meanings(const QString &key) const { return m_called.value(key); }
+    qsizetype longest() const { return m_longest; } // in words
+    // In scripts without spaces, where a name can be anywhere in a run of characters. Longest first.
+    const QStringList &unspaced() const { return m_unspaced; }
+
+private:
+    void addUnspaced(const QString &name);
+    QHash<QString, QVector<SearchChip>> m_called; // by nameKey()
+    qsizetype m_longest = 1;
+    QStringList m_unspaced;
+};
+
+// Words the user reads another way than by default.
+struct SearchTurn {
+    QString words;   // as typed
+    int nth = 0;     // of the places where they stand in the text
+    bool plain = true; // they describe the picture, or
+    SearchChip meaning; // this
+};
+
+struct SearchReading {
+    // Words with more than one meaning. The last one is always that they describe the picture.
+    struct Part {
+        QString words;
+        int nth = 0;
+        QVector<SearchChip> meanings;
+        qsizetype now = 0; // meanings.size(): they describe the picture
+    };
+    // What is searched for, piece by piece in the order typed.
+    struct Piece {
+        std::optional<SearchChip> chip; // none: `text` describes the picture
+        QString text;
+        int part = -1; // the one to turn for another reading; of a description, the last in it
+    };
+    SearchQuery query;
+    QVector<Part> parts;
+    QVector<Piece> pieces;
+
+    // `turns` with the next meaning of a part.
+    QVector<SearchTurn> turned(int part, QVector<SearchTurn> turns) const;
+};
+
+// Reads `text` typed after `before`'s chips, which stay; a new date replaces theirs.
+SearchReading readSearch(const QString &text, const QVector<SearchChip> &before, const SearchNames &names,
+                         const QLocale &locale, int thisYear, const QVector<SearchTurn> &turns = {});
 
 // A search that has ended, as the grid shows it and the history keeps it.
 struct SearchResult {
     SearchQuery query;
-    SearchHitsPtr hits; // null: the date alone says which photos
+    SearchHitsPtr hits; // null: the query is a filter for a view (isViewFilter)
     bool capped = false; // only the best matches are shown
     IndexProblem problem = IndexProblem::None; // why there are none, other than that none match
     QString person; // NoPicture: of whom

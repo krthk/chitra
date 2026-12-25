@@ -47,6 +47,32 @@ struct Filters {
     std::optional<LatLon> near;
     double radiusKm = kDefaultRadiusKm; // for a city and near
     Library library = Library::Both;
+    // What the search field reads (#566): not looked up by name again, and every entry must match.
+    QVector<int> regions;        // Regions ids
+    QVector<QStringList> albums; // ids in the library; a photo is in any one of those that share a title
+    QVector<int> mediaKinds;     // MediaKind bits
+    QStringList cameras;         // the whole "make model", as Names::Camera has it
+};
+
+// What a word typed in the search field can be the name of (#566).
+struct Names {
+    struct Place {
+        int region = -1;
+        QString label;     // with its country where another place here has that name
+        QStringList names;
+    };
+    struct Album {
+        QString id;
+        QString title;
+    };
+    struct Camera {
+        QString make;
+        QString model;
+    };
+    QStringList people;      // without pets, which nobody finds by their face
+    QVector<Place> places;   // countries and states with photos, countries first
+    QVector<Album> albums;   // not Shared Albums, whose photos no search covers
+    QVector<Camera> cameras; // that took a photo
 };
 
 struct Page {
@@ -125,6 +151,9 @@ public:
     bool canFind(const QVector<QStringList> &people, IndexReader &index, QString *error);
     // In how many photos of the library each person with a name is, and in how many faces were looked for.
     IndexReader::PeopleCounts countPhotos(Library library, IndexReader &index, QString *error);
+    // All that the filters allow, newest first.
+    Matches match(const Filters &filters, QString *error);
+    Names names(QString *error);
     QJsonObject stats(StatsBy by, const Filters &filters, QString *error);
     QJsonArray albums(QString *error);
     // {"people": [...]}: the people iCloud names, or with `unnamed` everyone, by name. One

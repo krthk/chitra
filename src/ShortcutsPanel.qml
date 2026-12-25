@@ -88,6 +88,7 @@ Item {
             ] },
             { id: "search", title: qsTr("Search and add"), rows: [
                 { combos: [["/"], ["Ctrl", "F"]], action: qsTr("Search photos, or places in Places") },
+                { combos: [["↓"]], action: qsTr("Read what you type another way") },
                 { combos: [["Esc"]], action: qsTr("End the search") },
                 { combos: [["Ctrl", "Shift", "I"]], action: qsTr("Add photos to iCloud"), hidden: !canUpload },
                 { combos: [["Ctrl", "V"]], action: qsTr("Add what you copied"), hidden: !canUpload },
@@ -139,7 +140,7 @@ Item {
     }
 
     readonly property int columnGap: 28
-    readonly property int groupGap: 14
+    readonly property int groupGap: 12
     readonly property int minColumnWidth: 290
     readonly property int columnCount: Math.max(1, Math.min(3, Math.floor((width + columnGap) / (minColumnWidth + columnGap))))
     readonly property real columnWidth: (width - (columnCount - 1) * columnGap) / columnCount
@@ -280,7 +281,7 @@ Item {
     ColumnLayout {
         id: column
         anchors.fill: parent
-        spacing: 16
+        spacing: 12
 
         RowLayout {
             id: header
