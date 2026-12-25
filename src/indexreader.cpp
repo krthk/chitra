@@ -388,7 +388,7 @@ bool IndexReader::readPeople(const QVector<PersonFaces> &everyone, const QString
     std::vector<bool> faceless, unread;
     Statement row(m_db, "SELECT file, vector FROM face_crops WHERE crop_id = ? AND model = ?");
     for (const PersonFaces &person : everyone) {
-        people->all.append({person.id, person.name, false});
+        people->all.append({person.id, person.name, plainName(person.name), false});
         bool isUnread = false, isMissing = false; // isMissing: nothing is known of one of them
         for (const QString &crop : person.pet ? QStringList() : person.crops) {
             const QByteArray id = crop.toUtf8(), file = cropVersion(cacheDir, crop);

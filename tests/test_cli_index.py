@@ -461,6 +461,12 @@ class CliIndexTest(unittest.TestCase):
         self.library.sql("UPDATE people SET full_name = ? WHERE person_id = 'bo'", ana)
         self.assertEqual(self.stats(*everyone), ([(None, 6, 1), (ana, 2, 1)], 8))
         self.assertEqual(self.search("--person", ana)["total"], 2)
+        # And so are two whose names differ only as --person doesn't tell apart.
+        self.library.sql("UPDATE people SET full_name = ? WHERE person_id = 'bo'", " ANA  D\u00cdAZ")
+        [unnamed, both] = self.stats(*everyone)[0]
+        self.assertEqual((unnamed, both[1:]), ((None, 6, 1), (2, 1)))
+        self.assertIn(both[0], (ana, "ANA D\u00cdAZ"))
+        self.assertEqual(self.search("--person", ana)["total"], 2)
 
     def test_stats_counts_the_photos_of_a_person(self):
         self.add_people()

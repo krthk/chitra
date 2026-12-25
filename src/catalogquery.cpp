@@ -942,16 +942,23 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error, I
         if (!readFaces({}, *index, &everyone, error))
             return {};
         std::vector<bool> named(favorite.size());
-        QHash<QString, qsizetype> last; // people who share a name are one group, as --person takes them
+        // People whose names --person takes for one ("Ana" and "ANA") are one group, under the first one's spelling.
+        struct Group {
+            QString name;
+            qsizetype last = -1; // the photo counted last: one of two of them counts once
+        };
+        QHash<QString, Group> groups;
+        for (const IndexReader::People::Person &person : std::as_const(everyone.all)) {
+            if (!groups.contains(person.plainName))
+                groups.insert(person.plainName, {person.name});
+        }
         IndexReader::PeopleCounts counts;
         if (!index->countPeople(everyone, photos, {}, &counts, [&](qsizetype at, int person) {
-                const QString &name = everyone.all[person].name;
-                const auto before = last.constFind(name);
-                if (before != last.constEnd() && *before == at)
+                Group &group = groups[everyone.all[person].plainName];
+                if (std::exchange(group.last, at) == at)
                     return;
-                last.insert(name, at);
                 named[size_t(at)] = true;
-                add(name, 1, favorite[size_t(at)]);
+                add(group.name, 1, favorite[size_t(at)]);
             }))
             return indexFailed();
         for (size_t at = 0; at < named.size(); ++at) {

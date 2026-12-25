@@ -92,6 +92,7 @@ public:
         struct Person {
             QString id;
             QString name;
+            QString plainName; // people are one to --person when these are the same
             bool known = false; // there is a reference picture to go by
         };
         QVector<Person> all;        // everyone given
