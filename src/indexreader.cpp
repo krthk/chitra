@@ -388,7 +388,7 @@ bool IndexReader::readPeople(const QVector<PersonFaces> &everyone, const QString
     std::vector<bool> faceless, unread;
     Statement row(m_db, "SELECT file, vector FROM face_crops WHERE crop_id = ? AND model = ?");
     for (const PersonFaces &person : everyone) {
-        people->all.append({person.id, false});
+        people->all.append({person.id, person.name, false});
         bool isUnread = false, isMissing = false; // isMissing: nothing is known of one of them
         for (const QString &crop : person.pet ? QStringList() : person.crops) {
             const QByteArray id = crop.toUtf8(), file = cropVersion(cacheDir, crop);
@@ -524,20 +524,23 @@ bool IndexReader::findPeople(const People &people, std::optional<double> least, 
     return true;
 }
 
-bool IndexReader::countPeople(const People &people, PhotoKeys &photos, const IsCurrent &current, PeopleCounts *counts) {
+bool IndexReader::countPeople(const People &people, PhotoKeys &photos, const IsCurrent &current, PeopleCounts *counts,
+                              const std::function<void(qsizetype at, int person)> &found) {
     const FaceModel model = faceModel();
     photos.index();
     std::vector<qint64> shown; // those of `photos` in face_photos, in the order of `faces`
+    std::vector<qsizetype> places; // of each in `photos`
     Statement rows(m_db, "SELECT id, source_id, asset_id, state IN ('read', 'failed'), image_key, medium_key FROM face_photos "
                          "WHERE model = ? ORDER BY id");
     rows.bind(1, view(model.name));
     for (qsizetype at = -1; rows.next();) {
-        const qsizetype found = photos.find(rows.text(1), rows.text(2), at + 1);
-        if (found < 0)
+        const qsizetype place = photos.find(rows.text(1), rows.text(2), at + 1);
+        if (place < 0)
             continue;
-        at = found;
+        at = place;
         shown.push_back(rows.integer(0));
-        counts->lookedAt += rows.integer(3) != 0 && current(at, rows.integer(4), rows.text(5));
+        places.push_back(at);
+        counts->lookedAt += current && rows.integer(3) != 0 && current(at, rows.integer(4), rows.text(5));
     }
     if (rows.failed())
         return failRead();
@@ -551,7 +554,11 @@ bool IndexReader::countPeople(const People &people, PhotoKeys &photos, const IsC
         return next == shown.cend() || *next != photo;
     };
     if (!matchFaces(people, std::vector<bool>(inPhotos.size(), true), model.threshold, isHidden, [&](qint64 photo, int person, float) {
-            inPhotos[size_t(person)] += std::exchange(last[size_t(person)], photo) != photo;
+            if (std::exchange(last[size_t(person)], photo) == photo)
+                return;
+            ++inPhotos[size_t(person)];
+            if (found)
+                found(places[size_t(next - shown.cbegin())], person);
         }))
         return false;
     for (qsizetype i = 0; i < people.all.size(); ++i) {

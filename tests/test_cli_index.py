@@ -283,7 +283,10 @@ class CliIndexTest(unittest.TestCase):
                     call(4, like="weak", min_score=-1.0), call(5, like="hidden"),
                     call(6, person="bo", min_score=0.8), call(7, person="Zed"),
                     call(9, person=["bo"], min_score=0.8), call(10, person=["bo", "Zed"]), call(11, person=[]),
-                    {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "people", "arguments": {"photos": True}}}]
+                    {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "people", "arguments": {"photos": True}}},
+                    *({"jsonrpc": "2.0", "id": number, "method": "tools/call", "params": {"name": "stats", "arguments": arguments}}
+                      for number, arguments in ((12, {"by": "person"}), (13, {"by": "kind", "person": ["Bo"]}),
+                                                (14, {"person": "Zed"})))]
         run = subprocess.run([BINARY, "mcp"], input="".join(json.dumps(r) + "\n" for r in requests), env=self.env,
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -308,6 +311,9 @@ class CliIndexTest(unittest.TestCase):
         self.assertIn("no person named Zed", results[10]["content"][0]["text"])  # both are asked for
         self.assertTrue(results[11]["isError"])
         self.assertEqual([p["photos"] for p in data(8)["people"]], [1])
+        self.assertEqual(data(12)["groups"], [{"key": None, "count": 4, "favorites": 1}, {"key": "Bo", "count": 1, "favorites": 0}])
+        self.assertEqual(data(13)["groups"], [{"key": "photo", "count": 1, "favorites": 0}])
+        self.assertIn("no person named Zed", results[14]["content"][0]["text"])
 
     def add_receipts(self):
         screenshot = {"media_kinds": 1 << 7}
@@ -430,6 +436,77 @@ class CliIndexTest(unittest.TestCase):
         for args in ((*lower, "--from", "2025-01-01"), ("--person", "Bo", "--min-score", "0.4")):
             self.assertNotIn("person_weak", self.search(*args))
             self.assertNotIn("unsure", self.run_cli("search", *args).stdout)
+
+    def stats(self, *args: str) -> tuple[list[tuple], int]:
+        run = self.run_cli("stats", "--json", *args, CHITRA_INDEX_WORKER="/nonexistent")  # the worker isn't started
+        self.assertEqual(run.returncode, 0, run.stderr)
+        result = json.loads(run.stdout)
+        return [(g["key"], g["count"], g["favorites"]) for g in result["groups"]], result["total"]
+
+    def test_stats_by_person_counts_everyone_in_a_photo(self):
+        self.add_people()
+        ana, everyone = "Ana D\u00edaz", ("--by", "person")
+        # "sure" has both of them; "maybe" isn't sure enough for anyone, and "secret" is hidden. Nobody can look for Cy.
+        self.assertEqual(self.stats(*everyone), ([(None, 6, 1), (ana, 2, 1), ("Bo", 1, 1)], 8))
+        self.assertEqual(self.stats(*everyone, "--favorite"), ([(None, 1, 1), (ana, 1, 1), ("Bo", 1, 1)], 2))
+        self.assertEqual(self.stats(*everyone, "--from", "2024-06-01"), ([(None, 1, 0), (ana, 1, 0)], 2))
+        self.assertEqual(self.stats(*everyone, "--from", "2030-01-01"), ([], 0))
+        # The same photos as a search for each of them.
+        for name, count in ((ana, 2), ("Bo", 1)):
+            self.assertEqual(self.search("--person", name)["total"], count)
+        self.assertEqual(self.run_cli("stats", *everyone, "--favorite").stdout.splitlines(),
+                         ["count  favorites  person", "    1          1  (unknown)", f"    1          1  {ana}",
+                          "    1          1  Bo", "2 matching"])
+        # Two people of one name are one group, in which a photo of both counts once.
+        self.library.sql("UPDATE people SET full_name = ? WHERE person_id = 'bo'", ana)
+        self.assertEqual(self.stats(*everyone), ([(None, 6, 1), (ana, 2, 1)], 8))
+        self.assertEqual(self.search("--person", ana)["total"], 2)
+
+    def test_stats_counts_the_photos_of_a_person(self):
+        self.add_people()
+        ana, bo = ("--person", "ana D\u00cdAZ"), ("--person", "Bo")
+        self.assertEqual(self.stats("--by", "year", *ana), ([("2020", 1, 1), ("2024", 1, 0)], 2))
+        self.assertEqual(self.stats("--by", "month", *ana, "--from", "2024-01-01"), ([("2024-06", 1, 0)], 1))
+        self.assertEqual(self.stats("--by", "camera", *ana), ([(None, 2, 1)], 2))
+        self.assertEqual(self.stats("--by", "year", *ana, *bo), ([("2020", 1, 1)], 1))
+        # Who is with Bo.
+        self.assertEqual(self.stats("--by", "person", *bo), ([("Ana D\u00edaz", 1, 1), ("Bo", 1, 1)], 1))
+        self.library.sql("INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'trip', 'likely')")
+        self.assertEqual(self.stats("--by", "person", "--album", "Trip"), ([(None, 2, 0), ("Ana D\u00edaz", 1, 0)], 3))
+        self.assertEqual(self.stats("--by", "year", "--album", "Trip", *ana), ([("2024", 1, 0)], 1))
+
+    def test_stats_says_when_matches_are_doubtful(self):
+        self.library.add_person("cy", "Cy", b"1 1 1 1\nface 0 0 1 0")
+        self.library.add("cy", b"1 0 0 0\nface 0 0 48 88", local_day=20240101)  # 0.48
+        self.env["CHITRA_INDEX_FACE_MODEL"] = "fake-faces 4 0.4"
+        self.build()
+        cy = ("stats", "--by", "year", "--person", "Cy")
+        self.assertIs(json.loads(self.run_cli(*cy, "--json").stdout)["person_weak"], True)
+        self.assertEqual(self.run_cli(*cy).stdout.splitlines()[1:],
+                         ["    1          0  2024", "1 matching",
+                          "These matches are unsure: iCloud has few or unclear reference pictures of Cy."])
+        self.assertNotIn("person_weak", json.loads(self.run_cli(*cy, "--from", "2025-01-01", "--json").stdout))
+
+    def test_stats_without_faces_says_why(self):
+        ways = (("--by", "person"), ("--by", "year", "--person", "Ana"))
+
+        def refused(*args: str, message: str):
+            run = self.run_cli("stats", *args)
+            self.assertEqual((run.returncode, run.stdout), (1, ""))
+            self.assertIn(message, run.stderr)
+
+        self.library.add_person("ana", "Ana", None)
+        for way in ways:
+            refused(*way, message="there is no image index yet: run `chitra index` first")
+        self.build()
+        refused(*ways[1], message="no usable reference picture of Ana on this computer yet")
+        refused("--by", "year", "--person", "Nobody", message="no person named Nobody: `chitra people` lists the names")
+        refused("--by", "person", "--album", "Family", message="Shared Albums can't be searched by content")
+        with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db:
+            db.execute("DELETE FROM meta WHERE key = 'faces'")
+            db.commit()
+        for way in ways:
+            refused(*way, message="haven't been looked for yet: run `chitra index` first")
 
     def test_a_pet_is_listed_but_cannot_be_searched(self):
         self.add_people()
@@ -805,7 +882,7 @@ class CliIndexTest(unittest.TestCase):
     def test_mistakes(self):
         for args in (["index", "stray"], ["index", "status", "--cpu"], ["index", "--limit", "0"], ["index", "build", "x"],
                      ["search", "--text", " "], ["search", "--like", ""], ["search", "--text", "a", "--like", "best"],
-                     ["search", "--person", " "], ["search", "--person", "", "--person", "Ana"], ["stats", "--by", "kind", "--person", "Ana"], ["people", "--person", "Ana"],
+                     ["search", "--person", " "], ["search", "--person", "", "--person", "Ana"], ["stats", "--by", "kind", "--person", ""], ["stats", "--by", "person", "--min-score", "0.5"], ["people", "--person", "Ana"],
                      ["search", "--min-score", "0.1"], ["search", "--ocr", "x", "--min-score", "0.1"], ["search", "--ocr", '"- *'],
                      ["search", "--ocr", ""], ["stats", "--by", "kind", "--ocr", "a"], ["search", "--text", "a", "--min-score", "nan"],
                      ["stats", "--by", "kind", "--text", "a"]):

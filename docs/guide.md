@@ -282,7 +282,7 @@ to include them.
 | `chitra info <id>...` | Everything known about each photo: albums, camera and exposure, keywords, view and share counts, `burst_flags` (iCloud's own burst bits), and the files cached on this computer (`preview`, the grid's 192-pixel image; `thumb`, `medium`, `original` and `video`). `--ocr` adds [the text in it](#search-by-the-text-in-photos) |
 | `chitra albums` | Albums, folders and Shared Albums, with their ids and counts (`--json`: `{"albums": [...]}`) |
 | `chitra people` | The people you named in iCloud Photos, with the number of reference face pictures iCloud keeps of each (`crops`) and how many are on this computer (`cached_crops`). Someone merged into another person counts as that person. `--all` adds the people without a name, `--photos` how many photos [`search --person`](#search-by-who-is-in-photos) finds of each. Pets are marked `(pet)` (`pet` in the JSON) |
-| `chitra stats --by camera\|lens\|year\|month\|day\|kind\|country [filters]` | How many match per group, and how many of those are favorites. The largest group comes first, except months (`YYYY-MM`) and days (`YYYY-MM-DD`), which are in date order, oldest first |
+| `chitra stats --by camera\|lens\|year\|month\|day\|kind\|country\|state\|place\|person [filters]` | How many match per group, and how many of those are favorites. The largest group comes first, except months (`YYYY-MM`) and days (`YYYY-MM-DD`), which are in date order, oldest first. `state` names the country too (`Punjab, India`), `place` is the nearest named place, as `search` prints it (places that share a name are one group), and `person` is [who is in them](#search-by-who-is-in-photos). What isn't known is `(unknown)`, `null` in the JSON |
 
 Filters all have to match:
 
@@ -455,6 +455,10 @@ $ chitra people --photos
   which it does [by itself](#getting-search-ready) after the sync, or with `chitra index`. If two people have the same
   name, you get both.
 - **Photos with several people together**: give `--person` once for each.
+- **Counts**: `chitra stats --by person` counts the photos of everyone with a name, so with `--album` or dates it says
+  who was on a trip. A photo of two people counts for both; those with nobody found, or not looked at yet, are
+  `(unknown)`. `--person` works with every `--by`: `chitra stats --by year --person "Ana Díaz"`. Both go by the usual
+  0.46 below, without a `--min-score`.
 - **Surest first**, or in the order of `--text` or `--like`, or with `--oldest` by date. All filters and
   `--ocr` work too. `person` in the JSON says how alike the face is, up to 1.
 - **It is a guess.** Chitra compares faces with the few reference pictures iCloud keeps, so this isn't the
@@ -588,7 +592,7 @@ menu does the same for both. Start a new agent session, then ask, for example:
 - "Show me my latest favorite from Paris."
 - "Make an album of the best photos from our Norway trip."
 
-The agent can search and count photos, list albums, read a photo's details, look at photos,
+The agent can search and count photos, also by who is in them and where they were taken, list albums, read a photo's details, look at photos,
 export files to a folder and open a photo in Chitra. It can also
 [propose an album](#propose-an-album): Chitra shows you the title and the photos, and creates
 nothing unless you confirm. It can't edit, delete, hide or upload anything.
@@ -615,6 +619,11 @@ nothing unless you confirm. It can't edit, delete, hide or upload anything.
 existing `chitra` entry, so run it again if you move Chitra. `chitra mcp --setup --print`
 only shows what it would run, and `chitra mcp --remove` undoes it
 (`claude mcp remove --scope user chitra`, `codex mcp remove chitra`).
+
+**For an agent that should only answer questions**, run the server as `chitra mcp --read-only`. It then
+has no tool that acts: no `export`, `show` or `propose_album`, whatever the agent makes of the hints that
+mark them. `get` stays: it can still download a photo from iCloud into Chitra's cache, and send it. `--setup`
+doesn't take the option; add `"--read-only"` to the `args` below by hand.
 
 For another agent, or by hand, run `chitra mcp` as a stdio server. Use the full path if
 the agent doesn't find `chitra`:
