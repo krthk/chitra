@@ -96,6 +96,66 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #550: the Years and Months cards and the rail callout use the header's word.
+    void cardsAndRailCountItemsWhereVideosCanBe() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("card-count", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET media_kinds = "
+                                            + QByteArray::number(chitra::MediaVideo)
+                                            + " WHERE asset_id IN ('2019-03-0', '2019-03-1');"
+                                              "UPDATE assets SET media_kinds = "
+                                            + QByteArray::number(chitra::MediaPanorama)
+                                            + " WHERE asset_id IN ('2020-01-0', '2021-01-0');"); // two months, so the rail shows
+        }));
+        const auto countIn = [&](const QString &parent, const QString &label) {
+            auto *item = named(ui.root, parent);
+            auto *count = item ? named(item, label) : nullptr;
+            return count ? count->property("text").toString() : QString();
+        };
+        const auto hoveredCount = [&](int year) {
+            auto *rail = named(ui.root, "scrubberRail");
+            auto *band = named(rail, QStringLiteral("timelineYear_%1").arg(year));
+            if (!band)
+                return QString();
+            settle(ui.window);
+            QTest::mouseMove(ui.window, QPoint(ui.window->width() / 2, ui.window->height() / 2));
+            rail->setProperty("calloutMeta", QString());
+            QTest::mouseMove(ui.window,
+                             band->mapToScene(QPointF(band->width() / 2, band->height() / 2)).toPoint());
+            QTest::qWaitFor([&] { return !rail->property("calloutMeta").toString().isEmpty(); });
+            return rail->property("calloutMeta").toString();
+        };
+
+        click(ui.window, named(ui.root, "granularity_years"));
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("years"));
+        click(ui.window, named(ui.root, "timelineYear_2019"));
+        QTRY_VERIFY(named(ui.root, "yearCard_2019")
+                    && inViewport(named(ui.root, "yearCard_2019"), named(ui.root, "yearsList")));
+        QTRY_COMPARE(countIn("yearCard_2019", "yearCardCount"), QString("72 items"));
+        QCOMPARE(hoveredCount(2019), QString("72 items"));
+
+        click(ui.window, named(ui.root, "yearCard_2019"));
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("months"));
+        QTRY_COMPARE(countIn("monthCard_2019_3", "monthCardCount"), QString("6 items"));
+        QTRY_COMPARE(countIn("monthsList", "monthRowCount_2019"), QString("72 items"));
+
+        // A view that can't hold videos still says "photos".
+        click(ui.window, named(ui.root, "mediaTypesHeading"));
+        QTRY_VERIFY(named(ui.root, "mediaType_panoramas")->isVisible());
+        click(ui.window, named(ui.root, "mediaType_panoramas"));
+        QTRY_COMPARE(ui.backend->activeView(), QString("panoramas"));
+        click(ui.window, named(ui.root, "granularity_years"));
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("years"));
+        QTRY_COMPARE(countIn("yearCard_2020", "yearCardCount"), QString("1 photo"));
+        QCOMPARE(hoveredCount(2020), QString("1 photo"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // Q46: Media Types and Utilities fold to a row each. The open view's row stays, so the
     // sidebar says where you are, and what is open is remembered.
     void sidebarSectionsFoldAroundTheOpenView() {
