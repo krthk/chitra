@@ -133,7 +133,7 @@ opens Chitra's sign-in.
 ## Syncing with iCloud
 
 Chitra refreshes when its window gets focus or when you press `R`, never with
-background polling. The sidebar's iCloud menu offers **Check now** and
+background polling ([your own timer](#keeping-up-on-a-schedule) can). The sidebar's iCloud menu offers **Check now** and
 **Pause/Resume library updates**. `Shift+R` also pauses library updates, including
 across restarts; photos you open can still download. Connection and sign-in problems
 show a prominent recovery action in the same menu.
@@ -406,6 +406,55 @@ or one of the reasons above.
 The exit code is 0 on success, 1 when a command can't answer (no library yet, an unknown
 id or album) and 2 for a mistake in the arguments. After an update that changes the
 catalog, open the Chitra window once before using these commands.
+
+### Keeping up on a schedule
+
+Chitra never syncs on a schedule by itself. Where it is rarely opened but an agent or a script uses your
+library, you can have your own scheduler run `chitra sync`. With systemd, put these two files in
+`~/.config/systemd/user/`. In `ExecStart`, write the path that `command -v chitra` prints: `/usr/bin/chitra` for a
+package, `%h/.local/bin/chitra` (`%h` is your home folder) for an install of your own.
+
+```ini
+# chitra-sync.service
+[Unit]
+Description=Bring the Chitra library up to date
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/chitra sync
+Nice=19
+IOSchedulingClass=idle
+# Getting search ready goes on after the command has ended; without this, systemd would end it too.
+KillMode=process
+```
+
+```ini
+# chitra-sync.timer
+[Unit]
+Description=Bring the Chitra library up to date every hour
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target
+```
+
+Then `systemctl --user daemon-reload` and `systemctl --user enable --now chitra-sync.timer`.
+`systemctl --user list-timers chitra-sync.timer` shows the next run, `journalctl --user -u chitra-sync` what the
+last ones said, and `systemctl --user disable --now chitra-sync.timer` ends it. Remove the two files when you
+remove Chitra.
+
+- A run is what `chitra sync` is at any other time. The command ends when the library is up to date; getting
+  search ready may go on after it, like [after you close the window](#after-you-close-the-window) and so not on
+  battery, and ends by itself.
+- It does nothing while library updates are paused, without a connection, or when iCloud wants you to sign in.
+  systemd lists such a run as failed, and the next one tries again.
+- As said above, the photos it brings are found by date, place and album, and by what they show only once you
+  have opened Chitra.
+- The timer runs while you are logged in. `loginctl enable-linger` has it run without a login too.
 
 ### Getting search ready
 
