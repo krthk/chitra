@@ -543,7 +543,7 @@ private slots:
         QVERIFY(execSql(QDir(opts.dataDir).filePath("index.db"),
                         "UPDATE ocr_text SET text = 'zephyrine quillon' WHERE rowid = 2;"
                         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12000) "
-                        "INSERT INTO embeddings SELECT 'icloud', 'gone' || i, 0, x'0000003c00000000' FROM n;"));
+                        "INSERT INTO embeddings (source_id, asset_id, image_key, vector) SELECT 'icloud', 'gone' || i, 0, x'0000003c00000000' FROM n;"));
         QVERIFY(run("zephyrine quillon"));
         QCOMPARE(shown(), QStringList{found[1]});
         QVERIFY(run("zephyrine"));
@@ -2237,7 +2237,7 @@ private slots:
                         "INSERT INTO ocr_text (rowid, text) VALUES (1, 'nothing of note'),"
                         " (2, 'Zephyrine QUILLÓN' || char(10) || 'kir 7 x harbour market'), (3, 'zebra');"
                         "WITH RECURSIVE n(i) AS (SELECT 4 UNION ALL SELECT i + 1 FROM n WHERE i < 12000) "
-                        "INSERT INTO embeddings SELECT 'icloud', 'p' || i, 0, x'0000003c00000000' FROM n;"
+                        "INSERT INTO embeddings (source_id, asset_id, image_key, vector) SELECT 'icloud', 'p' || i, 0, x'0000003c00000000' FROM n;"
                         "INSERT INTO ocr SELECT rowid, 'icloud', asset_id FROM embeddings WHERE rowid BETWEEN 4 AND 32;"
                         "INSERT INTO ocr_text (rowid, text) SELECT id, CASE WHEN id < 32 THEN 'harbour market' ELSE 'market' END FROM ocr WHERE id > 3;"
                         "COMMIT;"));

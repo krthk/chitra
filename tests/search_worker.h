@@ -187,7 +187,7 @@ public:
             const qfloat16 vector[4] = {qfloat16(float(score)), qfloat16(float(std::sqrt(1 - score * score))), qfloat16(0.f), qfloat16(0.f)};
             const QByteArray bytes = QByteArray(reinterpret_cast<const char *>(vector), sizeof(vector)).toHex();
             const QByteArray row = QByteArray::number(i + 1), id = ids[i].toString().toUtf8();
-            fill += "INSERT INTO embeddings VALUES ('icloud', '" + id + "', 0, x'" + bytes + "');"
+            fill += "INSERT INTO embeddings (source_id, asset_id, image_key, vector) VALUES ('icloud', '" + id + "', 0, x'" + bytes + "');"
                     "INSERT INTO ocr VALUES (" + row + ", 'icloud', '" + id + "');"
                     "INSERT INTO ocr_text (rowid, text) VALUES (" + row + ", '" + kText + "');";
         }

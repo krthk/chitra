@@ -345,7 +345,8 @@ each, holding one test class per domain. A new test goes in the class for what i
 | `tests/ui_tests_grid.cpp` | `GridUiTests` | grid, scrubber, zoom, thumbnails, keyboard |
 | `tests/ui_tests_library.cpp` | `LibraryUiTests` | sidebar, albums, uploads, actions on photos |
 | `tests/ui_tests_map.cpp` | `MapUiTests` | Places |
-| `tests/ui_tests_search.cpp` | `SearchUiTests` | search, people, getting search ready |
+| `tests/ui_tests_search.cpp` | `SearchUiTests` | search, people |
+| `tests/ui_tests_searchsetup.cpp` | `SearchSetupUiTests` | getting search ready |
 | `tests/ui_tests_sync.cpp` | `SyncUiTests` | sign-in and out, sync status, held deletions |
 | `tests/ui_tests_timeline.cpp` | `TimelineUiTests` | the timeline rail |
 | `tests/ui_tests_viewer.cpp` | `ViewerUiTests` | viewer, video, Info drawer, slideshow |
