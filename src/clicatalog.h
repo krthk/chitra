@@ -1,6 +1,6 @@
 // The commands that read the catalog: parses the arguments and prints what catalogquery
 // returns. Output is plain English, like the rest of the command line. `export` and `show`
-// are in cliexport.cpp, `status` and `stop` in clistatus.cpp, `index` and what `search` asks the image index in cliindex.cpp.
+// are in cliexport.cpp, `status` and `stop` in clistatus.cpp, `sync` in clisync.cpp, `index` and what `search` asks the image index in cliindex.cpp.
 
 #pragma once
 

@@ -78,7 +78,7 @@ class Client:
         self.wait("error", id=10_000 + self.test.barriers)
 
     def start(self, **fields: Any) -> Client:
-        self.send("hello", protocol=19, icloud_writes=True, **fields)
+        self.send("hello", protocol=20, icloud_writes=True, **fields)
         self.wait("hello")
         return self
 
@@ -123,6 +123,7 @@ class SharedServerCase(AccountTestCase):
                                     clear_apple_id_fn=None)
         self.srv._do_auth_login(ALICE, "pw")
         self.sync()
+        self.sync()  # what changed during the first: only then is the library up to date
         self.srv.shutdown()
         self.a, self.b, self.c, self.d = (self.zones[ALICE].asset_name(n) for n in (3, 4, 5, 6))
         self.hold, self.hang = self.root / "hold", self.root / "hang"
@@ -398,14 +399,14 @@ class SharedServerTests(SharedServerCase):
 
     # --- The two roles ---------------------------------------------------------------------
 
-    def test_a_guest_may_only_download_and_cannot_stop_the_server(self) -> None:
+    def test_a_guest_may_not_act_for_the_user_nor_stop_the_server(self) -> None:
         picked = self.root / "picked.jpg"
         picked.write_bytes(b"jpeg")
         self.srv = self.make_server(db_path=self.db)
         self.srv.db.enqueue_uploads([{"path": str(picked)}], hold=True)
         self.srv.shutdown()
         guest, other = self.guest().sign_in(), self.guest().sign_in()
-        for n, cmd in enumerate(("auth_login", "sign_out", "clear_library", "upload_release", "sync_start",
+        for n, cmd in enumerate(("auth_login", "sign_out", "clear_library", "upload_release", "sync_stop",
                                  "delete_asset", "deletions_apply")):
             guest.send(cmd, id=20 + n, upload_ids=[1])
             self.assertEqual(guest.wait("error", id=20 + n)["code"], "downloads_only")

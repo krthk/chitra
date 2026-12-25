@@ -4,7 +4,6 @@
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
-#include <QProcess>
 #include <QSettings>
 #include <QSocketNotifier>
 
@@ -13,14 +12,17 @@
 #include <memory>
 
 #include <fcntl.h>
-#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
 #include "autoindex.h"
 #include "cachepass.h"
+#include "detached.h"
 #include "indexjob.h"
 #include "processfd.h"
+#include "processlock.h"
+#include "singleinstance.h"
+#include "syncserver.h"
 #include "thumbnailcap.h"
 
 namespace chitra::indexafterclose {
@@ -36,19 +38,6 @@ QByteArray inData(const QString &dataDir, const char *name) {
 }
 
 QByteArray lockPath(const QString &dataDir) { return inData(dataDir, "index-after-close.lock"); }
-
-struct flock wholeFile() {
-    struct flock lock{};
-    lock.l_type = F_WRLCK;
-    lock.l_whence = SEEK_SET;
-    return lock;
-}
-
-// Who holds the lock; 0 for nobody.
-pid_t holder(int fd) {
-    struct flock lock = wholeFile();
-    return fd >= 0 && ::fcntl(fd, F_GETLK, &lock) == 0 && lock.l_type != F_UNLCK ? lock.l_pid : 0;
-}
 
 int g_stopPipe[2] = {-1, -1};
 
@@ -75,27 +64,20 @@ std::optional<config::Values> allowed(const Backend::Options &options) {
 }
 
 void start(const QStringList &program) {
-    QProcess process;
-    process.setProgram(program.first());
-    process.setArguments(program.mid(1) << QStringLiteral("index-after-close"));
-    process.setWorkingDirectory(QDir::rootPath());
-    // Whoever reads the app's output isn't kept waiting for this.
-    process.setStandardInputFile(QProcess::nullDevice());
-    process.setStandardOutputFile(QProcess::nullDevice());
-    process.setStandardErrorFile(QProcess::nullDevice());
-    // Its standard output is a socket on which it says that it holds the lock.
-    int pair[2];
-    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0)
+    startDetached(QStringList(program) << QStringLiteral("index-after-close"), kStartMs); // it says so once it holds the lock
+}
+
+void startAfterSync(const Backend::Options &options) {
+    const std::optional<config::Values> config = allowed(options);
+    if (!config || !options.startIndexAfterClose)
         return;
-    const Fd here(pair[0]);
-    Fd there(pair[1]);
-    process.setChildProcessModifier([fd = there.fd] { ::dup2(fd, STDOUT_FILENO); });
-    if (!process.startDetached()) {
-        std::fprintf(stderr, "chitra: could not start %s\n", qPrintable(process.program()));
+    // The app looks for itself after a sync. Either may be missing: the session bus, or the app's connection.
+    if (SingleInstance::isRunning() || syncserver::report(options.dataDir).value_or(QJsonObject()).value(QStringLiteral("app")).toBool())
         return;
-    }
-    there = Fd();
-    ready(here.fd, kStartMs); // or that it has ended
+    const AutoIndex::Look look = AutoIndex::look({options.dataDir, options.cacheDir, false}, options.powerSupplies);
+    // Never before the user was told what the first run downloads: the notice is the window's.
+    if (look.photos && look.introduced && !look.battery && !(look.settled && look.waitingFor.isEmpty()))
+        options.startIndexAfterClose();
 }
 
 int run() {
@@ -109,15 +91,13 @@ int run() {
     std::signal(SIGINT, askedToStop);
     // Held until this process ends. Not opened again here: closing that would give the lock up.
     const int lock = ::open(lockPath(options.dataDir).constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    struct flock whole = wholeFile();
-    if (lock < 0 || ::fcntl(lock, F_SETLK, &whole) != 0 || ::ftruncate(lock, 0) != 0)
+    if (!takeLock(lock) || ::ftruncate(lock, 0) != 0)
         return 0;
     // Of this run only: a few lines.
     if (const Fd log(::open(inData(options.dataDir, "index-after-close.log").constData(),
                             O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600)); log.fd >= 0)
         ::dup2(log.fd, STDERR_FILENO);
-    ::send(STDOUT_FILENO, "", 1, MSG_NOSIGNAL); // to start()
-    ::dup2(STDERR_FILENO, STDOUT_FILENO);
+    sayStarted(); // to start()
     const auto say = [](const QString &line) { std::fprintf(stderr, "%s\n", qPrintable(line)); };
 
     const QDir data(options.dataDir);
@@ -174,7 +154,7 @@ int run() {
 
 std::optional<QJsonObject> report(const QString &dataDir) {
     const Fd file(::open(lockPath(dataDir).constData(), O_RDWR | O_CLOEXEC));
-    if (holder(file.fd) == 0)
+    if (lockHolder(file.fd) == 0)
         return std::nullopt;
     QByteArray line(kReportBytes, '\0');
     line.truncate(std::max<ssize_t>(0, ::pread(file.fd, line.data(), size_t(line.size()), 0)));
@@ -183,11 +163,11 @@ std::optional<QJsonObject> report(const QString &dataDir) {
 
 Stop stop(const QString &dataDir) {
     const Fd file(::open(lockPath(dataDir).constData(), O_RDWR | O_CLOEXEC));
-    const pid_t pid = holder(file.fd);
+    const pid_t pid = lockHolder(file.fd);
     if (pid == 0)
         return Stop::NotRunning;
     const Fd process(int(::syscall(SYS_pidfd_open, pid, 0)));
-    if (holder(file.fd) != pid)
+    if (lockHolder(file.fd) != pid)
         return Stop::Stopped; // just now; the id may be another's
     if (process.fd < 0)
         return Stop::Failed;

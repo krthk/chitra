@@ -292,6 +292,11 @@ set_tests_properties(chitra_index_faces_tests PROPERTIES LABELS "pure-python")
 add_test(NAME chitra_cli_index_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_cli_index.py" -v)
 set_tests_properties(chitra_cli_index_tests PROPERTIES ENVIRONMENT "CHITRA_BINARY=$<TARGET_FILE:chitra>")
+# `chitra sync` and the sync a read starts, with a real chitra-sync and the fake iCloud of its tests.
+add_test(NAME chitra_cli_sync_tests
+  COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_cli_sync.py" -v)
+set_tests_properties(chitra_cli_sync_tests PROPERTIES
+  ENVIRONMENT "CHITRA_BINARY=$<TARGET_FILE:chitra>;PYTHONPATH=${CMAKE_SOURCE_DIR}/sync/src")
 
 add_test(NAME chitra_installer_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" "${CMAKE_SOURCE_DIR}/tests/test_install.py" -v)

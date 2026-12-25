@@ -176,7 +176,7 @@ class ReplacedSessionTests(unittest.TestCase):
                 self._sign_in_again()
             return session
 
-        def offline_for_the_new_session(photos: Any, previous: Any = None) -> Any:
+        def offline_for_the_new_session(photos: Any, previous: Any = None, *_) -> Any:
             if photos is self.new.photos and signed_in:
                 opened.append(threading.current_thread() is self.srv._sync_thread)
                 raise ConnectionError("network unreachable")
@@ -258,7 +258,7 @@ class ReplacedSessionTests(unittest.TestCase):
                 self.srv.handle_command({"id": 3, "cmd": "sync_start", "mode": "incremental"})
             return stopping
 
-        def discover_counted(photos: Any, previous: Any = None) -> Any:
+        def discover_counted(photos: Any, previous: Any = None, *_) -> Any:
             if refreshed:
                 opened_after.append(photos)
             return discover(photos)

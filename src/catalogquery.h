@@ -144,6 +144,12 @@ public:
     // False, with a message, when the catalog is missing or not at this build's schema.
     bool open(QString *error);
 
+    // When a sync last read all that iCloud had changed; nullopt: never. Costs one row.
+    std::optional<qint64> lastSyncMs();
+    // About how many photos have no vector in the index: those its last build left, and those added since. -1: not known,
+    // as with an index that wasn't built since it records that. Reads only the new ones.
+    qint64 notIndexed(IndexReader &index);
+
     // These return an empty value and set *error when they can't answer (an unknown
     // album or place, or a failed query).
     QJsonObject search(const Filters &filters, const Page &page, QString *error);

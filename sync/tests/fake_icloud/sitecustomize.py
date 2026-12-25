@@ -10,6 +10,8 @@ In $FAKE_ICLOUD, `journal` gets a line for each thing the server does, and these
   hold_sync  while it exists, a sync's requests of the kinds it names (query, changes, lookup) don't end
   refuse   if it exists, iCloud refuses a sync's requests and uploads, as of an expired session
   break_sync  if it exists, a sync's requests fail
+  break_command  if it exists, a guest's sync_start fails in the server
+  hold_command  while it exists, only the first sync_start of a guest is looked at
   refuse_downloads  the same, of downloads only
   hold_upload  while it exists, uploads don't end
   signals_elsewhere  if it exists, the kernel gives SIGTERM to another thread than the main one
@@ -95,6 +97,14 @@ if "server" in sys.orig_argv:
         journal("sync", mode)
         really(self, mode)
 
+    def sync_for_guest(self, *args, really=server.SyncServer._sync_for_guest) -> None:
+        while (home / "hold_command").exists() and "guest_sync" in (home / "journal").read_text():
+            time.sleep(0.01)
+        if (home / "break_command").exists():
+            raise RuntimeError("out of order")
+        really(self, *args)
+        journal("guest_sync", "asked")
+
     def shutdown(self, really=server.SyncServer.shutdown) -> None:
         if (home / "stuck").exists():
             journal("shutdown", "stuck")
@@ -146,6 +156,7 @@ if "server" in sys.orig_argv:
     server.PyiCloudService = apple.service
     server._original_link = link
     server.SyncServer._run_sync = run_sync
+    server.SyncServer._sync_for_guest = sync_for_guest
     uploads.Uploader._personal_library = lambda self: Uploads()
 
     def open_download(self, asset, version: str) -> Download:

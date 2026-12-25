@@ -202,6 +202,10 @@ void ICloudSource::cancelVideoStream() {
         sendCommand(QStringLiteral("close_video"));
 }
 
+void ICloudSource::requestSync(int unlessWithinSec) {
+    sendCommand(QStringLiteral("sync_start"), {{QStringLiteral("unless_within"), unlessWithinSec}});
+}
+
 int ICloudSource::requestLink(const QString &assetId) {
     if (!m_assetLinks || !isRunning())
         return 0;
@@ -573,6 +577,16 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         return;
     }
 
+    if (event == QLatin1String("sync_accepted")) {
+        emit syncAccepted();
+        return;
+    }
+
+    if (event == QLatin1String("sync_ended")) {
+        emit syncEnded(obj);
+        return;
+    }
+
     if (event == QLatin1String("sync_progress")) {
         const int synced = obj.value(QStringLiteral("synced")).toInt();
         const int total = obj.value(QStringLiteral("total")).toInt();
@@ -699,6 +713,8 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         m_lastErrorReason = obj.value(QStringLiteral("reason")).toString();
         m_lastErrorFallback = obj.value(QStringLiteral("message")).toString();
         const QString message = localizedError(m_lastErrorReason, m_lastErrorFallback);
+        if (obj.value(QStringLiteral("code")) == QLatin1String("command_failed"))
+            emit commandFailed(message);
         if (!message.isEmpty())
             emit errorOccurred(message);
     }

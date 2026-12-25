@@ -684,7 +684,12 @@ class Photo:
 
 
 def live_photos(catalog: Path) -> list[Photo]:
-    """Every photo and video the index may hold, newest first. Cache keys as in CacheManager::lookupKeys."""
+    return photos_and_newest(catalog)[0]
+
+
+def photos_and_newest(catalog: Path) -> tuple[list[Photo], int]:
+    """Every photo and video the index may hold, newest first, and the highest rowid there is: a photo that
+    a sync adds later gets a higher one, and keeps it. Cache keys as in CacheManager::lookupKeys."""
     sql = """
         SELECT a.source_id, a.asset_id, a.key, a.media_kinds, a.edited_checksum, a.composite, a.video, a.original,
                t.rel_path, c.rel_path, p.rel_path, d.rel_path, e.rel_path, o.rel_path, q.rel_path
@@ -719,7 +724,9 @@ def live_photos(catalog: Path) -> list[Photo]:
 
     try:
         with closing(sqlite3.connect(f"{catalog.resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as db:
-            return [photo(*row) for row in db.execute(sql, (SOURCE,))]
+            db.execute("BEGIN")  # both of the same moment, or a photo that comes in between counts twice
+            newest, = db.execute("SELECT COALESCE(MAX(rowid), 0) FROM assets").fetchone()
+            return [photo(*row) for row in db.execute(sql, (SOURCE,))], newest
     except sqlite3.Error as error:
         raise IndexFailure("catalog_unavailable", f"Can't read {catalog}: {error}") from error
 
@@ -978,7 +985,7 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
     with take_lock(args.data_dir), closing(index.open_for_build()) as db:
         # Before anything that can fail or take long: hidden and deleted photos leave the index, and
         # so do the text and faces of edited ones.
-        photos = live_photos(args.data_dir / "catalog.db")
+        photos, newest = photos_and_newest(args.data_dir / "catalog.db")
         known = embedded_rows(db)
         texts, seen = ocr_rows(db), face_rows(db)
         gone = (known.keys() | texts.keys() | seen.keys()) - {p.id for p in photos}
@@ -994,6 +1001,9 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
             db.executemany("DELETE FROM ocr WHERE id = ?", forget)
             db.executemany("DELETE FROM faces WHERE photo = ?", forget_faces)
             db.executemany("DELETE FROM face_photos WHERE id = ?", forget_faces)
+            # So that a search knows how many it lacks without counting: these, and those above newest.
+            db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [
+                ("newest", str(newest)), ("lacking", str(sum(not embedded(known.get(p.id), p) for p in photos)))])
 
         # With --photo the model isn't downloaded, and photos that aren't indexed yet wait for a build of all.
         may_embed = not args.photo or model.downloaded(models)
@@ -1068,6 +1078,8 @@ def embed_photos(db: sqlite3.Connection, model, models: Path, new: list[tuple[Ph
                 # Skipped because of what the preview showed: choose_for_text decides again, by the new vector.
                 db.executemany("DELETE FROM ocr WHERE source_id = ? AND asset_id = ? AND state = 'skipped'",
                                [photo.id for (kind, photo, *_), _ in readable if kind == "sharpened"])
+                db.execute("UPDATE meta SET value = value - ? WHERE key = 'lacking'",
+                           (sum(kind == "indexed" for (kind, *_), _ in readable),))
             for (kind, *_), _ in readable:
                 counts[kind] += 1
             counts["failed"] += len(items) - len(readable)

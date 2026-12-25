@@ -22,6 +22,8 @@ namespace chitra::indexafterclose {
 std::optional<config::Values> allowed(const Backend::Options &options);
 // Starts it, detached, and waits until it holds the lock: then whoever comes next sees it. `program`: this one.
 void start(const QStringList &program);
+// The same after a command's sync, unless the window is open or nothing waits that it may do something about.
+void startAfterSync(const Backend::Options &options);
 // Is it: returns the exit code once nothing is left that it may do.
 int run();
 

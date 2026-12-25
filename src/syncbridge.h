@@ -19,7 +19,7 @@
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 19;
+inline constexpr int kSyncProtocolVersion = 20;
 // Photos one setFavorite() or deleteAssets() takes (the sidecar refuses more).
 inline constexpr int kMaxAssetWrite = 500;
 
@@ -70,9 +70,12 @@ public:
     QString retranslateAuthHint();
     QString retranslateLastError() const;
 
-    // Before start(): chitra-sync only resumes the saved session and downloads (#500). It never
-    // signs in, syncs or writes to iCloud.
+    // Before start(): chitra-sync only resumes the saved session, downloads (#500) and syncs when asked to
+    // (#621). It never signs in or writes to iCloud.
     void setDownloadsOnly();
+    // For the commands, once signed in: one sync, unless the last one ended less than unlessWithinSec ago.
+    // syncEnded answers, and syncAccepted before it if chitra-sync now syncs for this process too.
+    void requestSync(int unlessWithinSec);
     void start(bool autoResume = true);
     void stop();
 
@@ -135,6 +138,7 @@ signals:
     void backgroundProgress(const QString &phase, int done, int total);
     void authRequired(const QString &state, const QString &hint);
     void errorOccurred(const QString &message);
+    void commandFailed(const QString &message); // one of this process's own, which gets no other answer; before errorOccurred
     void assetRequestsCancelled(const QStringList &assetIds, CacheTier tier);
     void debugLogLine(const QString &line);
     // Nothing requested so far will arrive: the sidecar stopped or the user signed out.
@@ -161,6 +165,9 @@ signals:
     void videoStreamReady(const QString &sourceId, const QString &assetId, const QString &url);
     // link: "url", "size" and, when known, "expires" (Unix seconds); or "error". Don't log or keep it.
     void assetLink(int requestId, const QJsonObject &link);
+    void syncAccepted();
+    // "reason": empty when the library is up to date; docs/sync-protocol.md, "A guest's sync".
+    void syncEnded(const QJsonObject &answer);
 
 private slots:
     void onReadyReadStdout();

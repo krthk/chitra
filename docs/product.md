@@ -97,7 +97,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 - **Lazy everything optional.** Qt Multimedia and any future ML code load via `Loader` or plugins only when first used, and never at startup.
 - **Network and auth live only in the sidecar.** `chitra-sync` only runs while it has work and exits when idle.
 - **SQLite is the index; RAM holds only `GridAsset`.** New metadata goes into new tables or columns read on demand, never into the in-RAM struct unless it's needed for grid layout or filtering.
-- **No background polling.** Sync starts on window focus, `R`, and explicit actions; one that is running when the window closes may finish (Q58). "Eventually reflected" means "on the next focus or refresh".
+- **No background polling.** Sync starts on window focus, `R`, and explicit actions; one that is running when the window closes may finish (Q58), and a command that reads an old catalog starts one (Q60). "Eventually reflected" means "on the next focus or refresh".
 - **Every new dependency needs a written justification** in its PR, covering what it costs in size, startup and idle time and why no in-tree option works.
 
 ---
@@ -154,7 +154,7 @@ These are **out of scope**. Agents should push back if asked to build them witho
 - Being the system's default image viewer.
 - A photo editor of any kind, including a RAW development pipeline. Use Open with….
 - Social features, comments, likes, or a web UI or server mode.
-- A resident background daemon or periodic polling; sync starts on focus, on explicit action, or through a user-scheduled CLI. A process may outlive the window only while it has work left (Q58).
+- A resident background daemon or periodic polling; sync starts on focus, on explicit action, when a command or an agent reads an old catalog (Q60), or through a user-scheduled CLI. A process may outlive the window only while it has work left (Q58).
 - Generated movies, music slideshows, or generative AI edits.
 - Electron, WebView or a browser engine anywhere in the process.
 - Syncing anything between Chitra machines other than through iCloud.
@@ -611,5 +611,11 @@ off (`icloud.work_after_close`), and no desktop notification: `chitra status` sh
 Building the index takes about 3.5 times as long on any hardware, once, and a slow first build on
 weak machines is accepted. Text already read and faces already found are kept. Not chosen: 384 px
 only where there is a GPU, which would leave two models to keep.
+
+**Q60. May a command or an agent sync the library while the user is away (#621)?** ✅ **Decided (2026-12-24):**
+Yes, at most once every few minutes (5). A read of an older catalog starts one sync, answers without waiting for it, and says
+how current its answer is; `chitra sync` and the agent's `sync` tool wait. A sign-in that iCloud refuses stops
+every further attempt until the user signs in from the app. A pause holds for these too. This narrows Q58's "no sync starts
+without the window": still nothing periodic, and no process stays.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

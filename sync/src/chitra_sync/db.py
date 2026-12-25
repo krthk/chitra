@@ -19,6 +19,9 @@ from . import schema
 
 
 ALBUM_RELATIONS_ZONE_KEY = "PrimarySync:AlbumRelations"
+# No zone: its last_sync_epoch_ms is when a sync last read all that iCloud had changed, also when
+# that was nothing. The commands read it too (src/catalogquery.cpp).
+LAST_SYNC_KEY = "LastSync"
 
 
 CACHE_TIER_DIRS = {
@@ -507,6 +510,21 @@ class SyncDatabase:
                     0 if details_backfilled is False else 1,
                 ),
             )
+
+    def note_synced(self) -> None:
+        """The catalog has everything that was in iCloud a moment ago."""
+        self.upsert_zone_state(LAST_SYNC_KEY, sync_token=None, total_remote_count=0, initial_crawl_done=True)
+
+    def synced_within(self, seconds: float) -> bool:
+        """Whether that was less than ``seconds`` ago. Not by a clock that has been set back since."""
+        state = self.get_zone_state(LAST_SYNC_KEY)
+        return state is not None and 0 <= time.time() * 1000 - state.last_sync_epoch_ms < seconds * 1000
+
+    def has_shared_library(self) -> bool:
+        """Whether photos of an iCloud Shared Library were synced."""
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM sync_zones WHERE source_id = 'icloud' AND zone_name LIKE 'SharedSync%' "
+                                      "LIMIT 1").fetchone() is not None
 
     def save_sync_token(self, zone_name: str, sync_token: str, source_id: str = "icloud") -> None:
         """Checkpoint a changes/zone cursor after every change before it has been applied."""

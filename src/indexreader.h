@@ -76,6 +76,13 @@ public:
     void watch(sqlite3 *db);
     static void unwatch(sqlite3 *db);
 
+    // How many photos its last build left out, and the catalog's highest rowid then. An index from before has neither.
+    struct Lacking {
+        qint64 photos = 0;
+        qint64 newest = 0;
+    };
+    std::optional<Lacking> lacking();
+
     struct TextMatch {
         qint64 row = 0; // for textAround()
         QString source;

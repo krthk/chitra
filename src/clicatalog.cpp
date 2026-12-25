@@ -11,6 +11,7 @@
 
 #include "backend.h"
 #include "catalogquery.h"
+#include "clisync.h"
 #include "indexreader.h"
 #include "indexworker.h"
 
@@ -265,7 +266,7 @@ bool isCatalogCommand(const QString &command) {
         || command == QLatin1String("people") || command == QLatin1String("index")
         || command == QLatin1String("export") || command == QLatin1String("show")
         || command == QLatin1String("propose") || command == QLatin1String("status")
-        || command == QLatin1String("stop");
+        || command == QLatin1String("stop") || command == QLatin1String("sync");
 }
 
 int runCatalogCommand(const QStringList &args) {
@@ -280,6 +281,8 @@ int runCatalogCommand(const QStringList &args) {
         return runPropose(args);
     if (command == QLatin1String("status") || command == QLatin1String("stop"))
         return runStatus(args);
+    if (command == QLatin1String("sync"))
+        return runSync(args);
     const bool isSearch = command == QLatin1String("search");
     const bool isStats = command == QLatin1String("stats");
     const bool isInfo = command == QLatin1String("info");
@@ -468,6 +471,8 @@ int runCatalogCommand(const QStringList &args) {
         return runtimeError(error);
 
     const bool json = parser.isSet(QStringLiteral("json"));
+    QJsonObject fresh = freshness(paths, catalog);
+    qint64 notIndexed = -1;
     QJsonObject result;
     QStringList weakPeople;
     QJsonArray list;
@@ -509,6 +514,8 @@ int runCatalogCommand(const QStringList &args) {
         if (index.open(byText) && (!described || index.describedVector(vector, &wanted.vector))
             && (like.source.isEmpty() || index.storedVector(like.source, like.id, &wanted.vector)))
             result = catalog.search(filters, page, index, wanted, &error);
+        if (!byText && !byPerson) // text is read and faces are looked for later: this number says nothing of them
+            notIndexed = catalog.notIndexed(index);
         if (!index.failure().code.isEmpty())
             return runtimeError(indexError(index.failure()));
     } else if (isSearch)
@@ -538,6 +545,11 @@ int runCatalogCommand(const QStringList &args) {
         result.insert(QStringLiteral("person_weak"), true);
     }
 
+    if (notIndexed >= 0)
+        addNotIndexed(&fresh, notIndexed);
+    if (!json)
+        noteAge(fresh);
+
     // What --place turned out to mean, when that may not be what was asked.
     const QJsonObject area = result.value(QStringLiteral("area")).toObject();
     const QString areaKind = area.value(QStringLiteral("kind")).toString();
@@ -560,7 +572,10 @@ int runCatalogCommand(const QStringList &args) {
                           .arg(weakPeople.join(QStringLiteral(" and ")))));
     };
     if (json) {
-        const QJsonDocument document(command == QLatin1String("albums") ? QJsonObject{{command, list}} : result);
+        if (command == QLatin1String("albums"))
+            result.insert(command, list);
+        result.insert(QStringLiteral("catalog"), fresh);
+        const QJsonDocument document(result);
         out(QString::fromUtf8(document.toJson(QJsonDocument::Compact)));
     } else if (isSearch) {
         const QJsonArray assets = result.value(QStringLiteral("assets")).toArray();

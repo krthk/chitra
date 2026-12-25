@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QEventLoop>
+#include <QFile>
 
 #include "cachepass.h"
 #include "clicatalog.h"
@@ -35,8 +36,9 @@ constexpr QLatin1String kNotLockable("library_not_lockable");
 
 constexpr QLatin1String kOpenChitra("open Chitra on the computer that has this library");
 
-// Only the user can do something about most of these, in the app.
-QString whyNot(const QString &authState) {
+} // namespace
+
+QString whyNoSession(const QString &authState) {
     if (authState == QLatin1String("needs_login"))
         return QStringLiteral("not signed in to iCloud: %1 and sign in").arg(kOpenChitra);
     if (authState == QLatin1String("session_expired"))
@@ -57,8 +59,6 @@ QString whyNot(const QString &authState) {
         return QStringLiteral("iCloud could not be reached, or chitra-sync stopped");
     return QStringLiteral("iCloud can't be used now (%1): %2").arg(authState, kOpenChitra);
 }
-
-} // namespace
 
 Fetcher::Fetcher(const chitra::Backend::Options &paths, bool makeWay) : m_paths(paths), m_makeWay(makeWay) {
     // As the app does it: soon after a download, not for every one.
@@ -120,6 +120,9 @@ void Fetcher::request(const Request &request) {
 void Fetcher::start() {
     if (!m_paths.autoStartICloud)
         return fail(QStringLiteral("CHITRA_OFFLINE is set"));
+    // iCloud has refused the saved sign-in: nobody but the app asks it again. chitra-sync's marker holds the auth state.
+    if (QFile marker(QDir(m_paths.dataDir).filePath(QStringLiteral("sign-in-needed"))); marker.open(QIODevice::ReadOnly))
+        return fail(whyNoSession(QString::fromLatin1(marker.readAll().trimmed())));
     m_db = std::make_unique<chitra::CatalogDb>(QDir(m_paths.dataDir).filePath(QStringLiteral("catalog.db")));
     if (QString why; !m_db->openReadOnly(&why)) // also: only a catalog chitra-sync has nothing to migrate in
         return fail(why);
@@ -154,7 +157,7 @@ void Fetcher::authChanged(const QString &state) {
         return;
     if (state != QLatin1String("authenticated")) {
         m_notShareable = state == kNotLockable;
-        fail(whyNot(state));
+        fail(whyNoSession(state));
     } else if (m_state == State::Resuming) {
         m_state = State::Ready;
         sendWaiting();

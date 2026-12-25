@@ -146,7 +146,8 @@ computer runs on battery. Then nothing of it is left running. Opening Chitra mea
 restarts nothing. Whatever needs you waits until you open it: signing in, deletions held for you to confirm,
 files added within the last seconds, which you could still undo, and photos that couldn't be put in their album,
 which you can retry. While library updates are paused,
-nothing goes on. New photos in iCloud are only looked for while Chitra is open.
+nothing goes on. New photos in iCloud are only looked for while Chitra is open, or when
+[a command or an agent](#how-current-the-answers-are) asks about your library.
 
 ```console
 $ chitra status
@@ -313,8 +314,8 @@ between fit and full detail.
 ## Search from the command line
 
 `chitra` can also answer questions about your library in a terminal or a script, without
-opening a window. The commands in this table only read the catalog on this computer: no
-network, no sign-in, no changes. Hidden and deleted photos are never listed, and there is no option
+opening a window. The commands in this table answer from the catalog on this computer, at once and without
+the network, and [have it brought up to date](#how-current-the-answers-are) for the next time. Hidden and deleted photos are never listed, and there is no option
 to include them.
 
 | Command | What it prints |
@@ -368,6 +369,39 @@ A photo up to 15 km off a coast counts as in the nearest country and state. Over
 territories with their own entry on the map, such as Puerto Rico, aren't part of the
 country they belong to. The `area` in the JSON says what was matched, and `also` lists
 other states of that name.
+
+### How current the answers are
+
+When the library was last synced with iCloud more than 5 minutes ago, a command that reads it starts a sync in the background
+and answers at once from what is here, so the next answer has your new photos. To wait for them, run
+`chitra sync` first:
+
+```console
+$ chitra sync
+Up to date: 12 added or changed, 0 deleted.
+```
+
+It ends when the library is up to date, or says why it isn't, with exit code 1. `--timeout <seconds>` waits no longer than that; the sync
+then goes on in the background. Nothing keeps running afterwards. `chitra status` shows a sync that runs and `chitra stop` ends it.
+
+Every answer says how current it is. In the JSON (also of `export`, and of the agent's tools) that is `catalog`:
+
+| Field | Meaning |
+|---|---|
+| `synced_at` | When everything new in iCloud was last read (UTC), also if that was nothing. `null`: not since Chitra keeps this time |
+| `sync` | `current`: less than 5 minutes ago. `started`: by this command. `running`: started by one before. Or why there is none: `paused` (you paused library updates), `sign_in` (open Chitra and sign in), `offline` (`CHITRA_OFFLINE` is set, or iCloud couldn't be reached), `failed` (one a few minutes ago; it is tried again after 5), `removing` (the library is being removed) |
+| `not_indexed` | About how many photos `--text` and `--like` can't find yet, because Chitra hasn't [looked at them](#getting-search-ready): an estimate, which is put right whenever it looks at photos. Only with these two, and not together with `--ocr` or `--person`: reading text and finding faces come later, and nothing says here how far they are. Missing until Chitra has next added photos to an index from before it kept this number |
+
+Without `--json` there is a line about it on standard error, only when the answer may be old or lack photos.
+
+New photos are found by date, place and album after the sync, but not yet by `--text`, `--ocr` and `--person`: a sync
+without the window downloads no thumbnails, and Chitra can't look at a photo without one. Open Chitra once: it downloads
+them and looks at the photos, also [after you close it](#after-you-close-the-window) for those whose thumbnails are here by then.
+
+If iCloud refuses the saved sign-in, no command asks it again until you have opened Chitra and signed in.
+`chitra sync --json` prints `{"outcome", "changed", "deleted", "synced_at"}` and, when something went wrong, `message`.
+`outcome` is `synced`, `recent` (there was one in the last 5 minutes, so nothing was done), `running` (the timeout ran out)
+or one of the reasons above.
 
 The exit code is 0 on success, 1 when a command can't answer (no library yet, an unknown
 id or album) and 2 for a mistake in the arguments. After an update that changes the
@@ -664,7 +698,9 @@ export files to a folder and open a photo in Chitra. It can also
 [propose an album](#propose-an-album): Chitra shows you the title and the photos, and creates
 nothing unless you confirm. It can't edit, delete, hide or upload anything.
 
-- Searching and details only read the catalog on this computer. What the agent reads
+- Searching and details answer from the catalog on this computer, and say [how current that
+  is](#how-current-the-answers-are). Asking may start a sync with iCloud, also while Chitra is closed and you are away, at most
+  one every 5 minutes; the `sync` tool waits for it. What the agent reads
   (file names, dates, albums, place names; coordinates if it asks) goes wherever the agent
   sends its conversation, which for a hosted model is that company.
 - **`export` and `get` hand your photo files to the agent.** `export` copies them into a
@@ -679,7 +715,7 @@ nothing unless you confirm. It can't edit, delete, hide or upload anything.
 - Hidden and deleted photos are never listed, exported or sent.
 - The server uploads nothing and listens on no network port. `export` and `get` can download
   files from iCloud through Chitra's sync program, whether or not the app is open. While it is
-  closed, that program only downloads and ends with the request. `show` and `propose_album`
+  closed, that program only downloads and syncs, and ends when that is done. `show` and `propose_album`
   start or raise the app, which syncs as it always does.
 
 `--setup` runs `claude mcp add` (for every project) or `codex mcp add`, and replaces an
@@ -689,7 +725,7 @@ only shows what it would run, and `chitra mcp --remove` undoes it
 
 **For an agent that should only answer questions**, run the server as `chitra mcp --read-only`. It then
 has no tool that acts: no `export`, `show` or `propose_album`, whatever the agent makes of the hints that
-mark them. `get` stays: it can still download a photo from iCloud into Chitra's cache, and send it. `--setup`
+mark them. `sync` and `get` stay: they read from iCloud into the library and cache here, and `get` sends photos. `--setup`
 doesn't take the option; add `"--read-only"` to the `args` below by hand.
 
 For another agent, or by hand, run `chitra mcp` as a stdio server. Use the full path if

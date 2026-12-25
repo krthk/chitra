@@ -145,6 +145,7 @@ class IndexTest(WorkerTest):
         self.library.cache_image("ck-2", "thumb", b"0 0 1 0")
         self.assertEqual(self.status()["pending"], 1)
         self.assertEqual(self.build()["indexed"], 1)
+        self.assertEqual(self.index_sql("SELECT value FROM meta WHERE key = 'lacking'"), [("0",)])
         self.assertEqual(self.looks_like("edited"), vector("0 0 1 0"))
 
     def index_sql(self, statement: str, *values) -> list[tuple]:
@@ -357,8 +358,35 @@ class IndexTest(WorkerTest):
                     self.assertEqual(json.loads(run.stdout.splitlines()[-1])["error"]["code"], "cancelled")
                 self.assertEqual(len(self.library.indexed()), 2 * kept)
                 self.assertEqual(self.status()["pending"], 8 - 2 * kept)
+                self.assertEqual(self.index_sql("SELECT value FROM meta WHERE key = 'lacking'"), [(str(8 - 2 * kept),)])  # what a search says
         self.assertEqual(self.build()["indexed"], 2)
         self.assertEqual(self.library.indexed(), {f"p{i}" for i in range(8)})
+
+    def test_a_photo_that_comes_as_the_build_reads_the_catalog_is_counted_once(self):
+        self.library.sql("PRAGMA journal_mode = WAL")  # as the app's
+        self.library.add("old", b"1 0 0 0")
+        self.library.add("shared", None, source="icloud_shared")
+        connect, added = sqlite3.connect, []
+
+        def connect_and_watch(path, **options):
+            db = connect(path, **options)
+
+            def before(statement: str) -> None:
+                if "LEFT JOIN cache_entries" in statement and not added:
+                    added.append("new")
+                    self.library.add("new", None)
+
+            if options.get("uri"):
+                db.set_trace_callback(before)
+            return db
+
+        with mock.patch.object(sqlite3, "connect", connect_and_watch):
+            self.build()
+        self.assertEqual(added, ["new"])
+        meta = dict(self.index_sql("SELECT key, value FROM meta"))
+        with contextlib.closing(connect(self.library.catalog)) as db:
+            later, = db.execute("SELECT COUNT(*) FROM assets WHERE rowid > ?", (int(meta["newest"]),)).fetchone()
+        self.assertEqual((int(meta["lacking"]), later), (0, 1))  # what a search looks through: no Shared Album photo
 
     def test_second_build_says_so_and_changes_nothing(self):
         self.library.add("p", b"1 0 0 0")
