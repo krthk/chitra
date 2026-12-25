@@ -3,6 +3,7 @@
 #include "infopanel.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
+#include "translator.h"
 
 class BrowsingTests : public ChitraTestBase {
     Q_OBJECT
@@ -538,6 +539,75 @@ private slots:
         chitra::SettingsStore settings(dir.filePath("settings.ini"), &pool);
         chitra::InfoPanel again(nullptr, nullptr, &settings);
         QVERIFY(again.isOpen()); // remembered across launches
+    }
+
+    // #461: the dates in Places are the day each photo was taken on where it was taken, whatever
+    // this machine's zone. The first and third are a day ahead of UTC there, the others a day
+    // behind, and the last two are in another month than in UTC.
+    void placesDatesKeepTheCaptureDay() {
+        struct Shot { QDateTime utc; int offsetSec; QDate local; double lat; double lon; };
+        auto at = [](int day, int h, int m) { return QDateTime(QDate(2025, 3, day), QTime(h, m), QTimeZone::UTC); };
+        const QVector<Shot> shots{
+            {at(14, 20, 30), 9 * 3600, QDate(2025, 3, 15), 35.68, 139.69},
+            {at(12, 2, 0), -8 * 3600, QDate(2025, 3, 11), 34.05, -118.24},
+            {at(31, 20, 30), 9 * 3600, QDate(2025, 4, 1), -33.87, 151.21},
+            {at(1, 2, 0), -8 * 3600, QDate(2025, 2, 28), 47.61, -122.33},
+        };
+
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("geo", QDate(2025, 3, 31), 1, shots.size());
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        for (int i = 0; i < shots.size(); ++i) {
+            QVERIFY(execSql(dbPath, QStringLiteral("UPDATE assets SET capture_epoch_ms = %1, tz_offset_sec = %2, "
+                                                   "local_day = %3, latitude = %4, longitude = %5 WHERE asset_id = '%6';")
+                                        .arg(shots[i].utc.toMSecsSinceEpoch())
+                                        .arg(shots[i].offsetSec)
+                                        .arg(dayNumber(shots[i].local))
+                                        .arg(shots[i].lat)
+                                        .arg(shots[i].lon)
+                                        .arg(rows[i].id)
+                                        .toUtf8()));
+        }
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QHash<QString, int> days;
+            for (const chitra::GeoAsset &g : db.loadGeoAssets(chitra::Library::Both))
+                days.insert(g.assetId, g.localDay);
+            QCOMPARE(days.size(), int(shots.size()));
+            for (int i = 0; i < shots.size(); ++i)
+                QCOMPARE(days.value(rows[i].id), dayNumber(shots[i].local));
+        }
+
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        std::unique_ptr<chitra::MapTileProvider> tiles(backend.createMapTileProvider());
+        auto detach = qScopeGuard([&backend] { backend.detachMapTileProvider(); });
+        QTRY_COMPARE(backend.totalCount(), int(shots.size()));
+        backend.openMap();
+        chitra::MapController *map = backend.mapController();
+        QTRY_COMPARE(map->totalGeoCount(), int(shots.size()));
+        const QLocale loc;
+
+        map->openVisiblePhotosDrawer();
+        QHash<QString, QString> dates;
+        for (const QVariant &v : map->drawerPhotos())
+            dates.insert(v.toMap().value("compositeKey").toString(), v.toMap().value("dateText").toString());
+        QCOMPARE(dates.size(), int(shots.size()));
+        for (int i = 0; i < shots.size(); ++i)
+            QCOMPARE(dates.value("icloud|" + rows[i].id), loc.toString(shots[i].local, QLocale::ShortFormat));
+        QCOMPARE(map->drawerSubtitle(),
+                 Translator::formatYearMonthRange(loc, shots[3].local, shots[2].local, false));
+
+        // The third alone was taken in April there, though it was still March in UTC.
+        map->setCenterAndZoom(shots[2].lat, shots[2].lon, 9.0);
+        map->openVisiblePhotosDrawer();
+        QCOMPARE(map->drawerPhotos().size(), 1);
+        QCOMPARE(map->drawerSubtitle(),
+                 Translator::formatYearMonthRange(loc, shots[2].local, shots[2].local, false));
     }
 
     // #455: a photo opened from the grid shows the wall clock where it was taken, the same as

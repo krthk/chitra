@@ -40,6 +40,14 @@ double clampLat(double lat) {
     return std::clamp(lat, -kMaxMercatorLat, kMaxMercatorLat);
 }
 
+// The day a photo was taken on where it was taken; this machine's day if the catalog has none.
+QDate captureDay(const GeoAsset &a) {
+    const QDate local(a.localDay / 10000, a.localDay / 100 % 100, a.localDay % 100);
+    if (a.localDay > 0 && local.isValid())
+        return local;
+    return a.captureEpochMs > 0 ? QDateTime::fromMSecsSinceEpoch(a.captureEpochMs).date() : QDate();
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -893,19 +901,18 @@ void MapController::recomputeClusters() {
 }
 
 QString MapController::formatDateSpan(const QVector<int> &indices) const {
-    qint64 minMs = std::numeric_limits<qint64>::max();
-    qint64 maxMs = 0;
+    QDate dMin, dMax;
     for (int idx : indices) {
-        const qint64 ts = m_points.at(idx).asset.captureEpochMs;
-        if (ts > 0) {
-            minMs = std::min(minMs, ts);
-            maxMs = std::max(maxMs, ts);
-        }
+        const QDate day = captureDay(m_points.at(idx).asset);
+        if (!day.isValid())
+            continue;
+        if (!dMin.isValid() || day < dMin)
+            dMin = day;
+        if (!dMax.isValid() || day > dMax)
+            dMax = day;
     }
-    if (maxMs <= 0 || minMs == std::numeric_limits<qint64>::max())
+    if (!dMin.isValid())
         return QString();
-    const QDate dMin = QDateTime::fromMSecsSinceEpoch(minMs).date();
-    const QDate dMax = QDateTime::fromMSecsSinceEpoch(maxMs).date();
     const QLocale loc;
     return Translator::formatYearMonthRange(loc, dMin, dMax, false);
 }
@@ -913,8 +920,9 @@ QString MapController::formatDateSpan(const QVector<int> &indices) const {
 QVariantMap MapController::pointToDrawerVariant(int pointIndex) const {
     const GeoAsset &a = m_points.at(pointIndex).asset;
     QString dateText;
-    if (a.captureEpochMs > 0)
-        dateText = QLocale().toString(QDateTime::fromMSecsSinceEpoch(a.captureEpochMs).date(), QLocale::ShortFormat);
+    const QDate day = captureDay(a);
+    if (day.isValid())
+        dateText = QLocale().toString(day, QLocale::ShortFormat);
     return QVariantMap{
         {QStringLiteral("compositeKey"), a.compositeKey()},
         {QStringLiteral("thumbUrl"), thumbUrlForAsset(a)},

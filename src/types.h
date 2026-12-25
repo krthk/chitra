@@ -155,6 +155,7 @@ struct GeoAsset {
     double latitude = 0.0;
     double longitude = 0.0;
     quint8 flags = FlagNone;
+    qint32 localDay = 0; // yyyymmdd where it was taken; 0 if unknown
 
     bool isVideo() const { return (flags & FlagVideo) != 0; }
     bool isLivePhoto() const { return (flags & FlagLivePhoto) != 0; }
