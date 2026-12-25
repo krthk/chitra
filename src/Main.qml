@@ -3630,9 +3630,12 @@ ApplicationWindow {
                                         } else {
                                             draggingTile = false
                                         }
-                                    } else if (draggingTile) {
-                                        draggingTile = false
-                                        backend.endDragGesture()
+                                    } else {
+                                        gridTileMouse.clearDragPress()
+                                        if (draggingTile) {
+                                            draggingTile = false
+                                            backend.endDragGesture()
+                                        }
                                     }
                                 }
                                 onCentroidChanged: {
@@ -3874,10 +3877,10 @@ ApplicationWindow {
                                             tilesDeferred = true
                                             return
                                         }
-                                        tilesDeferred = false
                                         const next = isHeader ? null : rowTiles
                                         if (appliedTiles !== next)
                                             appliedTiles = next
+                                        tilesDeferred = false
                                     }
                                     onIsHeaderChanged: syncTiles()
                                     onRowTilesChanged: syncTiles()

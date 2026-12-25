@@ -4511,11 +4511,12 @@ private slots:
             QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::ControlModifier, p1);
             QCOMPARE(ui.backend->selectedCount(), 0);
 
-            // Rapid clicks across a tile boundary must select/focus the second tile instead of
-            // being swallowed or opening the viewer as a double-click (#375).
+            // Rapid clicks across a tile boundary (within the double-click interval) must
+            // select/focus the second tile instead of being swallowed or opening the viewer (#375).
             const int flat0 = t0->property("flatIdx").toInt();
             const int flat1 = t1->property("flatIdx").toInt();
             QTest::mouseClick(ui.window, Qt::LeftButton, Qt::ControlModifier, p0);
+            QTest::lastMouseTimestamp -= QTest::mouseDoubleClickInterval;
             QTest::mouseClick(ui.window, Qt::LeftButton, Qt::ControlModifier, p1);
             QVERIFY(!ui.backend->viewerOpen());
             QCOMPARE(ui.backend->focusedIndex(), flat1);
@@ -4544,8 +4545,10 @@ private slots:
             gridList->setProperty("contentY", gridList->property("contentY").toReal() + t0->height() * 2.0);
             QTest::mouseMove(ui.window, pressPt + QPoint(35, 25));
             QTest::mouseMove(ui.window, pressPt + QPoint(70, 50));
-            QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, pressPt + QPoint(70, 50));
+            // Wait for off-thread staging to launch the drag before releasing, so slow ASan runs
+            // do not cancel the gesture before the launcher callback runs.
             QTRY_COMPARE(draggedFile, expectedFile);
+            QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, pressPt + QPoint(70, 50));
         }
 
         // Column change while hidden in Months must resynchronize tiles on return (#375).
