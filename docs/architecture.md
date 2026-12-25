@@ -864,7 +864,7 @@ otherwise contact Microsoft. The worker is the only one that writes
   - *Tables:* `ocr` has a row for every photo looked at. `state` is `read`, `skipped` (unlikely
     to hold text), `failed` (no image of it can be decoded) or `waiting`. A photo whose reading
     fails for another reason, such as memory running out, is tried again by the next build.
-    `rule` is a hash of the model's name, the prompts and the threshold: when it changes, or a skipped photo
+    `rule` is a hash of the model's name and revision, the prompts and the threshold: when it changes, or a skipped photo
     turns out to be a screenshot, the photo is looked at again. One that is `read` stays so, with its text,
     whatever the new rule would say. When the thumbnail's key (`image_key`) or
     that of the medium or original it was read from (`medium_key`) is no longer the photo's, it was edited:
@@ -1005,7 +1005,7 @@ unless there is a description to turn into a vector. It reads these tables and n
   match of a description is around 0.1, a similar photo far higher.
 - `ocr_text` again for a description (`--text`, not `--like`; #594): its words, split and folded by the table's own tokenizer, each once and
   without single letters, are looked up in the text of all photos, those of four characters or more also as the beginning of
-  a word. A word weighs ln(rows of `embeddings` / photos with it) and counts from 6, so common words never do. A
+  a word. A word weighs ln(photos / photos with it) and counts from 6, so common words never do; the photos are the rows of `embeddings`, or those of `ocr` while there are more of them (the vectors are being made again for another model). A
   photo's evidence is the sum of the weights of those in its text, and from 14 its score is the cosine + 0.01 ×
   (evidence − 14) + 0.0001, which may be more than any cosine. The least score to show applies to that. Every
   other photo keeps its cosine, and so do all while no text was read. It takes one lookup a word, which ends once the word is in too

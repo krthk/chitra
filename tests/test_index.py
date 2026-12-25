@@ -45,23 +45,27 @@ class IndexTest(WorkerTest):
         self.assertEqual([p.asset_id for p in chitra_index.live_photos(self.library.catalog)], ["p3", "p2", "p1", "p0"])
 
     def test_a_gpu_that_fails_midway_hands_over_to_the_cpu(self):
-        for i in range(6):
+        for i in range(14):
             self.library.add(f"p{i}", b"1 0 %d 0" % i)
         chitra_index.gpu_problem.return_value = None
-        embed = FakeImages.embed
+        embed, batches = FakeImages.embed, []
 
         def fail_on_second_batch(images, batch):
             if images.provider == "cuda" and images.batches == 1:
                 raise RuntimeError("out of memory")
+            batches.append((images.provider, len(batch)))
             return embed(images, batch)
 
         self.patch(FakeImages, "embed", autospec=True, side_effect=fail_on_second_batch)
+        self.patch(FakeImages, "on_gpu", new=4)
         code, lines = self.run_worker("build", "--json-progress")
         self.assertEqual(code, 0, lines)
         self.assertEqual([(e["event"], e.get("code")) for e in lines if e["event"] in ("start", "warning", "done")],
                          [("start", None), ("warning", "gpu_runtime"), ("start", None), ("done", None)])
-        self.assertEqual((lines[0]["provider"], lines[-1]["provider"], lines[-1]["indexed"]), ("cuda", "fake", 6))
-        self.assertEqual(self.library.indexed(), {f"p{i}" for i in range(6)})
+        self.assertEqual((lines[0]["provider"], lines[-1]["provider"], lines[-1]["indexed"]), ("cuda", "fake", 14))
+        self.assertEqual(self.library.indexed(), {f"p{i}" for i in range(14)})
+        # The batch that failed goes to the CPU as it is; after it the CPU gets its own, smaller batches.
+        self.assertEqual(batches, [("cuda", 4), ("fake", 4), ("fake", 2), ("fake", 2), ("fake", 2)])
 
     def test_the_restart_on_the_gpu_runtime_keeps_the_priority_it_has(self):
         self.build()
@@ -598,6 +602,11 @@ class IndexTest(WorkerTest):
         self.assertEqual(self.status()["text"]["waiting"], 2)
         self.build()
         self.assertEqual((self.ocr.read, self.model.embedded), (["more words", "signature"], []))
+        # Another revision of the same model has other vectors: the photos not read are decided on again.
+        self.model.revision, self.ocr.read = "2", []
+        (self.library.cache / f"thumbs/{chitra_index.key_hash('ck-beach')}.jpg").write_bytes(b"0 0 1 0\nsand")
+        self.assertEqual(self.build()["indexed"], 3)
+        self.assertEqual((self.ocr.read, self.with_word("sand")), (["sand"], ["beach"]))
 
     def test_an_index_without_text_gets_it_without_embedding_again(self):
         self.add_text("p", "words")

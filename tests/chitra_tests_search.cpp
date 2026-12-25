@@ -2310,6 +2310,23 @@ private slots:
             QCOMPARE(rank("zephyrine quillon")[0], before[2]);
             std::swap(photos, without);
         }
+        // #596: while the vectors are made again for another model, the text of every photo is still here, and a
+        // word is as rare as it was.
+        QVERIFY(execSql(dir.filePath("index.db"),
+                        "INSERT INTO ocr SELECT rowid, 'icloud', asset_id FROM embeddings WHERE rowid > 32;"
+                        "DELETE FROM embeddings WHERE rowid > 100;"));
+        {
+            chitra::IndexReader index(dir.path());
+            chitra::PhotoKeys photos;
+            for (const char *id : {"other", "receipt", "lookalike"})
+                photos.add("icloud", id);
+            chitra::IndexReader::Ranked plain, ranked;
+            QVERIFY(index.open(false) && index.rank(vector, photos, {}, 3, &plain)
+                    && index.rank(vector, photos, {}, 3, &ranked, "zephyrine quillon"));
+            QCOMPARE(photos.id(plain.best[1].at), std::string_view("receipt"));
+            QCOMPARE(photos.id(ranked.best[0].at), std::string_view("receipt"));
+            QVERIFY(std::abs(ranked.best[0].score - (plain.best[1].score + 0.01 * (2 * unique - 14) + 0.0001)) < 2e-6);
+        }
         // With --ocr the words find the same photo; and no text read yet is no error.
         for (const char *word : {"zephyrine", "quillo\u0301n", "ZÉPHYR", "kir", "7"}) {
             chitra::IndexReader index(dir.path());

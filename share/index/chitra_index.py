@@ -291,22 +291,24 @@ def open_sessions(models: dict[Path, tuple[str, tuple[int, ...]]], use_gpu: bool
     return start("CPUExecutionProvider", {}), "cpu", warning
 
 
+def load_square(side: int, path: str):
+    """The model's own preprocessing: squash to a square, bilinear, scaled to -1..1."""
+    import numpy as np
+    from PIL import Image, ImageOps
+
+    with Image.open(path) as image:
+        image = ImageOps.exif_transpose(image).convert("RGB").resize((side, side), Image.Resampling.BILINEAR)
+    return (np.asarray(image, dtype=np.float32) / 127.5 - 1).transpose(2, 0, 1)
+
+
 class SiglipImages:
     def __init__(self, model: Path, side: int, use_gpu: bool):
-        self.side = side
+        # Not a method: whoever decodes ahead holds it, and must not hold a GPU session that failed with it.
+        self.load = partial(load_square, side)
         [self.session], self.provider, self.warning = open_sessions({model: ("pixel_values", (1, 3, side, side))}, use_gpu)
         # On a GPU the fastest size measured. A processor is as fast from 1 to 8 at 384 px, and holds 0.8 GB with 2
         # and 1.7 GB with 8.
         self.batch = 16 if self.provider == "cuda" else 2
-
-    def load(self, path: str):
-        """The model's own preprocessing: squash to a square, bilinear, scaled to -1..1."""
-        import numpy as np
-        from PIL import Image, ImageOps
-
-        with Image.open(path) as image:
-            image = ImageOps.exif_transpose(image).convert("RGB").resize((self.side, self.side), Image.Resampling.BILINEAR)
-        return (np.asarray(image, dtype=np.float32) / 127.5 - 1).transpose(2, 0, 1)
 
     def embed(self, images: list) -> list[bytes]:
         import numpy as np
@@ -1053,7 +1055,9 @@ def embed_photos(db: sqlite3.Connection, model, models: Path, new: list[tuple[Ph
         started = time.monotonic()
         for items in batched(decoded(session.model.load, todo, 2 * batch), batch):
             readable = [(item, image) for item, image in items if image is not None]
-            vectors = session.run("embed", [image for _, image in readable]) if readable else []
+            # As many at once as the model that runs takes: fewer on the CPU, also after the GPU failed.
+            vectors = [vector for some in batched(readable, args.batch or session.model.batch)
+                       for vector in session.run("embed", [image for _, image in some])]
             with db:
                 # In place: a REPLACE moves the row to the end, and leaves half-empty pages where it was.
                 db.executemany("INSERT INTO embeddings (source_id, asset_id, image_key, vector, rendition) "
@@ -1227,7 +1231,7 @@ def first_readable(load: Callable, files: list[ImageFile]) -> tuple[ImageFile | 
 
 def text_rule(model) -> str:
     """Changes with anything that decides which photos are read, so that all those not read are looked at again."""
-    rule = json.dumps([model.name, model.text_prompts, model.text_threshold])
+    rule = json.dumps([model.name, model.revision, model.text_prompts, model.text_threshold])
     return hashlib.sha256(rule.encode()).hexdigest()[:12]
 
 

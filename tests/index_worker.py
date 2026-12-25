@@ -162,10 +162,11 @@ def stop_after(variable: str, done: int) -> None:
 
 
 class FakeImages:
-    warning, batch = "", 2
+    warning, on_gpu = "", 2  # photos a batch on the GPU
 
     def __init__(self, model: FakeModel, provider: str):
         self.model, self.provider, self.batches = model, provider, 0
+        self.batch = self.on_gpu if provider == "cuda" else 2
 
     def load(self, path: str) -> bytes:
         return vector(Path(path).read_text())

@@ -651,7 +651,9 @@ bool IndexReader::findEvidence(const QString &description, PhotoKeys *photos, st
         return true;
     if (!evidenceQueries(m_db, description, &queries))
         return failRead();
-    Statement count(m_db, "SELECT COUNT(*) FROM embeddings");
+    // The photos the index knows. While the vectors are made again for another model there are few of those, and
+    // the text of every photo is still here: then it is the photos whose text was decided on.
+    Statement count(m_db, "SELECT max((SELECT COUNT(*) FROM embeddings), (SELECT COUNT(*) FROM ocr))");
     if (!count.next())
         return failRead();
     const double all = double(count.integer(0));
