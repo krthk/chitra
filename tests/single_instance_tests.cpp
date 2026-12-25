@@ -22,12 +22,15 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include "autoindex.h"
 #include "backend.h"
 #include "cachemanager.h"
 #include "clicatalog.h"
 #include "clifetch.h"
 #include "fixture_assets.h"
+#include "indexafterclose.h"
 #include "schemamigrations.h"
+#include "search_worker.h"
 #include "singleinstance.h"
 #include "syncserver.h"
 
@@ -343,6 +346,89 @@ class SingleInstanceTests : public QObject {
         qWarning().noquote() << "crashed:" << status(process);
         return -2;
     }
+
+    // #641: a library of its own whose photos have thumbnails: "p0" to "p2" as they are, "held" with text only a
+    // larger image shows, which doesn't arrive while the file "hold" exists. The app is this process; what
+    // goes on without it is the built `chitra`.
+    struct IndexedAlone {
+        QTemporaryDir home;
+        QMap<QByteArray, QByteArray> before;
+        std::unique_ptr<chitra::Backend> app;
+        chitra::Backend::Options options;
+
+        void set(const QByteArray &name, const QByteArray &value) {
+            before.insert(name, qgetenv(name.constData()));
+            qputenv(name.constData(), value);
+        }
+        ~IndexedAlone() {
+            app.reset();
+            chitra::indexafterclose::stop(options.dataDir);
+            for (auto it = before.cbegin(); it != before.cend(); ++it)
+                it->isNull() ? qunsetenv(it.key().constData()) : qputenv(it.key().constData(), *it);
+        }
+        bool write(const QString &file, const QByteArray &data) const {
+            QFile f(home.filePath(file));
+            return f.open(QIODevice::WriteOnly) && f.write(data) == data.size();
+        }
+        bool plugIn(bool on) const { return write("power/AC/online", on ? "1" : "0") && write("power/BAT0/status", on ? "Charging" : "Discharging"); }
+        bool init() {
+            letNewChildrenBeStopped();
+            const QString sidecar = home.filePath("fetch-sync");
+            if (!makeFetchSidecar(sidecar)) // first: without the file, defaultOptions() finds the real one
+                return false;
+            set("XDG_DATA_HOME", home.path().toUtf8());
+            set("XDG_CACHE_HOME", home.filePath("cache").toUtf8());
+            set("XDG_CONFIG_HOME", home.filePath("config").toUtf8());
+            set("CHITRA_INDEX_WORKER", "python3 \"" CHITRA_SOURCE_DIR "/tests/index_worker.py\"");
+            set("CHITRA_INDEX_MODEL", "fake 1 4");
+            set("CHITRA_SYNC_BIN", sidecar.toUtf8());
+            set("CHITRA_OFFLINE", "0");
+            set("CHITRA_POWER_SUPPLIES", home.filePath("power").toUtf8());
+            options = chitra::Backend::defaultOptions();
+            options.program = {QCoreApplication::applicationDirPath() + "/chitra"};
+            options.startIndexAfterClose = [program = options.program] { chitra::indexafterclose::start(program); };
+            const QDir root(home.path()), cache(options.cacheDir);
+            if (!options.dataDir.startsWith(home.path()) || !root.mkpath("chitra") || !cache.mkpath("thumb") || !root.mkpath("power/AC")
+                || !root.mkpath("power/BAT0") || !root.mkpath("config/chitra") || !write("power/AC/type", "Mains")
+                || !write("power/BAT0/type", "Battery") || !plugIn(true) || options.syncExecutable != sidecar
+                || !write("images", "{\"\": \"0 0 0 1\\nfineprint\"}") || !write("hold", {}))
+                return false;
+            QSettings(options.dataDir + "/settings.ini", QSettings::IniFormat).setValue("index/introduced", true);
+            chitra::CatalogDb db(options.dataDir + "/catalog.db");
+            QVector<chitra::LightAsset> assets;
+            for (const char *id : {"p0", "p1", "p2", "held"}) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = QLatin1String(id);
+                a.filename = QStringLiteral("IMG.HEIC");
+                a.captureEpochMs = 1783641600000LL + assets.size() * 1000;
+                a.localDay = 20260710;
+                a.width = a.height = 400;
+                assets.push_back(a);
+            }
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}) || !fixtures::seedAssets(db, "icloud", assets))
+                return false;
+            for (const chitra::LightAsset &a : std::as_const(assets)) {
+                const QString rel = "thumb/" + a.assetId;
+                if (!write("cache/chitra/" + rel, a.assetId == "held" ? "0 0 0 1\nblurry" : "1 0 0 0")
+                    || !db.recordCacheEntry("icloud|" + a.assetId, chitra::CacheTier::Thumb, rel, 1, 1))
+                    return false;
+            }
+            return true;
+        }
+        void open() { app = std::make_unique<chitra::Backend>(options); }
+        void close() { app.reset(); }
+        int journal(const char *what) const { return int(fixtures::readFile(home.filePath("journal")).count(what)); }
+        // How often a run got as far as asking for the larger image.
+        int asked() const { return journal("command fetch_assets display make-way held"); }
+        std::optional<QJsonObject> alone() const { return chitra::indexafterclose::report(options.dataDir); }
+        QJsonObject status() const {
+            auto process = chitraCli({"status", "--json"});
+            finish(*process);
+            return output(*process);
+        }
+        QJsonObject index() const { return status().value("index").toObject(); }
+    };
 
 private slots:
     void initTestCase() {
@@ -1790,6 +1876,120 @@ private slots:
 
         QCOMPARE(cli({"stop", "now"})->exitCode(), 2);
         QCOMPARE(cli({"status", "--help"})->exitCode(), 0);
+    }
+
+    // #641
+    void theIndexGoesOnWithoutTheWindowUntilItIsDone() {
+        IndexedAlone lib;
+        QVERIFY(lib.init());
+        lib.open();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 1, 30000);
+        QVERIFY(!lib.alone());
+        lib.close();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 2, 30000);
+        const QJsonObject status = lib.status();
+        QCOMPARE(status.value("window"), QJsonValue(false));
+        QCOMPARE(status.value("working"), QJsonValue(true));
+        QCOMPARE(status.value("index").toObject(),
+                 (QJsonObject{{"running", true}, {"phase", "fetch"}, {"done", 0}, {"total", 1}, {"waiting_for", ""}}));
+
+        // The app comes back: it goes on itself, and the other is gone by then.
+        lib.open();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 3, 30000);
+        QVERIFY(!lib.alone());
+        QVERIFY(lib.app->autoIndex()->isWorking());
+        lib.close();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 4, 30000);
+
+        // It is there once more, and finishes.
+        QVERIFY(QFile::remove(lib.home.filePath("hold")));
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.alone(), 30000);
+        QCOMPARE(lib.journal("downloaded display held"), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.journal(" stop"), lib.journal(" start"), 15000); // no sidecar is left either
+        QCOMPARE(lib.index(), (QJsonObject{{"running", false}, {"phase", ""}, {"done", 0}, {"total", 0}, {"waiting_for", ""}}));
+        auto search = chitraCli({"search", "--ocr", "fineprint", "--json"});
+        QCOMPARE(finish(*search), 0);
+        QCOMPARE(output(*search).value("total").toInt(), 1);
+
+        // Nothing is left: closing the app starts nothing.
+        const int servers = lib.journal(" start");
+        lib.open();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.app->authState(), QStringLiteral("authenticated"), 15000);
+        lib.close();
+        QVERIFY(!lib.alone());
+        QCOMPARE(lib.journal(" start"), servers + 1); // the app's
+        QCOMPARE(lib.asked(), 4);
+    }
+
+    void theIndexWithoutTheWindowStopsWhenToldOrUnplugged() {
+        IndexedAlone lib;
+        QVERIFY(lib.init());
+        lib.open();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 1, 30000);
+        lib.close();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 2, 30000);
+        auto stop = chitraCli({"stop"});
+        QCOMPARE(finish(*stop), 0);
+        QCOMPARE(stop->readAllStandardOutput(), QByteArray("Stopped. The next start of Chitra goes on from there.\n"));
+        QVERIFY(!lib.alone());
+        QCOMPARE(lib.index().value("waiting_for"), QJsonValue("app"));
+        auto again = chitraCli({"stop"});
+        QCOMPARE(finish(*again), 0);
+
+        lib.open();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 3, 30000); // from there: the photos here were looked at
+        lib.close();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 4, 30000);
+        QVERIFY(lib.plugIn(false));
+        QVERIFY(QFile::remove(lib.home.filePath("hold")));
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.alone(), 30000);
+        QCOMPARE(lib.index().value("waiting_for"), QJsonValue("battery"));
+        auto text = chitraCli({"status"});
+        finish(*text);
+        QVERIFY(text->readAllStandardOutput().contains("while on battery"));
+        lib.open();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.app->autoIndex()->state(), QStringLiteral("battery"), 15000);
+        lib.close();
+        QVERIFY(!lib.alone());
+
+        QVERIFY(lib.plugIn(true));
+        lib.open();
+        QTRY_VERIFY_WITH_TIMEOUT(lib.app->autoIndex()->state() == "idle" && lib.app->autoIndex()->waitingFor().isEmpty(), 30000);
+        QCOMPARE(lib.asked(), 4);
+    }
+
+    // What it may not do: take the room of what the user opened, ask a second time without a session,
+    // or run at all once the settings forbid it.
+    void theIndexWithoutTheWindowKeepsToItsLimits() {
+        IndexedAlone lib;
+        QVERIFY(lib.init());
+        const auto run = [&] {
+            auto process = chitraCli({"index-after-close"});
+            return finish(*process);
+        };
+        QVERIFY(lib.write("config/chitra/config.toml", "[icloud]\nwork_after_close = false\n"));
+        QCOMPARE(run(), 0);
+        QVERIFY(!QFile::exists(lib.options.dataDir + "/index.db"));
+
+        QVERIFY(lib.write("config/chitra/config.toml", "[cache]\nlimit_gb = 1\n"));
+        const auto opened = [&](qint64 bytes) {
+            chitra::CatalogDb db(lib.options.dataDir + "/catalog.db");
+            return db.open() && db.recordCacheEntry("icloud|p0", chitra::CacheTier::Display, "thumb/p0", bytes, QDateTime::currentMSecsSinceEpoch());
+        };
+        QVERIFY(opened(3'000'000'000));
+        QCOMPARE(run(), 0);
+        QVERIFY(QFile::exists(lib.options.dataDir + "/index.db")); // the photos here were looked at
+        QCOMPARE(lib.asked(), 0);
+        QCOMPARE(lib.index().value("waiting_for"), QJsonValue("room"));
+
+        QVERIFY(opened(1) && lib.write("auth", "session_expired"));
+        QCOMPARE(run(), 0);
+        QCOMPARE(lib.journal("command auth_resume"), 1);
+        QCOMPARE(lib.asked(), 0);
+        QCOMPARE(lib.index().value("waiting_for"), QJsonValue("offline"));
+        QVERIFY(lib.write("chitra/sign-in-needed", "session_expired")); // as the real one leaves it
+        QCOMPARE(run(), 0);
+        QCOMPARE(lib.journal("command auth_resume"), 1);
     }
 
     // A sidecar that works on after Chitra was updated is stopped before its catalog is migrated, and

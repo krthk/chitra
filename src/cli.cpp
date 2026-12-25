@@ -4,6 +4,7 @@
 #include "clicatalog.h"
 #include "climcp.h"
 #include "config.h"
+#include "indexafterclose.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -37,6 +38,7 @@ bool isCliInvocation(int argc, char *argv[]) {
         || std::strcmp(cmd, "probe") == 0
         || std::strcmp(cmd, "config") == 0
         || std::strcmp(cmd, "mcp") == 0
+        || std::strcmp(cmd, "index-after-close") == 0
         || std::strcmp(cmd, "--help") == 0
         || std::strcmp(cmd, "-h") == 0
         || std::strcmp(cmd, "--version") == 0
@@ -124,7 +126,7 @@ static void printUsage() {
         "  chitra propose album \"<title>\" <id>...\n"
         "                             Create an iCloud album with these photos\n"
         "\n"
-        "After the window has closed, a running sync and uploads go on until they are done:\n"
+        "After the window has closed, a sync, uploads and getting search ready go on until they are done:\n"
         "  chitra status              Show what goes on, and what waits for you\n"
         "  chitra stop                End it; the next start of Chitra goes on from there\n"
         "\n"
@@ -163,6 +165,9 @@ int run(int argc, char *argv[]) {
 
     if (cmd == "mcp")
         return runMcp(args);
+
+    if (cmd == "index-after-close") // the app's own, as it quits
+        return chitra::indexafterclose::run();
 
     if (cmd == "config") {
         if (args.size() == 3 && args.at(2) == "--print-defaults") {

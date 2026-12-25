@@ -442,7 +442,7 @@
   "%1 in %2": "%1 (%2)",
   "Allow changes to iCloud": "iCloudへの変更を許可",
   "Keep working after closing": "閉じた後も処理を続ける",
-  "Finish a running sync and uploads after the window closes.": "ウインドウを閉じた後も、進行中の同期とアップロードを完了します。",
+  "Finish a running sync, uploads and getting search ready after the window closes.": "ウインドウを閉じた後も、進行中の同期、アップロード、検索の準備を完了します。",
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "「自動」ではディスク容量の10分の1以下に抑え、空き容量が少ない場合はさらに減らします。",
   "Cache limit": "キャッシュ上限",
   "Photos kept here so they open fast. iCloud keeps every original.": "写真をすばやく開けるようにここに保存します。オリジナルはすべて iCloud に残ります。",

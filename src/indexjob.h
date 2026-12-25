@@ -6,6 +6,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QJsonObject>
 #include <QObject>
 #include <QStringList>
 #include <QThreadPool>
@@ -15,7 +16,6 @@
 
 #include "indexquestion.h"
 
-class QJsonObject;
 class QProcess;
 
 namespace chitra {
@@ -52,6 +52,8 @@ public:
     bool isStopping() const { return m_stopping; }
     QString statusText() const { return m_statusText; }
     QString timeLeft() const { return m_timeLeft; }
+    // The same as numbers, for `chitra status`: "phase" ("images", "text", "faces" or "fetch"), "done", "total".
+    QJsonObject progress() const { return m_progress; }
 
     // kind: "faces" or "text", what more photos are wanted for.
     Q_INVOKABLE void check(const QString &kind);
@@ -113,6 +115,7 @@ private:
     bool m_succeeded = false;
     QString m_statusText;
     QString m_timeLeft;
+    QJsonObject m_progress;
     QString m_errorCode;
     QString m_outcome; // of the downloads
     qint64 m_left = 0;

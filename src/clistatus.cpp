@@ -10,9 +10,11 @@
 
 #include <sqlite3.h>
 
+#include "autoindex.h"
 #include "backend.h"
 #include "catalogdb.h"
 #include "config.h"
+#include "indexafterclose.h"
 #include "singleinstance.h"
 #include "syncserver.h"
 
@@ -73,6 +75,24 @@ void print(const QJsonObject &status) {
         out(QStringLiteral("  %1: %2 left").arg(uploads.value(QStringLiteral("running")).toBool()
                                                      ? QStringLiteral("Uploading") : QStringLiteral("Uploads waiting"),
                                                  items(left, "file")));
+    const QJsonObject index = status.value(QStringLiteral("index")).toObject();
+    const QString indexWaits = index.value(QStringLiteral("waiting_for")).toString();
+    if (index.value(QStringLiteral("running")).toBool()) {
+        const QString phase = index.value(QStringLiteral("phase")).toString();
+        out(QStringLiteral("  Getting search ready") + (phase == QLatin1String("images")  ? QStringLiteral(": looking at photos")
+                                                        : phase == QLatin1String("text")  ? QStringLiteral(": reading text in photos")
+                                                        : phase == QLatin1String("faces") ? QStringLiteral(": looking for faces")
+                                                        : phase == QLatin1String("fetch") ? QStringLiteral(": downloading photos")
+                                                                                          : QString()) + progress(index));
+    } else if (indexWaits == QLatin1String("battery")) {
+        out(QStringLiteral("  Getting search ready doesn't go on while on battery. Plug in, and open Chitra."));
+    } else if (indexWaits == QLatin1String("app")) {
+        out(QStringLiteral("  Some photos may not be ready for search yet. Open Chitra to go on."));
+    } else if (indexWaits == QLatin1String("offline")) {
+        out(QStringLiteral("  Getting search ready waits for iCloud. Open Chitra to go on."));
+    } else if (indexWaits == QLatin1String("room")) {
+        out(QStringLiteral("  Getting search ready waits for room in the cache."));
+    }
     if (failed > 0)
         out(QStringLiteral("  %1 failed. Retry or discard in Chitra.").arg(items(failed, "upload")));
     if (waiting.contains(QStringLiteral("sign_in")))
@@ -83,6 +103,21 @@ void print(const QJsonObject &status) {
         out(QStringLiteral("  Library updates are paused. Shift+R in Chitra resumes them."));
     out(on("after_close") ? QStringLiteral("Work goes on after the window closes (icloud.work_after_close).")
                           : QStringLiteral("Work ends with the window (icloud.work_after_close is off)."));
+}
+
+// What goes on without the window. While it is open, its own index is in its iCloud menu.
+QJsonObject indexStatus(const chitra::Backend::Options &paths, const chitra::config::Values &config, bool window, bool readable) {
+    const std::optional<QJsonObject> running = chitra::indexafterclose::report(paths.dataDir);
+    QJsonObject index = step(running.value_or(QJsonObject()));
+    index.insert(QStringLiteral("running"), running.has_value());
+    QString waiting;
+    if (!running && !window && readable && config.value(QStringLiteral("search.index")).toString() != QLatin1String("manual")) {
+        const chitra::AutoIndex::Look look = chitra::AutoIndex::look({paths.dataDir, paths.cacheDir, false}, paths.powerSupplies);
+        if (look.photos)
+            waiting = look.settled ? look.waitingFor : look.battery ? QStringLiteral("battery") : QStringLiteral("app");
+    }
+    index.insert(QStringLiteral("waiting_for"), waiting);
+    return index;
 }
 
 int status(bool json) {
@@ -116,15 +151,18 @@ int status(bool json) {
         waiting << QStringLiteral("sign_in");
     if (held > 0)
         waiting << QStringLiteral("deletions");
-    // The index's part (#641) becomes another key beside "sync" and "uploads".
+    const bool window = server.value(QStringLiteral("app")).toBool() || chitra::SingleInstance::isRunning();
+    const chitra::config::Values config = chitra::config::resolve(chitra::config::readText(paths.configPath));
+    const QJsonObject index = indexStatus(paths, config, window, counted);
     const QJsonObject status{
-        {QStringLiteral("window"), server.value(QStringLiteral("app")).toBool() || chitra::SingleInstance::isRunning()},
-        {QStringLiteral("working"), sync.value(QStringLiteral("running")).toBool() || uploading},
-        {QStringLiteral("after_close"), chitra::config::resolve(chitra::config::readText(paths.configPath))
-                                            .value(QStringLiteral("icloud.work_after_close")).toBool()},
+        {QStringLiteral("window"), window},
+        {QStringLiteral("working"), sync.value(QStringLiteral("running")).toBool() || uploading
+                                        || index.value(QStringLiteral("running")).toBool()},
+        {QStringLiteral("after_close"), config.value(QStringLiteral("icloud.work_after_close")).toBool()},
         {QStringLiteral("sync"), sync},
         {QStringLiteral("uploads"), QJsonObject{{QStringLiteral("running"), uploading}, {QStringLiteral("left"), left},
                                                 {QStringLiteral("failed"), failed}}},
+        {QStringLiteral("index"), index},
         {QStringLiteral("held_deletions"), held},
         {QStringLiteral("waiting_for"), waiting},
     };
@@ -136,19 +174,26 @@ int status(bool json) {
 }
 
 int stop() {
-    switch (syncserver::stop(chitra::Backend::defaultOptions().dataDir)) {
+    using chitra::indexafterclose::Stop;
+    const QString dataDir = chitra::Backend::defaultOptions().dataDir;
+    const Stop index = chitra::indexafterclose::stop(dataDir); // first: it has the server download
+    if (index == Stop::Failed)
+        return runtimeError(QStringLiteral("could not stop getting search ready: it is still running"));
+    switch (syncserver::stop(dataDir)) {
     case syncserver::Stop::NotRunning:
+        if (index == Stop::Stopped)
+            break;
         out(QStringLiteral("Nothing is going on."));
         return 0;
     case syncserver::Stop::Stopped:
-        out(QStringLiteral("Stopped. The next start of Chitra goes on from there."));
-        return 0;
+        break;
     case syncserver::Stop::AppOpen:
         return runtimeError(QStringLiteral("Chitra is open, so nothing was stopped. Shift+R in its window pauses library updates."));
     case syncserver::Stop::Failed:
-        break;
+        return runtimeError(QStringLiteral("could not stop chitra-sync: it is still running"));
     }
-    return runtimeError(QStringLiteral("could not stop chitra-sync: it is still running"));
+    out(QStringLiteral("Stopped. The next start of Chitra goes on from there."));
+    return 0;
 }
 
 } // namespace
@@ -166,8 +211,8 @@ int runStatus(const QStringList &args) {
         return usageError(command, parser.errorText());
     if (parser.isSet(QStringLiteral("help"))) {
         out(isStatus ? QStringLiteral("Usage: chitra status [--json]\n\n"
-                                      "Shows whether a sync or uploads go on, also after the window has closed, and what waits\n"
-                                      "for you. Starts nothing.")
+                                      "Shows whether a sync, uploads or getting search ready go on after the window has closed,\n"
+                                      "and what waits for you. Starts nothing.")
                      : QStringLiteral("Usage: chitra stop\n\n"
                                       "Ends what goes on after the Chitra window has closed. The next start of Chitra goes on\n"
                                       "from there. Changes nothing while the window is open."));

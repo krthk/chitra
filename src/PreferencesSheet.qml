@@ -60,7 +60,7 @@ Item {
             "icloud.work_after_close": {
                 section: "library",
                 title: qsTr("Keep working after closing"),
-                help: qsTr("Finish a running sync and uploads after the window closes.")
+                help: qsTr("Finish a running sync, uploads and getting search ready after the window closes.")
             },
             "grid.default_view": {
                 section: "viewing",

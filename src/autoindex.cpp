@@ -68,6 +68,8 @@ AutoIndex::AutoIndex(Host host, QObject *parent) : QObject(parent), m_host(std::
     m_pool.setMaxThreadCount(1);
     m_pool.setExpiryTimeout(1000);
     m_pool.setThreadPriority(QThread::LowestPriority);
+    if (m_host.takeOver)
+        m_pool.start(m_host.takeOver); // whatever the setting is by now
 }
 
 AutoIndex::~AutoIndex() {
@@ -240,6 +242,16 @@ void AutoIndex::cancel() {
         waitFor(QStringLiteral("checking"));
 }
 
+bool AutoIndex::leavesWork(const QString &mode) {
+    m_mode = mode; // also when this quits before it began
+    if (mode == QLatin1String("manual") || m_state == QLatin1String("stopped") || m_state == QLatin1String("failed") || !m_host.mayRun())
+        return false;
+    m_look = look(m_host.paths, m_host.powerSupplies);
+    // Never before the user was told what the first run downloads: the notice is the window's.
+    return m_look.photos && !m_look.battery && (m_introduced || m_look.introduced)
+        && !(m_look.settled && m_look.settledLevel >= reach());
+}
+
 void AutoIndex::resume() {
     if (m_mode == QLatin1String("manual") || isWorking())
         return;
@@ -269,6 +281,8 @@ void AutoIndex::dismissIntroduction() {
 
 void AutoIndex::begin() {
     m_pool.start([this, generation = ++m_generation, paths = m_host.paths, supplies = m_host.powerSupplies] {
+        if (m_host.takeOver)
+            m_host.takeOver(); // one that was only starting before
         const Look seen = look(paths, supplies);
         QMetaObject::invokeMethod(this, [this, generation, seen] {
             if (m_busy && generation == m_generation)
