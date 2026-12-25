@@ -128,7 +128,8 @@ constexpr Param kWithGps{"with_gps", Type::Boolean,
 constexpr Param kSearch[] = {
     {"text", Type::String,
      "Describe what the photo shows, in English, for example \"a dog on a beach\". Results are "
-     "then ranked by how well they match, best first, each with a score. Needs the local image "
+     "then ranked by how well they match, best first, each with a score. Several rare words that are "
+     "written in a photo raise its score too; for one word use ocr. Needs the local image "
      "index, which the user builds with `chitra index`. Not together with like."},
     {"like", Type::String, "An id from search: rank photos by how much they look like that one."},
     {"ocr", Type::String,

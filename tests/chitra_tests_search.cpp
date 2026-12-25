@@ -539,6 +539,16 @@ private slots:
         QCOMPARE(model->totalAssets(), 0);
         QCOMPARE(search->problem(), QString());
 
+        // Rare words in a photo's text bring it over the floor, and count only without quotes around them (#594).
+        QVERIFY(execSql(QDir(opts.dataDir).filePath("index.db"),
+                        "UPDATE ocr_text SET text = 'zephyrine quillon' WHERE rowid = 2;"
+                        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12000) "
+                        "INSERT INTO embeddings SELECT 'icloud', 'gone' || i, 0, x'0000003c00000000' FROM n;"));
+        QVERIFY(run("zephyrine quillon"));
+        QCOMPARE(shown(), QStringList{found[1]});
+        QVERIFY(run("zephyrine"));
+        QCOMPARE(shown(), QStringList());
+
         // More matches than are shown: still capped. As many ranked photos but fewer matches: not.
         QStringList many;
         for (int i = 0; i < 250; ++i)
@@ -2213,6 +2223,109 @@ private slots:
         QVERIFY(ranked.best[0].score == 0.195312);
         QVERIFY(index.rank(wanted, photos, 0.195313, 1, &none));
         QCOMPARE(none.total, 0);
+    }
+
+    // #594: several rare words of a description that are in a photo's text add to its score, by the rule in
+    // docs/architecture.md; anything less leaves every score and the order as they were.
+    void descriptionCountsRareWordsInText() {
+        constexpr int kPhotos = 12000; // a word in 29 of them weighs 6.03, one in 30 weighs 5.99
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.find({"lookalike", "receipt", "other"}, {0.08, 0.05, 0.04});
+        QVERIFY(execSql(dir.filePath("index.db"),
+                        "BEGIN; DELETE FROM ocr_text;"
+                        "INSERT INTO ocr_text (rowid, text) VALUES (1, 'nothing of note'),"
+                        " (2, 'Zephyrine QUILLÓN' || char(10) || 'kir 7 x harbour market'), (3, 'zebra');"
+                        "WITH RECURSIVE n(i) AS (SELECT 4 UNION ALL SELECT i + 1 FROM n WHERE i < 12000) "
+                        "INSERT INTO embeddings SELECT 'icloud', 'p' || i, 0, x'0000003c00000000' FROM n;"
+                        "INSERT INTO ocr SELECT rowid, 'icloud', asset_id FROM embeddings WHERE rowid BETWEEN 4 AND 32;"
+                        "INSERT INTO ocr_text (rowid, text) SELECT id, CASE WHEN id < 32 THEN 'harbour market' ELSE 'market' END FROM ocr WHERE id > 3;"
+                        "COMMIT;"));
+        const qfloat16 one[4] = {qfloat16(1.f), qfloat16(0.f), qfloat16(0.f), qfloat16(0.f)};
+        const QByteArray vector(reinterpret_cast<const char *>(one), sizeof(one));
+        const double unique = std::log(double(kPhotos)), harbour = std::log(kPhotos / 29.);
+        struct Case {
+            const char *description;
+            double evidence; // of the receipt; 0: not enough
+        };
+        const Case cases[] = {
+            {"zephyrine quillon", 2 * unique},
+            {"The quillo\u0301n, of ZEPHYRINE's", 2 * unique}, // folded as the text is, and split at anything else
+            {"zephyr-quil", 2 * unique}, // the beginning of a longer word
+            {"\"zephyr\" OR quillon* NOT (", 2 * unique}, // no query language
+            {"zephyrine quillon kir 7", 4 * unique},
+            {"zephyrine harbour", unique + harbour},
+            {"zephyrine market", 0}, // a common word
+            {"zephyrine", 0}, // one rare word
+            {"zephyrine Zephyrine ZÉPHYRINE", 0}, // which counts once
+            {"zephyrine qui", 0}, // a short word is a whole one
+            {"zephyrine x", 0}, // a letter
+            {"zephyrine zebra", 0}, // in two photos
+            {"unseen words nowhere", 0},
+            {"harbour market", 0},
+            {"?! …", 0},
+        };
+        for (const bool few : {false, true}) { // looked up one by one, and found while reading the whole index
+            chitra::PhotoKeys photos;
+            for (const char *id : {"other", "receipt", "lookalike"})
+                photos.add("icloud", id);
+            for (int i = 4; i <= (few ? 100 : kPhotos); ++i)
+                photos.add("icloud", "p" + std::to_string(i));
+            const auto rank = [&](const QString &description, std::optional<double> least = {}) {
+                chitra::IndexReader index(dir.path());
+                chitra::IndexReader::Ranked ranked;
+                if (!index.open(false) || !index.rank(vector, photos, least, kPhotos, &ranked, description))
+                    qFatal("%s", qPrintable(index.failure().message));
+                QVector<std::pair<QByteArray, double>> found;
+                for (const auto &photo : std::as_const(ranked.best))
+                    found.append({QByteArray(photos.id(photo.at).data(), qsizetype(photos.id(photo.at).size())), photo.score});
+                return found;
+            };
+            const auto before = rank({});
+            QCOMPARE(before.size(), photos.size());
+            QCOMPARE(before[1].first, QByteArray("receipt"));
+            for (const Case &one : cases) {
+                const auto found = rank(QString::fromUtf8(one.description));
+                if (one.evidence == 0) {
+                    QVERIFY2(found == before, one.description);
+                    continue;
+                }
+                const double score = before[1].second + 0.01 * (one.evidence - 14) + 0.0001;
+                const qsizetype at = score > before[0].second ? 0 : 1;
+                QVERIFY2(found[at].first == "receipt", one.description);
+                QVERIFY2(std::abs(found[at].second - score) < 2e-6, qPrintable(QString("%1: %2").arg(one.description).arg(found[at].second)));
+                auto others = found, othersBefore = before;
+                others.removeAt(at);
+                othersBefore.removeAt(1);
+                QVERIFY2(others == othersBefore, one.description);
+            }
+            // The least score is about the new one.
+            QCOMPARE(rank("zephyrine quillon", 0.09).size(), 1);
+            QCOMPARE(rank("zephyrine", 0.09).size(), 0);
+            // Photos the filters left out stay out.
+            chitra::PhotoKeys without;
+            without.add("icloud", "other");
+            std::swap(photos, without);
+            QCOMPARE(rank("zephyrine quillon").size(), 1);
+            QCOMPARE(rank("zephyrine quillon")[0], before[2]);
+            std::swap(photos, without);
+        }
+        // With --ocr the words find the same photo; and no text read yet is no error.
+        for (const char *word : {"zephyrine", "quillo\u0301n", "ZÉPHYR", "kir", "7"}) {
+            chitra::IndexReader index(dir.path());
+            QVERIFY(index.open(true));
+            QVector<chitra::IndexReader::TextMatch> texts;
+            QVERIFY(index.findText(QString::fromUtf8(word), &texts));
+            QVERIFY2(texts.size() == 1 && texts[0].id == "receipt", word);
+        }
+        QVERIFY(execSql(dir.filePath("index.db"), "DELETE FROM meta WHERE key = 'ocr'; DROP TABLE ocr; DROP TABLE ocr_text;"));
+        chitra::IndexReader unread(dir.path());
+        QVERIFY(unread.open(false));
+        chitra::PhotoKeys photos;
+        photos.add("icloud", "receipt");
+        chitra::IndexReader::Ranked ranked;
+        QVERIFY(unread.rank(vector, photos, {}, 1, &ranked, "zephyrine quillon"));
+        QVERIFY(std::abs(ranked.best[0].score - 0.05) < 1e-4);
     }
 
     // #559: the photos looked up one by one (few), and those found while reading the whole index (many),

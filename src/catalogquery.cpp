@@ -763,7 +763,7 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
     const qsizetype end = qsizetype(page.offset) + page.limit;
     if (ranked) {
         IndexReader::Ranked best;
-        if (!index.rank(wanted.vector, keys, wanted.minScore, end, &best))
+        if (!index.rank(wanted.vector, keys, wanted.minScore, end, &best, wanted.description))
             return indexFailed();
         out.total = best.total;
         for (const IndexReader::Ranked::Photo &photo : best.best.mid(page.offset))

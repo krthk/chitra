@@ -580,4 +580,11 @@ until you type or press an arrow key, so `A` then `Enter` adds nothing. Not chos
 dragging photos onto a sidebar album, an Undo window, and a submenu of albums. Renaming,
 deleting and removing photos from albums stay with Q15 (#33).
 
+**Q55. Do unquoted words count in the text of photos (#594)?** ✅ **Decided (2026-12-24):** Yes, when
+the match is strong. Several rare words of a description that are in the text read in a photo add
+to its score, with a conservative threshold, so other searches stay as they were. The app's score for a photo may
+exceed the description model's own, and the window keeps the same floor. Quotes stay the way to
+ask for one word. Not chosen: photos with all the words first, and merging the two rankings; both made searches
+that aren't about text worse.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

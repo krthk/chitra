@@ -1004,6 +1004,12 @@ class IndexTest(WorkerTest):
         self.assertIn(f'kFormatVersion = "{chitra_index.FORMAT_VERSION}";', reader)
         self.assertIn(f'kModel = "{model.name} {model.revision} {model.dim}";', reader)
         self.assertIn(f'kFaceModel = "{chitra_index.Faces.name} 128 ', reader)
+        # The words of a description are split and folded as the text of photos is.
+        self.build()
+        [[table]] = self.index("SELECT sql FROM sqlite_schema WHERE name = 'ocr_text'")
+        self.assertIn("tokenize = 'unicode61 remove_diacritics 2'", table)
+        self.assertIn('options[] = {"remove_diacritics", "2"};', reader)
+        self.assertIn('"unicode61"', reader)
 
     def test_gpu_runtime_pins_match_the_scripts_own(self):
         block = re.search(r"^# /// script\n(.*?)^# ///$", WORKER.read_text(), re.M | re.S).group(1)
