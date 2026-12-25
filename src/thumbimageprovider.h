@@ -121,10 +121,11 @@ private:
     CancelCallback m_cancelCb;
     QThreadPool m_pool;
 
-    // Byte-bounded decoded image caches; m_memMutex guards both.
+    // Byte-bounded decoded image caches; m_memMutex guards all three.
     mutable QMutex m_memMutex;
     QCache<QString, QImage> m_memCache;     // grid thumbnails
     QCache<QString, QImage> m_displayCache; // viewer images
+    QCache<QString, QString> m_thumbPaths;  // checksum -> disk path (bounded; avoids SQL re-lookups on resize/zoom)
     int m_displayReleases = 0;              // times m_displayCache was emptied: what was asked for before isn't kept
 
     mutable QMutex m_waitMutex;

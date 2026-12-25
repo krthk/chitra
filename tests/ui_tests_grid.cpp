@@ -5,6 +5,7 @@
 #include "ui_test_support.h"
 #include "thumbnailcap.h"
 
+#include <QUrlQuery>
 #include <cmath>
 
 // F0.8c fixture: 4 iCloud photos from Nov 2026 (green cached thumbnails) and 4 from
@@ -3000,8 +3001,8 @@ private slots:
         const QString blue = ui.dir.filePath("blue.png");
         const QString release = ui.dir.filePath("release");
         const QString mock = ui.dir.filePath("zoom-settle-exact-sync");
-        QVERIFY(saveSolidPng(green, QColor("#208050")));
-        QVERIFY(saveSolidPng(blue, QColor("#2050d0")));
+        QVERIFY(saveSolidPng(green, QColor("#208050"), 640, 480));
+        QVERIFY(saveSolidPng(blue, QColor("#2050d0"), 640, 480));
         const QByteArray script = QByteArray(
             "#!/usr/bin/env python3\nimport json, os, shutil, sys, time\nfrom pathlib import Path\n"
             "args=sys.argv[1:]\ncache=Path(args[args.index('--cache-dir')+1])\n"
@@ -3070,6 +3071,13 @@ private slots:
             return t ? named(t, "tileThumbnail") : nullptr;
         };
 
+        const auto verifyDecodeSize = [&](int expectedPx) {
+            QQuickItem *sharp = currentSharp();
+            QVERIFY(sharp != nullptr);
+            const QUrl url = sharp->property("source").toUrl();
+            QCOMPARE(QUrlQuery(url).queryItemValue(QStringLiteral("px")).toInt(), expectedPx);
+        };
+
         // 1. At rest (startup): exact physical on-screen pixel size, not the larger quantized bucket.
         const int restExact = expectedExact();
         const int restBucket = gridArea->property("bucketDecodePixels").toInt();
@@ -3077,8 +3085,9 @@ private slots:
                  qPrintable(QString("expected non-bucket tile size at rest: exact=%1 bucket=%2").arg(restExact).arg(restBucket)));
         QCOMPARE(gridArea->property("targetDecodePixels").toInt(), restExact);
         QCOMPARE(gridArea->property("settledDecodePixels").toInt(), restExact);
-        QVERIFY(currentSharp() != nullptr);
-        QCOMPARE(currentSharp()->property("sourceSize").toSize(), QSize(restExact, restExact));
+        verifyDecodeSize(restExact);
+        // Decoded image covers the exact square tile (min side equals requested px for 640x480).
+        QTRY_COMPARE(qMin(qRound(currentSharp()->implicitWidth()), qRound(currentSharp()->implicitHeight())), restExact);
 
         // 2. Active continuous pinch gesture: uses quantized bucket while zoomBusy is true.
         const QPointF center = gridArea->mapToScene(QPointF(gridArea->width() * 0.45, gridArea->height() * 0.45));
@@ -3101,29 +3110,34 @@ private slots:
                                 .arg(gestureExact).arg(gestureBucket)));
         QCOMPARE(gridArea->property("targetDecodePixels").toInt(), gestureExact);
         QCOMPARE(gridArea->property("settledDecodePixels").toInt(), gestureBucket);
-        QCOMPARE(currentSharp()->property("sourceSize").toSize(), QSize(gestureBucket, gestureBucket));
+        verifyDecodeSize(gestureBucket);
         // Let the quantized decode finish from the local green file before holding the settle refine.
         QTRY_COMPARE(currentSharp()->property("status").toInt(), 1); // Image.Ready
+        QCOMPARE(qMin(qRound(currentSharp()->implicitWidth()), qRound(currentSharp()->implicitHeight())), gestureBucket);
 
         // 3. End pinch: once settled, decode switches from quantized bucket to exact size with no blank flash.
         QVERIFY(QFile::remove(cachedThumbPath));
         sendGesture(Qt::EndNativeGesture, 0);
         QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
         QTRY_COMPARE(gridArea->property("settledDecodePixels").toInt(), gestureExact);
-        QCOMPARE(currentSharp()->property("sourceSize").toSize(), QSize(gestureExact, gestureExact));
+        verifyDecodeSize(gestureExact);
         QTRY_COMPARE(currentSharp()->property("status").toInt(), 2); // Image.Loading (held by mock sidecar)
-        QVERIFY(qFuzzyCompare(currentSharp()->opacity(), 1.0));
-        for (int f = 0; f < 3; ++f) {
-            ui.window->update();
-            const QImage frame = grabScene(ui.window);
-            QVERIFY(!frame.isNull());
-            QPointer<QQuickItem> curTile = ui.visibleTile("icloud|exact-0");
-            QVERIFY(curTile);
-            const QPointF tileCenter = curTile->mapToScene(QPointF(curTile->width() / 2, curTile->height() / 2));
-            const QPoint px = (tileCenter * frame.devicePixelRatio()).toPoint();
-            QVERIFY(frame.rect().contains(px));
-            const QColor c = frame.pixelColor(px);
-            QVERIFY2(isGreenPixel(c), qPrintable(QString("Blank flash on settle frame %1: %2").arg(f).arg(c.name())));
+        // Image.retainWhileLoading is Qt 6.8+; older Qt drops opacity until replacement arrives.
+        if (QLibraryInfo::version() >= QVersionNumber(6, 8)) {
+            QVERIFY(currentSharp()->property("hasRetainWhileLoading").toBool());
+            QVERIFY(qFuzzyCompare(currentSharp()->opacity(), 1.0));
+            for (int f = 0; f < 3; ++f) {
+                ui.window->update();
+                const QImage frame = grabScene(ui.window);
+                QVERIFY(!frame.isNull());
+                QPointer<QQuickItem> curTile = ui.visibleTile("icloud|exact-0");
+                QVERIFY(curTile);
+                const QPointF tileCenter = curTile->mapToScene(QPointF(curTile->width() / 2, curTile->height() / 2));
+                const QPoint px = (tileCenter * frame.devicePixelRatio()).toPoint();
+                QVERIFY(frame.rect().contains(px));
+                const QColor c = frame.pixelColor(px);
+                QVERIFY2(isGreenPixel(c), qPrintable(QString("Blank flash on settle frame %1: %2").arg(f).arg(c.name())));
+            }
         }
         QVERIFY(writeFile(release, "go"));
         ui.verifyTileRenderedColor("icloud|exact-0", isBluePixel, "exact settled decode finishes cleanly");
@@ -3146,8 +3160,7 @@ private slots:
         QVERIFY(gridArea->property("tileSize").toDouble() * dpr > chitra::grid::kMaxDecodePixels);
         QCOMPARE(gridArea->property("targetDecodePixels").toInt(), chitra::grid::kMaxDecodePixels);
         QTRY_COMPARE(gridArea->property("settledDecodePixels").toInt(), chitra::grid::kMaxDecodePixels);
-        QCOMPARE(currentSharp()->property("sourceSize").toSize(),
-                 QSize(chitra::grid::kMaxDecodePixels, chitra::grid::kMaxDecodePixels));
+        verifyDecodeSize(chitra::grid::kMaxDecodePixels);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

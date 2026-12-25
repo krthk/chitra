@@ -344,7 +344,8 @@ ThumbImageProvider::ThumbImageProvider(CatalogDb *db, CacheManager *cache,
       m_fetchCb(std::move(fetchCb)),
       m_cancelCb(std::move(cancelCb)),
       m_memCache(kDefaultThumbBudgetBytes),
-      m_displayCache(kDisplayBudgetBytes) {
+      m_displayCache(kDisplayBudgetBytes),
+      m_thumbPaths(512) {
     m_pool.setMaxThreadCount(qBound(2, QThread::idealThreadCount() / 2, 6));
 }
 
@@ -388,6 +389,7 @@ void ThumbImageProvider::clearMemoryCache() {
     QMutexLocker lock(&m_memMutex);
     m_memCache.clear();
     m_displayCache.clear();
+    m_thumbPaths.clear();
     ++m_displayReleases;
 }
 
@@ -576,7 +578,13 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
 
     const CacheTier tier = tierStr == QLatin1String("preview") ? CacheTier::Preview
         : tierStr == QLatin1String("display") ? CacheTier::Display : CacheTier::Thumb;
-    const QSize targetSize = targetSizeFor(tier, requestedSize);
+    QSize effectiveRequested = requestedSize;
+    if ((!effectiveRequested.isValid() || effectiveRequested.isEmpty()) && !parsed.queryPart.isEmpty()) {
+        const int px = QUrlQuery(parsed.queryPart).queryItemValue(QStringLiteral("px")).toInt();
+        if (px > 0)
+            effectiveRequested = QSize(px, px);
+    }
+    const QSize targetSize = targetSizeFor(tier, effectiveRequested);
     if (tier == CacheTier::Display) {
         QMutexLocker lock(&m_prefetchMutex);
         m_viewerRequestSize = requestedSize;
@@ -610,7 +618,25 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     if (tier == CacheTier::Thumb && m_cache) {
         const QString checksum = QUrlQuery(parsed.queryPart).queryItemValue(QStringLiteral("r"), QUrl::FullyDecoded);
         if (checksum.size() > 1) { // "0": it has none
-            if (const QString path = m_cache->lookupPath(checksum, CacheTier::Thumb, false, reader()); !path.isEmpty()) {
+            QString path;
+            {
+                QMutexLocker lock(&m_memMutex);
+                if (const QString *cached = m_thumbPaths.object(checksum))
+                    path = *cached;
+            }
+            if (!path.isEmpty() && !QFileInfo::exists(path)) {
+                QMutexLocker lock(&m_memMutex);
+                m_thumbPaths.remove(checksum);
+                path.clear();
+            }
+            if (path.isEmpty()) {
+                path = m_cache->lookupPath(checksum, CacheTier::Thumb, false, reader());
+                if (!path.isEmpty()) {
+                    QMutexLocker lock(&m_memMutex);
+                    m_thumbPaths.insert(checksum, new QString(path), 1);
+                }
+            }
+            if (!path.isEmpty()) {
                 m_pool.start(new DecodeRunnable(state, path, memKey, &m_memMutex, memCache, false, m_cache, reader(), checksum));
                 return response;
             }
