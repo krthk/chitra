@@ -364,7 +364,7 @@ void IndexJob::finished() {
     if (ok) {
         if (m_downloadSkipped || m_outcome == QLatin1String("offline")) // the first as the sheet said: no failure
             emit ended(tr("Chitra looked at the photos on this computer, but iCloud is offline or signed out."), !m_downloadSkipped);
-        else if (m_outcome == QLatin1String("timed_out") || m_outcome == QLatin1String("app_not_running"))
+        else if (m_outcome == QLatin1String("timed_out"))
             emit ended(tr("Chitra looked at the photos on this computer, but couldn’t download more."), true);
         else if (m_failed > 0)
             emit ended(tr("Done, but %Ln photos couldn’t be downloaded. You can try again later.", nullptr, m_failed), false);

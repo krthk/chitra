@@ -1639,8 +1639,13 @@ class SyncDatabase:
                             (zone_name,))
         return lost
 
-    def record_cache_entry(self, cache_key: str, tier: str, rel_path: str, size_bytes: int) -> None:
-        now_ms = int(time.time() * 1000)
+    def record_cache_entry(self, cache_key: str, tier: str, rel_path: str, size_bytes: int, *,
+                           make_way: bool = False) -> None:
+        """Record a cached file as used now. ``make_way``: as used long ago, before anything the
+        user opened, unless it is recorded already: then its last use stays."""
+        used_ms = int(time.time() * 1000)
+        if make_way:
+            used_ms //= 1000
         with self._write() as cur:
             cur.execute(
                 """
@@ -1649,9 +1654,9 @@ class SyncDatabase:
                 ON CONFLICT(cache_key, tier) DO UPDATE SET
                     rel_path = excluded.rel_path,
                     size_bytes = excluded.size_bytes,
-                    last_access_epoch_ms = excluded.last_access_epoch_ms
+                    last_access_epoch_ms = max(excluded.last_access_epoch_ms, last_access_epoch_ms)
                 """,
-                (cache_key, tier, rel_path, size_bytes, now_ms),
+                (cache_key, tier, rel_path, size_bytes, used_ms),
             )
 
     # --- Upload queue (F3.7) -------------------------------------------------------------

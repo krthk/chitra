@@ -110,7 +110,7 @@ static void printUsage() {
         "\n"
         "Index what photos show and the text in them, for `search --text`, `--like` and `--ocr`:\n"
         "  chitra index               Add new photos to the index (the first run downloads models, 794 MB)\n"
-        "  chitra index --fetch       Then have the running app download larger images, to read their text\n"
+        "  chitra index --fetch       Then download larger images, to read their text\n"
         "  chitra index --fetch-thumbnails\n"
         "                             Then have it download thumbnails where only a preview is here, to find faces\n"
         "  chitra index status        Show how much is indexed\n"

@@ -1417,6 +1417,7 @@ struct McpClient {
         env.insert("XDG_CACHE_HOME", home + "/cache");
         env.insert("XDG_CONFIG_HOME", home + "/config");
         env.insert("XDG_RUNTIME_DIR", home + "/run");
+        env.insert("CHITRA_OFFLINE", "1"); // no chitra-sync: single_instance_tests.cpp has one for `get`
         for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM", "DBUS_SESSION_BUS_ADDRESS"})
             env.remove(QLatin1String(name));
         server.setProcessEnvironment(env);

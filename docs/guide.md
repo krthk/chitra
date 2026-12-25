@@ -387,8 +387,8 @@ this computer**. The app does [the same by itself](#getting-search-ready) while 
 | Command | What it does |
 |---|---|
 | `chitra index` | Indexes the photos that aren't yet, newest first, drops hidden and deleted ones, then [reads text](#search-by-the-text-in-photos) and [finds faces](#search-by-who-is-in-photos). Run it again after new photos arrive. `--limit <n>` stops each of the three after that many, `--cpu` leaves the GPU alone |
-| `chitra index --fetch` | The same, then has the running Chitra app download [screen-size images of photos with text](#search-by-the-text-in-photos), a few MB each, at most 500 in one run (`--fetch-limit <n>`, up to 5,000) |
-| `chitra index --fetch-thumbnails` | The same, then has the app download [thumbnails to find faces in](#search-by-who-is-in-photos), about 100 kB each (10,000 are about 1 GB), at most 5,000 in one run (`--fetch-limit <n>`, up to 100,000) |
+| `chitra index --fetch` | The same, then downloads [screen-size images of photos with text](#search-by-the-text-in-photos), a few MB each, at most 500 in one run (`--fetch-limit <n>`, up to 5,000) |
+| `chitra index --fetch-thumbnails` | The same, then downloads [thumbnails to find faces in](#search-by-who-is-in-photos), about 100 kB each (10,000 are about 1 GB), at most 5,000 in one run (`--fetch-limit <n>`, up to 100,000) |
 | `chitra index status` | Shows how many are indexed and left, how many will be indexed again now that their thumbnail is here, how many had their text read, how many faces were found, how many wait for a larger image and which command gets it, and whether it would use the GPU or the CPU |
 
 Chitra keeps a small preview of every photo on this computer, but a thumbnail only of those you
@@ -635,8 +635,8 @@ nothing unless you confirm. It can't edit, delete, hide or upload anything.
   and opens that one file only. Chitra can't make it end sooner.
 - Hidden and deleted photos are never listed, exported or sent.
 - The server uploads nothing and listens on no network port. `export` and `get` can download
-  files from iCloud, through the running app or, while it is closed, through Chitra's sync
-  program, which then only downloads and ends with the request. `show` and `propose_album`
+  files from iCloud through Chitra's sync program, whether or not the app is open. While it is
+  closed, that program only downloads and ends with the request. `show` and `propose_album`
   start or raise the app, which syncs as it always does.
 
 `--setup` runs `claude mcp add` (for every project) or `codex mcp add`, and replaces an

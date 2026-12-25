@@ -114,11 +114,6 @@ public:
 
     static Look look(const IndexQuestion::Paths &paths, const QString &powerSupplies);
     static bool onBattery(const QString &powerSupplies);
-    // An image downloaded for the index is the first to go when the cache is full: before all the
-    // user opened. If it was last used while it was downloaded, from `fromMs` to `toMs`, it counts as
-    // used long ago; else the user opened it.
-    static void yieldImage(const QString &dbPath, const QString &sourceId, const QString &assetId, qint64 fromMs, qint64 toMs);
-
 signals:
     void changed();
     void logged(const QString &line);

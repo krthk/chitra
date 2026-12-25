@@ -62,7 +62,7 @@ class CliIndexTest(unittest.TestCase):
         self.library.sql("INSERT INTO album_assets (source_id, album_id, asset_id) VALUES "
                          "('icloud', 'trip', 'weak'), ('icloud', 'trip', 'video'), ('icloud', 'trip', 'hidden')")
         self.env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM")}
-        self.env |= {"HOME": str(self.root), "XDG_DATA_HOME": str(self.root / "data"),
+        self.env |= {"CHITRA_OFFLINE": "1", "HOME": str(self.root), "XDG_DATA_HOME": str(self.root / "data"),
                      "XDG_CACHE_HOME": str(self.root / "cache"), "XDG_CONFIG_HOME": str(self.root / "config"),
                      "CHITRA_INDEX_WORKER": command(sys.executable, Path(__file__).with_name("index_worker.py")),
                      "CHITRA_INDEX_MODEL": "fake 1 4", "CHITRA_INDEX_FACE_MODEL": "fake-faces 4 0.9"}
@@ -716,9 +716,9 @@ class CliIndexTest(unittest.TestCase):
         self.assertNotIn("--fetch", self.run_cli("index").stdout)
         self.library.add("shot", b"1 0 0 0\nhello", media_kinds=1 << 7)
         self.assertIn("1 could be read better from a larger image: `chitra index --fetch`", self.run_cli("index").stdout)
-        run = self.run_cli("index", "--fetch")  # no app runs for this library
+        run = self.run_cli("index", "--fetch")
         self.assertEqual((run.returncode, run.stderr), (0, ""))
-        self.assertIn("Chitra isn't running", run.stdout)
+        self.assertIn("Larger images can't be downloaded now: CHITRA_OFFLINE is set", run.stdout)
         self.assertIn("1 with text still have only a thumbnail or preview", run.stdout)
 
     def test_fetch_options_are_checked(self):

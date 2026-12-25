@@ -3001,7 +3001,7 @@ private slots:
     // A dropped connection says nothing about the photos: the next sync goes on.
     void autoIndexGoesOnAfterADroppedConnection_data() {
         QTest::addColumn<QByteArray>("outcome");
-        for (const char *outcome : {"offline", "timed_out", "app_not_running"})
+        for (const char *outcome : {"offline", "timed_out"})
             QTest::newRow(outcome) << QByteArray(outcome);
     }
     void autoIndexGoesOnAfterADroppedConnection() {
@@ -3457,14 +3457,12 @@ private slots:
         QVERIFY(writeConfig(lib.opts, "[cache]\nprepare_previews = false\n"));
         lib.worker->statuses({lib.status(0, 0, 1), lib.status(0, 0)});
         lib.start();
-        chitra::SingleInstance instance; // not on the bus
-        lib.backend->serve(&instance);
         QTRY_COMPARE_WITH_TIMEOUT(lib.backend->authState(), QString("authenticated"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(lib.backend->totalCount(), 6, kWorkerMs);
         QVERIFY(lib.sync());
         QCOMPARE(lib.backend->autoIndex()->waitingFor(), QString("photos"));
         QCOMPARE(lib.asked(), QStringList());
-        emit instance.downloadRequested("icloud", "s-0000-000", "thumb", ":1.9", [](const QString &) {});
+        lib.backend->prioritizeViewport(0, lib.backend->rowModel()->rowCount() - 1);
         QTRY_VERIFY_WITH_TIMEOUT(lib.asked().contains("index --json"), kWorkerMs);
     }
 
@@ -3570,107 +3568,28 @@ private slots:
         QCOMPARE(chitra::AutoIndex::onBattery(dir.filePath("none")), false);
     }
 
-    // An image downloaded for the index leaves a full cache before anything the user opened; one they
-    // opened since stays theirs. `chitra export` keeps what it downloads like any other.
+    // An image that chitra-sync recorded for the index as used long ago (`make_way`, see
+    // test_shared_server.py) leaves a full cache first; one the user opened since stays theirs.
     void imagesForTheIndexMakeWay() {
         QTemporaryDir dir;
-        auto opts = backendOptions(dir);
+        const auto opts = backendOptions(dir);
         const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
         QVERIFY(QDir().mkpath(opts.dataDir) && QDir().mkpath(opts.cacheDir + "/display"));
-        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 9, 1);
-        QVERIFY(seedICloudCatalog(dbPath, rows));
-        const auto file = [&](int i) { return opts.cacheDir + "/display/" + rows[i].id + ".jpg"; };
-        opts.syncExecutable = dir.filePath("fake-sync");
-        opts.autoStartICloud = true;
-        QVERIFY(write(opts.syncExecutable, "#!/usr/bin/env python3\n"
-            "import json, os, sqlite3, sys, time\n"
-            "def emit(o): print(json.dumps(o), flush=True)\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    cmd = msg.get('cmd')\n"
-            "    if cmd == 'hello': emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
-            "    elif cmd == 'auth_resume': emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})\n"
-            "    elif cmd == 'fetch_assets' and msg['tier'] == 'display':\n"
-            "        for asset in msg['asset_ids']:\n"
-            "            while os.path.exists(sys.argv[0] + '-waits'): time.sleep(0.01)\n"
-            "            rel = 'display/' + asset + '.jpg'\n"
-            "            path = '" + opts.cacheDir.toUtf8() + "/' + rel\n"
-            "            new = not os.path.exists(path)\n" // what is here isn't fetched again
-            "            open(path, 'w').write('x' * 100)\n"
-            "            db = sqlite3.connect('" + dbPath.toUtf8() + "', timeout=30)\n"
-            "            with db:\n"
-            "                if new: db.execute('INSERT OR REPLACE INTO cache_entries VALUES (?, ?, ?, 100, 0)',\n"
-            "                                   ('icloud|' + asset, 'display', rel))\n"
-            "                db.execute('UPDATE cache_entries SET last_access_epoch_ms = ? WHERE cache_key = ?',\n"
-            "                           (int(time.time() * 1000), 'icloud|' + asset))\n"
-            "            db.close()\n"
-            "            emit({'event': 'asset_ready', 'asset_id': asset, 'tier': 'display', 'cache_key': 'icloud|' + asset, 'rel_path': rel})\n"
-            "    elif cmd == 'shutdown': break\n"));
-        QVERIFY(QFile::setPermissions(opts.syncExecutable, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
-        chitra::Backend backend(opts, nullptr);
-        chitra::SingleInstance instance; // not on the bus
-        backend.serve(&instance);
-        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QString("authenticated"), kWorkerMs);
-        const auto download = [&](int i, const QString &tier) {
-            QStringList answers;
-            emit instance.downloadRequested("icloud", rows[i].id, tier, ":1.9", [&](const QString &error) { answers << error; });
-            return QTest::qWaitFor([&] { return !answers.isEmpty(); }, kWorkerMs) && answers == QStringList{QString()};
-        };
-        QVERIFY(download(0, "display"));
-        QVERIFY(download(1, "index"));
-        QVERIFY(download(2, "index"));
-        QVERIFY(download(3, "display"));
-        const auto times = [&] {
-            QVector<qint64> out;
-            for (int i = 0; i < 4; ++i)
-                out << scalarInt(dbPath, "SELECT last_access_epoch_ms FROM cache_entries WHERE cache_key = 'icloud|" + rows[i].id.toUtf8() + "';");
-            return out;
-        };
-        QTRY_VERIFY(times()[1] < 100'000'000'000 && times()[2] < 100'000'000'000);
-        QVERIFY(times()[0] > 100'000'000'000 && times()[3] > 100'000'000'000);
-        QVERIFY(!backend.cacheManager()->lookupPath("icloud|" + rows[2].id, chitra::CacheTier::Display).isEmpty()); // the user opens it
-        backend.cacheManager()->setOriginalsBudgetBytes(300);
-        QCOMPARE(backend.cacheManager()->enforceOriginalsBudget(), 1);
-        QVERIFY(!QFile::exists(file(1)));
-        for (int i : {0, 2, 3})
-            QVERIFY(QFile::exists(file(i)));
-
-        // Stopped while two are on their way, and the user opens the second: only the first makes way.
-        const auto lastUsed = [&](int i) {
-            return scalarInt(dbPath, "SELECT last_access_epoch_ms FROM cache_entries WHERE cache_key = 'icloud|" + rows[i].id.toUtf8() + "';");
-        };
-        QVERIFY(write(opts.syncExecutable + "-waits", ""));
-        for (int i : {4, 5})
-            emit instance.downloadRequested("icloud", rows[i].id, "index", ":1.9", [](const QString &) {});
-        emit instance.callerGone(":1.9");
-        backend.openViewerForKeys({"icloud|" + rows[5].id});
-        QVERIFY(backend.viewerOpen());
-        backend.closeViewer();
-        QVERIFY(QFile::remove(opts.syncExecutable + "-waits"));
-        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(file(4)) && QFile::exists(file(5)), kWorkerMs);
-        QTRY_VERIFY_WITH_TIMEOUT(lastUsed(4) > 0 && lastUsed(4) < 100'000'000'000, kWorkerMs);
-        QVERIFY(download(0, "display")); // everything before it has arrived
-        QVERIFY(lastUsed(5) > 100'000'000'000);
-
-        // The other way round: the user's request is on its way, or done, when the index asks for the same.
-        QVERIFY(download(7, "display"));
-        QVERIFY(write(opts.syncExecutable + "-waits", ""));
-        backend.openViewerForKeys({"icloud|" + rows[6].id});
-        QVERIFY(backend.viewerOpen());
-        backend.closeViewer();
-        for (int i : {6, 7, 8})
-            emit instance.downloadRequested("icloud", rows[i].id, "index", ":1.9", [](const QString &) {});
-        QVERIFY(QFile::remove(opts.syncExecutable + "-waits"));
-        QTRY_VERIFY_WITH_TIMEOUT(lastUsed(8) > 0 && lastUsed(8) < 100'000'000'000, kWorkerMs); // the last to arrive
-        QVERIFY(lastUsed(6) > 100'000'000'000);
-        QVERIFY(lastUsed(7) > 100'000'000'000);
-
-        // Opened between its arrival and this.
-        QVERIFY(execSql(dbPath, "UPDATE cache_entries SET last_access_epoch_ms = 1790000000500 WHERE cache_key = 'icloud|" + rows[5].id.toUtf8() + "';"));
-        chitra::AutoIndex::yieldImage(dbPath, "icloud", rows[5].id, 1'790'000'000'000, 1'790'000'000'499);
-        QCOMPARE(lastUsed(5), 1'790'000'000'500);
-        chitra::AutoIndex::yieldImage(dbPath, "icloud", rows[5].id, 1'790'000'000'000, 1'790'000'000'500);
-        QCOMPARE(lastUsed(5), 1'790'000'000);
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        const auto file = [&](const QString &name) { return opts.cacheDir + "/display/" + name; };
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        for (const auto &[name, used] : {std::pair{"opened", now - 1000}, {"index", now / 1000}, {"opened-since", now / 1000}, {"exported", now}}) {
+            QVERIFY(write(file(name), QByteArray(100, 'x')));
+            QVERIFY(db.recordCacheEntry(QStringLiteral("icloud|") + name, chitra::CacheTier::Display, QStringLiteral("display/") + name, 100, used));
+        }
+        chitra::CacheManager cache(&db, opts.cacheDir);
+        QVERIFY(!cache.lookupPath("icloud|opened-since", chitra::CacheTier::Display).isEmpty()); // the user opens it
+        cache.setOriginalsBudgetBytes(300);
+        QCOMPARE(cache.enforceOriginalsBudget(), 1);
+        QVERIFY(!QFile::exists(file("index")));
+        for (const char *name : {"opened", "opened-since", "exported"})
+            QVERIFY(QFile::exists(file(name)));
     }
 
     // #467: a removal of the library waits until the run is gone, which could make its files anew.

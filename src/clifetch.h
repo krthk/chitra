@@ -1,11 +1,8 @@
-// Where `chitra export` and the MCP server's `get` have files and links fetched from iCloud: by
-// the running app, or, while none runs, by a chitra-sync of their own that lives for the one
-// request (#500).
+// Where `chitra export`, `chitra index --fetch` and the MCP server's `get` have files and links
+// fetched from iCloud: by the library's chitra-sync, whether or not the app uses it too (#500, #619).
 
 #pragma once
 
-#include <QDBusServiceWatcher>
-#include <QHash>
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
@@ -29,20 +26,20 @@ namespace cli {
 // Make one per request. Nothing starts before the first download or link, and what was started
 // is gone when this is.
 //
-// One sidecar per library: chitra-sync itself waits until no other one serves the library
-// (sync/src/chitra_sync/onlyone.py), so a second command queues behind the first. When the app
-// starts meanwhile, its sidecar waits the same way, and this one makes room: it finishes what
-// is being downloaded, stops, and has the app fetch the rest.
+// It is a guest of the one sidecar the library has (sync/src/chitra_sync/hub.py), which serves the
+// app and other commands meanwhile. What the window waits for goes first.
 class Fetcher : public QObject {
     Q_OBJECT
 public:
-    explicit Fetcher(const chitra::Backend::Options &paths);
+    // makeWay: the image index reads the display images once, so they leave a full cache before
+    // anything the user opened.
+    explicit Fetcher(const chitra::Backend::Options &paths, bool makeWay = false);
     ~Fetcher() override;
 
-    // Ends one download: empty, or why it failed. Called from the event loop, never from download(),
-    // and not once `owner` is gone: call forget() then.
+    // Ends one download: empty, or why it failed. Called from the event loop, never from
+    // download(), and not after forget().
     using Answer = std::function<void(const QString &error)>;
-    void download(const chitra::query::CachedFile &file, chitra::CacheTier tier, QObject *owner, const Answer &answer);
+    void download(const chitra::query::CachedFile &file, chitra::CacheTier tier, const Answer &answer);
 
     // iCloud's own download link to the photo's original: "url", "size" and, when known, "expires"
     // (Unix seconds), or "error" with the reason. The link is a key to the file for whoever has
@@ -53,6 +50,9 @@ public:
     // Nobody waits any more for the downloads that haven't ended.
     void forget();
 
+    // Why nothing can be fetched now, for any photo; empty while something may be.
+    QString problem() const { return m_reason; }
+
     // The file is part of the answer: the cache limit doesn't remove it during this request.
     void keep(const QString &path);
 
@@ -60,31 +60,27 @@ private:
     struct Request {
         chitra::query::CachedFile file;
         std::optional<chitra::CacheTier> tier; // none: a link
-        QObject *owner; // of the call to the app
         std::function<void(const QJsonObject &)> answer; // "error", or the link, or nothing
         int linkId = 0;
     };
-    // Resuming: the sidecar waits its turn or signs in. Leaving: only what is being fetched still is.
-    enum class State { None, Resuming, Ready, Leaving, Failed };
+    // Resuming: the sidecar starts or signs in.
+    enum class State { None, Resuming, Ready, Failed };
 
     void request(const Request &request);
-    void askApp(const Request &request);
     void start();
-    void sendNext();
+    void sendWaiting();
     void authChanged(const QString &state);
     void ended(const std::function<bool(const Request &)> &which, const QJsonObject &answer);
     void fail(const QString &reason);
-    void makeRoom();
-    void leave();
     void keepCacheLimit();
 
     chitra::Backend::Options m_paths;
-    std::unique_ptr<QDBusServiceWatcher> m_app;
+    const bool m_makeWay;
     std::unique_ptr<chitra::CatalogDb> m_db; // read only: chitra-sync records what it downloads
     std::unique_ptr<chitra::CacheManager> m_cache;
     std::unique_ptr<chitra::ICloudSource> m_source;
     State m_state = State::None;
-    QString m_reason; // why nothing can be fetched, once it Failed
+    QString m_reason; // once it Failed
     QList<Request> m_waiting, m_sent;
     QTimer m_cacheLimit;
     QSet<QString> m_kept; // paths under the cache root

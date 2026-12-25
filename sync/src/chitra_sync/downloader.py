@@ -105,12 +105,13 @@ class Downloader:
         error_text: Callable[[Exception], str],
         on_queue_moved: Callable[[], None],
         on_cancel: Callable[[], None],
+        app_here: Callable[[], bool] = lambda: True,
     ) -> None:
         """``emit(event, clients)``: None for whoever gets unsolicited events. ``download(asset_id, candidate_versions, *, target, tier, gen)`` writes the file
         and returns its size, 0 if there was nothing to write. ``report_refused(session, exc)``
         is False when the refused session was already replaced, so the fetch is queued again.
         ``on_queue_moved`` says the head of the thumbnail queue may have changed, ``on_cancel``
-        that fetches were cancelled."""
+        that fetches were cancelled. ``app_here`` only reads whether the app is a client."""
         self._db = db
         self._cache_dir = cache_dir
         self._stop_event = stop_event
@@ -124,6 +125,7 @@ class Downloader:
         self._error_text = error_text
         self._on_queue_moved = on_queue_moved
         self._on_cancel = on_cancel
+        self._app_here = app_here
 
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)  # download workers and uploads wait here
@@ -134,6 +136,7 @@ class Downloader:
         self._fetch_state: dict[tuple[str, str], _Fetch] = {}
         self._dl_active: collections.Counter[str] = collections.Counter()  # asset ids being downloaded
         self._dl_stale = 0
+        self._display_wanted: set[str] = set()  # asset ids anyone asked for without make_way, ever
         self.workers: list[threading.Thread] = []
 
     def start(self) -> None:
@@ -176,8 +179,12 @@ class Downloader:
         priority: int,
         order_ms: dict[str, int] | None = None,
         client: Hashable = None,
+        make_way: bool = False,
     ) -> None:
         """Queue downloads for ``client``; a re-request at a higher priority moves the item up at once.
+
+        ``make_way``: the image index reads these display images once. One that nobody else
+        ever asks for is recorded as used long ago, so a full cache drops it first.
 
         Viewer/export and on-screen requests are served first-come first-served;
         eager and background thumbnails newest capture first.
@@ -189,6 +196,8 @@ class Downloader:
             infos = self._db.lookup_assets_zone_batch(ids)
             order_ms = {aid: int((infos.get(aid) or {}).get("capture_epoch_ms") or 0) for aid in ids}
         with self._cond:
+            if tier == "display" and not make_way:
+                self._display_wanted.update(ids)
             target_heap = self._heap_for_tier(tier)
             for aid in ids:
                 key = (aid, tier)
@@ -324,6 +333,10 @@ class Downloader:
             clients, st.wanted = tuple(st.wanted), {}
             return clients
 
+    def _makes_way(self, key: tuple[str, str]) -> bool:
+        with self._cond:
+            return key[1] == "display" and key in self._fetch_state and key[0] not in self._display_wanted
+
     def _compact_heap_locked(self) -> None:
         if self._dl_stale < QUEUE_COMPACT_MIN_STALE or self._dl_stale < len(self._fetch_state):
             return
@@ -349,12 +362,12 @@ class Downloader:
                 # One existing thumbnail worker remains available for a newly
                 # visible photo even when preparation CDN reads are stalled.
                 return None
-            if (viewer_only and head[0] >= PRIO_EAGER_NEWEST and head_state is not None
+            if (viewer_only and self._app_here() and head[0] >= PRIO_EAGER_NEWEST and head_state is not None
                     and not head_state.active and head_state.gen == head[5]
                     and sum(st.active for (_, tier), st in self._fetch_state.items() if tier in VIEWER_TIERS)
                     >= max(1, VIEWER_DOWNLOAD_WORKERS - 1)):
                 # Read-ahead and `chitra export` never take the last free viewer worker: the
-                # photo the user steps to always finds one.
+                # photo the user steps to always finds one. (Without the app nobody steps.)
                 return None
             _prio, _order, _seq, aid, tier, gen = heapq.heappop(heap)
             st = self._fetch_state.get((aid, tier))
@@ -435,9 +448,22 @@ class Downloader:
         key = (asset_id, tier)
         source_id = "icloud"
 
-        def answer(event: str, **fields: Any) -> None:
-            self._emit({"event": event, "source_id": source_id, "asset_id": asset_id, "tier": tier, **fields},
-                       self._waiting(key, gen, answered=True))
+        def answer(event: str, clients: tuple[Hashable, ...] | None, **fields: Any) -> None:
+            self._emit({"event": event, "source_id": source_id, "asset_id": asset_id, "tier": tier, **fields}, clients)
+
+        def failed(reason: str) -> None:
+            answer("asset_failed", self._waiting(key, gen, answered=True), reason=reason)
+
+        def ready(size: int) -> None:
+            makes_way = self._makes_way(key)
+            self._db.record_cache_entry(cache_key, tier, rel_path, size, make_way=makes_way)
+            clients = self._waiting(key, gen, answered=True)
+            # Whoever asks from here on has it recorded again, but one may have come just before.
+            if makes_way and not self._makes_way(key):
+                self._db.record_cache_entry(cache_key, tier, rel_path, size)
+            if clients and None not in clients:
+                clients += (None,)  # the app shows it, and keeps the cache under its limit
+            answer("asset_ready", clients, cache_key=cache_key, rel_path=rel_path)
 
         session = self._current_session()  # before any request
         try:
@@ -451,8 +477,7 @@ class Downloader:
             rel_path = sharded_rel_path(tier, cache_key, ext)
             abs_path = self._cache_dir / rel_path
             if abs_path.is_file() and abs_path.stat().st_size > 0:
-                self._db.record_cache_entry(cache_key, tier, rel_path, abs_path.stat().st_size)
-                answer("asset_ready", cache_key=cache_key, rel_path=rel_path)
+                ready(abs_path.stat().st_size)
                 return
 
             written_bytes = self._download(
@@ -465,19 +490,18 @@ class Downloader:
             if self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen)):
                 return
             if not written_bytes:
-                answer("asset_failed", reason="Download returned no data")
+                failed("Download returned no data")
                 return
 
-            self._db.record_cache_entry(cache_key, tier, rel_path, written_bytes)
-            answer("asset_ready", cache_key=cache_key, rel_path=rel_path)
+            ready(written_bytes)
         except _VideoInImageTierError as exc:
             self._log(f"Blocked video payload in image tier ({tier} {asset_id}): {exc}")
-            answer("asset_failed", reason=str(exc))
+            failed(str(exc))
         except Exception as exc:
             self._log(f"Download failed ({tier} {asset_id}): {exc}")
             if self._is_refusal(exc) and not self._report_refused(session, exc) and self.requeue_fetch(key, gen):
                 return  # a replaced session's refusal: download it again under the newer one
-            answer("asset_failed", reason=redact_text(self._error_text(exc)))
+            failed(redact_text(self._error_text(exc)))
         finally:
             with self._cond:
                 st = self._fetch_state.get(key)

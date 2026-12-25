@@ -128,7 +128,7 @@ GC_COLLECT_EVERY_PAGES = 20
 SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 17
+PROTOCOL_VERSION = 18
 # All that a guest (`serve --downloads-only`) may do. No sign-in and no code: what needs the user
 # waits for the app. No sync and no write to iCloud either.
 DOWNLOADS_ONLY_COMMANDS = frozenset({"hello", "auth_resume", "fetch_assets", "cancel_fetches", "asset_link", "shutdown"})
@@ -592,6 +592,7 @@ class SyncServer:
             error_text=lambda exc: _sync_error_text(exc, retried=False),
             on_queue_moved=lambda: self._wake_resolver(),
             on_cancel=self._notify_resolver,
+            app_here=lambda: self._app_here,
         )
 
         self._resolve_thread = threading.Thread(
@@ -978,7 +979,8 @@ class SyncServer:
             else:
                 # Background thumbnails, and the viewer's neighbours read ahead (F1.2).
                 prio = PRIO_BACKGROUND
-            self._downloader.queue_fetches(tier=tier, asset_ids=asset_ids, priority=prio, client=client)
+            self._downloader.queue_fetches(tier=tier, asset_ids=asset_ids, priority=prio, client=client,
+                                           make_way=bool(msg.get("make_way")))
             return
         if cmd == "cancel_fetches":
             tier = str(msg.get("tier") or "thumb")

@@ -78,7 +78,7 @@ class Client:
         self.wait("error", id=10_000 + self.test.barriers)
 
     def start(self, *, sync_paused: bool = False) -> Client:
-        self.send("hello", protocol=17, icloud_writes=True, sync_paused=sync_paused)
+        self.send("hello", protocol=18, icloud_writes=True, sync_paused=sync_paused)
         self.wait("hello")
         return self
 
@@ -88,8 +88,8 @@ class Client:
         self.wait("auth_state", state="authenticated")
         return self
 
-    def fetch(self, *assets: str, tier: str = "original", priority: str = "high") -> None:
-        self.send("fetch_assets", id=3, tier=tier, asset_ids=list(assets), priority=priority)
+    def fetch(self, *assets: str, tier: str = "original", priority: str = "high", **fields: Any) -> None:
+        self.send("fetch_assets", id=3, tier=tier, asset_ids=list(assets), priority=priority, **fields)
 
     def end(self) -> int:
         """Close stdin and return the exit code."""
@@ -206,10 +206,11 @@ class SharedServerTests(AccountTestCase):
         app.wait("error", code="protocol")
         app.send("sync_start", mode="incremental")
         app.wait("sync_progress", phase="idle")
-        for client, others in ((app, self.b), (guest, self.a)):
+        app.wait("asset_ready", asset_id=self.b)  # it shows what the guest downloaded, and makes room for it
+        for client in (app, guest):
             client.settle()
-            self.assertEqual([e for e in client.events if e.get("asset_id") == others], [])
             self.assertEqual(len(client.got("asset_link")), 1)
+        self.assertEqual([e for e in guest.events if e.get("asset_id") == self.a], [])
         self.assertEqual(app.got("error", id=8), [])
         self.assertLessEqual({e["event"] for e in guest.events},
                              {"hello", "error", "auth_state", "asset_link", "asset_ready"})
@@ -288,6 +289,59 @@ class SharedServerTests(AccountTestCase):
             self.assertEqual(len(client.got("asset_ready")), 1)
         self.assertEqual(self.journal("download"), [self.a])
 
+    def test_an_image_only_the_index_wanted_makes_way(self) -> None:
+        """Its last use is recorded as long past, however the user's request and the index's meet."""
+        def used(asset: str) -> int:
+            key = next(e["cache_key"] for c in self.clients for e in c.got("asset_ready", asset_id=asset))
+            (when,), = self.rows(f"SELECT last_access_epoch_ms FROM cache_entries WHERE cache_key = '{key}'")
+            return when
+
+        long_ago = 100_000_000_000
+        index = {"tier": "display", "priority": "export", "make_way": True}
+        guest = self.guest().sign_in()  # with the app closed
+        guest.fetch(self.a, **index)
+        guest.wait("asset_ready", asset_id=self.a)
+        self.assertLess(used(self.a), long_ago)
+        self.assertGreater(used(self.a), 0)
+
+        app, other = self.app().sign_in(), self.guest().sign_in()
+        other.fetch(self.b, tier="display", priority="export")  # `chitra export`
+        other.wait("asset_ready", asset_id=self.b)
+        self.assertGreater(used(self.b), long_ago)
+        guest.fetch(self.b, **index)  # here already, and the user's
+        guest.wait("asset_ready", asset_id=self.b)
+        self.assertGreater(used(self.b), long_ago)
+
+        for photo, first, second in ((self.c, (app, {"tier": "display"}), (guest, index)),
+                                     (self.d, (guest, index), (app, {"tier": "display"}))):
+            self.hold.touch()
+            for client, how in (first, second):
+                client.fetch(photo, **how)
+                client.settle()
+            app.send("cancel_fetches", tier="display", asset_ids=[photo])  # it was opened, and left again
+            app.settle()
+            self.hold.unlink()
+            guest.wait("asset_ready", asset_id=photo)
+            self.assertGreater(used(photo), long_ago)
+
+        app.fetch(self.a, tier="display")  # opened later
+        self.wait_until(lambda: used(self.a) > long_ago, "the user's request to count")
+
+    def test_an_image_of_a_stopped_index_run_still_makes_way(self) -> None:
+        self.hold.touch()
+        app, guest = self.app().sign_in(), self.guest().sign_in()
+        guest.fetch(self.a, tier="display", priority="export", make_way=True)
+        self.wait_journal("download", self.a)
+        guest.close()  # killed
+        app.settle()
+        again = self.guest().sign_in()
+        again.fetch(self.a, tier="display", priority="export", make_way=True)
+        again.settle()
+        self.hold.unlink()
+        again.wait("asset_ready", asset_id=self.a)
+        self.assertLess(self.rows("SELECT max(last_access_epoch_ms) FROM cache_entries WHERE tier = 'display'")[0][0],
+                        100_000_000_000)
+
     def test_one_that_gives_up_leaves_the_others_request_alive(self) -> None:
         def cancel(client: Client) -> None:
             client.send("cancel_fetches", tier="original", asset_ids=[self.a])
@@ -316,7 +370,9 @@ class SharedServerTests(AccountTestCase):
                 if how is cancel:
                     quitter.settle()
                     quitter.end()
-                self.assertEqual(quitter.got("asset_ready"), [])
+                # The app hears of every file that is new in the cache.
+                heard = 1 if gives_up == "app" and how is cancel else 0
+                self.assertEqual(len(quitter.got("asset_ready")), heard)
                 stays.end()
                 self.assert_gone(server)
 
@@ -878,6 +934,41 @@ class SharedFetchTests(AccountTestCase):
             self.assertIsNone(downloads._pop_fetch_locked(viewer_only=True))
         self.cancel(None)
         self.assertTrue(downloads._fetch_state["p", "original"].cancelled)
+
+    def test_a_guest_uses_every_worker_while_the_app_is_away(self) -> None:
+        for app_here, taken in ((True, 1), (False, 2)):
+            with self.subTest(app_here=app_here):
+                self.srv.shutdown()
+                self.srv = self.make_server(app_here=app_here)
+                downloads = self.srv._downloader
+                self.srv.handle_command({"cmd": "fetch_assets", "tier": "original", "asset_ids": ["p", "q", "r"],
+                                         "priority": "export"}, "guest")
+                with downloads._cond:
+                    popped = [downloads._pop_fetch_locked(viewer_only=True) for _ in range(2)]
+                self.assertEqual(len([p for p in popped if p]), taken)
+
+    def test_a_request_just_before_the_answer_keeps_the_image(self) -> None:
+        """The user opens it after the index's download was recorded and before that is answered."""
+        self.fetch_display("guest", make_way=True)
+        downloads, record = self.srv._downloader, self.srv.db.record_cache_entry
+        made_way: list[bool] = []
+
+        def record_then_open(*args: Any, make_way: bool = False) -> None:
+            record(*args, make_way=make_way)
+            made_way.append(make_way)
+            if len(made_way) == 1:
+                self.fetch_display(None)
+
+        with downloads._cond:
+            aid, tier, gen = downloads._pop_fetch_locked(viewer_only=True)
+        with (patch.object(self.srv.db, "record_cache_entry", record_then_open),
+              patch.object(downloads, "_download", return_value=1)):
+            downloads.download_one(aid, tier, gen)
+        self.assertEqual(made_way, [True, False])
+
+    def fetch_display(self, client: str | None, **fields: Any) -> None:
+        self.srv.handle_command({"cmd": "fetch_assets", "tier": "display", "asset_ids": ["p"], "priority": "high",
+                                 **fields}, client)
 
     def test_the_apps_stream_has_only_what_is_the_apps(self) -> None:
         for clients in (None, (None,), ("guest", None), ("guest",), ()):

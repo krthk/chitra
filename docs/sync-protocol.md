@@ -1,4 +1,4 @@
-# Sync Protocol v17 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v18 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
@@ -10,7 +10,7 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 - The UI starts `chitra-sync serve --db <catalog.db> --cache-dir <cache root> --session-dir <dir>`.
 - `serve` does no work itself: it connects its `stdin` and `stdout` to the library's one server,
   and starts that when there is none. See [One server, several clients](#one-server-several-clients).
-- With `--downloads-only`, which commands use while the app isn't running, the client is a guest:
+- With `--downloads-only`, which commands use whether or not the app is running, the client is a guest:
   it may send `hello`, `auth_resume`, `fetch_assets`, `cancel_fetches`, `asset_link` and
   `shutdown`, and gets an `error` whose `code` is `downloads_only` for anything else.
 - Commands go to the sidecar's `stdin`, events come back on its `stdout`: one compact JSON
@@ -51,7 +51,7 @@ catalog's photos, or look for downloads where this server puts none: it gets the
 | Commands | All | The six above |
 | `hello` | Starts what waits for the app: held uploads, held deletions, an unfinished library removal, the sweep of partial files left by a process that was cut short | Only the reply, without `video_streaming` |
 | `auth_resume` | Also records the library's owner, moves the upload queue and opens the libraries, whoever resumed the session | Opens nothing: the first download or link does |
-| Receives | Every event but the answers to a guest's commands | The answers to its own commands, `auth_state`, and `asset_ready`, `asset_failed` and `asset_progress` for what it asked for and hasn't cancelled |
+| Receives | Every event but the answers to a guest's commands. Also `asset_ready` for what a guest had downloaded (v18): it is new in the cache, whose limit the app keeps | The answers to its own commands, `auth_state`, and `asset_ready`, `asset_failed` and `asset_progress` for what it asked for and hasn't cancelled |
 | Leaving | Its sync, video, downloads and waiting uploads stop. An upload or other write that is already running finishes | Its downloads and links stop |
 
 - Commands of all clients run one at a time, in the order they arrive. `id` and `request_id`
@@ -99,6 +99,7 @@ process. It holds `chitra-sync.lock` if the file system has locks, so a command 
 | 15 | `asset_link`; correlated `asset_link` event; `hello.asset_links` |
 | 16 | `set_favorite` and `delete_asset` take `asset_ids`, and their results list each photo |
 | 17 | `hello.sync_paused` |
+| 18 | `fetch_assets.make_way`; the app gets `asset_ready` for a guest's downloads |
 
 Except for v16, which changed two commands in place (the UI and the sidecar ship together, and
 an older sidecar refuses the new form as `invalid_request` without writing anything), versions
@@ -176,7 +177,7 @@ file-based paths. There is no adaptive quality.
 | `sync_start` | `mode`: `incremental` \| `full` | Start a sync unless one is running; ignored while signed out. One that arrives while a stopped sync winds down runs right after it |
 | `sync_stop` | — | v3. Stop the running sync at its next checkpoint (an interrupted crawl resumes from there on the next `sync_start`), then `sync_progress` `idle`. Drops a `sync_start` queued behind an earlier stop. Downloads are unaffected. A no-op when nothing runs |
 | `libraries_open` | — | v9. Open the libraries again if the Personal library isn't open, without a sync: no `sync_progress`, no saved position, and the pause stays. While paused, window focus and `R` send it instead of `sync_start`, only when signed in with writes on and `canAlbums` off. Ignored while signed out or the session isn't usable, once the Personal library is open, and while a discovery (sign-in's, a sync's, a download's or a write's) is under way: that one's result stands for it. A refused session ends as a sync's would; any other failure waits for the next `libraries_open`, sync or write |
-| `fetch_assets` | `tier`: `thumb` \| `preview_source` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` \| `export` | Queue downloads (see the download queue in architecture.md §6). `high`: the user waits for it (the viewer, an export, thumbnails on screen). `normal`: background thumbnails and the viewer's read-ahead of its neighbours. A `normal` `display`/`original`/`video` fetch starts only while another viewer worker stays free; a `normal` `display` fetch is dropped while two are already waiting or running. `export` (v12): `chitra export`. Its `display`/`original` fetches wait behind the read-ahead and also leave a viewer worker free, but are never dropped; its thumbnails wait behind those on screen only |
+| `fetch_assets` | `tier`: `thumb` \| `preview_source` \| `display` \| `original` \| `video`, `asset_ids`, `priority`: `high` \| `normal` \| `export`, `make_way` (bool, v18) | Queue downloads (see the download queue in architecture.md §6). `high`: the user waits for it (the viewer, an export, thumbnails on screen). `normal`: background thumbnails and the viewer's read-ahead of its neighbours. A `normal` `display`/`original`/`video` fetch starts only while another viewer worker stays free; a `normal` `display` fetch is dropped while two are already waiting or running. `export` (v12): the commands. Its `display`/`original` fetches wait behind the read-ahead and, while the app is connected, also leave a viewer worker free, but are never dropped; its thumbnails wait behind those on screen only. `make_way`: a `display` image the image index reads once. Unless any client ever asked for it without `make_way`, it is recorded with a last use long past, so a full cache drops it first |
 | `cancel_fetches` | `tier`, `asset_ids` | Drop downloads the client no longer needs |
 | `asset_link` | `asset_id`, `request_id` (int) | v15. Look up iCloud's own download link to the original; see [Links to originals](#links-to-originals-v15). Replies with the `asset_link` event |
 | `set_favorite` | `source_id`: `icloud`, `asset_ids` (1 to 500), `favorite` (bool) | v5; several photos since v16. Favorite/unfavorite photos and videos; see write rules below. Replies `favorite_result` |
