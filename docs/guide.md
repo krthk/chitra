@@ -411,7 +411,8 @@ catalog, open the Chitra window once before using these commands.
 
 Chitra never syncs on a schedule by itself. Where it is rarely opened but an agent or a script uses your
 library, you can have your own scheduler run `chitra sync`. With systemd, put these two files in
-`~/.config/systemd/user/`, with the path that `command -v chitra` prints:
+`~/.config/systemd/user/`. In `ExecStart`, write the path that `command -v chitra` prints: `/usr/bin/chitra` for a
+package, `%h/.local/bin/chitra` (`%h` is your home folder) for an install of your own.
 
 ```ini
 # chitra-sync.service
@@ -420,7 +421,7 @@ Description=Bring the Chitra library up to date
 
 [Service]
 Type=oneshot
-ExecStart=%h/.local/bin/chitra sync
+ExecStart=/usr/bin/chitra sync
 Nice=19
 IOSchedulingClass=idle
 # Getting search ready goes on after the command has ended; without this, systemd would end it too.
@@ -446,8 +447,9 @@ Then `systemctl --user daemon-reload` and `systemctl --user enable --now chitra-
 last ones said, and `systemctl --user disable --now chitra-sync.timer` ends it. Remove the two files when you
 remove Chitra.
 
-- A run is what `chitra sync` is at any other time: nothing stays running after it, and it gets search ready
-  like [after you close the window](#after-you-close-the-window), so not on battery.
+- A run is what `chitra sync` is at any other time. The command ends when the library is up to date; getting
+  search ready may go on after it, like [after you close the window](#after-you-close-the-window) and so not on
+  battery, and ends by itself.
 - It does nothing while library updates are paused, without a connection, or when iCloud wants you to sign in.
   systemd lists such a run as failed, and the next one tries again.
 - As said above, the photos it brings are found by date, place and album, and by what they show only once you
