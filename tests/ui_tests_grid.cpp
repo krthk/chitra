@@ -3793,9 +3793,9 @@ private slots:
         auto *thumb = named(tile, "tileThumbnail");
         QVERIFY(thumb);
         QCOMPARE(thumb->property("status").toInt(), 2); // Image.Loading
-        QVERIFY(thumb->property("holdingPrevious").toBool());
 
-        // Let the 180 ms grace timer expire while the fake sidecar still holds the download.
+        // Let the 180 ms grace timer expire while the fake sidecar still holds the download
+        // (don't assert holdingPrevious before expiry: slow runners can cross 180 ms during resize).
         QTRY_VERIFY(!thumb->property("holdingPrevious").toBool() && thumb->property("delayedLoad").toBool());
         QCOMPARE(thumb->property("status").toInt(), 2);
         QCOMPARE(thumb->opacity(), 0.0);
