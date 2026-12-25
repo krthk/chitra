@@ -233,6 +233,9 @@ private slots:
         auto *layer = named(ui.root, "mapTileLayer");
         auto *surface = named(ui.root, "mapPanArea");
         QVERIFY(layer && surface);
+        // The map can have loaded before its page is laid out: a size of 0 here made the
+        // window, and so the surface, far larger than asked for.
+        QTRY_VERIFY(surface->width() > 0 && surface->height() > 0);
         ui.window->resize(ui.window->width() + 899 - qRound(surface->width()),
                           ui.window->height() + 599 - qRound(surface->height()));
         QTRY_COMPARE(qRound(surface->width()), 899);
