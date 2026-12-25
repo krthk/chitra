@@ -981,8 +981,8 @@ private slots:
         opts.syncExecutable = script;
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const QString files = dir.filePath("files");
-        QVERIFY(QDir().mkpath(files + "/Album"));
-        for (const char *name : {"a.jpg", "b.jpg", "c.jpg", "notes.txt", "Album/d.jpg"})
+        QVERIFY(QDir().mkpath(files + "/Album") && QDir().mkpath(files + "/Later"));
+        for (const char *name : {"a.jpg", "b.jpg", "c.jpg", "notes.txt", "Album/d.jpg", "Later/e.jpg"})
             QVERIFY(write(files + "/" + name, QString(name).endsWith(".txt") ? QByteArray("x") : tinyJpeg()));
         const auto commands = [&](const QString &cmd) {
             QList<QJsonObject> out;
@@ -1026,7 +1026,6 @@ private slots:
         QCOMPARE(commands("upload").first().value("files").toArray().size(), 1);
         QVERIFY(commands("upload_release").isEmpty());
         QCOMPARE(uploads->pendingCount(), 1);
-        backend.pickIndex(0);
 
         // The next batch closes the first one's window: a.jpg goes to iCloud and replaces its
         // placeholder. Undo then takes back only the newest batch, which is never sent.
@@ -1036,12 +1035,6 @@ private slots:
         // a.jpg's window may also have closed on its own, before b.jpg is queued (its scan
         // waits its turn on a busy thread pool), so wait for b.jpg's window to open.
         QTRY_VERIFY(!uploads->undoText().isEmpty());
-        // Picked as a placeholder, a.jpg still is as the photo: Ctrl+click takes it along (#671).
-        QTRY_COMPARE(shownIds(backend).size(), 2);
-        QTRY_COMPARE(backend.focusedIndex(), indexOf("A_a"));
-        backend.toggleSelectedWithCurrent(1 - indexOf("A_a"));
-        QCOMPARE(backend.selectedCount(), 2);
-        backend.clearSelection();
         QVERIFY(uploads->undo());
         QVERIFY(uploads->undoText().isEmpty());
         QTRY_COMPARE(shownIds(backend), QStringList({"A_a"}));
@@ -1080,13 +1073,30 @@ private slots:
         QCOMPARE(indexOf("A_d"), 1);
         QCOMPARE(backend.selectedCount(), 1);
         QVERIFY(backend.isSelected(1));
+        backend.clearSelection();
+
+        // Picked as a placeholder, it still is as the photo: Ctrl+click takes it along (#671).
+        QVERIFY(write(script.left(script.size() - 3) + ".mode", "fail"));
+        uploads->addPaths({files + "/Later"});
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true);
+        QTRY_COMPARE(uploads->failedCount(), 1);
+        QTRY_COMPARE(backend.totalCount(), 3);
+        backend.pickIndex(0);
+        QVERIFY(QFile::remove(script.left(script.size() - 3) + ".mode"));
+        uploads->retry({});
+        QTRY_VERIFY(shownIds(backend).contains("A_e"));
+        QTRY_COMPARE(backend.focusedIndex(), indexOf("A_e"));
+        backend.toggleSelectedWithCurrent(indexOf("A_a"));
+        QCOMPARE(backend.selectedCount(), 2);
+        backend.clearSelection();
 
         // Cancelling the question sends nothing.
         uploads->addPaths({files + "/Album"});
         QTRY_VERIFY(!uploads->confirmText().isEmpty());
         uploads->confirm(false);
         QVERIFY(uploads->confirmText().isEmpty());
-        QCOMPARE(commands("upload").size(), 3);
+        QCOMPARE(commands("upload").size(), 4);
 
         // More than 50 loose files ask too; 50 don't.
         QStringList many;
@@ -1098,7 +1108,7 @@ private slots:
         QTRY_COMPARE(uploads->confirmText(), QString("Add 51 files to iCloud?"));
         uploads->confirm(false);
         uploads->addPaths(many.mid(0, 50));
-        QTRY_COMPARE(commands("upload").size(), 4);
+        QTRY_COMPARE(commands("upload").size(), 5);
         QVERIFY(uploads->confirmText().isEmpty());
         QCOMPARE(commands("upload").last().value("files").toArray().size(), 50);
         // The sidecar logs the command before it answers, and Undo starts with the answer.

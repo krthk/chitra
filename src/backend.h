@@ -503,7 +503,8 @@ public:
     // The photos the map's markers show now, or those of its drawer.
     Q_INVOKABLE void requestMapThumbnails(const QStringList &compositeKeys, bool drawer = false);
     Q_INVOKABLE void closeViewer();
-    Q_INVOKABLE void stepViewer(int delta);
+    // picked: by the user, not by a slideshow (m_focusPicked).
+    Q_INVOKABLE void stepViewer(int delta, bool picked = true);
     // Whether the photos either side are still to be read ahead. The bench steps once they are.
     bool viewerReadAheadPending() const;
     // The photo at index in the order the viewer steps through (grid, album, filter or
@@ -529,7 +530,7 @@ public:
     Q_INVOKABLE void moveFocus(int delta);
     Q_INVOKABLE void moveFocusRow(int deltaRows);
     Q_INVOKABLE void moveFocusPage(int deltaPages);
-    Q_INVOKABLE void moveFocusHome();
+    Q_INVOKABLE void moveFocusHome(bool picked = true); // not picked: the new-photos badge
     Q_INVOKABLE void moveFocusEnd();
     Q_INVOKABLE int jumpToYearMonth(int year, int month);
     Q_INVOKABLE int jumpToYear(int year);
@@ -1020,7 +1021,7 @@ private:
     int m_focusedIndex = -1;
     AssetLocator m_focused;                     // empty while the focused photo is still loading
     // Whether the user put the focus where it is: clicked the photo, opened it or moved to it. Not
-    // at launch, after a date jump, or once a selection has ended (toggleSelectedWithCurrent).
+    // at launch, after a jump or a slideshow, or once a selection has ended (toggleSelectedWithCurrent).
     bool m_focusPicked = false;
     // compositeKey -> where it was: the selected photos, or after Select All (m_selectAll) the
     // ones deselected since. Select All stores no key per photo, so it costs the same at 300k.

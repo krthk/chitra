@@ -3074,6 +3074,16 @@ private slots:
         QTRY_VERIFY(ui.visibleTile(jumped));
         ctrlClick(a);
         QCOMPARE(selectedKeys(ui.backend), QStringList{a});
+        pressKey(ui.window, Qt::Key_Escape);
+
+        // So does the new-photos badge, also when the user had picked the newest photo.
+        click(ui.window, ui.visibleTile(first));
+        QVERIFY(QMetaObject::invokeMethod(ui.window, "showNewestPhotos"));
+        QCOMPARE(ui.backend->focusedIndex(), 0);
+        QTRY_VERIFY(ui.visibleTile(b));
+        settle(ui.window);
+        ctrlClick(b);
+        QCOMPARE(selectedKeys(ui.backend), QStringList{b});
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

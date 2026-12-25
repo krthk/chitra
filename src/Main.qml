@@ -214,7 +214,7 @@ ApplicationWindow {
         gridWheelHandler.stop()
         gridList.cancelFlick()
         if (backend.activeView === "all" && backend.activeSourceId === "")
-            backend.moveFocusHome()
+            backend.moveFocusHome(false)
         else
             backend.showSource("") // a new view opens at its newest photos
         gridList.positionViewAtBeginning()

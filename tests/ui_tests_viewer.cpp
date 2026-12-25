@@ -1775,6 +1775,13 @@ private slots:
         QCOMPARE(ui.backend->focusedIndex(), 0);
         QTRY_COMPARE(ui.window->activeFocusItem(), focusBefore.data());
         ui.verifyTileRenderedColor("icloud|s0", isRedPixel, "red s0 tile");
+        // Nobody picked the last slide, so Ctrl+click doesn't take it along (#671).
+        click(ui.window, ui.visibleTile("icloud|s1"), Qt::ControlModifier);
+        QCOMPARE(ui.backend->selectedCount(), 1);
+        QVERIFY(ui.backend->isSelected(1));
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        ui.backend->setFocusedIndex(0);
         // The grid's keys work again.
         pressKey(ui.window, Qt::Key_Right);
         QTRY_COMPARE(ui.backend->focusedIndex(), 1);

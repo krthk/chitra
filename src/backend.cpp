@@ -3322,7 +3322,7 @@ void Backend::requestViewerOriginal() {
     });
 }
 
-void Backend::stepViewer(int delta) {
+void Backend::stepViewer(int delta, bool picked) {
     if (!m_viewerOpen)
         return;
     m_viewerStepDirection = delta < 0 ? -1 : 1;
@@ -3351,7 +3351,7 @@ void Backend::stepViewer(int delta) {
     const GridPhoto a = m_rowModel.assetRef(next);
     m_viewer = m_rowModel.locatorAt(next);
     m_focused = m_viewer;
-    m_focusPicked = true;
+    m_focusPicked = picked;
     if (canDownload())
         requestAssetFromSource(a.sourceId(), a.assetId(), CacheTier::Display, true);
 
@@ -3918,10 +3918,11 @@ void Backend::moveFocusPage(int deltaPages) {
     moveFocusRow(deltaPages * 5);
 }
 
-void Backend::moveFocusHome() {
+void Backend::moveFocusHome(bool picked) {
     if (m_rowModel.totalAssets() == 0)
         return;
     pickIndex(0);
+    m_focusPicked = picked;
     updateActiveMonthForRow(0);
     emit scrollToRowRequested(0);
 }
