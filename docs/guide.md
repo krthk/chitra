@@ -503,7 +503,7 @@ review, are never exported; their ids are reported as not found, like unknown on
 | `--size` | What you get |
 |---|---|
 | `preview` | The grid's 192-pixel image |
-| `thumb` | The thumbnail |
+| `thumb` | The thumbnail, about 480 pixels on its long side |
 | `medium` | The image the viewer shows, with your edits |
 | `original` | The file as it was taken, without your edits |
 
@@ -643,9 +643,9 @@ for each photo (`chitra://asset/<id>/<size>`, an MCP resource), and the agent's 
 reads each link to receive the file, with its capture time in the name as `export` gives it.
 The agent needs a program that supports MCP resources.
 
-- The sizes are `export`'s: `thumb`, `preview`, `medium` and `original`. For `thumb` and
-  `preview` the first 20 pictures of a request also come back as images the agent sees at
-  once.
+- The sizes are `export`'s, smallest first: `preview` (enough to tell photos apart), `thumb`
+  (to look at what a photo shows), `medium` and `original`. For `preview` and `thumb` the first
+  20 pictures of a request also come back as images the agent sees at once.
 - A file larger than 50 MiB can't be sent, because each one travels as a single message.
   That is most videos as originals, and some RAW photos. If Chitra is signed in,
   the agent gets a link instead and downloads the file from iCloud itself, within about

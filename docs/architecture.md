@@ -745,7 +745,7 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 ~/.cache/chitra/
 ├── previews/                   # Retained 192px JPEGs; independent of thumbnail/original budgets
 ├── preview-sources/            # Temporary preparation downloads; removed after preview save
-├── thumbs/                     # Tier 1: Pinned JPEG thumbnails (sharded by checksum)
+├── thumbs/                     # Tier 1: Pinned JPEG thumbnails, about 480 px (sharded by checksum)
 │   └── a4/f9/a4f9...jpg        # Up to 75% of the cache limit; over it, oldest capture dates evicted first
 ├── display/                    # Tier 2a: Edited JPEG derivatives for fast viewer/clipboard
 │   └── 8c/11/8c11...jpg        # Shares Tier 2 LRU budget (the cache limit minus thumbnails)

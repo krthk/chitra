@@ -182,7 +182,7 @@ constexpr Param kExport[] = {
 };
 constexpr Param kGet[] = {
     {"ids", Type::Strings, "Ids from search.", nullptr, 1, kMaxExportIds, true, true},
-    {"size", Type::String, "Which file to get.", "thumb|preview|medium|original", 0, 0, true},
+    {"size", Type::String, "Which file to get; thumb to look at photos.", "thumb|preview|medium|original", 0, 0, true},
     {"timeout", Type::Integer, "Give up when no download has finished for this many seconds. Default 300.",
      nullptr, 1, 86400},
 };
@@ -486,8 +486,9 @@ const Tool kTools[] = {
      "can't read folders on this computer (when you can, export copies the files into one). "
      "Returns a resource link for each photo: read it (resources/read) to receive the file. "
      "With size thumb or preview, the first 20 pictures also come back as images, so you can "
-     "look at them at once. Sizes: preview "
-     "(192 px), thumb (small), medium (screen size, with the user's edits), original (as taken, "
+     "look at them at once. Sizes, smallest first: preview (192 px: enough to tell photos apart, too "
+     "small to read or count things in them), thumb (about 480 px: to look at what a photo shows), "
+     "medium (screen size, with the user's edits), original (as taken, "
      "full size, without edits); a video is a still picture in every size but original. A file "
      "that isn't cached is first downloaded from iCloud, "
      "which can take minutes; Chitra doesn't have to be open, but signed in. A resource link can "
@@ -504,8 +505,8 @@ const Tool kTools[] = {
     {"export",
      "Export photo files",
      "Copy photo files into a folder on this computer, where you (the agent) and anything "
-     "else with access to the folder can read them. Files are named by capture time. Sizes: "
-     "preview (192 px), thumb (small), medium (screen size, with the user's edits), original "
+     "else with access to the folder can read them. Files are named by capture time. Sizes, smallest first: "
+     "preview (192 px), thumb (about 480 px), medium (screen size, with the user's edits), original "
      "(as taken, full size, without edits); a video is a still picture in every size but "
      "original. Without size you get the best of medium, thumb and preview already cached, "
      "with no download; only a photo with nothing cached is then downloaded. Downloads "
