@@ -48,18 +48,28 @@ class WorkCase(SharedServerCase):
         app.send("upload", id=5, files=[{"path": str(file)} for file in files], **fields)
         app.wait("upload_queued", id=5, ok=True)
 
-    def ask(self, role: str) -> dict[str, Any]:
-        """As `chitra status` and `chitra stop` do."""
+    def connect(self, role: str, **fields: Any) -> socket.socket:
+        """To the server that runs, with this first line."""
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(sock.close)
+        sock.settimeout(GUARD_SEC)
         dir_fd = os.open(self.db.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                sock.settimeout(GUARD_SEC)
-                sock.connect(onlyone.socket_path(dir_fd))
-                sock.sendall(json.dumps({"role": role}).encode() + b"\n")
-                with sock.makefile("rb") as answer:
-                    return json.loads(answer.readline())
+            sock.connect(onlyone.socket_path(dir_fd))
         finally:
             os.close(dir_fd)
+        sock.sendall(json.dumps({"role": role, **fields}).encode() + b"\n")
+        return sock
+
+    def ask(self, role: str, **fields: Any) -> dict[str, Any]:
+        """As `chitra status` and `chitra stop` do."""
+        with self.connect(role, **fields) as sock, sock.makefile("rb") as answer:
+            return json.loads(answer.readline())
+
+    def attempt(self) -> str:
+        """Why the last sync came to nothing, as reads are told."""
+        path = self.db.with_name("sync-attempt")
+        return path.read_text() if path.exists() else ""
 
     def log(self) -> str:
         path = self.db.with_name(hub.LOG_NAME)
@@ -186,7 +196,7 @@ class AfterCloseTests(WorkCase):
                 server, = self.servers()
                 app.end()
                 self.assert_gone(server)  # although the sync's request is still held
-                self.assertEqual(self.count(), 120)
+                self.assertEqual((self.count(), self.attempt()), (120, ""))  # cut short is not failed
                 self.assertNotIn("go on", self.log())
 
     def test_a_library_removal_waits_for_the_app(self) -> None:
@@ -382,6 +392,7 @@ class AfterCloseTests(WorkCase):
         app.end()
         self.assertTrue(self.ask("stop")["stopping"])
         self.assert_gone(server)  # with both requests still held
+        self.assertEqual(self.attempt(), "stopped")
         self.assert_lock_free()
         self.hold_upload.unlink()
         self.hold_sync.unlink()

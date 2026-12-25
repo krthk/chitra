@@ -383,15 +383,15 @@ $ chitra sync
 Up to date: 12 added or changed, 0 deleted.
 ```
 
-It ends when what changed in your photos is here, or says why it isn't, with exit code 1; what changed in albums may follow later. `--timeout <seconds>` waits no longer than that; the sync
-then goes on in the background. Nothing keeps running afterwards. `chitra status` shows a sync that runs and `chitra stop` ends it.
+It ends when what changed in your photos is here, or says why it isn't, with exit code 1; what changed in albums may follow later. `--timeout <seconds>` waits no longer than that. The sync
+goes on in the background until your photos and albums are up to date, whoever asked for it, and nothing keeps running after that. `chitra status` shows a sync that runs and `chitra stop` ends it.
 
 Every answer says how current it is. In the JSON (also of `export`, and of the agent's tools) that is `catalog`:
 
 | Field | Meaning |
 |---|---|
 | `synced_at` | When what changed in your photos was last read from iCloud (UTC), also if that was nothing. Albums, also the shared ones, may follow a little later. `null`: not since Chitra keeps this time |
-| `sync` | `current`: less than 5 minutes ago. `started`: by this command. `running`: started by one before. Or why there is none: `paused` (you paused syncing), `sign_in` (open Chitra and sign in), `offline` (`CHITRA_OFFLINE` is set, or iCloud couldn't be reached), `failed` (one a few minutes ago couldn't read the photos' changes; it is tried again after 5), `removing` (the library is being removed) |
+| `sync` | `current`: less than 5 minutes ago. `started`: by this command. `running`: started by one before. Or why there is none: `paused` (you paused syncing), `sign_in` (open Chitra and sign in), `offline` (`CHITRA_OFFLINE` is set, or iCloud couldn't be reached), `failed` (one a few minutes ago couldn't read the photos' changes; it is tried again after 5), `stopped` (with `chitra stop`; reads start no new one for 5 minutes, but `chitra sync` does), `removing` (the library is being removed) |
 | `not_indexed` | About how many photos `--text` and `--like` can't find yet, because Chitra hasn't [looked at them](#getting-search-ready): an estimate, which is put right whenever it looks at photos. Only with these two, and not together with `--ocr` or `--person`: reading text and finding faces come later, and nothing says here how far they are. Missing until Chitra has next added photos to an index from before it kept this number |
 
 Without `--json` there is a line about it on standard error, only when the answer may be old or lack photos.
@@ -426,7 +426,7 @@ Type=oneshot
 ExecStart=/usr/bin/chitra sync
 Nice=19
 IOSchedulingClass=idle
-# Getting search ready goes on after the command has ended; without this, systemd would end it too.
+# Reading the albums and getting search ready go on after the command has ended; without this, systemd would end them too.
 KillMode=process
 ```
 
@@ -449,8 +449,8 @@ Then `systemctl --user daemon-reload` and `systemctl --user enable --now chitra-
 last ones said, and `systemctl --user disable --now chitra-sync.timer` ends it. Remove the two files when you
 remove Chitra.
 
-- A run is what `chitra sync` is at any other time. The command ends when the library is up to date; getting
-  search ready may go on after it, like [after you close the window](#after-you-close-the-window) and so not on
+- A run is what `chitra sync` is at any other time. The command ends when what changed in your photos is here. The
+  albums may follow, and getting search ready may go on after it, like [after you close the window](#after-you-close-the-window) and so not on
   battery, and ends by itself.
 - It does nothing while syncing is paused, without a connection, or when iCloud wants you to sign in.
   systemd lists such a run as failed, and the next one tries again.

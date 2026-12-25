@@ -7,22 +7,18 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QJsonDocument>
+#include <QProcess>
 #include <QSettings>
 #include <QTimer>
 
 #include <ctime>
-#include <functional>
-#include <sys/stat.h>
 
 #include "cachemanager.h"
 #include "catalogdb.h"
 #include "catalogquery.h"
 #include "clicatalog.h"
 #include "clifetch.h"
-#include "detached.h"
 #include "indexafterclose.h"
-#include "processfd.h"
-#include "processlock.h"
 #include "syncbridge.h"
 #include "syncserver.h"
 
@@ -31,14 +27,6 @@ namespace cli {
 namespace {
 
 using chitra::Backend;
-using chitra::Fd;
-
-constexpr int kGoOnMs = 10000; // takes about 0.2 s
-
-Fd openLock(const QString &dataDir, int flags) {
-    return Fd(::open(QFile::encodeName(QDir(dataDir).filePath(QStringLiteral("command-sync.lock"))).constData(),
-                     flags | O_CLOEXEC, 0600));
-}
 
 // What keeps a sync from being any use, that is known without asking anybody.
 QString whyNoSync(const Backend::Options &paths) {
@@ -61,20 +49,26 @@ bool isRecent(qint64 epochSec) {
     return age >= 0 && age < kSyncEverySec;
 }
 
-// Why the last attempt came to nothing, if that was a moment ago. Its lock is free: no other process is at it.
-QString failedLately(const Fd &lock) {
-    struct stat file{};
-    char why[16];
-    if (::fstat(lock.fd, &file) != 0 || !isRecent(file.st_mtime))
+// Why the last sync came to nothing, if that was a moment ago: chitra-sync's note.
+QString failedLately(const QString &dataDir) {
+    QFile note(QDir(dataDir).filePath(QStringLiteral("sync-attempt")));
+    if (!note.open(QIODevice::ReadOnly) || !isRecent(note.fileTime(QFileDevice::FileModificationTime).toSecsSinceEpoch()))
         return {};
-    const ssize_t size = ::pread(lock.fd, why, sizeof why, 0);
-    return size > 0 ? QString::fromLatin1(why, size) : QString();
+    return QString::fromLatin1(note.read(16));
 }
 
-void noteAttempt(const Fd &lock, const QString &why) {
-    const QByteArray text = why.toLatin1();
-    if (::ftruncate(lock.fd, 0) == 0)
-        [[maybe_unused]] const ssize_t written = ::pwrite(lock.fd, text.constData(), size_t(text.size()), 0);
+// Has chitra-sync sync the library, whoever leaves. Waits for nothing.
+bool startSync(const Backend::Options &paths) {
+    QProcess sidecar;
+    sidecar.setProgram(paths.syncExecutable);
+    sidecar.setArguments({QStringLiteral("sync"), QStringLiteral("--db"), QDir(paths.dataDir).filePath(QStringLiteral("catalog.db")),
+                          QStringLiteral("--cache-dir"), paths.cacheDir, QStringLiteral("--session-dir"), paths.sessionDir,
+                          QStringLiteral("--unless-within"), QString::number(kSyncEverySec)});
+    sidecar.setWorkingDirectory(QDir::rootPath());
+    sidecar.setStandardInputFile(QProcess::nullDevice());
+    sidecar.setStandardOutputFile(QProcess::nullDevice());
+    sidecar.setStandardErrorFile(QProcess::nullDevice());
+    return !paths.syncExecutable.isEmpty() && sidecar.startDetached();
 }
 
 QString startIfDue(const Backend::Options &paths, std::optional<qint64> syncedMs) {
@@ -82,13 +76,11 @@ QString startIfDue(const Backend::Options &paths, std::optional<qint64> syncedMs
         return QStringLiteral("current");
     if (const QString why = whyNoSync(paths); !why.isEmpty())
         return why;
-    if (const Fd lock = openLock(paths.dataDir, O_RDONLY); lock.fd >= 0) {
-        if (chitra::lockHolder(lock.fd) != 0)
-            return QStringLiteral("running");
-        if (const QString why = failedLately(lock); !why.isEmpty())
-            return why;
-    }
-    return startApp({QStringLiteral("sync"), QStringLiteral("--for-read")}) ? QStringLiteral("started") : QStringLiteral("failed");
+    if (const QString why = failedLately(paths.dataDir); !why.isEmpty())
+        return why;
+    if (chitra::syncserver::isSyncing(paths.dataDir)) // chitra-sync would make one of both: this saves a process
+        return QStringLiteral("running");
+    return startSync(paths) ? QStringLiteral("started") : QStringLiteral("failed");
 }
 
 QString ago(qint64 seconds) {
@@ -110,6 +102,8 @@ QString explain(const QString &reason) {
         return QStringLiteral("sync is paused in Chitra");
     if (reason == QLatin1String("removing"))
         return QStringLiteral("the library is being removed from this computer");
+    if (reason == QLatin1String("stopped"))
+        return QStringLiteral("the last sync was stopped with `chitra stop`");
     return QStringLiteral("the last sync failed");
 }
 
@@ -117,6 +111,7 @@ struct Outcome {
     QString name = QStringLiteral("running"); // or "synced", "recent", or why not
     QString message;
     qint64 changed = 0, deleted = 0;
+    bool asked = false; // chitra-sync was
 };
 
 // Asks chitra-sync for one, and waits until it has ended or for timeoutSec (0: as long as it takes).
@@ -126,8 +121,7 @@ public:
         : m_db(QDir(paths.dataDir).filePath(QStringLiteral("catalog.db"))), m_cache(&m_db, paths.cacheDir),
           m_source(&m_db, &m_cache, paths.sessionDir, paths.syncExecutable) {}
 
-    // accepted is called once chitra-sync syncs for this process, or had no need to.
-    Outcome sync(int timeoutSec, const std::function<void()> &accepted) {
+    Outcome sync(int timeoutSec) {
         QEventLoop loop;
         Outcome outcome;
         bool ended = false;
@@ -157,11 +151,8 @@ public:
         });
         QObject::connect(&m_source, &chitra::ICloudSource::commandFailed, &loop,
                          [&](const QString &message) { end({QStringLiteral("failed"), message}); });
-        QObject::connect(&m_source, &chitra::ICloudSource::syncAccepted, &loop, accepted);
         QObject::connect(&m_source, &chitra::ICloudSource::syncEnded, &loop, [&](const QJsonObject &answer) {
             const QString reason = answer.value(QStringLiteral("reason")).toString();
-            if (reason == QLatin1String("recent"))
-                accepted();
             end({reason.isEmpty() ? QStringLiteral("synced") : reason, answer.value(QStringLiteral("message")).toString(),
                  answer.value(QStringLiteral("changed")).toInteger(), answer.value(QStringLiteral("deleted")).toInteger()});
         });
@@ -172,6 +163,7 @@ public:
         if (!ended)
             loop.exec();
         QObject::disconnect(&m_source, nullptr, &loop, nullptr);
+        outcome.asked = asked;
         return outcome;
     }
 
@@ -215,8 +207,7 @@ void addNotIndexed(QJsonObject *freshness, qint64 photos) {
 int runSync(const QStringList &args) {
     const QString command = QStringLiteral("sync");
     QCommandLineParser parser;
-    // Not for users. --for-read: a read started this one. --go-on: a `chitra sync` did that stops waiting.
-    for (const char *name : {"json", "help", "for-read", "go-on"})
+    for (const char *name : {"json", "help"})
         parser.addOption(QCommandLineOption(QLatin1String(name)));
     parser.addOption(QCommandLineOption(QStringLiteral("timeout"), QString(), QStringLiteral("value")));
     QStringList rest = args;
@@ -259,30 +250,10 @@ int runSync(const QStringList &args) {
                last && isRecent(*last / 1000) && !chitra::syncserver::isRunning(paths.dataDir)) {
         outcome.name = QStringLiteral("recent"); // as chitra-sync would say, but only once it has asked Apple about the session
     } else {
-        // Another one that runs keeps it. chitra-sync makes one sync of both, unless nobody waits for this one.
-        Fd lock = openLock(paths.dataDir, O_RDWR | O_CREAT);
-        const bool mine = chitra::takeLock(lock.fd);
-        if (parser.isSet(QStringLiteral("for-read")) && (!mine || !failedLately(lock).isEmpty()))
-            return 0;
-        if (mine)
-            noteAttempt(lock, QStringLiteral("failed")); // until it has come to something: it may be killed
-        const bool goesOn = parser.isSet(QStringLiteral("go-on"));
-        bool said = false;
-        SyncGuest guest(paths);
-        outcome = guest.sync(timeoutSec, [&] {
-            if (goesOn && !std::exchange(said, true))
-                chitra::sayStarted();
-        });
-        const bool done = outcome.name == QLatin1String("synced") || outcome.name == QLatin1String("recent");
-        if (outcome.name == QLatin1String("running")) {
-            // Another process waits for it. chitra-sync has to know before this one leaves, or it would end the sync.
-            { const Fd closed = std::move(lock); }
-            if (chitra::startDetached({QCoreApplication::applicationFilePath(), command, QStringLiteral("--go-on")}, kGoOnMs)
-                != chitra::Started::Yes)
-                outcome = {QStringLiteral("failed"), QStringLiteral("it took too long and couldn't go on in the background")};
-        } else if (mine) {
-            noteAttempt(lock, done ? QString() : outcome.name);
-        }
+        outcome = SyncGuest(paths).sync(timeoutSec);
+        // Else it goes on by itself. This one had yet to start chitra-sync, or to have the session resumed.
+        if (outcome.name == QLatin1String("running") && !outcome.asked && !startSync(paths))
+            outcome.name = QStringLiteral("failed");
     }
 
     const QString synced = isoTime(catalog.lastSyncMs()).toString();
@@ -306,8 +277,7 @@ int runSync(const QStringList &args) {
     } else {
         note(QStringLiteral("not synced: %1").arg(outcome.message.isEmpty() ? explain(outcome.name) : outcome.message));
     }
-    // With --go-on, "recent" is the sync that was handed over: it ended just before.
-    if (outcome.name == QLatin1String("synced") || (parser.isSet(QStringLiteral("go-on")) && outcome.name == QLatin1String("recent")))
+    if (outcome.name == QLatin1String("synced"))
         chitra::indexafterclose::startAfterSync(paths);
     return upToDate || outcome.name == QLatin1String("running") ? 0 : 1;
 }

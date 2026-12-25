@@ -14,6 +14,9 @@ namespace chitra::syncserver {
 // no answer, as one from before an update might.
 std::optional<QJsonObject> report(const QString &dataDir);
 
+// Whether a sync runs, or a server is being started, as for one. Waits for neither.
+bool isSyncing(const QString &dataDir);
+
 // Whether one has the library, also as it starts or ends.
 bool isRunning(const QString &dataDir);
 

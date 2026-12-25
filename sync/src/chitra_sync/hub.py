@@ -77,7 +77,8 @@ class Hub:
         self._paths = paths
         self._build = build_id()
         self._server: SyncServer | None = None  # set by the main thread
-        self._decide_by: float | None = None  # when to stop although the main thread hasn't got to the last client's end
+        self._decide_by: float | None = None  # when to act on the last client's end although the main thread hasn't got to it
+        self._sync_requests = 0  # that the main thread hasn't got to, of guests and of reads. Under _lock.
         self._dir = os.open(data_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         self._lock = threading.Lock()  # the last one taken; nothing is called while it is held
         self._listener: socket.socket | None = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -194,24 +195,42 @@ class Hub:
         threading.Thread(target=self._serve_sockets, daemon=True, name="chitra-clients").start()
         while (item := self._commands.get()) is not None:
             conn, msg = item
+            wants_sync = msg is not None and self._wants_sync(conn, msg)
             if msg is not None and msg.get("cmd") == "shutdown":
                 # Only this client leaves (see _take), the app too. SyncServer would stop for everyone.
                 self.send({"event": "shutdown", "id": msg["id"], "ok": True}, (conn.client,))
             elif msg is not None:
                 try:
-                    server = self._server = server.handle_command(msg, conn.client) or server
+                    if conn.known:
+                        server = self._server = server.handle_command(msg, conn.client) or server
+                    else:
+                        server._sync_for_guest(None, float(msg.get("unless_within") or 0))
                 except Exception as exc:  # e.g. a field of the wrong type: the sender's problem only
                     if server._retired:
                         raise  # a sign-out that got no successor: nothing here works any more
-                    what = f"{msg.get('cmd')} failed: {type(exc).__name__}"
+                    what = f"{msg.get('cmd') or msg.get('role')} failed: {type(exc).__name__}"
                     server._log(f"{what}: {exc}")
-                    self.send({"event": "error", "id": msg["id"], "code": "command_failed",
+                    self.send({"event": "error", "id": msg.get("id"), "code": "command_failed",
                                "message": redact_text(what)}, (conn.client,))
             else:
                 server.client_left(conn.client)
                 conn.gone = True
                 self.wake()  # for _let_go
+            if wants_sync:
+                with self._lock:
+                    self._sync_requests -= 1
+                self.wake()
         server.shutdown()
+
+    @staticmethod
+    def _wants_sync(conn: _Conn, msg: dict[str, Any]) -> bool:
+        return not conn.known or (conn.client is not None and msg.get("cmd") == "sync_start")
+
+    def _queue(self, conn: _Conn, msg: dict[str, Any]) -> None:
+        if self._wants_sync(conn, msg):
+            with self._lock:
+                self._sync_requests += 1
+        self._commands.put((conn, msg))
 
     def _end(self, conn: _Conn, status: int) -> None:
         """Have the client's `serve` exit with ``status``."""
@@ -275,9 +294,14 @@ class Hub:
             wait = None if stop_by is None else max(0.0, stop_by - time.monotonic()) * 1000
             ready = dict(poll.poll(wait))
             woken_by = os.read(self._woken, 4096) if self._woken in ready else b""
-            if any(signum in woken_by for signum in STOP_SIGNALS) or (not ready and listener is not None):
+            late = not ready and listener is not None
+            if any(signum in woken_by for signum in STOP_SIGNALS) or (late and (first_client_by or not self._goes_on())):
                 self._stop()
                 first_client_by = self._decide_by = None
+            elif late:  # the main thread is still busy: only nobody waits for it any longer
+                for conn in [conn for conn in self._conns if conn.known and not conn.reading]:
+                    self._end(conn, 0)
+                self._decide_by = None
             for fd, events in ready.items():
                 if fd in watched:
                     self._attend(watched[fd], events)
@@ -293,11 +317,18 @@ class Hub:
             known = [conn for conn in self._conns if conn.known and not conn.gone]
         if not any(not conn.reading for conn in known):
             self._decide_by = None
-        if not known and self._early_log is None and not self._server.works_alone():
+        if not known and self._early_log is None and not self._goes_on():
             self._stop()
             return
         for conn in gone:
             self._end(conn, 0)
+
+    def _goes_on(self) -> bool:
+        """Whether the server stays without the clients that have left, also before the main thread has got to that."""
+        with self._lock:
+            if self._sync_requests or any(conn.known and conn.reading for conn in self._conns):
+                return True
+        return self._server.works_alone()
 
     def _attend(self, conn: _Conn, events: int) -> None:
         if conn.unsent:
@@ -352,7 +383,7 @@ class Hub:
         elif isinstance(msg, dict):
             for key in ("id", "request_id"):
                 msg[key] = _Asked(conn, msg.get(key))
-            self._commands.put((conn, msg))
+            self._queue(conn, msg)
             if msg.get("cmd") == "shutdown":  # concerns this client only
                 self._left(conn)
 
@@ -362,7 +393,7 @@ class Hub:
         if role in ("status", "stop"):  # `chitra status` and `chitra stop`: no client, whatever its version
             self._report(conn, stop=role == "stop")
             return
-        if role not in ("app", "guest"):
+        if role not in ("app", "guest", "sync"):
             self._left(conn)
             return
         if msg.get("version") != self._build:
@@ -375,6 +406,9 @@ class Hub:
             # It would get another catalog's photos, or look for its files where this server puts none.
             self._refuse(conn, "other_folders",
                          "This folder is in use with another catalog, cache folder or session folder")
+            return
+        if role == "sync" and self._listener is not None:
+            self._start_sync(conn, msg)
             return
         before = self._app
         if role == "app" and before is not None:
@@ -396,10 +430,23 @@ class Hub:
             for line in early:
                 self._log_locked(conn, line)
 
+    def _start_sync(self, conn: _Conn, msg: dict[str, Any]) -> None:
+        """A read of an old catalog wants a sync, and waits for nothing: no client."""
+        with self._lock:
+            early, self._early_log = self._early_log or (), None
+        for line in early:
+            self.write(line)
+        running = self._server.report()["sync"]["running"]
+        self._queue(conn, msg)
+        with self._lock:
+            self._write_locked(conn, b'{"sync":"%s"}\n' % (b"running" if running else b"started"))
+        self._left(conn)
+
     def _report(self, conn: _Conn, *, stop: bool) -> None:
         """Say what goes on, and first stop if asked to. With the app here that is for the app."""
         app = self._app is not None and self._app.reading
-        if stop and not app:
+        if stop and not app and self._listener is not None:
+            self._server.stop_syncing()
             self._stop()
         report = {**self._server.report(), "app": app, "stopping": self._listener is None}
         with self._lock:

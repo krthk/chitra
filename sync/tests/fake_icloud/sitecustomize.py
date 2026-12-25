@@ -4,6 +4,8 @@ their PYTHONPATH, where Python imports a module of this name at start-up.
 In $FAKE_ICLOUD, `journal` gets a line for each thing the server does, and these files steer it:
   hold     while it exists, downloads and links don't end (a download notices being cancelled)
   hang     while it exists, iCloud answers no request about the session
+  down     if it exists, iCloud can't be reached with one
+  expired  if it exists, iCloud refuses the saved session
   stuck    if it exists, SyncServer.shutdown() never returns
   no_sockets  if it exists, the server can't bind one
   zone     JSON: "new" photos were added to the library since it was synced, "gone" ones deleted
@@ -11,7 +13,7 @@ In $FAKE_ICLOUD, `journal` gets a line for each thing the server does, and these
   refuse   if it exists, iCloud refuses a sync's requests and uploads, as of an expired session
   break_sync  if it exists, a sync's requests fail
   break_command  if it exists, a guest's sync_start fails in the server
-  hold_command  while it exists, only the first sync_start of a guest is looked at
+  hold_command  while it exists, the command `busy` doesn't end
   refuse_downloads  the same, of downloads only
   hold_upload  while it exists, uploads don't end
   signals_elsewhere  if it exists, the kernel gives SIGTERM to another thread than the main one
@@ -52,6 +54,7 @@ if "server" in sys.orig_argv:
             journal("session", str(request.url).rsplit("/", 1)[-1].split("?")[0])
             while (home / "hang").exists():
                 time.sleep(0.01)
+            self.down, self.rejects_session = (home / "down").exists(), (home / "expired").exists()
             return super().answer(api, request)
 
     def photos(service, opened=_Service.photos.fget):
@@ -98,12 +101,17 @@ if "server" in sys.orig_argv:
         really(self, mode)
 
     def sync_for_guest(self, *args, really=server.SyncServer._sync_for_guest) -> None:
-        while (home / "hold_command").exists() and "guest_sync" in (home / "journal").read_text():
-            time.sleep(0.01)
         if (home / "break_command").exists():
             raise RuntimeError("out of order")
         really(self, *args)
         journal("guest_sync", "asked")
+
+    def handle_command(self, msg, client=None, really=server.SyncServer.handle_command):
+        if msg.get("cmd") != "busy":
+            return really(self, msg, client)
+        journal("busy", "now")
+        while (home / "hold_command").exists():
+            time.sleep(0.01)
 
     def shutdown(self, really=server.SyncServer.shutdown) -> None:
         if (home / "stuck").exists():
@@ -143,6 +151,7 @@ if "server" in sys.orig_argv:
     vars(hub).update(json.loads(os.environ.get("FAKE_HUB", "{}")))
     vars(db).update(json.loads(os.environ.get("FAKE_DB", "{}")))
     server.SyncServer.shutdown = shutdown
+    server.SyncServer.handle_command = handle_command
     zone = FakeZone(count=120, prefix="alice-")
     if (home / "zone").exists():  # with the changes the catalog's sync token is after
         zone.set_person("alice-person", "alice-name")

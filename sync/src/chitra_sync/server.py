@@ -542,6 +542,10 @@ class SyncServer:
         self._user_paused = previous._user_paused if previous else False
         # The guests that wait for a sync, each with its request's id. Under _state_lock.
         self._sync_askers: list[tuple[Hashable, Any]] = []
+        # A sync that a guest or a read asked for is still to read the albums, or waits for the session to be
+        # resumed: it is finished whoever leaves. Set by _sync_for_guest. Under _state_lock.
+        self._sync_owed = False
+        self._stopped = False  # by `chitra stop`: this process ends. Under _state_lock.
         self._sync_reading = False  # the running sync has yet to read all the photos' changes: who asks now is answered by it. Under _state_lock.
         self._sync_changes = [0, 0]  # photos that it added or changed, and deleted. Under _batch_lock.
         self._sync_failure = ""  # what went wrong in it
@@ -741,13 +745,18 @@ class SyncServer:
             self._auth_state = payload
             self._note_sign_in(payload["state"])
             self._emit(payload)
+        self._go_on_with_owed_sync(payload["state"])
         self._emit_capabilities()
+
+    @property
+    def _sign_in_marker(self) -> Path:
+        return self.db.db_path.with_name("sign-in-needed")
 
     def _note_sign_in(self, state: str) -> None:
         """Leave word for `chitra status` when the user has to sign in: the next one may find no server."""
         if self._retired or state in ("offline", "clearing_library"):
             return
-        note = self.db.db_path.with_name("sign-in-needed")
+        note = self._sign_in_marker
         try:
             if state == "authenticated":
                 note.unlink(missing_ok=True)
@@ -870,28 +879,25 @@ class SyncServer:
 
     def client_left(self, client: Hashable) -> None:
         """``client`` is gone: end what only it wanted. After the app that is its video, and also
-        the sync and the uploads unless they are to go on (`hello`, or paused, or no session)."""
+        the sync and the uploads unless they are to go on (`hello`, or paused, or no session).
+        A sync that a guest asked for goes on."""
         if client is None:
             with self._session_lock:
-                self._working_on = (self._work_after_close and not self._sync_paused and not self._clearing
-                                    and self._auth_ready.is_set())
+                self._working_on = self._goes_on_without_app()
                 self._app_here = False  # before drop_client wakes the worker that was kept for the viewer
         self._downloader.drop_client(client)
         with self._link_lock:
             self._link_requests = collections.deque(r for r in self._link_requests if r[0] is not client)
         with self._state_lock:
             self._sync_askers = [asker for asker in self._sync_askers if asker[0] is not client]
-            wanted = bool(self._sync_askers)
         if client is None:
             self._close_video()
             # The writes it asked for finish, so the writes switch stays as it left it; a guest
             # can send none.
-            if self.works_alone():
+            if self._working_on:
                 self._log("Chitra has closed; its sync and uploads go on")
-            elif not self._working_on:
-                self._rest(stop_sync=not wanted)
-        elif not wanted and not self._app_here and not self._working_on:
-            self._stop_sync()  # it was this guest's
+            else:
+                self._rest(stop_sync=not self._sync_owed)
 
     def _rest(self, *, stop_sync: bool = True) -> None:
         """Stop the sync and the uploads: the next of either waits for the app's next hello, but for
@@ -904,22 +910,32 @@ class SyncServer:
     def works_alone(self) -> bool:
         """Whether anything is left to do that needs no client: the one place that says so.
 
-        A sync with its passes, and uploads that can be sent. Not what waits for the user (a
-        sign-in, held deletions, an upload in its Undo window), nor what only the window needs.
+        A sync that a guest asked for. After the app a sync with its passes, and uploads that can be
+        sent. Not what waits for the user (a sign-in, held deletions, an upload in its Undo window),
+        nor what only the window needs. Also right before client_left has run for the app.
         """
+        return self._sync_owed or (self._goes_on_without_app() if self._app_here
+                                   else self._working_on and self._has_work())
+
+    def _goes_on_without_app(self) -> bool:
+        return (self._work_after_close and not self._sync_paused and not self._clearing
+                and self._auth_ready.is_set() and self._has_work())
+
+    def _has_work(self) -> bool:
         # The uploads first: they may leave a sync to do, which runs before they end.
-        return self._working_on and (self._uploader.busy() or self._sync_running)
+        return self._uploader.busy() or self._sync_running
 
     def _work_ended(self) -> None:
         """A sync or the uploads have ended. No timer looks for that."""
-        if self._working_on and not self.works_alone():
+        if self._working_on and not self._has_work():
+            self._working_on = False
             self._log("Nothing is left to do until Chitra is open")
         self._on_settled()
 
     def report(self) -> dict[str, Any]:
         """What goes on, for `chitra status`. Reads no file, and waits for nothing that takes long."""
         _zone, done, total, phase = self._progress
-        return {"sync": {"running": self._sync_running, "phase": "" if phase == "idle" else phase,
+        return {"sync": {"running": self._sync_running or self._sync_owed, "phase": "" if phase == "idle" else phase,
                          "done": done, "total": total},
                 "background": dict(zip(("phase", "done", "total"), self._background)),
                 "uploading": self._uploader.busy(), "auth": (self._auth_state or {}).get("state", "")}
@@ -1388,6 +1404,7 @@ class SyncServer:
         self._downloader.fail_guests(LINK_NO_SESSION)
         self._fail_links()
         with self._state_lock:
+            self._sync_owed = False
             askers = self._take_askers_locked()
         self._answer_askers(askers, "removing" if self._removal_marker.exists() else "sign_in")
         with self._out_lock:
@@ -1904,6 +1921,8 @@ class SyncServer:
         there is. The app's own syncs count for ``unless_within`` too."""
         if self._clearing or self._removal_marker.exists():
             return "removing"
+        if self._stopped:
+            return "stopped"
         if self._user_paused:
             return "paused"
         if not self._auth_ready.is_set():
@@ -1912,15 +1931,76 @@ class SyncServer:
             return ""
         return "recent" if self.db.synced_within(unless_within) else ""
 
-    def _sync_for_guest(self, asker: tuple[Hashable, Any], unless_within: float) -> None:
-        """One incremental sync, or the one that is running. ``asker`` gets one answer, sync_ended:
-        when the photos' changes are read, or why they aren't."""
-        with self._state_lock:  # or the sync could read everything in between, and leave this one out
+    def _sync_for_guest(self, asker: tuple[Hashable, Any] | None, unless_within: float) -> None:
+        """One incremental sync, or the one that is running, with its albums whoever leaves meanwhile.
+
+        ``asker`` gets one answer, sync_ended: when the photos' changes are read, or why they aren't.
+        None is a read that waits for nothing (hub.py): the saved session is resumed for it.
+        """
+        with self._session_lock, self._auth_lock, self._state_lock:  # or the sync could read everything in between, and leave this one out
             reason = self._refuse_sync(unless_within)
-            if not reason and not self._start_sync_locked(mode="incremental", asker=asker):
+            resume = (asker is None and reason == "offline" and not self._sign_in_marker.exists()
+                      and not self.db.synced_within(unless_within))
+            if not reason and not self._start_sync_locked(mode="incremental", for_guest=True):
                 reason = "sign_in"  # the session ended just now
-        if reason:
+            if not reason or resume:
+                self._sync_owed = True
+            if not reason and asker is not None:
+                self._sync_askers.append(asker)
+            if resume and self._sign_in is None:  # else the outcome of the one under way counts
+                self._start_sign_in(self._do_auth_resume, "")
+        if reason and asker is not None:
             self._answer_askers([asker], reason)
+
+    def _go_on_with_owed_sync(self, state: str) -> None:
+        """A sign-in or resume has ended, or the session has: with ``state``."""
+        with self._state_lock:
+            if not self._sync_owed:
+                return
+            if state == "authenticated" and self._start_sync_locked(mode="incremental"):
+                return
+            if state == "offline" and not self._stopped and not self._stop_event.is_set():
+                self._note_attempt(state)
+            self._stop_sync_locked()
+        self._on_settled()
+
+    def _albums_read(self) -> None:
+        """The running sync has done what a guest can ask for. The passes to come are the app's, which
+        may have closed with work to go on."""
+        with self._state_lock:
+            if self._sync_next_mode is None:  # else a guest may wait for that one
+                self._sync_owed = False
+            if not self._app_here and not self._working_on:
+                self._sync_cancel.set()
+
+    def _note_attempt(self, came_to: str) -> None:
+        """Leave word for reads, which start no other sync for a while after one that came to nothing.
+        Empty: it came to something. Under _state_lock, so that `chitra stop` has the last word."""
+        note = self.db.db_path.with_name("sync-attempt")
+        try:
+            if came_to:
+                note.write_text(came_to)
+            else:
+                note.unlink(missing_ok=True)
+        except OSError as exc:
+            self._log(f"Could not note how the sync ended: {exc.strerror}")
+
+    def _note_unread_locked(self) -> None:
+        """This sync didn't read the photos' changes. One that was cut short, by a pause, say, didn't fail."""
+        if not self._stopped and not self._sync_stopping():
+            reason = self._refuse_sync(0) or "failed"
+            if reason in ("failed", "offline"):  # the others have markers of their own
+                self._note_attempt(reason)
+
+    def stop_syncing(self) -> None:
+        """`chitra stop`, on the hub's reading thread: this process ends."""
+        with self._state_lock:
+            self._stopped = True
+            if self._sync_running or self._sync_owed:
+                self._note_attempt("stopped")
+            self._stop_sync_locked()
+            askers = self._take_askers_locked()
+        self._answer_askers(askers, "stopped")
 
     def _answer_askers(self, askers: list[tuple[Hashable, Any]], reason: str = "") -> None:
         with self._batch_lock:
@@ -1943,6 +2023,7 @@ class SyncServer:
         self._tell_outcome(ok=True)
         with self._state_lock:
             self._sync_reading = False
+            self._note_attempt("")
             askers = self._take_askers_locked()
         self._answer_askers(askers)
 
@@ -1950,6 +2031,7 @@ class SyncServer:
         """Whoever waits hears it now, not after the albums and passes to come, which can take hours."""
         with self._state_lock:
             self._sync_reading = False
+            self._note_unread_locked()
             askers = self._take_askers_locked()
         reason = self._refuse_sync(0) or "failed"
         if reason == "failed":
@@ -1967,16 +2049,13 @@ class SyncServer:
             if not (unless_paused and self._sync_paused):
                 self._start_sync_locked(mode=mode)
 
-    def _start_sync_locked(self, *, mode: str, asker: tuple[Hashable, Any] | None = None) -> bool:
-        """False when none may run. ``asker`` hears that it is waited for: from then on it is answered,
-        whoever else leaves."""
+    def _start_sync_locked(self, *, mode: str, for_guest: bool = False) -> bool:
+        """False when none may run. A guest's reads the photos' changes from now on, also if the
+        running one has done so."""
         if self._api is None:
             return False
-        if asker is not None:
-            self._sync_askers.append(asker)
-            self._emit({"event": "sync_accepted", "id": asker[1]}, (asker[0],))
         if self._sync_running:
-            if self._sync_cancel.is_set() or self._sync_backfilling or (asker is not None and not self._sync_reading):
+            if self._sync_cancel.is_set() or self._sync_backfilling or (for_guest and not self._sync_reading):
                 full = "full" in (mode, self._sync_next_mode)
                 self._sync_next_mode = "full" if full else mode
             return True
@@ -2001,9 +2080,13 @@ class SyncServer:
 
     def _stop_sync(self) -> None:
         with self._state_lock:
-            self._sync_next_mode = None
-            if self._sync_running:
-                self._sync_cancel.set()
+            self._stop_sync_locked()
+
+    def _stop_sync_locked(self) -> None:
+        self._sync_next_mode = None
+        self._sync_owed = False
+        if self._sync_running:
+            self._sync_cancel.set()
 
     def _sync_stopping(self) -> bool:
         """True when the running sync should stop at its next checkpoint (pause or shutdown)."""
@@ -2045,7 +2128,9 @@ class SyncServer:
     def _sync_is_over_locked(self) -> list[tuple[Hashable, Any]]:
         """Under _state_lock: a guest asks either before this, or for the next sync. Returns those
         that this one leaves without the answer they waited for."""
-        self._sync_running = self._sync_reading = False
+        if self._sync_reading:
+            self._note_unread_locked()
+        self._sync_running = self._sync_reading = self._sync_owed = False
         return self._take_askers_locked()
 
     def _sync_until_done(self, mode: str) -> None:
@@ -2651,7 +2736,6 @@ class SyncServer:
                 self._settle_deletions()
 
             # What follows is not waited for, and its failures don't fail the sync: the next one reads that again.
-            # A sync that only a guest wanted stops here once that guest has its answer and leaves (client_left).
             if not self._sync_stopping():
                 if every_zone_read and not self._sync_failure:
                     self._photos_read()
@@ -2689,6 +2773,7 @@ class SyncServer:
             # Recover any missing album cover thumbnails (user + shared) not yet on disk.
             if not self._sync_stopping():
                 self._queue_missing_album_covers()
+            self._albums_read()
 
             # Media types, then details, for zones crawled before they were stored
             # (migrations 008 and 017). Media types first: the sidebar counts them.

@@ -101,7 +101,9 @@ def build_parser() -> argparse.ArgumentParser:
     serve_cmd = sub.add_parser("serve", help="Speak the sync protocol on stdin and stdout, for Chitra")
     server_cmd = sub.add_parser("server")  # what `serve` starts and connects to: see relay.py and hub.py
     server_cmd.add_argument("--lock-fd", type=int, required=True)
-    for cmd in (serve_cmd, server_cmd):
+    sync_cmd = sub.add_parser("sync")  # what a command that read an old catalog starts: see relay.py
+    sync_cmd.add_argument("--unless-within", type=float, default=0, help="Not if the last sync was less than this many seconds ago")
+    for cmd in (serve_cmd, server_cmd, sync_cmd):
         cmd.add_argument("--db", type=Path, required=True, help="Path to SQLite WAL catalog.db")
         cmd.add_argument("--cache-dir", type=Path, required=True, help="Path to two-tier disk cache root")
         cmd.add_argument("--session-dir", type=Path, default=None, required=cmd is server_cmd, help="Directory for iCloud session cookies")
@@ -139,13 +141,15 @@ def _make_server(args: argparse.Namespace, out: TextIO, log: TextIO, **kwargs: A
         return None
 
 
-def _serve(args: argparse.Namespace) -> int:
+def _connect(args: argparse.Namespace) -> int:
     from . import relay
     from .onlyone import default_session_dir
 
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl+C in a command's terminal: no traceback
     args.session_dir = args.session_dir or default_session_dir()
     server_args = ["--db", str(args.db), "--cache-dir", str(args.cache_dir), "--session-dir", str(args.session_dir)]
+    if args.command == "sync":
+        return relay.ask_for_sync(args.db.parent, server_args, _paths(args), args.unless_within)
     code = relay.serve(args.db.parent, server_args, _paths(args), guest=args.downloads_only)
     if code is not None:
         return code
@@ -245,8 +249,8 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             redacted_err.flush()
 
-    if args.command == "serve":
-        return _serve(args)
+    if args.command in ("serve", "sync"):
+        return _connect(args)
     if args.command == "server":
         return _run_server(args)
 
