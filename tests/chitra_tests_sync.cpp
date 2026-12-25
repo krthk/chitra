@@ -1005,6 +1005,14 @@ private slots:
         chitra::UploadController *uploads = backend.uploads();
         QTRY_VERIFY(backend.canUpload());
 
+        const auto indexOf = [&](const QString &assetId) {
+            for (int i = 0; i < backend.totalCount(); ++i) {
+                if (backend.rowModel()->assetAt(i).value("assetId").toString() == assetId)
+                    return i;
+            }
+            return -1;
+        };
+
         // A batch: its placeholder shows straight away, nothing is released, and the file
         // that isn't a photo is named.
         uploads->addPaths({files + "/a.jpg", files + "/notes.txt"});
@@ -1018,6 +1026,7 @@ private slots:
         QCOMPARE(commands("upload").first().value("files").toArray().size(), 1);
         QVERIFY(commands("upload_release").isEmpty());
         QCOMPARE(uploads->pendingCount(), 1);
+        backend.pickIndex(0);
 
         // The next batch closes the first one's window: a.jpg goes to iCloud and replaces its
         // placeholder. Undo then takes back only the newest batch, which is never sent.
@@ -1027,6 +1036,12 @@ private slots:
         // a.jpg's window may also have closed on its own, before b.jpg is queued (its scan
         // waits its turn on a busy thread pool), so wait for b.jpg's window to open.
         QTRY_VERIFY(!uploads->undoText().isEmpty());
+        // Picked as a placeholder, a.jpg still is as the photo: Ctrl+click takes it along (#671).
+        QTRY_COMPARE(shownIds(backend).size(), 2);
+        QTRY_COMPARE(backend.focusedIndex(), indexOf("A_a"));
+        backend.toggleSelectedWithCurrent(1 - indexOf("A_a"));
+        QCOMPARE(backend.selectedCount(), 2);
+        backend.clearSelection();
         QVERIFY(uploads->undo());
         QVERIFY(uploads->undoText().isEmpty());
         QTRY_COMPARE(shownIds(backend), QStringList({"A_a"}));
@@ -1053,13 +1068,6 @@ private slots:
         QTRY_VERIFY(shownIds(backend).contains(placeholder));
         // Focused and selected, the placeholder stays so as the photo that replaces it, even
         // though that photo lands elsewhere in the grid (older than A_a, unlike the placeholder).
-        const auto indexOf = [&](const QString &assetId) {
-            for (int i = 0; i < backend.totalCount(); ++i) {
-                if (backend.rowModel()->assetAt(i).value("assetId").toString() == assetId)
-                    return i;
-            }
-            return -1;
-        };
         QCOMPARE(indexOf(placeholder), 0);
         backend.setFocusedIndex(0);
         backend.toggleSelected(0);

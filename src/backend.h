@@ -524,7 +524,7 @@ public:
     Q_INVOKABLE void stopLivePhotoPlayback();
     Q_INVOKABLE void toggleLivePhotoPlayback();
     Q_INVOKABLE void setFocusedIndex(int flatIndex);
-    // setFocusedIndex for a photo the user chose with a plain click or the keys (m_pickedKey).
+    // setFocusedIndex for a photo the user chose with a plain click or the keys (m_focusPicked).
     Q_INVOKABLE void pickIndex(int flatIndex);
     Q_INVOKABLE void moveFocus(int delta);
     Q_INVOKABLE void moveFocusRow(int deltaRows);
@@ -1019,9 +1019,9 @@ private:
     std::optional<QList<ViewportThumbCandidate>> m_viewportPending; // the newest viewport, waiting
     int m_focusedIndex = -1;
     AssetLocator m_focused;                     // empty while the focused photo is still loading
-    // The focused photo's key if the user clicked it, opened it or moved to it. Not for a focus the
-    // app placed (at launch, a date jump), nor once a selection has ended: see toggleSelectedWithCurrent.
-    QString m_pickedKey;
+    // Whether the user put the focus where it is: clicked the photo, opened it or moved to it. Not
+    // at launch, after a date jump, or once a selection has ended (toggleSelectedWithCurrent).
+    bool m_focusPicked = false;
     // compositeKey -> where it was: the selected photos, or after Select All (m_selectAll) the
     // ones deselected since. Select All stores no key per photo, so it costs the same at 300k.
     QHash<QString, AssetLocator> m_selectedKeys;
