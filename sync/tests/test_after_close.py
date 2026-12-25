@@ -193,10 +193,14 @@ class AfterCloseTests(SharedServerCase):
         server, = self.servers()
         app.end()
         self.assert_gone(server)
-        self.assertEqual(self.count(), 120)
+        # How far the removal got before the app's end reached the server is anyone's guess (#647).
+        # Cut short, its marker is what has the next start finish it.
+        marker = self.db.with_name("library-removal")
         self.assertNotIn("go on", self.log())
-        self.app().start().wait("auth_state", state="needs_login")
+        if marker.exists():
+            self.app().start().wait("auth_state", state="needs_login")
         self.assertEqual(self.count(), 0)
+        self.assertFalse(marker.exists())
 
     def test_switched_on_while_open(self) -> None:
         app = self.syncing(work_after_close=False)
