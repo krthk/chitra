@@ -1467,6 +1467,19 @@ private slots:
         // 60 tiles of 166 px: 60 * 166^2 * 4 bytes * 4/3 (aspect) * 3 viewports.
         backend.setThumbnailViewport(60, 166);
         QCOMPARE(provider->thumbnailBudget(), qint64(26453760));
+        // Exact settled size (177 px, #358) uses ~38% less cache allowance than the 208 px bucket.
+        backend.setThumbnailViewport(80, 208);
+        QCOMPARE(provider->thumbnailBudget(), qint64(55377920));
+        QVERIFY(requestImage(provider.get(), "thumb/icloud%7Cp0?r=0&px=208", QSize())->errorString().isEmpty());
+        QVERIFY(provider->thumbnailCacheBytes() > 0);
+        backend.setThumbnailViewport(80, 177);
+        QCOMPARE(provider->thumbnailBudget(), qint64(40101120));
+        QCOMPARE(provider->thumbnailCacheBytes(), qint64(0)); // 208-px bucket entries dropped on settle
+        auto exactResp = requestImage(provider.get(), "thumb/icloud%7Cp0?r=0&px=177", QSize());
+        QVERIFY(exactResp->errorString().isEmpty());
+        std::unique_ptr<QQuickTextureFactory> exactTex(exactResp->textureFactory());
+        QVERIFY(exactTex);
+        QCOMPARE(qMin(exactTex->image().width(), exactTex->image().height()), 177);
         backend.setThumbnailViewport(10, 100);
         QCOMPARE(provider->thumbnailBudget(), P::kMinThumbBudgetBytes);
         backend.setThumbnailViewport(400, 1000);

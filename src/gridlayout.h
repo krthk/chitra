@@ -14,6 +14,8 @@ constexpr double kMinTileZoom = 0.15;
 constexpr double kMaxTileZoom = 12.0;
 constexpr int kMinColumns = 2;
 constexpr int kMaxColumns = 24;
+constexpr int kMinDecodePixels = 32;
+constexpr int kMaxDecodePixels = 512;
 
 // Adaptive tile chrome thresholds (logical px).
 constexpr int kDenseChromeMaxPx = 71;   // < 72px: tight mosaic, minimal badges
@@ -28,6 +30,7 @@ struct Metrics {
     int tileRadius = 4;
     int tileSize = 160;
     int decodeBucketPx = 160;
+    int settledDecodePx = 160;
     int chromeTier = 2; // 0 = dense, 1 = compact, 2 = full
 };
 
@@ -53,9 +56,13 @@ int dynamicBaseTileWidth(bool dense, double usableWidth, double screenWidth, dou
 // Upper column bound keeping tiles legible (>= ~46px in All Photos, >= ~56px in Days).
 int maxColumnsForWidth(bool dense, double usableWidth);
 
-// Quantized physical decode bucket (96..512px) so small resizes and mid-gesture frames
-// never thrash JPEG decodes or drop the thumbnail memory cache.
+// Quantized physical decode bucket (96..512px) used while a zoom gesture or its animation
+// runs so mid-gesture frames never thrash JPEG decodes or drop the thumbnail memory cache.
 int decodeBucketForPixels(int physicalPixels);
+
+// Exact physical decode size once a zoom settles, bounded to [kMinDecodePixels, kMaxDecodePixels]
+// (Q39, #358) so resting tiles match their on-screen pixel size without overshooting memory.
+int settledDecodePixelsForPixels(int physicalPixels);
 
 // Complete grid metrics for the given viewport, monitor, mode, and relative zoom factor.
 Metrics computeMetrics(bool dense, double usableWidth, double screenWidth, double dpr, double zoom);

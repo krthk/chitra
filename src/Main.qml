@@ -2351,8 +2351,10 @@ ApplicationWindow {
                             readonly property int tileRadius: Math.min(Number(gridMetrics.tileRadius), theme.radius)
                             readonly property real tileSize: Number(gridMetrics.tileSize)
                             readonly property int chromeTier: Number(gridMetrics.chromeTier)
-                            readonly property int targetDecodePixels: Number(gridMetrics.decodeBucketPx)
+                            readonly property int bucketDecodePixels: Number(gridMetrics.decodeBucketPx)
+                            readonly property int targetDecodePixels: Number(gridMetrics.settledDecodePx)
                             property int settledDecodePixels: 160
+                            property bool gridReady: false
                             property string activeMonthLabel: ""
                             property int activeYear: 0
                             property int activeMonth: 0
@@ -3104,11 +3106,43 @@ ApplicationWindow {
                                 onTriggered: gridArea.wheelAngleAccum = 0
                             }
 
-                            onTargetDecodePixelsChanged: {
-                                if (!zoomBusy)
-                                    settledDecodePixels = targetDecodePixels
-                                else
+                            function syncDecodePixels() {
+                                if (zoomBusy) {
+                                    // Use quantized buckets while a zoom gesture or its animation runs
+                                    // (Q39, #358); decodeSettleTimer refines to the exact size once idle.
+                                    settledDecodePixels = Number(gridMetrics.decodeBucketPx)
                                     decodeSettleTimer.restart()
+                                } else {
+                                    decodeSettleTimer.stop()
+                                    settledDecodePixels = Number(gridMetrics.settledDecodePx)
+                                }
+                            }
+                            onGridMetricsChanged: {
+                                if (!gridReady)
+                                    return
+                                const cols = Number(gridMetrics.columns)
+                                if (backend.rowModel.columns !== cols) {
+                                    const zoomAnchor = pendingZoomAnchor
+                                    const anchor = zoomAnchor ? zoomAnchor : viewAnchor()
+                                    reassigningTiles = true
+                                    syncDecodePixels()
+                                    backend.rowModel.columns = cols
+                                    reassigningTiles = false
+                                    slotTrimTimer.restart()
+                                    if (zoomAnchor) {
+                                        restoreFocalAnchor(zoomAnchor)
+                                        // Row heights follow tileSize, whose binding can update after this
+                                        // handler: correct once the new heights are in, unless a scroll
+                                        // has started since.
+                                        Qt.callLater(() => {
+                                            if (!gridWheelHandler.easing && !gridWheelHandler.coasting && !gridList.moving)
+                                                restoreFocalAnchor(zoomAnchor)
+                                        })
+                                    } else
+                                        restoreViewAnchor(anchor)
+                                } else if (settledDecodePixels !== Number(gridMetrics.settledDecodePx)) {
+                                    syncDecodePixels()
+                                }
                             }
                             onZoomBusyChanged: {
                                 if (!zoomBusy && settledDecodePixels !== targetDecodePixels)
@@ -3336,28 +3370,9 @@ ApplicationWindow {
                                     gridList.positionViewAtIndex(backend.rowModel.rowForAssetIndex(anchor.focused), ListView.Contain)
                             }
 
-                            onComputedColumnsChanged: {
-                                const zoomAnchor = pendingZoomAnchor
-                                const anchor = zoomAnchor ? zoomAnchor : viewAnchor()
-                                reassigningTiles = true
-                                backend.rowModel.columns = computedColumns
-                                reassigningTiles = false
-                                slotTrimTimer.restart()
-                                if (zoomAnchor) {
-                                    restoreFocalAnchor(zoomAnchor)
-                                    // Row heights follow tileSize, whose binding can update after this
-                                    // handler: correct once the new heights are in, unless a scroll
-                                    // has started since.
-                                    Qt.callLater(() => {
-                                        if (!gridWheelHandler.easing && !gridWheelHandler.coasting && !gridList.moving)
-                                            restoreFocalAnchor(zoomAnchor)
-                                    })
-                                } else
-                                    restoreViewAnchor(anchor)
-                            }
-
                             // Tiles kept alive (visible rows plus the ListView cacheBuffer) and their
-                            // quantized decode bucket size the decoded-thumbnail memory budget.
+                            // active decode size (exact at rest, quantized during zoom gestures) size
+                            // the decoded-thumbnail memory budget.
                             readonly property int liveTiles: computedColumns
                                 * (Math.ceil((height + 2 * gridList.cacheBuffer) / Math.max(1, tileSize + tileGap)) + 1)
                             readonly property int tilePixels: settledDecodePixels
@@ -3371,6 +3386,7 @@ ApplicationWindow {
                                     lastGridMode = "all"
                                 settledDecodePixels = targetDecodePixels
                                 backend.rowModel.columns = computedColumns
+                                gridReady = true
                                 backend.rowModel.trimTileSlots()
                                 Qt.callLater(gridArea.updateActiveMonth)
                                 Qt.callLater(gridArea.reportThumbnailViewport)
@@ -3688,7 +3704,21 @@ ApplicationWindow {
                                                     anchors.fill: parent
                                                     animationAllowed: rowDelegate.arrivalsFade
                                                     fillMode: Image.PreserveAspectCrop
-                                                    source: tile.thumbUrl !== "" && tile.thumbRetryRev > 0 ? tile.thumbUrl + "&v=" + tile.thumbRetryRev : tile.thumbUrl
+                                                    readonly property string targetUrl: tile.thumbUrl !== ""
+                                                        ? tile.thumbUrl
+                                                            + (tile.thumbRetryRev > 0 ? "&v=" + tile.thumbRetryRev : "")
+                                                            + "&px=" + gridArea.settledDecodePixels
+                                                        : ""
+                                                    property string appliedUrl: ""
+                                                    function syncSource() {
+                                                        if (appliedUrl === targetUrl)
+                                                            return
+                                                        appliedUrl = targetUrl
+                                                        source = targetUrl
+                                                    }
+                                                    Component.onCompleted: if (!holdOnKeyChange) syncSource()
+                                                    onTargetUrlChanged: if (!holdOnKeyChange) syncSource()
+                                                    onHoldOnKeyChangeChanged: if (!holdOnKeyChange) syncSource()
                                                     onStatusChanged: {
                                                         if (status === Image.Error && tile.retryThumbOnError) {
                                                             tile.retryThumbOnError = false
@@ -3697,10 +3727,6 @@ ApplicationWindow {
                                                             tile.retryThumbOnError = false
                                                         }
                                                     }
-                                                    sourceSize: Qt.size(
-                                                        gridArea.settledDecodePixels,
-                                                        gridArea.settledDecodePixels
-                                                    )
                                                 }
 
                                                 // Badges below are Loaders: most tiles show none, and a tile row creates a tile per column,

@@ -1,7 +1,12 @@
 // Click-through UI tests: grid. Run with `chitra_ui_tests GridUiTests [testFunction...]`.
 #include "albumpicker.h"
+#include "gridlayout.h"
+#include "thumbimageprovider.h"
 #include "ui_test_support.h"
 #include "thumbnailcap.h"
+
+#include <QUrlQuery>
+#include <cmath>
 
 // F0.8c fixture: 4 iCloud photos from Nov 2026 (green cached thumbnails) and 4 from
 // Jun 2015 (blue cached thumbnails), with a tiny thumbnail cap in settings.ini. The cap
@@ -2986,6 +2991,179 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Q39 (#358): active zoom gestures decode at quantized buckets; once settled, tiles refine
+    // to exact on-screen physical pixels (capped at 512 px) without a blank flash.
+    void gridZoomUsesQuantizedBucketThenExactSettledSize() {
+        if (!isOffscreenPlatform())
+            QSKIP("Window sizes are owned by the compositor on a live session");
+        UiHarness ui;
+        const QString green = ui.dir.filePath("green.png");
+        const QString blue = ui.dir.filePath("blue.png");
+        const QString release = ui.dir.filePath("release");
+        const QString mock = ui.dir.filePath("zoom-settle-exact-sync");
+        QVERIFY(saveSolidPng(green, QColor("#208050"), 640, 480));
+        QVERIFY(saveSolidPng(blue, QColor("#2050d0"), 640, 480));
+        const QByteArray script = QByteArray(
+            "#!/usr/bin/env python3\nimport json, os, shutil, sys, time\nfrom pathlib import Path\n"
+            "args=sys.argv[1:]\ncache=Path(args[args.index('--cache-dir')+1])\n"
+            "blue, release = ") + QStringLiteral("'%1', '%2'\n").arg(blue, release).toUtf8() + QByteArray(
+            "for line in sys.stdin:\n"
+            "    msg=json.loads(line)\n"
+            "    if msg.get('cmd')=='auth_resume':\n"
+            "        print(json.dumps({'event':'auth_state','state':'authenticated'}),flush=True)\n"
+            "    elif msg.get('cmd')=='fetch_assets' and msg.get('tier')=='thumb':\n"
+            "        while not os.path.exists(release): time.sleep(0.01)\n"
+            "        for aid in msg.get('asset_ids',[]):\n"
+            "            rel='thumbs/test/'+aid+'.png'\n"
+            "            target=cache/rel\n"
+            "            target.parent.mkdir(parents=True,exist_ok=True)\n"
+            "            shutil.copy(blue,str(target)+'.tmp')\n"
+            "            os.replace(str(target)+'.tmp',target)\n"
+            "            print(json.dumps({'event':'asset_ready','asset_id':aid,'tier':'thumb','rel_path':rel,'cache_key':'t-'+aid}),flush=True)\n"
+            "    elif msg.get('cmd')=='shutdown': break\n");
+        QVERIFY(writeFile(mock, script));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        QString cachedThumbPath;
+        const auto seed = [&green, &cachedThumbPath](const QString &data, const QString &root) {
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::SourceInfo src;
+            src.sourceId = "icloud";
+            src.kind = "icloud";
+            src.label = "iCloud Photos";
+            src.configJson = "{}";
+            if (!db.upsertSource(src))
+                return false;
+            chitra::LightAsset a;
+            a.sourceId = src.sourceId;
+            a.assetId = "exact-0";
+            a.filename = "exact-0.png";
+            a.localDay = 20261215;
+            a.captureEpochMs = 1797336000000LL;
+            a.width = 640;
+            a.height = 480;
+            a.thumbChecksum = "t-exact-0";
+            if (!fixtures::seedAssets(db, src.sourceId, {a}))
+                return false;
+            QFile gf(green);
+            if (!gf.open(QIODevice::ReadOnly))
+                return false;
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            cachedThumbPath = cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", gf.readAll());
+            return !cachedThumbPath.isEmpty();
+        };
+
+        QVERIFY(ui.init("grid-zoom-exact-settled", "en", false, seed, mock, true));
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(gridArea);
+        ui.verifyTileRenderedColor("icloud|exact-0", isGreenPixel, "initial tile renders green");
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+
+        const qreal dpr = ui.window->devicePixelRatio();
+        const auto expectedExact = [&] {
+            const double tilePx = gridArea->property("tileSize").toDouble();
+            return chitra::grid::settledDecodePixelsForPixels(int(std::ceil(tilePx * dpr)));
+        };
+        const auto currentSharp = [&]() -> QQuickItem * {
+            QQuickItem *t = ui.visibleTile("icloud|exact-0");
+            return t ? named(t, "tileThumbnail") : nullptr;
+        };
+
+        const auto verifyDecodeSize = [&](int expectedPx) {
+            QQuickItem *sharp = currentSharp();
+            QVERIFY(sharp != nullptr);
+            const QUrl url = sharp->property("source").toUrl();
+            QCOMPARE(QUrlQuery(url).queryItemValue(QStringLiteral("px")).toInt(), expectedPx);
+        };
+
+        // 1. At rest (startup): exact physical on-screen pixel size, not the larger quantized bucket.
+        const int restExact = expectedExact();
+        const int restBucket = gridArea->property("bucketDecodePixels").toInt();
+        QVERIFY2(restExact != restBucket,
+                 qPrintable(QString("expected non-bucket tile size at rest: exact=%1 bucket=%2").arg(restExact).arg(restBucket)));
+        QCOMPARE(gridArea->property("targetDecodePixels").toInt(), restExact);
+        QCOMPARE(gridArea->property("settledDecodePixels").toInt(), restExact);
+        verifyDecodeSize(restExact);
+        // Decoded image covers the exact square tile (min side equals requested px for 640x480).
+        QTRY_COMPARE(qMin(qRound(currentSharp()->implicitWidth()), qRound(currentSharp()->implicitHeight())), restExact);
+
+        // 2. Active continuous pinch gesture: uses quantized bucket while zoomBusy is true.
+        const QPointF center = gridArea->mapToScene(QPointF(gridArea->width() * 0.45, gridArea->height() * 0.45));
+        const QPointF globalCenter = ui.window->mapToGlobal(center);
+        auto sendGesture = [&](Qt::NativeGestureType type, qreal value) {
+            QNativeGestureEvent event(type, waylandSeatDevice(), 2, center, center, globalCenter, value, QPointF());
+            event.setTimestamp(QTest::lastMouseTimestamp += 8);
+            QCoreApplication::sendEvent(ui.window, &event);
+        };
+        const int colsBefore = gridArea->property("computedColumns").toInt();
+        sendGesture(Qt::BeginNativeGesture, 0);
+        // Pinch in across one column threshold so tileSize changes while the gesture stays active.
+        sendGesture(Qt::ZoomNativeGesture, 0.35);
+        QVERIFY(gridArea->property("zoomBusy").toBool());
+        QVERIFY(gridArea->property("computedColumns").toInt() < colsBefore);
+        const int gestureExact = expectedExact();
+        const int gestureBucket = gridArea->property("bucketDecodePixels").toInt();
+        QVERIFY2(gestureExact != gestureBucket,
+                 qPrintable(QString("expected non-bucket tile size during pinch: exact=%1 bucket=%2")
+                                .arg(gestureExact).arg(gestureBucket)));
+        QCOMPARE(gridArea->property("targetDecodePixels").toInt(), gestureExact);
+        QCOMPARE(gridArea->property("settledDecodePixels").toInt(), gestureBucket);
+        verifyDecodeSize(gestureBucket);
+        // Let the quantized decode finish from the local green file before holding the settle refine.
+        QTRY_COMPARE(currentSharp()->property("status").toInt(), 1); // Image.Ready
+        QCOMPARE(qMin(qRound(currentSharp()->implicitWidth()), qRound(currentSharp()->implicitHeight())), gestureBucket);
+
+        // 3. End pinch: once settled, decode switches from quantized bucket to exact size with no blank flash.
+        QVERIFY(QFile::remove(cachedThumbPath));
+        sendGesture(Qt::EndNativeGesture, 0);
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+        QTRY_COMPARE(gridArea->property("settledDecodePixels").toInt(), gestureExact);
+        verifyDecodeSize(gestureExact);
+        QTRY_COMPARE(currentSharp()->property("status").toInt(), 2); // Image.Loading (held by mock sidecar)
+        // Image.retainWhileLoading is Qt 6.8+; older Qt drops opacity until replacement arrives.
+        if (QLibraryInfo::version() >= QVersionNumber(6, 8)) {
+            QVERIFY(currentSharp()->property("hasRetainWhileLoading").toBool());
+            QVERIFY(qFuzzyCompare(currentSharp()->opacity(), 1.0));
+            for (int f = 0; f < 3; ++f) {
+                ui.window->update();
+                const QImage frame = grabScene(ui.window);
+                QVERIFY(!frame.isNull());
+                QPointer<QQuickItem> curTile = ui.visibleTile("icloud|exact-0");
+                QVERIFY(curTile);
+                const QPointF tileCenter = curTile->mapToScene(QPointF(curTile->width() / 2, curTile->height() / 2));
+                const QPoint px = (tileCenter * frame.devicePixelRatio()).toPoint();
+                QVERIFY(frame.rect().contains(px));
+                const QColor c = frame.pixelColor(px);
+                QVERIFY2(isGreenPixel(c), qPrintable(QString("Blank flash on settle frame %1: %2").arg(f).arg(c.name())));
+            }
+        }
+        QVERIFY(writeFile(release, "go"));
+        ui.verifyTileRenderedColor("icloud|exact-0", isBluePixel, "exact settled decode finishes cleanly");
+
+        // Resting cache budget matches the exact settled size (not the larger quantized bucket).
+        const int liveTiles = gridArea->property("liveTiles").toInt();
+        const qint64 expectedBudget = qBound(
+            chitra::ThumbImageProvider::kMinThumbBudgetBytes,
+            qint64(gestureExact) * gestureExact * 4 * liveTiles * 3 * 4 / 3,
+            chitra::ThumbImageProvider::kMaxThumbBudgetBytes);
+        QTRY_COMPARE(ui.backend->decodedThumbnailBudget(), expectedBudget);
+
+        // 4. Cap at 512 px when tiles grow larger than 512 physical px.
+        ui.window->resize(1400, 740);
+        QTRY_VERIFY(gridArea->property("usableWidth").toInt() >= 1100);
+        for (int i = 0; i < 6 && gridArea->property("computedColumns").toInt() > 2; ++i)
+            pressChar(ui.window, '+');
+        QTRY_COMPARE(gridArea->property("computedColumns").toInt(), 2);
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+        QVERIFY(gridArea->property("tileSize").toDouble() * dpr > chitra::grid::kMaxDecodePixels);
+        QCOMPARE(gridArea->property("targetDecodePixels").toInt(), chitra::grid::kMaxDecodePixels);
+        QTRY_COMPARE(gridArea->property("settledDecodePixels").toInt(), chitra::grid::kMaxDecodePixels);
+        verifyDecodeSize(chitra::grid::kMaxDecodePixels);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // The keys of the selected photos in the view.
     static QStringList selectedKeys(const std::unique_ptr<chitra::Backend> &backend) {
         QStringList keys;
@@ -3832,17 +4010,18 @@ private slots:
 
         QPointer<QQuickItem> tile = ui.visibleTile(key(first));
         QVERIFY(tile);
-        const int decodeBucketBefore = gridArea->property("settledDecodePixels").toInt();
-        // Resize the window narrower so the column count drops without changing the
-        // decode bucket (sourceSize stays unchanged, so nothing masks a cancelled load).
-        int w = ui.window->width();
-        while (w > 500 && gridArea->property("computedColumns").toInt() == cols) {
-            w -= 40;
-            ui.window->resize(w, ui.window->height());
-            QCoreApplication::processEvents();
-        }
+        const int decodeBefore = gridArea->property("settledDecodePixels").toInt();
+        const int tileBefore = qRound(gridArea->property("tileSize").toDouble());
+        const int gapBefore = qRound(gridArea->property("tileGap").toDouble());
+        const int usableBefore = gridArea->property("usableWidth").toInt();
+        const int targetUsable = (cols - 1) * tileBefore + (cols - 2) * gapBefore;
+        // Resize narrower so the column count drops by 1 while tileSize (and therefore
+        // sourceSize) stays identical, ensuring nothing masks a cancelled load.
+        ui.window->resize(ui.window->width() - (usableBefore - targetUsable), ui.window->height());
+        QCoreApplication::processEvents();
         QTRY_VERIFY(gridArea->property("computedColumns").toInt() < cols);
-        QCOMPARE(gridArea->property("settledDecodePixels").toInt(), decodeBucketBefore);
+        QCOMPARE(gridArea->property("targetDecodePixels").toInt(), decodeBefore);
+        QCOMPARE(gridArea->property("settledDecodePixels").toInt(), decodeBefore);
         const QString reassignedKey = tile->property("compositeKey").toString();
         QVERIFY(reassignedKey != key(first) && !reassignedKey.isEmpty());
         auto *thumb = named(tile, "tileThumbnail");
