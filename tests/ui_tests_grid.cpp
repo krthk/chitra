@@ -4399,7 +4399,10 @@ private slots:
             QVERIFY(spy->isValid());
             spies.emplace_back(img, std::move(spy));
             connect(img.data(), &QQuickItem::opacityChanged, &guard, [&blanked, item = img.data()] {
-                if (item->opacity() < 1.0)
+                // Ignore the 180 ms slow-load grace timeout (delayedLoad == true), which can fire
+                // under ASan when 170+ uncached decodes run across a quantized bucket switch (#358);
+                // broken holdOnKeyChange / reflow blanking drops opacity immediately with delayedLoad == false.
+                if (item->opacity() < 1.0 && !item->property("delayedLoad").toBool())
                     blanked.insert(item);
             });
         }
