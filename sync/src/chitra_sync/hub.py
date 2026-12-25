@@ -81,6 +81,7 @@ class Hub:
         self._sync_requests = 0  # that the main thread hasn't got to, of guests and of reads. Under _lock.
         self._dir = os.open(data_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         self._lock = threading.Lock()  # the last one taken; nothing is called while it is held
+        self._file_lock = threading.Lock()  # one writer of the log file at a time
         self._listener: socket.socket | None = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         umask = os.umask(0o177)
         try:
@@ -130,15 +131,19 @@ class Hub:
     def write(self, text: str) -> int:
         """Log lines, for every client's stderr, or the log file while there is none. What is logged
         before the first client comes, that one gets."""
+        lines = text.splitlines()
         with self._lock:
-            for line in text.splitlines():
+            unheard = self._early_log is None and not any(conn.known and conn.reading for conn in self._conns)
+            for line in lines:
                 if self._early_log is not None:
                     self._early_log.append(line)
-                elif not any(conn.known and conn.reading for conn in self._conns):
-                    self._log_to_file(line)
                 for conn in self._conns:
                     if conn.known:
                         self._log_locked(conn, line)
+        if unheard:
+            with self._file_lock:
+                for line in lines:
+                    self._log_to_file(line)
         return len(text)
 
     def flush(self) -> None:

@@ -422,6 +422,19 @@ class AfterCloseTests(WorkCase):
         self.assertLessEqual(len(self.log().splitlines()), 2)
 
 
+class LogFileTests(unittest.TestCase):
+    def test_a_slow_disk_holds_up_nobody_else(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            log = hub.Hub(Path(folder), {})
+            self.addCleanup(os.close, log._dir)
+            self.addCleanup(log.close)
+            log._early_log = None  # clients have come, and gone
+            written = []
+            with patch.object(log, "_log_to_file", lambda line: written.append((line, log._lock.locked()))):
+                log.write("one\ntwo\n")
+            self.assertEqual(written, [("one", False), ("two", False)])
+
+
 class BuildIdTests(unittest.TestCase):
     def test_it_changes_with_the_code(self) -> None:
         with tempfile.TemporaryDirectory() as package:
