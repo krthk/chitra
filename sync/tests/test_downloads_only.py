@@ -199,8 +199,8 @@ class DownloadsOnlyTests(AccountTestCase):
         self.apple.hold_path = ""
         self.apple.release.set()
         self.start()
-        self.wait(self.auth_states, "the app's session")
-        self.assertIn("authenticated", self.auth_states())
+        # The command's own late answer can land in the same output first: wait for the app's.
+        self.wait(lambda: "authenticated" in self.auth_states(), "the app's session")
 
 
 class OneSidecarTests(unittest.TestCase):
