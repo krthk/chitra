@@ -2041,6 +2041,26 @@ private slots:
         QVERIFY(albumWrites(ui).isEmpty());
         QVERIFY(!ui.backend->deletingAlbum() && !ui.backend->viewerOpen());
 
+        // A double click on Delete Album… where Delete comes up asks, and nothing more.
+        QVERIFY(askToDelete(ui, "INNER"));
+        const QPoint confirmAt = sceneRect(named(ui.root, "deleteAlbumConfirmButton")).center().toPoint();
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(closed());
+        rightClick(ui.window, albumRow(ui, "INNER"));
+        QTRY_VERIFY(albumMenu(ui)->property("opened").toBool());
+        settle(ui.window);
+        const QPoint itemAt = sceneRect(named(ui.root, "contextMenuItem_deleteAlbum")).center().toPoint();
+        albumMenu(ui)->setProperty("x", albumMenu(ui)->property("x").toReal() + confirmAt.x() - itemAt.x());
+        albumMenu(ui)->setProperty("y", albumMenu(ui)->property("y").toReal() + confirmAt.y() - itemAt.y());
+        settle(ui.window);
+        QCOMPARE(sceneRect(named(ui.root, "contextMenuItem_deleteAlbum")).center().toPoint(), confirmAt);
+        doubleClickSlowly(ui, confirmAt);
+        QTRY_VERIFY(deleteAlbumDialog(ui)->property("opened").toBool());
+        QTest::qWait(100);
+        QVERIFY(albumWrites(ui).isEmpty());
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(closed());
+
         // Another album than the open one: the view stays.
         click(ui.window, albumRow(ui, "TRIP"));
         QTRY_COMPARE(ui.backend->activeAlbumId(), QString("TRIP"));

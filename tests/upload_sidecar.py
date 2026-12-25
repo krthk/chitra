@@ -133,7 +133,8 @@ for line in sys.stdin:
               "added": added, "failed": [{"asset_id": i, "code": c} for i, c in zip(ids[len(added):], codes)]})
     elif command == "album_delete":
         # Like the real one: gone from the catalog (and announced) before the answer. "delete_exits"
-        # crashes before it; "delete_fails:<code>" turns it down; "delete_silent" never answers.
+        # crashes before it; "delete_fails:<code>" turns it down; "delete_raises" fails as a command;
+        # "delete_silent" never answers.
         log(message)
         mode_file = script.with_suffix(".mode")
         mode = mode_file.read_text().strip() if mode_file.exists() else ""
@@ -143,6 +144,9 @@ for line in sys.stdin:
         reply = {"event": "album_deleted", "id": message["id"], "album_id": message["album_id"]}
         if mode.startswith("delete_fails:"):
             emit({**reply, "ok": False, "code": mode.partition(":")[2]})
+        elif mode == "delete_raises":  # as the hub answers a command that raised before it was sent
+            emit({"event": "error", "id": message["id"], "code": "command_failed",
+                  "message": "album_delete failed: TypeError"})
         elif mode != "delete_silent":
             db.delete_album(message["album_id"])
             emit({"event": "albums_updated"})

@@ -2562,12 +2562,12 @@ class SyncServer:
             code = "invalid_request"
         elif not self.capabilities()["canAlbums"]:
             code = "writes_unavailable"
-        elif not self.db.upload_album(album_id):
-            code = "album_unavailable"
         else:
             with self._favorite_lock:
                 if self._album_add_busy or self._album_delete_busy or self._stop_event.is_set():
                     code = "write_busy"
+                elif not self.db.upload_album(album_id):  # asked here: a delete may have just ended
+                    code = "album_unavailable"
                 else:
                     self._album_add_busy = True
         if code:
@@ -2640,13 +2640,13 @@ class SyncServer:
             code = "invalid_request"
         elif not self.capabilities()["canAlbums"]:
             code = "writes_unavailable"
-        elif not self.db.upload_album(album_id):  # nor a folder or a Shared Album: only what takes photos
-            code = "album_unavailable"
         else:
             with self._favorite_lock:
                 # Adds and deletes take turns: photos may be on their way into this very album.
                 if self._album_delete_busy or self._album_add_busy or self._stop_event.is_set():
                     code = "write_busy"
+                elif not self.db.upload_album(album_id):  # nor a folder or a Shared Album: only what takes photos
+                    code = "album_unavailable"
                 else:
                     self._album_delete_busy = True
                     self._album_delete_thread = threading.Thread(

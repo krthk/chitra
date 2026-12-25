@@ -718,6 +718,9 @@ void Backend::initialize(bool autoStartICloud) {
         reloadCatalog(ReloadKind::Verify);
     });
     connect(m_icloudSource.get(), &ICloudSource::albumDeleted, this, &Backend::onAlbumDeleted);
+    connect(m_icloudSource.get(), &ICloudSource::commandFailed, this, [this](int requestId, const QString &) {
+        onAlbumDeleted(requestId, {}, false, QStringLiteral("album_delete_failed")); // nothing was sent
+    });
     connect(m_icloudSource.get(), &ICloudSource::capabilitiesChanged, this, &Backend::capabilitiesChanged);
     connect(m_icloudSource.get(), &ICloudSource::debugLogLine, this, [this](const QString &line) {
         appendDebugLog(line);

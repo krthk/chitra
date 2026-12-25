@@ -2317,6 +2317,7 @@ private slots:
         const QString check = "iCloud didn’t confirm deleting “Trip”. Check your albums before trying again.";
         QTest::newRow("failed") << QByteArray("delete_fails:album_delete_failed") << false << failed;
         QTest::newRow("busy") << QByteArray("delete_fails:write_busy") << false << failed;
+        QTest::newRow("command-failed") << QByteArray("delete_raises") << false << failed;
         QTest::newRow("not-confirmed") << QByteArray("delete_fails:not_confirmed") << false << check;
         QTest::newRow("sidecar-stops") << QByteArray("delete_exits") << false << check;
         QTest::newRow("signed-out") << QByteArray("delete_silent") << true << check;

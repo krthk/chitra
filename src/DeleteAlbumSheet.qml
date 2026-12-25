@@ -74,6 +74,7 @@ ColumnLayout {
             Keys.onReturnPressed: clicked()
             Keys.onEnterPressed: clicked()
             onClicked: root.confirmed()
+            onDoubleClicked: {} // it can come up under a double click on Delete Album…
         }
 
         PrimaryButton {

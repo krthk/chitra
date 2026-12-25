@@ -150,7 +150,7 @@ public:
                  whyNoSession(state)});
         });
         QObject::connect(&m_source, &chitra::ICloudSource::commandFailed, &loop,
-                         [&](const QString &message) { end({QStringLiteral("failed"), message}); });
+                         [&](int, const QString &message) { end({QStringLiteral("failed"), message}); });
         QObject::connect(&m_source, &chitra::ICloudSource::syncEnded, &loop, [&](const QJsonObject &answer) {
             const QString reason = answer.value(QStringLiteral("reason")).toString();
             end({reason.isEmpty() ? QStringLiteral("synced") : reason, answer.value(QStringLiteral("message")).toString(),

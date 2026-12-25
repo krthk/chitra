@@ -889,7 +889,7 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         if (message != m_lastErrorFallback)
             emit debugLogLine(m_lastErrorFallback);
         if (obj.value(QStringLiteral("code")) == QLatin1String("command_failed"))
-            emit commandFailed(message);
+            emit commandFailed(obj.value(QStringLiteral("id")).toInt(), message);
         if (!message.isEmpty())
             emit errorOccurred(message);
     }

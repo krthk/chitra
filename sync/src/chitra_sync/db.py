@@ -1262,10 +1262,15 @@ class SyncDatabase:
         Its ``is_deleted`` is 2, not the 1 of an album that a listing lacked, so that this also
         holds after a restart.
         """
-        with self._write() as cur:
-            self._deleted_albums.add(album_id)
-            self._mark_albums_deleted_locked(cur, "icloud", [album_id])
-            cur.execute("UPDATE albums SET is_deleted = 2 WHERE source_id = 'icloud' AND album_id = ?", (album_id,))
+        try:
+            with self._write() as cur:
+                self._deleted_albums.add(album_id)
+                self._mark_albums_deleted_locked(cur, "icloud", [album_id])
+                cur.execute("UPDATE albums SET is_deleted = 2 WHERE source_id = 'icloud' AND album_id = ?",
+                            (album_id,))
+        except BaseException:
+            self._deleted_albums.discard(album_id)  # the catalog still has it: a listing may settle it
+            raise
 
     @staticmethod
     def _refresh_one_album_summary_locked(

@@ -1457,6 +1457,50 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(self.hosts.album_listings(), 2)
         self.assertEqual(self.live_albums(), {"OTHER": []})
 
+    def test_an_add_that_waits_for_a_delete_to_end_finds_the_album_gone(self) -> None:
+        album = self.album_with_photos()
+        self.seed_photos("P3")
+        ready, go = self.held_at("records/modify")
+        self.start_delete(album)
+        self.assertTrue(ready.wait(10))
+        lock = self.srv._favorite_lock
+
+        class FinishFirst:
+            """The add is let in only once the delete has ended: the order a busy machine can take."""
+            hook: Callable[[], None] | None = None
+
+            def __enter__(self) -> bool:
+                if (hook := self.hook) is not None:
+                    self.hook = None
+                    hook()
+                return lock.__enter__()
+
+            def __exit__(self, *exc: Any) -> None:
+                lock.__exit__(*exc)
+
+        def delete_ends() -> None:
+            go.set()
+            self.assertTrue(self.wait_for("album_deleted")["ok"])
+        self.srv._favorite_lock = FinishFirst()
+        self.srv._favorite_lock.hook = delete_ends
+        self.fresh()
+        self.srv.handle_command({"cmd": "album_add", "id": 8, "album_id": album, "asset_ids": ["P3"]})
+        added = self.wait_for("album_added")
+        self.assertEqual((added["ok"], added.get("code")), (False, "album_unavailable"))
+        self.assertEqual(self.hosts.sent("/records/modify"), [])
+        self.assertEqual(self.members(album), [])
+
+    def test_a_delete_the_catalog_could_not_keep_leaves_the_album_to_the_listing(self) -> None:
+        album = self.album_with_photos()
+        with patch.object(self.srv.db, "_mark_albums_deleted_locked", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.srv.db.delete_album(album)
+        self.assertEqual(self.srv.db._deleted_albums, set())
+        self.assertEqual(self.live_albums(), {album: ["P1", "P2"]})
+        del self.hosts.albums[album]  # iCloud has deleted it
+        self.album_sync()
+        self.assertEqual(self.live_albums(), {})
+
     def test_a_file_on_its_way_into_a_deleted_album_still_uploads(self) -> None:
         album = self.album_with_photos()
 
