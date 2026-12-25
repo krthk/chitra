@@ -30,7 +30,6 @@ namespace chitra::query {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kEarthRadiusKm = 6371.0;
 
 QString readError(const QString &detail) {
     return QStringLiteral("could not read the photo library: %1").arg(detail);
@@ -55,13 +54,6 @@ int kindBit(const QString &kind) {
 
 QString jsonList(const QStringList &values) {
     return QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(values)).toJson(QJsonDocument::Compact));
-}
-
-double haversineKm(double lat1, double lon1, double lat2, double lon2) {
-    constexpr double rad = kPi / 180.0;
-    const double a = std::pow(std::sin((lat2 - lat1) * rad / 2), 2)
-        + std::cos(lat1 * rad) * std::cos(lat2 * rad) * std::pow(std::sin((lon2 - lon1) * rad / 2), 2);
-    return 2 * kEarthRadiusKm * std::asin(std::min(1.0, std::sqrt(a)));
 }
 
 void sqlDistanceKm(sqlite3_context *context, int, sqlite3_value **v) {

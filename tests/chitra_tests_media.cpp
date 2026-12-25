@@ -3193,6 +3193,32 @@ private slots:
         map.zoomIn();
         QVERIFY(qobject_cast<QAbstractItemModel *>(map.tileModel())->rowCount() > 0);
         QVERIFY(qobject_cast<QAbstractItemModel *>(map.labelModel())->rowCount() > 0);
+
+        // Places that share a name say where they are, once that is loaded.
+        const auto listed = [&map](const QString &query, const QString &kind) {
+            QStringList out;
+            for (const QVariant &hit : map.searchPlaces(query)) {
+                const QVariantMap place = hit.toMap();
+                if (place["name"].toString() == query && place["kind"].toString() == kind)
+                    out << place["detail"].toString();
+            }
+            return out;
+        };
+        QCOMPARE(listed("Las Vegas", "city"), QStringList({"", "", ""}));
+        QSignalSpy detailsReady(&map, &chitra::MapController::placeDetailsReady);
+        map.preparePlaceSearch();
+        QTRY_COMPARE(detailsReady.count(), 1);
+        QCOMPARE(listed("Las Vegas", "city"),
+                 QStringList({"Nevada, United States", "New Mexico, United States", "Cojedes, Venezuela"}));
+        QCOMPARE(listed("Monaco", "city"), QStringList("Monaco")); // not "Monaco, Monaco"
+        QCOMPARE(listed("Nevada", "state"), QStringList("United States"));
+        QCOMPARE(listed("Japan", "country"), QStringList(""));
+        // The map data has these twice, a few km apart; only one of them is a second city.
+        QCOMPARE(listed("Denpasar", "city").size(), 1);
+        QCOMPARE(listed("Springfield", "city").count("Pennsylvania, United States"), 1);
+        QCOMPARE(listed("Kansas City", "city"), QStringList({"Missouri, United States", "Kansas, United States"}));
+        map.clear(); // leaving Places drops the outlines
+        QCOMPARE(listed("Las Vegas", "city"), QStringList({"", "", ""}));
         map.setTileProvider(nullptr);
 
         std::unique_ptr<QQuickImageResponse> cancelResp(tileProv.requestImageResponse("light/2/0/0", QSize(256, 256)));

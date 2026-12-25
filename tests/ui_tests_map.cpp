@@ -773,6 +773,30 @@ private slots:
             if (QTest::currentTestFailed())
                 return;
         }
+        // Cities that share a name can be told apart, on screen and by a screen reader.
+        map->jumpToPlace(0, 0, 3);
+        click(ui.window, input);
+        QTest::keyClick(ui.window, Qt::Key_A, Qt::ControlModifier);
+        for (const char ch : std::string_view("Las Vegas"))
+            pressChar(ui.window, ch);
+        const QStringList vegas{"Nevada, United States", "New Mexico, United States", "Cojedes, Venezuela"};
+        for (int i = 0; i < vegas.size(); ++i) {
+            const QString row = "mapSearchResult_" + QString::number(i);
+            QTRY_COMPARE(named(named(ui.root, row), "mapSearchResultDetail")->property("text").toString(), vegas.at(i));
+            QQuickItem *item = named(ui.root, row);
+            for (const char *label : {"mapSearchResultName", "mapSearchResultDetail"}) {
+                QVERIFY(named(item, label)->isVisible());
+                QVERIFY2(!named(item, label)->property("truncated").toBool(), label);
+            }
+            QAccessibleInterface *a11y = QAccessible::queryAccessibleInterface(item);
+            QVERIFY(a11y);
+            QCOMPARE(a11y->text(QAccessible::Description), vegas.at(i));
+        }
+        QVERIFY(ui.snapshot("map-search-same-name"));
+        click(ui.window, named(ui.root, "mapSearchResult_1"));
+        QVERIFY2(qAbs(map->centerLat() - 35.6) < 0.1 && qAbs(map->centerLon() + 105.2) < 0.1,
+                 qPrintable(QString("map at %1,%2").arg(map->centerLat()).arg(map->centerLon())));
+
         // The same list from the keyboard: arrows move the highlight, and stop at the ends.
         for (int i = 0; i < places.size(); ++i) {
             search();

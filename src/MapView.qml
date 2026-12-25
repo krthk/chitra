@@ -89,6 +89,15 @@ Item {
         root.searchPopupOpen = hits.length > 0
     }
 
+    // Lists the results again once it is known where each one is.
+    Connections {
+        target: root.controller
+        function onPlaceDetailsReady() {
+            if (root.searchPopupOpen)
+                root.searchResults = root.controller.searchPlaces(placeSearchInput.text)
+        }
+    }
+
     function jumpToSearchResult(item) {
         if (!root.controller || !item)
             return
@@ -299,6 +308,10 @@ Item {
                                     visible: !placeSearchInput.length && !placeSearchInput.preeditText
                                 }
 
+                                onActiveFocusChanged: {
+                                    if (activeFocus && root.controller)
+                                        root.controller.preparePlaceSearch()
+                                }
                                 onTextEdited: root.runPlaceSearch(text)
                                 onAccepted: {
                                     if (root.searchResults.length > 0)
@@ -1343,7 +1356,7 @@ Item {
         visible: searchContainer.visible && root.searchPopupOpen && root.searchResults.length > 0
         x: toolbarRow.x + searchContainer.x + (LayoutMirroring.enabled ? 0 : searchContainer.width - width)
         y: toolbarRow.y + searchContainer.y + searchContainer.height + 6
-        width: Math.max(searchContainer.width, 230)
+        width: 320
         height: Math.min(260, searchResultsCol.implicitHeight + 8)
         radius: Math.min(10, root.cornerRadius + 2)
         color: root.hudBg
@@ -1371,6 +1384,7 @@ Item {
                     radius: 6
                     Accessible.role: Accessible.ListItem
                     Accessible.name: modelData.name
+                    Accessible.description: [detailLabel, kindLabel].filter(l => l.visible).map(l => l.text).join(", ")
                     Accessible.selected: root.searchIndex === index
                     Accessible.onPressAction: root.jumpToSearchResult(modelData)
                     color: root.searchIndex === index ? root.selectionColor : "transparent"
@@ -1382,6 +1396,7 @@ Item {
                         spacing: 8
 
                         Label {
+                            objectName: "mapSearchResultName"
                             Layout.fillWidth: true
                             textFormat: Text.PlainText
                             text: srItem.modelData.name
@@ -1390,6 +1405,20 @@ Item {
                             elide: Text.ElideRight
                         }
                         Label {
+                            id: detailLabel
+                            objectName: "mapSearchResultDetail"
+                            visible: text.length > 0
+                            Layout.maximumWidth: srItem.width * 0.6
+                            textFormat: Text.PlainText
+                            text: srItem.modelData.detail
+                            font.pixelSize: 10
+                            color: root.mutedColor
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            id: kindLabel
+                            // Where a city is says enough; a region can share a city's name.
+                            visible: srItem.modelData.kind !== "city" || !detailLabel.visible
                             text: root.placeKindLabel(srItem.modelData.kind)
                             font.pixelSize: 10
                             color: root.mutedColor

@@ -22,7 +22,6 @@ constexpr quint16 kSupportedVersion = 2;
 constexpr int kMaxLabelZoom = 15;
 constexpr double kWorldScale = 4294967296.0; // 2^32
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kEarthRadiusKm = 6371.0;
 
 struct Palette {
     QColor ocean;       // shallow coastal shelf
@@ -138,15 +137,6 @@ double latToWorldY(double lat) {
     const double clamped = std::clamp(lat, -85.05112878, 85.05112878);
     const double s = std::sin(clamped * kPi / 180.0);
     return 0.5 - std::log((1.0 + s) / (1.0 - s)) / (4.0 * kPi);
-}
-
-double haversineKm(double lat1, double lon1, double lat2, double lon2) {
-    const double dLat = (lat2 - lat1) * kPi / 180.0;
-    const double dLon = (lon2 - lon1) * kPi / 180.0;
-    const double a = std::sin(dLat * 0.5) * std::sin(dLat * 0.5)
-        + std::cos(lat1 * kPi / 180.0) * std::cos(lat2 * kPi / 180.0)
-            * std::sin(dLon * 0.5) * std::sin(dLon * 0.5);
-    return 2.0 * kEarthRadiusKm * std::asin(std::min(1.0, std::sqrt(a)));
 }
 
 // Converts a grayscale relief image (centered at 128) into a transparent
