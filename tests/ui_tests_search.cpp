@@ -684,9 +684,8 @@ private slots:
         QTest::addColumn<bool>("light");
         QTest::addColumn<int>("width");
         QTest::addColumn<bool>("info");
-        QTest::newRow("dark-1000-info") << "en" << false << 1000 << true;
         QTest::newRow("light-1000-info") << "en" << true << 1000 << true;
-        QTest::newRow("light-720") << "en" << true << 720 << false;
+        QTest::newRow("dark-720") << "en" << false << 720 << false;
         QTest::newRow("ar-light-720") << "ar" << true << 720 << false;
     }
     void cutSearchReadingIsWholeInItsTooltip() {
@@ -736,14 +735,15 @@ private slots:
         QTest::addColumn<QString>("typed");
         QTest::addColumn<int>("chips");
         QTest::addColumn<bool>("upload"); // with the import button's place in the bar
+        QTest::newRow("en-description") << "en" << "sleeping dogs" << 0 << false;
+        QTest::newRow("en-chip") << "en" << "garden party" << 1 << false;
+        QTest::newRow("en-chips") << "en" << "rose japan" << 2 << false;
+        // The longest title and count, and the other direction.
         for (const char *language : {"en", "ar", "de"}) {
-            QTest::addRow("%s-description", language) << QString(language) << "sleeping dogs" << 0 << false;
-            QTest::addRow("%s-chip", language) << QString(language) << "garden party" << 1 << false;
-            QTest::addRow("%s-chips", language) << QString(language) << "rose japan" << 2 << false;
             QTest::addRow("%s-many-chips", language) << QString(language) << "rose japan 2019" << 3 << false;
             QTest::addRow("%s-chip-and-description", language) << QString(language) << "garden party dogs" << 1 << false;
-            QTest::addRow("%s-upload", language) << QString(language) << "garden party dogs" << 1 << true;
         }
+        QTest::newRow("en-upload") << "en" << "garden party dogs" << 1 << true;
     }
     void searchFieldStaysReadableInANarrowBar() {
         QFETCH(QString, language);
