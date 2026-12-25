@@ -618,4 +618,9 @@ how current its answer is; `chitra sync` and the agent's `sync` tool wait. A sig
 every further attempt until the user signs in from the app. A pause holds for these too. This narrows Q58's "no sync starts
 without the window": still nothing periodic, and no process stays.
 
+**Q61. Should the index run after the window closes wait until enough photos need it (#652)?** ✅ **Decided
+(2026-12-25):** No. Any index work starts it, as the app would do if it stayed open. On a real library that
+was a run of 20 to 24 s whose worker peaked at about 2 GB after most sessions, which is accepted. No
+threshold or other heuristic: the rule stays "work waits, so it runs". `icloud.work_after_close` turns it off.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
