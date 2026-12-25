@@ -247,6 +247,7 @@ erDiagram
     ASSETS ||--o{ CACHE_ENTRIES : "cached as"
     ASSETS ||--o| ASSET_DETAILS : "described by"
     PEOPLE ||--o{ FACE_CROPS : "shown in"
+    ASSETS ||--o{ ASSET_FACES : "shows"
 
     SOURCES {
         text source_id PK "icloud, icloud_shared or upload"
@@ -333,6 +334,17 @@ erDiagram
         int cached "1 while the file is in faces/"
     }
 
+    ASSET_FACES {
+        text source_id PK
+        text asset_id PK "The photo: Faces confirmed in Apple Photos, below (020)"
+        int n PK "Its place among the record's faces of people, from 0"
+        text person_id "CPLPerson recordName; may since be merged into another"
+        real center_x "0..1 from the left"
+        real center_y "0..1 from the top"
+        real size "iCloud's number, a share of the picture"
+        text not_person_id "Whom somebody said it is not, or empty"
+    }
+
     PENDING_DELETIONS {
         text source_id PK
         text asset_id PK "A live photo iCloud reports deleted (015)"
@@ -386,7 +398,8 @@ video and Live Photo bits. Fresh crawls store every bit directly and skip it.
 This pass, then the one for [asset details](#asset-details-migration-017), run last in a
 sync, after `idle`, and give way: a sync requested meanwhile is queued, the pass stops at its
 next batch with the cursor saved, and goes on at the end of that sync. The iCloud menu shows them
-(`background_progress`), but they never count as a sync. Both ask only for the
+(`background_progress`), but they never count as a sync. The [people](#people-and-face-crops-migration-019)
+and [faces](#faces-confirmed-in-apple-photos-migration-020) passes come after them. Both ask only for the
 fields they read. pyicloud rejects a whole response over one value it can't parse, so an
 unrelated field could otherwise fail the same batch at every sync. Media types show in the
 sidebar, so their pass still sends `catalog_batch`. The UI reads those like any other batch,
@@ -441,8 +454,8 @@ asked for them alone (`desiredRecordTypes`). The app keeps only the few people w
 [People](#people-in-the-app-466) shows them. A merge is stored as
 sent (`merge_target`) and resolved by the reader, so a split in iCloud undoes it.
 
-**Reading.** One pass does the first reading and every later update. It runs last in a sync,
-after `idle`, stores each page with the position after it (`sync_zones.people_sync_token`, apart
+**Reading.** One pass does the first reading and every later update. It runs late in a sync,
+after `idle` (only the faces' comes after it), stores each page with the position after it (`sync_zones.people_sync_token`, apart
 from the photos' own token), and gives way like the passes above. `people_backfilled` is 0 while
 there is something to read or download. The photo delta receives these records too, but
 pyicloud passes on only their names, so the delta sets the flag back to 0 before its token
@@ -463,6 +476,34 @@ After three other failures the pass stops until the next sync, which tries those
 library is removed or replaced. Nothing else deletes people: not a failed or refused request,
 signing out, an answer without them, or a position iCloud no longer accepts (the pass then reads
 from the start and only adds and updates, so a deletion missed meanwhile stays).
+
+### Faces confirmed in Apple Photos (migration 020)
+
+`asset_faces` holds the faces somebody confirmed or corrected in Apple Photos (#695): who is in
+the photo and where, and whom a corrected face is not. Few photos have any, and they are read on
+demand. Pets' faces are left out. They come from the `faces` field (ENCRYPTED_BYTES, a protobuf
+message) of the photo's `CPLAsset` in the Personal Library's zone; `records.py` reads it
+(`_confirmed_faces`), and bytes that aren't such a message hold no faces for that photo. iCloud
+counts the centre's y from the bottom; the table counts from the top. A Shared Library photo has
+its faces in the record of the same name that iCloud keeps of it in `PrimarySync` (the photo delta
+passes it over: it has no master), so they are stored under the Shared Library photo's
+`asset_id`. Shared Library zones aren't read for faces: two records of one name would each replace
+the other's rows.
+
+**Reading.** A pass like the people's: last in a sync, after `idle`, from `changes/zone` with
+only `CPLAsset` records and only the `faces` field, each page stored with the position after it
+(`sync_zones.faces_sync_token`), and giving way like the passes above. The UI shows it as
+`people`. Each record in a page replaces its photo's rows, so a record without the field takes
+them away. `faces_backfilled` is 0 while there is something to read: migration 020 and a crawl
+leave it so, and a photo delta that changes or deletes a photo in `PrimarySync` sets it back to
+0 before its token moves on. The first reading goes through every photo record, which takes many
+minutes for a large library; later ones go only through what changed. A position iCloud refuses is dropped and the next pass reads from the start, which
+replaces rows and deletes none it isn't told of. The app is told once a pass, if any photo's
+faces changed (`catalog_batch`).
+
+**Deleting.** A record's deletion is left to its photo's: when the photo is gone for good
+(deleted, and no longer in Recently Deleted), its faces go when the deletions are settled, so the
+mass-delete guard holds them too. Removing or replacing the library deletes them all.
 
 ### Library switcher (Both, Personal, Shared)
 

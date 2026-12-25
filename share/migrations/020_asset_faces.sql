@@ -1,8 +1,8 @@
 -- 020: the faces in photos that somebody confirmed or corrected in Apple Photos, as iCloud keeps
 -- them in the photo's own record (CPLAsset.faces, #695). Few photos have any. Pets are left out.
 -- Read on demand; nothing loads them into RAM. A photo's rows are replaced whenever its record
--- changes. They go when the record no longer lists them or iCloud reports it deleted, when the
--- photo is gone for good, and with the library.
+-- changes, and go when it no longer lists them, when the photo is gone for good (past Recently
+-- Deleted and the mass-delete guard), and with the library.
 
 CREATE TABLE asset_faces (
     source_id TEXT NOT NULL,

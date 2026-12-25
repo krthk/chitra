@@ -35,7 +35,7 @@ if version := os.environ.get("FAKE_VERSION"):
 
 if "server" in sys.orig_argv:
     from fake_apple import FakeApple, _Service
-    from fake_cloudkit import FakeZone
+    from fake_cloudkit import FACE_OF_PERSON, FakeZone
 
     from pyicloud.services.photos.exceptions import PhotosAuthError
 
@@ -147,6 +147,7 @@ if "server" in sys.orig_argv:
     if (home / "zone").exists():  # with the changes the catalog's sync token is after
         zone.set_person("alice-person", "alice-name")
         zone.set_crop("alice-crop", "alice-person")
+        zone.set_faces(7, FACE_OF_PERSON)  # as test_accounts.py's zones have
         since = json.loads((home / "zone").read_text())
         zone.add_new(since.get("new", 0))
         zone.remove_permanently(list(range(since.get("gone", 0))))

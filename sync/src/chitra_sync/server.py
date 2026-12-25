@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Hashable, Iterable, Protocol, TextIO
+from typing import Any, Callable, Hashable, Iterable, Iterator, Protocol, TextIO
 from urllib.parse import urlencode, urljoin
 
 import requests
@@ -76,6 +76,7 @@ from .probe import (
 )
 from .records import (
     DETAIL_KEYS,
+    FACES_KEYS,
     FACE_CROP_FILE_KEY,
     MEDIA_ANIMATED,
     MEDIA_KINDS_NOT_FROM_ASSET,
@@ -86,6 +87,7 @@ from .records import (
     _asset_to_row,
     _cache_plan_for_info,
     _coerce_epoch_ms,
+    _confirmed_faces,
     _decode_b64_text,
     _extract_master_ref_name,
     _extract_record_download_url,
@@ -2627,6 +2629,7 @@ class SyncServer:
                 )
                 self._recently_deleted_stale(zone_name)
                 self.db.owe_people(zone_name)  # a crawl doesn't see what changed since the last token
+                self.db.owe_faces(zone_name)
                 self._crawl_zone_newest_first(zone_name, lib, mode=mode, existing_state=state)
                 refreshed = self.db.get_zone_state(zone_name)
                 if refreshed and refreshed.initial_crawl_done:
@@ -2692,12 +2695,14 @@ class SyncServer:
 
             # Media types, then details, for zones crawled before they were stored
             # (migrations 008 and 017). Media types first: the sidebar counts them.
-            # Last the people (019), for a new library and whenever some changed.
+            # Then the people (019), for a new library and whenever some changed. Last the faces
+            # confirmed in photos (020), for a new library and whenever photos changed.
             owe_kinds = [zone for zone in crawled_zones if not zone[2].media_kinds_backfilled]
             owe_details = [zone for zone in crawled_zones if not zone[2].details_backfilled]
             owe_people = [zone for zone in crawled_zones if zone[0] == PERSONAL_ZONE
                           and (self._face_crops_lost(zone[0]) or not zone[2].people_backfilled)]
-            if (owe_kinds or owe_details or owe_people) and not self._sync_stopping():
+            owe_faces = [zone for zone in crawled_zones if zone[0] == PERSONAL_ZONE and not zone[2].faces_backfilled]
+            if (owe_kinds or owe_details or owe_people or owe_faces) and not self._sync_stopping():
                 with self._state_lock:
                     self._sync_backfilling = True
                 # The library is up to date: the UI must not show it syncing for this. It hears
@@ -2709,6 +2714,7 @@ class SyncServer:
                     ("details", self._backfill_zone_details, owe_details,
                      [(name, state.details_backfill_rowid) for name, _, state in owe_details]),
                     ("people", self._backfill_people, owe_people, []),
+                    ("people", self._backfill_faces, owe_faces, []),
                 ]
                 idle = False
                 for phase, backfill, owed, counted in passes:
@@ -2740,6 +2746,7 @@ class SyncServer:
         applied, newly_held = self.db.settle_deletions()
         if applied:
             self._note_catalog_change(0, 0, applied)
+        self._note_catalog_change(0, self.db.drop_faces_of_gone_photos())
         if newly_held:
             self._log(f"Mass-delete guard: holding {newly_held} deletions")
         # Photos iCloud reports live again leave the held set on their own.
@@ -2857,6 +2864,8 @@ class SyncServer:
                 reread = set()
             if changed or dead_assets or dead_masters:
                 self._recently_deleted_stale(zone_name)
+            if zone_name == PERSONAL_ZONE and (changed or dead_assets):
+                self.db.owe_faces(zone_name)  # before the token moves past them, like the people
             if changed:
                 ids = list(changed)
                 known = self.db.lookup_assets_zone_batch(ids)
@@ -4182,6 +4191,39 @@ class SyncServer:
     # ------------------------------------------------------------------
     # People and their face crops (019, #446)
     # ------------------------------------------------------------------
+    def _changed_pages(self, zone_name: str, lib: Any, token: str | None, record_types: Iterable[str],
+                       keys: list[str], *, what: str, stop: Callable[[], bool],
+                       start_over: Callable[[], None]) -> Iterator[Any]:
+        """The pages of changes/zone after ``token``, with only these record types (and every
+        deletion) and these fields. Ends early when ``stop`` says so, at a failure and before a
+        page with throttled records: the caller stores the position with each page, and a later
+        sync goes on from there. The last page is the one without ``moreComing``."""
+        pages = _all_photos(lib)._client.iter_changes(zone_req=CKZoneChangesZoneReq(
+            zoneID=CKZoneID(**lib.zone_id), syncToken=token,
+            desiredRecordTypes=list(record_types), desiredKeys=keys))
+        read = False
+        while not stop():
+            try:
+                page = next(pages, None)
+            except Exception as exc:
+                if not self._sync_lost_session(exc):
+                    self._log(f"Reading {what} failed in {zone_name}: {exc}")
+                    if token and not read and not _is_transient_error(exc):
+                        # Maybe the position is too old. Reading again from the start updates
+                        # and adds, and deletes nothing that it isn't told of.
+                        start_over()
+                return
+            if page is None:  # an answer without the zone
+                return
+            for rec in page.records:
+                if getattr(rec, "serverErrorCode", None) in RETRYABLE_RECORD_ERRORS:
+                    self._log(f"Reading {what} paused in {zone_name}: {rec.serverErrorCode}")
+                    return
+            yield page
+            read = True
+            if not page.moreComing:
+                return
+
     def _backfill_people(self, zone_name: str, lib: Any, state: ZoneState) -> None:
         """Read the zone's people and face crops from the stored position to the end, then
         download the crops that aren't on disk.
@@ -4197,34 +4239,15 @@ class SyncServer:
         if not callable(getattr(client, "iter_changes", None)):
             self.db.people_done(zone_name)
             return
-        token = state.people_sync_token
-        pages = client.iter_changes(zone_req=CKZoneChangesZoneReq(
-            zoneID=CKZoneID(**lib.zone_id), syncToken=token,
-            desiredRecordTypes=list(PEOPLE_RECORD_TYPES), desiredKeys=PEOPLE_KEYS))
         failed: set[str] = set()  # crops to try again at a later sync
-        more, read = True, False
-        while more:
-            if self._people_interrupted(failed):
-                return
-            try:
-                page = next(pages, None)
-            except Exception as exc:
-                if not self._sync_lost_session(exc):
-                    self._log(f"Reading people failed in {zone_name}: {exc}")
-                    if token and not read and not _is_transient_error(exc):
-                        # Maybe the position is too old. Reading again from the start updates
-                        # and adds, and deletes nobody.
-                        self.db.owe_people(zone_name, from_start=True)
-                return
-            if page is None:  # an answer without the zone
-                return
+        more = True
+        for page in self._changed_pages(zone_name, lib, state.people_sync_token, PEOPLE_RECORD_TYPES, PEOPLE_KEYS,
+                                        what="people", stop=lambda: self._people_interrupted(failed),
+                                        start_over=lambda: self.db.owe_people(zone_name, from_start=True)):
             people, crops, gone = [], [], []
             urls: dict[str, str | None] = {}
             for rec in page.records:
                 rtype = getattr(rec, "recordType", None)
-                if getattr(rec, "serverErrorCode", None) in RETRYABLE_RECORD_ERRORS:
-                    self._log(f"Reading people paused in {zone_name}: {rec.serverErrorCode}")
-                    return
                 if getattr(rec, "deleted", None):
                     gone.append(rec.recordName)
                 elif rtype == "CPLPerson":
@@ -4245,8 +4268,10 @@ class SyncServer:
             self._note_catalog_change(0, len(names) if shown else 0)
             missing = self.db.people_page_stored(zone_name, page.syncToken, urls)
             self.db.pace_bulk_write()
-            read, more = True, bool(page.moreComing)
+            more = bool(page.moreComing)
             self._download_face_crops(lib, zone_name, {c: urls[c] for c in missing}, failed)
+        if more:
+            return
 
         # What an earlier pass stored but didn't get to download. Those that failed before come
         # last, or a few that always fail would use up every pass.
@@ -4356,6 +4381,39 @@ class SyncServer:
     def _face_crops_lost(self, zone_name: str) -> bool:
         """Whether the user emptied the cache, so that the crops must be downloaded again."""
         return not (self.cache_dir / CACHE_TIER_DIRS["face"]).is_dir() and self.db.face_crops_lost(zone_name)
+
+    # ------------------------------------------------------------------
+    # The faces confirmed in Apple Photos (020, #695)
+    # ------------------------------------------------------------------
+    def _backfill_faces(self, zone_name: str, lib: Any, state: ZoneState) -> None:
+        """Read which faces the zone's photos have, from the stored position to the end.
+
+        Works like the people pass: the first reading and every later change come this way, each
+        page is stored with its position, and it resumes and gives way. The first reading of a
+        large library takes many minutes, since iCloud goes through every photo for it.
+
+        The app is told once, at the end: it reads all its counts each time.
+        """
+        if not callable(getattr(getattr(_all_photos(lib), "_client", None), "iter_changes", None)):
+            self.db.faces_done(zone_name)
+            return
+        changed = 0
+        try:
+            for page in self._changed_pages(zone_name, lib, state.faces_sync_token, ["CPLAsset"], FACES_KEYS,
+                                            what="faces",
+                                            stop=lambda: self._sync_stopping() or self._sync_next_mode is not None,
+                                            start_over=lambda: self.db.owe_faces(zone_name, from_start=True)):
+                # A deletion is left to the photo's: it waits for the mass-delete guard, and then
+                # its faces go (drop_faces_of_gone_photos).
+                faces = {rec.recordName: _confirmed_faces(rec) for rec in page.records
+                         if getattr(rec, "recordType", None) == "CPLAsset" and not getattr(rec, "deleted", None)
+                         and not getattr(rec, "serverErrorCode", None)}
+                changed += self.db.store_faces_page(zone_name, page.syncToken, faces)
+                self.db.pace_bulk_write()
+                if not page.moreComing:
+                    self.db.faces_done(zone_name)
+        finally:
+            self._note_catalog_change(0, changed)
 
     def _notify_resolver(self) -> None:
         """Have whoever waits on _resolve_cond look again."""

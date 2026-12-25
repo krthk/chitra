@@ -11,14 +11,15 @@ import datetime as dt
 import json
 import math
 import plistlib
+import struct
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from urllib.parse import parse_qs, urlparse
 
 from pyicloud.services.photos.service import PhotoAsset
 
-from .db import AssetDetails, AssetRow, FaceCropRow, PersonRow, compute_local_day
+from .db import AssetDetails, AssetFace, AssetRow, FaceCropRow, PersonRow, compute_local_day
 
 
 _ALLOWED_ASSET_HOST_SUFFIXES = (
@@ -480,6 +481,75 @@ def _face_crop_row(rec: Any) -> FaceCropRow:
         size_bytes=_int_field(rec, "resFaceCropFileSize") or getattr(file, "size", None) or 0,
         modified_epoch_ms=_coerce_epoch_ms(_field_val(rec, "recordModificationDate")),
     )
+
+
+# The field of a CPLAsset record that _confirmed_faces() reads (020).
+FACES_KEYS = ["faces"]
+_VARINT, _FIXED64, _BYTES, _FIXED32 = 0, 1, 2, 5  # protobuf wire types
+
+
+def _protobuf_fields(data: bytes) -> Iterator[tuple[int, int, bytes]]:
+    """(field number, wire type, bytes of the value) of each field of a protobuf message.
+    ValueError where it isn't one."""
+    pos = 0
+
+    def varint() -> int:
+        nonlocal pos
+        for start in range(pos, min(pos + 10, len(data))):
+            if data[start] < 0x80:
+                value = sum((byte & 0x7F) << (7 * i) for i, byte in enumerate(data[pos : start + 1]))
+                pos = start + 1
+                return value
+        raise ValueError("a number without an end")
+
+    while pos < len(data):
+        tag = varint()
+        number, wire = tag >> 3, tag & 7
+        start = pos
+        if wire == _VARINT:
+            varint()
+        elif wire in (_FIXED64, _FIXED32):
+            pos += 8 if wire == _FIXED64 else 4
+        elif wire == _BYTES:
+            length = varint()
+            start = pos
+            pos += length
+        else:
+            raise ValueError(f"wire type {wire}")
+        if not number or pos > len(data):
+            raise ValueError("no field number, or cut short")
+        yield number, wire, data[start:pos]
+
+
+def _confirmed_faces(rec: Any) -> list[AssetFace]:
+    """The faces of people in a CPLAsset record's ``faces``: those somebody confirmed or corrected
+    in Apple Photos (the format is in #695). Bytes that aren't such a message hold none."""
+    raw = _field_val(rec, "faces", None)
+    if not isinstance(raw, bytes):
+        return []
+    faces: list[AssetFace] = []
+    try:
+        for number, wire, message in _protobuf_fields(raw):
+            if number != 2:  # 3 is a pet's face
+                continue
+            if wire != _BYTES:
+                raise ValueError("a face that is no message")
+            names = {1: "", 6: ""}
+            numbers = {2: math.nan, 3: math.nan, 4: 0.0}  # centre x, centre y from the bottom, size
+            for field, kind, value in _protobuf_fields(message):
+                if field in names or field in numbers:
+                    if kind != (_BYTES if field in names else _FIXED64):
+                        raise ValueError(f"wire type {kind} in field {field} of a face")
+                    if field in names:
+                        names[field] = value.decode("utf-8")
+                    else:
+                        numbers[field] = struct.unpack("<d", value)[0]
+            x, y, size = numbers.values()
+            if names[1] and 0 <= x <= 1 and 0 <= y <= 1 and math.isfinite(size):
+                faces.append(AssetFace(names[1], x, 1 - y, size, names[6]))
+    except ValueError:  # UnicodeDecodeError is one
+        return []
+    return faces
 
 
 def _extract_shared_asset_urls(asset: Any) -> dict[str, str]:

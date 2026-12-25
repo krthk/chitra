@@ -1423,8 +1423,9 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.hosts.private_zones = self.hosts.private_zones[:1]
         self.hosts.shared_zones = []
         self.srv._run_sync("incremental")
-        (database, body), (people_database, people_body) = self.hosts.sent("/changes/zone")
-        self.assertEqual((database, people_database), ("private", "private"))
+        (database, body), (people_database, people_body), (faces_database, faces_body) = \
+            self.hosts.sent("/changes/zone")
+        self.assertEqual((database, people_database, faces_database), ("private",) * 3)
         (zone,) = body["zones"]
         self.assertEqual((zone["zoneID"]["zoneName"], zone["syncToken"]), ("PrimarySync", "tok-stored"))
         # The people (019) are read once, from the start, with nothing else in the answer.
@@ -1433,6 +1434,11 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(people["desiredRecordTypes"], ["CPLPerson", "CPLFaceCrop"])
         self.assertEqual(people["desiredKeys"], records_mod.PEOPLE_KEYS)
         self.assertNotIn("syncToken", people)
+        # And so are the faces confirmed in its photos (020), with only the one field.
+        (faces,) = faces_body["zones"]
+        self.assertEqual(faces["zoneID"], zone["zoneID"])
+        self.assertEqual((faces["desiredRecordTypes"], faces["desiredKeys"]), (["CPLAsset"], ["faces"]))
+        self.assertNotIn("syncToken", faces)
         # Changes only: no photo is listed (or downloaded) again.
         # (Its Recently Deleted is, once: an earlier sidecar never read it, #24.)
         listed = [b["query"]["recordType"] for _, b in self.hosts.sent("/records/query")
@@ -1441,8 +1447,9 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         state = db.get_zone_state("PrimarySync")
         self.assertEqual((state.sync_token, state.initial_crawl_done), ("tok-next", True))
         self.assertEqual((state.people_sync_token, state.people_backfilled), ("tok-next", True))
+        self.assertEqual((state.faces_sync_token, state.faces_backfilled), ("tok-next", True))
         self.srv._run_sync("incremental")
-        self.assertEqual(len(self.hosts.sent("/changes/zone")), 3)
+        self.assertEqual(len(self.hosts.sent("/changes/zone")), 4)
 
 
     def crawled(self) -> dict[str, bool]:
