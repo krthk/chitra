@@ -1941,8 +1941,6 @@ class SyncServer:
         ``asker`` gets one answer, sync_ended: when the photos' changes are read, or why they aren't.
         None is a read that waits for nothing (hub.py): the saved session is resumed for it.
         """
-        if asker is None and self._came_to_nothing_within(unless_within):
-            return  # a read that looked before the note was written: the server has the last word on that too
         with self._session_lock, self._auth_lock, self._state_lock:  # or the sync could read everything in between, and leave this one out
             reason = self._refuse_sync(unless_within)
             resume = (asker is None and reason == "offline" and not self._sign_in_marker.exists()
@@ -1978,13 +1976,6 @@ class SyncServer:
                 self._sync_owed = False
             if not self._app_here and not self._working_on:
                 self._sync_cancel.set()
-
-    def _came_to_nothing_within(self, seconds: float) -> bool:
-        try:
-            age = time.time() - self.db.db_path.with_name("sync-attempt").stat().st_mtime
-        except OSError:
-            return False
-        return 0 <= age < seconds
 
     def _note_attempt(self, came_to: str) -> None:
         """Leave word for reads, which start no other sync for a while after one that came to nothing.

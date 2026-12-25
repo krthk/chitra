@@ -759,13 +759,6 @@ class WhatASyncReadTests(unittest.TestCase):
                 self.assertEqual(self.passes_done(), work_after_close)
                 self.assertFalse(self.srv.works_alone() or self.srv._working_on)
 
-    def test_a_read_that_looked_before_the_last_one_failed_starts_none(self) -> None:
-        self.srv.db.db_path.with_name("sync-attempt").write_text("failed")
-        self.srv._sync_for_guest(None, INTERVAL)
-        self.assertFalse(self.srv._sync_running or self.srv._sync_owed)
-        self.ask()  # `chitra sync` does
-        self.assert_synced()
-
     def test_an_app_that_leaves_nothing_to_do_leaves_no_mark(self) -> None:
         self.srv._work_after_close = True
         self.srv._uploader.join(GUARD_SEC)  # the session's start has it look for files to send
