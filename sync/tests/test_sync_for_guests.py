@@ -254,7 +254,7 @@ class WhatASyncReadTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.zone = FakeZone(count=600)
-        self.srv, _, _ = make_server(Path(folder.name), [self.zone])
+        self.srv, _, self.service = make_server(Path(folder.name), [self.zone])
         self.addCleanup(self.srv.shutdown)
         self.answers: queue.Queue[dict[str, Any]] = queue.Queue()
         emit = self.srv._emit
@@ -396,6 +396,36 @@ class WhatASyncReadTests(unittest.TestCase):
                 self.zone.fault_hook = None
                 self.app_syncs()
                 self.assertEqual(self.members(f"AL{n}"), self.names(n))
+
+    def test_so_is_a_shared_album(self) -> None:
+        """First their listing fails, then the one album's photos: neither fails the sync, and the album
+        counts as read (its tag) only once it was."""
+        class Album:
+            id, name, _album_ctag = "guid-1", "Hike", "c1"
+
+            def _get_photos_at(self, _offset: int, _direction: Any, _page_size: int) -> list[Any]:
+                if "photos" in failing:
+                    raise Fault("network down")
+                return []
+
+        class SharedAlbums:
+            def refresh_albums(self) -> list[Album]:
+                if "listing" in failing:
+                    raise Fault("network down")
+                return [Album()]
+
+        def tags() -> dict[str, str]:
+            return self.srv.db.get_album_sync_tags("icloud_shared")
+
+        self.app_syncs()
+        self.service.photos._shared_library = SharedAlbums()
+        for failing, read in (({"listing"}, {}), ({"photos"}, {"guid-1": ""}), (set(), {"guid-1": "c1"})):
+            with self.subTest(failing=failing):
+                self.forget_last_sync()
+                self.ask()
+                self.assert_synced()
+                self.srv._sync_thread.join(GUARD_SEC)
+                self.assertEqual(tags(), read)
 
     def test_so_are_the_album_relations_of_a_shared_library(self) -> None:
         self.srv.shutdown()
