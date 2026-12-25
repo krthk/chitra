@@ -750,7 +750,9 @@ ApplicationWindow {
         sequence: "Escape"
         enabled: !win.dialogTyping && !sidebar.syncDetailsOpen && !photoContextMenu.opened && !applicationMenu.opened
         onActivated: {
-            if (help.opened)
+            if (backend.dragOutPreparing)
+                uploadDrop.release(true)
+            else if (help.opened)
                 help.close()
             else if (win.inMap && win.activeMapView && win.activeMapView.searchInputFocused)
                 win.activeMapView.dismissSearch()
@@ -3931,9 +3933,9 @@ ApplicationWindow {
                                                     }
                                                     // Not when active ends: that comes before canceled, too.
                                                     onCanceled: uploadDrop.release(true)
-                                                    onGrabChanged: transition => {
-                                                        if (transition === PointerDevice.UngrabExclusive)
-                                                            uploadDrop.release(false)
+                                                    onGrabChanged: (transition, point) => {
+                                                        if (transition === PointerDevice.UngrabExclusive) // also when the window loses the keyboard focus
+                                                            uploadDrop.release(point.state !== EventPoint.Released)
                                                     }
                                                     onCentroidChanged: {
                                                         if (active)
@@ -5507,9 +5509,9 @@ ApplicationWindow {
                                 }
                                 // Not when active ends: that comes before canceled, too.
                                 onCanceled: uploadDrop.release(true)
-                                onGrabChanged: transition => {
-                                    if (transition === PointerDevice.UngrabExclusive)
-                                        uploadDrop.release(false)
+                                onGrabChanged: (transition, point) => {
+                                    if (transition === PointerDevice.UngrabExclusive) // also when the window loses the keyboard focus
+                                        uploadDrop.release(point.state !== EventPoint.Released)
                                 }
                                 onCentroidChanged: {
                                     if (!active)

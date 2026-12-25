@@ -2621,6 +2621,58 @@ private slots:
         QVERIFY(!uploads->undo());
     }
 
+    // #574: a drop on an album cancels what only the drag was downloading, not the clip that the
+    // viewer waits for.
+    void albumDropKeepsTheViewersClipDownloading() {
+        AlbumRig rig;
+        QVERIFY(rig.start({}, "INSERT INTO masters (source_id, master_id, filename, item_type) VALUES"
+                              " ('icloud', 'P2', 'clip.mov', 'video');"
+                              "UPDATE assets SET media_kinds = 1 WHERE asset_id = 'P2';"));
+        QTRY_VERIFY(rig.backend->canAlbums() && !rig.backend->userAlbums().isEmpty() && rig.backend->totalCount() == 7);
+        const auto fetches = [&] { return readFile(rig.dir.filePath("upload.fetches")); };
+        rig.backend->openViewer(rig.index("P2"));
+        QTRY_VERIFY(fetches().contains("\"video\""));
+        QVERIFY(rig.backend->viewerMediaLoading());
+        rig.backend->beginDragOut(-1);
+        QTRY_VERIFY(QGuiApplication::overrideCursor()); // the drag waits for the clip too
+        QVERIFY(rig.backend->dropDragOnAlbum("TRIP"));
+        QTRY_COMPARE(rig.commands().size(), 1);
+        QCOMPARE(AlbumRig::ids(rig.commands().first()), QStringList{"P2"});
+        QVERIFY2(!fetches().contains("cancel_fetches"), fetches().constData());
+        QVERIFY(rig.backend->viewerMediaLoading());
+    }
+
+    // #574: an album needs no files, so it takes photos that couldn't be copied for other apps.
+    void albumDropWorksWhenTheFilesCannotBePrepared() {
+        AlbumRig rig;
+        QVERIFY(rig.start());
+        QTRY_VERIFY(rig.backend->canAlbums() && !rig.backend->userAlbums().isEmpty() && rig.backend->totalCount() == 7);
+        {
+            chitra::CatalogDb db(rig.dbPath());
+            QVERIFY(db.open());
+            chitra::CacheManager cache(&db, rig.opts.cacheDir);
+            for (const auto tier : {chitra::CacheTier::Display, chitra::CacheTier::Original})
+                QVERIFY(!cache.storeBytes("icloud|P1", tier, "jpg", tinyJpeg()).isEmpty());
+        }
+        QVERIFY(write(rig.opts.cacheDir + "/drag", "in the way of the folder for the copies"));
+        rig.backend->setDragLauncher([](const QList<QUrl> &, const QImage &) { QFAIL("nothing to hand out"); });
+        const QString problem = "Couldn’t prepare the photos for dragging.";
+
+        rig.backend->beginDragOut(rig.index("P1"));
+        QTRY_VERIFY(rig.backend->dragOutFailed());
+        QCOMPARE(rig.backend->errorMessage(), QString()); // waits for the release
+        rig.backend->endDragGesture();
+        QCOMPARE(rig.backend->errorMessage(), problem);
+        rig.backend->clearNotice();
+
+        rig.backend->beginDragOut(rig.index("P1"));
+        QTRY_VERIFY(rig.backend->dragOutFailed());
+        QVERIFY(rig.backend->dropDragOnAlbum("TRIP"));
+        QTRY_COMPARE(rig.commands().size(), 1);
+        QCOMPARE(AlbumRig::ids(rig.commands().first()), QStringList{"P1"});
+        QVERIFY(rig.backend->errorMessage() != problem);
+    }
+
     // Without a sidecar (offline, or before it starts) the queue still shows from the catalog:
     // failures, paused badges and a queued video that plays from its file.
     void uploadsWaitingInTheCatalogShowWithoutASidecar() {

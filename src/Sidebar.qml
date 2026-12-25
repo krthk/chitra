@@ -58,6 +58,9 @@ Rectangle {
 
     // The album at a point of `source`, if any: {albumId, title, kind, expanded}.
     function albumAt(source, x, y) {
+        const seen = sidebarScroll.mapFromItem(source, x, y)
+        if (seen.x < 0 || seen.y < 0 || seen.x >= sidebarScroll.width || seen.y >= sidebarScroll.height)
+            return null // a row there is scrolled out of sight
         if (newAlbumDropRow.visible) {
             const p = newAlbumDropRow.mapFromItem(source, x, y)
             if (p.x >= 0 && p.y >= 0 && p.x < newAlbumDropRow.width && p.y < newAlbumDropRow.height)

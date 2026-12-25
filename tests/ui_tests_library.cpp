@@ -1674,9 +1674,9 @@ private slots:
         settle(ui.window);
         at = centreOf(albumRow(ui, "TRIP"));
         dragTile(ui, 5, at);
-        QCOMPARE(dropHint(ui), QString("Adding to albums is unavailable"));
+        QCOMPARE(dropHint(ui), QString("Can’t add to albums right now"));
         release(ui, at);
-        QCOMPARE(ui.backend->errorMessage(), QString("Adding to albums is unavailable"));
+        QCOMPARE(ui.backend->errorMessage(), QString("Can’t add to albums right now"));
         QTest::qWait(100);
         QCOMPARE(albumWrites(ui), want);
         QCOMPARE(launches, 0);
@@ -1730,15 +1730,38 @@ private slots:
         QVERIFY(!ui.backend->noticeMessage().startsWith(tooMany));
     }
 
-    // #574: something else takes the pointer over an album: the button was never let go, so
-    // nothing is added. Qt ends the drag first and says that it was canceled only then.
+    // Opens the viewer on a photo and carries it to a point, the button still held.
+    static void dragViewer(const UiHarness &ui, int photo, const QPoint &to) {
+        ui.backend->openViewer(photo);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        auto *image = named(ui.root, "viewerImage");
+        QVERIFY(image);
+        settle(ui.window);
+        const QPoint from = centreOf(image);
+        pressAndDrag(ui.window, image, to - from);
+    }
+
+    // #574: the drag ends over an album without the button being let go there, so nothing is
+    // added. Qt ends the drag first and says that it was canceled only then, or never.
+    void canceledDragOverAnAlbumAddsNothing_data() {
+        QTest::addColumn<QString>("how");
+        QTest::addColumn<bool>("viewer");
+        for (const char *how : {"another item grabs", "window deactivated", "Escape"}) {
+            QTest::addRow("%s, grid", how) << QString(how) << false;
+            QTest::addRow("%s, viewer", how) << QString(how) << true;
+        }
+    }
     void canceledDragOverAnAlbumAddsNothing() {
+        QFETCH(QString, how);
+        QFETCH(bool, viewer);
         UiHarness ui;
         openWithAlbums(ui, "album-drag-canceled");
         if (QTest::currentTestFailed())
             return;
         QVERIFY(QDir(ui.dir.filePath("cache/originals")).removeRecursively());
         ui.backend->setDragLauncher([](const QList<QUrl> &, const QImage &) {});
+        for (int i : {4, 2}) // not what the viewer drags
+            click(ui.window, ui.visibleTile(tileName(i)), Qt::ControlModifier);
         struct Thief : QObject {
             QQuickItem *item = nullptr;
             bool eventFilter(QObject *, QEvent *event) override {
@@ -1749,13 +1772,21 @@ private slots:
                 return false;
             }
         } thief;
+        const auto drag = [&](const QPoint &to) { viewer ? dragViewer(ui, 5, to) : dragTile(ui, 5, to); };
         const QPoint at = centreOf(albumRow(ui, "TRIP"));
-        dragTile(ui, 5, at);
+        drag(at);
         QTRY_COMPARE(dropHint(ui), QString("Drop to add 1 item to “Trip”"));
-        ui.window->installEventFilter(&thief);
-        thief.item = ui.root;
-        QTest::mouseMove(ui.window, at + QPoint(1, 0));
-        QVERIFY(!thief.item);
+        if (how == "Escape") {
+            pressKey(ui.window, Qt::Key_Escape);
+        } else if (how == "window deactivated") {
+            QEvent deactivate(QEvent::WindowDeactivate);
+            QCoreApplication::sendEvent(ui.window, &deactivate);
+        } else {
+            ui.window->installEventFilter(&thief);
+            thief.item = ui.root;
+            QTest::mouseMove(ui.window, at + QPoint(1, 0));
+            QVERIFY(!thief.item);
+        }
         QTRY_VERIFY(!ui.backend->dragOutPreparing());
         QCOMPARE(dropHint(ui), QString());
         QVERIFY(!albumRow(ui, "TRIP")->property("isDropTarget").toBool());
@@ -1764,13 +1795,65 @@ private slots:
         QTest::qWait(100);
         QVERIFY(ui.backend->albumPicker()->idle());
         QVERIFY(albumWrites(ui).isEmpty());
+        QCOMPARE(ui.backend->viewerOpen(), viewer); // Escape ended the drag alone
+        QCOMPARE(ui.backend->selectedCount(), 2);
 
-        // The next drag is as good as any.
-        dragTile(ui, 5, at);
+        // Elsewhere, it says that the files are still coming.
+        ui.backend->clearNotice();
+        const QPoint elsewhere(900, 600);
+        drag(elsewhere);
+        QVERIFY(ui.backend->dragOutPreparing());
+        release(ui, elsewhere);
+        QVERIFY(!ui.backend->dragOutPreparing());
+        QVERIFY(ui.backend->noticeMessage().contains("Still downloading"));
+
+        // The next drag is as good as any, and takes the one photo.
+        drag(at);
         QTRY_COMPARE(dropHint(ui), QString("Drop to add 1 item to “Trip”"));
         release(ui, at);
         QTRY_COMPARE(albumWrites(ui), QStringList{"album_add TRIP sel-005"});
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #574: a row scrolled out of the sidebar's view is under its header, and takes nothing there.
+    void albumsScrolledOutOfSightTakeNoDrop() {
+        UiHarness ui;
+        openWithAlbums(ui, "album-drag-scrolled");
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(QDir(ui.dir.filePath("cache/originals")).removeRecursively());
+        ui.backend->setDragLauncher([](const QList<QUrl> &, const QImage &) {});
+        QVERIFY(execCatalog(ui.dir.filePath("data"),
+                            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30) "
+                            "INSERT INTO albums (source_id, album_id, zone_name, kind, title, parent_id, position) "
+                            "SELECT 'icloud', 'Z' || i, 'PrimarySync', 'album', 'Z ' || i, '', i FROM n;"));
+        // In sight it takes one, and the list is read again: long enough to scroll now.
+        QPoint at = centreOf(albumRow(ui, "TRIP"));
+        dragTile(ui, 5, at);
+        release(ui, at);
+        const QStringList want = {"album_add TRIP sel-005"};
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 34);
+        QTRY_VERIFY(ui.backend->albumPicker()->idle());
+        settle(ui.window);
+        auto *scroll = named(ui.root, "sidebarScroll");
+        QVERIFY(scroll);
+        const qreal top = sceneRect(scroll).top();
+        const qreal rowY = sceneRect(albumRow(ui, "TRIP")).center().y();
+        const qreal end = scroll->property("contentHeight").toReal() - scroll->height();
+        const qreal by = rowY - top / 2; // to the middle of the header
+        QVERIFY2(top > 20 && by <= end, qPrintable(QStringLiteral("%1 of %2").arg(by).arg(end)));
+        scroll->setProperty("contentY", by);
+        settle(ui.window);
+        at = centreOf(albumRow(ui, "TRIP"));
+        QVERIFY(at.y() > 0 && at.y() < top);
+        dragTile(ui, 4, at);
+        QVERIFY(ui.backend->dragOutPreparing());
+        QCOMPARE(dropHint(ui), QString());
+        release(ui, at);
+        settle(ui.window);
+        QTest::qWait(100);
+        QCOMPARE(albumWrites(ui), want);
     }
 
     // #574, once the files are ready and the system drag runs: the window takes its own drag

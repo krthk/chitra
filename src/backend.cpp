@@ -1283,12 +1283,13 @@ bool Backend::transferWaitsFor(const QString &key, CacheTier tier) const {
 }
 
 // Cancels a download only if nothing else waits for it: an image of the same photo (the
-// viewer's, a slideshow's), the zoomed viewer's original, a copy or a drag-out.
+// viewer's, a slideshow's), the zoomed viewer's original, the viewer's clip, a copy or a drag-out.
 void Backend::cancelUnlessAwaited(const QString &sourceId, const QString &assetId, CacheTier tier) {
     const QString key = sourceId + QLatin1Char('|') + assetId;
     if ((m_imageProvider && m_imageProvider->hasLiveWaiter(sourceId, assetId, tier))
         || transferWaitsFor(key, tier)
-        || (tier == CacheTier::Original && m_viewerOriginalLoading && key == m_viewerOriginalKey))
+        || (tier == CacheTier::Original && m_viewerOriginalLoading && key == m_viewerOriginalKey)
+        || (tier == CacheTier::Video && key == m_waitingVideoKey))
         return;
     cancelAssetFromSource(sourceId, assetId, tier);
 }
@@ -5686,7 +5687,7 @@ QString Backend::dragAlbumProblem(const QString &albumId) const {
     if (album == m_albums.cend() || album->sourceId != QLatin1String("icloud"))
         return tr("This album can’t take photos. Choose an album of your own.");
     if (!m_icloudWrites || !canAlbums())
-        return tr("Adding to albums is unavailable");
+        return tr("Can’t add to albums right now");
     if (m_activeView == QLatin1String("album") && m_activeAlbumId == albumId)
         return tr("Already in “%1”.").arg(album->title.isEmpty() ? tr("Untitled Album") : album->title);
     if (m_dragAlbum->tooMany)
@@ -5809,15 +5810,15 @@ void Backend::finishDragStaging(int id, const QString &batchDir, const QList<QUr
         m_ioPool.start([batchDir] { QDir(batchDir).removeRecursively(); });
         return;
     }
-    resetDragOut();
-    if (skippedUploads > 0)
-        setNotice(tr("Skipped %Ln files still uploading to iCloud.", "", skippedUploads));
     if (!firstErr.isEmpty())
         appendDebugLog(QStringLiteral("Drag staging: %1").arg(firstErr));
     if (urls.isEmpty()) {
-        setError(tr("Couldn’t prepare the photos for dragging."));
+        failDragOut(tr("Couldn’t prepare the photos for dragging."));
         return;
     }
+    resetDragOut();
+    if (skippedUploads > 0)
+        setNotice(tr("Skipped %Ln files still uploading to iCloud.", "", skippedUploads));
     if (m_dragLauncher)
         m_dragLauncher(urls, preview);
     else
