@@ -358,7 +358,8 @@ and `--fetch-limit` (then up to 5,000) counts for each separately. Run the comma
 Ctrl+C keeps what was downloaded and read. A photo iCloud has no image of is reported as failed.
 
 It works from the thumbnails Chitra has already downloaded, or else the previews. Small details are found better from a
-thumbnail, so a photo indexed from its preview is indexed again once its thumbnail is here. A video counts as its still
+thumbnail, so a photo indexed from its preview is indexed again once its thumbnail is here, also when
+`--fetch-thumbnails` just downloaded it. A video counts as its still
 picture. A processor alone manages 13 to 19 photos a second, so 10,000 take 9 to 13
 minutes; an RTX 4060 Ti does about 400 a second. Ctrl+C stops it and keeps what is done. The index
 takes about 1.7 kB per photo.

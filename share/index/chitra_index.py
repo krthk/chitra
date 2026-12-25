@@ -936,11 +936,15 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
             db.executemany("DELETE FROM faces WHERE photo = ?", forget_faces)
             db.executemany("DELETE FROM face_photos WHERE id = ?", forget_faces)
 
+        # With --photo the model isn't downloaded, and photos that aren't indexed yet wait for a build of all.
+        may_embed = not args.photo or model.downloaded(models)
         todo, again, skipped = [], [], 0
-        for photo in () if args.photo else photos:
+        for photo in photos:
             if embedded(row := known.get(photo.id), photo):
-                if path := sharper_image(args.cache_dir, photo, row):
+                if may_embed and chosen(args, photo) and (path := sharper_image(args.cache_dir, photo, row)):
                     again.append((photo, "thumb", path))
+            elif args.photo:
+                continue
             elif path := cached_image(args.cache_dir, photo.thumbs):
                 todo.append((photo, "thumb", path))
             elif path := cached_image(args.cache_dir, photo.previews):
@@ -963,7 +967,11 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
 
         done = embed_photos(db, model, models, todo, again, args, may_use_gpu, report)
         done |= {"removed": len(gone), "skipped_no_image": skipped, "pending": len(todo) - done["indexed"]}
-        done["text"] = read_text(db, model, models, ocr, photos, args, may_use_gpu, report)
+        if not args.photo:
+            choose_for_text(db, model, models, photos)
+        elif again and has_ocr(db):  # else a build of all has yet to choose
+            choose_for_text(db, model, models, [photo for photo, *_ in again])
+        done["text"] = read_text(db, ocr, photos, args, may_use_gpu, report)
         done["faces"] = read_faces(db, faces, models, photos, args, may_use_gpu, report)
         report({"event": "done", **done})
 
@@ -984,8 +992,10 @@ def embed_photos(db: sqlite3.Connection, model, models: Path, new: list[tuple[Ph
             readable = [(item, image) for item, image in items if image is not None]
             vectors = session.run("embed", [image for _, image in readable]) if readable else []
             with db:
-                db.executemany("INSERT OR REPLACE INTO embeddings (source_id, asset_id, image_key, vector, rendition) "
-                               "VALUES (?, ?, ?, ?, ?)",
+                # In place: a REPLACE moves the row to the end, and leaves half-empty pages where it was.
+                db.executemany("INSERT INTO embeddings (source_id, asset_id, image_key, vector, rendition) "
+                               "VALUES (?, ?, ?, ?, ?) ON CONFLICT (source_id, asset_id) DO UPDATE SET "
+                               "image_key = excluded.image_key, vector = excluded.vector, rendition = excluded.rendition",
                                [(*photo.id, photo.image_key, vector, rendition)
                                 for ((_, photo, rendition, _), _), vector in zip(readable, vectors)])
                 # Skipped because of what the preview showed: choose_for_text decides again, by the new vector.
@@ -1023,10 +1033,8 @@ def decoded(load: Callable, items: Iterable[tuple], ahead: int) -> Iterator[tupl
             yield item, image.result()
 
 
-def read_text(db: sqlite3.Connection, model, models: Path, ocr, photos: list[Photo], args: argparse.Namespace,
+def read_text(db: sqlite3.Connection, ocr, photos: list[Photo], args: argparse.Namespace,
               may_use_gpu: Callable[[], bool], report: Callable[[dict], None]) -> dict:
-    if not args.photo:
-        choose_for_text(db, model, models, photos)
     todo, rows = [], ocr_rows(db)
     for photo in photos:
         row = rows.get(photo.id)
@@ -1480,8 +1488,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
     command.add_argument("--limit", type=positive, help="index at most this many, newest first")
     command.add_argument("--batch", type=positive, help="photos per batch (default: 16 on a GPU, 8 on the CPU)")
     command.add_argument("--photo", action="append", metavar="ID",
-                         help="only read the text and find the faces in this photo (can be repeated), if it has a larger "
-                              "image now, and index nothing new")
+                         help="only look at this photo again (can be repeated), if it has a larger image now: its text, its "
+                              "faces and, if it is indexed, what it shows; index nothing new")
     command.add_argument("--cpu", action="store_true", help="don't use the GPU")
     command.add_argument("--json-progress", dest="json", action="store_true")
     command = commands.add_parser("status", parents=[common], help="what is indexed")
