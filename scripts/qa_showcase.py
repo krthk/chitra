@@ -89,6 +89,8 @@ VIEW_PRESETS: dict[str, dict] = {
     # without it there is no index yet.
     "search": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "sunset by the sea",
                "found": (74, 65, 71, 73, 76, 5, 98, 1, 91, 18, 75, 72, 8, 100, 35)},
+    # Typed and not entered: how it is read.
+    "search-typing": {"keys": "", "delay_ms": 1800, "info_open": False, "type": "eleanor garden japan 2024", "people": True},
     "search-person": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "Anna", "found": (32, 83, 4, 97, 96)},
     "search-no-index": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "sunset by the sea"},
     # Setting it up: the sheet that asks, and the iCloud menu while it runs ("index": what the worker's
@@ -965,6 +967,8 @@ def capture_shot(
             env["CHITRA_LOOK_VIEW"] = preset["view"]
         if preset.get("open"):
             env["CHITRA_LOOK_OPEN"] = preset["open"]
+        if preset.get("type"):
+            env["CHITRA_LOOK_TYPE"] = preset["type"]
         if preset.get("search"):
             env["CHITRA_LOOK_SEARCH"] = preset["search"]
             if not preset.get("people"):

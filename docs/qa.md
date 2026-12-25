@@ -103,7 +103,7 @@ verified CC0 1.0 with stripped upstream EXIF and checked by
 ./bin/qa shot --view icloud-menu --view sign-out        # the sidebar's iCloud menu, and the Sign Out dialog
 ./bin/qa shot --view app-menu                           # the Chitra menu
 ./bin/qa shot --view preferences                        # the Preferences sheet
-./bin/qa shot --view search --view search-person --view search-no-index  # results by description, by person, and no index yet
+./bin/qa shot --view search --view search-person --view search-typing --view search-no-index  # results by description and by person, how typed words are read, and no index yet
 ./bin/qa shot --view index-setup --view index-more --view index-progress  # setting up search, looking at more photos, and how far it is
 ./bin/qa shot --view index-notice --view index-notice-total               # the notice when search gets ready by itself, before and after the total is known
 ./bin/qa shot --view people --view person               # People (painted portraits), and the photos of one of them
