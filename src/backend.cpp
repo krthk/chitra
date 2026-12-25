@@ -276,6 +276,8 @@ void Backend::initialize(bool autoStartICloud) {
     connect(this, &Backend::capabilitiesChanged, this, &Backend::deleteChanged);
     connect(this, &Backend::catalogUpdated, this, &Backend::deleteChanged);
     connect(this, &Backend::viewChanged, this, &Backend::deleteChanged);
+    connect(this, &Backend::gridGranularityChanged, this, &Backend::favoriteChanged);
+    connect(this, &Backend::gridGranularityChanged, this, &Backend::deleteChanged);
 
     // Coalesce high-frequency crawl batch notifications (~1.2s) so the grid appends smoothly
     // without hammering SQLite or flickering delegates. Each one reads only the new rows.
@@ -1992,7 +1994,14 @@ QVariantMap Backend::writeTarget(bool capable) const {
         here = here && m_activeSourceId != QLatin1String("icloud_shared")
             && !(m_activeView == QLatin1String("album") && m_activeAlbumSourceId == QLatin1String("icloud_shared"));
     } else {
-        asset = m_viewerOpen ? viewerAsset() : m_rowModel.assetAt(m_focusedIndex);
+        // Years and Months show cards: the photo last focused in the grid isn't on screen, so
+        // nothing is done to it (#604).
+        const QString granularity = gridGranularity();
+        const bool cards = granularity == QLatin1String("years") || granularity == QLatin1String("months");
+        if (m_viewerOpen)
+            asset = viewerAsset();
+        else if (!cards)
+            asset = m_rowModel.assetAt(m_focusedIndex);
         here = here && asset.value(QStringLiteral("sourceId")).toString() == QLatin1String("icloud")
             && !asset.value(QStringLiteral("assetId")).toString().isEmpty();
         count = here ? 1 : 0;
