@@ -425,7 +425,8 @@ $ chitra people --photos
 ```
 
 - **The name is one `chitra people` lists**, whole, in any case. Name someone in Apple Photos on your
-  phone or Mac, let Chitra sync, and they can be searched for at once. If two people have the same
+  phone or Mac and let Chitra sync. They can be searched for once Chitra has looked at the pictures iCloud keeps of them,
+  which it does [by itself](#getting-search-ready) after the sync, or with `chitra index`. If two people have the same
   name, you get both.
 - **Photos with several people together**: give `--person` once for each.
 - **Surest first**, or in the order of `--text` or `--like`. All filters and `--ocr` work too. `person`

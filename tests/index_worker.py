@@ -103,7 +103,7 @@ class FakeReader:
 
 class FakeFaces:
     """Finds a face in each "face <vector>" line of an image."""
-    name, threshold = "fake-faces", 0.9
+    name = "fake-faces"
     fail_download = False
 
     def __init__(self):
@@ -272,10 +272,30 @@ class WorkerTest(unittest.TestCase):
         self.assertLessEqual({photo["source"] for photo in lines[0]}, {"icloud"})
         return [photo["id"] for photo in lines[0]]
 
-    def query(self, *argv: str) -> list[str]:
-        code, lines = self.run_worker("query", "--json", *argv)
-        self.assertEqual(code, 0, lines)
-        return [r["id"] for r in lines[0]]
+    # What the app will find (it reads the index itself: src/indexreader.cpp).
+
+    def index(self, sql: str, *values) -> list[tuple]:
+        with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db, db:
+            return db.execute(sql, values).fetchall()
+
+    def with_word(self, word: str) -> list[str]:
+        """The photos with a word that begins like this."""
+        return [asset for asset, in self.index("SELECT o.asset_id FROM ocr_text JOIN ocr o ON o.id = ocr_text.rowid "
+                                               "WHERE ocr_text MATCH ? ORDER BY o.asset_id", f'"{word}"*')]
+
+    def with_face(self, face: bytes) -> list[str]:
+        """The photos in which exactly this face was found, given as in an image: "face <vector>"."""
+        return [asset for asset, in self.index("SELECT DISTINCT p.asset_id FROM faces f JOIN face_photos p ON p.id = f.photo "
+                                               "WHERE f.vector = ? AND p.model = ? ORDER BY p.asset_id",
+                                               vector(face.decode().removeprefix("face ")), self.faces.name)]
+
+    def looks_like(self, asset: str) -> bytes:
+        [[found]] = self.index("SELECT vector FROM embeddings WHERE asset_id = ?", asset)
+        return found
+
+    def crops(self) -> dict[str, bytes | None]:
+        """The reference pictures that were looked at, and the face in each."""
+        return dict(self.index("SELECT crop_id, vector FROM face_crops WHERE model = ? ORDER BY crop_id", self.faces.name))
 
     def assertFails(self, code: str, *argv: str):
         exit_code, lines = self.run_worker(*argv)

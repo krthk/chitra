@@ -977,10 +977,12 @@ void Backend::attachSource(ICloudSource *source) {
             });
 
     connect(source, &ICloudSource::backgroundProgress, this, [this](const QString &phase, int done, int total) {
-        m_backgroundPhase = phase;
+        const QString before = std::exchange(m_backgroundPhase, phase);
         m_backgroundDone = done;
         m_backgroundTotal = total;
         emit backgroundChanged();
+        if (before == QLatin1String("people") && phase != before)
+            m_autoIndex->consider(); // the pictures of people come after the sync's idle
     });
 
     connect(source, &ICloudSource::authRequired, this, [this](const QString &state, const QString &hint) {

@@ -102,11 +102,9 @@ private:
     void stop();
     void setQuery(const SearchQuery &query);
     void setRunning(bool running);
-    void answered(const QByteArray &output);
     void findInIndex(const QByteArray &described); // what the worker made of the description, if there is one
-    void findRanked(const QByteArray &ranking);    // what it found for a search with people
     // On m_pool's thread.
-    void showHits(int generation, const query::Matches &matches, bool ranked, bool weak, const QString &error);
+    void showHits(int generation, const query::Matches &matches, bool ranked, const QString &error);
     query::Filters filters() const;
     void end(IndexProblem problem, const QString &detail = {});
     void endWith(SearchResult result);

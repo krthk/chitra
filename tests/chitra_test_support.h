@@ -889,6 +889,14 @@ inline QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath
         "            emit({'event': 'catalog_batch', 'inserted': 1, 'updated': 0, 'deleted': 0})\n"
         "        if not idle_first:\n"
         "            emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 0, 'total': 0})\n"
+        "        people = os.path.join(batch_dir, 'people.sql')\n" // these come after the idle
+        "        if os.path.exists(people):\n"
+        "            emit({'event': 'background_progress', 'phase': 'people', 'done': 0, 'total': 0})\n"
+        "            con = sqlite3.connect(db_path, isolation_level=None)\n"
+        "            con.executescript(open(people).read())\n"
+        "            con.close()\n"
+        "            os.remove(people)\n"
+        "            emit({'event': 'background_progress', 'phase': '', 'done': 0, 'total': 0})\n"
         "    elif cmd == 'shutdown':\n"
         "        break\n"))
         && QFile::setPermissions(mock, executable)

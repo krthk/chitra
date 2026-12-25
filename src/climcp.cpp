@@ -163,7 +163,7 @@ constexpr Param kPeople[] = {
     {"photos", Type::Boolean,
      "Also count the photos search finds of each person (\"photos\"; null: there is no picture to go by, "
      "or it is a pet, marked \"pet\"). "
-     "Takes a few seconds, and needs the user's `chitra index`: without it there are no counts."},
+     "Needs the user's `chitra index`: without it there are no counts."},
 };
 constexpr Param kStats[] = {
     {"by", Type::String, "What to group by. Default kind.", "camera|lens|year|kind|country", 0, 0, false, false, "kind"},

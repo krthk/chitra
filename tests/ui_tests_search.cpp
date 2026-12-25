@@ -506,8 +506,12 @@ private slots:
         QVERIFY(ui.init("person-none", "en", true, seedPeopleCatalog));
         QTRY_COMPARE(ui.backend->totalCount(), 648);
         SearchWorker worker(ui.dir.filePath("data"));
-        worker.people(peopleCounts(), 600, 648);
-        code.isEmpty() ? worker.find({}) : worker.fail(code, 70);
+        worker.people(peopleCounts(), 600);
+        worker.find({});
+        if (code.isEmpty())
+            worker.faces("p-adams", {});
+        else
+            QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE face_crops SET cached = 0;"));
         const auto text = [&](const char *name) {
             auto *item = named(ui.root, name);
             return item && item->isVisible() ? item->property("text").toString() : QString();
@@ -545,7 +549,7 @@ private slots:
         QVERIFY(ui.init("index-more-local", "en", true, seedPeopleCatalog));
         QTRY_COMPARE(ui.backend->totalCount(), 648);
         SearchWorker worker(ui.dir.filePath("data"));
-        worker.people(peopleCounts(), 600, 648);
+        worker.people(peopleCounts(), 600);
         worker.status({{"index", "ok"}, {"provider", "cuda"}, {"gpu_runtime_downloaded", true}, {"pending", 3},
                        {"faces", QJsonObject{{"waiting", 7000}, {"needs_larger", 7000}}}});
         worker.build({});
@@ -577,7 +581,7 @@ private slots:
 
     // How many photos seedPeopleCatalog's people are in: John Adams in most, the Qs in ever fewer.
     static QMap<QString, int> peopleCounts() {
-        QMap<QString, int> counts{{"p-adams", 1200}, {"p-jefferson", 900}, {"p-washington", 1}, {"p-lost", -1}};
+        QMap<QString, int> counts{{"p-adams", 640}, {"p-jefferson", 600}, {"p-washington", 1}, {"p-lost", -1}};
         for (int i = 1; i <= 16; ++i)
             counts.insert(QStringLiteral("q%1").arg(i, 2, 10, QLatin1Char('0')), 500 - i);
         return counts;
@@ -613,8 +617,8 @@ private slots:
         QVERIFY(ui.init("people", "en", false, seedPeopleCatalog));
         QTRY_COMPARE(ui.backend->totalCount(), 648);
         SearchWorker worker(ui.dir.filePath("data"));
-        worker.people(peopleCounts(), 600, 648);
-        worker.hold(true);
+        worker.people(peopleCounts(), 600);
+        worker.holdIndex(true);
         auto *row = named(ui.root, "navPeople");
         QVERIFY(row && row->isVisible());
         QCOMPARE(row->property("count").toInt(), 20); // the pet is not one of them
@@ -624,7 +628,6 @@ private slots:
         ui.window->resize(1100, 700);
         settle(ui.window);
         click(ui.window, row);
-        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
         QVERIFY(named(ui.root, "searchIcon")->property("running").toBool());
         QCOMPARE(ui.backend->activeView(), QString("all"));
         QVERIFY(ui.visibleTile("icloud|2026-12-0"));
@@ -635,12 +638,11 @@ private slots:
         };
         const QRectF boxBefore = searchBox();
         pressKey(ui.window, Qt::Key_Escape); // not now
-        QTRY_COMPARE_WITH_TIMEOUT(worker.stopped(), 1, kWorkerMs);
         QVERIFY(!named(ui.root, "searchIcon")->property("running").toBool());
         row->forceActiveFocus(Qt::TabFocusReason);
         pressKey(ui.window, Qt::Key_Return); // by keyboard, too
-        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 2, kWorkerMs);
-        worker.hold(false);
+        QVERIFY(named(ui.root, "searchIcon")->property("running").toBool());
+        worker.holdIndex(false);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("people"), kWorkerMs);
         auto *grid = named(ui.root, "peopleGrid");
         QVERIFY(grid && grid->isVisible());
@@ -659,7 +661,7 @@ private slots:
             return item && item->isVisible() ? item->property("text").toString() : QString();
         };
         QCOMPARE(text("p-adams", "name"), QString("John Adams"));
-        QCOMPARE(text("p-adams", "count"), QString("1,200 photos"));
+        QCOMPARE(text("p-adams", "count"), QString("640 photos"));
         QVERIFY(!named(ui.root, "person_rex"));
         QTRY_VERIFY_WITH_TIMEOUT(showsFace(ui, "p-adams", "adams"), kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(showsFace(ui, "p-jefferson", "jefferson"), kWorkerMs);
@@ -699,15 +701,13 @@ private slots:
         QCOMPARE(spoken->text(QAccessible::Description), QString("1 photo"));
         QCOMPARE(spoken->role(), QAccessible::ListItem);
 
-        // His photos: those the worker found, by date, with the timeline. People stays until then.
-        worker.find({"2018-01-5", "2026-12-0", "2019-03-2"});
-        worker.hold(true);
+        // His photos, by date, with the timeline. People stays until then.
+        worker.faces("p-washington", {"2018-01-5", "2026-12-0", "2019-03-2"});
+        worker.holdIndex(true);
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 3, kWorkerMs);
-        QVERIFY(worker.asked().last().contains("--person=p-washington"));
         QCOMPARE(ui.backend->activeView(), QString("people"));
         QVERIFY(named(ui.root, "searchIcon")->property("running").toBool());
-        worker.hold(false);
+        worker.holdIndex(false);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(ui.visibleTile("icloud|2019-03-2"), kWorkerMs);
         settle(ui.window);
@@ -767,6 +767,7 @@ private slots:
         settle(ui.window);
         QCOMPARE(named(ui.root, "peopleGrid")->property("contentY").toReal(), scrolled);
         QCOMPARE(ui.backend->people()->property("focused").toString(), QString("p-washington"));
+        QCOMPARE(worker.asked(), QStringList()); // no process, all this time (#560)
         ui.warnings.removeIf([](const QString &line) { return line.contains("image://face/crop-lost"); }); // its file is gone
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
@@ -776,7 +777,7 @@ private slots:
         QVERIFY(ui.init("people-no-index", "en", true, seedPeopleCatalog));
         QTRY_COMPARE(ui.backend->totalCount(), 648);
         SearchWorker worker(ui.dir.filePath("data"));
-        worker.failPeople("faces_missing", 18);
+        worker.fail("faces_missing", 18);
         click(ui.window, named(ui.root, "navPeople"));
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("people"), kWorkerMs);
         settle(ui.window);
@@ -802,10 +803,10 @@ private slots:
         settle(ui.window);
         QVERIFY(QMetaObject::invokeMethod(grid, "positionViewAtBeginning"));
         settle(ui.window);
-        worker.answer({{"ids", QJsonArray{"2019-03-2"}}, {"weak", true}});
+        worker.find({});
+        worker.faces("p-washington", {"2019-03-2"}, 0.48);
         click(ui.window, named(named(ui.root, "person_p-washington"), "face"));
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
-        QVERIFY(worker.asked().last().contains("--person=p-washington"));
         QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "byFaceNote")->property("text").toString().startsWith("Chitra isn\u2019t sure"), kWorkerMs);
         // Forward and back with the view unloaded in between.
         ui.backend->setView("all");
@@ -824,7 +825,7 @@ private slots:
         QVERIFY(ui.init("people-ar", "ar", false, seedPeopleCatalog));
         QTRY_COMPARE(ui.backend->totalCount(), 648);
         SearchWorker worker(ui.dir.filePath("data"));
-        worker.people(peopleCounts(), 600, 648);
+        worker.people(peopleCounts(), 600);
         click(ui.window, named(ui.root, "navPeople"));
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("people"), kWorkerMs);
         settle(ui.window);
@@ -1285,10 +1286,11 @@ private slots:
         QVERIFY(ui.init("auto-index-icloud", "en", false, [&](const QString &dataDir, const QString &rootDir) {
             worker = std::make_unique<SearchWorker>(dataDir);
             worker->status({{"index", "ok"}, {"provider", "cpu"}, {"faces", QJsonObject{{"waiting", 48}, {"needs_larger", 48}}}});
-            worker->people(peopleCounts(), 600, 648);
             worker->find({});
-            return seedPeopleCatalog(dataDir, rootDir)
-                && execCatalog(dataDir, "INSERT OR IGNORE INTO cache_entries (cache_key, tier, rel_path) VALUES ('t', 'thumb', 'thumbs/t');");
+            if (!seedPeopleCatalog(dataDir, rootDir))
+                return false;
+            worker->people(peopleCounts(), 600);
+            return execCatalog(dataDir, "INSERT OR IGNORE INTO cache_entries (cache_key, tier, rel_path) VALUES ('t', 'thumb', 'thumbs/t');");
         }));
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->autoIndex()->property("waitingFor").toString(), QString("offline"), kWorkerMs);
         const QString menuSays = "Search: the rest of your photos waits until iCloud can be reached.";
@@ -1569,6 +1571,7 @@ private slots:
         QTRY_COMPARE(ui.backend->totalCount(), 648);
         SearchWorker worker(ui.dir.filePath("data"));
         worker.find({});
+        worker.faces("p-adams", {});
         pressChar(ui.window, '/');
         typeText(ui.window, query);
         pressKey(ui.window, Qt::Key_Return);
@@ -1598,7 +1601,7 @@ private slots:
         if (online)
             QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
         SearchWorker worker(ui.dir.filePath("data"));
-        worker.people(peopleCounts(), 600, 648);
+        worker.people(peopleCounts(), 600);
         worker.status({{"index", "ok"}, {"provider", "cuda"},
                        {"faces", QJsonObject{{"waiting", 7000}, {"needs_larger", 7000}}}});
         worker.build({QJsonObject{{"event", "progress"}, {"stage", "fetch"}, {"done", 20}, {"total", 5000}}});
@@ -1643,7 +1646,7 @@ private slots:
         QCOMPARE(worker.asked().last(), QString("index --json --fetch-thumbnails --fetch-limit 5000"));
         settle(ui.window);
         ui.snapshot("running");
-        worker.people(peopleCounts(), 620, 648);
+        worker.people(peopleCounts(), 620);
         auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
         click(ui.window, named(ui.root, "syncStatusButton"));
         QTRY_VERIFY_WITH_TIMEOUT(popup->property("opened").toBool(), kWorkerMs);

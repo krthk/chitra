@@ -1,43 +1,26 @@
 #include "peoplecontroller.h"
 
 #include <QBrush>
-#include <QCryptographicHash>
-#include <QDir>
 #include <QImageReader>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QPainter>
 #include <QUrl>
 
 #include <algorithm>
 #include <utility>
 
+#include "cachemanager.h"
+#include "catalogquery.h"
+#include "indexreader.h"
+
 namespace chitra {
 
 PeopleController::PeopleController(const IndexQuestion::Paths &paths, QObject *parent) : QObject(parent), m_paths(paths) {
     m_pool.setMaxThreadCount(1);
     m_pool.setExpiryTimeout(1000);
-    connect(&m_question, &IndexQuestion::answered, this, [this](const QByteArray &json) {
-        const QJsonObject result = QJsonDocument::fromJson(json).object();
-        Answer answer;
-        answer.lookedAt = result.value(QStringLiteral("looked_at")).toInt();
-        answer.of = result.value(QStringLiteral("of")).toInt();
-        for (const QJsonValue &person : result.value(QStringLiteral("people")).toArray()) {
-            if (person[QStringLiteral("photos")].isDouble())
-                answer.photos.insert(person[QStringLiteral("id")].toString(), person[QStringLiteral("photos")].toInt());
-        }
-        take(std::move(answer));
-    });
-    connect(&m_question, &IndexQuestion::failed, this, [this](IndexProblem problem, const QString &detail) {
-        emit logged(QStringLiteral("Counting the photos of people failed: %1").arg(detail));
-        Answer answer;
-        answer.problem = problem == IndexProblem::None ? IndexProblem::Failed : problem;
-        take(std::move(answer));
-    });
 }
 
 PeopleController::~PeopleController() {
+    ++m_generation;
     m_pool.waitForDone();
 }
 
@@ -55,28 +38,47 @@ void PeopleController::cancelOpening() {
     if (!m_opening)
         return;
     ++m_generation;
-    m_question.stop();
     setOpening(false);
 }
 
+PeopleController::Answer PeopleController::count(const IndexQuestion::Paths &paths, Library library,
+                                                 const std::function<bool()> &stop, QString *error) {
+    Answer answer;
+    if (paths.sampleLibrary) { // `chitra index` would index the user's own library
+        answer.problem = IndexProblem::SampleLibrary;
+        return answer;
+    }
+    IndexReader index(paths.dataDir);
+    index.setStop(stop);
+    query::Catalog catalog(paths.dataDir, paths.cacheDir);
+    if (index.open(false) && catalog.open(error)) {
+        IndexReader::PeopleCounts counts = catalog.countPhotos(library, index, error);
+        answer.photos = std::move(counts.photos);
+        answer.lookedAt = counts.lookedAt;
+        answer.of = counts.of;
+    }
+    if (!index.failure().code.isEmpty()) {
+        *error = index.failure().message;
+        answer = {indexProblemOf(index.failure().code), {}, 0, 0};
+    } else if (!error->isEmpty()) {
+        answer = {IndexProblem::Failed, {}, 0, 0};
+    }
+    return answer;
+}
+
 void PeopleController::refresh() {
-    const int generation = ++m_generation;
-    m_question.stop();
-    QStringList arguments{QStringLiteral("people"), QStringLiteral("--json")};
-    if (m_library != Library::Both)
-        arguments << QStringLiteral("--library") << (m_library == Library::Shared ? QStringLiteral("shared") : QStringLiteral("personal"));
-    m_pool.start([this, generation, arguments, paths = m_paths] {
-        const IndexQuestion::Prepared prepared = IndexQuestion::prepare(arguments, paths);
-        QMetaObject::invokeMethod(this, [this, generation, prepared] {
+    m_pool.start([this, generation = ++m_generation, library = m_library, paths = m_paths] {
+        const auto stop = [this, generation] { return generation != m_generation; };
+        if (stop())
+            return;
+        QString error;
+        const Answer answer = count(paths, library, stop, &error);
+        QMetaObject::invokeMethod(this, [this, generation, answer, error] {
             if (generation != m_generation)
                 return;
-            if (prepared.problem == IndexProblem::None) {
-                m_question.ask(prepared.command);
-                return;
-            }
-            Answer answer;
-            answer.problem = prepared.problem;
-            take(std::move(answer));
+            if (!error.isEmpty())
+                emit logged(QStringLiteral("Counting the photos of people failed: %1").arg(error));
+            take(answer);
         }, Qt::QueuedConnection);
     });
 }
@@ -114,7 +116,6 @@ void PeopleController::setLibrary(Library library, bool shown) {
         emit answerChanged();
     }
     ++m_generation;
-    m_question.stop();
     if (m_opening)
         refresh();
 }
@@ -122,7 +123,6 @@ void PeopleController::setLibrary(Library library, bool shown) {
 void PeopleController::clear() {
     cancelOpening();
     ++m_generation;
-    m_question.stop();
     m_answer.reset();
     m_named.clear();
     m_outdated = true;
@@ -169,12 +169,7 @@ QString FaceImageProvider::urlFor(const NamedPerson &person) {
 }
 
 QImage FaceImageProvider::requestImage(const QString &id, QSize *size, const QSize &requestedSize) {
-    // As face_crop_rel_path in the sidecar's db.py.
-    const QString crop = QUrl::fromPercentEncoding(id.section(QLatin1Char('?'), 0, 0).toUtf8());
-    const QString hash = QString::fromLatin1(
-        QCryptographicHash::hash("icloud|" + crop.toUtf8(), QCryptographicHash::Sha256).toHex());
-    QImageReader reader(QDir(m_cacheDir).filePath(
-        QStringLiteral("faces/%1/%2/%3.jpg").arg(hash.mid(0, 2), hash.mid(2, 2), hash)));
+    QImageReader reader(CacheManager::faceCropPath(m_cacheDir, QUrl::fromPercentEncoding(id.section(QLatin1Char('?'), 0, 0).toUtf8())));
     const QImage face = reader.read();
     if (face.isNull())
         return {};

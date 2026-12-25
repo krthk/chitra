@@ -11,14 +11,13 @@ import signal
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 import tomllib
 import types
 import unittest
 from unittest import mock
 
-from index_worker import WORKER, FakeFaces, FakeImages, FakeModel, FakeOcr, FakeReader, WorkerTest, chitra_index, vector
+from index_worker import WORKER, FakeImages, FakeModel, FakeReader, WorkerTest, chitra_index, vector
 
 
 class IndexTest(WorkerTest):
@@ -107,7 +106,6 @@ class IndexTest(WorkerTest):
         self.model.fail_download = True
         self.assertFails("download_failed", "build", "--json-progress")
         self.assertEqual(self.library.indexed(), {"kept"})
-        self.assertEqual(self.query("--like", "kept"), ["kept"])
 
     def test_cached_image_lookup_matches_the_app(self):
         add = self.library.add
@@ -127,7 +125,7 @@ class IndexTest(WorkerTest):
         self.library.sql("INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('ck-outside', 'thumb', '../outside.jpg')")
         self.assertEqual(self.build()["skipped_no_image"], 4)
         self.assertEqual(self.library.indexed(), {"by-asset-key", "fallback-key", "preview-only", "both"})
-        self.assertEqual(self.query("--text", "0 1 0 0", "--top", "1"), ["both"])  # its thumbnail, not its preview
+        self.assertEqual(self.looks_like("both"), vector("0 1 0 0"))  # its thumbnail, not its preview
 
     def test_a_photo_without_an_image_is_picked_up_later(self):
         self.library.add("late", None)
@@ -143,7 +141,7 @@ class IndexTest(WorkerTest):
         self.library.cache_image("ck-2", "thumb", b"0 0 1 0")
         self.assertEqual(self.status()["pending"], 1)
         self.assertEqual(self.build()["indexed"], 1)
-        self.assertEqual(self.query("--text", "0 0 1 0", "--top", "1"), ["edited"])
+        self.assertEqual(self.looks_like("edited"), vector("0 0 1 0"))
 
     def test_a_damaged_image_is_counted_and_the_rest_indexed(self):
         self.library.add("damaged", b"not a picture")
@@ -205,82 +203,15 @@ class IndexTest(WorkerTest):
         self.assertEqual(sum(f.size for part in chitra_index.Faces.parts for f in part.files),
                          chitra_index.Faces().missing_bytes(self.library.data))
 
-    def test_query_ranks_by_similarity(self):
-        for name, image in {"east": b"1 0 0 0", "northeast": b"1 1 0 0", "north": b"0 1 0 0", "west": b"-1 0 0 0"}.items():
-            self.library.add(name, image)
-        self.build()
-        self.assertEqual(self.query("--text", "1 0.1 0 0"), ["east", "northeast", "north", "west"])
-        self.assertEqual(self.query("--like", "north", "--top", "2"), ["north", "northeast"])
-        self.assertEqual(self.query("--like", "icloud:west", "--top", "1"), ["west"])
-        _, [results] = self.run_worker("query", "--like", "east", "--json", "--top", "2")
-        self.assertEqual(results[0], {"source": "icloud", "id": "east", "score": 1.0})
-        self.assertAlmostEqual(results[1]["score"], 0.7071, places=3)
-
-    def test_query_by_day_ranks_only_photos_of_those_days(self):
-        for name, day, image in (("other", 20230630, b"1 0 0 0"), ("first", 20230701, b"1 2 0 0"),
-                                 ("last", 20230731, b"1 1 0 0"), ("undated", 0, b"1 0 0 0")):
-            self.library.add(name, image, local_day=day)
-        self.build()
-        july = ("--from", "2023-07-01", "--to", "2023-07-31")
-        self.assertEqual(self.query("--text", "1 0 0 0", *july), ["last", "first"])
-        # The best photo is another month's: it takes no place in a short list.
-        self.assertEqual(self.query("--text", "1 0 0 0", *july, "--top", "1"), ["last"])
-        self.assertEqual(self.query("--like", "other", "--from", "2023-07-31"), ["last"])
-        self.assertEqual(self.query("--like", "other", "--to", "2023-07-01"), ["other", "first"])  # not the undated one
-        self.assertEqual(self.query("--text", "1 0 0 0", "--from", "2024-01-01"), [])
-        self.assertFails("usage", "query", *july, "--json")
-        for day in ("2023-7-1", "20230701", "2023-02-30"):
-            self.assertFails("usage", "query", "--text", "1 0 0 0", "--from", day, "--json")
-
-    def test_an_id_with_a_colon_is_found_whole(self):
-        self.library.add("a:b", b"1 0 0 0")
-        self.build()
-        self.assertEqual(self.query("--like", "a:b"), ["a:b"])
-
-    def test_the_photo_to_compare_with_is_found_by_key(self):
-        self.library.add("a:b", b"1 0 0 0")
-        self.build()
-        with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db:
-            statements = []
-            db.set_trace_callback(statements.append)
-            for like in ("a:b", "icloud:a:b", "unknown", "icloud:unknown"):
-                with contextlib.suppress(chitra_index.IndexFailure):
-                    chitra_index.stored_vector(db, like)
-            db.set_trace_callback(None)
-            self.assertGreaterEqual(len(statements), 4)
-            for statement in statements:
-                plan = [row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {statement}")]
-                self.assertRegex(" ".join(plan), r"^SEARCH embeddings USING INDEX \S+ \(source_id=\? AND asset_id=\?\)$")
-
-    def test_a_build_that_commits_while_a_query_ranks_changes_nothing_in_it(self):
-        self.library.add("east", b"1 0 0 0")
-        self.library.add("north", b"0 1 0 0")
-        self.build()
-        writer = sqlite3.connect(self.library.data / "index.db", isolation_level=None)
-        self.addCleanup(writer.close)
-        similarities = chitra_index.similarities
-
-        def commit_then_compare(*args):
-            writer.execute("DELETE FROM embeddings")
-            writer.execute("INSERT INTO embeddings VALUES ('icloud', 'other', 0, ?)", (args[0],))
-            return similarities(*args)
-
-        for query in (("--text", "1 0 0 0"), ("--like", "east")):
-            with self.subTest(query), mock.patch.object(chitra_index, "similarities", commit_then_compare):
-                self.assertEqual(self.query(*query), ["east", "north"])
-            self.assertEqual(self.library.indexed(), {"other"})
-            self.build()
-
     def test_errors_have_their_own_codes(self):
         self.library.add("p", b"1 0 0 0")
-        self.assertFails("index_missing", "query", "--json", "--text", "1 0 0 0")
+        self.assertFails("index_missing", "text", "--json", "p")
         self.build()
-        self.assertFails("not_indexed", "query", "--json", "--like", "unknown")
-        self.assertFails("usage", "query", "--json")
+        self.assertFails("usage", "text", "--json")
+        self.assertFails("usage", "query", "--json")  # the app's own work now
         self.assertFails("usage", "build", "--json-progress", "--limit", "0")
         (self.library.data / "models/fake").unlink()
-        self.assertFails("model_missing", "query", "--json", "--text", "1 0 0 0")
-        self.assertEqual(self.query("--like", "p"), ["p"])  # needs no model
+        self.assertFails("model_missing", "embed", "--json", "--text", "1 0 0 0")
         self.library.catalog.rename(self.library.data / "elsewhere.db")
         self.assertFails("catalog_unavailable", "build", "--json-progress")
         self.assertFails("catalog_unavailable", "status", "--json")
@@ -296,10 +227,10 @@ class IndexTest(WorkerTest):
                     self.model.revision = "2"
                 else:
                     (self.library.data / "index.db").write_bytes(b"garbage" * 1000)
-                self.assertFails("index_mismatch", "query", "--json", "--like", "p")
+                self.assertFails("index_mismatch", "text", "--json", "p")
                 self.assertEqual((self.status()["index"], self.status()["pending"]), ("mismatch", 1))
                 self.assertEqual(self.build()["indexed"], 1)
-                self.assertEqual(self.query("--like", "p"), ["p"])
+                self.assertEqual(self.library.indexed(), {"p"})
 
     def add_text(self, asset: str, text: str, **columns) -> None:
         """A photo that looks like it holds text, and does."""
@@ -318,50 +249,22 @@ class IndexTest(WorkerTest):
         done = self.build()
         self.assertEqual({k: done["text"][k] for k in ("read", "failed", "skipped", "waiting")},
                          {"read": 2, "failed": 0, "skipped": 1, "waiting": 0})
-        self.assertEqual(self.query("--ocr", "total"), ["receipt"])
-        self.assertEqual(self.query("--ocr", "gate"), ["screenshot"])
-        self.assertEqual(self.query("--ocr", "sand"), [])
+        self.assertEqual(self.with_word("total"), ["receipt"])
+        self.assertEqual(self.with_word("gate"), ["screenshot"])
+        self.assertEqual(self.with_word("sand"), [])
         self.assertEqual(self.text("beach")[0]["state"], "skipped")
         self.assertEqual(self.status()["text"],
                          {"read": 2, "skipped": 1, "failed": 0, "waiting": 0, "needs_larger": 0, "no_image": 0, "thumbnail_only": 2,
                           "larger_here": 0})
 
-    def test_words_phrases_and_operators(self):
-        self.add_text("a", "Café invoices\nfor the\nGreen Market")
-        self.add_text("b", "green light at the market NEAR here")
-        self.build()
-        for words, found in {"cafe": ["a"], "CAFÉ invoice": ["a"], "green market": ["a", "b"], '"green market"': ["a"],
-                             '"green market': ["a"], '"the green"': ["a"], "voices": [], '"invoice"': [], "green cafe light": [],
-                             "NEAR": ["b"], "market - green*": ["a", "b"], "NOT light": [], "text:market": [],
-                             "it's \"; DROP": []}.items():
-            with self.subTest(words):
-                self.assertEqual(sorted(self.query("--ocr", words)), found)
-        for words in ("", " ", '"" - *'):
-            self.assertFails("usage", "query", "--json", "--ocr", words)
-
-    def test_a_snippet_and_the_whole_text(self):
+    def test_the_whole_text(self):
         text = "\n".join(f"line {i} of the letter" for i in range(20)) + "\nYours sincerely\nMarta"
         self.add_text("letter", text)
         self.build()
-        _, [[match]] = self.run_worker("query", "--json", "--ocr", "sincerely")
-        self.assertEqual(set(match), {"source", "id", "ocr"})
-        self.assertIn("letter Yours sincerely Marta", match["ocr"])
-        self.assertLess(len(match["ocr"]), 120)
         self.assertEqual(self.text("icloud:letter", "letter", "unknown"), [
             {"source": "icloud", "id": "letter", "state": "read", "rendition": "thumb", "width": len(text), "height": 1,
              "text": text}] * 2 + [{"source": "icloud", "id": "unknown", "state": None, "rendition": None, "width": None,
                                     "height": None, "text": None}])
-
-    def test_content_ranks_the_photos_whose_text_matches(self):
-        kinds = {"media_kinds": 1 << 7}
-        self.library.add("far", b"0 1 0 0\nmarket", **kinds)
-        self.library.add("near", b"1 0 0 0\nmarket", **kinds)
-        self.library.add("other", b"1 0 0 0\nharbour", **kinds)
-        self.build()
-        _, [results] = self.run_worker("query", "--json", "--text", "1 0.1 0 0", "--ocr", "market")
-        self.assertEqual([(r["id"], r["ocr"]) for r in results], [("near", "market"), ("far", "market")])
-        self.assertGreater(results[0]["score"], results[1]["score"])
-        self.assertEqual(self.query("--like", "other", "--ocr", "market", "--top", "1"), ["near"])
 
     def test_only_new_and_edited_photos_are_read_again(self):
         self.add_text("a", "first")
@@ -374,7 +277,7 @@ class IndexTest(WorkerTest):
         self.ocr.read.clear()
         self.build()
         self.assertEqual(sorted(self.ocr.read), ["edited", "third"])
-        self.assertEqual((self.query("--ocr", "first"), self.query("--ocr", "edited")), ([], ["a"]))
+        self.assertEqual((self.with_word("first"), self.with_word("edited")), ([], ["a"]))
         self.ocr.read.clear()
         self.build()
         self.assertEqual(self.ocr.read, [])
@@ -386,7 +289,7 @@ class IndexTest(WorkerTest):
         self.build()  # its new image isn't cached yet, so only the old vector is there
         self.library.cache_image("ck-2", "thumb", b"0 0 0 1\nnow a receipt")
         self.build()
-        self.assertEqual(self.query("--ocr", "receipt"), ["p"])
+        self.assertEqual(self.with_word("receipt"), ["p"])
 
     def test_a_medium_size_is_preferred_and_replaces_a_thumbnail(self):
         self.add_text("opened", "blurry")
@@ -400,7 +303,7 @@ class IndexTest(WorkerTest):
         self.library.cache_image("ed", "display", b"0 0 0 1\nsharp too")
         self.build()
         self.assertEqual([t["text"] for t in self.text("opened", "later")], ["sharp", "sharp too"])
-        self.assertEqual(self.query("--ocr", "blurry"), [])
+        self.assertEqual(self.with_word("blurry"), [])
         self.assertEqual(self.larger("medium"), ["preview"])
         # The medium size leaves the cache first: what was read from it stays.
         self.library.sql("DELETE FROM cache_entries WHERE tier = 'display'")
@@ -415,7 +318,7 @@ class IndexTest(WorkerTest):
         self.library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'hidden'")
         self.library.sql("DELETE FROM assets WHERE asset_id = 'deleted'")
         self.build()
-        self.assertEqual(self.query("--ocr", "secret"), ["kept"])
+        self.assertEqual(self.with_word("secret"), ["kept"])
         self.assertIsNone(self.text("hidden")[0]["text"])
 
     def test_a_new_rule_or_model_looks_at_every_photo_again(self):
@@ -426,13 +329,13 @@ class IndexTest(WorkerTest):
         self.assertEqual(self.status()["text"]["waiting"], 2)
         self.model.embedded.clear()
         self.build()
-        self.assertEqual((self.query("--ocr", "words"), self.query("--ocr", "signature")), ([], ["art"]))
+        self.assertEqual((self.with_word("words"), self.with_word("signature")), ([], ["art"]))
         self.ocr.name, self.ocr.read = "better-ocr", []
         self.assertEqual(self.status()["text"]["waiting"], 1)
         self.build()
         self.assertEqual((self.ocr.read, self.model.embedded), (["signature"], []))
 
-    def test_an_index_without_text_still_answers_and_gets_it_without_embedding_again(self):
+    def test_an_index_without_text_gets_it_without_embedding_again(self):
         self.add_text("p", "words")
         self.build()
         with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db:
@@ -440,14 +343,11 @@ class IndexTest(WorkerTest):
             db.execute("DROP TABLE ocr_text")
             db.execute("DELETE FROM meta WHERE key = 'ocr'")
             db.commit()
-        self.assertEqual((self.query("--like", "p"), self.query("--text", "0 0 0 1")), (["p"], ["p"]))
-        self.assertFails("ocr_missing", "query", "--json", "--ocr", "words")
-        self.assertFails("ocr_missing", "query", "--json", "--ocr", "words", "--text", "0 0 0 1")
         self.assertFails("ocr_missing", "text", "--json", "p")
         self.assertEqual((self.status()["index"], self.status()["text"]["waiting"]), ("ok", 1))
         self.model.embedded.clear()
         self.build()
-        self.assertEqual((self.query("--ocr", "words"), self.model.embedded), (["p"], []))
+        self.assertEqual((self.with_word("words"), self.model.embedded), (["p"], []))
 
     def test_a_damaged_image_is_tried_once(self):
         self.add_text("damaged", "damaged")
@@ -459,10 +359,10 @@ class IndexTest(WorkerTest):
 
     def test_no_text_anywhere_is_an_answer(self):
         self.build()
-        self.assertEqual((self.query("--ocr", "words"), self.text("p")[0]["state"]), ([], None))
+        self.assertEqual((self.with_word("words"), self.text("p")[0]["state"]), ([], None))
         self.library.add("art", b"1 0 0 0")
         self.build()
-        self.assertEqual(self.query("--ocr", "words"), [])
+        self.assertEqual(self.with_word("words"), [])
 
     def test_text_tables_of_another_shape_are_replaced(self):
         self.add_text("p", "words")
@@ -471,7 +371,7 @@ class IndexTest(WorkerTest):
             db.execute("ALTER TABLE ocr DROP COLUMN bad_medium")
         self.model.embedded.clear()
         self.build()
-        self.assertEqual((self.query("--ocr", "words"), self.model.embedded), (["p"], []))
+        self.assertEqual((self.with_word("words"), self.model.embedded), (["p"], []))
 
     def test_a_photo_that_fails_while_reading_neither_stops_the_build_nor_counts_as_damaged(self):
         """With the real reader, whose engine fails as onnxruntime does when memory runs out."""
@@ -501,7 +401,7 @@ class IndexTest(WorkerTest):
             self.assertEqual(self.text("unlucky")[0]["state"], "waiting")
             failing.clear()
             self.assertEqual(self.build()["text"]["read"], 1)
-        self.assertEqual(self.query("--ocr", "unlucky"), ["unlucky"])
+        self.assertEqual(self.with_word("unlucky"), ["unlucky"])
 
     def test_reading_on_the_gpu_gives_its_memory_back_after_each_run(self):
         """Every width of a line asks for blocks of another size; kept, they fill the GPU's limit (#551)."""
@@ -582,7 +482,7 @@ class IndexTest(WorkerTest):
         self.assertEqual(self.status()["text"]["waiting"], 1)
         self.library.cache_image("ed-2", "display", b"0 0 0 1\nafter")
         self.build()
-        self.assertEqual((self.query("--ocr", "before"), self.query("--ocr", "after")), ([], ["p"]))
+        self.assertEqual((self.with_word("before"), self.with_word("after")), ([], ["p"]))
         self.ocr.read.clear()
         self.build()
         self.assertEqual(self.ocr.read, [])
@@ -593,10 +493,10 @@ class IndexTest(WorkerTest):
         self.build()
         self.library.sql("UPDATE assets SET edited_checksum = 'ed'")
         self.build()
-        self.assertEqual(self.query("--ocr", "older"), ["p"])
+        self.assertEqual(self.with_word("older"), ["p"])
         self.library.cache_image("ed", "display", b"0 0 0 1\nnewer")
         self.build()
-        self.assertEqual((self.query("--ocr", "older"), self.query("--ocr", "newer")), ([], ["p"]))
+        self.assertEqual((self.with_word("older"), self.with_word("newer")), ([], ["p"]))
 
     def test_the_better_of_two_files_of_a_kind_is_read_once(self):
         """Both keys of a rendition can be cached: the one of its checksum is the newer."""
@@ -645,7 +545,7 @@ class IndexTest(WorkerTest):
         self.library.cache_image("icloud|upgraded", "display", b"0 0 0 1\ndamaged")
         self.build()
         self.assertEqual(self.text("upgraded"), before)
-        self.assertEqual(self.query("--ocr", "before"), ["upgraded"])
+        self.assertEqual(self.with_word("before"), ["upgraded"])
         # Not tried again, until it is downloaded again.
         code, lines = self.run_worker("build", "--json-progress")
         self.assertEqual((code, [line["event"] for line in lines]), (0, ["done"]))
@@ -685,11 +585,11 @@ class IndexTest(WorkerTest):
                 with mock.patch.object(target, "load", autospec=True,
                                        side_effect=lambda *args: gone.unlink(missing_ok=True) or real(*args)):
                     self.build()
-                self.assertEqual(self.query("--ocr", "words"), ["b"])
+                self.assertEqual(self.with_word("words"), ["b"])
         self.assertEqual(self.text("a")[0]["state"], "waiting")
         gone.write_bytes(kept)
         self.build()
-        self.assertEqual(sorted(self.query("--ocr", "words")), ["a", "b"])
+        self.assertEqual(sorted(self.with_word("words")), ["a", "b"])
 
     def add_original(self, asset: str, text: str, suffix=".jpg", **columns) -> None:
         """A photo with a cached thumbnail and original."""
@@ -747,7 +647,7 @@ class IndexTest(WorkerTest):
         self.library.cache_image("icloud|damaged", "display", b"0 0 0 1\ndamaged")
         self.assertEqual(self.status()["text"]["larger_here"], 2)
         self.build()
-        self.assertEqual((self.query("--ocr", "sharp"), self.status()["text"]["larger_here"]), (["opened"], 0))
+        self.assertEqual((self.with_word("sharp"), self.status()["text"]["larger_here"]), (["opened"], 0))
 
     def test_photos_with_text_and_only_a_preview_come_first_and_are_counted(self):
         self.add_text("thumb", "blurry", capture_epoch_ms=9)
@@ -765,7 +665,7 @@ class IndexTest(WorkerTest):
         self.library.cache_image("icloud|old", "display", b"0 0 0 1\nsharp")
         done = self.build("--photo", "old")["text"]
         self.assertEqual((done["read"], done["waiting"], done["needs_larger"]), (1, 1, 1))
-        self.assertEqual((self.query("--ocr", "sharp"), self.larger("medium")), (["old"], ["new", "thumb"]))
+        self.assertEqual((self.with_word("sharp"), self.larger("medium")), (["old"], ["new", "thumb"]))
 
     def test_status_and_a_build_count_the_same_photos_without_an_image(self):
         self.library.add("nothing", None)  # no build can tell whether it holds text
@@ -785,7 +685,7 @@ class IndexTest(WorkerTest):
         self.model.embedded.clear()
         done = self.build("--photo", "fetched", "--photo", "later")
         self.assertEqual((done["indexed"], done["text"]["read"], done["text"]["thumbnail_only"]), (0, 1, 1))
-        self.assertEqual((self.query("--ocr", "sharp"), self.text("later")[0]["state"], self.model.embedded),
+        self.assertEqual((self.with_word("sharp"), self.text("later")[0]["state"], self.model.embedded),
                          (["fetched"], None, []))
         self.library.cache_image("icloud|not", "display", b"0 0 0 1\nsharper")
         self.assertEqual(self.build("--photo", "fetched")["text"]["read"], 0)  # only what is named
@@ -797,7 +697,7 @@ class IndexTest(WorkerTest):
         self.library.sql("UPDATE assets SET media_kinds = 128")
         self.assertEqual(self.status()["text"]["waiting"], 1)
         self.build()
-        self.assertEqual((self.query("--ocr", "boarding"), self.status()["text"]["read"]), (["p"], 1))
+        self.assertEqual((self.with_word("boarding"), self.status()["text"]["read"]), (["p"], 1))
 
     def test_the_text_of_an_edited_photo_leaves_at_once(self):
         """Even when its new image isn't cached yet, or the build stops before it gets there."""
@@ -809,7 +709,7 @@ class IndexTest(WorkerTest):
         self.library.cache_image("new-cached", "thumb", b"0 0 0 1\nredacted")
         self.patch(FakeImages, "embed", side_effect=chitra_index.Cancelled)
         self.assertFails("cancelled", "build", "--json-progress")
-        self.assertEqual(self.query("--ocr", "secret"), [])
+        self.assertEqual(self.with_word("secret"), [])
         for read in self.text("uncached", "cached"):
             self.assertEqual((read["text"], read["rendition"], read["width"]), (None, None, None))
 
@@ -824,7 +724,7 @@ class IndexTest(WorkerTest):
         self.build("--limit", "1")
         self.assertEqual(self.status()["text"]["waiting"], 1)
         self.build()
-        self.assertEqual(len(self.query("--ocr", "word")), 4)
+        self.assertEqual(len(self.with_word("word")), 4)
 
     def test_reading_hands_over_to_the_cpu_when_the_gpu_fails(self):
         for i in range(3):
@@ -847,8 +747,8 @@ class IndexTest(WorkerTest):
         self.build()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            chitra_index.main(["query", "--ocr", "word", *self.library.args], self.model, self.ocr, self.faces)
-        self.assertEqual(out.getvalue(), "icloud  p  word  [2J  end\n")
+            chitra_index.main(["text", "p", *self.library.args], self.model, self.ocr, self.faces)
+        self.assertEqual(out.getvalue(), "icloud  p  read  thumb  14  1  word  [2J  end\n")
 
     def test_the_catalog_is_never_written(self):
         self.library.add("p", b"1 0 0 0")
@@ -857,16 +757,7 @@ class IndexTest(WorkerTest):
         self.status()
         self.assertEqual(self.library.catalog.read_bytes(), before)
 
-    def test_queries_work_during_a_build(self):
-        self.library.add("p", b"1 0 0 0")
-        self.build()
-        writer = sqlite3.connect(self.library.data / "index.db", isolation_level=None)
-        self.addCleanup(writer.close)
-        writer.execute("BEGIN IMMEDIATE")
-        writer.execute("DELETE FROM embeddings")
-        self.assertEqual(self.query("--like", "p"), ["p"])
-
-    def test_embed_gives_the_vector_a_query_compares_with(self):
+    def test_embed_gives_the_vector_the_app_compares_with(self):
         self.assertFails("model_missing", "embed", "--text", "3 4 0 0", "--json")
         self.library.add("p", b"3 4 0 0")
         self.build()
@@ -881,6 +772,7 @@ class IndexTest(WorkerTest):
         model = chitra_index.Siglip2
         self.assertIn(f'kFormatVersion = "{chitra_index.FORMAT_VERSION}";', reader)
         self.assertIn(f'kModel = "{model.name} {model.revision} {model.dim}";', reader)
+        self.assertIn(f'kFaceModel = "{chitra_index.Faces.name} 128 ', reader)
 
     def test_gpu_runtime_pins_match_the_scripts_own(self):
         block = re.search(r"^# /// script\n(.*?)^# ///$", WORKER.read_text(), re.M | re.S).group(1)

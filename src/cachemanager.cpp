@@ -105,6 +105,12 @@ QStringList CacheManager::lookupKeys(const LightAsset &asset, CacheTier tier) {
     return {checksum, asset.compositeKey()};
 }
 
+QString CacheManager::faceCropPath(const QString &cacheRoot, const QString &cropId) {
+    const QString hash = QString::fromLatin1(
+        QCryptographicHash::hash("icloud|" + cropId.toUtf8(), QCryptographicHash::Sha256).toHex());
+    return QDir(cacheRoot).filePath(QStringLiteral("faces/%1/%2/%3.jpg").arg(hash.mid(0, 2), hash.mid(2, 2), hash));
+}
+
 QString CacheManager::findPath(const CatalogDb &db, const QString &cacheRoot, const QString &cacheKey,
                                CacheTier tier, QString *error) {
     return findUnder(db, QDir(cacheRoot).canonicalPath(), cacheKey, tier, error);

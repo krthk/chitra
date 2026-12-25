@@ -334,11 +334,13 @@ class ShowcaseTests(unittest.TestCase):
                 if found is None:
                     self.assertEqual(env, {})
                     continue
-                run = subprocess.run(shlex.split(env["CHITRA_INDEX_WORKER"]) + ["query"], capture_output=True, text=True, timeout=30)
-                ids = [hit["id"] for hit in json.loads(run.stdout)]
-                self.assertEqual(len(ids), len(found))
+                run = subprocess.run(shlex.split(env["CHITRA_INDEX_WORKER"]) + ["embed"], capture_output=True, text=True, timeout=30)
+                self.assertEqual(json.loads(run.stdout)["model"], "fake")
+                ids = [f"cc0-{number:03d}" for number in found]
                 with closing(sqlite3.connect(session / "data/chitra/index.db")) as db:  # what the app ranks itself
                     self.assertEqual([row[0] for row in db.execute("SELECT asset_id FROM embeddings ORDER BY rowid")], ids)
+                    if name == "search-person":
+                        self.assertEqual({row[0] for row in db.execute("SELECT asset_id FROM faces JOIN face_photos ON id = photo")}, set(ids))
                 with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as db:
                     known = {row[0] for row in db.execute("SELECT asset_id FROM assets WHERE is_deleted = 0 AND is_hidden = 0")}
                 self.assertLessEqual(set(ids), known)
@@ -348,12 +350,14 @@ class ShowcaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             session = Path(tmp)
             showcase.build_showcase_profile(ROOT, session)
-            env = showcase.stage_people(ROOT, session)
-            run = subprocess.run(shlex.split(env["CHITRA_INDEX_WORKER"]) + ["people"], capture_output=True, text=True, timeout=30)
-            counted = {person["id"] for person in json.loads(run.stdout)["people"]}
+            self.assertNotIn("CHITRA_INDEX_WORKER", showcase.stage_people(ROOT, session))  # the app counts by itself
             with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as db:
-                self.assertEqual(counted, {row[0] for row in db.execute("SELECT person_id FROM people")})
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM people").fetchone(), (8,))
                 crops = db.execute("SELECT COUNT(*) FROM face_crops").fetchone()[0]
+            with closing(sqlite3.connect(session / "data/chitra/index.db")) as db:
+                counts = [row[0] for row in db.execute("SELECT COUNT(*) FROM faces GROUP BY n ORDER BY n")]
+                self.assertEqual((counts, db.execute("SELECT COUNT(*) FROM face_photos").fetchone()), ([41, 34, 22, 17, 12, 9, 6], (96,)))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM face_crops").fetchone(), (crops,))
             self.assertEqual(len(list((session / "cache/chitra/faces").rglob("*.jpg"))), crops)
 
     def test_capture_shot_does_not_reuse_stale_output_png(self):

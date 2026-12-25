@@ -1,6 +1,7 @@
 #include "indexreader.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QFloat16>
 #include <QJsonDocument>
@@ -8,11 +9,15 @@
 #include <QStringList>
 
 #include <sqlite3.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <utility>
+
+#include "cachemanager.h"
 
 namespace chitra {
 
@@ -23,7 +28,16 @@ namespace {
 constexpr const char *kFormatVersion = "1";
 constexpr const char *kModel = "siglip2-base-patch16-224 dedd1e35000301332db9d8d769b3c0f9d5af72ad 768";
 
-constexpr int kBusyTimeoutMs = 30000;
+// Its Faces: the models' name, how many numbers SFace makes of a face, and the threshold: a face at least this
+// similar to a reference picture, and to nobody else's more, is taken for that person. SFace's authors use 0.363,
+// for pairs. With 60 people named among 13,000 press photos (LFW), one picture of each, that gave each 99% of
+// their photos and 18 of strangers; 0.42 gave 98% and 5. Requiring a distance to the second-best person as well
+// changed little up to 0.05; 0.1 gave 3.6 of strangers but lost more of their own. On a real library, most faces
+// between 0.42 and 0.46 were too small or unclear to judge.
+constexpr const char *kFaceModel = "yunet-sface-1 128 0.46";
+constexpr double kWeakPerson = 0.50; // whoever's best match is below this has poor reference pictures
+
+constexpr int kBusyTimeoutMs = 30000, kBusyWaitMs = 10;
 // Up to this many photos are looked up one by one; for more, reading every vector in order is faster.
 constexpr qsizetype kLookUpAtMost = 10000;
 constexpr int kStopEvery = 1000; // steps of SQLite's, about a hundred rows
@@ -39,8 +53,32 @@ Model model() {
     return {parts.value(0), parts.value(1), parts.value(2).toInt()};
 }
 
+struct FaceModel {
+    QByteArray name;
+    qsizetype dim = 0;
+    double threshold = 0;
+};
+
+FaceModel faceModel() {
+    // Those of the tests' stand-in.
+    const QStringList parts = qEnvironmentVariable("CHITRA_INDEX_FACE_MODEL", QLatin1String(kFaceModel)).split(QLatin1Char(' '));
+    return {parts.value(0).toUtf8(), parts.value(1).toInt(), parts.value(2).toDouble()};
+}
+
 bool isSpace(QChar c) { // as Python's str.split()
     return c.isSpace() || (c >= QChar(0x1c) && c <= QChar(0x1f));
+}
+
+// Two spellings of a name are one when these are the same.
+QString plainName(QString name) {
+    std::replace_if(name.begin(), name.end(), isSpace, QLatin1Char(' '));
+    QString plain;
+    for (const QChar c : name.simplified().normalized(QString::NormalizationForm_C).toCaseFolded()) {
+        // Qt folds one letter to one, but ß is ss, too, and a ligature its letters. Those become more in another case.
+        const QString upper = QString(c).toUpper(), lower = QString(c).toLower();
+        plain += upper.size() > 1 ? upper.toCaseFolded() : lower.size() > 1 ? lower : QString(c);
+    }
+    return plain;
 }
 
 // The FTS5 query for the words; empty when there is no letter or digit in them.
@@ -215,7 +253,7 @@ void IndexReader::unwatch(sqlite3 *db) {
 }
 
 bool IndexReader::failRead() {
-    if (sqlite3_errcode(m_db) == SQLITE_INTERRUPT)
+    if (sqlite3_errcode(m_db) == SQLITE_INTERRUPT || (m_stop && m_stop()))
         return fail("cancelled", QStringLiteral("Stopped"));
     return fail("internal", QStringLiteral("could not read the image index: %1").arg(QString::fromUtf8(sqlite3_errmsg(m_db))));
 }
@@ -231,12 +269,31 @@ bool IndexReader::hasMeta(const char *key, bool *has) {
     return row.failed() ? failRead() : true;
 }
 
+QByteArray IndexReader::cropVersion(const QString &cacheDir, const QString &crop) {
+    struct stat info;
+    if (::stat(QFile::encodeName(CacheManager::faceCropPath(cacheDir, crop)).constData(), &info) != 0)
+        return {};
+    return crop.toUtf8() + '|' + QByteArray::number(qint64(info.st_size)) + '|'
+        + QByteArray::number(qint64(info.st_mtim.tv_sec) * 1'000'000'000 + info.st_mtim.tv_nsec);
+}
+
+double IndexReader::rounded(double score) {
+    return std::nearbyint(score * 1e6) / 1e6;
+}
+
 bool IndexReader::open(bool needsText) {
     if (!QFileInfo::exists(m_path))
         return fail("index_missing", QStringLiteral("There is no image index yet; build it first"));
     if (sqlite3_open_v2(m_path.toUtf8().constData(), &m_db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK)
         return failRead();
-    sqlite3_busy_timeout(m_db, kBusyTimeoutMs);
+    // As sqlite3_busy_timeout, but a question nobody waits for any more doesn't wait either.
+    sqlite3_busy_handler(m_db, [](void *self, int waits) {
+        const auto &stop = static_cast<IndexReader *>(self)->m_stop;
+        if (waits * kBusyWaitMs >= kBusyTimeoutMs || (stop && stop()))
+            return 0;
+        sqlite3_sleep(kBusyWaitMs);
+        return 1;
+    }, this);
     watch(m_db);
     sqlite3_exec(m_db, "BEGIN", nullptr, nullptr, nullptr); // the first read takes the snapshot
 
@@ -294,6 +351,216 @@ bool IndexReader::textAround(const QString &words, qint64 row, QString *text) {
     return match.failed() ? failRead() : true;
 }
 
+bool IndexReader::readPeople(const QVector<PersonFaces> &everyone, const QString &cacheDir, const QVector<QStringList> &names,
+                             People *people) {
+    people->names = names;
+    for (const QStringList &any : names) {
+        QStringList asked;
+        for (const QString &name : any)
+            asked << plainName(name);
+        QVector<int> called;
+        bool pets = false;
+        for (int i = 0; i < everyone.size(); ++i) {
+            if (!asked.contains(plainName(everyone[i].name)) && !any.contains(everyone[i].id))
+                continue;
+            if (everyone[i].pet) // a name it shares with a person means the person
+                pets = true;
+            else
+                called << i;
+        }
+        const QString who = any.join(QLatin1String(" or "));
+        if (called.isEmpty() && pets)
+            return fail("pets_not_supported", QStringLiteral("%1 is a pet, and Chitra can't find pets by their faces").arg(who));
+        if (called.isEmpty())
+            return fail("unknown_person", QStringLiteral("iCloud Photos has no person named %1").arg(who));
+        people->wanted << called;
+    }
+    bool hasFaces = false;
+    if (!hasMeta("faces", &hasFaces))
+        return false;
+    if (!hasFaces)
+        return fail("faces_missing", QStringLiteral("The faces in photos haven't been looked for yet; build the index again"));
+
+    const FaceModel model = faceModel();
+    std::vector<qfloat16> halves(size_t(model.dim));
+    std::vector<float> vector(halves.size());
+    // Of whom every picture is here and shows no face, and of whom one is here that no build has looked at.
+    std::vector<bool> faceless, unread;
+    Statement row(m_db, "SELECT file, vector FROM face_crops WHERE crop_id = ? AND model = ?");
+    for (const PersonFaces &person : everyone) {
+        people->all.append({person.id, false});
+        bool isUnread = false, isMissing = false; // isMissing: nothing is known of one of them
+        for (const QString &crop : person.pet ? QStringList() : person.crops) {
+            const QByteArray id = crop.toUtf8(), file = cropVersion(cacheDir, crop);
+            row.again();
+            row.bind(1, view(id));
+            row.bind(2, view(model.name));
+            const bool read = row.next() && (file.isEmpty() || row.text(0) == view(file));
+            if (row.failed())
+                return failRead();
+            isMissing |= !read;
+            isUnread |= !read && !file.isEmpty();
+            if (!read || row.size(1) == 0)
+                continue;
+            if (row.size(1) != model.dim * qsizetype(sizeof(qfloat16)))
+                return fail("internal", QStringLiteral("a face of the image index has the wrong size"));
+            unpack(row.blob(1), &halves, &vector);
+            people->vectors.insert(people->vectors.end(), vector.begin(), vector.end());
+            people->owners.push_back(int(people->all.size()) - 1);
+            people->all.last().known = true;
+        }
+        unread.push_back(isUnread);
+        faceless.push_back(!person.crops.isEmpty() && !person.waiting && !isMissing && !people->all.last().known);
+    }
+    for (qsizetype i = 0; i < names.size(); ++i) {
+        const QVector<int> &who = people->wanted[i];
+        if (std::any_of(who.begin(), who.end(), [&](int person) { return people->all[person].known; }))
+            continue;
+        const QString name = names[i].join(QLatin1String(" or "));
+        if (std::all_of(who.begin(), who.end(), [&](int person) { return faceless[size_t(person)]; }))
+            return fail("no_face_crops", QStringLiteral("None of iCloud's reference pictures of %1 shows a face Chitra can use").arg(name));
+        if (std::any_of(who.begin(), who.end(), [&](int person) { return unread[size_t(person)]; }))
+            return fail("face_crops_unread", QStringLiteral("Chitra hasn't looked at iCloud's reference pictures of %1 yet").arg(name));
+        return fail("no_face_crops", QStringLiteral("There is no usable reference picture of %1 on this computer yet: "
+                                                    "Chitra downloads those iCloud has when it syncs").arg(name));
+    }
+    return true;
+}
+
+bool IndexReader::matchFaces(const People &people, const std::vector<bool> &wanted, double least, const std::function<bool(qint64 photo)> &skips,
+                             const std::function<void(qint64 photo, int person, float score)> &found) {
+    const qsizetype dim = faceModel().dim;
+    // Those of the wanted first: most faces aren't like any of them, and needn't be compared with the others.
+    std::vector<size_t> order;
+    for (const bool first : {true, false}) {
+        for (size_t i = 0; i < people.owners.size(); ++i) {
+            if (wanted[size_t(people.owners[i])] == first)
+                order.push_back(i);
+        }
+    }
+    const size_t ofWanted = size_t(std::count_if(people.owners.begin(), people.owners.end(), [&](int person) { return wanted[size_t(person)]; }));
+    if (ofWanted == 0)
+        return true;
+    std::vector<qfloat16> halves(static_cast<size_t>(dim));
+    std::vector<float> face(halves.size());
+    Statement rows(m_db, "SELECT photo, vector FROM faces ORDER BY photo");
+    while (rows.next()) {
+        const qint64 photo = rows.integer(0);
+        // Of another size: from another model, whose faces mean nothing here.
+        if (rows.size(1) != dim * qsizetype(sizeof(qfloat16)) || skips(photo))
+            continue;
+        unpack(rows.blob(1), &halves, &face);
+        float best = 0;
+        int owner = -1;
+        for (size_t i = 0; i < order.size(); ++i) {
+            if (i == ofWanted && best < float(least))
+                break;
+            const int person = people.owners[order[i]];
+            const float score = dot(people.vectors.data() + order[i] * size_t(dim), face.data(), dim);
+            if (owner < 0 || score > best || (score == best && person < owner)) {
+                best = score;
+                owner = person;
+                if (i >= ofWanted)
+                    break; // somebody else's
+            }
+        }
+        if (best >= float(least) && wanted[size_t(owner)])
+            found(photo, owner, best);
+    }
+    return rows.failed() ? failRead() : true;
+}
+
+bool IndexReader::findPeople(const People &people, std::optional<double> least, FoundPeople *found) {
+    const FaceModel model = faceModel();
+    std::vector<bool> wanted(size_t(people.all.size()));
+    for (const QVector<int> &any : people.wanted) {
+        for (const int person : any)
+            wanted[size_t(person)] = true;
+    }
+    constexpr float kNone = -2;
+    std::vector<float> inPhoto(wanted.size(), kNone);                // how alike each person's best face in it is
+    std::vector<float> surest(size_t(people.wanted.size()), kNone); // in the whole index
+    qint64 photo = -1;
+    bool read = true;
+    Statement row(m_db, "SELECT source_id, asset_id FROM face_photos WHERE id = ? AND model = ?"); // another model's say nothing
+    const auto endPhoto = [&] {
+        if (photo < 0 || !read)
+            return;
+        row.again();
+        row.bind(1, photo);
+        row.bind(2, view(model.name));
+        if (row.next()) {
+            float leastSure = 2;
+            for (qsizetype i = 0; i < people.wanted.size(); ++i) {
+                float best = kNone;
+                for (const int person : people.wanted[i])
+                    best = std::max(best, inPhoto[size_t(person)]);
+                surest[size_t(i)] = std::max(surest[size_t(i)], best);
+                leastSure = std::min(leastSure, best);
+            }
+            if (leastSure > kNone) { // all of them are in it
+                found->photos.add(row.text(0), row.text(1));
+                found->scores.push_back(double(leastSure));
+            }
+        }
+        read = !row.failed();
+        std::fill(inPhoto.begin(), inPhoto.end(), kNone);
+    };
+    if (!matchFaces(people, wanted, least.value_or(model.threshold), [](qint64) { return false; }, [&](qint64 in, int person, float score) {
+            if (in != photo) {
+                endPhoto();
+                photo = in;
+            }
+            inPhoto[size_t(person)] = std::max(inPhoto[size_t(person)], score);
+        }))
+        return false;
+    endPhoto();
+    if (!read)
+        return failRead();
+    for (qsizetype i = 0; i < people.wanted.size(); ++i) {
+        if (surest[size_t(i)] > kNone && double(surest[size_t(i)]) < kWeakPerson)
+            found->weak << people.names[i].join(QLatin1String(" or "));
+    }
+    return true;
+}
+
+bool IndexReader::countPeople(const People &people, PhotoKeys &photos, const IsCurrent &current, PeopleCounts *counts) {
+    const FaceModel model = faceModel();
+    photos.index();
+    std::vector<qint64> shown; // those of `photos` in face_photos, in the order of `faces`
+    Statement rows(m_db, "SELECT id, source_id, asset_id, state IN ('read', 'failed'), image_key, medium_key FROM face_photos "
+                         "WHERE model = ? ORDER BY id");
+    rows.bind(1, view(model.name));
+    for (qsizetype at = -1; rows.next();) {
+        const qsizetype found = photos.find(rows.text(1), rows.text(2), at + 1);
+        if (found < 0)
+            continue;
+        at = found;
+        shown.push_back(rows.integer(0));
+        counts->lookedAt += rows.integer(3) != 0 && current(at, rows.integer(4), rows.text(5));
+    }
+    if (rows.failed())
+        return failRead();
+
+    std::vector<int> inPhotos(size_t(people.all.size()));
+    std::vector<qint64> last(inPhotos.size(), -1);
+    auto next = shown.cbegin();
+    const auto isHidden = [&](qint64 photo) {
+        while (next != shown.cend() && *next < photo)
+            ++next;
+        return next == shown.cend() || *next != photo;
+    };
+    if (!matchFaces(people, std::vector<bool>(inPhotos.size(), true), model.threshold, isHidden, [&](qint64 photo, int person, float) {
+            inPhotos[size_t(person)] += std::exchange(last[size_t(person)], photo) != photo;
+        }))
+        return false;
+    for (qsizetype i = 0; i < people.all.size(); ++i) {
+        if (people.all[i].known)
+            counts->photos.insert(people.all[i].id, inPhotos[size_t(i)]);
+    }
+    return true;
+}
+
 bool IndexReader::storedVector(const QString &source, const QString &id, QByteArray *vector) {
     const QByteArray sourceKey = source.toUtf8(), idKey = id.toUtf8();
     Statement row(m_db, "SELECT vector FROM embeddings WHERE source_id = ? AND asset_id = ?");
@@ -337,8 +604,6 @@ bool IndexReader::rank(const QByteArray &vector, PhotoKeys &photos, std::optiona
         found.push_back({row.integer(0), qint32(at), score});
         return true;
     };
-    // As Python's round(score, 6), halves to even: a float has few enough digits for an exact product.
-    const auto rounded = [](float score) { return std::nearbyint(double(score) * 1e6) / 1e6; };
 
     if (photos.size() <= kLookUpAtMost) {
         Statement row(m_db, "SELECT rowid, vector FROM embeddings WHERE source_id = ? AND asset_id = ?");

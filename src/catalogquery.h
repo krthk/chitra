@@ -1,6 +1,6 @@
 // Read-only catalog queries for the command line (#18): search, info, albums, people and stats,
 // each returned as JSON. Hidden and deleted photos are never returned. Nothing here
-// writes. The search field (SearchController) uses people() and match(), off the GUI thread.
+// writes. The search field (SearchController) uses people() and match(), and People countPhotos(), off the GUI thread.
 
 #pragma once
 
@@ -15,13 +15,13 @@
 #include <memory>
 #include <optional>
 
+#include "indexreader.h"
 #include "types.h"
 
 namespace chitra {
 
 class Basemap;
 class CatalogDb;
-class IndexReader;
 class Regions;
 
 namespace query {
@@ -55,26 +55,20 @@ struct Page {
     bool withGps = false;
 };
 
-// What to find in the image index (IndexReader) among the photos the filters allow (#435, #445): those
-// with the words in them, ranked by how much they look like the vector, or newest first without one.
+// What to find in the image index (IndexReader) among the photos the filters allow (#435, #445, #446): those
+// with the people and the words in them, ranked by how much they look like the vector. Without one, newest
+// first, or those most surely of the people.
 struct IndexSearch {
     QString words;     // empty: photos without them too
     QByteArray vector; // of a description or another photo; empty: by date
     std::optional<double> minScore;
     QString withoutId; // the photo others are compared with; empty: none
+    QVector<QStringList> people{}; // all of these: for each, the names or ids of whom it may be
+    std::optional<double> minPerson{}; // how alike a face must be; the usual if not given
+    bool surestFirst = false;        // without a vector: by how alike the faces are, and not by date
 };
 
-// The photos the index worker found for a search that names a person (#446).
-struct Ranking {
-    // [{"source", "id", "score", "ocr", "person"}]: best first, or in any order with byDate. "ocr" is
-    // the text that matched and "person" how alike the face is, when those were asked for.
-    QByteArray json;
-    bool byDate = false; // newest first instead of in the order of json
-    std::optional<double> minScore;
-    QString withoutId; // the photo others were compared with; empty: none
-};
-
-// The photos the index found that the filters allow, in the ranking's order (or by date).
+// The photos the index found that the filters allow, in the order asked for.
 struct Matches {
     struct Match {
         qint64 rowid = 0; // in assets, only for as long as the read it came from
@@ -82,12 +76,13 @@ struct Matches {
         QString id;
         std::optional<double> score;
         std::optional<QString> ocr;
-        std::optional<double> person;
+        std::optional<double> person; // how alike the face is, to 6 decimals
         qint64 textRow = 0; // of the words in it, for IndexReader::textAround()
     };
     QVector<Match> photos; // all of them, or the page that was asked for
     qsizetype total = 0;   // how many matched
     QJsonObject area;    // what place or near turned out to mean
+    QStringList weakPeople; // the names of whom all matches are doubtful
 };
 
 enum class StatsBy { Camera, Lens, Year, Kind, Country };
@@ -121,14 +116,15 @@ public:
     // These return an empty value and set *error when they can't answer (an unknown
     // album or place, or a failed query).
     QJsonObject search(const Filters &filters, const Page &page, QString *error);
-    // Those of the index search, with their "score" and "ocr". When it is the index that can't
-    // answer, its failure() says why.
+    // Those of the index search, with their "score", "ocr" and "person", and "person_weak": the names of whom
+    // all matches are doubtful. When it is the index that can't answer, its failure() says why.
     QJsonObject search(const Filters &filters, const Page &page, IndexReader &index, const IndexSearch &wanted, QString *error);
-    // Those in the ranking, with their "score", "ocr" and "person".
-    QJsonObject search(const Filters &filters, const Page &page, const Ranking &ranking, QString *error);
     // Without reading more about each photo, nor the text around the words: at most the first `most`, or all.
     Matches match(const Filters &filters, IndexReader &index, const IndexSearch &wanted, int most, QString *error);
-    Matches match(const Filters &filters, const Ranking &ranking, QString *error);
+    // Whether these people (IndexSearch.people) can be looked for, which takes no time. As above when not.
+    bool canFind(const QVector<QStringList> &people, IndexReader &index, QString *error);
+    // In how many photos of the library each person with a name is, and in how many faces were looked for.
+    IndexReader::PeopleCounts countPhotos(Library library, IndexReader &index, QString *error);
     QJsonObject stats(StatsBy by, const Filters &filters, QString *error);
     QJsonArray albums(QString *error);
     // {"people": [...]}: the people iCloud names, or with `unnamed` everyone, by name. One
@@ -149,8 +145,10 @@ private:
         Ranked,  // those in the CTE `ranked` (source_id, asset_id), which the index found
     };
     bool resolve(const Filters &filters, Scope *scope, QString *error, Among among = Among::Library);
-    // With a page, only its photos are kept; the others are counted.
-    Matches matchInRead(const Filters &filters, const Ranking &ranking, QString *error, const Page *page = nullptr);
+    struct Person;
+    bool readPeople(QHash<QString, Person> *people, QString *error); // merges followed
+    bool readFaces(const QVector<QStringList> &names, IndexReader &index, IndexReader::People *people, QString *error);
+    // Only the photos of the page are kept; the others are counted.
     Matches matchInRead(const Filters &filters, IndexReader &index, const IndexSearch &wanted, const Page &page, QString *error);
     QJsonObject pageOf(const Matches &matches, const Page &page, bool byDate, QString *error);
     bool listAlbums(QVector<AlbumInfo> *albums, QString *error);

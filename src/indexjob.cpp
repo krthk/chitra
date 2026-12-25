@@ -192,7 +192,7 @@ void IndexJob::takeStatus(const QJsonObject &status) {
         const qint64 fetch = std::min<qint64>(needed, text ? indexworker::kFetchLimit : indexworker::kFetchThumbnailsLimit);
         plan.insert(QStringLiteral("local"), status.value(QStringLiteral("pending")).toInteger() > 0
                                                  || of("text", "waiting") > of("text", "needs_larger") || of("text", "larger_here") > 0
-                                                 || of("faces", "waiting") > of("faces", "needs_larger"));
+                                                 || of("faces", "waiting") > of("faces", "needs_larger") || of("faces", "crops") > 0);
         if (m_kind != QLatin1String("all")) {
             plan.insert(QStringLiteral("fetch"), fetch);
             plan.insert(QStringLiteral("fetchBytes"), text ? 0 : fetch * indexworker::kThumbnailBytes);

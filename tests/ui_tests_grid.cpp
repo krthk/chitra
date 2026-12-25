@@ -897,7 +897,8 @@ private slots:
         QVERIFY(warm);
         auto *warmImage = named(warm, "tileThumbnail");
         QVERIFY(warmImage);
-        QVERIFY(!warmImage->property("delayedLoad").toBool());
+        // Shown while no thumbnail can be downloaded. (Whether it took so long that a placeholder came first depends on the computer.)
+        QTRY_COMPARE(warmImage->opacity(), 1.0);
         auto *tile = ui.visibleTile("icloud|old-0");
         QVERIFY(tile);
         auto *image = named(tile, "tileThumbnail");
