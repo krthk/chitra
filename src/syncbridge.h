@@ -138,6 +138,7 @@ signals:
     void backgroundProgress(const QString &phase, int done, int total);
     void authRequired(const QString &state, const QString &hint);
     void errorOccurred(const QString &message);
+    void commandFailed(const QString &message); // one of this process's own, which gets no other answer; before errorOccurred
     void assetRequestsCancelled(const QStringList &assetIds, CacheTier tier);
     void debugLogLine(const QString &line);
     // Nothing requested so far will arrive: the sidecar stopped or the user signed out.

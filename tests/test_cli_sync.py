@@ -115,10 +115,7 @@ class CliSyncTests(WorkCase):
         return self.data / "command-sync.lock"
 
     def helper_ends(self) -> None:
-        """Wait until no `chitra sync` holds its lock."""
-        if self.lock.exists():
-            with self.lock.open("r+") as lock:
-                fcntl.lockf(lock, fcntl.LOCK_EX)
+        self.wait_until(lambda: not self.lock_is_held(), "`chitra sync` to end")
 
     def all_end(self) -> None:
         self.helper_ends()
@@ -166,21 +163,22 @@ class CliSyncTests(WorkCase):
         self.assertFalse(self.lock.exists())
         self.assertEqual(self.run_cli("albums").stderr, "")
 
-    def test_an_mcp_tool_answers_with_it_too(self) -> None:
-        self.synced(ago=RECENT)
-        calls = [("initialize", {"protocolVersion": "2025-11-25"}),
-                 ("tools/call", {"name": "albums", "arguments": {}}),
-                 ("tools/call", {"name": "get", "arguments": {"ids": ["none"], "size": "thumb"}}),
-                 ("tools/call", {"name": "sync", "arguments": {}})]
-        lines = [json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params})
-                 for n, (method, params) in enumerate(calls)]
+    def tools(self, *calls: tuple[str, dict]) -> list[dict]:
+        """The results of these tools, one after the other in one MCP server."""
+        lines = [json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}) for n, (method, params) in
+                 enumerate([("initialize", {"protocolVersion": "2025-11-25"}),
+                            *(("tools/call", {"name": name, "arguments": arguments}) for name, arguments in calls)])]
         run = subprocess.run([BINARY, "mcp", "--read-only"], env=self.env, input="\n".join(lines) + "\n",
                              capture_output=True, text=True, timeout=GUARD_SEC, pass_fds=(self.running,))
-        _, albums, got, synced = [json.loads(line)["result"] for line in run.stdout.splitlines()]
+        return [json.loads(line)["result"]["structuredContent"] for line in run.stdout.splitlines()[1:]]
+
+    def test_an_mcp_tool_answers_with_it_too(self) -> None:
+        self.synced(ago=RECENT)
+        albums, got, synced = self.tools(("albums", {}), ("get", {"ids": ["none"], "size": "thumb"}), ("sync", {}))
         for answer in (albums, got):
-            self.assertEqual(answer["structuredContent"]["catalog"]["sync"], "current")
-        self.assertEqual(synced["structuredContent"]["outcome"], "recent")
-        self.assertEqual(self.journal("sync"), [])
+            self.assertEqual(answer["catalog"]["sync"], "current")
+        self.assertEqual(synced["outcome"], "recent")
+        self.assertEqual(self.journal("server"), [])  # which would have Apple check the session first
 
     # --- `chitra sync` -------------------------------------------------------------------------
 
@@ -200,6 +198,19 @@ class CliSyncTests(WorkCase):
         ids = self.ids()
         self.synced(ago=OLD)
         return ids
+
+    def test_one_that_still_reads_is_waited_for_however_recent_the_last(self) -> None:
+        self.synced(ago=RECENT)
+        self.syncing()
+        run = subprocess.Popen([BINARY, "sync", "--json"], env=self.env, stdout=subprocess.PIPE, pass_fds=(self.running,))
+        self.wait_until(lambda: self.journal("guest_sync"), "it to join")
+        self.hold_sync.unlink()
+        self.assertEqual(json.loads(run.communicate(timeout=GUARD_SEC)[0])["outcome"], "synced")
+
+    def test_a_server_that_fails_at_the_request_is_not_waited_for(self) -> None:
+        (self.root / "break_command").touch()
+        result = json.loads(self.run_cli("sync", "--json").stdout)
+        self.assertEqual((result["outcome"], result["message"]), ("failed", "sync_start failed: RuntimeError"))
 
     def test_a_sync_that_finds_nothing_counts(self) -> None:
         self.zone()
@@ -244,7 +255,7 @@ class CliSyncTests(WorkCase):
         (self.root / "refuse").touch()
         self.assertEqual(self.read()["catalog"]["sync"], "started")
         self.one_sync()
-        asked = {what: self.journal(what) for what in ("server", "session", "libraries", "request")}
+        asked = {what: self.journal(what) for what in ("server", "session", "libraries", "request", "download", "link")}
         self.forget_last_attempt()  # which alone would hold another one back
         self.assertEqual(self.read()["catalog"]["sync"], "sign_in")
         run = self.run_cli("sync", "--json")
@@ -255,11 +266,18 @@ class CliSyncTests(WorkCase):
         run = self.run_cli(*export, "--size", "original", self.a)
         self.assertIn("sign-in has expired", json.loads(run.stdout)["missing"][0]["reason"])
         self.assertEqual(len(json.loads(self.run_cli(*export, self.b).stdout)["exported"]), 1)
+        # Not cached: a photo to download, and a video, whose link is asked for first.
+        video, = self.rows("SELECT asset_id FROM assets JOIN masters USING (source_id, master_id) WHERE item_type = 'video' LIMIT 1")[0]
+        get = "get", {"ids": [self.a, video], "size": "original"}
+        got, = self.tools(get)
+        self.assertEqual([("sign-in has expired" in m["reason"]) for m in got["missing"]], [True, True])
         self.assertEqual({what: self.journal(what) for what in asked}, asked)
 
         (self.root / "refuse").unlink()
         self.app().sign_in().end()
         self.assertEqual(self.read("sync")["outcome"], "synced")
+        self.tools(get)
+        self.assertEqual((self.journal("link"), sorted(self.journal("download"))), ([video], sorted([self.a, video])))
 
     def test_an_attempt_that_fails_is_not_repeated_at_once(self) -> None:
         (self.root / "break_sync").touch()
@@ -337,8 +355,7 @@ class CliSyncTests(WorkCase):
         self.synced(ago=OLD)
         self.read("sync")
         self.assertTrue(done.exists())
-        with (self.data / "index-after-close.lock").open("r+") as lock:
-            fcntl.lockf(lock, fcntl.LOCK_EX)
+        self.wait_until(lambda: not self.is_held("index-after-close.lock", fcntl.lockf), "the index run to end")
         self.synced(ago=RECENT)
         self.assertEqual({a["id"] for a in self.read("search", "--text", "1 0 0 0")["assets"]}, {self.a, self.b})
 

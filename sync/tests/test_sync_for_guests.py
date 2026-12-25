@@ -202,7 +202,8 @@ class GuestSyncTests(WorkCase):
                 app.wait("auth_state", state="needs_login")
                 if not removes:
                     app.send("auth_login", apple_id="alice@example.com", password="pw")
-                    app.wait("auth_state", state="authenticated")
+                    while len(app.got("auth_state", state="authenticated")) < 2:  # the first was that of open()
+                        self.assertTrue(app.read(), app.events)
                 for client in (guest, app):
                     client.end()
                 for server in self.servers():

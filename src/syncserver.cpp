@@ -45,12 +45,6 @@ Fd connectTo(const QString &dataDir, Fd *process) {
     return sock;
 }
 
-// Whether some process holds the library. A server closes its socket first and lets go of this last.
-bool locked(const QString &dataDir) {
-    const Fd lock(::open(QFile::encodeName(dataDir + QStringLiteral("/chitra-sync.lock")).constData(), O_RDWR | O_CLOEXEC));
-    return lock.fd >= 0 && ::flock(lock.fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
-}
-
 QJsonObject ask(int sock, const QByteArray &role) {
     const QByteArray line = "{\"role\":\"" + role + "\"}\n";
     if (::send(sock, line.constData(), size_t(line.size()), MSG_NOSIGNAL) != line.size())
@@ -68,6 +62,12 @@ QJsonObject ask(int sock, const QByteArray &role) {
 
 } // namespace
 
+// A server closes its socket first and lets go of this last.
+bool isRunning(const QString &dataDir) {
+    const Fd lock(::open(QFile::encodeName(dataDir + QStringLiteral("/chitra-sync.lock")).constData(), O_RDWR | O_CLOEXEC));
+    return lock.fd >= 0 && ::flock(lock.fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+}
+
 std::optional<QJsonObject> report(const QString &dataDir) {
     Fd process;
     const Fd sock = connectTo(dataDir, &process);
@@ -80,7 +80,7 @@ Stop stop(const QString &dataDir, bool insist) {
     Fd process;
     Fd sock = connectTo(dataDir, &process);
     for (int tries = 0; sock.fd < 0; ++tries) { // none, or one that starts or ends just now
-        if (!locked(dataDir))
+        if (!isRunning(dataDir))
             return tries ? Stop::Stopped : Stop::NotRunning;
         if (tries == kLockTries)
             return Stop::Failed;

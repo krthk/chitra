@@ -574,7 +574,8 @@ downloads above, and ends with its sync. Nothing is resident, and nothing starts
   that fails isn't tried again by reads for the same 5 minutes. A process that a read started (`--for-read`) looks at both again
   once it has the lock, and ends if it is too late. One that a waiting `chitra sync` starts as its timeout runs out (`--go-on`)
   joins the sync before that one leaves (`startDetached()`). The sidecar has the last word: it counts the app's syncs
-  too, and makes one of two that are asked for at once ([protocol](sync-protocol.md#a-guests-sync-v20)).
+  too, and makes one of two that are asked for at once ([protocol](sync-protocol.md#a-guests-sync-v20)). While no server runs,
+  `chitra sync` sees by itself that the last sync was recent: starting one would have Apple check the session for nothing.
 - **A refused session is asked once.** The sidecar leaves `sign-in-needed`, and while that is there neither a read nor
   `chitra sync` starts anything, nor does a download for a command (`Fetcher::start`). Only a sign-in in the app, or a session that works again there, removes it. The same goes for a pause, a removal and `CHITRA_OFFLINE`.
 - **The index** catches up as after the window: once the sync has ended, `chitra sync` starts `index-after-close`
@@ -1276,7 +1277,7 @@ parsing, validation and saving all read it. Precedence is **environment variable
 
 In `sync/src/chitra_sync/`, `relay.py` is `serve`, `hub.py` the server's side of the socket with its clients and roles, and `onlyone.py` the locks; `server.py` runs the protocol, sign-in, sync and the resolver that looks assets up for downloads; `downloader.py` owns the download queue, its workers and cancellation, under its own lock; and `records.py` turns CloudKit records into catalog rows and URLs without making a request.
 
-The full contract, **Sync Protocol v19**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
+The full contract, **Sync Protocol v20**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
 - Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `work_after_close`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `asset_link`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
 - **Favorite (v5) & Delete (v7).** Both take 1 to 500 photos and answer for each one (v16); the sidecar writes them 100 at a time. Favorite overlays the pending hearts without mutating the shared snapshot or writing SQLite; a photo iCloud refuses, auth loss, sidecar exit or timeout rolls back what wasn't confirmed. Delete updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.

@@ -14,6 +14,9 @@ namespace chitra::syncserver {
 // no answer, as one from before an update might.
 std::optional<QJsonObject> report(const QString &dataDir);
 
+// Whether one has the library, also as it starts or ends.
+bool isRunning(const QString &dataDir);
+
 enum class Stop {
     NotRunning,
     Stopped, // the process has gone, or at least let go of the library's lock

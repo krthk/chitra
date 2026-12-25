@@ -684,7 +684,12 @@ class Photo:
 
 
 def live_photos(catalog: Path) -> list[Photo]:
-    """Every photo and video the index may hold, newest first. Cache keys as in CacheManager::lookupKeys."""
+    return photos_and_newest(catalog)[0]
+
+
+def photos_and_newest(catalog: Path) -> tuple[list[Photo], int]:
+    """Every photo and video the index may hold, newest first, and the highest rowid there is: a photo that
+    a sync adds later gets a higher one, and keeps it. Cache keys as in CacheManager::lookupKeys."""
     sql = """
         SELECT a.source_id, a.asset_id, a.key, a.media_kinds, a.edited_checksum, a.composite, a.video, a.original,
                t.rel_path, c.rel_path, p.rel_path, d.rel_path, e.rel_path, o.rel_path, q.rel_path
@@ -719,16 +724,9 @@ def live_photos(catalog: Path) -> list[Photo]:
 
     try:
         with closing(sqlite3.connect(f"{catalog.resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as db:
-            return [photo(*row) for row in db.execute(sql, (SOURCE,))]
-    except sqlite3.Error as error:
-        raise IndexFailure("catalog_unavailable", f"Can't read {catalog}: {error}") from error
-
-
-def newest_photo(catalog: Path) -> int:
-    """The highest rowid of a photo. One that a sync adds gets a higher one, and keeps it."""
-    try:
-        with closing(sqlite3.connect(f"{catalog.resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as db:
-            return db.execute("SELECT COALESCE(MAX(rowid), 0) FROM assets WHERE source_id = ?", (SOURCE,)).fetchone()[0]
+            db.execute("BEGIN")  # both of the same moment, or a photo that comes in between counts twice
+            newest, = db.execute("SELECT COALESCE(MAX(rowid), 0) FROM assets WHERE source_id = ?", (SOURCE,)).fetchone()
+            return [photo(*row) for row in db.execute(sql, (SOURCE,))], newest
     except sqlite3.Error as error:
         raise IndexFailure("catalog_unavailable", f"Can't read {catalog}: {error}") from error
 
@@ -987,8 +985,7 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
     with take_lock(args.data_dir), closing(index.open_for_build()) as db:
         # Before anything that can fail or take long: hidden and deleted photos leave the index, and
         # so do the text and faces of edited ones.
-        newest = newest_photo(args.data_dir / "catalog.db")  # first: one that comes now counts as newer
-        photos = live_photos(args.data_dir / "catalog.db")
+        photos, newest = photos_and_newest(args.data_dir / "catalog.db")
         known = embedded_rows(db)
         texts, seen = ocr_rows(db), face_rows(db)
         gone = (known.keys() | texts.keys() | seen.keys()) - {p.id for p in photos}

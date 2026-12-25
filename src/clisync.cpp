@@ -24,6 +24,7 @@
 #include "processfd.h"
 #include "processlock.h"
 #include "syncbridge.h"
+#include "syncserver.h"
 
 namespace cli {
 
@@ -154,6 +155,8 @@ public:
                                                       : QStringLiteral("sign_in"),
                  whyNoSession(state)});
         });
+        QObject::connect(&m_source, &chitra::ICloudSource::commandFailed, &loop,
+                         [&](const QString &message) { end({QStringLiteral("failed"), message}); });
         QObject::connect(&m_source, &chitra::ICloudSource::syncAccepted, &loop, accepted);
         QObject::connect(&m_source, &chitra::ICloudSource::syncEnded, &loop, [&](const QJsonObject &answer) {
             const QString reason = answer.value(QStringLiteral("reason")).toString();
@@ -252,6 +255,9 @@ int runSync(const QStringList &args) {
     Outcome outcome;
     if (const QString why = whyNoSync(paths); !why.isEmpty()) {
         outcome.name = why;
+    } else if (const std::optional<qint64> last = catalog.lastSyncMs();
+               last && isRecent(*last / 1000) && !chitra::syncserver::isRunning(paths.dataDir)) {
+        outcome.name = QStringLiteral("recent"); // as chitra-sync would say, but only once it has asked Apple about the session
     } else {
         // Another one that runs keeps it. chitra-sync makes one sync of both, unless nobody waits for this one.
         Fd lock = openLock(paths.dataDir, O_RDWR | O_CREAT);

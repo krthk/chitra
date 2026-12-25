@@ -362,6 +362,31 @@ class IndexTest(WorkerTest):
         self.assertEqual(self.build()["indexed"], 2)
         self.assertEqual(self.library.indexed(), {f"p{i}" for i in range(8)})
 
+    def test_a_photo_that_comes_as_the_build_reads_the_catalog_is_counted_once(self):
+        self.library.sql("PRAGMA journal_mode = WAL")  # as the app's
+        self.library.add("old", b"1 0 0 0")
+        connect, added = sqlite3.connect, []
+
+        def connect_and_watch(path, **options):
+            db = connect(path, **options)
+
+            def before(statement: str) -> None:
+                if "LEFT JOIN cache_entries" in statement and not added:
+                    added.append("new")
+                    self.library.add("new", None)
+
+            if options.get("uri"):
+                db.set_trace_callback(before)
+            return db
+
+        with mock.patch.object(sqlite3, "connect", connect_and_watch):
+            self.build()
+        self.assertEqual(added, ["new"])
+        meta = dict(self.index_sql("SELECT key, value FROM meta"))
+        with contextlib.closing(connect(self.library.catalog)) as db:
+            later, = db.execute("SELECT COUNT(*) FROM assets WHERE rowid > ?", (int(meta["newest"]),)).fetchone()
+        self.assertEqual(int(meta["lacking"]) + later, 1)
+
     def test_second_build_says_so_and_changes_nothing(self):
         self.library.add("p", b"1 0 0 0")
         with chitra_index.take_lock(self.library.data):
