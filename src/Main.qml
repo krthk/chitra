@@ -3123,11 +3123,12 @@ ApplicationWindow {
                                 const month = backend.rowModel.monthForRow(first)
                                 // The selected photo's date may have changed with the refresh: read it
                                 // again. If the photo has gone, focus is on a neighbour nobody chose.
+                                // The key stays for the next refresh: the row count can change before
+                                // the focus index follows its photo to a new place.
                                 const kept = dateFocusKey !== ""
                                     && backend.rowModel.assetAt(backend.focusedIndex).compositeKey === dateFocusKey
                                     && updateActiveMonthFromFocus()
                                 if (!kept) {
-                                    dateFocusKey = ""
                                     activeMonthLabel = backend.rowModel.monthLabelForRow(first)
                                     activeYear = year
                                     activeMonth = month

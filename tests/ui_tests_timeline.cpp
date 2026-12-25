@@ -196,6 +196,23 @@ private slots:
         QCOMPARE(rail->property("activeYear").toInt(), 2019);
         QCOMPARE(rail->property("activeMonth").toInt(), 3);
 
+        // A photo arrives between the top of the view and the selected one. The row count changes
+        // before the focus index follows its photo, and the selected year still stands.
+        const QString dataDir = ui.dir.filePath("data");
+        const int loadedBefore = ui.backend->rowModel()->loadedCount();
+        const int focusedBefore = ui.backend->focusedIndex();
+        QVERIFY(addNewestPhoto(dataDir, "inserted", 16, 3000));
+        QVERIFY(execCatalog(dataDir, "UPDATE assets SET local_day = 20200616, capture_epoch_ms = 1592308800000 "
+                                    "WHERE asset_id = 'inserted';"));
+        ui.backend->refreshNow();
+        QTRY_COMPARE(ui.backend->rowModel()->loadedCount(), loadedBefore + 1);
+        QTRY_COMPARE(ui.backend->focusedIndex(), focusedBefore + 1);
+        settle(ui.window);
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), key);
+        QCOMPARE(grid->property("contentY").toReal(), restingY);
+        QCOMPARE(rail->property("activeYear").toInt(), 2019);
+        QCOMPARE(rail->property("activeMonth").toInt(), 3);
+
         // A scroll hands the rail back to the viewport, and a refresh leaves it there.
         wheel(ui.window, grid, 12);
         QTRY_VERIFY(grid->property("contentY").toReal() < restingY);
@@ -213,7 +230,7 @@ private slots:
         click(ui.window, ui.visibleTile(key));
         QTRY_COMPARE(rail->property("activeYear").toInt(), 2019);
         const int loaded = ui.backend->rowModel()->loadedCount();
-        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET is_deleted = 1 WHERE asset_id = '2019-03-0';"));
+        QVERIFY(execCatalog(dataDir, "UPDATE assets SET is_deleted = 1 WHERE asset_id = '2019-03-0';"));
         ui.backend->refreshNow();
         QTRY_COMPARE(ui.backend->rowModel()->loadedCount(), loaded - 1);
         settle(ui.window);
