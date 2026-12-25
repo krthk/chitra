@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 if version := os.environ.get("FAKE_VERSION"):
     import chitra_sync
@@ -28,7 +29,7 @@ if "server" in sys.orig_argv:
     from fake_apple import FakeApple, _Service
     from fake_cloudkit import FakeZone
 
-    from chitra_sync import hub, server
+    from chitra_sync import hub, server, uploads
 
     home = Path(os.environ["FAKE_ICLOUD"])
 
@@ -65,6 +66,22 @@ if "server" in sys.orig_argv:
             time.sleep(0.01)
         return {"url": f"https://links.example/{asset.asset_id}", "size": 1}
 
+    class Uploads:
+        """The library uploads go to. It takes every file, but can't read it back."""
+
+        def __init__(self) -> None:
+            self._client = self
+
+        def upload_file(self, path: str, **_):
+            return SimpleNamespace(cplAsset=f"A_{Path(path).stem}", is_duplicate=False)
+
+        def _hydrate_uploaded_asset(self, _result):
+            raise RuntimeError("not indexed yet")
+
+    def run_sync(self, mode: str, really=server.SyncServer._run_sync) -> None:
+        journal("sync", mode)
+        really(self, mode)
+
     def shutdown(self, really=server.SyncServer.shutdown) -> None:
         if (home / "stuck").exists():
             journal("shutdown", "stuck")
@@ -90,5 +107,7 @@ if "server" in sys.orig_argv:
     _Service.photos = property(photos)
     server.PyiCloudService = apple.service
     server._original_link = link
+    server.SyncServer._run_sync = run_sync
+    uploads.Uploader._personal_library = lambda self: Uploads()
     server.SyncServer._open_asset_download = lambda self, asset, version: Download(asset.asset_id)
     journal("server", str(os.getpid()))

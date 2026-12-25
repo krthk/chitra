@@ -391,6 +391,35 @@ class UploadQueueTests(unittest.TestCase):
         self.assertEqual(syncs, ["incremental"])
         self.server._api = None
 
+    def test_an_app_that_starts_paused_gets_no_sync_from_an_upload(self):
+        self.icloud.read_back_fails = True
+        syncs = []
+
+        def upload(name):
+            self.server._start_sync = lambda *, mode, **_: syncs.append(mode)
+            self.server._api = object()
+            self.upload(self.file(name))
+            self.assertEqual(self.states()[-1], (name, "done", ""))
+            self.server._api = None
+
+        self.server.handle_command({"cmd": "hello", "id": 2, "icloud_writes": True, "sync_paused": True})
+        upload("a.jpg")
+        self.server.handle_command({"cmd": "hello", "id": 1, "sync_paused": False}, "a guest")
+        upload("b.jpg")
+        self.assertEqual(syncs, [])
+
+        # The server that takes over after a sign-out hears no other hello.
+        self.server = self.server.handle_command({"cmd": "sign_out", "id": 3})
+        self.server.db.claim_library("", "synthetic")
+        self.server._libraries = {"primary": self.icloud}
+        self.server._auth_ready.set()
+        upload("c.jpg")
+        self.assertEqual(syncs, [])
+
+        self.server.handle_command({"cmd": "sync_start", "mode": "incremental"})  # resumed
+        upload("d.jpg")
+        self.assertEqual(syncs, ["incremental"] * 2)
+
     def test_a_duplicate_keeps_the_photos_details(self):
         # pyicloud reads an upload back without the fields asset_details comes from.
         self.icloud.duplicates = {"dup"}

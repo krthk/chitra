@@ -128,7 +128,7 @@ GC_COLLECT_EVERY_PAGES = 20
 SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 16
+PROTOCOL_VERSION = 17
 # All that a guest (`serve --downloads-only`) may do. No sign-in and no code: what needs the user
 # waits for the app. No sync and no write to iCloud either.
 DOWNLOADS_ONLY_COMMANDS = frozenset({"hello", "auth_resume", "fetch_assets", "cancel_fetches", "asset_link", "shutdown"})
@@ -530,7 +530,8 @@ class SyncServer:
         # didn't store: it gives way to a sync_start, queued the same way.
         self._sync_backfilling = False
         self._failed_face_crops: set[str] = set()  # not downloaded by an earlier people pass
-        self._sync_paused = False  # the user paused library updates (sync_stop until sync_start)
+        # The user paused library updates: as the app's `hello` says, then sync_stop until sync_start.
+        self._sync_paused = previous._sync_paused if previous else False
         # The running sync's session, for _sync_lost_session and _sync_loop. Only the sync thread uses it.
         self._sync_session: Session = (None, None)
 
@@ -858,7 +859,7 @@ class SyncServer:
         if cmd == "hello":
             with self._session_lock:  # a session opens either before this or for the app
                 self._app_here = True
-            self._sync_paused = False
+            self._sync_paused = msg.get("sync_paused") is True
             # A v1 UI sends no icloud_writes, so writes stay off for it.
             self._icloud_writes = msg.get("icloud_writes") is True
             self._emit({"event": "hello", "id": req_id, "protocol": PROTOCOL_VERSION, "ok": True,

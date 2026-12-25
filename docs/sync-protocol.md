@@ -1,4 +1,4 @@
-# Sync Protocol v16 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v17 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
@@ -97,6 +97,7 @@ process. It holds `chitra-sync.lock` if the file system has locks, so a command 
 | 14 | `background_progress` |
 | 15 | `asset_link`; correlated `asset_link` event; `hello.asset_links` |
 | 16 | `set_favorite` and `delete_asset` take `asset_ids`, and their results list each photo |
+| 17 | `hello.sync_paused` |
 
 Except for v16, which changed two commands in place (the UI and the sidecar ship together, and
 an older sidecar refuses the new form as `invalid_request` without writing anything), versions
@@ -165,7 +166,7 @@ file-based paths. There is no adaptive quality.
 
 | Command | Fields | Effect |
 |---|---|---|
-| `hello` | `protocol` (int, the UI's version), `icloud_writes` (bool, v2) | Handshake; always the first command, after the first line on the socket, which `serve` sends. Replies with `hello`, then `capabilities` |
+| `hello` | `protocol` (int, the UI's version), `icloud_writes` (bool, v2), `sync_paused` (bool, v17: library updates are paused, until a `sync_start`; a guest's is ignored) | Handshake; always the first command, after the first line on the socket, which `serve` sends. Replies with `hello`, then `capabilities` |
 | `auth_resume` | `apple_id` (optional; else the one saved by the last sign-in) | Reuse the cached trusted session. Never prompts or sends a password. `offline` when iCloud can't be reached, `session_expired` when it refuses the session. While `offline`, window focus and `R` send it again; nothing retries on its own |
 | `auth_login` | `apple_id`, `password` | SRP login. The password lives in memory only and is never logged |
 | `auth_2fa` | `code` | Submit the 6-digit code and trust the session |
@@ -448,7 +449,8 @@ pending work survives restarts, crashes and lost sessions.
   meanwhile), and keeps the uploaded bytes as the cached `original`, videos included,
   with an `asset_ready` like any download, so nothing downloads again. A file changed
   since it was sent isn't kept. If the read-back fails, `done` comes without the records
-  and the sidecar starts an incremental sync to bring the photo in.
+  and the sidecar starts an incremental sync to bring the photo in, unless library updates
+  are paused.
 - **Albums**: with `album_id`, each placeholder is also a member of that album (an
   `album_assets` row of the `upload` source), and after upload the photo joins the album in
   iCloud (a `CPLContainerRelation`, then an `albums_updated`). The album must be a live user

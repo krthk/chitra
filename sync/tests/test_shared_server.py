@@ -73,13 +73,13 @@ class Client:
         self.send("no_such_command", id=10_000 + self.test.barriers)
         self.wait("error", id=10_000 + self.test.barriers)
 
-    def start(self) -> Client:
-        self.send("hello", protocol=16, icloud_writes=True)
+    def start(self, *, sync_paused: bool = False) -> Client:
+        self.send("hello", protocol=17, icloud_writes=True, sync_paused=sync_paused)
         self.wait("hello")
         return self
 
-    def sign_in(self) -> Client:
-        self.start()
+    def sign_in(self, *, sync_paused: bool = False) -> Client:
+        self.start(sync_paused=sync_paused)
         self.send("auth_resume", id=2)
         self.wait("auth_state", state="authenticated")
         return self
@@ -409,6 +409,37 @@ class SharedServerTests(AccountTestCase):
             self.assertEqual(app.end(), 0)
         self.hold.unlink()
         guest.wait("asset_ready", asset_id=self.a)
+        self.assertEqual(len(self.journal("server")), 1)
+
+    def test_an_app_that_comes_back_brings_its_pause(self) -> None:
+        guest = self.guest().sign_in()  # keeps the server
+        files = [self.root / f"{n}.jpg" for n in range(3)]
+        for file in files:
+            file.write_bytes(b"jpeg")
+
+        def upload(app: Client, file: Path) -> None:
+            app.send("upload", id=5, files=[{"path": str(file)}])
+            app.wait("upload_state", path=str(file), state="done")
+
+        self.assertEqual(self.app().sign_in().end(), 0)
+        app = self.app().sign_in(sync_paused=True)
+        self.guest().sign_in()  # not paused, which is not for a guest to say
+        # The fake can't read an upload back, which asks for an incremental sync. It has asked
+        # for the first by the time the second is done.
+        upload(app, files[0])
+        upload(app, files[1])
+        app.send("sync_start", mode="full")
+        app.wait("sync_progress", phase="idle")
+        self.assertEqual(self.journal("sync"), ["full"])
+        self.assertEqual(app.end(), 0)
+
+        app = self.app().sign_in()
+        upload(app, files[2])
+        self.wait_journal("sync", "incremental")
+        app.wait("sync_progress", phase="idle")
+        app.send("sync_start", mode="full")
+        self.wait_until(lambda: self.journal("sync") == ["full", "incremental", "full"], "the sync asked for")
+        guest.settle()
         self.assertEqual(len(self.journal("server")), 1)
 
     def test_the_apps_shutdown_leaves_the_server_working_for_a_guest(self) -> None:
