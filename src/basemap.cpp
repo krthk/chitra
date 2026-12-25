@@ -955,13 +955,33 @@ QString Basemap::nearestPlaceName(double lat, double lon, double maxKm) {
 }
 
 QVariantList Basemap::searchPlaces(const QString &query, int limit) {
-    QVariantList results;
     const QString q = query.trimmed().toLower();
-    if (q.size() < 2 || limit <= 0 || !ensureLoaded())
+    if (q.size() < 2)
+        return {};
+    return rankedPlaces(limit, [&q](const QString &name) {
+        const QString lower = name.toLower();
+        if (lower == q)
+            return 0;
+        if (lower.startsWith(q))
+            return 1;
+        return lower.contains(q) ? 2 : -1;
+    });
+}
+
+QVariantMap Basemap::findPlace(const QString &name, PlaceMatch match) {
+    const QString wanted = placeKey(name);
+    return rankedPlaces(1, [&](const QString &label) {
+        return matchesPlace(placeKey(label), wanted, match) ? 0 : -1;
+    }).value(0).toMap();
+}
+
+QVariantList Basemap::rankedPlaces(int limit, const std::function<int(const QString &)> &scoreOf) {
+    QVariantList results;
+    if (limit <= 0 || !ensureLoaded())
         return results;
 
     struct Match {
-        int score = 0; // 0 = exact, 1 = prefix, 2 = contains
+        int score = 0;
         int kindRank = 0;
         int sizeClass = 0;
         const Label *lbl = nullptr;
@@ -976,14 +996,7 @@ QVariantList Basemap::searchPlaces(const QString &query, int limit) {
     for (const Label &lbl : m_labels) {
         if (lbl.kind == LabelMarine || lbl.kind == LabelLandform)
             continue;
-        const QString lower = lbl.name.toLower();
-        int score = -1;
-        if (lower == q)
-            score = 0;
-        else if (lower.startsWith(q))
-            score = 1;
-        else if (lower.contains(q))
-            score = 2;
+        const int score = scoreOf(lbl.name);
         if (score < 0)
             continue;
         // Prefer countries & major cities over tiny towns

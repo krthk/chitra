@@ -244,7 +244,8 @@ void printHelp(const QString &command) {
             "  --kind <%1>\n"
             "  --favorite\n"
             "  --camera <text>, --lens <text>      Part of the name, any case\n"
-            "  --place <name>                      All of a country or state (\"Punjab, India\"), or near a city\n"
+            "  --place <name>                      All of a country, state (\"Punjab, India\"), park, island\n"
+            "                                      or lake, or near a city\n"
             "  --near <lat>,<lon>\n"
             "  --radius <km>                       Around a city or --near (default 25)\n"
             "  --library personal|shared|all       Default: all")
@@ -537,7 +538,7 @@ int runCatalogCommand(const QStringList &args) {
     // What --place turned out to mean, when that may not be what was asked.
     const QJsonObject area = result.value(QStringLiteral("area")).toObject();
     const QString areaKind = area.value(QStringLiteral("kind")).toString();
-    if ((areaKind == QLatin1String("country") || areaKind == QLatin1String("state"))
+    if (!areaKind.isEmpty() && areaKind != QLatin1String("place")
         && parser.isSet(QStringLiteral("radius")))
         note(QStringLiteral("--radius is ignored: %1 is matched by its outline")
                  .arg(area.value(QStringLiteral("name")).toString()));

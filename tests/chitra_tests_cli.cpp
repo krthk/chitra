@@ -310,6 +310,163 @@ private slots:
         QCOMPARE(missing.at(48.8584, 2.2945).country, -1);
     }
 
+    void placeNamesMatchWhole() {
+        using chitra::PlaceMatch;
+        chitra::Basemap basemap;
+        const auto found = [&](const char *name, PlaceMatch match) {
+            return basemap.findPlace(QString::fromUtf8(name), match).value("name").toString();
+        };
+        QCOMPARE(found("tokyo", PlaceMatch::Whole), QStringLiteral("Tokyo"));
+        QCOMPARE(found("Sao Paulo", PlaceMatch::Whole), QString::fromUtf8("São Paulo"));
+        QCOMPARE(found("United Sta", PlaceMatch::Whole), QString());
+        QCOMPARE(found("United Sta", PlaceMatch::Beginning), QStringLiteral("United States"));
+        QCOMPARE(found("Rio", PlaceMatch::Beginning), QStringLiteral("Rio de Janeiro"));
+        // Letters inside a name, or the start of its first word, are no match.
+        for (const char *name : {"NYC", "LA", "SF", "Fran", "okyo", "", " "}) {
+            QCOMPARE(found(name, PlaceMatch::Whole), QString());
+            QCOMPARE(found(name, PlaceMatch::Beginning), QString());
+        }
+        // The map's search field lists places while the name is being typed.
+        QVERIFY(!basemap.searchPlaces("argen").isEmpty());
+        QVERIFY(!basemap.searchPlaces("kyo").isEmpty());
+    }
+
+    void placesFileAndNames() {
+        using chitra::PlaceMatch;
+        chitra::Places places;
+        QVERIFY(!places.isLoaded()); // nothing is read until the first question
+        const auto city = [&](const char *name) {
+            const auto hit = places.findCity(QString::fromUtf8(name), PlaceMatch::Whole);
+            return hit ? hit->name : QString();
+        };
+        QCOMPARE(city("Bombay"), QStringLiteral("Mumbai"));
+        QVERIFY(places.isLoaded());
+        QCOMPARE(city("bangalore"), QStringLiteral("Bengaluru"));
+        QCOMPARE(city("NYC"), QStringLiteral("New York City"));
+        QCOMPARE(city("LA"), QStringLiteral("Los Angeles"));
+        QCOMPARE(city("SF"), QStringLiteral("San Francisco"));
+        QCOMPARE(city("Brooklyn"), QStringLiteral("Brooklyn")); // not on the map: New York is
+        QCOMPARE(city("Zzyzxqq"), QString());
+        // The same place as the map's label.
+        const QVariantMap mumbai = chitra::Basemap().findPlace("Mumbai", PlaceMatch::Whole);
+        const auto bombay = places.findCity("Bombay", PlaceMatch::Whole);
+        QVERIFY(std::abs(mumbai.value("lat").toDouble() - bombay->lat) < 0.001
+                && std::abs(mumbai.value("lon").toDouble() - bombay->lon) < 0.001);
+
+        struct Spot {
+            const char *name, *kind, *shown;
+            double lat, lon;          // in it
+            double outLat, outLon;    // not in it
+        };
+        for (const Spot &spot : {
+                 Spot{"yosemite", "park", "Yosemite National Park", 37.7456, -119.5936, 37.3639, -118.3951}, // Bishop
+                 Spot{"Grand Canyon National Park", "park", "Grand Canyon National Park", 36.0579, -112.1431, 35.1983, -111.6513},
+                 Spot{"Oahu", "island", "Oahu", 21.3067, -157.8588, 20.7984, -156.3319}, // Maui
+                 Spot{"Corsica", "island", "Corsica", 41.9192, 8.7386, 43.7009, 7.2683},
+                 Spot{"Taveuni", "island", "Taveuni", -16.85, -179.97, -13.8333, -171.7667}, // across 180
+                 Spot{"Lake Tahoe", "lake", "Lake Tahoe", 39.0968, -120.0324, 39.5296, -119.8138}, // Reno
+                 Spot{"Malabar Coast", "coast", "Malabar Coast", 11.2588, 75.7804, 13.0827, 80.2707},
+             }) {
+            const int id = places.findFeature(spot.name, PlaceMatch::Whole);
+            QVERIFY2(id >= 0, spot.name);
+            QCOMPARE(places.feature(id).kind, QString(spot.kind));
+            QCOMPARE(places.feature(id).name, QString(spot.shown));
+            QVERIFY2(places.contains(id, spot.lat, spot.lon), spot.name);
+            QVERIFY2(!places.contains(id, spot.outLat, spot.outLon), spot.name);
+            const auto boxes = places.boxes(id);
+            QVERIFY(std::any_of(boxes.begin(), boxes.end(), [&](const chitra::Regions::Box &b) {
+                return spot.lat >= b.south && spot.lat <= b.north && spot.lon >= b.west && spot.lon <= b.east;
+            }));
+        }
+        QCOMPARE(places.findFeature("Yosem", PlaceMatch::Beginning), -1);
+        QVERIFY(places.findFeature("Yosemite Nat", PlaceMatch::Beginning) >= 0);
+        QCOMPARE(places.findFeature("Europe", PlaceMatch::Whole), -1); // its outline leaves out Great Britain
+        QVERIFY(!places.contains(-1, 0, 0) && places.boxes(-1).isEmpty() && places.feature(-1).name.isEmpty());
+
+        // A damaged file finds nothing.
+        QFile source(":/places/world.cpl");
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        const QByteArray good = source.readAll(), raw = qUncompress(good.mid(4));
+        QTemporaryDir dir;
+        const auto loads = [&](const QByteArray &bytes) {
+            QFile file(dir.filePath("test.cpl"));
+            if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
+                return true;
+            file.close();
+            chitra::Places damaged(file.fileName());
+            return damaged.ensureLoaded() || damaged.findCity("Bombay", PlaceMatch::Whole).has_value();
+        };
+        QVERIFY(loads(good));
+        QVERIFY(!loads({}));
+        QVERIFY(!loads("CPL2" + good.mid(4)));
+        for (const qsizetype size : {qsizetype(0), qsizetype(1), qsizetype(5000), raw.size() / 2, raw.size() - 1})
+            QVERIFY(!loads("CPL1" + qCompress(raw.left(size))));
+    }
+
+    void cliPlaceNamesAndFeatures() {
+        QTemporaryDir dir;
+        QVERIFY(writeCliCatalog(dir.path()));
+        struct Photo {
+            const char *id;
+            double lat, lon;
+        };
+        const Photo photos[] = {
+            {"times square", 40.7580, -73.9855}, {"hollywood", 34.0928, -118.3287}, {"golden gate", 37.8199, -122.4783},
+            {"gateway of india", 18.9220, 72.8347}, {"cubbon park", 12.9763, 77.5929},
+            {"yosemite valley", 37.7456, -119.5936}, {"bishop", 37.3639, -118.3951},
+            {"waikiki", 21.2766, -157.8278}, {"maui", 20.7984, -156.3319},
+            {"phuket south", 7.7603, 98.3050}, {"krabi", 8.0863, 98.9063},
+            {"vientiane", 17.9757, 102.6331}, {"sfax", 34.7406, 10.7603},
+        };
+        QString sql;
+        int minute = 60;
+        for (const Photo &photo : photos)
+            sql += QStringLiteral("INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, "
+                                  "latitude, longitude) VALUES ('icloud','%1','PrimarySync','m-%1',%2,20200101,%3,%4);")
+                       .arg(photo.id).arg(1577836800000LL + --minute * 60000LL)
+                       .arg(photo.lat, 0, 'f', 6).arg(photo.lon, 0, 'f', 6);
+        QVERIFY(execSql(dir.filePath("catalog.db"), sql.toUtf8().constData()));
+        cliq::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        const auto find = [&](const QString &place) {
+            cliq::Filters filters;
+            filters.place = place;
+            error.clear();
+            return catalog.search(filters, {}, &error);
+        };
+
+        QCOMPARE(cliIds(find("NYC")), QStringList{"times square"});
+        QCOMPARE(cliIds(find("LA")), QStringList{"hollywood"}); // not Laos
+        QCOMPARE(cliIds(find("SF")), QStringList{"golden gate"}); // not Sfax
+        QCOMPARE(cliIds(find("San Fran")), QStringList{"golden gate"});
+        const QJsonObject bombay = find("Bombay");
+        QCOMPARE(cliIds(bombay), QStringList{"gateway of india"});
+        QCOMPARE(bombay.value("area").toObject(), (QJsonObject{{"kind", "place"}, {"name", "Mumbai"}, {"radius_km", 25.0}}));
+        QCOMPARE(cliIds(find("Mumbai")), cliIds(bombay));
+        QCOMPARE(cliIds(find("Bangalore")), QStringList{"cubbon park"});
+
+        const QJsonObject yosemite = find("Yosemite");
+        QCOMPARE(cliIds(yosemite), QStringList{"yosemite valley"});
+        QCOMPARE(yosemite.value("area").toObject(), (QJsonObject{{"kind", "park"}, {"name", "Yosemite National Park"}}));
+        QCOMPARE(cliIds(find("Oahu")), QStringList{"waikiki"});
+        // The town of Phuket is on the island of that name: all of the island.
+        QCOMPARE(find("Phuket Island").value("area").toObject().value("kind").toString(), QStringLiteral("island"));
+        QCOMPARE(cliIds(find("Phuket Island")), QStringList{"phuket south"});
+
+        for (const char *none : {"Fran", "Yosem", "ondon", "Zzyzxqq"}) {
+            find(none);
+            QCOMPARE(error, QStringLiteral("no place called \"%1\" in the offline map").arg(none));
+        }
+        // An album or another filter narrows an outline too.
+        cliq::Filters both;
+        both.place = "Yosemite";
+        both.album = "Trip";
+        error.clear();
+        QCOMPARE(cliIds(catalog.search(both, {}, &error)), QStringList());
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+
     void cliPlaceMatchesOutlines() {
         QTemporaryDir dir;
         QVERIFY(writeCliCatalog(dir.path()));

@@ -78,10 +78,16 @@ built into the `chitra` program) come from the `cities15000` dataset by
 Changes: places already in Natural Earth were removed, and the rest converted to
 Chitra's map format with `tools/basemap/build_basemap.py`.
 
+Other names of cities (`share/places/world.cpl`, also built into the program) come from
+GeoNames' `alternateNamesV2` and `cities15000` datasets, under the same licence. Changes:
+only English names and abbreviations were kept, a few were added, and they were converted
+with `tools/places/build_places.py`.
+
 ## Natural Earth
 
-Coastlines, borders, roads, relief and other map data, and the country and state outlines
-(`share/regions/world.crg`, built with `tools/regions/build_regions.py`), come from
+Coastlines, borders, roads, relief and other map data, the country and state outlines
+(`share/regions/world.crg`, built with `tools/regions/build_regions.py`), and the outlines of
+parks, islands, lakes and coasts (`share/places/world.cpl`), come from
 [Natural Earth](https://www.naturalearthdata.com/), which is in the public domain.
 
 ## Sample library

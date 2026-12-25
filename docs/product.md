@@ -591,4 +591,11 @@ that aren't about text worse.
 In a search by description, a photo ranks a little lower for each better one of the same moment
 (taken within two minutes, and looking alike). None is left out. "Like this one" is unchanged.
 
+**Q57. May the program grow for more place names (#593)?** ✅ **Decided (2026-12-24):** Yes:
+about 0.4 MB of data for the outlines of parks, islands, lakes and coasts (Natural Earth,
+public domain), and GeoNames' other names of cities (former names, other spellings,
+abbreviations) with a CC BY 4.0 credit. `--place` then finds Yosemite, Bombay and NYC, and
+refuses a name it doesn't know instead of matching letters inside another. The data is read
+on the first such lookup, never at startup.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

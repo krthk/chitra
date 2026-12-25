@@ -14,6 +14,8 @@
 #include <mutex>
 #include <vector>
 
+#include "placedata.h"
+
 namespace chitra {
 
 class Regions {
@@ -58,9 +60,6 @@ private:
         int first = 0, end = 0; // into m_points
         int west = 0, south = 0, east = 0, north = 0;
     };
-    struct Point {
-        qint32 x = 0, y = 0; // 1/1000 degree
-    };
     struct CellRing {
         int cell = 0;
         int ring = 0;
@@ -78,7 +77,7 @@ private:
     int m_countryCount = 0;
     std::vector<Region> m_regions; // countries, then states; a state's index is its id
     std::vector<Ring> m_rings;     // in state order
-    std::vector<Point> m_points;
+    std::vector<OutlinePoint> m_points;
     std::vector<CellRing> m_cells; // by 1-degree cell, then ring: the rings that reach it
 };
 

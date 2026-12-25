@@ -22,6 +22,7 @@
 #include "cachemanager.h"
 #include "catalogdb.h"
 #include "indexreader.h"
+#include "places.h"
 #include "regions.h"
 
 namespace chitra::query {
@@ -73,6 +74,13 @@ void sqlInRegion(sqlite3_context *context, int, sqlite3_value **v) {
     auto *regions = static_cast<Regions *>(sqlite3_user_data(context));
     sqlite3_result_int(context, regions->contains(sqlite3_value_int(v[2]), sqlite3_value_double(v[0]),
                                                   sqlite3_value_double(v[1])));
+}
+
+// chitra_in_feature(latitude, longitude, feature id)
+void sqlInFeature(sqlite3_context *context, int, sqlite3_value **v) {
+    auto *places = static_cast<Places *>(sqlite3_user_data(context));
+    sqlite3_result_int(context, places->contains(sqlite3_value_int(v[2]), sqlite3_value_double(v[0]),
+                                                 sqlite3_value_double(v[1])));
 }
 
 bool hasLocation(sqlite3_value **v) {
@@ -270,7 +278,7 @@ struct Catalog::Scope {
 
 Catalog::Catalog(const QString &dataDir, const QString &cacheDir)
     : m_db(std::make_unique<CatalogDb>(QDir(dataDir).filePath(QStringLiteral("catalog.db")))),
-      m_cacheDir(cacheDir), m_regions(std::make_unique<Regions>()) {}
+      m_cacheDir(cacheDir), m_regions(std::make_unique<Regions>()), m_places(std::make_unique<Places>()) {}
 
 Catalog::~Catalog() = default;
 
@@ -281,6 +289,8 @@ bool Catalog::open(QString *error) {
                             sqlDistanceKm, nullptr, nullptr);
     sqlite3_create_function(m_db->handle(), "chitra_in_region", 3, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
                             m_regions.get(), sqlInRegion, nullptr, nullptr);
+    sqlite3_create_function(m_db->handle(), "chitra_in_feature", 3, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
+                            m_places.get(), sqlInFeature, nullptr, nullptr);
     sqlite3_create_function(m_db->handle(), "chitra_country", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
                             m_regions.get(), sqlCountry, nullptr, nullptr);
     sqlite3_create_function(m_db->handle(), "chitra_state", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
@@ -310,9 +320,10 @@ bool Catalog::listAlbums(QVector<AlbumInfo> *albums, QString *error) {
     return false;
 }
 
-// A country or state by its whole name, else the offline map's best match: a country or
-// state there too, or a city, which has only a center. False: no such place.
-bool Catalog::resolvePlace(const QString &name, std::optional<LatLon> *center, int *region, QJsonObject *area) {
+// What a name means, best first: a country, a major city, a state, another city on the offline
+// map, a park, island or other feature, another name of a city. Names match whole; when none
+// does, the beginning of one will do. False: no such place.
+bool Catalog::resolvePlace(const QString &name, ResolvedPlace *place, QJsonObject *area) {
     QVector<int> found = m_regions->find(name);
     // The states of that name that weren't chosen, as --place takes them.
     const auto mentionOthers = [&] {
@@ -325,35 +336,59 @@ bool Catalog::resolvePlace(const QString &name, std::optional<LatLon> *center, i
         if (!also.isEmpty())
             area->insert(QStringLiteral("also"), also);
     };
+    const auto isCity = [&](const QString &label, LatLon at) {
+        place->center = at;
+        area->insert(QStringLiteral("kind"), QStringLiteral("place"));
+        area->insert(QStringLiteral("name"), label);
+        mentionOthers();
+        return true;
+    };
+    const auto isFeature = [&](int id) {
+        const Places::Feature feature = m_places->feature(id);
+        place->feature = id;
+        area->insert(QStringLiteral("kind"), feature.kind);
+        area->insert(QStringLiteral("name"), feature.name);
+        mentionOthers();
+        return true;
+    };
     // A country can't be a city that shares its name; a state can.
     if (found.isEmpty() || !m_regions->region(found.first()).isCountry()) {
-        const QVariantList hits = basemap().searchPlaces(name, 1);
-        if (hits.isEmpty() && found.isEmpty())
-            return false;
-        const QVariantMap hit = hits.isEmpty() ? QVariantMap() : hits.first().toMap();
+        QVariantMap hit = basemap().findPlace(name, PlaceMatch::Whole);
+        if (hit.isEmpty() && found.isEmpty()) {
+            for (const PlaceMatch match : {PlaceMatch::Whole, PlaceMatch::Beginning}) {
+                if (match == PlaceMatch::Beginning)
+                    hit = basemap().findPlace(name, match);
+                if (!hit.isEmpty())
+                    break;
+                if (const int id = m_places->findFeature(name, match); id >= 0)
+                    return isFeature(id);
+                if (const std::optional<Places::City> city = m_places->findCity(name, match))
+                    return isCity(city->name, {city->lat, city->lon});
+            }
+            if (hit.isEmpty())
+                return false;
+        }
         const QString label = hit.value(QStringLiteral("name")).toString();
         const LatLon at{hit.value(QStringLiteral("lat")).toDouble(), hit.value(QStringLiteral("lon")).toDouble()};
         const auto holdsHit = [&](int id) { return m_regions->contains(id, at.lat, at.lon); };
-        const bool isCity = hit.value(QStringLiteral("kind")) == QLatin1String("city");
-        if (found.isEmpty() && !isCity) { // part of a name: the country or state the map means
+        const bool city = hit.value(QStringLiteral("kind")) == QLatin1String("city");
+        if (found.isEmpty() && !city) { // the country or state the map means
             found = m_regions->find(label);
             std::stable_partition(found.begin(), found.end(), holdsHit);
         }
         // San Jose is the city in California, not Costa Rica's province of that name; but
-        // Paris is its own département, whose outline is better than a circle.
-        const bool otherCity = isCity && label.compare(name.trimmed(), Qt::CaseInsensitive) == 0
-            && std::none_of(found.cbegin(), found.cend(), holdsHit);
-        if (found.isEmpty() || otherCity) {
-            *center = at;
-            area->insert(QStringLiteral("kind"), QStringLiteral("place"));
-            area->insert(QStringLiteral("name"), label);
-            mentionOthers();
-            return true;
+        // Paris is its own département, whose outline is better than a circle. So is that of
+        // the island Phuket is on.
+        if (found.isEmpty() || (city && std::none_of(found.cbegin(), found.cend(), holdsHit))) {
+            const int id = city ? m_places->findFeature(label, PlaceMatch::Whole) : -1;
+            if (m_places->feature(id).kind == QLatin1String("island") && m_places->contains(id, at.lat, at.lon))
+                return isFeature(id);
+            return isCity(label, at);
         }
     }
 
-    *region = found.takeFirst();
-    const Regions::Region match = m_regions->region(*region);
+    place->region = found.takeFirst();
+    const Regions::Region match = m_regions->region(place->region);
     area->insert(QStringLiteral("kind"), match.isCountry() ? QStringLiteral("country") : QStringLiteral("state"));
     area->insert(QStringLiteral("name"), match.name);
     if (!match.isCountry())
@@ -456,23 +491,23 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         scope->values << f.to.year() * 10000 + f.to.month() * 100 + f.to.day();
     }
 
-    std::optional<LatLon> center = f.near;
-    int region = -1;
-    if (!f.place.isEmpty() && !resolvePlace(f.place, &center, &region, &scope->area)) {
+    ResolvedPlace place;
+    place.center = f.near;
+    if (!f.place.isEmpty() && !resolvePlace(f.place, &place, &scope->area)) {
         *error = QStringLiteral("no place called \"%1\" in the offline map").arg(f.place);
         return false;
     }
-    QVector<int> regions = f.regions;
-    if (region >= 0)
-        regions << region;
-    for (const int id : std::as_const(regions)) {
-        const QVector<Regions::Box> boxes = m_regions->boxes(id);
+    const std::optional<LatLon> center = place.center;
+    bool located = center.has_value(); // idx_assets_geo narrows the search
+    // Anywhere in an outline: contains is the SQL function that tests it.
+    const auto within = [&](const QVector<Regions::Box> &boxes, QLatin1String contains, int id) {
         if (boxes.isEmpty()) {
             // A disputed area whose land the outlines give to a neighbor (Bir Tawil): no photo
             // is in it, just as none has it as its country.
             where << QStringLiteral("0");
-            continue;
+            return;
         }
+        located = true;
         // Bounding boxes for idx_assets_geo, then the exact outline.
         double south = 90.0, north = -90.0;
         QStringList anyBox;
@@ -485,10 +520,17 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         }
         where << QStringLiteral("a.latitude IS NOT NULL AND a.longitude IS NOT NULL "
                                 "AND a.latitude BETWEEN ? AND ? AND (%1) "
-                                "AND chitra_in_region(a.latitude, a.longitude, ?)")
-                     .arg(anyBox.join(QStringLiteral(" OR ")));
+                                "AND %2(a.latitude, a.longitude, ?)")
+                     .arg(anyBox.join(QStringLiteral(" OR ")), contains);
         scope->values << south << north << bounds << id;
-    }
+    };
+    QVector<int> regions = f.regions;
+    if (place.region >= 0)
+        regions << place.region;
+    for (const int id : std::as_const(regions))
+        within(m_regions->boxes(id), QLatin1String("chitra_in_region"), id);
+    if (place.feature >= 0)
+        within(m_places->boxes(place.feature), QLatin1String("chitra_in_feature"), place.feature);
     if (center) {
         // A bounding box for idx_assets_geo, then the exact distance.
         // A hair wider than the circle, so that rounding can't leave its edge out.
@@ -516,7 +558,7 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         scope->values << center->lat << center->lon << f.radiusKm;
         scope->area.insert(QStringLiteral("radius_km"), f.radiusKm);
     }
-    if (byPlace && (center || std::any_of(regions.cbegin(), regions.cend(), [this](int id) { return !m_regions->boxes(id).isEmpty(); })))
+    if (byPlace && located)
         scope->from += QStringLiteral(" INDEXED BY idx_assets_geo");
 
     if (!f.camera.isEmpty() || !f.lens.isEmpty() || !f.cameras.isEmpty()) {

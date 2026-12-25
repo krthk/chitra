@@ -155,6 +155,7 @@ PR pass. Invariants:
 | `share/migrations/NNN_name.sql` | The **only** schema definition, shared by C++ and the sidecar |
 | `share/basemap/world.cbm` | Offline map, built by `tools/basemap/build_basemap.py` |
 | `share/regions/world.crg` | Country and state outlines, built by `tools/regions/build_regions.py` |
+| `share/places/world.cpl` | Other city names (Bombay, NYC) and outlines of parks, islands, lakes and coasts, built by `tools/places/build_places.py` |
 | `share/omarchy/icons/`, `tools/icon/build_icon.py` | App icon: Omarchy's themed templates (papercraft is the drawing; the arcade pixel map lives in the script), which the script turns into `share/chitra.svg`, the icon other desktops show. Edit the template or map, then run the script |
 | `tools/demo/build_demo.py` | Builds `build/demo/`, the sample library `chitra --demo` opens (51 CC0 items with synthetic EXIF and a ready catalog), installed to `share/chitra/demo` |
 | `share/index/chitra_index.py` | The image index worker (search by description, likeness, the text in photos and the people in them): a standalone `uv run --script` program that the app starts for what needs a model (`src/indexreader.*` reads the index itself), and through `chitra index` to get search ready. Contract in [architecture.md](docs/architecture.md#image-index-435-445); tests in `tests/test_index*.py` |

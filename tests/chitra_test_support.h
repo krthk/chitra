@@ -86,6 +86,7 @@
 #include <QResource>
 #include "basemap.h"
 #include "buildinfo.h"
+#include "places.h"
 #include "regions.h"
 #include "memorytuning.h"
 #include "photorowmodel.h"
