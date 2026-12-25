@@ -892,6 +892,12 @@ QString Basemap::nearestPlaceName(double lat, double lon, double maxKm) {
     const double cosLat = std::max(0.15, std::cos(lat * kPi / 180.0));
     const double degLonSearch = (maxKm / (111.32 * cosLat)) * 1.4;
     const double halfWX = std::min(0.5, degLonSearch / 360.0);
+    // How far apart on the map two points can be that are within km, with room for the scale to
+    // change on the way: most labels in the strip are farther, and need no exact distance.
+    const auto halfWY = [lat](double km) {
+        return std::min(0.06, 1.4 * km / (360.0 * 111.32 * std::max(0.01, std::cos(lat * kPi / 180.0))));
+    };
+    const double cityWY = halfWY(maxKm), regionWY = halfWY(maxKm * 3.0);
 
     QMutexLocker locker(&m_mutex);
     if (!m_valid || m_labels.isEmpty())
@@ -911,7 +917,7 @@ QString Basemap::nearestPlaceName(double lat, double lon, double maxKm) {
             if (it->kind != LabelCity && it->kind != LabelState && it->kind != LabelCountry)
                 continue;
             const double ly = double(it->worldY) / kWorldScale;
-            if (std::abs(ly - qy) > 0.06)
+            if (std::abs(ly - qy) > (it->kind == LabelCity ? cityWY : regionWY))
                 continue;
             const double lLat = worldYToLat(ly);
             const double lLon = worldXToLon(double(it->worldX) / kWorldScale);
