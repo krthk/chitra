@@ -751,6 +751,14 @@ inline bool seedPeopleCatalog(const QString &dataDir, const QString &rootDir) {
     return ok;
 }
 
+// How many photos seedPeopleCatalog's people are in: John Adams in most, the Qs in ever fewer.
+inline QMap<QString, int> peopleCounts() {
+    QMap<QString, int> counts{{"p-adams", 640}, {"p-jefferson", 600}, {"p-washington", 1}, {"p-lost", -1}};
+    for (int i = 1; i <= 16; ++i)
+        counts.insert(QStringLiteral("q%1").arg(i, 2, 10, QLatin1Char('0')), 500 - i);
+    return counts;
+}
+
 // A small library spanning only 2023..2025 (like a single album): with so few years, each
 // year's band on the fisheye rail is taller than the expanded-year height.
 inline bool seedFewYearsCatalog(const QString &dataDir, const QString &rootDir) {
