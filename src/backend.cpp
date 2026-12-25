@@ -1394,6 +1394,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         }
         m_albumsRead = true;
         m_albums = std::move(msg.albums);
+        dropDeletedAlbums(); // this read may have begun before the deletion
         if (m_search)
             m_search->catalogChanged();
         ++m_coverLookup; // what is still being looked up is for the list before
@@ -2240,6 +2241,8 @@ void Backend::deleteAlbum(const QString &albumId) {
     if (!deletingAlbum())
         return;
     m_deletingAlbumTitle = album->title.isEmpty() ? tr("Untitled Album") : album->title;
+    if (m_deletingAlbumTitle.size() > 80) // a title can have 4096 bytes; the notice has to fit the window
+        m_deletingAlbumTitle = m_deletingAlbumTitle.left(79) + QChar(0x2026);
     emit deletingAlbumChanged();
 }
 
@@ -2258,11 +2261,18 @@ void Backend::onAlbumDeleted(int requestId, const QString &albumId, bool ok, con
         return;
     }
     // Out of the list before it is read again, so that Back and Forward pass it by from now on.
-    m_albums.removeIf([&](const AlbumInfo &a) { return a.sourceId == QLatin1String("icloud") && a.albumId == albumId; });
+    m_deletedAlbums.insert(albumId);
+    dropDeletedAlbums();
     rebuildAlbumsLists();
     if (m_activeView == QLatin1String("album") && m_activeAlbumId == albumId)
         setView(QStringLiteral("all"));
     setNotice(tr("Deleted “%1”.").arg(title));
+}
+
+void Backend::dropDeletedAlbums() {
+    m_albums.removeIf([this](const AlbumInfo &a) {
+        return a.sourceId == QLatin1String("icloud") && m_deletedAlbums.contains(a.albumId);
+    });
 }
 
 int Backend::cacheLimitGb() const {

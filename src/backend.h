@@ -983,6 +983,8 @@ private:
     void onAlbumDeleted(int requestId, const QString &albumId, bool ok, const QString &code);
     int m_albumDeletion = 0; // the request that deletes an album, until it is answered
     QString m_deletingAlbumTitle;
+    QSet<QString> m_deletedAlbums; // by this window; an album's id never returns
+    void dropDeletedAlbums();
     int m_writeSkipped = 0;         // selected photos the change under way left out
     int m_deleteSelection = -1;     // m_selectionRevision when a delete of the selection was sent, else -1
     int m_favoriteSelection = -1;   // the same for a favorite change

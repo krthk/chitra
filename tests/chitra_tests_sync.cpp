@@ -2284,10 +2284,24 @@ private slots:
         QTest::qWait(100);
         QCOMPARE(listed(), (QStringList{"FOLD", "INNER"})); // the catalog says the same
 
+        // Nor does a list that was read before the deletion bring it back.
+        QVERIFY(execSql(rig.dbPath(), "UPDATE albums SET is_deleted = 0 WHERE album_id = 'TRIP';"
+                                      "UPDATE albums SET title = 'Inner 2' WHERE album_id = 'INNER';"));
+        QVERIFY(rig.setMode("albums_updated"));
+        rig.backend->refreshNow();
+        const auto innerTitle = [&] {
+            for (const QVariant &a : rig.backend->userAlbums())
+                if (a.toMap().value("albumId").toString() == "INNER")
+                    return a.toMap().value("title").toString();
+            return QString();
+        };
+        QTRY_COMPARE(innerTitle(), QString("Inner 2"));
+        QCOMPARE(listed(), (QStringList{"FOLD", "INNER"}));
+
         // Another view stays where it is.
         rig.backend->setView("favorites");
         rig.backend->deleteAlbum("INNER");
-        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Deleted “Inner”."));
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Deleted “Inner 2”."));
         QCOMPARE(rig.backend->activeView(), QString("favorites"));
         QCOMPARE(rig.commands().size(), 2);
         QCOMPARE(rig.commands().at(0).value("cmd").toString(), QString("album_delete"));
@@ -2331,6 +2345,19 @@ private slots:
         QCOMPARE(rig.backend->activeAlbumId(), QString("TRIP"));
         QCOMPARE(rig.shown(), QStringList{"P4"});
         QCOMPARE(rig.backend->userAlbums().size(), 3);
+    }
+
+    // The notice stays readable: iCloud takes titles far longer than the window is wide.
+    void deletingAnAlbumShortensItsLongTitle() {
+        for (const QByteArray &mode : {QByteArray("delete_fails:album_delete_failed"), QByteArray()}) {
+            AlbumRig rig;
+            QVERIFY(rig.start(mode, "UPDATE albums SET title = '" + QByteArray(500, 'x') + "' WHERE album_id = 'TRIP';"));
+            QTRY_VERIFY(rig.backend->canAlbums() && rig.backend->userAlbums().size() == 3);
+            rig.backend->deleteAlbum("TRIP");
+            const QString title = QString(79, u'x') + u'…';
+            QTRY_COMPARE(rig.backend->errorMessage() + rig.backend->noticeMessage(),
+                         (mode.isEmpty() ? QString("Deleted “%1”.") : QString("Couldn’t delete “%1”. Try again.")).arg(title));
+        }
     }
 
     void albumTitlesAreOneLine() {

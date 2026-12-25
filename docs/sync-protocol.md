@@ -278,9 +278,9 @@ the change down, the reply is `album_delete_failed`. If no clear answer comes (a
 error), it is `not_confirmed` and nothing is sent again: iCloud may have deleted the album, and the
 next album sync shows it. An answer that doesn't say `isDeleted = 1` is settled by looking the album up.
 
-Until it stops, the server remembers the albums it deleted, so that an album listing that began before
-the deletion, or lags it (#272), doesn't bring one back. An upload on its way into the album still
-uploads its photo.
+The catalog keeps the albums deleted this way as `is_deleted = 2`, so that an album listing that began
+before the deletion, or lags it (#272), doesn't bring one back, also after a restart. An upload on its
+way into the album still uploads its photo.
 
 Other iCloud writes (hide, renaming albums, removing from albums)
 arrive in P2 as new commands, each gated by its capability below.

@@ -267,7 +267,6 @@ class SyncDatabase:
         except OSError:
             pass
         self._lock = threading.Lock()
-        self._deleted_albums: set[str] = set()  # see delete_album()
         # Deciding on the pending deletions and applying the held ones never interleave, so
         # Apply can't take deletions that join the held set while it runs.
         self._deletions_lock = threading.Lock()
@@ -281,6 +280,8 @@ class SyncDatabase:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode = WAL;")
             self._conn.execute("PRAGMA synchronous = NORMAL;")
+            self._deleted_albums = {  # see delete_album()
+                str(r[0]) for r in self._conn.execute("SELECT album_id FROM albums WHERE is_deleted = 2")}
             self._conn.execute("PRAGMA busy_timeout = 5000;")
             self._conn.execute("PRAGMA foreign_keys = ON;")
 
@@ -1258,10 +1259,13 @@ class SyncDatabase:
 
         An album's id never returns, so from here on nothing puts it or its members back: not a
         listing that began before the deletion or lags it (#272), nor a crawl or an add under way.
+        Its ``is_deleted`` is 2, not the 1 of an album that a listing lacked, so that this also
+        holds after a restart.
         """
         with self._write() as cur:
             self._deleted_albums.add(album_id)
             self._mark_albums_deleted_locked(cur, "icloud", [album_id])
+            cur.execute("UPDATE albums SET is_deleted = 2 WHERE source_id = 'icloud' AND album_id = ?", (album_id,))
 
     @staticmethod
     def _refresh_one_album_summary_locked(

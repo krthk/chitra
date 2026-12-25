@@ -1215,7 +1215,9 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
                 def changed_elsewhere(endpoint: str, body: dict[str, Any]) -> None:
                     # Renamed on another device after each lookup, so its tag is old when it is sent.
-                    if endpoint == "records/lookup" and len(self.deletes()) < conflicts:
+                    # A thumbnail's lookup on a worker thread is none of them.
+                    if (endpoint == "records/lookup" and album in [r["recordName"] for r in body["records"]]
+                            and len(self.deletes()) < conflicts):
                         self.hosts.albums[album] = self.hosts.albums[album] | {
                             "recordChangeTag": f"renamed-{len(self.deletes())}"}
                 self.hosts.on_answered = changed_elsewhere
@@ -1239,7 +1241,8 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 self.assertEqual(set(self.live_albums()), set() if ok else {album})
 
     def test_a_delete_icloud_may_have_taken_is_never_sent_again(self) -> None:
-        for how in ("no answer", "server error"):
+        for how, answer in (("no answer", {}), ("server error", (500, {"serverErrorCode": "INTERNAL_ERROR"})),
+                            ("unavailable", (503, {"serverErrorCode": "SERVICE_UNAVAILABLE"}))):
             with self.subTest(how):
                 self.setUp()
                 album = self.album_with_photos()
@@ -1251,7 +1254,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                     if how == "no answer":
                         raise server_mod.requests.Timeout("read timed out")
                     return real(**kwargs)
-                self.hosts.modify_answers = [(500, {"serverErrorCode": "INTERNAL_ERROR"})]
+                self.hosts.modify_answers = [answer]
                 with patch.object(lib._client, "modify", modify):
                     reply = self.delete(album)
                 self.assertEqual((reply["ok"], reply["code"]), (False, "not_confirmed"))
@@ -1447,6 +1450,12 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         # Nor is anything looked up or crawled for it.
         self.assertEqual(self.album_lookups(album), [])
         self.assertFalse(any(f'"{album}"' in json.dumps(b) for _, b in self.hosts.sent("/records/query")))
+        # The same once the sidecar has started again.
+        self.srv.db.close()
+        self.srv.db = server_mod.SyncDatabase(self.srv.db.db_path)
+        self.album_sync()
+        self.assertEqual(self.hosts.album_listings(), 2)
+        self.assertEqual(self.live_albums(), {"OTHER": []})
 
     def test_a_file_on_its_way_into_a_deleted_album_still_uploads(self) -> None:
         album = self.album_with_photos()

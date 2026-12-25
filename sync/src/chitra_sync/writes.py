@@ -269,6 +269,8 @@ def _turned_down(exc: Exception) -> bool:
     payload = getattr(exc, "payload", None)
     if not isinstance(payload, dict):
         return False
+    if (getattr(exc, "status", None) or 0) >= 500 and busy_code(exc) is None:
+        return False
     records = [r for r in payload.get("records") or [] if isinstance(r, dict)]
     codes = {str(entry["serverErrorCode"]) for entry in (payload, *records) if entry.get("serverErrorCode")}
     return bool(codes) and "INTERNAL_ERROR" not in codes

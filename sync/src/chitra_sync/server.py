@@ -504,6 +504,7 @@ class SyncServer:
         self._icloud_writes = previous._icloud_writes if previous else False
         self._favorite_lock = threading.Lock()
         self._asset_write_thread: threading.Thread | None = None
+        self._album_delete_thread: threading.Thread | None = None
         self._discovery_thread: threading.Thread | None = None
         self._discovery_api: Any | None = None  # the session _discovery_thread was started for
         # A session opening and an older session's failure being reported take turns, so the
@@ -875,6 +876,8 @@ class SyncServer:
         self._downloader.join(timeout=0.5)
         if self._asset_write_thread:
             self._asset_write_thread.join(timeout=2.0)
+        if self._album_delete_thread:
+            self._album_delete_thread.join(timeout=2.0)
         if self._apply_thread:
             self._apply_thread.join(timeout=2.0)
         self._uploader.join(timeout=2.0)
@@ -2646,11 +2649,11 @@ class SyncServer:
                     code = "write_busy"
                 else:
                     self._album_delete_busy = True
+                    self._album_delete_thread = threading.Thread(
+                        target=self._write_album_delete, args=(reply,), daemon=True, name="chitra-album-delete")
+                    self._album_delete_thread.start()
         if code:
             self._emit({**reply, "ok": False, "code": code})
-            return
-        threading.Thread(target=self._write_album_delete, args=(reply,), daemon=True,
-                         name="chitra-album-delete").start()
 
     def _write_album_delete(self, reply: dict[str, Any]) -> None:
         """Delete a user album in iCloud, then in the catalog. No photo changes."""
