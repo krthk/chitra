@@ -128,7 +128,7 @@ private slots:
             rail->setProperty("calloutMeta", QString());
             QTest::mouseMove(ui.window,
                              band->mapToScene(QPointF(band->width() / 2, band->height() / 2)).toPoint());
-            QTest::qWaitFor([&] { return !rail->property("calloutMeta").toString().isEmpty(); });
+            (void)QTest::qWaitFor([&] { return !rail->property("calloutMeta").toString().isEmpty(); });
             return rail->property("calloutMeta").toString();
         };
 
