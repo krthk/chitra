@@ -28,6 +28,10 @@ FocusScope {
     readonly property bool showsReading: edited && search !== null && search.reading.length > 0
     property var reading: null // SearchReading, while it is there
 
+    // All the room there is, but for the text being typed or already there: some of that stays readable.
+    readonly property bool hasText: input.text !== "" || input.activeFocus
+    readonly property real chipRoom: Math.max(0, hasText ? Math.min(width * 0.65, width - 80) : Math.min(width * 0.88, width - 30))
+
     signal answered() // they are there, or why there are none
     signal departed() // the user went elsewhere: the keyboard is for what is there
 
@@ -152,15 +156,29 @@ FocusScope {
             id: chipList
             objectName: "searchChips"
             visible: count > 0
-            // All the room there is, but for the text being typed or already there.
-            Layout.preferredWidth: Math.min(contentWidth, root.width * (input.text !== "" || input.activeFocus ? 0.65 : 0.88))
+            Layout.preferredWidth: Math.min(contentWidth, root.chipRoom)
             Layout.preferredHeight: 22
             orientation: ListView.Horizontal
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             spacing: 4
             model: root.search ? root.search.chips : []
-            onCountChanged: Qt.callLater(positionViewAtEnd)
+            // The chip with the keyboard stays in sight, or else the last one, also when the room changes.
+            property int focused: -1
+            readonly property real room: root.chipRoom // the length of the names depends on it
+            onCountChanged: Qt.callLater(keepInSight)
+            onWidthChanged: Qt.callLater(keepInSight)
+            onRoomChanged: Qt.callLater(keepInSight)
+            onFocusedChanged: if (focused >= 0) keepInSight()
+            function keepInSight() {
+                if (width <= 0) // laid out now, it would drop its chips; it is called again with the width
+                    return
+                forceLayout() // the names may have changed since the last one
+                if (focused >= 0)
+                    positionViewAtIndex(focused, ListView.Contain)
+                else
+                    positionViewAtEnd()
+            }
             Accessible.role: Accessible.List
             Accessible.name: qsTr("Search")
 
@@ -184,7 +202,7 @@ FocusScope {
                     spacing: 5
 
                     Text {
-                        width: Math.min(implicitWidth, 130)
+                        width: Math.min(implicitWidth, 130, Math.max(0, root.chipRoom - 29)) // the "×" after it fits too
                         textFormat: Text.PlainText
                         // Quoted as typed: that is what tells words in a photo from a name.
                         text: chip.modelData.kind === "words" ? "“" + chip.modelData.label + "”" : chip.modelData.label
@@ -201,7 +219,7 @@ FocusScope {
                         focusPolicy: Qt.TabFocus
                         Accessible.role: Accessible.Button
                         Accessible.name: qsTr("Remove %1").arg(root.chipName(chip.modelData))
-                        onActiveFocusChanged: if (activeFocus) chipList.positionViewAtIndex(chip.index, ListView.Contain)
+                        onActiveFocusChanged: chipList.focused = activeFocus ? chip.index : -1
                         Keys.onReturnPressed: clicked()
                         Keys.onEnterPressed: clicked()
                         Keys.onDeletePressed: clicked()

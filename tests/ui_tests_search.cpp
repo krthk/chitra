@@ -226,7 +226,8 @@ private slots:
         QCOMPARE(ui.backend->gridGranularity(), QString("days"));
         QTRY_COMPARE_WITH_TIMEOUT(chips(), 1, kWorkerMs);
         QVERIFY(text().isEmpty());
-        auto *chip = named(ui.root, "searchChip0");
+        QQuickItem *chip = nullptr;
+        QTRY_VERIFY((chip = named(ui.root, "searchChip0"))); // drawn after it is counted
         QCOMPARE(QAccessible::queryAccessibleInterface(chip)->text(QAccessible::Name), QString("Date: March 2019"));
 
         // Text in photos as well.
@@ -602,6 +603,223 @@ private slots:
         const QRectF line = sceneRect(named(ui.root, "searchReading")), first = sceneRect(readingPieces(ui).first());
         QVERIFY(readingPieces(ui).first()->hasActiveFocus());
         QVERIFY(first.left() >= line.left() - 0.5 && first.right() <= line.right() + 0.5);
+        // Also when the room changes, up to where all of it fits.
+        for (const int wider : {width + 100, 3200}) {
+            ui.window->resize(wider, 600);
+            QTRY_COMPARE(ui.root->width(), qreal(wider));
+            settle(ui.window);
+            QVERIFY(readingPieces(ui).first()->hasActiveFocus());
+            const QRectF line = sceneRect(named(ui.root, "searchReading")), first = sceneRect(readingPieces(ui).first());
+            QVERIFY2(first.left() >= line.left() - 0.5 && first.right() <= line.right() + 0.5, qPrintable(QString::number(wider)));
+        }
+        QVERIFY(!named(ui.root, "searchReadingCut")->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    static void resizeWithInfo(UiHarness &ui, int width, bool info) {
+        ui.window->resize(width, 600);
+        QTRY_COMPARE(ui.root->width(), qreal(width));
+        ui.backend->info()->setOpen(info); // not by its key: held for long, as on a slow machine, that only peeks
+        settle(ui.window);
+    }
+
+    // #624: the full name is cut while its last letters are typed, then fits, then is cut again by the
+    // next word. The line then went on showing its beginning.
+    void cutSearchReadingKeepsItsEnd_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<int>("width");
+        QTest::addColumn<bool>("info");
+        for (const char *language : {"en", "ar"}) {
+            QTest::addRow("%s-1000-info", language) << QString(language) << 1000 << true;
+            QTest::addRow("%s-720", language) << QString(language) << 720 << false;
+        }
+    }
+    void cutSearchReadingKeepsItsEnd() {
+        QFETCH(QString, language);
+        QFETCH(int, width);
+        QFETCH(bool, info);
+        UiHarness ui;
+        QVERIFY(ui.init(QStringLiteral("search-reading-end-%1-%2").arg(language).arg(width), language, false, seedNamesCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        resizeWithInfo(ui, width, info);
+        if (QTest::currentTestFailed())
+            return;
+        pressChar(ui.window, '/');
+        QString typed;
+        bool wasCut = false, fitAfterCut = false;
+        for (const QChar c : QStringLiteral("rose carter japan favorites 2024 dogs")) {
+            typeText(ui.window, QString(c));
+            typed += c;
+            if (typed == "r") // the names are read by then
+                QTRY_VERIFY_WITH_TIMEOUT(!readingPieces(ui).isEmpty(), kWorkerMs);
+            settle(ui.window);
+            const QList<QQuickItem *> pieces = readingPieces(ui);
+            QVERIFY(!pieces.isEmpty());
+            const bool cut = named(ui.root, "searchReadingCut")->isVisible();
+            fitAfterCut = fitAfterCut || (wasCut && !cut);
+            wasCut = wasCut || cut;
+            const QRectF line = sceneRect(named(ui.root, "searchReading")), last = sceneRect(pieces.last());
+            QVERIFY2(last.left() >= line.left() - 0.5 && last.right() <= line.right() + 0.5, qPrintable(typed));
+            if (cut) // up to the edge
+                QVERIFY2(qAbs(language == "ar" ? last.left() - line.left() : last.right() - line.right()) < 1, qPrintable(typed));
+        }
+        QVERIFY(fitAfterCut && wasCut); // the texts still do what this is about
+        QCOMPARE(readingPieces(ui).size(), 5);
+        QVERIFY(ui.snapshot("end"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // WCAG's contrast of two opaque colors.
+    static double contrast(const QColor &a, const QColor &b) {
+        const auto light = [](const QColor &color) {
+            const auto part = [](double c) { return c <= 0.03928 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4); };
+            return 0.2126 * part(color.redF()) + 0.7152 * part(color.greenF()) + 0.0722 * part(color.blueF()) + 0.05;
+        };
+        return std::max(light(a), light(b)) / std::min(light(a), light(b));
+    }
+
+    // #624: all of a cut reading, in the window.
+    void cutSearchReadingIsWholeInItsTooltip_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<int>("width");
+        QTest::addColumn<bool>("info");
+        QTest::newRow("light-1000-info") << "en" << true << 1000 << true;
+        QTest::newRow("dark-720") << "en" << false << 720 << false;
+        QTest::newRow("ar-light-720") << "ar" << true << 720 << false;
+    }
+    void cutSearchReadingIsWholeInItsTooltip() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QFETCH(int, width);
+        QFETCH(bool, info);
+        UiHarness ui;
+        QVERIFY(ui.init(QStringLiteral("search-reading-tip-%1").arg(QTest::currentDataTag()), language, light, seedNamesCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        resizeWithInfo(ui, width, info);
+        if (QTest::currentTestFailed())
+            return;
+        pressChar(ui.window, '/');
+        typeText(ui.window, "rose carter japan favorites 2024 a long walk in the hills on a rainy day with two brown dogs and a red umbrella");
+        QTRY_COMPARE_WITH_TIMEOUT(readingPieces(ui).size(), 5, kWorkerMs);
+        settle(ui.window);
+        auto *line = named(ui.root, "searchReading");
+        QTest::mouseMove(ui.window, QPoint(width / 2, 300)); // the last window's pointer may be where it goes next
+        QTest::mouseMove(ui.window, line->mapToScene(QPointF(line->width() / 2, line->height() / 2)).toPoint());
+        QObject *tip = nullptr;
+        QTRY_VERIFY((tip = ui.window->findChild<QObject *>("searchReadingTip")) && tip->property("opened").toBool());
+        settle(ui.window);
+        auto *text = tip->property("contentItem").value<QQuickItem *>();
+        auto *background = tip->property("background").value<QQuickItem *>();
+        QVERIFY(text && background);
+        QString all = text->property("text").toString();
+        for (QQuickItem *piece : readingPieces(ui))
+            QVERIFY2(all.contains(piece->property("text").toString()), qPrintable(all));
+        const QRectF box = sceneRect(background), words = sceneRect(text), at = sceneRect(line);
+        QVERIFY(QRectF(0, 0, ui.root->width(), ui.root->height()).contains(box));
+        QVERIFY(box.contains(words));
+        QVERIFY(box.width() <= 440);
+        QVERIFY(text->property("lineCount").toInt() > 1);
+        QVERIFY(text->property("contentWidth").toReal() <= text->width() + 0.5); // no line of it runs out
+        QVERIFY(text->property("contentHeight").toReal() <= text->height() + 0.5);
+        QVERIFY(!text->property("truncated").toBool());
+        QVERIFY(box.top() >= at.bottom()); // the line itself stays in sight
+        QVERIFY(contrast(text->property("color").value<QColor>(), background->property("color").value<QColor>()) >= 4.5);
+        QVERIFY(ui.snapshot("tip"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #624: some of what was searched for can be read in the field, in the smallest window too.
+    void searchFieldStaysReadableInANarrowBar_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<int>("chips");
+        QTest::addColumn<bool>("upload"); // with the import button's place in the bar
+        QTest::newRow("en-description") << "en" << "sleeping dogs" << 0 << false;
+        QTest::newRow("en-chip") << "en" << "garden party" << 1 << false;
+        QTest::newRow("en-chips") << "en" << "rose japan" << 2 << false;
+        // The longest title and count, and the other direction.
+        for (const char *language : {"en", "ar", "de"}) {
+            QTest::addRow("%s-many-chips", language) << QString(language) << "rose japan 2019" << 3 << false;
+            QTest::addRow("%s-chip-and-description", language) << QString(language) << "garden party dogs" << 1 << false;
+        }
+        QTest::newRow("en-upload") << "en" << "garden party dogs" << 1 << true;
+        QTest::newRow("en-personal") << "en" << "garden party dogs" << 1 << false;
+    }
+    void searchFieldStaysReadableInANarrowBar() {
+        QFETCH(QString, language);
+        QFETCH(QString, typed);
+        QFETCH(int, chips);
+        QFETCH(bool, upload);
+        UiHarness ui;
+        QString sidecar;
+        if (upload) {
+            sidecar = ui.dir.filePath("upload.py");
+            QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), sidecar));
+            QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+            qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        }
+        QVERIFY(ui.init(QStringLiteral("search-narrow-%1").arg(QTest::currentDataTag()), language, false, [](const QString &dataDir, const QString &rootDir) {
+            return seedNamesCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id = '2018-01-0';");
+        }, sidecar, upload));
+        if (upload)
+            QTRY_VERIFY_WITH_TIMEOUT(ui.backend->canUpload(), kWorkerMs);
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        const bool personal = QByteArray(QTest::currentDataTag()).endsWith("personal"); // its name would be in the bar
+        if (personal) {
+            ui.backend->setLibrary("personal");
+            QTRY_COMPARE(ui.backend->totalCount(), 647);
+            QVERIFY(named(ui.root, "viewLibraryLabel")->isVisible());
+        }
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({"2019-03-2", "2020-05-1", "2019-03-0"});
+        worker.faces("p1", {"2019-03-0", "2019-03-1", "2019-03-2"});
+        resizeWithInfo(ui, 720, true);
+        if (QTest::currentTestFailed())
+            return;
+        pressChar(ui.window, '/');
+        typeText(ui.window, typed);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->search()->property("reading").toList().size() > 0, kWorkerMs);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
+        auto *input = named(ui.root, "searchInput");
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->totalCount() > 0 && !input->hasActiveFocus(), kWorkerMs); // the photos have it
+        settle(ui.window);
+        QVERIFY(ui.snapshot("entered"));
+        const QRectF bar = sceneRect(named(ui.root, "gridBar")), box = sceneRect(named(ui.root, "searchBox"));
+        const QRectF info = sceneRect(named(ui.root, "gridInfoButton"));
+        QVERIFY(bar.width() < 300); // what this is about
+        if (personal) // said by the sidebar alone
+            QVERIFY(!named(ui.root, "viewLibraryLabel")->isVisible() && ui.window->property("sidebarOpen").toBool());
+        QVERIFY2(box.width() >= 120, qPrintable(QString::number(box.width())));
+        QVERIFY(bar.contains(box) && bar.contains(info) && !box.intersects(info));
+        QVERIFY(input->isVisible());
+        QVERIFY(box.contains(sceneRect(named(ui.root, "searchClearButton"))));
+        QCOMPARE(ui.backend->search()->chips().size(), chips);
+        if (typed.endsWith("dogs"))
+            QVERIFY2(input->width() >= 45, qPrintable(QString::number(input->width())));
+        if (chips > 0) { // the last one whole, with some of its name
+            QQuickItem *view = named(ui.root, "searchChips"), *last = named(ui.root, qPrintable(QStringLiteral("searchChip%1").arg(chips - 1)));
+            const auto inSight = [view](QQuickItem *item) { // the list is moved after the frame that changed its room
+                const QRectF at = sceneRect(item), room = sceneRect(view);
+                return at.left() >= room.left() - 0.5 && at.right() <= room.right() + 0.5;
+            };
+            QTRY_VERIFY(inSight(last));
+            QVERIFY2(last->width() >= 45, qPrintable(QString::number(last->width())));
+            QVERIFY(box.contains(sceneRect(last)));
+            // The first one, when the keyboard is on it, also when the room changes.
+            auto *remove = named(ui.root, "searchChipRemove0");
+            remove->forceActiveFocus(Qt::BacktabFocusReason);
+            QTRY_VERIFY(inSight(remove));
+            for (const int width : {900, 720}) {
+                ui.window->resize(width, 600);
+                QTRY_COMPARE(ui.root->width(), qreal(width));
+                settle(ui.window);
+                QVERIFY(remove->hasActiveFocus());
+                QTRY_VERIFY2(inSight(remove), qPrintable(QString::number(width)));
+            }
+        }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

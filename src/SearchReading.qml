@@ -6,7 +6,6 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Templates as T
 
 FocusScope { // the window asks it whether the keyboard is here
@@ -48,12 +47,20 @@ FocusScope { // the window asks it whether the keyboard is here
     // Where it doesn't fit the lead goes first, then the beginning: what is being typed stays in sight.
     readonly property bool showsLead: lead.implicitWidth + 8 + row.implicitWidth <= width
     readonly property bool cut: row.implicitWidth > width
-    property real pulled: 0 // how far a focused piece from the beginning was brought into sight
+    property Item focusedPiece: null
+    readonly property real pulled: { // how far a focused piece from the beginning is brought into sight
+        if (!cut || !focusedPiece)
+            return 0
+        const start = row.LayoutMirroring.enabled ? row.width - focusedPiece.x - focusedPiece.width : focusedPiece.x
+        return Math.max(0, row.width - start - view.width)
+    }
 
     readonly property string spoken: {
         const _lang = root.languageKey
         return qsTr("Will search:") + " " + pieces.map(piece => root.pieceText(piece)).join(", ")
     }
+
+    readonly property real windowWidth: Window.width
 
     implicitHeight: 24
 
@@ -107,12 +114,23 @@ FocusScope { // the window asks it whether the keyboard is here
         visible: hover.hovered && !root.showsLead
         delay: 500
         text: root.spoken
+        // Below the line and from where it begins, in as many lines as it takes. The margins keep it in the window.
+        x: root.LayoutMirroring.enabled ? root.width - width : 0
+        y: root.height + 8
+        contentWidth: Math.min(tipText.implicitWidth, 400, root.windowWidth - 2 * tip.margins - tip.leftPadding - tip.rightPadding)
         contentItem: Text {
+            id: tipText
             text: tip.text
             textFormat: Text.PlainText
             font: tip.font
             wrapMode: Text.Wrap
-            color: tip.Material.foreground
+            color: root.fg
+        }
+        background: Rectangle { // as the app's menus
+            radius: Math.min(6, root.themeObj ? root.themeObj.radius : 6)
+            color: root.themeObj ? (root.themeObj.colors.lighter_background || root.themeObj.background) : "#222"
+            border.width: 1
+            border.color: root.themeObj ? (root.themeObj.colors.selection || root.fg) : root.muted
         }
     }
 
@@ -141,9 +159,9 @@ FocusScope { // the window asks it whether the keyboard is here
             id: row
             objectName: "searchReadingRow"
             anchors.verticalCenter: parent.verticalCenter
-            anchors.left: root.cut ? undefined : parent.left
-            anchors.right: root.cut ? parent.right : undefined
-            anchors.rightMargin: root.cut ? -root.pulled : 0
+            // Not anchored to one side or the other: while that changes both hold for a moment, and the row
+            // keeps the width that gave it, with its beginning in sight.
+            x: LayoutMirroring.enabled === root.cut ? -root.pulled : view.width - width + root.pulled
             spacing: 6
 
             Repeater {
@@ -174,12 +192,10 @@ FocusScope { // the window asks it whether the keyboard is here
                     }
                     onClicked: root.turn(modelData.part, activeFocus)
                     onActiveFocusChanged: {
-                        if (!activeFocus) {
-                            root.pulled = 0
-                            return
-                        }
-                        const start = row.width - (row.LayoutMirroring.enabled ? row.width - x - width : x)
-                        root.pulled = root.cut ? Math.max(0, start - view.width) : 0
+                        if (activeFocus)
+                            root.focusedPiece = piece
+                        else if (root.focusedPiece === piece)
+                            root.focusedPiece = null
                     }
                     Keys.onReturnPressed: clicked()
                     Keys.onEnterPressed: clicked()
