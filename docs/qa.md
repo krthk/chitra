@@ -108,6 +108,7 @@ verified CC0 1.0 with stripped upstream EXIF and checked by
 ./bin/qa shot --view index-notice --view index-notice-total               # the notice when search gets ready by itself, before and after the total is known
 ./bin/qa shot --view people --view person               # People (painted portraits), and the photos of one of them
 ./bin/qa shot --view proposal --theme both              # the sheet `chitra propose album` opens
+./bin/qa shot --view album-picker --theme both          # the Add to Album sheet (`A`), for three selected photos
 ./bin/qa shot --docs                                    # regenerate docs/screenshot*.png and social-preview.png
 ```
 

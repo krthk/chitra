@@ -1,5 +1,6 @@
 // Core tests: sync. Run with `chitra_tests SyncTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "albumpicker.h"
 #include "albumproposal.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
@@ -1274,6 +1275,8 @@ private slots:
         proposal->create();
         QTRY_COMPARE(answers.size(), 10);
         QCOMPARE(outcome(), QString("failed"));
+        // It may be there all the same: the window says to check, as the answer does.
+        QTRY_COMPARE(backend->errorMessage(), QString("iCloud didn’t confirm “Gone”. Check your albums before trying again."));
         QCOMPARE(commands().size(), 5);
         QCOMPARE(commands().last().value("cmd").toString(), QString("album_create"));
 
@@ -1354,8 +1357,435 @@ private slots:
         for (const QJsonValue &photo : rig.answers.last().value("skipped").toArray())
             QCOMPARE(photo.toObject().value("reason").toString(), QString("not confirmed by iCloud: it may be in the album"));
         QCOMPARE(rig.answers.last().value("skipped").toArray().size(), 2);
-        QVERIFY2(said.contains("Created “Trip”, but iCloud didn’t confirm adding 2 items. Check the album before trying again."),
-                 qPrintable(said.join('|')));
+        // It is what stays on screen, after the notice that the sidecar stopped.
+        QTRY_COMPARE(rig.backend->errorMessage(),
+                     QString("Created “Trip”, but iCloud didn’t confirm adding 2 items. Check the album before trying again."));
+        QTest::qWait(100);
+        QCOMPARE(rig.backend->errorMessage(),
+                 QString("Created “Trip”, but iCloud didn’t confirm adding 2 items. Check the album before trying again."));
+        QVERIFY2(said.size() >= 2, qPrintable(said.join('|'))); // the sidecar's own notice came too
+    }
+
+    // #573: the user adds photos to one of their albums. Nothing is sent before addTo(), then one
+    // album_add with exactly the photos that were chosen when the sheet opened.
+    void pickedAlbumGetsExactlyTheChosenPhotos() {
+        AlbumRig rig;
+        QVERIFY(rig.start());
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        QTRY_VERIFY(rig.backend->canAlbums());
+        QTRY_COMPARE(rig.backend->userAlbums().size(), 3);
+        chitra::AlbumPicker *picker = rig.picker();
+
+        // Photos of the Shared Library and uploads are left out and counted, and so
+        // is one hidden since it was read.
+        rig.select({"P3", "SLIB", "HID", "upload|u1", "P1"});
+        QCOMPARE(rig.backend->selectedCount(), 5);
+        QVERIFY(execSql(rig.dbPath(), "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'HID';"));
+        const QVariantMap target = rig.backend->albumTarget();
+        QVERIFY(target.value("available").toBool() && target.value("enabled").toBool());
+        QCOMPARE(target.value("count").toInt(), 4);
+        picker->open();
+        QVERIFY(picker->checking());
+        QTRY_VERIFY(picker->asking());
+        QCOMPARE(picker->count(), 2);
+        QCOMPARE(picker->leftOut(), 3);
+
+        // The albums photos can go into, also inside a folder; no folder, no Shared Album.
+        const auto offered = [&] {
+            QStringList out;
+            for (const QVariant &a : picker->albums())
+                out << a.toMap().value("albumId").toString();
+            out.sort();
+            return out;
+        };
+        QCOMPARE(offered(), (QStringList{"INNER", "TRIP"}));
+
+        // Cancelled: nothing is sent, and too late is too late.
+        picker->cancel();
+        QVERIFY(picker->idle());
+        picker->addTo("TRIP");
+        picker->create("Late");
+        QTest::qWait(100);
+        QVERIFY(rig.commands().isEmpty());
+
+        // Selecting something else while the sheet is up changes nothing about what is sent.
+        rig.select({"P3", "P1"});
+        picker->open();
+        QTRY_VERIFY(picker->asking());
+        rig.select({"P2", "P4"});
+        picker->addTo("FOLD"); // not among the albums offered
+        picker->addTo("SH1");
+        QVERIFY(picker->asking());
+        picker->addTo("TRIP");
+        QVERIFY(!picker->asking());
+        QCOMPARE(rig.backend->noticeMessage(), QString("Adding 2 photos to “Trip”…"));
+        // While that is under way another is refused, with one line, and so is a second answer.
+        picker->addTo("TRIP");
+        picker->open();
+        QCOMPARE(rig.backend->noticeMessage(), QString("Still adding the last photos. Try again in a moment."));
+        rig.backend->clearNotice();
+        picker->openNew();
+        QCOMPARE(rig.backend->noticeMessage(), QString("Still adding the last photos. Try again in a moment."));
+        QVERIFY(!picker->asking() && !picker->checking());
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Added 2 photos to “Trip”."));
+        QVERIFY(picker->idle());
+        QTest::qWait(100);
+        QCOMPARE(rig.commands().size(), 1);
+        QCOMPARE(rig.commands().first().value("cmd").toString(), QString("album_add"));
+        QCOMPARE(rig.commands().first().value("album_id").toString(), QString("TRIP"));
+        QCOMPARE(AlbumRig::ids(rig.commands().first()), (QStringList{"P1", "P3"})); // in the grid's order
+        QCOMPARE(rig.backend->selectedCount(), 2); // kept
+        QCOMPARE(rig.backend->activeView(), QString("all"));
+
+        // They are in the album. It isn't offered while it is open.
+        rig.backend->openAlbum("icloud", "TRIP");
+        QTRY_COMPARE(rig.shown(), (QStringList{"P1", "P3", "P4"}));
+        rig.select({"P1"});
+        picker->open();
+        QTRY_VERIFY(picker->asking());
+        QCOMPARE(offered(), QStringList{"INNER"});
+        picker->cancel();
+
+        // In a closed folder too.
+        rig.backend->toggleAlbumFolder("FOLD");
+        QCOMPARE(rig.backend->userAlbums().size(), 2);
+        rig.backend->clearSelection();
+        rig.backend->openViewer(rig.index("P3")); // the viewer's photo
+        picker->open();
+        QTRY_VERIFY(picker->asking());
+        QCOMPARE(offered(), QStringList{"INNER"});
+        picker->addTo("INNER");
+        QTRY_COMPARE(rig.commands().size(), 2);
+        QCOMPARE(rig.commands().last().value("album_id").toString(), QString("INNER"));
+        QCOMPARE(AlbumRig::ids(rig.commands().last()), QStringList{"P3"});
+        QTRY_VERIFY(picker->idle());
+
+        // A viewer with its own list of photos, as Places and `chitra show` open it: the photo on
+        // screen, not the grid's.
+        rig.backend->closeViewer();
+        rig.backend->setFocusedIndex(rig.index("P1"));
+        rig.backend->openViewerForKeys({"icloud|P4", "icloud|P2"}, 1);
+        QTRY_COMPARE(rig.backend->viewerAsset().value("assetId").toString(), QString("P2"));
+        picker->open();
+        QTRY_VERIFY(picker->asking());
+        QCOMPARE(picker->count(), 1);
+        picker->addTo("INNER");
+        QTRY_COMPARE(rig.commands().size(), 3);
+        QCOMPARE(AlbumRig::ids(rig.commands().last()), QStringList{"P2"});
+        QTRY_VERIFY(picker->idle());
+    }
+
+    void pickedNewAlbumIsCreatedThenFilled() {
+        AlbumRig rig;
+        QVERIFY(rig.start());
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        QTRY_VERIFY(rig.backend->canAlbums());
+        chitra::AlbumPicker *picker = rig.picker();
+        rig.select({"P2", "P1"});
+        picker->open();
+        QTRY_VERIFY(picker->asking());
+        for (const QString &bad : {QString(), QString("  "), QString(256, 'x'), QString("a\nb"), QString("a\u2028b"), QString("a\x1b")}) {
+            QVERIFY(!picker->titleOk(bad));
+            picker->create(bad);
+            QVERIFY(picker->asking());
+        }
+        QTest::qWait(100);
+        QVERIFY(rig.commands().isEmpty());
+        picker->create("  Beach ");
+        picker->create("Beach"); // a second press
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Created “Beach” with 2 items."));
+        QCOMPARE(rig.commands().size(), 2);
+        QCOMPARE(rig.commands().at(0).value("cmd").toString(), QString("album_create"));
+        QCOMPARE(rig.commands().at(0).value("title").toString(), QString("Beach"));
+        QCOMPARE(rig.commands().at(1).value("cmd").toString(), QString("album_add"));
+        const QString album = QStringLiteral("NEW%1").arg(rig.commands().at(0).value("id").toInt());
+        QCOMPARE(rig.commands().at(1).value("album_id").toString(), album);
+        QCOMPARE(AlbumRig::ids(rig.commands().at(1)), (QStringList{"P1", "P2"}));
+        QCOMPARE(rig.backend->activeView(), QString("all")); // stays with the photos
+        QTRY_VERIFY(rig.backend->userAlbums().size() == 4);
+
+        // Not created: no photo is sent.
+        for (const auto &[mode, message] : {std::pair<const char *, const char *>
+                 {"create_busy", "Couldn’t create “Gone” in iCloud. Nothing was added."},
+                 {"create_fails", "iCloud didn’t confirm “Gone”. Check your albums before trying again."}}) {
+            const int before = rig.commands().size();
+            QVERIFY(rig.setMode(mode));
+            picker->open();
+            QTRY_VERIFY(picker->asking());
+            picker->create("Gone");
+            QTRY_COMPARE(rig.backend->errorMessage(), QString::fromUtf8(message));
+            QVERIFY(picker->idle());
+            QCOMPARE(rig.commands().size(), before + 1);
+            QCOMPARE(rig.commands().last().value("cmd").toString(), QString("album_create"));
+        }
+
+        // Created, but iCloud took only some.
+        QVERIFY(rig.setMode("add_partly"));
+        picker->open();
+        QTRY_VERIFY(picker->asking());
+        picker->create("Part");
+        QTRY_COMPARE(rig.backend->errorMessage(), QString("Created “Part”, but 1 items couldn’t be added."));
+
+        // An empty one: only album_create, and it opens.
+        QVERIFY(rig.setMode(""));
+        const int before = rig.commands().size();
+        picker->openNew();
+        QVERIFY(picker->asking());
+        QCOMPARE(picker->count(), 0);
+        picker->addTo("TRIP"); // there is nothing to add
+        QVERIFY(picker->asking());
+        picker->create("Empty");
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Created “Empty”."));
+        QTRY_COMPARE(rig.backend->activeAlbumTitle(), QString("Empty"));
+        QCOMPARE(rig.backend->activeView(), QString("album"));
+        QTRY_COMPARE(rig.backend->totalCount(), 0);
+        QTest::qWait(100);
+        QCOMPARE(rig.commands().size(), before + 1);
+
+        // Not over a view the user went to while iCloud made it.
+        picker->openNew();
+        picker->create("Unseen");
+        rig.backend->setView("favorites");
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Created “Unseen”."));
+        const auto listed = [&](const QString &title) {
+            for (const QVariant &a : rig.backend->userAlbums())
+                if (a.toMap().value("title").toString() == title)
+                    return true;
+            return false;
+        };
+        QTRY_VERIFY(listed("Unseen"));
+        QTest::qWait(100);
+        QCOMPARE(rig.backend->activeView(), QString("favorites"));
+
+        // Nor after a look at a photo meanwhile, back in the same view.
+        rig.backend->setView("all");
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        picker->openNew();
+        picker->create("Behind");
+        rig.backend->openViewer(rig.index("P1"));
+        QVERIFY(rig.backend->viewerOpen());
+        rig.backend->closeViewer();
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Created “Behind”."));
+        QTRY_VERIFY(listed("Behind"));
+        QTest::qWait(100);
+        QCOMPARE(rig.backend->activeView(), QString("all"));
+    }
+
+    // Each way iCloud, or the sidecar, can leave photos out: one line, nothing sent again.
+    void pickedAlbumSaysWhatWasNotAdded_data() {
+        QTest::addColumn<QByteArray>("mode");
+        QTest::addColumn<QString>("message");
+        const QString check = "iCloud didn’t confirm adding %1 photos to “Trip”. Check the album before trying again.";
+        QTest::newRow("not-addable") << QByteArray("add_fails:not_addable") << QString("1 photos couldn’t be added to “Trip”.");
+        QTest::newRow("refused") << QByteArray("add_fails:refused,refused") << QString("2 photos couldn’t be added to “Trip”.");
+        QTest::newRow("not-confirmed") << QByteArray("add_fails:not_confirmed") << check.arg(1);
+        QTest::newRow("unknown-code") << QByteArray("add_fails:whatever") << check.arg(1);
+        QTest::newRow("mixed") << QByteArray("add_fails:refused,not_confirmed,not_addable") << check.arg(3); // all three
+        QTest::newRow("busy") << QByteArray("add_turned_down:write_busy") << QString("3 photos couldn’t be added to “Trip”.");
+        QTest::newRow("album-gone") << QByteArray("add_turned_down:album_unavailable") << QString("3 photos couldn’t be added to “Trip”.");
+        QTest::newRow("no-word-on-any") << QByteArray("add_turned_down:album_add_failed") << check.arg(3);
+        QTest::newRow("sidecar-exits") << QByteArray("add_exits") << check.arg(3);
+    }
+    void pickedAlbumSaysWhatWasNotAdded() {
+        QFETCH(QByteArray, mode);
+        QFETCH(QString, message);
+        AlbumRig rig;
+        QVERIFY(rig.start(mode));
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        QTRY_VERIFY(rig.backend->canAlbums() && !rig.backend->userAlbums().isEmpty());
+        rig.select({"P1", "P2", "P3"});
+        rig.picker()->open();
+        QTRY_VERIFY(rig.picker()->asking());
+        rig.picker()->addTo("TRIP");
+        QTRY_COMPARE(rig.backend->errorMessage(), message); // also after "iCloud sync stopped unexpectedly"
+        QVERIFY(rig.picker()->idle());
+        rig.backend->refreshNow(); // starts the sidecar again if it is gone
+        QTRY_VERIFY(rig.backend->canAlbums());
+        QTest::qWait(100);
+        QCOMPARE(rig.commands().size(), 1);
+    }
+
+    void pickedNewAlbumIsNotSentAgainWhenTheSidecarExits() {
+        AlbumRig rig;
+        QVERIFY(rig.start("create_exits"));
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        QTRY_VERIFY(rig.backend->canAlbums());
+        rig.select({"P1"});
+        rig.picker()->open();
+        QTRY_VERIFY(rig.picker()->asking());
+        rig.picker()->create("Cut");
+        QTRY_COMPARE(rig.backend->errorMessage(), QString("iCloud didn’t confirm “Cut”. Check your albums before trying again."));
+        QVERIFY(rig.picker()->idle());
+        rig.backend->refreshNow();
+        QTRY_VERIFY(rig.backend->canAlbums());
+        QTest::qWait(100);
+        QCOMPARE(rig.commands().size(), 1);
+    }
+
+    void albumPickerIsOnlyOfferedWherePhotosCanBeAdded() {
+        const auto refuses = [](AlbumRig &rig, bool available) {
+            const QVariantMap target = rig.backend->albumTarget();
+            const bool offered = target.value("available").toBool(), enabled = target.value("enabled").toBool();
+            rig.picker()->open();
+            QTest::qWait(100);
+            return offered == available && !enabled && rig.asked == 0 && rig.picker()->idle() && rig.commands().isEmpty();
+        };
+        {
+            AlbumRig rig; // 501 photos more: too many for one change
+            QVERIFY(rig.start({}, "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 500) "
+                                  "INSERT INTO assets (source_id, asset_id, master_id, zone_name, capture_epoch_ms, local_day) "
+                                  "SELECT 'icloud', 'm' || i, 'm' || i, 'PrimarySync', 1757000000000 - i, 20250904 FROM n;"));
+            QTRY_COMPARE(rig.backend->totalCount(), 508);
+            QTRY_VERIFY(rig.backend->canAlbums());
+            rig.backend->selectAll();
+            QVERIFY(rig.backend->albumTarget().value("tooMany").toBool());
+            QCOMPARE(rig.backend->albumTarget().value("limit").toInt(), 500);
+            QVERIFY(refuses(rig, true));
+
+            // Nothing that iCloud's own library holds.
+            rig.select({"upload|u1"});
+            QVERIFY(refuses(rig, true));
+            rig.backend->clearSelection();
+            rig.backend->setFocusedIndex(rig.index("upload|u1"));
+            QVERIFY(refuses(rig, false));
+            // Nothing that can be added: one line, and no sheet.
+            rig.select({"SLIB"});
+            QVERIFY(rig.backend->albumTarget().value("enabled").toBool());
+            rig.picker()->open();
+            QTRY_COMPARE(rig.backend->errorMessage(), QString("These photos can’t be added to an album."));
+            QVERIFY(rig.picker()->idle());
+
+            rig.backend->openAlbum("icloud_shared", "SH1");
+            QTRY_COMPARE(rig.shown(), QStringList{"SALB"});
+            rig.backend->selectAll();
+            QVERIFY(refuses(rig, false));
+            rig.backend->setView("deleted");
+            QTRY_COMPARE(rig.shown(), QStringList{"GONE"});
+            rig.backend->selectAll();
+            QVERIFY(refuses(rig, false));
+            rig.backend->clearSelection();
+            rig.backend->openViewer(0);
+            QVERIFY(refuses(rig, false));
+            rig.backend->closeViewer();
+            rig.backend->openMap();
+            QVERIFY(refuses(rig, false));
+        }
+        for (const bool writes : {false, true}) {
+            AlbumRig rig; // writes off, or the libraries not open
+            QVERIFY(rig.start("no_albums", {}, writes));
+            QTRY_COMPARE(rig.backend->totalCount(), 7);
+            QTRY_COMPARE(rig.backend->authState(), QString("authenticated"));
+            rig.select({"P1"});
+            QVERIFY(refuses(rig, false));
+            rig.picker()->openNew();
+            QVERIFY(rig.picker()->idle());
+        }
+    }
+
+    // What the sheet asks about can go away while it is up. Nothing is sent then.
+    void albumPickerEndsWithTheSession() {
+        AlbumRig rig;
+        QVERIFY(rig.start());
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        QTRY_VERIFY(rig.backend->canAlbums() && !rig.backend->userAlbums().isEmpty());
+        chitra::AlbumPicker *picker = rig.picker();
+        const auto ask = [&] {
+            rig.select({"P1"});
+            picker->open();
+            return QTest::qWaitFor([&] { return picker->asking(); });
+        };
+        // A moment without the libraries: it waits, and can't send.
+        QVERIFY(ask());
+        QCOMPARE(picker->blocked(), QString());
+        QVERIFY(rig.setMode("libraries_closed"));
+        rig.backend->refreshNow();
+        QTRY_COMPARE(picker->blocked(), QString("Connecting to iCloud…"));
+        picker->addTo("TRIP");
+        picker->create("New");
+        QVERIFY(picker->asking());
+        // They can't be opened: over, with the reason.
+        QVERIFY(rig.setMode("libraries_fail"));
+        rig.backend->refreshNow();
+        QTRY_VERIFY(picker->idle());
+        QVERIFY(rig.backend->errorMessage().contains("isn’t connected"));
+
+        rig.backend.reset();
+        rig.setMode("");
+        rig.backend = std::make_unique<chitra::Backend>(rig.opts, new FakeFilePicker);
+        picker = rig.picker();
+        QTRY_VERIFY(rig.backend->canAlbums() && !rig.backend->userAlbums().isEmpty());
+        QTRY_VERIFY(rig.index("P1") >= 0);
+        // Quitting while it asks.
+        QVERIFY(ask());
+        rig.backend.reset();
+        rig.backend = std::make_unique<chitra::Backend>(rig.opts, new FakeFilePicker);
+        picker = rig.picker();
+        QTRY_VERIFY(rig.backend->canAlbums() && !rig.backend->userAlbums().isEmpty() && rig.index("P1") >= 0);
+        // Another account's library takes this one's place.
+        QVERIFY(ask());
+        QVERIFY(rig.setMode("clear"));
+        rig.backend->refreshNow();
+        QTRY_VERIFY(picker->idle());
+        QVERIFY(rig.backend->canAlbums()); // so it wasn't the connection that ended it
+        // Signed out, naming a new album.
+        picker->openNew();
+        QVERIFY(picker->asking());
+        rig.backend->signOut(false);
+        QTRY_VERIFY(picker->idle());
+        QTest::qWait(100);
+        QVERIFY(rig.commands().isEmpty());
+    }
+
+    // One sheet and one write at a time, whoever asks: the other is told so, and nothing is sent twice.
+    void albumPickerAndProposalTakeTurns() {
+        AlbumRig rig;
+        QVERIFY(rig.start());
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        QTRY_VERIFY(rig.backend->canAlbums() && !rig.backend->userAlbums().isEmpty());
+        chitra::AlbumPicker *picker = rig.picker();
+        chitra::AlbumProposal *proposal = rig.backend->albumProposal();
+        QList<QJsonObject> answers;
+        const auto propose = [&] {
+            proposal->propose("Theirs", {"P2"}, {}, [&](const QString &json) {
+                answers << QJsonDocument::fromJson(json.toUtf8()).object();
+            });
+        };
+        rig.select({"P1"});
+        const auto refusedAsBusy = [&](int n) {
+            return answers.size() == n && answers.last().value("outcome").toString() == "unavailable"
+                && answers.last().value("reason").toString() == "busy" && proposal->idle();
+        };
+        picker->open();
+        propose(); // while its photos are looked up
+        QVERIFY(refusedAsBusy(1));
+        QTRY_VERIFY(picker->asking());
+        propose(); // while it asks
+        QVERIFY(refusedAsBusy(2));
+        picker->addTo("TRIP");
+        propose(); // while it writes
+        QVERIFY(refusedAsBusy(3));
+        QTRY_VERIFY(picker->idle());
+
+        propose();
+        picker->open();
+        picker->openNew();
+        QVERIFY(picker->idle());
+        QTRY_VERIFY(proposal->asking());
+        picker->open();
+        QVERIFY(picker->idle());
+        proposal->create();
+        picker->open();
+        QVERIFY(picker->idle());
+        QCOMPARE(rig.backend->noticeMessage(), QString("Still adding the last photos. Try again in a moment."));
+        QTRY_COMPARE(answers.size(), 4);
+        QCOMPARE(answers.last().value("outcome").toString(), QString("created"));
+        picker->open(); // free again
+        QTRY_VERIFY(picker->asking());
+        picker->cancel();
+        QStringList sent;
+        for (const QJsonObject &c : rig.commands())
+            sent << c.value("cmd").toString() + ' ' + AlbumRig::ids(c).join(',');
+        QCOMPARE(sent, (QStringList{"album_add P1", "album_create ", "album_add P2"}));
     }
 
     void albumTitlesAreOneLine() {

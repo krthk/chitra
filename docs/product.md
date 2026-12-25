@@ -49,7 +49,7 @@ An Omarchy, Hyprland, or Linux desktop user whose photos come from an iPhone and
 | J1 | **See it:** fast browsing and viewing | Grid, Years/Months/Days views, viewer zoom/pan, video & Live Photos, info panel | Justified grid, compare edited vs original |
 | J2 | **Find it:** get to any photo in seconds | Scroll, timeline rail, albums, folders, Shared Albums, Shared Library, Places map | Search, media-type filters, go-to-date; later an intelligent-search release |
 | J3 | **Grab it:** get photos into other apps | Copy, drag, export, Open with… | Export presets, wallpaper, CLI |
-| J4 | **Tidy it:** changes that sync with iCloud | Favorite/unfavorite and single-item delete (to Recently Deleted) behind the write switch; a read-only Recently Deleted view | Favorite, hide, delete (with Recently Deleted view & restore), albums |
+| J4 | **Tidy it:** changes that sync with iCloud | Favorite/unfavorite and single-item delete (to Recently Deleted), creating albums and adding photos to them, behind the write switch; a read-only Recently Deleted view | Favorite, hide, delete (with Recently Deleted view & restore), albums |
 | J5 | **Keep it:** your library survives on disk | Optimize Storage cache | Download Originals mode, sync-safety guards, export the whole library |
 | J6 | **Add to it:** get files into iCloud | None | Upload from Chitra or the file manager (low priority) |
 
@@ -221,7 +221,7 @@ semantics are Q32.
 **Q15. Album editing synced with iCloud (create, rename, delete, add/remove photos)?** ✅ Photos on a Mac does this, and it fits the "everything in iCloud" rule, but it's another write path through the unofficial API.
 *Recommendation:* Yes, after F2.3 and F2.4 have run reliably for a few weeks.
 ✅ **Decided (2026-12-09):** Recommendation accepted. Q29 brings forward creating
-albums and adding uploads to them.
+albums and adding uploads to them, and Q54 adding photos already in the library.
 
 **Q16. Where should Download Originals store files?** ✅
 *Recommendation:* Default to `~/.local/share/chitra/originals/`, not `~/.cache`, because cache cleaners may wipe `~/.cache` and these files are your safety copy. You can pick another location, such as an external disk. If that location isn't mounted, Chitra keeps working in Optimize Storage behavior and says so, and never treats the missing files as deleted.
@@ -348,7 +348,7 @@ in the first release.
   (F2.5) and images dragged out of a web page (for now). The file-manager entry (Q8)
   and `chitra import` follow single instance (#8) and the CLI (#18).
 - **Albums.** Adding uploads to an album and creating an album from a drop come
-  forward from Q15 for this feature. Renaming, deleting and removing photos from
+  forward from Q15 for this feature (Q54: also for photos already in the library). Renaming, deleting and removing photos from
   albums keep Q15's timing. Shared albums and album folders refuse drops and say why.
 - **Instant, with undo.** Photos appear at once at their capture date with an
   upload badge, using thumbnails made from the local file. After upload, the local
@@ -567,5 +567,15 @@ limit) so full-size 4K photos — both 16:9 (`3840×2160`, 31.6 MiB) and 4:3 (`3
 42.2 MiB) — are kept in the display cache while the viewer is open. Because the display cache
 is populated only while the viewer is open and cleared on close, steady-state grid RSS remains
 within its 168 MB budget.
+
+**Q54. Can the app create albums and add library photos to them (#573)?** ✅ **Decided (2026-12-24):**
+Yes. The owner asked for it and left the touchpoints to the implementer. A sheet lists your
+albums with a field to narrow them down, and **New Album…**. It opens from `A`, the photo menu
+in the grid, the viewer's menu and the bar above selected photos; the **+** beside My Albums makes an empty
+album. It is offered only while iCloud takes album changes, for photos of your own library, up to
+500 at a time, and nothing is sent before an album or Create is chosen; no album is highlighted
+until you type or press an arrow key, so `A` then `Enter` adds nothing. Not chosen, or later:
+dragging photos onto a sidebar album, an Undo window, and a submenu of albums. Renaming,
+deleting and removing photos from albums stay with Q15 (#33).
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

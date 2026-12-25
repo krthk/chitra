@@ -12,6 +12,7 @@
 
 #include <functional>
 
+#include "albumwrite.h"
 #include "catalogdb.h"
 
 class QThreadPool;
@@ -40,6 +41,7 @@ public:
         std::function<bool()> canAlbums;     // the sidecar's canAlbums, right now
         std::function<bool()> writesEnabled; // the icloud.writes switch
         std::function<bool()> connecting;    // under way, so canAlbums may still turn on
+        std::function<bool()> busy;          // the user is adding to an album themselves (AlbumPicker)
         std::function<void(const QString &)> notice;
         std::function<void(const QString &)> error;
     };
@@ -55,6 +57,7 @@ public:
     static QString titleProblem(const QString &title);
 
     bool asking() const { return m_state == State::Asking; }
+    bool idle() const { return m_state == State::Idle; }
     QString title() const { return m_title; }
     QVariantList photos() const { return m_photos; }
     int leftOut() const { return m_leftOut; }
@@ -78,24 +81,21 @@ signals:
     void asked(const QString &activationToken);
 
 private:
-    enum class State { Idle, Checking, Asking, Creating, Adding };
+    enum class State { Idle, Checking, Asking, Writing };
 
     void checked(const QVector<CatalogDb::AlbumCandidate> &candidates, const QString &activationToken);
-    void onCreated(int requestId, bool ok, const QString &albumId, const QString &code);
-    void onAdded(int requestId, const QStringList &added, const QMap<QString, QString> &failed);
-    void interrupted();
+    void written(const AlbumWrite::Result &result);
     bool unreachable() const { return !m_hooks.canAlbums() && !m_hooks.connecting(); }
     void skip(const QString &assetId, const QString &reason);
     void finish(const QString &outcome, const QString &reason = {}, const QString &message = {});
 
     QThreadPool *m_pool;
     CatalogDb *m_db;
-    ICloudSource *m_source;
     Hooks m_hooks;
+    AlbumWrite m_write;
 
     State m_state = State::Idle;
     int m_generation = 0; // of the proposal a catalog check belongs to
-    int m_request = 0;    // the command awaiting its answer
     QString m_title;
     QStringList m_ids; // the photos to add
     QVariantList m_photos;

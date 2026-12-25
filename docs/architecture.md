@@ -654,6 +654,21 @@ the sheet covers what could reconnect. Quitting answers an open
 proposal as cancelled. The two writes are separate, so an app that quits between them can
 leave the album empty.
 
+### Adding to albums
+
+`AlbumPicker` (`src/albumpicker.*`, `backend.albumPicker`, #573) adds library photos to an
+album the user picks, or to a new one. `open()` takes the viewer's photo, the selection or the
+focused photo (not in Years or Months, which don't show it), checks the ids as a proposal does, and keeps them with the albums offered until
+the sheet closes, so a sync or another selection changes neither. `AlbumPickerSheet.qml` is
+loaded while it is open. Only a row in it (`album_add`) or its Create button (`album_create`,
+then `album_add` if there are photos) leads to a write; the menus, `A` and the buttons only open it.
+
+`AlbumWrite` (`src/albumwrite.*`) sends those commands for both the picker and the proposal, and
+sorts the reply into added, not added and not confirmed. It never sends anything again: a sidecar that exits, or a create
+that fails, may have changed iCloud all the same, and the message says to check. The two take
+turns: while one looks up photos, asks or writes, the other is refused. When `canAlbums`
+goes, the sheet stays but can't send while the app is still connecting, and closes otherwise.
+
 ### First-sync discovery order
 
 After library discovery, initial/full or interrupted sync lists user albums and

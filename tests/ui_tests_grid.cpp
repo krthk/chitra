@@ -1,4 +1,5 @@
 // Click-through UI tests: grid. Run with `chitra_ui_tests GridUiTests [testFunction...]`.
+#include "albumpicker.h"
 #include "ui_test_support.h"
 #include "thumbnailcap.h"
 
@@ -1865,7 +1866,7 @@ private slots:
         audit("context menu");
         pressKey(ui.window, Qt::Key_Escape);
         for (const char *popupName : {"help", "debugDialog", "preferencesDialog", "aboutDialog", "signOutDialog", "applicationMenu", "signInDialog",
-                                       "twoFactorDialog", "accountDialog", "uploadConfirmDialog", "albumProposalDialog", "deleteDialog"}) {
+                                       "twoFactorDialog", "accountDialog", "uploadConfirmDialog", "albumProposalDialog", "albumPickerDialog", "deleteDialog"}) {
             auto *popup = ui.window->findChild<QObject *>(popupName);
             QVERIFY2(popup, popupName);
             QMetaObject::invokeMethod(popup, "open");
@@ -3388,6 +3389,7 @@ private slots:
         const QString script = ui.dir.filePath("favorite.py");
         QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(writeFile(ui.dir.filePath("favorite.albums"), {})); // it allows albums too
         QVERIFY(ui.init(name, language, light,
                         [count](const QString &data, const QString &root) { return seedSelectable(data, root, count); },
                         script, true));
@@ -3462,8 +3464,8 @@ private slots:
         selectTiles(ui, three);
         if (QTest::currentTestFailed())
             return;
-        verifyBar(ui, {"selectionClearButton", "selectionCountLabel", "selectionFavoriteButton", "selectionCopyButton",
-                       "exportButton", "selectionDeleteButton", "gridInfoButton"});
+        verifyBar(ui, {"selectionClearButton", "selectionCountLabel", "selectionFavoriteButton", "selectionAlbumButton",
+                       "selectionCopyButton", "exportButton", "selectionDeleteButton", "gridInfoButton"});
         if (QTest::currentTestFailed())
             return;
         QVERIFY(!named(ui.root, "selectionCountLabel")->property("truncated").toBool());
@@ -3472,7 +3474,8 @@ private slots:
         auto *trash = named(ui.root, "selectionDeleteButton");
         if (language == "en") {
             for (const auto &[name, tip] : QList<QPair<const char *, QString>>{
-                     {"selectionFavoriteButton", "Add 3 photos to favorites (F)"}, {"selectionCopyButton", "Copy 3 photos (Ctrl+C)"},
+                     {"selectionFavoriteButton", "Add 3 photos to favorites (F)"},
+                     {"selectionAlbumButton", "Add 3 photos to an album… (A)"}, {"selectionCopyButton", "Copy 3 photos (Ctrl+C)"},
                      {"exportButton", "Export 3 Originals… (Ctrl+S)"}, {"selectionDeleteButton", "Delete 3 photos (Del)"}}) {
                 auto *button = named(ui.root, name);
                 QCOMPARE(QQmlProperty(button, "ToolTip.text", qmlContext(button)).read().toString(), tip);
@@ -3639,7 +3642,7 @@ private slots:
         pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
         QCOMPARE(ui.backend->selectedCount(), 509);
         settle(ui.window);
-        for (const char *name : {"selectionFavoriteButton", "selectionDeleteButton"}) {
+        for (const char *name : {"selectionFavoriteButton", "selectionAlbumButton", "selectionDeleteButton"}) {
             auto *button = named(ui.root, name);
             QVERIFY2(button->isVisible() && !button->isEnabled(), name);
             QTest::mouseMove(ui.window, sceneRect(button).center().toPoint());
@@ -3652,9 +3655,21 @@ private slots:
         }
         QVERIFY(named(ui.root, "selectionCopyButton")->isEnabled() && named(ui.root, "exportButton")->isEnabled());
         pressChar(ui.window, 'f');
+        pressChar(ui.window, 'a');
         pressKey(ui.window, Qt::Key_Delete);
         settle(ui.window);
         QVERIFY(!ui.window->findChild<QObject *>("deleteDialog")->property("opened").toBool());
+        QVERIFY(ui.backend->albumPicker()->idle());
+        rightClick(ui.window, ui.visibleTile("icloud|sel-001"));
+        QTRY_VERIFY(menu->property("opened").toBool());
+        settle(ui.window);
+        auto *addToAlbum = named(ui.root, "contextMenuItem_addToAlbum");
+        QVERIFY(addToAlbum && addToAlbum->isVisible() && !addToAlbum->isEnabled());
+        QCOMPARE(QAccessible::queryAccessibleInterface(addToAlbum)->text(QAccessible::Name),
+                 QString("Select up to 500 photos at a time"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("opened").toBool());
+        QCOMPARE(ui.backend->selectedCount(), 509);
         QCOMPARE(sentWrites(ui).size(), writes);
         for (int i = 1; i < 10; ++i)
             click(ui.window, ui.visibleTile(QString("icloud|sel-%1").arg(i, 3, 10, QLatin1Char('0'))), Qt::ControlModifier);

@@ -1,5 +1,6 @@
 // Click-through UI tests: library. Run with `chitra_ui_tests LibraryUiTests [testFunction...]`.
 #include "ui_test_support.h"
+#include "albumpicker.h"
 #include "albumproposal.h"
 #include "infopanel.h"
 #include "mapcontroller.h"
@@ -1455,6 +1456,502 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // The upload sidecar, which allows albums and logs every write, for ui.init().
+    static QString albumSidecar(const UiHarness &ui) {
+        const QString script = ui.dir.filePath("upload.py");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        return QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script)
+                && QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)
+            ? script : QString();
+    }
+    // A window with 12 photos (sel-000…, each its own colour) and, unless `albums` is off, the albums
+    // Trip and Tripod, Inner in the folder Travels, and the Shared Album Trip with family.
+    static void openWithAlbums(UiHarness &ui, const QString &name, const QString &language = "en", bool albums = true,
+                               const QSize &size = {1280, 800}) {
+        QVERIFY(ui.init(name, language, false, [albums](const QString &dataDir, const QString &rootDir) {
+            return seedSelectable(dataDir, rootDir, 12)
+                && (!albums || execCatalog(dataDir,
+                    "INSERT INTO sources (source_id, kind, label) VALUES ('icloud_shared', 'icloud_shared', 'Shared');"
+                    "INSERT INTO albums (source_id, album_id, zone_name, kind, title, parent_id, position) VALUES"
+                    " ('icloud', 'TRIP', 'PrimarySync', 'album', 'Trip', '', 0),"
+                    " ('icloud', 'TRIPOD', 'PrimarySync', 'album', 'Tripod', '', 1),"
+                    " ('icloud', 'FOLD', 'PrimarySync', 'folder', 'Travels', '', 2),"
+                    " ('icloud', 'INNER', 'PrimarySync', 'album', 'Inner', 'FOLD', 0),"
+                    " ('icloud_shared', 'SH1', '', 'shared', 'Trip with family', '', 0);"));
+        }, albumSidecar(ui), true));
+        ui.window->resize(size);
+        QTRY_COMPARE(ui.root->size().toSize(), size);
+        QTRY_VERIFY(ui.backend->canAlbums());
+        QTRY_COMPARE(ui.backend->totalCount(), 12);
+        QTRY_COMPARE(ui.backend->userAlbums().size(), albums ? 4 : 0);
+        ui.backend->setAlbumSortOrder("name_asc");
+        QTRY_VERIFY(ui.visibleTile("icloud|sel-005"));
+        settle(ui.window);
+    }
+    // Each write the sidecar was sent: the command, what it names, and its photos.
+    static QStringList albumWrites(const UiHarness &ui) {
+        QStringList out;
+        for (const QByteArray &line : fixtures::readFile(ui.dir.filePath("upload.commands")).split('\n'))
+            if (const QJsonObject o = QJsonDocument::fromJson(line).object(); !o.isEmpty())
+                out << QStringLiteral("%1 %2 %3").arg(o.value("cmd").toString(),
+                                                     o.value("title").toString() + o.value("album_id").toString(),
+                                                     o.value("asset_ids").toVariant().toStringList().join(',')).trimmed();
+        return out;
+    }
+    static QObject *pickerDialog(const UiHarness &ui) { return ui.window->findChild<QObject *>("albumPickerDialog"); }
+    static bool pickerOpens(const UiHarness &ui, const char *focused = "albumPickerFilter") {
+        const bool open = QTest::qWaitFor([&] {
+            auto *field = named(ui.root, focused);
+            return pickerDialog(ui)->property("opened").toBool() && field && field->hasActiveFocus();
+        });
+        settle(ui.window); // its rows are laid out
+        return open;
+    }
+    static bool pickerClosed(const UiHarness &ui) {
+        return QTest::qWaitFor([&] {
+            auto *loader = qvariant_cast<QQuickItem *>(pickerDialog(ui)->property("contentItem"));
+            return !pickerDialog(ui)->property("visible").toBool() && !loader->property("active").toBool();
+        });
+    }
+    // A double click as a hand makes it: what the first click brings up is drawn before the second.
+    static void doubleClickSlowly(const UiHarness &ui, const QPoint &at) {
+        QTest::mouseMove(ui.window, at);
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at);
+        settle(ui.window);
+        QTest::lastMouseTimestamp -= QTest::mouseDoubleClickInterval; // mouseClick adds it to keep clicks apart
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at);
+        settle(ui.window);
+    }
+    static QStringList pickerRows(const UiHarness &ui) {
+        QStringList titles;
+        const int count = named(ui.root, "albumPickerList")->property("count").toInt();
+        settle(ui.window);
+        for (int i = 0; i < count; ++i)
+            if (auto *row = named(ui.root, QStringLiteral("albumPickerRow_%1").arg(i)))
+                titles << mapProperty(row, "modelData").value("title").toString();
+        return titles;
+    }
+    static QString tileName(int i) { return QStringLiteral("icloud|sel-%1").arg(i, 3, 10, QLatin1Char('0')); }
+
+    // #573: select, right-click, Add to album…, type a name, Return.
+    void albumPickerAddsTheSelectionToAnAlbum() {
+        UiHarness ui;
+        openWithAlbums(ui, "album-picker");
+        if (QTest::currentTestFailed())
+            return;
+        auto *loader = qvariant_cast<QQuickItem *>(pickerDialog(ui)->property("contentItem"));
+        QVERIFY(loader && !loader->property("active").toBool()); // costs nothing until asked
+        for (int i : {4, 2})
+            click(ui.window, ui.visibleTile(tileName(i)), Qt::ControlModifier);
+        QCOMPARE(ui.backend->selectedCount(), 2);
+        ui.backend->toggleAlbumFolder("FOLD"); // Inner is out of sight in the sidebar
+        QCOMPARE(ui.backend->userAlbums().size(), 3);
+
+        rightClick(ui.window, ui.visibleTile(tileName(2)));
+        QTRY_VERIFY(ui.window->findChild<QObject *>("contextMenu")->property("opened").toBool());
+        settle(ui.window);
+        auto *item = named(ui.root, "contextMenuItem_addToAlbum");
+        QVERIFY(item && item->isVisible() && item->isEnabled());
+        QCOMPARE(QAccessible::queryAccessibleInterface(item)->text(QAccessible::Name), QString("Add 2 photos to an album…"));
+        click(ui.window, item);
+        QVERIFY(pickerOpens(ui));
+        // Albums only, also from the closed folder: no folder and no Shared Album.
+        QCOMPARE(pickerRows(ui), (QStringList{"Inner", "Trip", "Tripod"}));
+        QCOMPARE(pickerDialog(ui)->property("title").toString(), QString("Add 2 photos to an album"));
+        QVERIFY(ui.snapshot("open"));
+        // No album is chosen yet: Return right after opening adds to none.
+        QCOMPARE(named(ui.root, "albumPickerSheet")->property("highlight").toInt(), -1);
+        pressKey(ui.window, Qt::Key_Return);
+        settle(ui.window);
+        QVERIFY(ui.backend->albumPicker()->asking() && pickerDialog(ui)->property("opened").toBool());
+
+        // Letters that are shortcuts elsewhere are text here, and the photos behind get no keys.
+        const bool sidebar = ui.window->property("sidebarOpen").toBool();
+        auto *filter = named(ui.root, "albumPickerFilter");
+        typeText(ui.window, "aqsfrxip1?");
+        QCOMPARE(filter->property("text").toString(), QString("aqsfrxip1?"));
+        QVERIFY(pickerRows(ui).isEmpty());
+        QCOMPARE(ui.window->property("sidebarOpen").toBool(), sidebar);
+        QCOMPARE(ui.backend->selectedCount(), 2);
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QVERIFY(!ui.backend->info()->property("open").toBool() && !ui.backend->viewerOpen());
+        filter->setProperty("text", QString());
+        typeText(ui.window, "TRIP");
+        QCOMPARE(pickerRows(ui), (QStringList{"Trip", "Tripod"}));
+        QVERIFY(albumWrites(ui).isEmpty());
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(pickerClosed(ui));
+        QTRY_COMPARE(albumWrites(ui), QStringList{"album_add TRIP sel-002,sel-004"});
+        QTRY_COMPARE(ui.backend->noticeMessage(), QString("Added 2 photos to “Trip”."));
+        QCOMPARE(ui.backend->selectedCount(), 2);
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+
+        // They are in the album, by identity and by pixels.
+        const auto sidebarRow = [&](const QString &album) {
+            for (int i = 0; i < ui.backend->userAlbums().size(); ++i)
+                if (ui.backend->userAlbums().at(i).toMap().value("albumId").toString() == album)
+                    return named(ui.root, QStringLiteral("userAlbum_%1").arg(i));
+            return static_cast<QQuickItem *>(nullptr);
+        };
+        click(ui.window, sidebarRow("TRIP"));
+        QTRY_COMPARE(ui.backend->activeAlbumId(), QString("TRIP"));
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        for (int i : {2, 4}) {
+            const QColor want = QColor::fromHsv(i * 9, 200, 200);
+            ui.verifyTileRenderedColor(tileName(i), [&](const QColor &c) { return sameColor(c, want); }, want.name());
+        }
+
+        // The open album isn't offered.
+        click(ui.window, ui.visibleTile(tileName(2)));
+        pressChar(ui.window, 'a');
+        QVERIFY(pickerOpens(ui));
+        QCOMPARE(pickerRows(ui), (QStringList{"Inner", "Tripod"}));
+        // With two albums Create comes up where New Album was: a double click there doesn't create.
+        typeText(ui.window, "Peaks");
+        settle(ui.window);
+        const QRectF newRow = sceneRect(named(ui.root, "albumPickerNewRow"));
+        pressKey(ui.window, Qt::Key_Return);
+        settle(ui.window);
+        const QPoint create = sceneRect(named(ui.root, "albumPickerCreateButton")).center().toPoint();
+        QVERIFY(newRow.contains(create));
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(pickerClosed(ui));
+        pressChar(ui.window, 'a');
+        QVERIFY(pickerOpens(ui));
+        typeText(ui.window, "Peaks");
+        settle(ui.window);
+        doubleClickSlowly(ui, create);
+        QVERIFY(ui.backend->albumPicker()->asking());
+        QVERIFY(named(ui.root, "albumPickerCreateButton")->isVisible());
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(pickerClosed(ui));
+
+        // An empty one says how to fill it.
+        QVERIFY(!named(ui.root, "emptyHint")->isVisible());
+        click(ui.window, sidebarRow("TRIPOD"));
+        QTRY_COMPARE(ui.backend->totalCount(), 0);
+        QTRY_VERIFY(named(ui.root, "emptyHint")->isVisible());
+        QCOMPARE(named(ui.root, "emptyHint")->property("text").toString(),
+                 QString("Select photos in the library and press A, or drop files here."));
+        ui.backend->openAlbum("icloud_shared", "SH1");
+        QTRY_VERIFY(!named(ui.root, "emptyHint")->isVisible());
+        QCOMPARE(albumWrites(ui).size(), 1);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A on a photo, in the viewer and its menu, and the selection's button; rows by key and mouse.
+    void albumPickerOpensFromEveryPlace() {
+        UiHarness ui;
+        openWithAlbums(ui, "album-picker-ways");
+        if (QTest::currentTestFailed())
+            return;
+        QStringList want;
+        click(ui.window, ui.visibleTile(tileName(3)));
+        pressChar(ui.window, 'a');
+        QVERIFY(pickerOpens(ui));
+        // Down past the last album is New Album, and no further; Up comes back.
+        auto *sheet = named(ui.root, "albumPickerSheet");
+        for (int i = 0; i < 6; ++i)
+            pressKey(ui.window, Qt::Key_Down);
+        QVERIFY(sheet->property("newHighlighted").toBool());
+        pressKey(ui.window, Qt::Key_Up);
+        QCOMPARE(sheet->property("highlight").toInt(), 2);
+        QVERIFY(QAccessible::queryAccessibleInterface(named(ui.root, "albumPickerRow_2"))->state().selected);
+        pressKey(ui.window, Qt::Key_Return); // Tripod
+        QVERIFY(pickerClosed(ui));
+        want << "album_add TRIPOD sel-003";
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_VERIFY(ui.backend->albumPicker()->idle());
+        QVERIFY(!ui.backend->viewerOpen()); // Return went to the sheet alone
+
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("sel-004"));
+        pressChar(ui.window, 'a');
+        QVERIFY(pickerOpens(ui));
+        pressKey(ui.window, Qt::Key_Right); // the field's, not the viewer's
+        QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("sel-004"));
+        click(ui.window, named(ui.root, "albumPickerRow_1")); // Trip
+        QVERIFY(pickerClosed(ui));
+        want << "album_add TRIP sel-004";
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_VERIFY(ui.backend->albumPicker()->idle());
+
+        click(ui.window, named(ui.root, "viewerMoreButton"));
+        QTRY_VERIFY(ui.window->findChild<QObject *>("contextMenu")->property("opened").toBool());
+        settle(ui.window);
+        click(ui.window, named(ui.root, "contextMenuItem_addToAlbum"));
+        QVERIFY(pickerOpens(ui));
+        click(ui.window, named(ui.root, "albumPickerRow_0")); // Inner
+        QVERIFY(pickerClosed(ui));
+        want << "album_add INNER sel-004";
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_VERIFY(ui.backend->albumPicker()->idle());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+
+        // The menu of one photo is about that photo, whatever had the focus.
+        rightClick(ui.window, ui.visibleTile(tileName(7)));
+        QTRY_VERIFY(ui.window->findChild<QObject *>("contextMenu")->property("opened").toBool());
+        settle(ui.window);
+        click(ui.window, named(ui.root, "contextMenuItem_addToAlbum"));
+        QVERIFY(pickerOpens(ui));
+        // A double click adds once.
+        doubleClickSlowly(ui, sceneRect(named(ui.root, "albumPickerRow_2")).center().toPoint());
+        QVERIFY(pickerClosed(ui));
+        want << "album_add TRIPOD sel-007";
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_VERIFY(ui.backend->albumPicker()->idle());
+
+        for (int i : {0, 1})
+            click(ui.window, ui.visibleTile(tileName(i)), Qt::ControlModifier);
+        click(ui.window, named(ui.root, "selectionAlbumButton"));
+        QVERIFY(pickerOpens(ui));
+        // New Album, by mouse: its name, then Create.
+        typeText(ui.window, "Peaks");
+        auto *newRow = named(ui.root, "albumPickerNewRow");
+        QCOMPARE(QAccessible::queryAccessibleInterface(newRow)->text(QAccessible::Name), QString("New Album “Peaks”…"));
+        click(ui.window, newRow);
+        auto *name = named(ui.root, "albumPickerName");
+        QVERIFY(name && name->hasActiveFocus());
+        QCOMPARE(name->property("selectedText").toString(), QString("Peaks"));
+        QCOMPARE(pickerDialog(ui)->property("title").toString(), QString("New Album"));
+        QCOMPARE(named(ui.root, "albumPickerCount")->property("text").toString(), QString("2 photos will be added to it."));
+        QVERIFY(ui.snapshot("name"));
+        typeText(ui.window, " a q ");
+        QCOMPARE(name->property("text").toString(), QString(" a q "));
+        QTest::qWait(100);
+        QCOMPARE(albumWrites(ui), want);
+        click(ui.window, named(ui.root, "albumPickerCreateButton"));
+        QVERIFY(pickerClosed(ui));
+        QTRY_COMPARE(albumWrites(ui).size(), want.size() + 2);
+        QCOMPARE(albumWrites(ui).at(want.size()), QString("album_create a q"));
+        QVERIFY(albumWrites(ui).last().startsWith("album_add NEW") && albumWrites(ui).last().endsWith(" sel-000,sel-001"));
+        QTRY_VERIFY(ui.backend->albumPicker()->idle());
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+
+        // The second click of a double click on what opened the sheet, landing on an album: adds nothing.
+        ui.backend->clearSelection();
+        click(ui.window, ui.visibleTile(tileName(3)));
+        pressChar(ui.window, 'a');
+        QVERIFY(pickerOpens(ui));
+        const QPoint onRow = sceneRect(named(ui.root, "albumPickerRow_1")).center().toPoint();
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(pickerClosed(ui));
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::ControlModifier, onRow); // wherever that is in the grid
+        settle(ui.window);
+        ui.backend->clearSelection();
+        ui.backend->setFocusedIndex(ui.backend->rowModel()->indexForKey(tileName(3)));
+        pressChar(ui.window, 'a');
+        QVERIFY(pickerOpens(ui));
+        QVERIFY(sceneRect(named(ui.root, "albumPickerRow_1")).contains(onRow));
+        QTest::lastMouseTimestamp -= QTest::mouseDoubleClickInterval; // mouseClick adds it to keep clicks apart
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, onRow);
+        settle(ui.window);
+        QVERIFY(ui.backend->albumPicker()->asking());
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(pickerClosed(ui));
+        QTest::qWait(100);
+        QCOMPARE(albumWrites(ui).size(), want.size() + 2);
+
+        // Not for a photo nobody sees: Years and Months show cards, not the focused photo.
+        pressChar(ui.window, '1');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("years"));
+        settle(ui.window);
+        pressChar(ui.window, 'a');
+        settle(ui.window);
+        QVERIFY(ui.backend->albumPicker()->idle() && !pickerDialog(ui)->property("visible").toBool());
+        ui.backend->toggleSelected(ui.backend->rowModel()->indexForKey(tileName(3))); // a selection is another matter
+        pressChar(ui.window, 'a');
+        QVERIFY(pickerOpens(ui));
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(pickerClosed(ui));
+        pressChar(ui.window, '3');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
+        settle(ui.window);
+
+        // Not in Recently Deleted.
+        ui.backend->clearSelection();
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET is_deleted = 1, in_recently_deleted = 1 WHERE asset_id = 'sel-011';"));
+        ui.backend->setView("deleted");
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
+        QTRY_VERIFY(ui.visibleTile(tileName(11)));
+        click(ui.window, ui.visibleTile(tileName(11)));
+        pressChar(ui.window, 'a');
+        settle(ui.window);
+        QVERIFY(ui.backend->albumPicker()->idle() && !pickerDialog(ui)->property("visible").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Leaving the sheet, either step, by any way: nothing is sent.
+    void albumPickerClosesWithoutWriting() {
+        UiHarness ui;
+        openWithAlbums(ui, "album-picker-close");
+        if (QTest::currentTestFailed())
+            return;
+        click(ui.window, ui.visibleTile(tileName(3)));
+        const auto open = [&](bool naming) {
+            pressChar(ui.window, 'a');
+            QVERIFY(pickerOpens(ui));
+            if (!naming)
+                return;
+            pressKey(ui.window, Qt::Key_Tab);
+            QVERIFY(named(ui.root, "albumPickerNewRow")->hasActiveFocus());
+            for (const char key : {'i', 'x', 'p', 'a'}) // not a text field, but not the photos either
+                pressChar(ui.window, key);
+            QVERIFY(!ui.backend->info()->property("open").toBool());
+            QCOMPARE(ui.backend->selectedCount(), 0);
+            QCOMPARE(ui.backend->activeView(), QString("all"));
+            QVERIFY(pickerDialog(ui)->property("opened").toBool());
+            pressKey(ui.window, Qt::Key_Return);
+            QVERIFY(named(ui.root, "albumPickerName")->hasActiveFocus());
+            QVERIFY(!named(ui.root, "albumPickerCreateButton")->isEnabled()); // no name yet
+            pressKey(ui.window, Qt::Key_Return);
+            typeText(ui.window, "Peaks");
+            QVERIFY(named(ui.root, "albumPickerCreateButton")->isEnabled());
+        };
+        for (const bool naming : {false, true}) {
+            open(naming);
+            if (QTest::currentTestFailed())
+                return;
+            // Outside: it stays, with what was typed.
+            QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, QPoint(5, 5));
+            settle(ui.window);
+            QVERIFY(pickerDialog(ui)->property("opened").toBool());
+            QCOMPARE(ui.backend->selectedCount(), 0);
+            pressKey(ui.window, Qt::Key_Escape);
+            QVERIFY(pickerClosed(ui));
+            QVERIFY(ui.backend->albumPicker()->idle());
+            open(naming);
+            if (QTest::currentTestFailed())
+                return;
+            click(ui.window, named(ui.root, naming ? "albumPickerNameCancelButton" : "albumPickerCancelButton"));
+            QVERIFY(pickerClosed(ui));
+            QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+            QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), tileName(3));
+        }
+
+        // What belongs to the click or key that got here chooses nothing: the rest of a double click
+        // on New Album, and a held Return.
+        open(false);
+        typeText(ui.window, "Peaks");
+        settle(ui.window);
+        const QPoint at = sceneRect(named(ui.root, "albumPickerNewRow")).center().toPoint();
+        doubleClickSlowly(ui, at);
+        const auto held = [&] {
+            QKeyEvent event(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, "\r", true);
+            QCoreApplication::sendEvent(ui.window, &event);
+        };
+        QVERIFY(named(ui.root, "albumPickerName") && named(ui.root, "albumPickerName")->hasActiveFocus());
+        held();
+        QVERIFY(ui.backend->albumPicker()->asking());
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(pickerClosed(ui));
+        open(false);
+        pressKey(ui.window, Qt::Key_Down); // an album is highlighted
+        held();
+        QVERIFY(ui.backend->albumPicker()->asking());
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(pickerClosed(ui));
+
+        // Typed ahead, before the sheet is there: not a shortcut either.
+        pressChar(ui.window, 'a');
+        pressChar(ui.window, 'x');
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        QVERIFY(pickerOpens(ui));
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(pickerClosed(ui));
+
+        // iCloud's libraries close: it waits, choosing nothing, and says so.
+        open(false);
+        const auto setMode = [&](const QByteArray &mode) { return writeFile(ui.dir.filePath("upload.mode"), mode); };
+        QVERIFY(setMode("libraries_closed"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(named(ui.root, "albumPickerBlocked")->isVisible());
+        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(ui.backend->albumPicker()->asking());
+        QVERIFY(setMode("libraries_fail"));
+        ui.backend->refreshNow();
+        QVERIFY(pickerClosed(ui));
+        QTest::qWait(100);
+        QVERIFY(albumWrites(ui).isEmpty());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The sidebar's + makes an empty album and opens it, also when there is none yet.
+    void newAlbumFromTheSidebar_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("albums");
+        QTest::newRow("en-first") << "en" << false;
+        QTest::newRow("en") << "en" << true;
+        QTest::newRow("ru") << "ru" << true;
+        QTest::newRow("ar") << "ar" << true;
+    }
+    void newAlbumFromTheSidebar() {
+        QFETCH(QString, language);
+        QFETCH(bool, albums);
+        UiHarness ui;
+        openWithAlbums(ui, "album-new-" + language, language, albums);
+        if (QTest::currentTestFailed())
+            return;
+        auto *button = named(ui.root, "newAlbumButton");
+        auto *heading = named(ui.root, "myAlbumsHeading");
+        auto *sort = named(ui.root, "albumSortCombo");
+        QTRY_VERIFY(button->isVisible() && heading->isVisible());
+        QCOMPARE(sort->isVisible(), albums);
+        settle(ui.window);
+        QVERIFY(!sceneRect(button).intersects(sceneRect(heading)));
+        if (albums) {
+            QVERIFY(!sceneRect(button).intersects(sceneRect(sort)));
+            QCOMPARE(sceneRect(button).center().x() < sceneRect(sort).center().x(), language != "ar");
+        }
+        QCOMPARE(QAccessible::queryAccessibleInterface(button)->text(QAccessible::Name),
+                 QCoreApplication::translate("Main", "New Album"));
+        QVERIFY(ui.snapshot("sidebar"));
+        ui.backend->toggleSelected(0); // a selection isn't what + is about
+        click(ui.window, button);
+        QVERIFY(pickerOpens(ui, "albumPickerName"));
+        QVERIFY(!named(ui.root, "albumPickerCount")->isVisible());
+        QVERIFY(ui.snapshot("name"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(pickerClosed(ui));
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+
+        // By keyboard: Return on it is its own, not the photo's.
+        button->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(pickerOpens(ui, "albumPickerName"));
+        QVERIFY(!ui.backend->viewerOpen());
+        typeText(ui.window, "Quiet days");
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(pickerClosed(ui));
+        QTRY_COMPARE(ui.backend->activeAlbumTitle(), QString("Quiet days"));
+        QCOMPARE(ui.backend->activeView(), QString("album"));
+        QTRY_COMPARE(ui.backend->totalCount(), 0);
+        QCOMPARE(albumWrites(ui), QStringList{"album_create Quiet days"});
+        const auto listed = [&] {
+            for (int i = 0; i < ui.backend->userAlbums().size(); ++i) {
+                auto *row = named(ui.root, QStringLiteral("userAlbum_%1").arg(i));
+                if (row && row->isVisible() && mapProperty(row, "modelData").value("title").toString() == "Quiet days")
+                    return row->property("isActiveAlbum").toBool();
+            }
+            return false;
+        };
+        QTRY_VERIFY(listed());
+        QVERIFY(ui.snapshot("empty"));
+
+        // Without the libraries nothing can be made, and the + that goes doesn't keep the keyboard.
+        button->forceActiveFocus(Qt::TabFocusReason);
+        QVERIFY(button->hasActiveFocus() && ui.window->property("headerControlFocused").toBool());
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "libraries_closed"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(!button->isVisible());
+        QTRY_VERIFY(!button->hasActiveFocus() && !ui.window->property("headerControlFocused").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // Nothing in a title may displace the photos or the buttons, at the smallest window.
     void albumProposalTitleCannotDisplaceTheButtons() {
         UiHarness ui;
@@ -1905,8 +2402,12 @@ private slots:
             fixtures::seedAssets(db, "icloud_shared", {a});
             db.upsertAlbum({"icloud", "mine", "PrimarySync", "album", hostile("mine"), "", 0, true, "", 0});
             db.upsertAlbum({"icloud_shared", "theirs", "SharedStream:theirs", "shared", hostile("theirs"), "", 0, true, "shared-1", 1});
+            a.sourceId = "icloud";
+            a.assetId = "own-1";
+            a.filename = "own.jpg";
+            fixtures::seedAssets(db, "icloud", {a});
             return db.replaceAlbumAssets("icloud_shared", "theirs", {"shared-1"});
-        }));
+        }, albumSidecar(ui), true));
 
         // Every Text on screen that shows a hostile name, and whether it is plain.
         QStringList shown;
@@ -1931,6 +2432,16 @@ private slots:
 
         QTRY_VERIFY(inViewport(named(ui.root, "sharedAlbum_0"), ui.root));
         QVERIFY(scan().contains("/mine.png"));
+        // Add to Album: its row, and the name typed for a new one.
+        QTRY_VERIFY(ui.backend->canAlbums() && ui.visibleTile("icloud|own-1"));
+        click(ui.window, ui.visibleTile("icloud|own-1"));
+        pressChar(ui.window, 'a');
+        QTRY_VERIFY(named(ui.root, "albumPickerRow_0"));
+        QTRY_COMPARE(scan().count("/mine.png"), 2); // sidebar and row
+        named(ui.root, "albumPickerFilter")->setProperty("text", hostile("typed"));
+        QTRY_VERIFY(scan().contains("/typed.png"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(ui.backend->albumPicker()->idle());
         click(ui.window, named(ui.root, "sharedAlbum_0"));
         QTRY_COMPARE(ui.backend->totalCount(), 1);
         QTRY_VERIFY(scan().count("/theirs.png") >= 2); // sidebar and heading

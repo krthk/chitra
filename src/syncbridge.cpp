@@ -528,7 +528,8 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         for (const QJsonValue &value : obj.value(QStringLiteral("failed")).toArray())
             failed.insert(value.toObject().value(QStringLiteral("asset_id")).toString(),
                           value.toObject().value(QStringLiteral("code")).toString());
-        emit albumAdded(obj.value(QStringLiteral("id")).toInt(), added, failed);
+        emit albumAdded(obj.value(QStringLiteral("id")).toInt(), added, failed,
+                        obj.value(QStringLiteral("code")).toString());
         return;
     }
 

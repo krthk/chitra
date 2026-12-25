@@ -116,6 +116,8 @@ VIEW_PRESETS: dict[str, dict] = {
                "found": (32, 83, 4, 97, 96)},
     # The sheet `chitra propose album` opens, for this many of the newest photos.
     "proposal": {"keys": "", "delay_ms": 2000, "info_open": False, "proposal": 28},
+    # Add to Album (A), for three selected photos.
+    "album-picker": {"keys": "X Right X Right X A", "delay_ms": 2000, "info_open": False},
 }
 
 # Days until iCloud removes each showcase photo in Recently Deleted; None is a photo iCloud

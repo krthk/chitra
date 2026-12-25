@@ -21,6 +21,7 @@ Rectangle {
     required property string glyphChevronDown
     required property string glyphChevronRight
     required property string glyphChevronLeft
+    required property string glyphPlus
 
     signal applicationMenuRequested(bool fromKeyboard)
     signal albumMenuRequested(string albumId, real sceneX, real sceneY)
@@ -30,6 +31,7 @@ Rectangle {
     signal focusReleased() // the keyboard goes back to the photos
 
     property alias headerFocused: syncHeaderControl.controlFocused
+    readonly property bool newAlbumFocused: newAlbumButton.activeFocus
     property alias syncDetailsOpen: syncHeaderControl.detailsOpen
     property alias applicationMenuButton: syncHeaderControl.applicationMenuButton
     readonly property bool dropdownOpen: (albumSortCombo.popup && albumSortCombo.popup.visible)
@@ -40,6 +42,7 @@ Rectangle {
         return item instanceof SidebarViewRow
             || item instanceof SidebarFoldRow
             || item instanceof SidebarCombo
+            || item === newAlbumButton
     }
 
     // Scrolls the sidebar so a row that got keyboard focus is on screen.
@@ -607,7 +610,7 @@ Rectangle {
                 // My Albums section (iCloud user albums & nested folders)
                 RowLayout {
                     id: myAlbumsHeadingRow
-                    visible: backend.userAlbums.count > 0 || newAlbumDropRow.visible
+                    visible: backend.userAlbums.count > 0 || backend.canAlbums || newAlbumDropRow.visible
                     Layout.fillWidth: true
                     Layout.topMargin: 6
                     spacing: 6
@@ -620,6 +623,51 @@ Rectangle {
                         font.pixelSize: 11
                         font.bold: true
                         color: theme.colors.muted || theme.foreground
+                    }
+
+                    // An empty album (#573): asks for its name first. Drawn as Main.qml's icon buttons are.
+                    Button {
+                        id: newAlbumButton
+                        objectName: "newAlbumButton"
+                        visible: backend.canAlbums
+                        implicitWidth: 22
+                        implicitHeight: 22
+                        padding: 0
+                        leftPadding: 0 // Material sets these itself, which `padding` doesn't undo
+                        rightPadding: 0
+                        topPadding: 0
+                        bottomPadding: 0
+                        topInset: 0
+                        bottomInset: 0
+                        hoverEnabled: true
+                        focusPolicy: Qt.StrongFocus
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("New Album")
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 400
+                        ToolTip.text: qsTr("New Album")
+                        background: Rectangle {
+                            radius: Math.min(6, theme.radius)
+                            color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b,
+                                           newAlbumButton.down ? 0.2 : newAlbumButton.hovered ? 0.1 : 0)
+                            border.width: newAlbumButton.activeFocus ? 1 : 0
+                            border.color: theme.accent
+                        }
+                        contentItem: Text {
+                            text: root.glyphPlus
+                            font.family: root.glyphFamily
+                            font.pixelSize: 11
+                            color: theme.foreground
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            Accessible.ignored: true
+                        }
+                        Keys.onReturnPressed: clicked()
+                        Keys.onEnterPressed: clicked()
+                        onActiveFocusChanged: if (activeFocus) root.revealSidebarItem(newAlbumButton)
+                        // Gone with canAlbums: it must not keep focus (and Return) while hidden.
+                        onVisibleChanged: if (!visible && activeFocus) root.focusReleased()
+                        onClicked: backend.albumPicker.openNew()
                     }
 
                     // The order of My Albums and Shared Albums, on whichever heading comes

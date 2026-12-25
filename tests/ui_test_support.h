@@ -1527,7 +1527,7 @@ protected:
         const bool rtl = QGuiApplication::layoutDirection() == Qt::RightToLeft;
         for (const char *name : {"selectionClearButton", "selectionCountLabel", "viewHeading", "photoCountLabel",
                                  "viewLibraryLabel", "newPhotosBadge", "searchBox", "selectionFavoriteButton",
-                                 "selectionCopyButton", "exportButton", "selectionDeleteButton",
+                                 "selectionAlbumButton", "selectionCopyButton", "exportButton", "selectionDeleteButton",
                                  "gridInfoButton", "importButton"}) {
             auto *item = named(ui.root, name);
             QVERIFY2(item, name);
