@@ -754,6 +754,8 @@ def showcase_environment(session: Path, inherited: dict[str, str], *, auth: str 
         env.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", QT_SCALE_FACTOR="1")
     # The app would otherwise set up the image index by itself: a download of over a GB.
     env["CHITRA_SEARCH_INDEX"] = "manual"
+    # A preset that turns it on for a shot must leave nothing running in a session that is deleted.
+    env["CHITRA_WORK_AFTER_CLOSE"] = "0"
     if auth == "offline":
         env.update(CHITRA_OFFLINE="1", CHITRA_SYNC_BIN="/usr/bin/false",
                    CHITRA_ICLOUD_WRITES="0")

@@ -37,6 +37,9 @@ class VideoOutputTests(unittest.TestCase):
                    # No bus: a running Chitra can't be reached.
                    "DBUS_SESSION_BUS_ADDRESS": f"unix:path={temp}/no-bus",
                    "CHITRA_SYNC_BIN": "/usr/bin/false",
+                   # Or the app would get search ready, and go on with it after it has quit (#641),
+                   # in a home that is deleted by then.
+                   "CHITRA_SEARCH_INDEX": "manual",
                    "CHITRA_VIDEOS_START_MUTED": "1",
                    "QT_QPA_PLATFORM": "offscreen",
                    "QT_QUICK_BACKEND": "software",
