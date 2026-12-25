@@ -482,28 +482,29 @@ class SharedServerTests(SharedServerCase):
 
     def test_an_app_that_comes_back_brings_its_pause(self) -> None:
         guest = self.guest().sign_in()  # keeps the server
-        files = [self.root / f"{n}.jpg" for n in range(3)]
+        files = [self.root / f"{name}.jpg" for name in ("a", "b", "bad")]
         for file in files:
             file.write_bytes(b"jpeg")
 
-        def upload(app: Client, file: Path) -> None:
+        def upload(app: Client, file: Path, state: str = "done") -> None:
             app.send("upload", id=5, files=[{"path": str(file)}])
-            app.wait("upload_state", path=str(file), state="done")
+            app.wait("upload_state", path=str(file), state=state)
 
         self.assertEqual(self.app().sign_in().end(), 0)
         app = self.app().sign_in(sync_paused=True)
         self.guest().sign_in()  # not paused, which is not for a guest to say
-        # The fake can't read an upload back, which asks for an incremental sync. It has asked
-        # for the first by the time the second is done.
+        # The fake can't read an upload back, which asks for an incremental sync, just after the
+        # upload is said to be done. It has asked by the time the next file, which it doesn't
+        # take and so asks nothing for, has failed.
         upload(app, files[0])
-        upload(app, files[1])
+        upload(app, files[2], state="failed")
         app.send("sync_start", mode="full")
         app.wait("sync_progress", phase="idle")
         self.assertEqual(self.journal("sync"), ["full"])
         self.assertEqual(app.end(), 0)
 
         app = self.app().sign_in()
-        upload(app, files[2])
+        upload(app, files[1])
         self.wait_journal("sync", "incremental")
         app.wait("sync_progress", phase="idle")
         app.send("sync_start", mode="full")
