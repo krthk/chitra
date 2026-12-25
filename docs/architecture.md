@@ -928,15 +928,21 @@ The search field shows what it finds as a grid view (`activeView == "search"`), 
 selection, viewer, Info and export every view has. `SearchController` is created, and
 `PhotoSearchField.qml` loaded, when the field is first used.
 
-1. On Enter, a thread of its own reads the people's names (`Catalog::people`) and
-   `parseSearch()` splits the text into chips and a description.
+1. While the user types, `readSearch()` reads the text on every keystroke, in memory, into chips and a
+   description, and says which parts have other meanings (`SearchReading`). The bar shows it (`SearchReading.qml`),
+   and Enter runs it as it is.
+   The names come from `Catalog::names`: people, albums of the library, cameras of visible photos, and the countries and
+   states with a visible photo in them. A thread of its own reads them when the field gets the keyboard, and again after a
+   sync batch or a change of the albums, the counts or the language: at once while the field is typed in (the line follows), else
+   when it is next used. A search that no line was shown for waits for them.
 2. For a description the [image index worker](#image-index-435-445) runs `embed`
    as a `QProcess` of the GUI process, which only starts it and collects its output. Text in photos and people alone start nothing.
    It is started from the GUI thread because the kernel's SIGTERM on the parent's death follows
    the thread that forked. There is no resident worker: nothing runs between searches.
-3. `Catalog::match`, on the same thread as step 1, finds the photos in [the index](#reading-the-index-559-560), and `CatalogLoader` reads them
-   (`CatalogFilter.hits`) as one complete first part. Dates are a plain range
-   (`firstDay`/`lastDay`) in the same filter, so they need no index.
+3. `Catalog::match`, on the search's own thread, finds the photos in [the index](#reading-the-index-559-560), and `CatalogLoader` reads them
+   (`CatalogFilter.hits`) as one complete first part. Places, albums, kinds and cameras are `query::Filters`, as on the
+   command line, but by id: the name was looked up while typing. Without a description, quoted text or a person they need no index.
+   Dates, favorites and one kind alone are a plain `CatalogFilter`, as a view's.
 
 **Nothing changes until that first part arrives**: view, layout and photos switch in one turn.
 A newer search, `Esc` or going anywhere else stops the worker (SIGTERM) and raises the

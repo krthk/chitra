@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QKeyEvent>
 #include <QKeySequence>
 #include <QLoggingCategory>
 #include <QProcess>
@@ -209,6 +210,17 @@ int main(int argc, char *argv[]) {
         // A search, as if typed and entered.
         if (const QString search = qEnvironmentVariable("CHITRA_LOOK_SEARCH"); !search.isEmpty())
             backend.search()->run(search);
+        // Typed in the search field, and not entered (#566).
+        if (const QString typed = qEnvironmentVariable("CHITRA_LOOK_TYPE"); !typed.isEmpty()) {
+            QTimer::singleShot(800, &app, [&engine, typed] {
+                QObject *window = engine.rootObjects().constFirst();
+                QMetaObject::invokeMethod(window, "focusSearch");
+                for (const QChar c : typed) {
+                    QKeyEvent key(QEvent::KeyPress, 0, Qt::NoModifier, QString(c));
+                    QCoreApplication::sendEvent(window, &key);
+                }
+            });
+        }
         // Looking at photos, for its progress (the stand-in worker of bin/qa shot).
         if (qEnvironmentVariableIsSet("CHITRA_LOOK_INDEX")) {
             chitra::IndexJob *job = backend.indexJob();

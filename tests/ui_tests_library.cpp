@@ -2456,6 +2456,22 @@ private slots:
         QVERIFY(statusLabel);
         QCOMPARE(statusLabel->property("textFormat").toInt(), int(Qt::PlainText));
 
+        // How a search is read, and all of it in the tooltip where it doesn't fit.
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        pressChar(ui.window, '/');
+        typeText(ui.window, hostile("typed").replace('"', '\'') + " and a good many more words than there is room for in the bar");
+        QTRY_VERIFY(scan().contains("/typed.png"));
+        settle(ui.window);
+        auto *line = named(ui.root, "searchReading");
+        QVERIFY(line->width() > 60); // the long title gave way to it
+        QTest::mouseMove(ui.window, line->mapToScene(QPointF(line->width() / 2, line->height() / 2)).toPoint());
+        QObject *tip = nullptr;
+        QTRY_VERIFY((tip = ui.window->findChild<QObject *>("searchReadingTip")) && tip->property("opened").toBool());
+        shown.clear();
+        visit(tip->property("contentItem").value<QQuickItem *>());
+        QCOMPARE(shown.size(), 1);
+
         QTest::qWait(200); // long enough for a stray image request to reach the server
         QVERIFY2(rich.isEmpty(), qPrintable("rendered as HTML:\n" + rich.join('\n')));
         QCOMPARE(requests, 0);

@@ -882,6 +882,8 @@ void Backend::releaseMemory() {
 void Backend::attachSource(ICloudSource *source) {
     connect(source, &ICloudSource::catalogChanged, this, [this](bool rowsDeleted) {
         m_batchSinceIdle = true;
+        if (m_search)
+            m_search->catalogChanged(); // people, places, cameras
         // A delta read finds new rows by rowid. Once a row is gone, SQLite can give its rowid
         // to the next insert (an upload placeholder replaced by its photo, then another), so
         // the new row hides below the last rowid read: read the whole view instead.
@@ -1304,6 +1306,14 @@ void Backend::applySearchFilter(CatalogFilter *filter, const SearchResultPtr &se
         filter->firstDay = date->firstDay;
         filter->lastDay = date->lastDay;
     }
+    if (!search->hits) {
+        for (const SearchChip &chip : search->query.chips) {
+            if (chip.kind == SearchChip::MediaType && chip.id == SearchChip::kFavorites)
+                filter->favoritesOnly = true;
+            else if (chip.kind == SearchChip::MediaType)
+                filter->mediaKinds = chip.id;
+        }
+    }
 }
 
 void Backend::reloadCatalog(ReloadKind kind) {
@@ -1364,6 +1374,8 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         }
         m_albumsRead = true;
         m_albums = std::move(msg.albums);
+        if (m_search)
+            m_search->catalogChanged();
         ++m_coverLookup; // what is still being looked up is for the list before
         rebuildAlbumsLists();
         openNewAlbum();
@@ -1469,6 +1481,8 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
         || (counts.recent != m_recentCount) || (counts.edited != m_editedCount)
         || (counts.people != m_namedPeople)
         || (counts.deleted != m_deletedCount) || (counts.deletedExpiry != m_deletedExpiry);
+    if (countsChanged && m_search)
+        m_search->catalogChanged();
     m_allCount = counts.all;
     m_wholeLibraryCount = counts.wholeLibrary;
     if (std::exchange(m_hasSharedLibrary, counts.hasSharedLibrary) != counts.hasSharedLibrary)
@@ -2554,7 +2568,6 @@ SearchController *Backend::search() {
     if (!m_search) {
         m_search = std::make_unique<SearchController>(IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo}, this);
         m_search->setLibrary(m_library);
-        m_search->setNamedSource([this] { return catalogSettled() ? std::optional(m_namedPeople) : std::nullopt; });
         connect(m_search.get(), &SearchController::superseded, this, [this] {
             if (m_people)
                 m_people->cancelOpening(); // the last thing asked for counts
@@ -2695,7 +2708,7 @@ void Backend::showSearch(SearchResultPtr result) {
     // RAM (sub-ms, zero SQLite queries, shared GridText arenas) while keeping the exact async
     // delivery contract so callers that cancel during SearchController::found still supersede it.
     // Only while that snapshot is settled: otherwise the catalog has what it lacks, and is read.
-    if (settled && !filter.hits && (filter.firstDay > 0 || filter.lastDay > 0)) {
+    if (settled && !filter.hits && !filter.favoritesOnly && filter.mediaKinds == 0 && (filter.firstDay > 0 || filter.lastDay > 0)) {
         CatalogFilter whole;
         whole.library = m_library;
         SnapshotPtr base;
@@ -5343,6 +5356,8 @@ void Backend::clearNotice() {
 }
 
 void Backend::reformatDates() {
+    if (m_search)
+        m_search->catalogChanged(); // the names of the kinds
     m_rowModel.reformatLabels();
     rebuildSummariesIfActive();
     if (m_rowModel.rowCount() > 0) {

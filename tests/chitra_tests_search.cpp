@@ -51,19 +51,19 @@ private slots:
         QFETCH(QString, expected);
         QFETCH(QString, locale);
         const QStringList names{"Anna Berg", "Anna Lind", "Ben Ode", "Dr. Kay", QStringLiteral("\u82b1\u5b50")};
-        QCOMPARE(described(chitra::parseSearch(typed, {}, names, QLocale(locale), 2026)), expected);
+        QCOMPARE(described(parseSearch(typed, {}, names, QLocale(locale), 2026)), expected);
     }
 
     void searchAddsToTheChipsAndKeepsPlainWords() {
         const QStringList names{"Ben Ode", "Rose"};
         const QLocale en(QLocale::English);
-        const auto first = chitra::parseSearch("Ben 2019", {}, names, en, 2026);
+        const auto first = parseSearch("Ben 2019", {}, names, en, 2026);
         // A new date replaces the old one; the same person isn't added twice.
-        const auto second = chitra::parseSearch("ben 2020 snow", first.chips, names, en, 2026);
+        const auto second = parseSearch("ben 2020 snow", first.chips, names, en, 2026);
         QCOMPARE(described(second), QString("date(20200101-20201231) person(Ben Ode) text(snow)"));
         // Names inside one another: the longest, and what is left of it is nobody else.
         const QStringList nested{"Maria", "Anna Maria", QStringLiteral("\u592a\u90ce"), QStringLiteral("\u5c71\u7530\u592a\u90ce")};
-        const auto read = [&](const QString &typed) { return described(chitra::parseSearch(typed, {}, nested, en, 2026)); };
+        const auto read = [&](const QString &typed) { return described(parseSearch(typed, {}, nested, en, 2026)); };
         QCOMPARE(read(QStringLiteral("\u5c71\u7530\u592a\u90ce\u306e\u5199\u771f")),
                  QStringLiteral("person(\u5c71\u7530\u592a\u90ce) text(\u306e\u5199\u771f)"));
         QCOMPARE(read(QStringLiteral("\u592a\u90ce\u3068\u5c71\u7530\u592a\u90ce")),
@@ -71,9 +71,304 @@ private slots:
         QCOMPARE(read("Anna Maria at sea"), QString("person(Anna Maria) text(at sea)"));
         QCOMPARE(read("maria and anna maria"), QString("person(Anna Maria) person(Maria)"));
         // Words turned back into text describe the picture, also where they'd be a name or a year.
-        QCOMPARE(described(chitra::parseSearch("rose garden", {}, names, en, 2026)), QString("person(Rose) text(garden)"));
-        QCOMPARE(described(chitra::parseSearch("rose garden", {}, names, en, 2026, {"rose"})), QString("text(rose garden)"));
-        QCOMPARE(described(chitra::parseSearch("rose Rose", {}, names, en, 2026, {"rose"})), QString("person(Rose) text(rose)"));
+        QCOMPARE(described(parseSearch("rose garden", {}, names, en, 2026)), QString("person(Rose) text(garden)"));
+        QCOMPARE(described(parseSearch("rose garden", {}, names, en, 2026, {"rose"})), QString("text(rose garden)"));
+        QCOMPARE(described(parseSearch("rose Rose", {}, names, en, 2026, {"rose"})), QString("person(Rose) text(rose)"));
+    }
+
+    // #566: places, albums, kinds and cameras, and words that can be several of these.
+    static chitra::SearchNames everyName() {
+        using Chip = chitra::SearchChip;
+        chitra::SearchNames names;
+        for (const char *person : {"Rose Carter", "Ben Okafor", "Japan Jones"})
+            names.addPerson(person);
+        names.addPerson(QStringLiteral("\u82b1\u5b50"));
+        names.add({"Japan"}, {Chip::Place, "Japan", {}, {}, 0, 0, 7});
+        names.add({"Georgia"}, {Chip::Place, "Georgia", {}, {}, 0, 0, 8});
+        names.add({"Georgia"}, {Chip::Place, "Georgia, United States", {}, {}, 0, 0, 9});
+        names.add({QStringLiteral("C\u00f4te d\u2019Azur"), "cote d'azur"}, {Chip::Place, QStringLiteral("C\u00f4te d\u2019Azur"), {}, {}, 0, 0, 10});
+        names.add({"Japan"}, {Chip::Album, "Japan", {}, {"a1"}});
+        names.add({"Japan Trip 2024"}, {Chip::Album, "Japan Trip 2024", {}, {"a2"}});
+        names.add({"Kyoto & Nara"}, {Chip::Album, "Kyoto & Nara", {}, {"a3"}});
+        names.add({"Beach"}, {Chip::Album, "Beach", {}, {"a4"}});
+        names.add({"beach"}, {Chip::Album, "beach", {}, {"a5"}});
+        names.add({"2019"}, {Chip::Album, "2019", {}, {"a6"}});
+        names.add({"..."}, {Chip::Album, "...", {}, {"a7"}});
+        names.add({QStringLiteral("\u30d3\u30c7\u30aa"), "Videos", "Video"}, {Chip::MediaType, "Videos", {}, {}, 0, 0, chitra::MediaVideo});
+        names.add({"Bildschirmfotos", "Screenshots"}, {Chip::MediaType, "Bildschirmfotos", {}, {}, 0, 0, chitra::MediaScreenshot});
+        names.add({"Favoris", "Favorites", "favourites"}, {Chip::MediaType, "Favorites", {}, {}, 0, 0, Chip::kFavorites});
+        names.add({"PowerShot 9", "Canon PowerShot 9"}, {Chip::Camera, "PowerShot 9", {}, {"Canon PowerShot 9"}});
+        return names;
+    }
+
+    // Each piece of the line, and the part it turns: "0:person(Rose Carter) text(garden)".
+    static QString pieces(const chitra::SearchReading &reading) {
+        QStringList out;
+        for (const chitra::SearchReading::Piece &piece : reading.pieces) {
+            const QString what = piece.chip ? described({{*piece.chip}, {}}) : described({{}, piece.text});
+            out << (piece.part < 0 ? what : QString::number(piece.part) + ':' + what);
+        }
+        return out.join(' ');
+    }
+
+    void searchReadsNamesOfEveryKind_data() {
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("in the order typed") << "rose garden georgia 2024"
+            << "0:person(Rose Carter) text(garden) 1:place(Georgia) 2:date(20240101-20241231)";
+        QTest::newRow("person before place") << "japan" << "0:person(Japan Jones)";
+        QTest::newRow("longest first") << "rose japan trip 2024" << "0:person(Rose Carter) 1:album(a2)";
+        QTest::newRow("date before album") << "2019" << "0:date(20190101-20191231)";
+        QTest::newRow("album when a date is there") << "2020-05-01 2019" << "0:date(20200501-20200501) 1:album(a6)";
+        QTest::newRow("accents and apostrophes") << QStringLiteral("COTE D'AZUR sunset") << QStringLiteral("0:place(C\u00f4te d\u2019Azur) text(sunset)");
+        QTest::newRow("punctuation in a name") << "kyoto & nara, videos" << "0:album(a3) 1:kind(Videos)";
+        QTest::newRow("only punctuation") << "... , !" << "text(... , !)";
+        QTest::newRow("albums of one title") << "BEACH" << "0:album(a4|a5)";
+        QTest::newRow("another language's kind") << "bildschirmfotos favoris" << "0:kind(Bildschirmfotos) 1:kind(Favorites)";
+        QTest::newRow("English besides it") << "screenshots favourites" << "0:kind(Bildschirmfotos) 1:kind(Favorites)";
+        QTest::newRow("camera") << "canon powershot 9 dog" << "0:camera(PowerShot 9) text(dog)";
+        QTest::newRow("part of a name") << "powershot beaches geo" << "text(powershot beaches geo)";
+        QTest::newRow("joining words") << "ben and rose in georgia" << "0:person(Ben Okafor) 1:person(Rose Carter) 2:place(Georgia)";
+        QTest::newRow("quoted") << "\"japan\" beach \"exit\" dog" << "words(japan) 0:album(a4|a5) words(exit) text(dog)";
+        QTest::newRow("one description") << "old georgia houses" << "text(old houses) 0:place(Georgia)";
+        QTest::newRow("unspaced scripts") << QStringLiteral("\u82b1\u5b50\u306e\u30d3\u30c7\u30aa")
+            << QStringLiteral("0:person(\u82b1\u5b50) 1:kind(Videos)");
+    }
+    void searchReadsNamesOfEveryKind() {
+        QFETCH(QString, typed);
+        QFETCH(QString, expected);
+        const auto reading = chitra::readSearch(typed, {}, everyName(), QLocale(QLocale::English), 2026);
+        QCOMPARE(pieces(reading), expected);
+        // What the line shows is what is searched for.
+        for (const chitra::SearchReading::Piece &piece : reading.pieces) {
+            QVERIFY(piece.chip ? std::any_of(reading.query.chips.cbegin(), reading.query.chips.cend(),
+                                             [&](const chitra::SearchChip &chip) { return chip.sameAs(*piece.chip); })
+                               : piece.text == reading.query.text);
+        }
+    }
+
+    void searchReadingsTurnToThePlainWord() {
+        const chitra::SearchNames names = everyName();
+        QVector<chitra::SearchTurn> turns;
+        const auto read = [&](const QString &typed) { return chitra::readSearch(typed, {}, names, QLocale(QLocale::English), 2026, turns); };
+        const auto turn = [&](const QString &typed, int part) {
+            turns = read(typed).turned(part, turns);
+            return pieces(read(typed));
+        };
+        QCOMPARE(pieces(read("rose japan")), QString("0:person(Rose Carter) 1:person(Japan Jones)"));
+        QCOMPARE(turn("rose japan", 1), QString("0:person(Rose Carter) 1:place(Japan)"));
+        QCOMPARE(turn("rose japan", 1), QString("0:person(Rose Carter) 1:album(a1)"));
+        QCOMPARE(pieces(read("rose japan gate")), QString("0:person(Rose Carter) 1:album(a1) text(gate)")); // also with more typed
+        QCOMPARE(turn("rose japan gate", 1), QString("0:person(Rose Carter) 1:text(japan gate)"));
+        QCOMPARE(turn("rose japan gate", 0), QString("1:text(rose japan gate)"));
+        QCOMPARE(turn("rose japan gate", 1), QString("0:text(rose gate) 1:person(Japan Jones)")); // and around
+        QCOMPARE(turn("rose japan gate", 0), QString("0:person(Rose Carter) 1:person(Japan Jones) text(gate)"));
+        QVERIFY(turns.isEmpty());
+
+        // A whole run becomes words: none of it is somebody else.
+        QCOMPARE(turn("rose carter", 0), QString("0:text(rose carter)"));
+        turns.clear();
+        // The one that was turned, not another like it.
+        QCOMPARE(turn("rose carter rose", 1), QString("0:person(Rose Carter) 1:text(rose)"));
+        turns.clear();
+        // Two places of one name.
+        QCOMPARE(turn("georgia", 0), QString("0:place(Georgia, United States)"));
+        QCOMPARE(turn("georgia", 0), QString("0:text(georgia)"));
+        turns.clear();
+        // A year that became a word leaves room for another date.
+        QCOMPARE(turn("2024 2025", 0), QString("0:text(2024) 1:date(20250101-20251231)"));
+    }
+
+    // #566: found by the catalog alone or with a description, whatever else the index would rank higher.
+    void backendSearchByNamesFiltersTheCatalog() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 10, 1);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        const auto id = [&](int row) { return rows[row].id.toUtf8(); };
+        const auto in = [&](std::initializer_list<int> which) {
+            QByteArrayList list;
+            for (const int row : which)
+                list << '\'' + id(row) + '\'';
+            return '(' + list.join(',') + ')';
+        };
+        const QByteArray member = "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', ";
+        QVERIFY(execSql(dbPath,
+            "UPDATE assets SET latitude = 35.68, longitude = 139.69 WHERE asset_id IN " + in({0, 1, 2}) + ";" // Tokyo
+            "UPDATE assets SET latitude = 45.42, longitude = -75.7 WHERE asset_id IN " + in({3, 4}) + ";"     // Ottawa
+            "UPDATE assets SET latitude = -33.45, longitude = -70.67, is_hidden = 1 WHERE asset_id = '" + id(9) + "';" // Santiago
+            "UPDATE assets SET is_favorite = 1 WHERE asset_id IN " + in({1, 5}) + ";"
+            "UPDATE assets SET media_kinds = 128 WHERE asset_id IN " + in({2, 6}) + ";"
+            "UPDATE assets SET media_kinds = 129 WHERE asset_id = '" + id(7) + "';" // a video too
+            "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'a1', 'album', 'Trip'), "
+            "('icloud', 'a2', 'album', 'trip'), ('icloud', 'a3', 'album', 'Best of'), ('icloud', 'f', 'folder', 'Travel'), "
+            "('icloud_shared', 'x', 'shared', 'Neighbors');"
+            + member + "'a1', '" + id(0) + "');" + member + "'a1', '" + id(3) + "');" + member + "'a2', '" + id(8) + "');"
+            + member + "'a2', '" + id(3) + "');" + member + "'a3', '" + id(3) + "');" + member + "'a3', '" + id(6) + "');"
+            "INSERT INTO asset_details (source_id, asset_id, camera_make, camera_model) VALUES "
+            "('icloud', '" + id(1) + "', 'Canon', 'PowerShot 9'), ('icloud', '" + id(4) + "', 'Canon', 'PowerShot 9 X');"));
+        SearchWorker worker(opts.dataDir);
+        QStringList all;
+        for (const int row : {9, 8, 7, 6, 5, 4, 3, 2, 1, 0}) // oldest first
+            all << rows[row].id;
+        worker.find(all, QList<double>(10, 0.2));
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 9, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        const auto find = [&](const QString &words) {
+            backend.leaveSearch();
+            search->run(words);
+            if (!QTest::qWaitFor([&] { return !search->isRunning(); }, kWorkerMs))
+                return QString("still running");
+            QStringList found;
+            for (int i = 0; i < backend.rowModel()->totalAssets(); ++i)
+                found << QString::number(all.size() - 1 - all.indexOf(backend.rowModel()->compositeKeyAt(i).section('|', 1)));
+            return found.join(' ') + (search->problem().isEmpty() ? "" : " " + search->problem());
+        };
+        QCOMPARE(find("japan"), QString("0 1 2"));
+        QCOMPARE(find("trip"), QString("0 3 8")); // both albums of that name, each photo once
+        QCOMPARE(find("trip best of"), QString("3"));
+        QCOMPARE(find("trip canada"), QString("3"));
+        QCOMPARE(find("screenshots"), QString("2 6 7"));
+        QCOMPARE(find("screenshots videos"), QString("7"));
+        QCOMPARE(find("favourites"), QString("1 5"));
+        QCOMPARE(find("favorites in Japan"), QString("1"));
+        // With the whole library in memory, whose days alone answer a search for dates.
+        QCOMPARE(find("2025 favorites"), QString("1"));
+        QCOMPARE(find("2025 screenshots"), QString("2"));
+        QCOMPARE(find("2025"), QString("0 1 2"));
+        QCOMPARE(find("PowerShot 9"), QString("1")); // not the PowerShot 9 X
+        QCOMPARE(find("canon powershot 9 x canada"), QString("4"));
+        QCOMPARE(find("2025-01-01 japan"), QString("2"));
+        QCOMPARE(worker.asked().size(), 0); // the catalog knows
+
+        QCOMPARE(find("dogs japan"), QString("2 1 0")); // in the order of the index
+        QCOMPARE(find("trip dogs"), QString("8 3 0"));
+        QCOMPARE(find("screenshots dogs"), QString("7 6 2"));
+        QCOMPARE(find("powershot 9 dogs"), QString("1"));
+        QCOMPARE(find("\"exit\" canada"), QString("3 4"));
+        QCOMPARE(find("\"exit\" trip best of"), QString("3"));
+        // Not names here: a folder, a Shared Album, and a place where only a hidden photo is from.
+        for (const char *words : {"travel", "neighbors", "chile"}) {
+            QVERIFY(!find(words).isEmpty());
+            QCOMPARE(search->text(), QString(words));
+        }
+
+        // An album made meanwhile can be typed once the app has heard of it.
+        QVERIFY(execSql(dbPath, "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'a4', 'album', 'Picnic');" + member + "'a4', '" + id(5) + "');"));
+        search->catalogChanged();
+        search->read("picnic");
+        QTRY_COMPARE(search->reading().value(0).toMap().value("kind").toString(), QString("album"));
+        QCOMPARE(find("picnic"), QString("5"));
+    }
+
+    // #566: a place can be typed when a photo of the library is there, whatever is next to it.
+    void searchNamesThePlacesOfTheLibrary() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 5, 1);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        const auto at = [&](int row, const char *latitude, const char *longitude) {
+            return QByteArray("UPDATE assets SET latitude = ") + latitude + ", longitude = " + longitude + " WHERE asset_id = '"
+                + rows[row].id.toUtf8() + "';";
+        };
+        QVERIFY(execSql(dbPath,
+            at(0, "47.552", "7.642") + at(1, "47.552", "7.648") // some hundred metres apart, across a border
+            + at(2, "41.72", "44.83")    // Tbilisi
+            + at(3, "33.75", "-84.39")   // Atlanta
+            + at(4, "-33.45", "-70.67")  // Santiago, in a Shared Album
+            + "INSERT INTO sources (source_id, kind, label) VALUES ('icloud_shared', 'icloud_shared', 'Shared Albums');"
+              "UPDATE assets SET source_id = 'icloud_shared' WHERE asset_id = '" + rows[4].id.toUtf8() + "';"));
+        chitra::query::Catalog catalog(dir.path(), dir.filePath("cache"));
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        const chitra::query::Names found = catalog.names(&error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QHash<QString, QStringList> places;
+        for (const auto &place : found.places)
+            places.insert(place.label, place.names);
+        const QStringList labels = places.keys();
+        for (const char *there : {"Switzerland", "Germany", "Georgia", "Georgia, United States", "United States"})
+            QVERIFY2(labels.contains(there), qPrintable(labels.join('|') + " lacks " + there));
+        QVERIFY2(!labels.contains("Chile"), qPrintable(labels.join('|')));
+
+        // What the line calls a place can be typed.
+        chitra::SearchNames names;
+        for (const auto &place : found.places)
+            names.add(place.names, {chitra::SearchChip::Place, place.label, {}, {}, 0, 0, place.region});
+        const auto reading = chitra::readSearch("Georgia, United States", {}, names, QLocale("en"), 2025, {});
+        QCOMPARE(reading.query.chips.size(), 1);
+        QCOMPARE(reading.query.chips.first().label, QString("Georgia, United States"));
+    }
+
+    // #566: Enter before the names are here waits for those the catalog has by then.
+    void searchWaitsForTheNamesOfNow() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("s", QDate(2025, 1, 3), 1, 1)));
+        chitra::SearchController search({dir.path(), dir.filePath("cache"), false});
+        search.run("picnic");
+        QThread::msleep(200); // they are read by now, and wait for the event loop
+        QVERIFY(execSql(dbPath, "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'a1', 'album', 'Picnic');"));
+        search.catalogChanged();
+        QTRY_COMPARE_WITH_TIMEOUT(search.chips().value(0).toMap().value("kind").toString(), QString("album"), kWorkerMs);
+        QCOMPARE(search.text(), QString());
+
+        // A name with other letters in it is found in a run of characters, whatever their case.
+        chitra::SearchNames names;
+        names.add({QStringLiteral("京都Trip")}, {chitra::SearchChip::Album, QStringLiteral("京都Trip"), {}, {"a2"}});
+        const auto query = chitra::readSearch(QStringLiteral("京都tripの写真"), {}, names, QLocale("ja"), 2025, {}).query;
+        QCOMPARE(query.chips.size(), 1);
+        QCOMPARE(query.chips.first().names, QStringList{"a2"});
+    }
+
+    // #566: a keystroke is read from memory: there is no catalog left to read, and nothing is started.
+    void searchReadsKeystrokesFromMemory() {
+        QTemporaryDir dir;
+        const QString dataDir = dir.filePath("data");
+        QVERIFY(QDir().mkpath(dataDir));
+        const QString dbPath = QDir(dataDir).filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("s", QDate(2025, 1, 3), 1, 1)));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Rose Carter');"
+                                "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'a1', 'album', 'Rose');"));
+        SearchWorker worker(dataDir);
+        chitra::SearchController search({dataDir, dir.filePath("cache"), false});
+        const auto read = [&] {
+            QStringList out;
+            for (const QVariant &piece : search.reading())
+                out << piece.toMap().value("kind").toString() + '=' + piece.toMap().value("label").toString();
+            return out.join(' ');
+        };
+        search.read("ros");
+        QVERIFY(search.reading().isEmpty()); // no guess before the names are here
+        QTRY_COMPARE(read(), QString("text=ros"));
+        // What changes while names are read is read after them, without another keystroke.
+        search.catalogChanged();
+        search.read("pic");
+        QThread::msleep(200); // they are read by now, and wait for the event loop
+        QVERIFY(execSql(dbPath, "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'a2', 'album', 'Picnic');"));
+        search.catalogChanged();
+        search.read("picnic");
+        QTRY_COMPARE(read(), QString("album=Picnic"));
+        QVERIFY(QDir(dataDir).removeRecursively());
+        PageReadCounter pages;
+        const QString typed = "rose garden 2019";
+        for (int i = 1; i <= typed.size(); ++i) {
+            search.read(typed.left(i));
+            QCOMPARE(read(), i < 4 ? "text=" + typed.left(i)
+                     : i < 6 ? QString("person=Rose Carter")
+                     : i < 16 ? "person=Rose Carter text=" + typed.left(i).mid(5).simplified()
+                              : QString("person=Rose Carter text=garden date=2019"));
+        }
+        QVERIFY(search.turn(0));
+        QCOMPARE(read(), QString("album=Rose text=garden date=2019"));
+        QVERIFY(search.turn(0));
+        QCOMPARE(read(), QString("text=rose garden date=2019"));
+        QCOMPARE(pages.take(), 0);
+        QVERIFY(search.findChildren<QProcess *>().isEmpty());
+        QCOMPARE(worker.asked().size(), 0);
     }
 
     // A search is a view: its photos in its order, one step of history, and Escape goes back to
@@ -840,7 +1135,7 @@ private slots:
         chitra::PhotoRowModel *model = backend.rowModel();
         QCOMPARE(model->loadedCount(), 2000); // the first part; the rest arrives with the event loop
         auto result = std::make_shared<chitra::SearchResult>();
-        result->query = chitra::parseSearch("2024", {}, {}, QLocale(QLocale::English), 2026);
+        result->query = parseSearch("2024", {}, {}, QLocale(QLocale::English), 2026);
         emit backend.search()->found(result);
         QSignalSpy top(&backend, &chitra::Backend::scrollToRowRequested);
         QSignalSpy position(&backend, &chitra::Backend::navigationPositionRequested);

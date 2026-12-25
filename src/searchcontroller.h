@@ -1,6 +1,8 @@
 // The search field's other half (#465): reads what was typed, finds the photos in the
 // catalog and the image index, and hands them to Backend to show. Everything slow is off the GUI
-// thread: reading both on a thread of its own, and in the worker process the model that a description
+// thread: what is typed is read from memory on every keystroke (#566), with names a thread of their own
+// gets from the catalog when the field is first typed in, and again once the catalog has changed;
+// the photos are found on another, and in the worker process the model that a description
 // needs, and the faces of a search for people. Created when the field is first used.
 //
 // One search runs at a time. A newer one, or anything that makes its answer unwanted, stops it,
@@ -15,6 +17,7 @@
 
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <optional>
 
 #include "catalogquery.h"
@@ -26,9 +29,12 @@ namespace chitra {
 
 class SearchController : public QObject {
     Q_OBJECT
-    // What is searched for: [{"kind": "person"|"date"|"words", "label"}], and the description.
+    // What is searched for: [{"kind": "person"|"date"|"words"|"place"|"album"|"kind"|"camera", "label"}], and the description.
     Q_PROPERTY(QVariantList chips READ chips NOTIFY queryChanged)
     Q_PROPERTY(QString text READ text NOTIFY queryChanged)
+    // How what is typed is read, as Enter would search for it: [{"kind", "label", "part"}], in the order
+    // typed. "text" is the kind of a description. A part of 0 or more has other readings: turn() it.
+    Q_PROPERTY(QVariantList reading READ reading NOTIFY readingChanged)
     Q_PROPERTY(bool running READ isRunning NOTIFY runningChanged)
     // The photos on screen are from a search of another library, and the right ones on their way.
     Q_PROPERTY(bool outdated READ isOutdated NOTIFY resultChanged)
@@ -49,11 +55,6 @@ public:
     ~SearchController() override;
 
     void setLibrary(Library library);
-    // The catalog's named people when the caller holds them as the catalog has them now, and
-    // nothing otherwise: a search then reads them from the catalog itself. Asked on the GUI
-    // thread as each search starts, so a name that sync just brought is never missed.
-    using Named = std::function<std::optional<QVector<NamedPerson>>()>;
-    void setNamedSource(Named named) { m_named = std::move(named); }
 
     QVariantList chips() const;
     QString text() const { return m_query.text; }
@@ -68,6 +69,14 @@ public:
     QString byFace() const;
     QString problemPerson() const { return m_shown ? m_shown->person : QString(); }
 
+    QVariantList reading() const;
+    Q_INVOKABLE void prepare(); // the field has the keyboard: soon there is something to read
+    // The user types, or stopped to (stopReading). Nothing is read until the names are here.
+    Q_INVOKABLE void read(const QString &text);
+    Q_INVOKABLE void stopReading();
+    // The next reading of a part; -1: of the last one. False if there is none.
+    Q_INVOKABLE bool turn(int part);
+
     // Enter: what is typed, with the chips there are. Nothing at all leaves the search.
     Q_INVOKABLE void run(const QString &text);
     Q_INVOKABLE void removeChip(int index, const QString &text); // and searches for the rest
@@ -77,6 +86,9 @@ public:
 
     // The photos of one person in People, whose name others may share.
     void openPerson(const QString &personId, const QString &name);
+
+    // Names may have come or gone, or (kinds) be in another language.
+    void catalogChanged();
 
     // The same search again: the library it is held to changed.
     void rerun();
@@ -89,6 +101,7 @@ public:
 
 signals:
     void queryChanged();
+    void readingChanged();
     void runningChanged();
     void resultChanged();
     void superseded(); // the query changed: photos found before are no longer wanted
@@ -99,11 +112,17 @@ signals:
 
 private:
     void start(const QString &text, const QVector<SearchChip> &chips);
+    void start(const SearchQuery &query);
+    void loadNames();
+    void namesLoaded(std::shared_ptr<const SearchNames> names, const QString &error);
+    SearchReading readNow(const QString &text, const QVector<SearchChip> &chips) const;
+    void setReading(const SearchReading &reading);
     void stop();
     void setQuery(const SearchQuery &query);
     void setRunning(bool running);
     void findInIndex(const QByteArray &described); // what the worker made of the description, if there is one
     // On m_pool's thread.
+    void findInCatalog();
     void showHits(int generation, const query::Matches &matches, bool ranked, const QString &error);
     query::Filters filters() const;
     void end(IndexProblem problem, const QString &detail = {});
@@ -111,9 +130,19 @@ private:
 
     const IndexQuestion::Paths m_paths;
     Library m_library = Library::Both;
-    Named m_named;
     SearchQuery m_query;   // in the field
-    QStringList m_plain;   // words turned back into text
+    QVector<SearchTurn> m_turns; // words read as the user says
+    std::optional<QString> m_typed; // while the user types
+    SearchReading m_reading;        // of it
+    std::shared_ptr<const SearchNames> m_names; // null: not here yet
+    bool m_namesOutdated = true;
+    bool m_loadingNames = false;
+    struct Waiting {
+        QString text;
+        QVector<SearchChip> chips;
+        bool again = false; // names that were read before a change were read once more
+    };
+    std::optional<Waiting> m_waiting; // for the names, to search
     SearchResultPtr m_shown;
     bool m_running = false;
     bool m_again = false;
@@ -121,6 +150,7 @@ private:
     std::atomic<int> m_generation = 0; // changed on the GUI thread only
     IndexQuestion m_question;
     QThreadPool m_pool; // one thread
+    QThreadPool m_namesPool; // one too, so that no search waits for names it has no use for
 };
 
 } // namespace chitra

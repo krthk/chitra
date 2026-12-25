@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <set>
 
 #include "basemap.h"
 #include "cachemanager.h"
@@ -49,6 +50,10 @@ int kindBit(const QString &kind) {
     }
     const int bit = mediaKindForView(kind);
     return bit != 0 ? bit : -1;
+}
+
+QString jsonList(const QStringList &values) {
+    return QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(values)).toJson(QJsonDocument::Compact));
 }
 
 double haversineKm(double lat1, double lon1, double lat2, double lon2) {
@@ -380,9 +385,23 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         // The unary + keeps SQLite on the date-order index. An index that starts with the source
         // holds all it takes to list the whole library.
         const bool unfiltered = f.kind.isEmpty() && !f.favorite && !f.from.isValid() && !f.to.isValid()
-            && f.camera.isEmpty() && f.lens.isEmpty() && f.place.isEmpty() && !f.near && f.library == Library::Both;
+            && f.camera.isEmpty() && f.lens.isEmpty() && f.place.isEmpty() && !f.near && f.library == Library::Both
+            && f.regions.isEmpty() && f.albums.isEmpty() && f.mediaKinds.isEmpty() && f.cameras.isEmpty();
         where << QStringLiteral("%1a.source_id IN (%2)")
                      .arg(among == Among::Indexed && unfiltered ? QString() : QStringLiteral("+"), kLibrarySources);
+    }
+    constexpr QLatin1String kAnyAlbum("SELECT source_id, asset_id FROM album_assets WHERE source_id = 'icloud' AND album_id IN "
+                                      "(SELECT value FROM json_each(?))");
+    qsizetype joined = 0;
+    if (!ranked && f.album.isEmpty() && !f.albums.isEmpty()) { // as above
+        scope->from = QStringLiteral("(SELECT DISTINCT * FROM (%1)) aa CROSS JOIN assets a "
+                                     "ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id").arg(kAnyAlbum);
+        scope->values.prepend(jsonList(f.albums.first()));
+        joined = 1;
+    }
+    for (const QStringList &ids : f.albums.mid(joined)) {
+        where << QStringLiteral("(a.source_id, a.asset_id) IN (%1)").arg(kAnyAlbum);
+        scope->values << jsonList(ids);
     }
     if (ranked) {
         // Each ranked photo by primary key, then its membership.
@@ -390,10 +409,12 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         if (!f.album.isEmpty())
             scope->from += QStringLiteral(" CROSS JOIN album_assets aa ON aa.source_id = a.source_id AND aa.asset_id = a.asset_id");
     }
-    const bool byPlace = f.album.isEmpty() && !ranked; // idx_assets_geo finds the photos
+    const bool byPlace = f.album.isEmpty() && joined == 0 && !ranked; // idx_assets_geo finds the photos
 
     if (bit == 0)
         where << QStringLiteral("(a.media_kinds & %1) = 0").arg(int(MediaVideo));
+    for (const int kind : f.mediaKinds)
+        where << QStringLiteral("(a.media_kinds & %1) != 0").arg(kind);
     if (f.from.isValid()) {
         where << QStringLiteral("a.local_day >= ?");
         scope->values << f.from.year() * 10000 + f.from.month() * 100 + f.from.day();
@@ -409,12 +430,17 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         *error = QStringLiteral("no place called \"%1\" in the offline map").arg(f.place);
         return false;
     }
-    const QVector<Regions::Box> boxes = m_regions->boxes(region);
-    if (region >= 0 && boxes.isEmpty()) {
-        // A disputed area whose land the outlines give to a neighbor (Bir Tawil): no photo
-        // is in it, just as none has it as its country.
-        where << QStringLiteral("0");
-    } else if (region >= 0) {
+    QVector<int> regions = f.regions;
+    if (region >= 0)
+        regions << region;
+    for (const int id : std::as_const(regions)) {
+        const QVector<Regions::Box> boxes = m_regions->boxes(id);
+        if (boxes.isEmpty()) {
+            // A disputed area whose land the outlines give to a neighbor (Bir Tawil): no photo
+            // is in it, just as none has it as its country.
+            where << QStringLiteral("0");
+            continue;
+        }
         // Bounding boxes for idx_assets_geo, then the exact outline.
         double south = 90.0, north = -90.0;
         QStringList anyBox;
@@ -429,9 +455,7 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
                                 "AND a.latitude BETWEEN ? AND ? AND (%1) "
                                 "AND chitra_in_region(a.latitude, a.longitude, ?)")
                      .arg(anyBox.join(QStringLiteral(" OR ")));
-        scope->values << south << north << bounds << region;
-        if (byPlace)
-            scope->from += QStringLiteral(" INDEXED BY idx_assets_geo");
+        scope->values << south << north << bounds << id;
     }
     if (center) {
         // A bounding box for idx_assets_geo, then the exact distance.
@@ -459,16 +483,24 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         where << QStringLiteral("chitra_km(a.latitude, a.longitude, ?, ?) <= ?");
         scope->values << center->lat << center->lon << f.radiusKm;
         scope->area.insert(QStringLiteral("radius_km"), f.radiusKm);
-        if (byPlace)
-            scope->from += QStringLiteral(" INDEXED BY idx_assets_geo");
     }
+    if (byPlace && (center || std::any_of(regions.cbegin(), regions.cend(), [this](int id) { return !m_regions->boxes(id).isEmpty(); })))
+        scope->from += QStringLiteral(" INDEXED BY idx_assets_geo");
 
-    if (!f.camera.isEmpty() || !f.lens.isEmpty()) {
-        scope->from += QStringLiteral(" JOIN asset_details d ON d.source_id = a.source_id AND d.asset_id = a.asset_id");
+    if (!f.camera.isEmpty() || !f.lens.isEmpty() || !f.cameras.isEmpty()) {
+        // One camera's photos are few: found first, not each photo's details in date order.
+        if (!f.cameras.isEmpty() && scope->from == QLatin1String("assets a"))
+            scope->from = QStringLiteral("asset_details d CROSS JOIN assets a ON a.source_id = d.source_id AND a.asset_id = d.asset_id");
+        else
+            scope->from += QStringLiteral(" JOIN asset_details d ON d.source_id = a.source_id AND d.asset_id = a.asset_id");
         scope->detailsJoined = true;
         if (!f.camera.isEmpty()) {
             where << QStringLiteral("instr(lower(d.camera_make || ' ' || d.camera_model), lower(?)) > 0");
             scope->values << f.camera;
+        }
+        for (const QString &camera : f.cameras) {
+            where << QStringLiteral("d.camera_make || ' ' || d.camera_model = ?");
+            scope->values << camera;
         }
         if (!f.lens.isEmpty()) {
             where << QStringLiteral("instr(lower(d.lens_model), lower(?)) > 0");
@@ -522,6 +554,90 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, QString *e
     };
     if (!scope.area.isEmpty())
         out.insert(QStringLiteral("area"), scope.area);
+    return out;
+}
+
+Matches Catalog::match(const Filters &filters, const std::function<bool()> &stopped, QString *error) {
+    const ReadTransaction transaction(*m_db);
+    Scope scope;
+    if (!resolve(filters, &scope, error))
+        return {};
+    Matches out;
+    out.area = scope.area;
+    Statement rows(m_db->handle(),
+                   QStringLiteral("SELECT a.rowid, a.source_id, a.asset_id FROM %1 WHERE %2 ORDER BY %3")
+                       .arg(scope.from, scope.where, kNewestFirst),
+                   scope.values);
+    while (!stopped() && rows.next())
+        out.photos.append({rows.integer(0), rows.text(1), rows.text(2), {}, {}, {}, 0});
+    if (!rows.check(error))
+        return {};
+    out.total = out.photos.size();
+    return out;
+}
+
+Names Catalog::names(QString *error) {
+    Names out;
+    const QJsonArray named = people(false, error).value(QStringLiteral("people")).toArray();
+    if (!error->isEmpty())
+        return {};
+    for (const QJsonValue &person : named) {
+        if (!person[QStringLiteral("pet")].toBool())
+            out.people << person[QStringLiteral("name")].toString();
+    }
+
+    const ReadTransaction transaction(*m_db);
+    Statement albums(m_db->handle(),
+                     QStringLiteral("SELECT album_id, title FROM albums WHERE source_id = 'icloud' AND is_deleted = 0 "
+                                    "AND kind != 'folder' ORDER BY title COLLATE NOCASE, album_id"));
+    while (albums.next())
+        out.albums.append({albums.text(0), albums.text(1)});
+    if (!albums.check(error))
+        return {};
+
+    Statement cameras(m_db->handle(),
+                      QStringLiteral("SELECT DISTINCT d.camera_make, d.camera_model FROM asset_details d JOIN assets a "
+                                     "ON a.source_id = d.source_id AND a.asset_id = d.asset_id "
+                                     "WHERE d.source_id = 'icloud' AND d.camera_model != '' AND a.is_deleted = 0 AND a.is_hidden = 0 "
+                                     "ORDER BY 1, 2"));
+    while (cameras.next())
+        out.cameras.append({cameras.text(0), cameras.text(1)});
+    if (!cameras.check(error))
+        return {};
+
+    std::set<int> regions;
+    // idx_assets_geo has all of this but the source, looked up only for a photo that would add a place.
+    const auto inLibrary = [&](qint64 row) {
+        Statement photo(m_db->handle(), QStringLiteral("SELECT 1 FROM assets WHERE rowid = ? AND source_id IN (%1)").arg(kLibrarySources), {row});
+        return photo.next();
+    };
+    Statement spots(m_db->handle(),
+                    QStringLiteral("SELECT latitude, longitude, rowid FROM assets INDEXED BY idx_assets_geo WHERE is_deleted = 0 AND is_hidden = 0 "
+                                   "AND latitude IS NOT NULL AND longitude IS NOT NULL"));
+    while (spots.next()) {
+        const Regions::Location at = m_regions->at(spots.real(0), spots.real(1));
+        const auto isNew = [&](int id) { return id >= 0 && regions.count(id) == 0; };
+        if ((!isNew(at.country) && !isNew(at.state)) || !inLibrary(spots.integer(2)))
+            continue;
+        for (const int id : {at.country, at.state}) {
+            if (id >= 0)
+                regions.insert(id);
+        }
+    }
+    if (!spots.check(error))
+        return {};
+    QHash<QString, int> sharing;
+    for (const int id : regions)
+        ++sharing[m_regions->region(id).name];
+    for (const int id : regions) {
+        const Regions::Region region = m_regions->region(id);
+        // Luxembourg's province of that name says nothing its country doesn't.
+        if (region.name.isEmpty() || (!region.isCountry() && region.name == m_regions->region(region.country).name))
+            continue;
+        const bool alone = region.isCountry() || sharing[region.name] == 1;
+        const QString label = alone ? region.name : region.name + QStringLiteral(", ") + m_regions->region(region.country).name;
+        out.places.append({id, label, QStringList{region.name, label} + region.searchNames});
+    }
     return out;
 }
 

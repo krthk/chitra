@@ -1,5 +1,6 @@
 #include "searchcontroller.h"
 
+#include <QCoreApplication>
 #include <QDate>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -52,11 +53,63 @@ QVector<QStringList> people(const SearchQuery &query) {
     return all;
 }
 
+const char *kindKey(SearchChip::Kind kind) {
+    static constexpr const char *kKeys[] = {"person", "date", "words", "place", "album", "kind", "camera"};
+    return kKeys[kind];
+}
+
+// The kinds of photo by the names the app has for them, in its language and in English.
+void addKinds(SearchNames *names) {
+    struct MediaName {
+        int bit;
+        QStringList names; // the first is shown
+        QStringList also = {}; // in English only
+    };
+    static const MediaName kNames[] = {
+        {MediaVideo, {"Videos", "Video"}},
+        {MediaLive, {"Live Photos", "Live Photo"}},
+        {MediaPortrait, {"Portrait"}, {"portraits"}},
+        {MediaPanorama, {"Panoramas"}, {"panorama"}},
+        {MediaTimelapse, {"Time-lapse"}, {"timelapse"}},
+        {MediaSlomo, {"Slo-mo"}, {"slow motion"}},
+        {MediaBurst, {"Bursts"}},
+        {MediaScreenshot, {"Screenshots"}, {"screenshot"}},
+        {MediaAnimated, {"Animated"}},
+        {SearchChip::kFavorites, {"Favorites", "Favorite"}, {"favourites", "favourite"}},
+    };
+    for (const MediaName &kind : kNames) {
+        QStringList called;
+        for (const QString &name : kind.names)
+            called << QCoreApplication::translate("Main", name.toUtf8().constData());
+        const QString label = called.first();
+        names->add(called + kind.names + kind.also, {SearchChip::MediaType, label, {}, {}, 0, 0, kind.bit});
+    }
+}
+
+SearchNames searchNames(const query::Names &found) {
+    SearchNames names;
+    // In the order their readings are offered.
+    for (const QString &person : found.people)
+        names.addPerson(person);
+    for (const query::Names::Place &place : found.places)
+        names.add(place.names, {SearchChip::Place, place.label, {}, {}, 0, 0, place.region});
+    for (const query::Names::Album &album : found.albums)
+        names.add({album.title}, {SearchChip::Album, album.title.simplified(), {}, {album.id}});
+    addKinds(&names);
+    for (const query::Names::Camera &camera : found.cameras) {
+        const QString whole = camera.make + QLatin1Char(' ') + camera.model;
+        names.add({camera.model, whole}, {SearchChip::Camera, camera.model.simplified(), {}, {whole}});
+    }
+    return names;
+}
+
 } // namespace
 
 SearchController::SearchController(const IndexQuestion::Paths &paths, QObject *parent) : QObject(parent), m_paths(paths) {
     m_pool.setMaxThreadCount(1);
     m_pool.setExpiryTimeout(1000);
+    m_namesPool.setMaxThreadCount(1);
+    m_namesPool.setExpiryTimeout(1000);
     connect(&m_question, &IndexQuestion::answered, this, &SearchController::findInIndex);
     connect(&m_question, &IndexQuestion::failed, this, &SearchController::end);
 }
@@ -64,13 +117,25 @@ SearchController::SearchController(const IndexQuestion::Paths &paths, QObject *p
 SearchController::~SearchController() {
     stop();
     m_pool.waitForDone();
+    m_namesPool.waitForDone();
 }
 
 QVariantList SearchController::chips() const {
-    static constexpr const char *kKinds[] = {"person", "date", "words"};
     QVariantList list;
     for (const SearchChip &chip : m_query.chips)
-        list << QVariantMap{{QStringLiteral("kind"), QLatin1String(kKinds[chip.kind])}, {QStringLiteral("label"), chip.label}};
+        list << QVariantMap{{QStringLiteral("kind"), QLatin1String(kindKey(chip.kind))}, {QStringLiteral("label"), chip.label}};
+    return list;
+}
+
+QVariantList SearchController::reading() const {
+    QVariantList list;
+    for (const SearchReading::Piece &piece : m_reading.pieces) {
+        // Who a first name stands for, when it is one person.
+        const QString label = !piece.chip ? piece.text
+            : piece.chip->kind == SearchChip::Person && piece.chip->names.size() == 1 ? piece.chip->names.first() : piece.chip->label;
+        list << QVariantMap{{QStringLiteral("kind"), piece.chip ? QLatin1String(kindKey(piece.chip->kind)) : QLatin1String("text")},
+                            {QStringLiteral("label"), label}, {QStringLiteral("part"), piece.part}};
+    }
     return list;
 }
 
@@ -89,6 +154,90 @@ void SearchController::setLibrary(Library library) {
     m_library = library;
     if (isOutdated() != before)
         emit resultChanged();
+}
+
+void SearchController::catalogChanged() {
+    m_namesOutdated = true;
+    if (m_typed)
+        prepare(); // what is on the line may be read another way now
+}
+
+void SearchController::prepare() {
+    if (m_namesOutdated)
+        loadNames();
+}
+
+void SearchController::read(const QString &text) {
+    m_typed = text;
+    prepare();
+    if (m_names)
+        setReading(readNow(text, m_query.chips));
+}
+
+void SearchController::stopReading() {
+    m_typed.reset();
+    setReading({});
+}
+
+void SearchController::setReading(const SearchReading &reading) {
+    const bool changed = !reading.pieces.isEmpty() || !m_reading.pieces.isEmpty();
+    m_reading = reading;
+    if (changed)
+        emit readingChanged();
+}
+
+bool SearchController::turn(int part) {
+    if (part < 0)
+        part = int(m_reading.parts.size()) - 1;
+    if (!m_typed || part < 0 || part >= m_reading.parts.size())
+        return false;
+    m_turns = m_reading.turned(part, m_turns);
+    read(*m_typed);
+    return true;
+}
+
+SearchReading SearchController::readNow(const QString &text, const QVector<SearchChip> &chips) const {
+    return readSearch(text, chips, *m_names, QLocale(), QDate::currentDate().year(), m_turns);
+}
+
+void SearchController::loadNames() {
+    if (std::exchange(m_loadingNames, true))
+        return;
+    m_namesOutdated = false;
+    m_namesPool.start([this, paths = m_paths] {
+        QString error;
+        query::Names found;
+        query::Catalog catalog(paths.dataDir, paths.cacheDir);
+        if (catalog.open(&error))
+            found = catalog.names(&error);
+        auto names = error.isEmpty() ? std::make_shared<const SearchNames>(searchNames(found)) : nullptr;
+        QMetaObject::invokeMethod(this, [this, names = std::move(names), error] { namesLoaded(names, error); }, Qt::QueuedConnection);
+    });
+}
+
+void SearchController::namesLoaded(std::shared_ptr<const SearchNames> names, const QString &error) {
+    m_loadingNames = false;
+    if (names)
+        m_names = std::move(names);
+    else
+        m_namesOutdated = true; // for the next keystroke or search
+    if (m_typed && m_names)
+        setReading(readNow(*m_typed, m_query.chips));
+    // The catalog changed while these were read. A search waits for one more reading only, or a
+    // sync that brings batch after batch would hold it up.
+    const bool again = m_waiting && m_namesOutdated && error.isEmpty() && !std::exchange(m_waiting->again, true);
+    if (error.isEmpty() && (m_typed || again))
+        prepare();
+    if (again && m_loadingNames)
+        return;
+    if (const auto waiting = std::exchange(m_waiting, std::nullopt)) {
+        if (m_names) {
+            start(readNow(waiting->text, waiting->chips).query);
+        } else {
+            setQuery({waiting->chips, waiting->text.simplified()});
+            end(IndexProblem::Failed, error);
+        }
+    }
 }
 
 void SearchController::run(const QString &text) {
@@ -110,19 +259,23 @@ QString SearchController::takeLastChipAsText() {
     emit superseded();
     SearchQuery query = m_query;
     const SearchChip chip = query.chips.takeLast();
-    if (chip.kind != SearchChip::Words) // quotes say what is meant: those are read again
-        m_plain << chip.typed;
+    if (chip.kind != SearchChip::Words) { // quotes say what is meant: those are read again
+        // It goes in front of the text.
+        for (SearchTurn &turn : m_turns)
+            turn.nth += turn.words == chip.typed;
+        m_turns << SearchTurn{chip.typed, 0, true, {}};
+    }
     setQuery(query);
     return chip.typed;
 }
 
 void SearchController::openPerson(const QString &personId, const QString &name) {
-    start({}, {SearchChip{SearchChip::Person, name, name, {personId}}});
+    start(SearchQuery{{SearchChip{SearchChip::Person, name, name, {personId}}}, {}});
 }
 
 void SearchController::rerun() {
     if (m_shown)
-        start(m_shown->query.text, m_shown->query.chips);
+        start(m_shown->query);
 }
 
 void SearchController::show(SearchResultPtr result) {
@@ -137,7 +290,7 @@ void SearchController::show(SearchResultPtr result) {
     const bool changed = m_shown != result;
     m_shown = std::move(result);
     if (!m_shown)
-        m_plain.clear();
+        m_turns.clear();
     setQuery(m_shown ? m_shown->query : SearchQuery{});
     if (changed)
         emit resultChanged();
@@ -150,6 +303,8 @@ void SearchController::cancel() {
 void SearchController::setQuery(const SearchQuery &query) {
     m_query = query;
     emit queryChanged();
+    if (m_typed)
+        read(*m_typed); // after these chips
 }
 
 void SearchController::setRunning(bool running) {
@@ -161,43 +316,42 @@ void SearchController::stop() {
     ++m_generation;
     m_again = false;
     m_found.reset();
+    m_waiting.reset();
     m_question.stop();
     setRunning(false);
 }
 
 void SearchController::start(const QString &text, const QVector<SearchChip> &chips) {
+    const QString words = text.simplified();
+    m_turns.removeIf([&](const SearchTurn &turn) { return !words.contains(turn.words); });
+    prepare();
+    // As the line shows it, or by the names the catalog has now.
+    const bool known = m_names && (m_typed || words.isEmpty() || !m_loadingNames);
+    const std::optional<SearchReading> reading = known ? std::optional(readNow(text, chips)) : std::nullopt;
+    stopReading();
+    if (reading) {
+        start(reading->query);
+        return;
+    }
+    stop();
+    emit superseded();
+    setRunning(true);
+    m_waiting = Waiting{text, chips};
+}
+
+void SearchController::start(const SearchQuery &query) {
     stop();
     emit superseded();
     const int generation = m_generation;
-    m_plain.removeIf([&](const QString &words) { return !text.contains(words); });
     setRunning(true);
-    // Read on the GUI thread, after superseded(): what that ended no longer counts as running.
-    const std::optional<QVector<NamedPerson>> named = m_named ? m_named() : std::nullopt;
-    m_pool.start([this, generation, text, chips, plain = m_plain, paths = m_paths, named] {
-        QStringList names;
+    m_pool.start([this, generation, query, paths = m_paths] {
         QString error;
-        if (named) {
-            for (const NamedPerson &person : *named) {
-                if (!person.pet) // nobody finds pets by their face: the name is a word like any other
-                    names << person.name;
-            }
-        } else if (query::Catalog catalog(paths.dataDir, paths.cacheDir); catalog.open(&error)) {
-            const QJsonArray people = catalog.people(false, &error).value(QStringLiteral("people")).toArray();
-            for (const QJsonValue &person : people) {
-                if (!person[QStringLiteral("pet")].toBool())
-                    names << person[QStringLiteral("name")].toString();
-            }
-        }
-        const SearchQuery query = parseSearch(text, chips, names, QLocale(), QDate::currentDate().year(), plain);
-
         // Only a description needs the worker, for its vector.
         const bool asks = !query.text.isEmpty(), byWords = has(query, SearchChip::Words);
         const bool indexed = asks || byWords || has(query, SearchChip::Person);
         IndexQuestion::Prepared prepared;
         bool nobody = false; // goes by that name any more: no photo matches
-        if (!error.isEmpty()) {
-            prepared = {IndexProblem::Failed, error, {}};
-        } else if (indexed && paths.sampleLibrary) {
+        if (indexed && paths.sampleLibrary) {
             prepared.problem = IndexProblem::SampleLibrary;
         } else if (asks) {
             // Before the model is loaded for nothing.
@@ -225,6 +379,8 @@ void SearchController::start(const QString &text, const QVector<SearchChip> &chi
                 end(prepared.problem, prepared.error);
             } else if (indexed && !asks) {
                 findInIndex({});
+            } else if (!asks && !query.isViewFilter()) {
+                findInCatalog();
             } else if (!asks) {
                 endWith({m_query, nullptr, false, IndexProblem::None, {}});
             } else {
@@ -240,6 +396,18 @@ query::Filters SearchController::filters() const {
     if (const SearchChip *date = m_query.date()) {
         filters.from = dateOf(date->firstDay);
         filters.to = dateOf(date->lastDay);
+    }
+    for (const SearchChip &chip : m_query.chips) {
+        if (chip.kind == SearchChip::Place)
+            filters.regions << chip.id;
+        else if (chip.kind == SearchChip::Album)
+            filters.albums << chip.names;
+        else if (chip.kind == SearchChip::Camera)
+            filters.cameras << chip.names;
+        else if (chip.kind == SearchChip::MediaType && chip.id == SearchChip::kFavorites)
+            filters.favorite = true;
+        else if (chip.kind == SearchChip::MediaType)
+            filters.mediaKinds << chip.id;
     }
     return filters;
 }
@@ -270,7 +438,20 @@ void SearchController::findInIndex(const QByteArray &described) {
     });
 }
 
+void SearchController::findInCatalog() {
+    m_pool.start([this, generation = m_generation.load(), filters = filters(), paths = m_paths] {
+        QString error;
+        query::Matches matches;
+        query::Catalog catalog(paths.dataDir, paths.cacheDir);
+        if (catalog.open(&error))
+            matches = catalog.match(filters, [this, generation] { return generation != m_generation; }, &error);
+        showHits(generation, matches, false, error);
+    });
+}
+
 void SearchController::showHits(int generation, const query::Matches &matches, bool ranked, const QString &error) {
+    if (generation != m_generation)
+        return;
     QJsonArray keys;
     for (const query::Matches::Match &photo : matches.photos)
         keys << QJsonArray{photo.source, photo.id};
@@ -303,7 +484,7 @@ void SearchController::end(IndexProblem problem, const QString &detail) {
 
 void SearchController::endWith(SearchResult result) {
     if (m_again) {
-        start(result.query.text, result.query.chips);
+        start(result.query);
         return;
     }
     result.library = m_library;

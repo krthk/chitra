@@ -8,6 +8,7 @@
         <file alias="SyncIcon.qml">SyncIcon.qml</file>
         <file alias="MapView.qml">MapView.qml</file>
         <file alias="PhotoSearchField.qml">PhotoSearchField.qml</file>
+        <file alias="SearchReading.qml">SearchReading.qml</file>
         <file alias="SearchState.qml">SearchState.qml</file>
         <file alias="CommandBox.qml">CommandBox.qml</file>
         <file alias="IndexAction.qml">IndexAction.qml</file>

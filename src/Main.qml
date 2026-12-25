@@ -129,10 +129,13 @@ ApplicationWindow {
     // Its photos are in order of how well they match a description, so nothing goes by date.
     readonly property bool rankedSearch: inSearch && backend.search.ranked
     readonly property var searchField: searchFieldLoader.item
-    readonly property bool searchFocused: Boolean(searchField && searchField.activeFocus)
+    readonly property bool searchFocused: Boolean(searchField && (searchField.activeFocus
+                                                                  || (searchField.reading && searchField.reading.activeFocus)))
+    // Typed in, and not searched for yet: the bar says how it is read (#566).
+    readonly property bool searchReading: Boolean(searchField && searchField.showsReading)
 
     // The search field takes the bar's room while it is typed in or its search is on.
-    readonly property bool searchInUse: searchFocused || inSearch || Boolean(searchField && searchField.search.running)
+    readonly property bool searchInUse: searchFocused || searchReading || inSearch || Boolean(searchField && searchField.search.running)
     // Selected photos turn the grid's bar into a selection bar, unless the user is typing in it.
     readonly property bool selecting: backend.selectedCount > 0 && !searchFocused
 
@@ -760,6 +763,8 @@ ApplicationWindow {
                 backend.leaveSearch() // before its photos take the place of these
             else if (backend.selectedCount > 0)
                 backend.clearSelection()
+            else if (win.searchField && win.searchField.edited && !win.inSearch)
+                win.searchField.clear() // left in the field from the photos
             else if (win.inSearch || win.inPeople || backend.peopleOpening)
                 backend.leaveSearch()
             else if (backend.errorMessage !== "" || backend.noticeMessage !== "")
@@ -1746,7 +1751,8 @@ ApplicationWindow {
                             RowLayout {
                                 id: barRow
                                 // Where there is little room, what is typed needs it more than the count.
-                                readonly property bool typingInNarrow: win.searchFocused && !gridPage.wideToolbar
+                                readonly property bool typing: !win.selecting && (win.searchFocused || win.searchReading)
+                                readonly property bool typingInNarrow: typing && !gridPage.wideToolbar
                                 anchors.fill: parent
                                 anchors.leftMargin: 16 + win.sidebarButtonInset
                                 anchors.rightMargin: 16
@@ -1774,13 +1780,13 @@ ApplicationWindow {
                                     font.bold: true
                                 }
 
-                                // A long album title gives way in a narrow window, and any title to typing in a tiny one.
+                                // A long album title gives way in a narrow window and to typing, and any title to typing in a tiny one.
                                 Label {
                                     objectName: "viewHeading"
-                                    visible: !win.selecting && !(win.searchFocused && gridPage.width < 480)
+                                    visible: !win.selecting && !(barRow.typing && gridPage.width < 480)
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: Math.min(160, Math.ceil(implicitWidth))
-                                    Layout.maximumWidth: Math.ceil(implicitWidth)
+                                    Layout.maximumWidth: barRow.typing ? Layout.minimumWidth : Math.ceil(implicitWidth)
                                     textFormat: Text.PlainText
                                     text: backend.activeView === "album"
                                           ? backend.activeAlbumTitle
@@ -1793,7 +1799,7 @@ ApplicationWindow {
                                 Label {
                                     id: photoCountLabel
                                     objectName: "photoCountLabel"
-                                    visible: !win.selecting && !barRow.typingInNarrow && !win.inPeople
+                                    visible: !win.selecting && !barRow.typingInNarrow && !win.inPeople && !win.searchReading
                                              && (!win.inSearch || (backend.search.problem === "" && !backend.search.outdated))
                                     text: {
                                         const _lang = translator.language
@@ -1815,6 +1821,28 @@ ApplicationWindow {
                                     text: win.libraryName(win.viewLibrary)
                                     font.pixelSize: 13
                                     color: theme.colors.muted || theme.foreground
+                                }
+
+                                // How what is typed is read, in the count's place (#566). The room for it is there as long as
+                                // the field is typed in, so that neither the field nor the photos move with a keystroke.
+                                Item {
+                                    objectName: "searchReadingRoom"
+                                    visible: barRow.typing
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 0
+                                    Layout.preferredHeight: 24
+
+                                    Loader {
+                                        anchors.fill: parent
+                                        active: Boolean(win.searchField) && win.searchReading
+                                        sourceComponent: SearchReading {
+                                            field: win.searchField
+                                            themeObj: theme
+                                            languageKey: translator.language
+                                            Component.onCompleted: field.reading = this
+                                            Component.onDestruction: if (field) field.reading = null
+                                        }
+                                    }
                                 }
 
                                 Button {
@@ -1880,9 +1908,9 @@ ApplicationWindow {
                                     objectName: "searchBox"
                                     readonly property bool compact: width < 90
                                     visible: !win.selecting
-                                    Layout.fillWidth: true
+                                    Layout.fillWidth: !barRow.typing
                                     Layout.minimumWidth: 34
-                                    Layout.preferredWidth: 240
+                                    Layout.preferredWidth: barRow.typing ? Math.max(200, Math.min(240, barRow.width * 0.45), Math.round(barRow.width * 0.42)) : 240
                                     Layout.maximumWidth: win.searchInUse ? Number.POSITIVE_INFINITY : 240
                                     Layout.preferredHeight: 34
                                     radius: Math.min(6, theme.radius)
