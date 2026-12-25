@@ -23,6 +23,7 @@ namespace chitra {
 
 class Basemap;
 class CatalogDb;
+class Places;
 class Regions;
 
 namespace query {
@@ -188,7 +189,12 @@ private:
     Matches matchInRead(const Filters &filters, IndexReader &index, const IndexSearch &wanted, const Page &page, QString *error);
     QJsonObject pageOf(const Matches &matches, const Page &page, bool byDate, QString *error);
     bool listAlbums(QVector<AlbumInfo> *albums, QString *error);
-    bool resolvePlace(const QString &name, std::optional<LatLon> *center, int *region, QJsonObject *area);
+    struct ResolvedPlace { // one of
+        std::optional<LatLon> center;
+        int region = -1;  // in Regions
+        int feature = -1; // in Places
+    };
+    bool resolvePlace(const QString &name, ResolvedPlace *place, QJsonObject *area);
     Basemap &basemap();
     // What the app itself would find in its cache; empty when there is nothing.
     QString cachedPath(const LightAsset &asset, CacheTier tier, QString *error) const;
@@ -197,6 +203,7 @@ private:
     QString m_cacheDir;
     std::unique_ptr<Basemap> m_basemap; // loaded only for place names
     std::unique_ptr<Regions> m_regions; // loads itself for the first photo with a location
+    std::unique_ptr<Places> m_places;   // loads itself for a name that the two above can't settle
 };
 
 } // namespace query

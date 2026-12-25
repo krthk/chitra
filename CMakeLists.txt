@@ -94,6 +94,10 @@ qt_add_resources(chitra_core chitra_basemap PREFIX /basemap BASE share/basemap
 qt_add_resources(chitra_core chitra_regions PREFIX /regions BASE share/regions
   FILES share/regions/world.crg OPTIONS --no-compress)
 
+# Its other city names, and outlines of parks, islands, lakes and coasts, already compressed.
+qt_add_resources(chitra_core chitra_places PREFIX /places BASE share/places
+  FILES share/places/world.cpl OPTIONS --no-compress)
+
 # The QML, compiled once for the app and the tests that load the real Main.qml. An object
 # library, so its static initializer registers the files in every executable it links into.
 add_library(chitra_qml OBJECT src/resources.qrc)

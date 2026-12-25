@@ -15,7 +15,10 @@
 #include <QVector>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
+
+#include "placedata.h"
 
 namespace chitra {
 
@@ -78,8 +81,11 @@ public:
     // Offline reverse geocoding: returns nearest city/town (within maxKm) or state/country.
     QString nearestPlaceName(double lat, double lon, double maxKm = 90.0);
 
-    // Offline place search across countries, states, and cities.
+    // Offline place search across countries, states, and cities, as the user types: a name that
+    // has the letters anywhere matches.
     QVariantList searchPlaces(const QString &query, int limit = 8);
+    // The one place a finished name means, as searchPlaces() lists it; empty when there is none.
+    QVariantMap findPlace(const QString &name, PlaceMatch match);
 
     void unload();
 
@@ -121,6 +127,8 @@ private:
     };
 
     bool loadLocked();
+    // The places whose name gets a score of 0 (best) or more.
+    QVariantList rankedPlaces(int limit, const std::function<int(const QString &)> &scoreOf);
     std::shared_ptr<const DecodedTile> loadSourceTile(int levelIdx, int srcX, int srcY);
     std::shared_ptr<const QImage> loadReliefTile(int reliefLevelIdx, int rx, int ry);
     static std::shared_ptr<DecodedTile> decodeTileBlob(const QByteArray &raw);

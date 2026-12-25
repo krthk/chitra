@@ -297,7 +297,7 @@ Filters all have to match:
 | `--kind <kind>` | `photo`, `video`, `live`, `portrait`, `panorama`, `timelapse`, `slomo`, `burst`, `screenshot` or `animated` |
 | `--favorite` | Favorites |
 | `--camera <text>`, `--lens <text>` | Part of the camera's or lens's name, ignoring case for the letters A to Z |
-| `--place <name>` | Anywhere in a country, state or province (English names), or within `--radius` km (default 25) of a city |
+| `--place <name>` | Anywhere in a country, state or province (English names), or in a park, island, lake or coast; or within `--radius` km (default 25) of a city |
 | `--near <lat>,<lon>` | Within `--radius` km of a point |
 | `--library personal\|shared\|all` | One library, or both (the default, whatever the window shows) |
 
@@ -316,10 +316,21 @@ $ chitra search --camera "iphone 15" --favorite --limit 1 --json
 
 `--place` takes a country first, then a state (the largest of that name), then a city; but a
 major city wins over a state elsewhere that shares its name (San Jose, Victoria). Add the
-country to pick a state: `--place "Georgia, United States"`. A photo up to 15 km off a
-coast counts as in the nearest country and state. Overseas territories with their own
-entry on the map, such as Puerto Rico, aren't part of the country they belong to. The
-`area` in the JSON says what was matched, and `also` lists other states of that name.
+country to pick a state: `--place "Georgia, United States"`. After those come parks, islands,
+lakes, coasts and other features by their outline (`Yosemite`, `Oahu`, `Lake Tahoe`), then
+other names of cities: former ones, other spellings and abbreviations (`Bombay`, `Bangalore`,
+`NYC`). When a city shares its name with an island or a park elsewhere, use the full name:
+`--place "Flores Island"`. The parks are the US national parks, a lake includes the 13 km
+around it, and smaller islands aren't known.
+
+A name has to match whole, ignoring case and accents. If none does, the beginning of one
+will do when it has the whole first word and at least three letters: `Rio`, `San Fran`.
+Letters inside a name never match, and a name that isn't found is an error.
+
+A photo up to 15 km off a coast counts as in the nearest country and state. Overseas
+territories with their own entry on the map, such as Puerto Rico, aren't part of the
+country they belong to. The `area` in the JSON says what was matched, and `also` lists
+other states of that name.
 
 The exit code is 0 on success, 1 when a command can't answer (no library yet, an unknown
 id or album) and 2 for a mistake in the arguments. After an update that changes the

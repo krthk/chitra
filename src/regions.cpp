@@ -9,7 +9,6 @@ namespace chitra {
 
 namespace {
 
-constexpr int kUnitsPerDegree = 1000;
 constexpr double kKmPerDegree = 111.32;
 constexpr double kPi = 3.14159265358979323846;
 
@@ -26,58 +25,6 @@ double lonDegrees(double km, double lat) {
     return cosLat > 0.01 ? std::min(360.0, km / (kKmPerDegree * cosLat)) : 360.0;
 }
 
-QString folded(const QString &name) {
-    const QString decomposed = name.simplified().normalized(QString::NormalizationForm_KD);
-    QString out;
-    out.reserve(decomposed.size());
-    for (const QChar ch : decomposed) {
-        if (!ch.isMark())
-            out += ch;
-    }
-    return out.toCaseFolded();
-}
-
-// Bounds-checked reader: any overrun clears ok and yields zeros.
-struct Reader {
-    const uchar *p;
-    const uchar *end;
-    bool ok = true;
-
-    quint32 varint() {
-        quint32 value = 0;
-        for (int shift = 0; shift < 32; shift += 7) {
-            if (p == end)
-                break;
-            const uchar byte = *p++;
-            value |= quint32(byte & 0x7F) << shift;
-            if (!(byte & 0x80))
-                return value;
-        }
-        ok = false;
-        return 0;
-    }
-    // A count of items that take at least a byte each.
-    int count() {
-        const quint32 n = varint();
-        ok = ok && n <= quint32(end - p);
-        return ok ? int(n) : 0;
-    }
-    qint32 delta() {
-        const quint32 v = varint();
-        return qint32(v >> 1) ^ -qint32(v & 1);
-    }
-    QStringList names() {
-        QStringList out;
-        for (int n = count(); ok && n > 0; --n) {
-            const int size = count();
-            out << QString::fromUtf8(reinterpret_cast<const char *>(p), size);
-            p += size;
-        }
-        ok = ok && !out.isEmpty();
-        return out;
-    }
-};
-
 } // namespace
 
 Regions::Regions(QString filePath) : m_path(std::move(filePath)) {}
@@ -92,8 +39,7 @@ bool Regions::load() {
     if (!file.open(QIODevice::ReadOnly) || file.read(4) != "CRG1")
         return false;
     const QByteArray raw = qUncompress(file.readAll());
-    Reader in{reinterpret_cast<const uchar *>(raw.constData()),
-              reinterpret_cast<const uchar *>(raw.constData()) + raw.size()};
+    PlaceReader in(raw);
 
     const auto addRegion = [&](int country) {
         Region region;
@@ -101,7 +47,7 @@ bool Regions::load() {
         region.name = names.value(0);
         region.country = country;
         for (const QString &name : names)
-            region.searchNames << folded(name);
+            region.searchNames << placeKey(name);
         m_regions.push_back(std::move(region));
     };
     m_countryCount = in.count();
@@ -125,37 +71,19 @@ bool Regions::load() {
         total += size_t(points);
         ring.end = int(total);
     }
-    if (!in.ok || total > size_t(in.end - in.p))
-        return false;
-
-    m_points.resize(total);
-    qint64 at = 0;
-    for (Point &point : m_points) {
-        at += in.delta();
-        if (std::abs(at) > 180 * kUnitsPerDegree)
-            return false;
-        point.x = qint32(at);
-    }
-    at = 0;
-    for (Point &point : m_points) {
-        at += in.delta();
-        if (std::abs(at) > 90 * kUnitsPerDegree)
-            return false;
-        point.y = qint32(at);
-    }
-    if (!in.ok || m_rings.empty())
+    if (!in.points(&m_points, total) || m_rings.empty())
         return false;
 
     for (int r = 0; r < int(m_rings.size()); ++r) {
         Ring &ring = m_rings[size_t(r)];
         const auto begin = m_points.cbegin() + ring.first, end = m_points.cbegin() + ring.end;
-        const auto [west, east] = std::minmax_element(begin, end, [](Point a, Point b) { return a.x < b.x; });
-        const auto [south, north] = std::minmax_element(begin, end, [](Point a, Point b) { return a.y < b.y; });
+        const auto [west, east] = std::minmax_element(begin, end, [](OutlinePoint a, OutlinePoint b) { return a.x < b.x; });
+        const auto [south, north] = std::minmax_element(begin, end, [](OutlinePoint a, OutlinePoint b) { return a.y < b.y; });
         ring.west = west->x;
         ring.east = east->x;
         ring.south = south->y;
         ring.north = north->y;
-        const auto degrees = [](int units) { return double(units) / kUnitsPerDegree; };
+        const auto degrees = [](int units) { return double(units) / kOutlineUnits; };
         for (int row = cellRow(degrees(ring.south)); row <= cellRow(degrees(ring.north)); ++row) {
             for (int column = cellColumn(degrees(ring.west)); column <= cellColumn(degrees(ring.east)); ++column)
                 m_cells.push_back({row * 360 + column, r});
@@ -178,24 +106,11 @@ template <typename Visit> void Regions::visitCell(int cell, Visit visit) const {
 bool Regions::ringContains(const Ring &ring, double x, double y) const {
     if (x < ring.west || x > ring.east || y < ring.south || y > ring.north)
         return false;
-    bool inside = false;
-    Point a = m_points[size_t(ring.end) - 1];
-    for (int i = ring.first; i < ring.end; ++i) {
-        const Point b = m_points[size_t(i)];
-        // Half-open, and computed the same way in both directions, so that a point on a
-        // border two states share is in exactly one of them.
-        if ((a.y > y) != (b.y > y)) {
-            const Point low = a.y < b.y ? a : b, high = a.y < b.y ? b : a;
-            if (x < low.x + (y - low.y) * (high.x - low.x) / double(high.y - low.y))
-                inside = !inside;
-        }
-        a = b;
-    }
-    return inside;
+    return ringHolds(m_points, ring.first, ring.end, x, y);
 }
 
 int Regions::stateAt(double lat, double lon) const {
-    const double x = lon * kUnitsPerDegree, y = lat * kUnitsPerDegree;
+    const double x = lon * kOutlineUnits, y = lat * kOutlineUnits;
     int found = -1, state = -1;
     bool inside = false; // of `state`, by the parity of its rings so far
     visitCell(cellRow(lat) * 360 + cellColumn(lon), [&](const Ring &ring) {
@@ -214,7 +129,7 @@ int Regions::stateAt(double lat, double lon) const {
 }
 
 int Regions::nearestState(double lat, double lon) const {
-    const double kmPerUnitY = kKmPerDegree / kUnitsPerDegree;
+    const double kmPerUnitY = kKmPerDegree / kOutlineUnits;
     const double kmPerUnitX = kmPerUnitY * std::cos(lat * kPi / 180.0);
     const double dLat = kCoastKm / kKmPerDegree;
     const double dLon = lonDegrees(kCoastKm, std::abs(lat) + dLat);
@@ -224,7 +139,7 @@ int Regions::nearestState(double lat, double lon) const {
         const double west = lon + turn - dLon, east = lon + turn + dLon;
         if (east < -180.0 || west > 180.0)
             continue;
-        const double x = (lon + turn) * kUnitsPerDegree, y = lat * kUnitsPerDegree;
+        const double x = (lon + turn) * kOutlineUnits, y = lat * kOutlineUnits;
         for (int row = cellRow(lat - dLat); row <= cellRow(lat + dLat); ++row) {
             for (int column = cellColumn(west); column <= cellColumn(east); ++column) {
                 visitCell(row * 360 + column, [&](const Ring &ring) {
@@ -232,10 +147,10 @@ int Regions::nearestState(double lat, double lon) const {
                     const double offY = std::max({0.0, ring.south - y, y - ring.north}) * kmPerUnitY;
                     if (offX * offX + offY * offY >= best)
                         return;
-                    const Point last = m_points[size_t(ring.end) - 1];
+                    const OutlinePoint last = m_points[size_t(ring.end) - 1];
                     double ax = (last.x - x) * kmPerUnitX, ay = (last.y - y) * kmPerUnitY;
                     for (int i = ring.first; i < ring.end; ++i) {
-                        const Point point = m_points[size_t(i)];
+                        const OutlinePoint point = m_points[size_t(i)];
                         const double bx = (point.x - x) * kmPerUnitX, by = (point.y - y) * kmPerUnitY;
                         const double sx = bx - ax, sy = by - ay, length = sx * sx + sy * sy;
                         const double t = length > 0 ? std::clamp(-(ax * sx + ay * sy) / length, 0.0, 1.0) : 0.0;
@@ -281,7 +196,7 @@ bool Regions::contains(int id, double lat, double lon) {
 }
 
 QVector<int> Regions::find(const QString &name) {
-    const QString wanted = folded(name);
+    const QString wanted = placeKey(name);
     if (wanted.isEmpty() || !ensureLoaded())
         return {};
     // In file order: countries, then states by size. A display name beats another name.
@@ -312,7 +227,7 @@ QVector<Regions::Box> Regions::boxes(int id) {
     // Russia, the United States) doesn't get a box around the whole world.
     QVector<Box> out;
     for (const bool eastern : {false, true}) {
-        int west = 180 * kUnitsPerDegree, south = 90 * kUnitsPerDegree, east = -west, north = -south;
+        int west = 180 * kOutlineUnits, south = 90 * kOutlineUnits, east = -west, north = -south;
         for (const Ring &ring : m_rings) {
             if ((ring.state != id && m_regions[size_t(ring.state)].country != id)
                 || (ring.west + ring.east >= 0) != eastern)
@@ -324,8 +239,8 @@ QVector<Regions::Box> Regions::boxes(int id) {
         }
         if (west > east)
             continue;
-        Box box{double(south) / kUnitsPerDegree, double(west) / kUnitsPerDegree,
-                double(north) / kUnitsPerDegree, double(east) / kUnitsPerDegree};
+        Box box{double(south) / kOutlineUnits, double(west) / kOutlineUnits,
+                double(north) / kOutlineUnits, double(east) / kOutlineUnits};
         const double dLat = kCoastKm / kKmPerDegree;
         box.south -= dLat;
         box.north += dLat;

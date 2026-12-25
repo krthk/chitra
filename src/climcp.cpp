@@ -118,7 +118,8 @@ constexpr Param kFilters[] = {
     {"lens", Type::String, "Part of the lens name."},
     {"place", Type::String,
      "A country, state or province (English name, all of it; for example \"Japan\" or "
-     "\"Punjab, India\") or a city (within radius km). Not together with near."},
+     "\"Punjab, India\"), a park, island, lake or coast (for example \"Yosemite\"), or a city "
+     "(within radius km). Not together with near."},
     {"near", Type::String, "\"latitude,longitude\" in degrees; matches within radius km."},
     {"radius", Type::Number, "Kilometres around a city or near. Default 25."},
     {"library", Type::String, "Personal library, iCloud Shared Library, or both (default).", "personal|shared|all"},
