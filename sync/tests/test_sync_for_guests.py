@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import select
 import socket
 import subprocess
 import sys
@@ -340,6 +341,18 @@ class GuestSyncTests(WorkCase):
         self.hold_command.unlink()
         self.all_end()
         self.assertEqual((self.count(), len(self.journal("server"))), (123, 1))
+
+    def test_an_app_is_welcomed_once_the_last_ones_end_was_dealt_with(self) -> None:
+        self.guest().start()
+        last = self.busy(work_after_close=True)
+        last.close()
+        app = self.connect("app", version=onlyone.build_id(), db=os.path.realpath(self.db),
+                           cache_dir=os.path.realpath(self.root / "cache"), session_dir=os.path.realpath(self.sessions))
+        self.ask("status")  # which the server reads after that
+        self.assertEqual(select.select([app], [], [], 0)[0], [])
+        self.hold_command.unlink()
+        with app.makefile("rb") as events:
+            self.assertEqual(events.readline(), b"welcome\n")
 
     def test_a_main_thread_that_never_comes_back_does_not_keep_the_server(self) -> None:
         self.env["FAKE_HUB"] = json.dumps({"EXIT_SEC": 0.2})

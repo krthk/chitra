@@ -96,7 +96,8 @@ class Hub:
         self._listener.listen(16)
         self._listener.setblocking(False)
         self._conns: list[_Conn] = []
-        self._app: _Conn | None = None
+        self._app: _Conn | None = None  # the last one, also once it has left
+        self._next_apps: list[tuple[_Conn, dict[str, Any]]] = []  # to be introduced once SyncServer knows that
         self._early_log: collections.deque[str] | None = collections.deque(maxlen=EARLY_LOG_LINES)
         # (connection, its command, or None once it has left); None to stop
         self._commands: queue.SimpleQueue[tuple[_Conn, dict[str, Any] | None] | None] = queue.SimpleQueue()
@@ -270,6 +271,11 @@ class Hub:
     def _serve_sockets(self) -> None:
         first_client_by: float | None = time.monotonic() + FIRST_CLIENT_SEC
         while True:
+            if self._next_apps and self._app.gone:
+                waiting, self._next_apps = self._next_apps, []
+                for conn, msg in waiting:
+                    if conn.reading:
+                        self._introduce(conn, msg)
             self._let_go()
             poll = select.poll()
             poll.register(self._woken, select.POLLIN)
@@ -279,8 +285,6 @@ class Hub:
                 for conn in list(self._conns):
                     if conn.done and not conn.unsent:
                         self._conns.remove(conn)
-                        if conn is self._app:
-                            self._app = None
                         conn.sock.close()
                     elif conn.reading or conn.unsent:  # else its hang-up would end every wait
                         watched[conn.sock.fileno()] = conn
@@ -419,6 +423,9 @@ class Hub:
             return
         if role == "app" and before is not None and before.reading:
             self._refuse(conn, "app_connected", "Chitra is already connected to this library")
+            return
+        if role == "app" and before is not None and not before.gone:
+            self._next_apps.append((conn, msg))
             return
         with self._lock:
             self._write_locked(conn, b"welcome\n")
