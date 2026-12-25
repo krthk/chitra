@@ -524,6 +524,8 @@ public:
     Q_INVOKABLE void stopLivePhotoPlayback();
     Q_INVOKABLE void toggleLivePhotoPlayback();
     Q_INVOKABLE void setFocusedIndex(int flatIndex);
+    // setFocusedIndex for a photo the user chose with a plain click or the keys (m_pickedKey).
+    Q_INVOKABLE void pickIndex(int flatIndex);
     Q_INVOKABLE void moveFocus(int delta);
     Q_INVOKABLE void moveFocusRow(int deltaRows);
     Q_INVOKABLE void moveFocusPage(int deltaPages);
@@ -543,6 +545,9 @@ public:
 
     // Multi-select (keyed by compositeKey so reloads never shift selection!)
     Q_INVOKABLE void toggleSelected(int flatIndex);
+    // Ctrl+click (#671): as toggleSelected, but a selection it starts also takes the current photo
+    // if the user picked that one, as in a file manager.
+    Q_INVOKABLE void toggleSelectedWithCurrent(int flatIndex);
     Q_INVOKABLE void selectRangeTo(int flatIndex);
     // A day heading's Select Day: selects all of the day (yyyymmdd), or deselects it when all
     // of it is selected. Nothing for undated photos, or a day not in the view or still loading.
@@ -1014,6 +1019,9 @@ private:
     std::optional<QList<ViewportThumbCandidate>> m_viewportPending; // the newest viewport, waiting
     int m_focusedIndex = -1;
     AssetLocator m_focused;                     // empty while the focused photo is still loading
+    // The focused photo's key if the user clicked it, opened it or moved to it. Not for a focus the
+    // app placed (at launch, a date jump), nor once a selection has ended: see toggleSelectedWithCurrent.
+    QString m_pickedKey;
     // compositeKey -> where it was: the selected photos, or after Select All (m_selectAll) the
     // ones deselected since. Select All stores no key per photo, so it costs the same at 300k.
     QHash<QString, AssetLocator> m_selectedKeys;

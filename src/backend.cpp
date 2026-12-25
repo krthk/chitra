@@ -285,6 +285,10 @@ void Backend::initialize(bool autoStartICloud) {
 
     connect(this, &Backend::selectionChanged, this, &Backend::favoriteChanged);
     connect(this, &Backend::selectionChanged, this, &Backend::deleteChanged);
+    connect(this, &Backend::selectionChanged, this, [this] {
+        if (selectedCount() == 0)
+            m_pickedKey.clear();
+    });
     connect(this, &Backend::focusChanged, this, &Backend::favoriteChanged);
     connect(this, &Backend::viewerChanged, this, &Backend::favoriteChanged);
     connect(this, &Backend::capabilitiesChanged, this, &Backend::favoriteChanged);
@@ -2578,6 +2582,7 @@ void Backend::switchGridView(const QString &view, const QString &sourceId, const
     closeViewer();
     m_focusedIndex = -1;
     m_focused = {};
+    m_pickedKey.clear();
 }
 
 SearchController *Backend::search() {
@@ -3000,6 +3005,7 @@ void Backend::openViewerAt(int flatIndex) {
     const GridPhoto a = m_rowModel.assetRef(flatIndex);
     m_viewer = m_rowModel.locatorAt(flatIndex);
     m_focused = m_viewer;
+    m_pickedKey = m_focused.key;
 
     if (canDownload())
         requestAssetFromSource(a.sourceId(), a.assetId(), CacheTier::Display, true);
@@ -3342,6 +3348,7 @@ void Backend::stepViewer(int delta) {
     const GridPhoto a = m_rowModel.assetRef(next);
     m_viewer = m_rowModel.locatorAt(next);
     m_focused = m_viewer;
+    m_pickedKey = m_focused.key;
     if (canDownload())
         requestAssetFromSource(a.sourceId(), a.assetId(), CacheTier::Display, true);
 
@@ -3876,11 +3883,16 @@ void Backend::setFocusedIndex(int flatIndex) {
     emit focusChanged();
 }
 
+void Backend::pickIndex(int flatIndex) {
+    setFocusedIndex(flatIndex);
+    m_pickedKey = m_focused.key;
+}
+
 void Backend::moveFocus(int delta) {
     if (m_rowModel.totalAssets() == 0)
         return;
     const int next = qBound(0, (m_focusedIndex < 0 ? 0 : m_focusedIndex) + delta, m_rowModel.totalAssets() - 1);
-    setFocusedIndex(next);
+    pickIndex(next);
     const int row = m_rowModel.rowForAssetIndex(next);
     if (row >= 0)
         emit scrollToRowRequested(row);
@@ -3892,7 +3904,7 @@ void Backend::moveFocusRow(int deltaRows) {
     const int next = m_rowModel.moveRowPreservingColumn(m_focusedIndex, deltaRows);
     if (next < 0)
         return;
-    setFocusedIndex(next);
+    pickIndex(next);
     const int row = m_rowModel.rowForAssetIndex(next);
     if (row >= 0)
         emit scrollToRowRequested(row);
@@ -3905,7 +3917,7 @@ void Backend::moveFocusPage(int deltaPages) {
 void Backend::moveFocusHome() {
     if (m_rowModel.totalAssets() == 0)
         return;
-    setFocusedIndex(0);
+    pickIndex(0);
     updateActiveMonthForRow(0);
     emit scrollToRowRequested(0);
 }
@@ -3914,7 +3926,7 @@ void Backend::moveFocusEnd() {
     const int total = m_rowModel.totalAssets();
     if (total == 0)
         return;
-    setFocusedIndex(total - 1);
+    pickIndex(total - 1);
     const int lastRow = m_rowModel.rowCount() - 1;
     if (lastRow >= 0) {
         updateActiveMonthForRow(lastRow);
@@ -4152,6 +4164,13 @@ void Backend::toggleSelected(int flatIndex) {
     dropEmptySelectAll();
     ++m_selectionRevision;
     emit selectionChanged();
+}
+
+void Backend::toggleSelectedWithCurrent(int flatIndex) {
+    if (selectedCount() == 0 && !m_pickedKey.isEmpty() && m_pickedKey == m_focused.key
+        && flatIndex != m_focusedIndex && m_rowModel.isLoaded(flatIndex))
+        m_selectedKeys.insert(m_focused.key, m_focused);
+    toggleSelected(flatIndex);
 }
 
 void Backend::selectRangeTo(int flatIndex) {

@@ -528,6 +528,11 @@ media types as rows that open a grid of covers.
   the day. While photos are selected, a plain click on another photo adds or removes it;
   `Esc` or the selection bar's close button ends selecting. Keyboard selection is
   unchanged.
+- **Ctrl+click takes the current photo along** (decided 2026-12-25, #671). A selection it
+  starts holds the clicked photo and the current one, as in file managers and Apple Photos,
+  if the user picked the current one: clicked it, opened it or moved to it. A ring the app
+  placed (at launch, a date jump) or one left after a selection ended isn't added, so no
+  unseen photo gets selected. Not chosen: always adding it.
 - **Day headings keep the item count.** The place in its stead waits for a cost check
   at 300k photos.
 
