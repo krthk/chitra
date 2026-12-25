@@ -25,12 +25,8 @@ Image {
     opacity: (status === Image.Ready || retainTexture) ? 1 : 0
     Component.onCompleted: {
         hasRetainWhileLoading = ("retainWhileLoading" in root)
-        if (hasRetainWhileLoading)
-            root["retainWhileLoading"] = retainTexture
-    }
-    onRetainTextureChanged: {
-        if (hasRetainWhileLoading)
-            root["retainWhileLoading"] = retainTexture
+        if (hasRetainWhileLoading && status === Image.Ready)
+            root["retainWhileLoading"] = true
     }
     // Cache-ready retries change the URL query while keeping the same asset.
     // Preserve its delayed state; reset only when the delegate changes identity.
@@ -46,6 +42,13 @@ Image {
         if (status === Image.Ready && contentKey !== "") {
             renderedKey = contentKey
             holdingPrevious = false
+            // Enable retainWhileLoading once, while idle in Ready, and never toggle
+            // it back to false: in Qt 6.8+, setRetainWhileLoading(false) clears
+            // pendingPix without restarting the load or updating status, leaving
+            // an in-flight tile stuck in Image.Loading (#546). Opacity controls
+            // whether the retained texture stays visible.
+            if (hasRetainWhileLoading && !root["retainWhileLoading"])
+                root["retainWhileLoading"] = true
         }
         // A failed (or emptied) replacement leaves no texture to retain: let the delayed
         // preview and the grid fallback show instead of a blank tile.

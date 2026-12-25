@@ -3577,18 +3577,26 @@ ApplicationWindow {
                                                 }
                                                 property int thumbRetryRev: 0
                                                 property int previewRetryRev: 0
+                                                property bool retryThumbOnError: false
 
                                                 onCompositeKeyChanged: {
                                                     thumbRetryRev = 0
                                                     previewRetryRev = 0
+                                                    retryThumbOnError = false
                                                     backend.watchThumb(tile, compositeKey)
                                                 }
                                                 // Called for this tile's own photo only (watchThumb).
                                                 function thumbArrived() {
                                                     if (!visible)
                                                         return
-                                                    if (tileImg.status === Image.Error || tileImg.status === Image.Null)
+                                                    if (tileImg.status === Image.Error || tileImg.status === Image.Null) {
+                                                        retryThumbOnError = false
                                                         thumbRetryRev += 1
+                                                    } else if (tileImg.status === Image.Loading) {
+                                                        // Keep an in-flight sharp request (previewReady uses the same
+                                                        // signal), but retry once if it settles into Error (#546).
+                                                        retryThumbOnError = true
+                                                    }
                                                     if (!tileFallback.hasPreview)
                                                         previewRetryRev += 1
                                                 }
@@ -3650,6 +3658,14 @@ ApplicationWindow {
                                                     animationAllowed: rowDelegate.arrivalsFade
                                                     fillMode: Image.PreserveAspectCrop
                                                     source: tile.thumbUrl !== "" && tile.thumbRetryRev > 0 ? tile.thumbUrl + "&v=" + tile.thumbRetryRev : tile.thumbUrl
+                                                    onStatusChanged: {
+                                                        if (status === Image.Error && tile.retryThumbOnError) {
+                                                            tile.retryThumbOnError = false
+                                                            tile.thumbRetryRev += 1
+                                                        } else if (status === Image.Ready) {
+                                                            tile.retryThumbOnError = false
+                                                        }
+                                                    }
                                                     sourceSize: Qt.size(
                                                         gridArea.settledDecodePixels,
                                                         gridArea.settledDecodePixels

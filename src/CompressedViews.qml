@@ -412,10 +412,12 @@ Item {
         property string compositeKey: ""
         property int retryRev: 0
         property int previewRetryRev: 0
+        property bool retryOnError: false
         property bool previewDue: false
         onCompositeKeyChanged: {
             retryRev = 0
             previewRetryRev = 0
+            retryOnError = false
             previewDue = false
         }
         onUrlChanged: previewDue = false
@@ -428,8 +430,12 @@ Item {
             enabled: heroBox.visible && heroBox.compositeKey !== ""
             function onAssetThumbReady(key) {
                 if (heroBox.compositeKey === key) {
-                    if (heroImg.status === Image.Error || heroImg.status === Image.Null)
+                    if (heroImg.status === Image.Error || heroImg.status === Image.Null) {
+                        heroBox.retryOnError = false
                         heroBox.retryRev += 1
+                    } else if (heroImg.status === Image.Loading) {
+                        heroBox.retryOnError = true
+                    }
                     if (!heroFallback.hasPreview)
                         heroBox.previewRetryRev += 1
                 }
@@ -463,6 +469,14 @@ Item {
             source: heroBox.url !== ""
                     ? (heroBox.url + (heroBox.retryRev > 0 ? "&v=" + heroBox.retryRev : ""))
                     : ""
+            onStatusChanged: {
+                if (status === Image.Error && heroBox.retryOnError) {
+                    heroBox.retryOnError = false
+                    heroBox.retryRev += 1
+                } else if (status === Image.Ready) {
+                    heroBox.retryOnError = false
+                }
+            }
             // Rounded to 64 px so a resize doesn't re-decode on every pixel; no cap, so
             // a wide hero on a HiDPI screen stays sharp.
             sourceSize: Qt.size(
