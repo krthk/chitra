@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import tempfile
 import threading
 from pathlib import Path
@@ -223,9 +224,16 @@ class Uploader:
             # Through the server, so a favorite or delete confirmed meanwhile isn't undone.
             self._s._upsert_asset_batch([catalog_row])
         album_code = self._add_to_album(row, lib, asset_id if asset is not None else "", api)
-        self._s.db.remove_uploads([row["upload_id"]])
-        self._catalog_changed(inserted=int(asset is not None), deleted=1)
-        self._state(row, "duplicate" if duplicate else "done", album_code, asset_id=asset_id)
+        if album_code and not self._s._app_here:
+            # Nobody would hear of it. Kept as failed: a retry finds the photo in iCloud, and adds it.
+            self._catalog_changed(inserted=int(asset is not None))
+            self._fail(row, album_code)
+        else:
+            self._s.db.remove_uploads([row["upload_id"]])
+            self._catalog_changed(inserted=int(asset is not None), deleted=1)
+            self._state(row, "duplicate" if duplicate else "done", album_code, asset_id=asset_id)
+            if not self._s._app_here:
+                self._remove_pasted(path)
         if seeded is not None:
             # Lets the UI keep the cache within its budget, as after any download.
             cache_key, rel_path = seeded
@@ -236,6 +244,14 @@ class Uploader:
             self._s._sync_after_upload()
         return True
 
+    def _remove_pasted(self, path: Path) -> None:
+        """An image pasted into Chitra only existed to be uploaded. The app removes it, if it is there."""
+        pasted = os.path.realpath(self._s.db.db_path.with_name("pasted"))
+        try:
+            if os.path.realpath(path.parent) == pasted and stat.S_ISREG(path.lstat().st_mode):
+                path.unlink()
+        except OSError as exc:
+            self._s._log(f"Upload: could not remove the pasted image: {exc.strerror}")
 
     def _add_to_album(self, row: dict[str, Any], lib: Any, asset_id: str, api: Any) -> str:
         """Put the photo (new, or the one iCloud already had) in the upload's album.

@@ -211,10 +211,13 @@ bool CatalogDb::open(QString *errorOut) {
         m_migration = MigrationOutcome();
         m_migration.error = loadErr.isEmpty() ? QStringLiteral("no migrations in %1").arg(m_migrationsDir) : loadErr;
     } else {
-        // A chitra-sync that works on after an update, for an app closed before it, has the old schema.
-        if (const int version = SchemaMigrations::userVersion(m_db); version > 0 && version < steps.last().version)
-            syncserver::stop(QFileInfo(m_dbPath).absolutePath());
-        m_migration = SchemaMigrations::migrate(m_db, m_dbPath, steps);
+        m_migration = SchemaMigrations::migrate(
+            m_db, m_dbPath, steps, SchemaMigrations::kMaxBackups, kBusyTimeoutMs, [this] {
+                // A chitra-sync that works on after an update, for an app closed before it, has the old schema.
+                return syncserver::stop(QFileInfo(m_dbPath).absolutePath(), /*insist=*/true) == syncserver::Stop::Failed
+                    ? QStringLiteral("chitra-sync is still at work from before the update; try again in a moment")
+                    : QString();
+            });
     }
     QString schemaErr;
     if (m_migration.status == MigrationOutcome::Status::TooNew) {

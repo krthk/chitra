@@ -14,6 +14,8 @@
 #include <QStringList>
 #include <QVector>
 
+#include <functional>
+
 struct sqlite3;
 
 namespace chitra {
@@ -48,8 +50,11 @@ public:
 
     // Brings db (opened on dbPath) up to steps.last().version. Never writes to a
     // database whose user_version is newer than that, or older than the baseline. Restores busyTimeoutMs before returning.
+    // beforeUpgrade runs before an existing database is changed; what it returns, unless empty, is
+    // the error that stops the migration.
     static MigrationOutcome migrate(sqlite3 *db, const QString &dbPath, const QVector<MigrationStep> &steps,
-                                    int maxBackups = kMaxBackups, int busyTimeoutMs = 5000);
+                                    int maxBackups = kMaxBackups, int busyTimeoutMs = 5000,
+                                    const std::function<QString()> &beforeUpgrade = {});
 
     static QString backupDirectory(const QString &dbPath);
     static QStringList listBackups(const QString &dbPath); // Absolute paths, oldest first.

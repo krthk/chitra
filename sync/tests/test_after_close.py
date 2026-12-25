@@ -16,6 +16,9 @@ from unittest.mock import patch
 from test_shared_server import GUARD_SEC, Client, SharedServerCase
 
 from chitra_sync import hub, onlyone
+from chitra_sync.server import LOOKUP_BATCH_ASSETS
+
+LOOKUPS = 120 // LOOKUP_BATCH_ASSETS + 1  # to go through the fake library's photos once
 
 
 class AfterCloseTests(SharedServerCase):
@@ -235,6 +238,32 @@ class AfterCloseTests(SharedServerCase):
         for name in ("one", "two"):
             app.wait("upload_state", path=str(self.root / f"{name}.jpg"), state="done")
 
+    def test_a_guests_refused_download_ends_the_work_too(self) -> None:
+        guest = self.guest().sign_in()
+        app = self.syncing()
+        server, = self.servers()
+        app.end()
+        self.wait_until(lambda: not self.ask("status")["app"], "the app's end")
+        (self.root / "refuse_downloads").touch()
+        guest.fetch(self.a)
+        guest.wait("auth_state", state="session_expired")
+        requests = self.journal("request")
+        self.hold_sync.unlink()  # iCloud would answer the sync's next request
+        self.wait_until(lambda: not self.ask("status")["sync"]["running"], "the sync's end")
+        self.assertEqual(self.journal("request"), requests)
+        guest.end()
+        self.assert_gone(server)
+
+    def test_an_error_that_no_client_hears_is_logged(self) -> None:
+        app = self.syncing()
+        server, = self.servers()
+        app.end()
+        self.wait_until(lambda: "go on" in self.log(), "the app's end")
+        (self.root / "break_sync").touch()
+        self.hold_sync.unlink()
+        self.assert_gone(server)
+        self.assertRegex(self.log(), r"Error \w+: .*out of order")
+
     def test_held_deletions_stay_held(self) -> None:
         self.env["FAKE_DB"] = json.dumps({"MASS_DELETE_MIN": 5})
         self.zone(gone=20)
@@ -287,6 +316,24 @@ class AfterCloseTests(SharedServerCase):
         app.end()
         app = self.open()
         self.assertEqual(app.got("background_progress"), [told])
+
+    def test_reopening_during_a_pass_keeps_what_the_pass_has_done(self) -> None:
+        self.zone()
+        self.change("UPDATE sync_zones SET details_backfilled = 0, details_backfill_rowid = 0")
+        self.syncing("lookup").end()
+        server, = self.servers()
+        app = self.open()
+        app.send("sync_start", mode="incremental")
+        app.settle()
+        self.hold_sync.unlink()
+        self.wait_until(lambda: self.rows("SELECT details_backfilled FROM sync_zones WHERE zone_name = 'PrimarySync'")
+                        == [(1,)], "the pass")
+        app.end()
+        self.assert_gone(server)
+        self.assertEqual(self.journal("sync"), ["incremental", "incremental"])
+        # Every photo looked up once, the batch under way as the app came back included.
+        self.assertEqual(len([r for r in self.journal("request") if r.startswith("lookup")]), LOOKUPS)
+        self.assertEqual([r for r in self.journal("request") if r.startswith("query")], [])
 
     def test_a_returning_app_that_is_paused_ends_the_sync(self) -> None:
         self.syncing().end()

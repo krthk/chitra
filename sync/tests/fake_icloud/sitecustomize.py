@@ -9,6 +9,8 @@ In $FAKE_ICLOUD, `journal` gets a line for each thing the server does, and these
   zone     JSON: "new" photos were added to the library since it was synced, "gone" ones deleted
   hold_sync  while it exists, a sync's requests of the kinds it names (query, changes, lookup) don't end
   refuse   if it exists, iCloud refuses a sync's requests and uploads, as of an expired session
+  break_sync  if it exists, a sync's requests fail
+  refuse_downloads  the same, of downloads only
   hold_upload  while it exists, uploads don't end
   signals_elsewhere  if it exists, the kernel gives SIGTERM to another thread than the main one
 $FAKE_VERSION, if set, is the version of the process, and $FAKE_HUB, as JSON, replaces constants
@@ -116,10 +118,17 @@ if "server" in sys.orig_argv:
     def sync_request(kind: str, offset: int) -> None:
         journal("request", kind, str(offset))
         held = home / "hold_sync"
-        while held.exists() and kind in held.read_text():
+        while True:
+            try:
+                if kind not in held.read_text():
+                    break
+            except FileNotFoundError:
+                break
             time.sleep(0.01)
         if (home / "refuse").exists():
             raise PhotosAuthError("401 Unauthorized")
+        if (home / "break_sync").exists():
+            raise RuntimeError("out of order")
 
     vars(hub).update(json.loads(os.environ.get("FAKE_HUB", "{}")))
     vars(db).update(json.loads(os.environ.get("FAKE_DB", "{}")))
@@ -138,5 +147,11 @@ if "server" in sys.orig_argv:
     server._original_link = link
     server.SyncServer._run_sync = run_sync
     uploads.Uploader._personal_library = lambda self: Uploads()
-    server.SyncServer._open_asset_download = lambda self, asset, version: Download(asset.asset_id)
+
+    def open_download(self, asset, version: str) -> Download:
+        if (home / "refuse_downloads").exists():
+            raise PhotosAuthError("401 Unauthorized")
+        return Download(asset.asset_id)
+
+    server.SyncServer._open_asset_download = open_download
     journal("server", str(os.getpid()))

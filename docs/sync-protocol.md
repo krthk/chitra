@@ -70,8 +70,8 @@ catalog's photos, or look for downloads where this server puts none: it gets the
 
 **Lifetime.** `shutdown`, or a closed `stdin`, ends one connection. The server ends when its last
 client has gone and no work is left that may go on without the app (see Leaving above), when no client comes within 10 s of its start, and on SIGTERM or SIGINT.
-It looks again when such work ends, not on a timer. A session that iCloud refuses meanwhile ends the work;
-a sign-in, held deletions and uploads still in their Undo window wait for the app. When it ends, it first
+It looks again when such work ends, not on a timer. If iCloud refuses the session meanwhile, whatever request it was, a guest's included, the work ends.
+A sign-in, held deletions and uploads still in their Undo window wait for the app. When it ends, it first
 removes the socket, then stops its work and exits within 2.5 s, whatever still hangs. The last
 client's `serve` waits for that for up to 1 s, unless work goes on: then it is let go at once. When a client of another build connects, the
 server answers its guests' open requests with a failure and ends, and that client starts a server
@@ -448,7 +448,7 @@ pending work survives restarts, crashes and lost sessions.
   `normal` fetches (background thumbnails, the viewer's read-ahead) never hold the queue.
 - **States** (`upload_state.state`): `uploading`; `done` and `duplicate` (with the
   `asset_id` iCloud holds; the row and placeholder are gone); `failed` (with `code`
-  `upload_failed` or `file_missing`; waits for `upload_retry` or `upload_discard`);
+  `upload_failed`, `file_missing` or, with no app connected, `album_failed`: the photo is in iCloud, and a retry only adds it to the album; waits for `upload_retry` or `upload_discard`);
   `queued` (after a release or retry, or when the queue stops: `code` `network` or
   `unavailable`, or no code when the session expired); `discarded`. A file that can't be
   read when its turn comes fails as `file_missing`. `upload_discard` never takes the file

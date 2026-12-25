@@ -143,7 +143,8 @@ show a prominent recovery action in the same menu.
 A sync that is still running, and photos still being added to iCloud, are finished after you close
 Chitra. Then nothing of it is left running. Opening Chitra meanwhile shows the progress and
 restarts nothing. Whatever needs you waits until you open it: signing in, deletions held for you to confirm,
-and files added within the last seconds, which you could still undo. While library updates are paused,
+files added within the last seconds, which you could still undo, and photos that couldn't be put in their album,
+which you can retry. While library updates are paused,
 nothing goes on. New photos in iCloud are only looked for while Chitra is open.
 
 ```console
@@ -159,7 +160,8 @@ Work goes on after the window closes (icloud.work_after_close).
   {"phase", "done", "total"}, "paused"}, "uploads": {"running", "left", "failed"},
   "held_deletions", "waiting_for": ["sign_in", "deletions"]}`.
 - `chitra stop` ends the work, within a few seconds. The next start of Chitra goes on from there.
-  While Chitra is open it changes nothing, says so, and exits with 1.
+  It leaves alone a sidecar that an open Chitra window is connected to: it then changes nothing, says so,
+  and exits with 1.
 - To have the work end with the window, turn off **Keep working after closing** in Preferences.
 
 What went wrong meanwhile is in `~/.local/share/chitra/chitra-sync.log`, without your Apple ID or

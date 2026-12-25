@@ -32,6 +32,8 @@
 #include "syncserver.h"
 
 #include <pwd.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #include "albumproposal.h"
 
@@ -181,7 +183,7 @@ class SingleInstanceTests : public QObject {
     // The same library with more photos, and tests/fetch_sidecar.py as chitra-sync, which the app and
     // the commands share.
     bool makeFetchLibrary() {
-        for (const char *file : {"journal", "hold", "auth", "images", "room", "work", "chitra/sign-in-needed"})
+        for (const char *file : {"journal", "hold", "auth", "images", "room", "work", "outdated", "chitra/sign-in-needed"})
             QFile::remove(m_dataHome.filePath(file));
         QDir(m_dataHome.filePath("cache/chitra/originals")).removeRecursively();
         QDir(m_dataHome.filePath("out")).removeRecursively();
@@ -1710,8 +1712,6 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend.noticeMessage(), QString("Created “Slow” with 1 items."), 15000);
     }
 
-    // The first start after an update migrates the catalog: `propose` leaves that to the app it
-    // starts, instead of refusing a library only this version can't read yet.
     // #620: `status` and `stop` see what goes on without a window, and start nothing themselves.
     void statusAndStopWithTheAppAndWithout() {
         QVERIFY(makeFetchLibrary());
@@ -1729,6 +1729,8 @@ private slots:
         QCOMPARE(none.value("working"), QJsonValue(false));
         QCOMPARE(none.value("after_close"), QJsonValue(true));
         QCOMPARE(none.value("waiting_for").toArray(), QJsonArray());
+        const QJsonObject idle{{"phase", ""}, {"done", 0}, {"total", 0}};
+        QCOMPARE(none.value("sync").toObject().value("pass").toObject(), idle);
         auto process = cli({"stop"});
         QCOMPARE(process->exitCode(), 0);
         QCOMPARE(process->readAllStandardOutput(), QByteArray("Nothing is going on.\n"));
@@ -1764,7 +1766,9 @@ private slots:
         QCOMPARE(some.value("held_deletions"), QJsonValue(1));
         QCOMPARE(some.value("waiting_for").toArray(), (QJsonArray{"sign_in", "deletions"}));
         QCOMPARE(some.value("uploads").toObject(), (QJsonObject{{"running", true}, {"left", 2}, {"failed", 1}}));
+        QCOMPARE(some.keys(), none.keys());
         const QJsonObject sync = some.value("sync").toObject();
+        QCOMPARE(sync.keys(), none.value("sync").toObject().keys());
         QCOMPARE(sync.value("running"), QJsonValue(true));
         QCOMPARE(sync.value("paused"), QJsonValue(true));
         QCOMPARE(sync.value("done"), QJsonValue(20));
@@ -1793,7 +1797,7 @@ private slots:
     void aServerLeftRunningIsStoppedBeforeAMigration() {
         QVERIFY(makeFetchLibrary());
         QVERIFY(mark("work"));
-        const QString path = m_dataHome.filePath("chitra/catalog.db"), old = m_dataHome.filePath("old.db");
+        const QString path = m_dataHome.filePath("chitra/catalog.db");
         QVector<chitra::MigrationStep> steps = chitra::SchemaMigrations::load(chitra::SchemaMigrations::defaultDirectory());
         steps.removeLast();
         const auto makeOld = [&] {
@@ -1808,19 +1812,44 @@ private slots:
             chitra::CatalogDb db(path);
             return db.open() ? db.migrationOutcome().status : chitra::MigrationOutcome::Status::Failed;
         };
-        {
-            chitra::Backend backend(fetchingApp(fetchSidecarPath()));
-            QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QStringLiteral("authenticated"), 15000);
+        for (const bool outdated : {false, true}) { // one that can't be asked gets a SIGTERM
+            QVERIFY(!outdated || mark("outdated"));
+            {
+                chitra::Backend backend(fetchingApp(fetchSidecarPath()));
+                QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QStringLiteral("authenticated"), 15000);
+            }
+            QVERIFY(!sidecarsGone());
+            QCOMPARE(open(), chitra::MigrationOutcome::Status::UpToDate);
+            QVERIFY(!sidecarsGone());
+            QVERIFY(makeOld());
+            QCOMPARE(open(), chitra::MigrationOutcome::Status::Migrated);
+            QVERIFY(sidecarsGone());
         }
-        QVERIFY(!sidecarsGone());
-        QCOMPARE(open(), chitra::MigrationOutcome::Status::UpToDate);
-        QVERIFY(!sidecarsGone());
+
+        // One that closed its socket and hasn't let go of the library: nothing is migrated under it.
         QVERIFY(makeOld());
-        QCOMPARE(open(), chitra::MigrationOutcome::Status::Migrated);
-        QVERIFY(sidecarsGone());
+        const QString data = m_dataHome.filePath("chitra");
+        const int lock = ::open(qPrintable(data + "/chitra-sync.lock"), O_RDWR | O_CLOEXEC);
+        QCOMPARE(::flock(lock, LOCK_EX | LOCK_NB), 0);
+        {
+            chitra::CatalogDb db(path);
+            QString error;
+            QVERIFY(!db.open(&error));
+            QVERIFY2(error.contains("still at work"), qPrintable(error));
+            QCOMPARE(db.migrationOutcome().status, chitra::MigrationOutcome::Status::Failed);
+            QVERIFY(db.migrationOutcome().backupPath.isEmpty());
+        }
+        ::close(lock);
+        QCOMPARE(chitra::syncserver::stop(data), chitra::syncserver::Stop::NotRunning);
+        QCOMPARE(open(), chitra::MigrationOutcome::Status::Migrated); // and this time it is
+        QVERIFY(QFile::remove(data + "/chitra-sync.lock"));
+        QCOMPARE(chitra::syncserver::stop(data), chitra::syncserver::Stop::NotRunning);
+        QVERIFY(!QFile::exists(data + "/chitra-sync.lock"));
         QVERIFY(makeLibrary()); // for the tests after this one
     }
 
+    // The first start after an update migrates the catalog: `propose` leaves that to the app it
+    // starts, instead of refusing a library only this version can't read yet.
     void proposeStartsTheAppOnACatalogToMigrate() {
         QVERIFY(QFile::exists(sidecarPath()) || makeLibrary());
         QTemporaryDir home;

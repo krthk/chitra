@@ -31,6 +31,13 @@ int count(const chitra::CatalogDb &db, const char *sql) {
     return found;
 }
 
+// With every key, whatever the server said, if there is one.
+QJsonObject step(const QJsonObject &given) {
+    return {{QStringLiteral("phase"), given.value(QStringLiteral("phase")).toString()},
+            {QStringLiteral("done"), given.value(QStringLiteral("done")).toInt()},
+            {QStringLiteral("total"), given.value(QStringLiteral("total")).toInt()}};
+}
+
 QString progress(const QJsonObject &step) {
     const int total = step.value(QStringLiteral("total")).toInt();
     return total > 0 ? QStringLiteral(" (%1 of %2)").arg(step.value(QStringLiteral("done")).toInt()).arg(total) : QString();
@@ -97,8 +104,10 @@ int status(bool json) {
     const int failed = counted ? count(db, "SELECT COUNT(*) FROM upload_queue WHERE state = 'failed'") : 0;
     const int held = counted ? count(db, "SELECT COUNT(*) FROM pending_deletions WHERE held = 1") : 0;
 
-    QJsonObject sync = server.value(QStringLiteral("sync")).toObject({{QStringLiteral("running"), false}});
-    sync.insert(QStringLiteral("pass"), server.value(QStringLiteral("background")).toObject());
+    const QJsonObject told = server.value(QStringLiteral("sync")).toObject();
+    QJsonObject sync = step(told);
+    sync.insert(QStringLiteral("running"), told.value(QStringLiteral("running")).toBool());
+    sync.insert(QStringLiteral("pass"), step(server.value(QStringLiteral("background")).toObject()));
     sync.insert(QStringLiteral("paused"), QSettings(data.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat)
                                               .value(QStringLiteral("icloud/sync_paused"), false).toBool());
     const bool uploading = left > 0 && server.value(QStringLiteral("uploading")).toBool();
@@ -139,7 +148,7 @@ int stop() {
     case syncserver::Stop::Failed:
         break;
     }
-    return runtimeError(QStringLiteral("chitra-sync did not stop"));
+    return runtimeError(QStringLiteral("could not stop chitra-sync: it is still running"));
 }
 
 } // namespace

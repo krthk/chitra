@@ -121,6 +121,9 @@ class Hub:
             for conn in to:
                 if conn is not None:
                     self._write_locked(conn, line)
+            heard = any(conn is not None and conn.reading for conn in to)
+        if payload.get("event") == "error" and not heard:
+            self.write(redact_text(f"Error {payload.get('code')}: {payload.get('message')}"))
 
     def write(self, text: str) -> int:
         """Log lines, for every client's stderr, or the log file while there is none. What is logged

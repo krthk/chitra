@@ -5980,6 +5980,9 @@ void Backend::setSetting(const QString &id, const QVariant &value) {
                                                                     : QVariant(requested.toDouble());
     if (!reset && wanted == m_config.value(id))
         return;
+    // Not once it is saved and read again: Chitra may be closed before that.
+    if (id == QLatin1String("icloud.work_after_close") && m_icloudSource)
+        m_icloudSource->setWorkAfterClose(wanted.toBool());
     saveSetting(id, wanted == setting->defaultValue ? QVariant() : wanted);
 }
 

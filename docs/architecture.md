@@ -579,9 +579,10 @@ has the details.
 passes and the released uploads go on when the app leaves. `SyncServer.works_alone()` is the one
 place that says whether anything is left to do without a client. The hub asks it when a client has gone and
 whenever a sync or the upload queue ends, so nothing polls. Paused, signed out, or with a library removal
-under way, everything stops as the app leaves. A refused session ends the work: nothing signs in or asks again
+under way, everything stops as the app leaves. A refused session ends the work, whatever request was refused: nothing signs in or asks again
 without the app. A sync without the app queues no thumbnails, and an upload doesn't seed the
-cache, because the app keeps the cache limit. While nobody is connected the log goes to
+cache, because the app keeps the cache limit. The sidecar then removes a pasted image it has uploaded, and
+keeps an upload that missed its album as failed. While nobody is connected the log, and any `error` event, goes to
 `chitra-sync.log` beside the catalog (redacted like all of it, 0600, 256 KiB and one older file).
 
 `chitra status` and `chitra stop` (`clistatus.cpp`) ask the server over its socket without becoming a
@@ -770,7 +771,7 @@ the next sync asks again.
 The schema is defined only by the numbered SQL files in `share/migrations/NNN_name.sql`. `PRAGMA user_version` records the last one applied. Both processes run the same files with the same rules: C++ `SchemaMigrations` (`src/schemamigrations.*`, called from `CatalogDb::open`) and Python `chitra_sync.schema` (called from `SyncDatabase.__init__`).
 
 - **Shipping the SQL:** CMake embeds `share/migrations/*.sql` into `chitra_core` as `:/migrations/*` through a glob, so the binary needs no installed data files. `sync/src/chitra_sync/migrations/` holds one relative symlink per file. The wheel that `uv sync --no-editable` builds (CI and PKGBUILD) stores them as regular files. The release tarball copies them with `cp -rL`. A new migration needs its symlink. `chitra_migration_tests` and `test_schema.py` fail if the embedded files, the packaged files and `share/migrations` disagree, or if the two runners produce different schemas or data.
-- **Who migrates:** normally the UI. `Backend::initialize` opens the catalog before it starts `chitra-sync`, so the sidecar finds the schema current and only reads the version. The sidecar migrates when it is started on its own or races with the UI. If a step is pending and a server is still running from before an update, for an app that has closed, the UI stops it first (`CatalogDb::open`); no other start looks for one.
+- **Who migrates:** normally the UI. `Backend::initialize` opens the catalog before it starts `chitra-sync`, so the sidecar finds the schema current and only reads the version. The sidecar migrates when it is started on its own or races with the UI. If a step is pending and a server is still running from before an update, for an app that has closed, the UI stops it first (`CatalogDb::open`), with SIGTERM if it doesn't know the request; no other start looks for one. If it can't be stopped, or something else holds `chitra-sync.lock`, the migration fails with nothing changed.
 - **Concurrency:** if a migration is pending, the runner switches to WAL and takes `BEGIN IMMEDIATE`, waiting up to 60 s for the lock. It then reads `user_version` again: a process that lost the race finds the work done and skips. All pending steps and the version bumps commit in that one transaction.
 - **Baseline:** `007_baseline.sql` is the schema every v0.1 release shipped; migrations 001–007 were squashed into it in December 2026. A new database runs it and lands at version 7, and a v0.1 catalog, already at 7, skips it. The files after it must follow without gaps. A database at 1–6 comes from a build older than the first release: it is refused untouched, with a "could not upgrade" error that says to open it once with Chitra 0.1.1.
 - **Backups:** before it changes a database that already has tables, the runner copies the last committed state, WAL included. A second connection runs `VACUUM INTO` while the migrating connection holds the write lock. The copy goes to `backups/catalog-<UTC yyyyMMdd-HHmmss-zzz>-v<from>.db` (0600, in a 0700 folder), and only the newest 3 copies are kept. A new, empty database is not backed up.

@@ -219,6 +219,8 @@ QVariantList UploadController::failed() const {
             {QStringLiteral("name"), QFileInfo(it->path).fileName()},
             {QStringLiteral("reason"), it->code == QLatin1String("file_missing")
                                            ? tr("The file is no longer there.")
+                                       : it->code == QLatin1String("album_failed") // after Chitra had closed
+                                           ? tr("%1 was added to iCloud, but not to the album.").arg(QFileInfo(it->path).fileName())
                                            : tr("iCloud didn’t accept this file.")},
         });
     }

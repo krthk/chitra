@@ -481,6 +481,23 @@ class SyncServerTests(unittest.TestCase):
         queue.queue_fetches(tier="thumb", asset_ids=["A"], priority=downloader_mod.PRIO_VIEWPORT_THUMB)
         self.assertEqual(queue._pop_fetch_locked(), ("A", "thumb", 1))
 
+    def test_a_page_looked_up_as_the_app_leaves_queues_nothing(self) -> None:
+        queue = Downloader.__new__(Downloader)
+        queue._lock = threading.Lock()
+        queue._cond = threading.Condition(queue._lock)
+        queue._dl_heap, queue._viewer_heap = [], []
+        queue._fetch_state = {}
+        here = [True]
+        queue._app_here = lambda: here[0]
+
+        def lookup(ids: list[str]) -> dict[str, Any]:
+            here[0] = False
+            return {}
+
+        queue._db = SimpleNamespace(lookup_assets_zone_batch=lookup)
+        queue.queue_fetches(tier="thumb", asset_ids=["A"], priority=downloader_mod.PRIO_EAGER_NEWEST)
+        self.assertEqual((queue._fetch_state, queue._dl_heap), ({}, []))
+
     def test_preview_source_is_transient_and_never_downloads_an_original(self) -> None:
         stamp = dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc)
         photo = _FakeAsset("preview-photo", "PHOTO.HEIC", stamp)

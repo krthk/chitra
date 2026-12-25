@@ -875,9 +875,14 @@ class SyncServer:
             # can send none.
             if self.works_alone():
                 self._log("Chitra has closed; its sync and uploads go on")
-            elif not self._working_on:  # the next upload and any sync wait for the app's next hello
-                self._sync_paused = True
-                self._stop_sync()
+            elif not self._working_on:
+                self._rest()
+
+    def _rest(self) -> None:
+        """Stop the sync and the uploads: the next of either waits for the app's next hello."""
+        self._working_on = False
+        self._sync_paused = True
+        self._stop_sync()
 
     def works_alone(self) -> bool:
         """Whether anything is left to do that needs no client: the one place that says so.
@@ -1511,6 +1516,9 @@ class SyncServer:
                     self._emit_adp_blocked()
                 else:
                     self._emit_session_expired()
+                if self._working_on:  # whatever was refused: nothing asks again until the user signs in
+                    self._rest()
+                    self._on_settled()
             elif still_open and self._auth_ready.is_set():
                 self._auth_ready.clear()
                 self._emit_capabilities()

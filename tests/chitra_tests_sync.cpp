@@ -792,9 +792,10 @@ private slots:
             QCOMPARE(backend.backgroundPhase(), QString("details"));
 
             backend.setSetting("icloud.work_after_close", false);
-            QTRY_COMPARE(told("work_after_close", "on"), QJsonArray{false});
-            QTRY_VERIFY(readFile(configPath).contains("work_after_close = false"));
-        }
+        } // closed before the setting can have been saved and read again
+        QCOMPARE(told("work_after_close", "on"), QJsonArray{false});
+        QCOMPARE(told("shutdown", "id").size(), 1);
+        QVERIFY(readFile(configPath).contains("work_after_close = false"));
         QVERIFY(QFile::remove(logPath));
         {
             chitra::Backend backend(opts, &picker);

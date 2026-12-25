@@ -16,10 +16,12 @@ std::optional<QJsonObject> report(const QString &dataDir);
 
 enum class Stop {
     NotRunning,
-    Stopped, // the process has gone, and with it its lock
+    Stopped, // the process has gone, or at least let go of the library's lock
     AppOpen, // it serves the Chitra window: nothing was changed
     Failed,  // it is still there
 };
-Stop stop(const QString &dataDir);
+// insist: also with SIGTERM, for a server that doesn't know the request (from before an update). Not
+// when a user asks: such a server can't say whether it serves an open window.
+Stop stop(const QString &dataDir, bool insist = false);
 
 } // namespace chitra::syncserver
