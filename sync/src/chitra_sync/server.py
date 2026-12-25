@@ -708,7 +708,10 @@ class SyncServer:
                 return
             if payload["state"] != "authenticated":
                 self._auth_ready.clear()
-            self._sign_in = None
+            # Not for another thread, such as a download that the old session refused: a sign-in
+            # under way still has its own outcome to tell.
+            if getattr(self._this_thread, "sign_in", None) is self._sign_in:
+                self._sign_in = None
             self._auth_state = payload
             self._emit(payload)
         self._emit_capabilities()

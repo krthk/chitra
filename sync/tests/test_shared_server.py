@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any, Callable
 from unittest.mock import patch
 
+from pyicloud.services.photos.exceptions import PhotosAuthError
 from test_accounts import ALICE, BOB, AccountTestCase
 
 from chitra_sync import onlyone
@@ -769,6 +770,26 @@ class SupersededResumeTests(AccountTestCase):
         self.assertEqual((self.srv._apple_id, self.saved_id), (BOB, BOB))
         self.assertIs(self.srv._session_guard, self.srv._api_guard)
         self.assertFalse(self.srv._api_guard._closed)
+
+    def test_one_asked_for_as_the_old_session_expires_waits_for_the_login(self) -> None:
+        self.srv._do_auth_login(ALICE, "pw")
+        old = self.srv._current_session()
+        self.srv._factory, answer_login, login_asked = self.held(self.apple.service)
+        self.send("auth_login", apple_id=ALICE, password="pw")
+        self.assertTrue(login_asked.wait(GUARD_SEC))
+        login = self.srv._newest_sign_in
+        # As a download under the old session does, on a thread that runs no sign-in.
+        self.assertTrue(self.srv._report_refused(old, PhotosAuthError("401 Unauthorized")))
+        self.assertEqual(self.auth_states()[-1], "session_expired")
+
+        with patch.object(self.srv, "_emit", wraps=self.srv._emit) as emit:
+            self.srv.handle_command({"cmd": "auth_resume"}, "guest")
+            self.assertEqual([call for call in emit.call_args_list if call.args[0]["event"] == "auth_state"], [])
+        self.assertIs(self.srv._newest_sign_in, login)
+        answer_login.set()
+        self.wait(lambda: self.auth_states()[-1] != "session_expired", "the login")
+        self.assertEqual(self.auth_states(), ["authenticated", "session_expired", "authenticated"])
+        self.assertTrue(self.srv._auth_ready.is_set())
 
     def test_one_that_finds_no_saved_sign_in(self) -> None:
         self.srv._load_apple_id, *events = self.held(lambda: None)
