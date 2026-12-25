@@ -65,6 +65,8 @@ public:
     bool wasStopped() const { return m_wasStopped; }
     bool wasSetup() const { return m_setup; }
     bool succeeded() const { return m_succeeded; } // the photos here were looked at, whatever became of the downloads
+    // Only the app can download where the library is stored: `chitra index` can't, now or later.
+    bool isNotShareable() const { return m_outcome == QLatin1String("not_shareable"); }
     int photosRead() const { return m_read; } // of those downloaded, for their text or faces
     QString errorCode() const { return m_errorCode; }
     // It ends the batch it is at; everything done so far is kept.

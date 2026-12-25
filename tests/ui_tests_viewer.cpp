@@ -352,8 +352,10 @@ private slots:
         QTRY_VERIFY(!loader->property("active").toBool());
         auto *statusPill = named(ui.root, "viewerMediaStatusPill");
         auto *retryBtn = named(ui.root, "viewerMediaRetryButton");
-        QVERIFY(statusPill && statusPill->isVisible() && inViewport(statusPill, ui.root));
-        QVERIFY(retryBtn && retryBtn->isVisible() && inViewport(retryBtn, ui.root));
+        // The viewer looks for the clip on a pool thread (#612), so the error comes a moment later.
+        QVERIFY(statusPill && retryBtn);
+        QTRY_VERIFY(statusPill->isVisible() && inViewport(statusPill, ui.root));
+        QVERIFY(retryBtn->isVisible() && inViewport(retryBtn, ui.root));
         auto *viewerImg = named(ui.root, "viewerImage");
         QVERIFY(viewerImg);
         QTRY_COMPARE(viewerImg->property("status").toInt(), 1);

@@ -1,13 +1,10 @@
 // `chitra export` and `chitra show` (#18). Neither talks to iCloud: a file that isn't cached
-// is downloaded by the running app or, without one, by a chitra-sync of the command's own
-// (clifetch.h).
+// is downloaded by the library's chitra-sync (clifetch.h).
 
 #include "clicatalog.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
-#include <QDBusPendingCallWatcher>
-#include <QDBusPendingReply>
 #include <QDateTime>
 #include <QDir>
 #include <QEventLoop>
@@ -41,7 +38,7 @@ using chitra::CacheTier;
 using chitra::SingleInstance;
 using chitra::query::CachedFile;
 
-// Few at a time: stopping the command leaves little behind for the app to finish.
+// Few at a time: hidden or deleted meanwhile, the rest are never asked for.
 constexpr int kDownloadsAtOnce = 8;
 
 struct Size {
@@ -140,7 +137,7 @@ void download(Fetcher &fetcher, chitra::query::Catalog &catalog, const QVector<C
     QSet<QString> waiting;
     for (const CachedFile &file : wanted)
         waiting.insert(file.id);
-    const Downloads end = downloadFiles(wanted, tier, timeoutSec, [&](const CachedFile &asked, QString error) {
+    downloadFiles(fetcher, wanted, tier, timeoutSec, [&](const CachedFile &asked, QString error) {
         if (error.isEmpty()) {
             const CachedFile file = catalog.find(asked.id, {tier}, &error);
             if (!file.path.isEmpty())
@@ -154,11 +151,7 @@ void download(Fetcher &fetcher, chitra::query::Catalog &catalog, const QVector<C
         note(QStringLiteral("%1 of %2%3").arg(wanted.size() - waiting.size()).arg(wanted.size())
                  .arg(error.isEmpty() ? QString() : QStringLiteral(" (failed: %1)").arg(error)));
         return true;
-    }, -1, [&fetcher](const CachedFile &file, CacheTier size, QObject *owner, const Fetcher::Answer &ended) {
-        fetcher.download(file, size, owner, ended);
     });
-    if (end != Downloads::Ended)
-        fetcher.forget();
     for (const CachedFile &file : wanted) {
         if (waiting.contains(file.id))
             missing(file.id, QStringLiteral("timed out waiting for the download"));
@@ -238,42 +231,8 @@ bool fetchFiles(Fetcher &fetcher, chitra::query::Catalog &catalog, const QString
     return true;
 }
 
-static void askApp(const CachedFile &file, const QString &tierName, QObject *owner,
-                   const std::function<void(const QString &)> &ended) {
-    auto *watcher = new QDBusPendingCallWatcher(SingleInstance::requestDownload(file.source, file.id, tierName), owner);
-    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, watcher, [watcher, ended] {
-        watcher->deleteLater();
-        const QDBusPendingReply<QString> reply = *watcher;
-        ended(reply.isError() ? QStringLiteral("Chitra didn't answer: %1").arg(reply.error().message()) : reply.value());
-    });
-}
-
-void appDownload(const CachedFile &file, CacheTier tier, QObject *owner,
-                 const std::function<void(const QString &)> &ended) {
-    askApp(file, chitra::cacheTierName(tier), owner, ended);
-}
-
-void appDownloadForIndex(const CachedFile &file, CacheTier tier, QObject *owner,
-                         const std::function<void(const QString &)> &ended) {
-    askApp(file, tier == CacheTier::Display ? QString(chitra::kIndexTier) : chitra::cacheTierName(tier), owner, ended);
-}
-
-void requestLink(const CachedFile &file, QObject *owner, const std::function<void(const QJsonObject &)> &answer) {
-    auto *watcher = new QDBusPendingCallWatcher(SingleInstance::requestLink(file.source, file.id), owner); // has a timeout
-    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, watcher, [watcher, answer] {
-        watcher->deleteLater();
-        const QDBusPendingReply<QString> reply = *watcher;
-        if (reply.isError()) {
-            return answer({{QStringLiteral("error"), QStringLiteral("Chitra didn't answer: %1").arg(reply.error().message())},
-                           {QStringLiteral("silent"), true}});
-        }
-        answer(QJsonDocument::fromJson(reply.value().toUtf8()).object());
-    });
-}
-
-Downloads downloadFiles(const QVector<CachedFile> &wanted, CacheTier tier, int timeoutSec,
-                        const std::function<bool(const CachedFile &, const QString &error)> &ended, int stopFd,
-                        const Download &download) {
+Downloads downloadFiles(Fetcher &fetcher, const QVector<CachedFile> &wanted, CacheTier tier, int timeoutSec,
+                        const std::function<bool(const CachedFile &, const QString &error)> &ended, int stopFd) {
     if (wanted.isEmpty())
         return Downloads::Ended;
     QEventLoop loop;
@@ -293,12 +252,11 @@ Downloads downloadFiles(const QVector<CachedFile> &wanted, CacheTier tier, int t
     }
 
     qsizetype next = 0, finished = 0;
-    QObject calls; // owns what waits for an answer: a stalled app can take days to give one
     std::function<void()> startNext = [&] {
         if (next >= wanted.size())
             return;
         const CachedFile &file = wanted.at(next++);
-        download(file, tier, &calls, [&](const QString &error) {
+        fetcher.download(file, tier, [&](const QString &error) {
             if (result != Downloads::Ended) // given up, in the same turn of the loop
                 return;
             const bool goOn = ended(file, error);
@@ -315,6 +273,8 @@ Downloads downloadFiles(const QVector<CachedFile> &wanted, CacheTier tier, int t
     for (int i = 0; i < kDownloadsAtOnce; ++i)
         startNext();
     loop.exec();
+    if (result != Downloads::Ended)
+        fetcher.forget();
     return result;
 }
 
@@ -373,9 +333,8 @@ int runExport(const QStringList &args) {
             "  --force      Replace files of the same name instead of adding _2, _3...\n"
             "  --timeout    Give up when no download has finished for this long (default 300)\n"
             "\n"
-            "What isn't cached is downloaded with the iCloud sign-in saved in Chitra: by the app if it\n"
-            "is running, else by this command, without a window. Exit code 3 means some or all photos\n"
-            "weren't exported."));
+            "What isn't cached is downloaded with the iCloud sign-in saved in Chitra, whether or not\n"
+            "its window is open. Exit code 3 means some or all photos weren't exported."));
         return 0;
     }
 

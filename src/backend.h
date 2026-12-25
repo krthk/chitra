@@ -811,21 +811,6 @@ private:
     QVector<WaitingExport> takeWaitingExports(const QString &key);
     void failWaitingExports();
     void failUnavailableDownloads();
-    // One download for another process; `answer` gets an empty string or the reason it failed.
-    using DownloadAnswer = std::function<void(const QString &error)>;
-    using LinkAnswer = std::function<void(const QString &json)>;
-    struct WaitingDownload {
-        QString key; // compositeKey
-        CacheTier tier;
-        QString caller; // its bus name
-        DownloadAnswer answer;
-    };
-    void downloadForExport(const QString &sourceId, const QString &assetId, const QString &tierName,
-                           const QString &caller, const DownloadAnswer &answer);
-    void answerDownloads(const QString &key, CacheTier tier, const QString &error);
-    void failWaitingDownloads(); // and links
-    void linkForAgent(const QString &sourceId, const QString &assetId, const LinkAnswer &answer);
-    void cancelViewportThumbs(QStringList assetIds);
     QString unavailableDownloadReason(CacheTier tier) const;
     void setViewerImageError(const QString &error);
     void setHeldDeletions(int count, bool ignored);
@@ -1073,12 +1058,6 @@ private:
     QVector<LightAsset> m_pendingExportAssets;
     QMultiHash<QString, WaitingExport> m_waitingExportFiles; // compositeKey -> originals being downloaded
     QHash<QString, int> m_exportLookupKeys;                  // compositeKey -> active off-thread export lookups
-    QList<WaitingDownload> m_waitingDownloads; // a few at a time per `chitra export`
-    struct WaitingLink {
-        QString assetId;
-        LinkAnswer answer;
-    };
-    QHash<int, WaitingLink> m_waitingLinks; // by asset_link request id
     QSet<QString> m_exportDests;                             // destinations of unfinished exports
     QStringList m_exportFailures;                            // results still shown as an error
     QString m_clipboardLookupKey;       // in-flight lookup on m_ioPool, kept alive by transferWaitsFor

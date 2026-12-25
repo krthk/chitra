@@ -242,6 +242,8 @@ if(NOT CHITRA_SYNC_PYTHON)
     set(CHITRA_SYNC_PYTHON "python3")
   endif()
 endif()
+# tests/fetch_sidecar.py uses the real sidecar's hub and download queue.
+target_compile_definitions(chitra_single_instance_tests PRIVATE CHITRA_SYNC_PYTHON="${CHITRA_SYNC_PYTHON}")
 add_test(
   NAME chitra_sync_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/sync/tests" -v

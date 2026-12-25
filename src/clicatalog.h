@@ -41,32 +41,15 @@ void keepDescriptionHelper(chitra::DescriptionHelper *helper); // of the caller,
 // Why IndexReader has no answer, and what to do about it.
 QString indexError(const chitra::IndexFailure &failure);
 
-// Has one photo downloaded into the cache and calls `ended` when that has ended: with an empty
-// error, or why it failed. Not once `owner` is gone.
-using Download = std::function<void(const chitra::query::CachedFile &file, chitra::CacheTier tier, QObject *owner,
-                                    const std::function<void(const QString &error)> &ended)>;
-
-// Has the running app do it. Never starts one.
-void appDownload(const chitra::query::CachedFile &file, chitra::CacheTier tier, QObject *owner,
-                 const std::function<void(const QString &error)> &ended);
-// The same for the image index: display images make way before what the user opened (chitra::kIndexTier).
-void appDownloadForIndex(const chitra::query::CachedFile &file, chitra::CacheTier tier, QObject *owner,
-                         const std::function<void(const QString &error)> &ended);
-
-// Asks the running app for iCloud's own download link to the photo's original: "url", "size"
-// and, when known, "expires" (Unix seconds), or "error" with the reason. The link is a key to
-// the file for whoever has it, for some minutes: never log it. "silent" is there when the app
-// isn't or gave no answer, which takes a minute to find out and is no use asking again.
-void requestLink(const chitra::query::CachedFile &file, QObject *owner,
-                 const std::function<void(const QJsonObject &link)> &answer);
-
-// Downloads `wanted` with `download`, a few at a time, and calls `ended` as each one ends. Do
-// what needs the file there and then, before the cache limit can remove it. Gives up when nothing has ended for `timeoutSec`, or when
-// `ended` returns false or `stopFd` (if any) becomes readable; then `ended` isn't called again.
+// Has `fetcher` download `wanted`, a few at a time, and calls `ended` as each one ends: with an empty
+// error, or why it failed. Do what needs the file there and then, before the cache limit can remove
+// it. Gives up when nothing has ended for `timeoutSec`, or when `ended` returns false or `stopFd`
+// (if any) becomes readable; then `ended` isn't called again.
 enum class Downloads { Ended, TimedOut, Stopped };
-Downloads downloadFiles(const QVector<chitra::query::CachedFile> &wanted, chitra::CacheTier tier, int timeoutSec,
+Downloads downloadFiles(Fetcher &fetcher, const QVector<chitra::query::CachedFile> &wanted, chitra::CacheTier tier,
+                        int timeoutSec,
                         const std::function<bool(const chitra::query::CachedFile &, const QString &error)> &ended,
-                        int stopFd = -1, const Download &download = appDownload);
+                        int stopFd = -1);
 
 // The sizes `export` and the MCP server's `get` are asked for by name: thumb, preview, medium, original.
 QString sizeName(chitra::CacheTier tier);

@@ -194,11 +194,6 @@ Backend::~Backend() {
     m_settings.reset(); // saves what is still unsaved
 }
 
-// Why a link request got none, as its JSON answer.
-static QString linkError(const QString &reason) {
-    return QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("error"), reason}}).toJson(QJsonDocument::Compact));
-}
-
 void Backend::initialize(bool autoStartICloud) {
     m_ioPool.setMaxThreadCount(2);
     if (m_opts.onIoPool)
@@ -713,17 +708,6 @@ void Backend::initialize(bool autoStartICloud) {
         cancelActiveViewportThumbs(); // a lookup begun before sign-out must not queue work for the next session
         failPendingTransfersForSource(QStringLiteral("icloud"));
         failPendingTransfersForSource(QStringLiteral("icloud_shared"));
-        failWaitingDownloads();
-    });
-    connect(m_icloudSource.get(), &ICloudSource::assetLink, this, [this](int request, const QJsonObject &link) {
-        const WaitingLink waiting = m_waitingLinks.take(request);
-        if (!waiting.answer)
-            return;
-        // Hidden or deleted while iCloud was asked: the link stays here.
-        if (m_db.mayLeaveApp(QStringLiteral("icloud"), waiting.assetId))
-            waiting.answer(QString::fromUtf8(QJsonDocument(link).toJson(QJsonDocument::Compact)));
-        else
-            waiting.answer(linkError(QStringLiteral("no such photo")));
     });
     connect(m_icloudSource.get(), &ICloudSource::libraryCleared, this, &Backend::onLibraryCleared);
     connect(m_icloudSource.get(), &ICloudSource::deletionsHeld, this, [this](int count, int revision, bool notify) {
@@ -907,15 +891,8 @@ void Backend::attachSource(ICloudSource *source) {
                 // Deliver directly to the waiting QQuickImageResponse — do NOT reset or rebuild
                 // the row Repeater, which would flicker sibling tiles!
                 const QString key = sourceId + QLatin1Char('|') + assetId;
-                if (tier == CacheTier::Display) {
-                    // Not the photo on screen: the user is looking at that one.
-                    if (const qint64 asked = m_icloudSource->takeIndexRequest(assetId); asked > 0 && !(m_viewerOpen && m_viewer.key == key))
-                        m_ioPool.start([db = m_db.dbPath(), sourceId, assetId, asked, now = QDateTime::currentMSecsSinceEpoch()] {
-                            AutoIndex::yieldImage(db, sourceId, assetId, asked, now);
-                        });
-                } else if (tier == CacheTier::Thumb) {
+                if (tier == CacheTier::Thumb)
                     m_autoIndex->imageArrived();
-                }
                 if (m_previews)
                     m_previews->assetReady(sourceId, assetId, tier, localPath);
                 const bool deliveredToWaiter = m_imageProvider
@@ -941,7 +918,6 @@ void Backend::attachSource(ICloudSource *source) {
                 }
 
                 onDragAssetReady(key, tier, localPath);
-                answerDownloads(key, tier, {});
 
                 if (m_viewerOpen && key == m_viewer.key
                     && (tier == CacheTier::Display || tier == CacheTier::Original)) {
@@ -1127,7 +1103,6 @@ void Backend::onAssetFailed(const QString &sourceId, const QString &assetId, Cac
     if (tier == CacheTier::Original && m_openWith.waitingKey == key)
         failOpenWith(reason.isEmpty() ? tr("Download failed.") : reason);
     onDragAssetFailed(key, tier, reason);
-    answerDownloads(key, tier, reason.isEmpty() ? QStringLiteral("download failed") : reason);
     if (tier == CacheTier::Display && m_viewerOpen && key == m_viewer.key)
         setViewerImageError(reason.isEmpty() ? tr("Could not load photo.") : reason);
     if (tier == CacheTier::Original && m_viewerOriginalLoading && key == m_viewerOriginalKey) {
@@ -1264,10 +1239,6 @@ bool Backend::transferWaitsFor(const QString &key, CacheTier tier) const {
         return true;
     if (key == m_clipboardLookupKey && tier == m_clipboardLookupTier)
         return true;
-    for (const WaitingDownload &waiting : m_waitingDownloads) {
-        if (waiting.key == key && waiting.tier == tier)
-            return true;
-    }
     if (m_dragOut.active && !m_dragOut.lookupKey.isEmpty()
         && m_dragOut.lookupKey == key && m_dragOut.lookupTier == tier)
         return true;
@@ -3049,13 +3020,6 @@ void Backend::openViewerForKeys(const QStringList &compositeKeys, int startIndex
 
 void Backend::serve(SingleInstance *instance) {
     connect(instance, &SingleInstance::openRequested, this, &Backend::openUris);
-    connect(instance, &SingleInstance::downloadRequested, this, &Backend::downloadForExport);
-    connect(instance, &SingleInstance::linkRequested, this, &Backend::linkForAgent);
-    // Stopped or timed out: nobody waits for those downloads any more. They finish behind
-    // everything else, or go with the window's own cancellations.
-    connect(instance, &SingleInstance::callerGone, this, [this](const QString &caller) {
-        m_waitingDownloads.removeIf([&](const WaitingDownload &waiting) { return waiting.caller == caller; });
-    });
     if (!m_albumProposal) { // the catalog couldn't be opened: whoever asks still gets an answer
         connect(instance, &SingleInstance::albumProposed, this,
                 [](const QString &title, const QStringList &ids, const QString &, const SingleInstance::ProposalAnswer &answer) {
@@ -3594,19 +3558,10 @@ void Backend::cancelActiveViewportThumbs() {
     if (m_activeViewportThumbIds.isEmpty())
         return;
     if (m_icloudSource && m_icloudSource->isRunning()) {
-        cancelViewportThumbs({m_activeViewportThumbIds.cbegin(), m_activeViewportThumbIds.cend()});
+        m_icloudSource->cancelAssetRequests({m_activeViewportThumbIds.cbegin(), m_activeViewportThumbIds.cend()},
+                                            CacheTier::Thumb);
     }
     m_activeViewportThumbIds.clear();
-}
-
-// Except those `chitra export` waits for.
-void Backend::cancelViewportThumbs(QStringList assetIds) {
-    for (const WaitingDownload &waiting : m_waitingDownloads) {
-        if (waiting.tier == CacheTier::Thumb)
-            assetIds.removeAll(waiting.key.section(QLatin1Char('|'), 1));
-    }
-    if (!assetIds.isEmpty())
-        m_icloudSource->cancelAssetRequests(assetIds, CacheTier::Thumb);
 }
 
 void Backend::prepareViewerMedia() {
@@ -3757,7 +3712,6 @@ QString Backend::unavailableDownloadReason(CacheTier tier) const {
 void Backend::failUnavailableDownloads() {
     ++m_transferSessionGen;
     failWaitingExports();
-    failWaitingDownloads();
     if (!m_waitingClipboardKey.isEmpty()) {
         m_waitingClipboardKey.clear();
         setError(unavailableDownloadReason(CacheTier::Display));
@@ -4417,7 +4371,8 @@ void Backend::applyViewportMissing(const QStringList &missingICloudIds) {
             if (!currentMissingSet.contains(oldId))
                 staleIds.push_back(oldId);
         }
-        cancelViewportThumbs(staleIds);
+        if (!staleIds.isEmpty())
+            m_icloudSource->cancelAssetRequests(staleIds, CacheTier::Thumb);
     }
     m_activeViewportThumbIds = currentMissingSet;
 
@@ -5149,71 +5104,6 @@ void Backend::failWaitingExports() {
     const auto waiting = std::exchange(m_waitingExportFiles, {});
     for (const WaitingExport &item : waiting)
         finishExportFiles(item.run, {item.destPath}, 1, tr("iCloud is offline or signed out."));
-}
-
-// The answers are for the command line, which is English only.
-void Backend::downloadForExport(const QString &sourceId, const QString &assetId, const QString &tierName,
-                                const QString &caller, const DownloadAnswer &answer) {
-    static constexpr CacheTier kTiers[] = {CacheTier::Thumb, CacheTier::Display, CacheTier::Original};
-    const bool forIndex = tierName == kIndexTier;
-    const auto tier = std::find_if(std::begin(kTiers), std::end(kTiers), [&](CacheTier t) {
-        return forIndex ? t == CacheTier::Display : cacheTierName(t) == tierName;
-    });
-    if (tier == std::end(kTiers) || !sourceForId(sourceId) || assetId.isEmpty()) {
-        answer(QStringLiteral("not something Chitra can download"));
-        return;
-    }
-    if (!m_db.mayLeaveApp(sourceId, assetId)) {
-        answer(QStringLiteral("no such photo"));
-        return;
-    }
-    // Signed out, the sidecar would hold it until the next sign-in.
-    if (!canDownload() || !downloadCanArrive(*tier)) {
-        answer(kOfflineAnswer);
-        return;
-    }
-    m_waitingDownloads.push_back({sourceId + QLatin1Char('|') + assetId, *tier, caller, answer});
-    m_icloudSource->requestForExport(assetId, *tier, forIndex);
-}
-
-void Backend::answerDownloads(const QString &key, CacheTier tier, const QString &error) {
-    m_waitingDownloads.removeIf([&](const WaitingDownload &waiting) {
-        if (waiting.key != key || waiting.tier != tier)
-            return false;
-        waiting.answer(error); // sends the reply; nothing here runs again because of it
-        return true;
-    });
-}
-
-void Backend::failWaitingDownloads() {
-    const auto waiting = std::exchange(m_waitingDownloads, {});
-    for (const WaitingDownload &download : waiting)
-        download.answer(kWentOfflineAnswer);
-    const auto links = std::exchange(m_waitingLinks, {});
-    for (const WaitingLink &link : links)
-        link.answer(linkError(kWentOfflineAnswer));
-}
-
-// The one place an Apple link leaves the sidecar's boundary: never keep or log it.
-void Backend::linkForAgent(const QString &sourceId, const QString &assetId, const LinkAnswer &answer) {
-    if (sourceId != QLatin1String("icloud") || assetId.isEmpty()) {
-        answer(linkError(QStringLiteral("not something Chitra can make a link for")));
-        return;
-    }
-    if (!m_db.mayLeaveApp(sourceId, assetId)) {
-        answer(linkError(QStringLiteral("no such photo")));
-        return;
-    }
-    if (!canDownload() || !downloadCanArrive(CacheTier::Original)) {
-        answer(linkError(kOfflineAnswer));
-        return;
-    }
-    const int request = m_icloudSource->requestLink(assetId);
-    if (request == 0) {
-        answer(linkError(QStringLiteral("chitra-sync can't make links")));
-        return;
-    }
-    m_waitingLinks.insert(request, {assetId, answer});
 }
 
 bool Backend::canDownload() const {

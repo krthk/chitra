@@ -292,6 +292,8 @@ void IndexJob::show(const QJsonObject &event) {
         m_left = event.value(QStringLiteral("remaining")).toInteger();
         m_failed = int(event.value(QStringLiteral("failed")).toInteger());
         m_read = int(event.value(QStringLiteral("read")).toInteger() + event.value(QStringLiteral("faces_read")).toInteger());
+        if (const QString reason = event.value(QStringLiteral("reason")).toString(); !reason.isEmpty())
+            emit logged(QStringLiteral("Larger images can't be downloaded: %1").arg(reason));
         if (m_failed > 0)
             emit logged(QStringLiteral("%1 photos could not be downloaded; the first: %2")
                             .arg(m_failed)
@@ -364,7 +366,7 @@ void IndexJob::finished() {
     if (ok) {
         if (m_downloadSkipped || m_outcome == QLatin1String("offline")) // the first as the sheet said: no failure
             emit ended(tr("Chitra looked at the photos on this computer, but iCloud is offline or signed out."), !m_downloadSkipped);
-        else if (m_outcome == QLatin1String("timed_out") || m_outcome == QLatin1String("app_not_running"))
+        else if (m_outcome == QLatin1String("timed_out") || isNotShareable())
             emit ended(tr("Chitra looked at the photos on this computer, but couldn’t download more."), true);
         else if (m_failed > 0)
             emit ended(tr("Done, but %Ln photos couldn’t be downloaded. You can try again later.", nullptr, m_failed), false);

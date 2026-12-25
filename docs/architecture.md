@@ -49,7 +49,7 @@ Chitra is split across the **UI process** and the **sidecar**, communicating ove
 1. **Control plane:** newline-delimited JSON (`JSONL`) between `SyncBridge` (C++) and `chitra-sync` (Python). `SyncBridge` starts `chitra-sync serve` and speaks over its `stdin`/`stdout`. That small process relays the lines to the library's one sidecar server over a Unix socket, and starts the server when there is none (#617).
 2. **Data plane:** shared **SQLite database in WAL mode** (bulk writer: `chitra-sync`; the C++ UI reads and makes short writes off the GUI thread) + atomic files in the two-tier disk cache.
 
-**Single instance (F0.5).** A third contract keeps one UI process per catalog: the first `chitra` owns a session-bus name and exports the freedesktop.org `Application` interface (`Activate`, `Open`) at the matching path (`SingleInstance`). A later launch calls `Open(uris, platform_data)` (or `Activate` without arguments), carrying `XDG_ACTIVATION_TOKEN` as `activation-token`, and exits before it builds a window or opens the catalog. The running instance raises its window with that token and emits `openRequested(uris)`: a `chitra:show/<percent-encoded source|id>` URI opens that photo in the viewer (`chitra show`, #18; a first launch with that argument does the same), and other URIs wait for the file-manager entry (#238). The same object also exports `org.chitra.Library`, with `Download(source, id, tier) -> error` for `chitra export`, `Link(source, id) -> json` for the MCP server's `get` (see [MCP server](#mcp-server-434)) and `ProposeAlbum(title, ids, platform_data) -> json` for `chitra propose album` (see [Album proposals](#album-proposals)). `Download` (tier `thumb`, `display`, `original`, or `index` for a `display` image that [makes way](#keeping-the-index-up-to-date-481)) queues a download behind everything the window waits for (`priority: "export"`) and replies when it has ended, with an empty string or the reason it failed. Any program on the bus can call these, so all of them check `CatalogDb::mayLeaveApp` themselves: a hidden, deleted (also one still held) or unknown photo is never shown, downloaded, linked to or proposed for them. The downloads of a caller that leaves the bus are forgotten; a proposal stays on screen for the user to answer. The account's own catalog (`~/.local/share/chitra` under the login's home from the password database, not `$HOME`) takes the plain name `org.chitra.Chitra`, so a file manager can later activate Chitra by name (#238). Any other data directory (a sandboxed `XDG_DATA_HOME` or `HOME`, a QA run, a bench, a test) takes `org.chitra.Chitra.i<hash of the data directory>`, so it never reaches the installed app. No session bus, or a name holder that does not answer, means the app simply starts alone.
+**Single instance (F0.5).** A third contract keeps one UI process per catalog: the first `chitra` owns a session-bus name and exports the freedesktop.org `Application` interface (`Activate`, `Open`) at the matching path (`SingleInstance`). A later launch calls `Open(uris, platform_data)` (or `Activate` without arguments), carrying `XDG_ACTIVATION_TOKEN` as `activation-token`, and exits before it builds a window or opens the catalog. The running instance raises its window with that token and emits `openRequested(uris)`: a `chitra:show/<percent-encoded source|id>` URI opens that photo in the viewer (`chitra show`, #18; a first launch with that argument does the same), and other URIs wait for the file-manager entry (#238). The same object also exports `org.chitra.Library`, with `ProposeAlbum(title, ids, platform_data) -> json` for `chitra propose album` (see [Album proposals](#album-proposals)). Any program on the bus can call these, so they check `CatalogDb::mayLeaveApp` themselves: a hidden, deleted (also one still held) or unknown photo is never shown or proposed for them. A proposal stays on screen for the user to answer. Commands that need a file or a link from iCloud don't ask the app: they [share its sidecar](#downloads-for-the-commands-500-619). The account's own catalog (`~/.local/share/chitra` under the login's home from the password database, not `$HOME`) takes the plain name `org.chitra.Chitra`, so a file manager can later activate Chitra by name (#238). Any other data directory (a sandboxed `XDG_DATA_HOME` or `HOME`, a QA run, a bench, a test) takes `org.chitra.Chitra.i<hash of the data directory>`, so it never reaches the installed app. No session bus, or a name holder that does not answer, means the app simply starts alone.
 
 ```mermaid
 flowchart LR
@@ -117,7 +117,7 @@ flowchart LR
 - **Zero UI stalls:** If Apple rate-limits, times out on 2FA/PCS, or `chitra-sync` crashes, the Qt Quick window stays responsive at 60/120fps and keeps browsing cached photos.
 - **Drop-in replaceability:** Any executable implementing the JSONL contract and writing to `catalog.db` + cache dirs can replace `chitra-sync` (e.g., a future Rust binary) with zero C++/QML changes.
 - **Redacted diagnostics:** Secrets (passwords, session cookies, signed URLs) never cross into QML and are scrubbed before hitting any log sink.
-- **The same boundary without a window (#500):** `chitra export` and `chitra mcp` can start `chitra-sync` for one request while the app is closed. Whoever needs it connects to the one server of the library, which ends with its last client ([details](#downloads-without-the-app-500)).
+- **The same boundary without a window (#500):** `chitra export`, `chitra index --fetch` and `chitra mcp` start `chitra-sync` for one request, also while the app is closed. Whoever needs it connects to the one server of the library, which ends with its last client ([details](#downloads-for-the-commands-500-619)).
 - **Demo mode stays outside it (#178):** `chitra --demo` is a separate `chitra` process with no sidecar at all. It copies the sample library (`share/chitra/demo`, built by `tools/demo/build_demo.py`) into a temporary folder, gives Backend that folder as its data and cache directories, and points `XDG_CACHE_HOME` there so Qt's own caches stay out of `~/.cache/chitra` too. With no sidecar there are no capabilities, so no iCloud writes. It takes no part in single instance (no bus name claimed or forwarded to), so it never stands in for the real library's window; if the demo can't start, it prints the error to stderr and exits non-zero without touching the real library or single instance. Quitting removes the folder; **Sign in to iCloud** quits and starts normal `chitra --sign-in` with the environment from before the demo. Entering or leaving the demo starts the next process only after this one's window, Backend, sidecar and bus name are gone, so the successor claims the name and never shares the catalog with a sidecar that is still stopping.
 
 ---
@@ -535,20 +535,18 @@ A search by content, and how many photos each person is in, is answered [in this
 only a description needs the worker, for its vector (`embed`).
 
 `chitra export` and `chitra show` (`src/cliexport.cpp`) read the catalog the same way.
-`export` copies files that `CacheManager` resolves inside the cache. For the rest it calls
-`org.chitra.Library.Download` on the running app, eight at a time, and copies each file
-when its reply comes, before the cache limit can evict it. It never starts the app
-(`setAutoStartService(false)`): with none running it [downloads by itself](#downloads-without-the-app-500).
-The app answers at once when it is offline or signed
-out, because the sidecar would hold the request until the next sign-in. An `original` is
+`export` copies files that `CacheManager` resolves inside the cache. The rest it
+[downloads](#downloads-for-the-commands-500-619), eight asked for at a time, and copies each
+as it arrives, before the cache limit can evict it. It never starts the app. An `original` is
 only exported from a cache entry under the original's checksum: when iCloud lists no
 original, the sidecar caches the next best version under the photo's own key instead.
 
-### Downloads without the app (#500)
+### Downloads for the commands (#500, #619)
 
-While no app runs, `export` and the MCP server's `get` start `chitra-sync serve --downloads-only`
-themselves (`src/clifetch.cpp`, on the same `ICloudSource` as the app) for the length of one
-request. The command still never talks to Apple. That makes it a *guest* of the sidecar, which
+`export`, `index --fetch` and the MCP server's `get` start `chitra-sync serve --downloads-only`
+(`src/clifetch.cpp`, on the same `ICloudSource` as the app) for the length of one request, whether
+or not the app runs, and never ask the app. The command still never talks to Apple. That makes it
+a *guest* of the library's sidecar, which
 resumes the saved session for it, downloads and looks up links, and refuses it every other
 command: a guest can't sign in, send a code, sync or write to iCloud, and what the app's start
 picks up (held uploads, a library removal, held deletions, stale partial downloads) waits for the
@@ -556,6 +554,13 @@ app. Resuming asks iCloud only whether the session is still valid: the first dow
 needs the libraries opens them, and the only thing recorded in the catalog for a guest is the
 files it cached. An answer that needs the user ends the whole
 request with one reason that names the fix; nothing is tried again.
+
+**Not on every file system.** The sidecar can only be shared where the data directory has file
+locks and sockets. Elsewhere the app serves itself, alone, and a command can't download, also while
+the app is open: it says that the folder can't be shared, and the index ends its downloads as
+`not_shareable`. This is accepted: the alternative is a second path, through the app, for a rare setup.
+Where there are locks but no sockets, the open app holds the lock, so a command waits for it and
+times out instead.
 
 **One sidecar per library (#617).** One server process serves the app and every command, over
 the socket `chitra-sync.sock` beside the catalog. Each `serve` is a relay between its own stdio
@@ -571,16 +576,19 @@ command started. When it leaves while a command stays, its sync, video and waiti
 they do without the command. [sync-protocol.md](sync-protocol.md#one-server-several-clients)
 has the details.
 
-Commands still ask a running app over D-Bus. One that is downloading by itself when the app
-starts watches for the app's bus name: it sends nothing new, lets the files in flight finish (two
-at most, six thumbnails), disconnects, and has the app do the rest. That needs the session bus, so
-without one the command downloads nothing.
+Before each request the command checks `mayLeaveApp`: a hidden, deleted (also one still held) or
+unknown photo is neither downloaded nor linked to. Its downloads (`priority: "export"`) wait behind
+everything the window waits for, and leave it a viewer worker while the app is connected.
 
 The sidecar records downloads as it does for the app, so a file counts as last used when it was
-downloaded, and copying it doesn't count again. The command applies the cache limit with the
-app's own pass (`src/cachepass.cpp`), 3 s after a download and at the end. That pass spares
-the files `get` answers with, which the client reads next, and is left to the app while
-`config.toml` can't be read. The catalog connection the command reads photos with stays read-only.
+downloaded, and copying it doesn't count again. It tells the app of each file it downloads for a
+command, which shows it and applies the cache limit as after a download of its own. While no app
+runs, the command does that with the app's own pass (`src/cachepass.cpp`), 3 s after a download
+and at the end. That pass spares the files `get` answers with, which the client reads next, and
+is left to the app while `config.toml` can't be read. A command without a session bus can't see
+the app and makes its pass even beside one: that is safe, because a pass only removes what is
+over the limit, the files used longest ago first. The catalog connection the command reads photos
+with stays read-only.
 
 What it needs to be signed in is the session folder in the data directory. The desktop keyring
 is asked only for the Apple Account of a sign-in made by a version that kept it there, and only
@@ -640,9 +648,8 @@ JSON value.
 
 **Links to files too large to send (#490).** For an original over the read limit, `too_large`
 carries the signed link iCloud itself issues, for the agent to download from directly: `url`, `expires`
-when known, and the `name` to save it under, or `no_link` with the reason. `get` asks the
-running app (`org.chitra.Library.Link`; without one, [a sidecar of its own](#downloads-without-the-app-500)),
-which checks `mayLeaveApp` and has the sidecar look the
+when known, and the `name` to save it under, or `no_link` with the reason. `get` checks
+`mayLeaveApp` and has [the sidecar](#downloads-for-the-commands-500-619) look the
 link up ([`asset_link`](sync-protocol.md#links-to-originals-v15)). An uncached video asked for
 as `original` is looked up before any download, and one over the limit is never downloaded to
 this computer. Any other file gets its link once it is found too large.
@@ -654,9 +661,8 @@ lifetime is iCloud's (15 minutes observed, and refused with HTTP 410 once past);
 asked. So every link is looked up afresh, only when `get` is asked for that file, and is never
 logged or stored. Links are the last thing `get` fetches: one it already holds when the same
 call goes on to download other files is looked up again afterwards, because those downloads
-take minutes. An app that gives no answer is not asked for the rest. A photo hidden or deleted
-while any of that goes on gets no link: the app checks `mayLeaveApp` again when the sidecar's
-answer arrives, and `get` looks every such photo up once more before it replies. That closes
+take minutes. A sidecar that gives no answer is not asked for the rest. A photo hidden or deleted
+while any of that goes on gets no link: `get` looks every such photo up once more before it replies. That closes
 the wait, not the link: one already handed out works until it expires. There is no `resource_link` for it, because a client would try to read that
 through the server. Files that fit in a message, the other sizes, Shared Albums, `export` and
 the command line get no links.
@@ -840,10 +846,9 @@ otherwise contact Microsoft. The worker is the only one that writes
     table on the same row ids, with lines in reading order. A build adds both to an older index
     without embedding anything again, and `meta` has a row `ocr` once photos have been chosen.
   - *Fetching* (`chitra index --fetch`): after the build, the command takes the
-    first photos of `larger medium`, up to `--fetch-limit`, has the running app
-    download their medium size through the same `org.chitra.Library.Download` as `chitra
-    export`, and names those that arrived in `build --photo`. The app evicts the files opened longest ago
-    within seconds of downloads arriving, so 50 are downloaded and read before the next 50. Medium sizes
+    first photos of `larger medium`, up to `--fetch-limit`, [downloads](#downloads-for-the-commands-500-619) their medium
+    size as `chitra export` does, and names those that arrived in `build --photo`. The files opened
+    longest ago are evicted within seconds of downloads arriving, so 50 are downloaded and read before the next 50. Medium sizes
     of a few MB fit that way, but it isn't guaranteed: a very small `limit_gb`, or previews that
     take up most of the limit, leave less room, and iCloud may have only a large original to
     offer. A file evicted before it was read changes nothing, and the photo is
@@ -926,8 +931,9 @@ stderr without the flag. Exit codes: 10 `model_missing`, 11 `index_missing`, 12
 `fetch_done` (`outcome`, `requested`, `fetched`, `failed`, `read`, `faces_read`, `faces_found`, `remaining`, `failures`:
 `[{"id", "reason"}]`). Between those come the `start` and `progress` of the builds that look at each batch (`images`, `text`, `faces`). `requested` counts downloads that ended, `read` and `faces_read` the photos read and
 looked at since, and `remaining` is what `larger` would still list. With both flags `medium` comes first, and
-`thumb` follows only if its `outcome` is `done`. `outcome` is `done`, `app_not_running`, `offline` (or signed out) or
-`timed_out` (no download ended for 5 minutes); the exit code is 0 for all of them, as the index
+`thumb` follows only if its `outcome` is `done`. `outcome` is `done`, `offline` (nothing can be
+downloaded now, signed out included), `not_shareable` ([the library's folder can't be shared](#downloads-for-the-commands-500-619), so
+only the app can download), both with a `reason`, or `timed_out` (no download ended for 5 minutes); the exit code is 0 for all of them, as the index
 is built. A worker that fails or is stopped ends the output with its `error` and exit code.
 
 `tests/test_index.py` and `tests/test_index_faces.py` cover all of this with stand-in models. `tests/test_index_model.py`
@@ -1083,7 +1089,7 @@ reached again, and once when the first thumbnail arrives on a computer without a
   Search and People finding no usable index asks for one more look per start.
 - **Steps**: photos on this computer, then at most 5,000 thumbnails for faces, then at most 500 larger images for text,
   each followed by another look and `status`: photos that arrived meanwhile are looked at, too. A download step that
-  ended normally but gave the index nothing (iCloud has no such image, or the cache dropped it) isn't repeated for an
+  ended normally but gave the index nothing (iCloud has no such image, the cache dropped it, or only the app can download) isn't repeated for an
   hour or until the next start: a time compared the next time it looks. Nothing is remembered as done that wasn't: a
   dropped connection only ends the pass, and the next one goes on.
 - **`waitingFor`** says why it rests although photos may wait (none here yet, iCloud offline, the setting, no room in the
@@ -1098,8 +1104,9 @@ reached again, and once when the first thumbnail arrives on a computer without a
   found missing by a search overrides what was remembered, not the battery. A removal of the library cancels all of it. `IndexJob` runs it at nice 19 and
   idle I/O priority, which the worker inherits.
 - **The cache limit stays in charge.** With `--make-way`, an internal flag only these runs pass, `chitra index --fetch` asks for the
-  larger images as tier `index`. Once here, also when the run was stopped meanwhile, each gets a last-access time long
-  past, so eviction takes them before anything the user opened; one the user ever asked for, before or after, is theirs. They are only
+  larger images with `make_way`. The sidecar, which knows what every client asked for, records each with a last-access time long
+  past in the same write that adds it to the cache, so eviction takes them before anything the user opened, however the run
+  ends; one the user ever asked for, before or after, is theirs. They are only
   fetched while the cache has 250 MB for large images that the user's don't use: a batch has to stay until it was read.
   Thumbnails are fetched as far as they don't take that room from the user's images; once they fill their own share
   (`cachelimit.h`), new ones only replace those of the oldest photos.
@@ -1112,8 +1119,8 @@ With `search.index = "manual"`, or for a run the user continues:
 
 `IndexJob` (`src/indexjob.*`, created on first use) runs **this same program as `chitra index --json`**, a
 child process, so the build, the batches of downloads and the events are the
-[command's](#image-index-435-445), and only one place knows them. With `--fetch` or `--fetch-thumbnails` the child asks
-the running app over D-Bus as a terminal would, and the app's sidecar downloads.
+[command's](#image-index-435-445), and only one place knows them. With `--fetch` or `--fetch-thumbnails` the child is a
+guest of the app's sidecar, as from a terminal, and that downloads.
 
 1. A button opens `IndexSheet.qml`, which shows `IndexJob::plan`: the worker's `status`, asked offline so that asking
    downloads nothing. A missing model makes it a set-up, also with an index. If the worker's software isn't there it
@@ -1200,7 +1207,7 @@ parsing, validation and saving all read it. Precedence is **environment variable
 
 In `sync/src/chitra_sync/`, `relay.py` is `serve`, `hub.py` the server's side of the socket with its clients and roles, and `onlyone.py` the locks; `server.py` runs the protocol, sign-in, sync and the resolver that looks assets up for downloads; `downloader.py` owns the download queue, its workers and cancellation, under its own lock; and `records.py` turns CloudKit records into catalog rows and URLs without making a request.
 
-The full contract, **Sync Protocol v17**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
+The full contract, **Sync Protocol v18**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
 - Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `asset_link`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
 - **Favorite (v5) & Delete (v7).** Both take 1 to 500 photos and answer for each one (v16); the sidecar writes them 100 at a time. Favorite overlays the pending hearts without mutating the shared snapshot or writing SQLite; a photo iCloud refuses, auth loss, sidecar exit or timeout rolls back what wasn't confirmed. Delete updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.

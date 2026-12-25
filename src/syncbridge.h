@@ -19,7 +19,7 @@
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 17;
+inline constexpr int kSyncProtocolVersion = 18;
 // Photos one setFavorite() or deleteAssets() takes (the sidecar refuses more).
 inline constexpr int kMaxAssetWrite = 500;
 
@@ -96,12 +96,9 @@ public:
     bool syncPaused() const { return m_syncPaused; }
     void requestAsset(const QString &assetId, CacheTier tier, bool highPriority);
     void requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority);
-    // For `chitra export`: behind everything the window waits for, and never dropped.
-    // forIndex: the image index wants it, see m_askedByUser.
-    void requestForExport(const QString &assetId, CacheTier tier, bool forIndex = false);
-    // Of a screen-size image that arrived: when it was asked for if only the image index
-    // wanted it, also when nobody waits for it any more; else 0. Asks once.
-    qint64 takeIndexRequest(const QString &assetId) { return m_forIndex.take(assetId); }
+    // For the commands: behind everything the window waits for, and never dropped. makeWay: the
+    // image index reads a display image once, so a full cache drops it before what the user opened.
+    void requestForExport(const QString &assetId, CacheTier tier, bool makeWay);
     void cancelAssetRequests(const QStringList &assetIds, CacheTier tier);
     bool requestVideoStream(const QString &assetId);
     void cancelVideoStream();
@@ -185,10 +182,6 @@ private:
     QByteArray m_stdoutBuffer;
     QByteArray m_stderrBuffer;
     int m_nextId = 1;
-    void askedByUser(const QString &assetId);
-    // A display image is index-only only if no user request ever asked for it, before or after the index did.
-    QSet<QString> m_askedByUser;
-    QHash<QString, qint64> m_forIndex; // asset id -> when only the image index asked for it
     int m_assetWrite = 0; // the request id of the setFavorite or deleteAssets under way
     bool m_assetWriteDeletes = false;
     QStringList m_assetWriteIds;

@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Stand-in for chitra-sync where commands and the app may each start one (#500).
+"""Stand-in for chitra-sync where the app and commands use one library at once (#500, #619).
 
-It waits its turn with the real sidecar's lock (CHITRA_TEST_SYNC_SRC names sync/src) and records
-downloads with its SyncDatabase. In $XDG_DATA_HOME, `journal` gets one line for each step
-("PID step ..."), and these files steer it:
-  auth     the answer to auth_resume, instead of "authenticated"; "crash" exits, and
+Who shares what is the real thing: chitra_sync's relay, hub and download queue. Only the session and
+iCloud are made up here. $CHITRA_TEST_SIDECAR is the script that starts this with sync's Python. In $XDG_DATA_HOME, `journal` gets one
+line for each step ("PID step ..."), and these files steer it:
+  auth     the answer to auth_resume, instead of "authenticated"; "crash" ends the server, and
            "not_lockable" stands for a file system without locks
-  hold     while it exists, downloads of photos named "held..." don't end
+  hold     while it exists, downloads of photos named "held..." and links to them don't end
+  images   JSON: what the image of a photo whose id starts with the key holds
+  room     how many images it keeps of each size, as a full cache would: the newest downloads
+Nothing ever comes of "slow", and "bad" can't be had.
 """
 
+import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -16,14 +21,18 @@ import sys
 import threading
 import time
 
-sys.path.insert(0, os.environ["CHITRA_TEST_SYNC_SRC"])
-from chitra_sync.db import SyncDatabase  # noqa: E402
-from chitra_sync.onlyone import wait_for_turn  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sync/src"))
+from chitra_sync import relay  # noqa: E402
+if "server" in sys.argv:  # a relay stays small
+    from chitra_sync.db import SyncDatabase  # noqa: E402
+    from chitra_sync.downloader import (PRIO_BACKGROUND, PRIO_EAGER_NEWEST, PRIO_EXPORT,  # noqa: E402
+                                        PRIO_VIEWER_OR_EXPORT, Downloader)
+    from chitra_sync.hub import Hub  # noqa: E402
 
 home = Path(os.environ["XDG_DATA_HOME"])
-cache = Path(sys.argv[sys.argv.index("--cache-dir") + 1])
-catalog = Path(sys.argv[sys.argv.index("--db") + 1])
-out = threading.Lock()
+auth = home / "auth"
+LINKS = {"huge": {"size": 6000000000, "expires": 1798062180}, "held-link": {"size": 7000000000},
+         "big": {"size": 7000000000}, "clip": {"size": 16}, "mid": {"size": 2097152}, "raw": {"size": 52428801}}
 
 
 def log(*words):
@@ -31,55 +40,145 @@ def log(*words):
         f.write(" ".join([str(os.getpid()), *words]) + "\n")
 
 
-def emit(**event):
-    with out:
-        print(json.dumps(event), flush=True)
-
-
-def download(asset_id, tier):
-    asset = {"source_id": "icloud", "asset_id": asset_id, "tier": tier}
-    while asset_id.startswith("held") and (home / "hold").exists():
+def wait_for_release(asset_id, given_up=lambda: False):
+    while asset_id == "slow" or (asset_id.startswith("held") and (home / "hold").exists()):
+        if given_up():
+            return
         time.sleep(0.02)
-    if asset_id == "bad":
-        emit(event="asset_failed", reason="record gone", **asset)
-        return
-    rel = f"{tier}s/{asset_id}.heic"
-    key = ("cs-" if tier == "original" else "icloud|") + asset_id
-    (cache / rel).parent.mkdir(parents=True, exist_ok=True)
-    (cache / rel).write_bytes(b"original of " + asset_id.encode())
-    db.record_cache_entry(key, tier, rel, (cache / rel).stat().st_size)
-    log("downloaded", tier, asset_id)
-    emit(event="asset_ready", cache_key=key, rel_path=rel, **asset)
 
 
-log("arrive", "downloads-only" if "--downloads-only" in sys.argv else "app")
-auth = home / "auth"
-if auth.exists() and auth.read_text() == "not_lockable":
-    sys.exit(4)
-if wait_for_turn(catalog.parent, sys.stdin.fileno()) is None:
-    log("leave")
-    sys.exit(0)
+class Server:
+    """What Hub needs of a SyncServer."""
+
+    _retired = False
+
+    def __init__(self, args, hub):
+        self.hub = hub
+        self.db = SyncDatabase(args.db)
+        self.session = threading.Event()
+        self.app_here = False
+        self.links = []  # (client, request) that iCloud is still asked for
+        self.kept = {}  # tier: the files downloaded, in order
+        self.kept_lock = threading.Lock()  # without the app both viewer workers download exports
+        self.downloads = Downloader(
+            db=self.db, cache_dir=args.cache_dir, stop_event=threading.Event(), auth_ready=self.session,
+            emit=hub.send, log=self._log, download=self.download, current_session=lambda: None,
+            is_refusal=lambda exc: False, report_refused=lambda session, exc: False, error_text=str,
+            on_queue_moved=lambda: None, on_cancel=lambda: None, app_here=lambda: self.app_here)
+        self.downloads.start()
+
+    def _log(self, message):
+        self.hub.write(message)
+
+    def download(self, asset_id, versions, *, target, tier, gen):
+        wait_for_release(asset_id, lambda: self.downloads.is_cancelled(asset_id, tier, gen))
+        if self.downloads.is_cancelled(asset_id, tier, gen):
+            return 0
+        if asset_id == "bad":
+            raise RuntimeError("record gone")
+        if asset_id == "empty":
+            return 0
+        images = json.loads((home / "images").read_text()) if (home / "images").exists() else {}
+        data = next((text for name, text in images.items() if asset_id.startswith(name)), "original of " + asset_id)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("wb") as f:
+            f.write(data.encode())
+            if asset_id == "raw":
+                f.truncate(50 * 1024 * 1024 + 1)
+        if (home / "room").exists():
+            room = int((home / "room").read_text())
+            with self.kept_lock:
+                kept = self.kept.setdefault(tier, [])
+                kept.append(target)
+                gone, kept[:] = kept[:-room], kept[-room:]
+            for old in gone:
+                old.unlink(missing_ok=True)
+        log("downloaded", tier, asset_id)
+        return target.stat().st_size
+
+    def link(self, asked, client):
+        wait_for_release(asked["asset_id"])
+        try:
+            self.links.remove((client, asked))
+        except ValueError:
+            return  # answered as the session ended
+        found = LINKS.get(asked["asset_id"])
+        self.hub.send({"event": "asset_link", "source_id": "icloud", **asked,
+                       **({"url": "https://links.example/" + asked["asset_id"], **found} if found
+                          else {"error": "record gone"})}, (client,))
+
+    def handle_command(self, msg, client):
+        cmd, ids, tier = msg["cmd"], msg.get("asset_ids", []), msg.get("tier")
+        if cmd in ("fetch_assets", "cancel_fetches"):
+            words = [tier, *(["make-way"] if msg.get("make_way") else []), *ids]
+        else:
+            words = [msg["asset_id"]] if "asset_id" in msg else []
+        log("app" if client is None else "command", cmd, *words)
+        if cmd == "hello":
+            self.app_here = self.app_here or client is None
+            self.hub.send({"event": "hello", "id": msg["id"], "ok": True, "asset_links": True}, (client,))
+        elif cmd == "auth_resume":
+            state = auth.read_text() if auth.exists() else "authenticated"
+            if state == "crash":
+                log("stop")
+                os._exit(1)
+            if state == "authenticated":
+                self.session.set()
+                self.downloads.wake()
+            self.hub.send({"event": "auth_state", "state": state, "apple_id": "test@example.com", "hint": ""}, (client,))
+        elif cmd == "sign_out":
+            self.session.clear()
+            self.downloads.fail_guests("offline or signed out of iCloud")
+            while self.links:
+                asking, asked = self.links.pop()
+                self.hub.send({"event": "asset_link", "source_id": "icloud", **asked,
+                               "error": "offline or signed out of iCloud"}, (asking,))
+            self.hub.send({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""}, None)
+        elif cmd == "fetch_assets":
+            priority = {"high": PRIO_VIEWER_OR_EXPORT, "normal": PRIO_BACKGROUND,
+                        "export": PRIO_EAGER_NEWEST if tier == "thumb" else PRIO_EXPORT}[msg["priority"]]
+            self.downloads.queue_fetches(tier=tier, asset_ids=ids, priority=priority, order_ms={}, client=client,
+                                         make_way=bool(msg.get("make_way")))
+        elif cmd == "cancel_fetches":
+            self.downloads.cancel_fetches(tier=tier, asset_ids=ids, client=client)
+        elif cmd == "asset_link":
+            asked = {"asset_id": msg["asset_id"], "request_id": msg["request_id"]}
+            self.links.append((client, asked))
+            threading.Thread(target=self.link, args=(asked, client), daemon=True).start()
+
+    def client_left(self, client):
+        self.app_here = self.app_here and client is not None
+        self.downloads.drop_client(client)
+
+    def shutdown(self):
+        log("stop")
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument("role", choices=["serve", "server"])
+for name in ("--db", "--cache-dir", "--session-dir"):
+    parser.add_argument(name, type=Path)
+parser.add_argument("--downloads-only", action="store_true")
+parser.add_argument("--lock-fd", type=int)
+# The relay starts its server with `sys.executable -P -m chitra_sync.cli server ...`: that is this script.
+args = parser.parse_args([a for a in sys.argv[1:] if a not in ("-P", "-m", "chitra_sync.cli")])
+paths = {name: os.path.realpath(getattr(args, name)) for name in ("db", "cache_dir", "session_dir")}
+if args.role == "serve":
+    log("arrive", "downloads-only" if args.downloads_only else "app")
+    if args.downloads_only and auth.exists() and auth.read_text() == "not_lockable":
+        sys.exit(relay.EXIT_NOT_SHAREABLE)
+    sys.executable = os.environ["CHITRA_TEST_SIDECAR"]
+    folders = ["--db", str(args.db), "--cache-dir", str(args.cache_dir), "--session-dir", str(args.session_dir)]
+    sys.exit(relay.serve(args.db.parent, folders, paths, guest=args.downloads_only))
+os.set_inheritable(args.lock_fd, False)
+hub = Hub(args.db.parent, paths)
 log("start")
-db = SyncDatabase(catalog)
-for line in sys.stdin:
-    msg = json.loads(line)
-    cmd = msg["cmd"]
-    log("command", cmd, *msg.get("asset_ids", [msg["asset_id"]] if "asset_id" in msg else []))
-    if cmd == "hello":
-        emit(event="hello", id=msg["id"], ok=True, asset_links=True)
-    elif cmd == "auth_resume":
-        state = auth.read_text() if auth.exists() else "authenticated"
-        if state == "crash":
-            log("stop")
-            os._exit(1)
-        emit(event="auth_state", state=state, apple_id="test@example.com", hint="")
-    elif cmd == "fetch_assets":
-        for asset_id in msg["asset_ids"]:
-            threading.Thread(target=download, args=(asset_id, msg["tier"]), daemon=True).start()
-    elif cmd == "asset_link":
-        emit(event="asset_link", source_id="icloud", asset_id=msg["asset_id"], request_id=msg["request_id"],
-             url="https://links.example/" + msg["asset_id"], size=6000000000)
-    elif cmd == "shutdown":
-        break
-log("stop")
+server = Server(args, hub)
+with contextlib.suppress(BrokenPipeError):
+    print("ready", flush=True)
+nowhere = os.open(os.devnull, os.O_WRONLY)
+os.dup2(nowhere, 1)
+os.dup2(nowhere, 2)
+hub.run(server)
+hub.say_goodbye(0)
 os._exit(0)  # not waiting for the threads

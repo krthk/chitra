@@ -387,14 +387,14 @@ this computer**. The app does [the same by itself](#getting-search-ready) while 
 | Command | What it does |
 |---|---|
 | `chitra index` | Indexes the photos that aren't yet, newest first, drops hidden and deleted ones, then [reads text](#search-by-the-text-in-photos) and [finds faces](#search-by-who-is-in-photos). Run it again after new photos arrive. `--limit <n>` stops each of the three after that many, `--cpu` leaves the GPU alone |
-| `chitra index --fetch` | The same, then has the running Chitra app download [screen-size images of photos with text](#search-by-the-text-in-photos), a few MB each, at most 500 in one run (`--fetch-limit <n>`, up to 5,000) |
-| `chitra index --fetch-thumbnails` | The same, then has the app download [thumbnails to find faces in](#search-by-who-is-in-photos), about 100 kB each (10,000 are about 1 GB), at most 5,000 in one run (`--fetch-limit <n>`, up to 100,000) |
+| `chitra index --fetch` | The same, then downloads [screen-size images of photos with text](#search-by-the-text-in-photos), a few MB each, at most 500 in one run (`--fetch-limit <n>`, up to 5,000) |
+| `chitra index --fetch-thumbnails` | The same, then downloads [thumbnails to find faces in](#search-by-who-is-in-photos), about 100 kB each (10,000 are about 1 GB), at most 5,000 in one run (`--fetch-limit <n>`, up to 100,000) |
 | `chitra index status` | Shows how many are indexed and left, how many will be indexed again now that their thumbnail is here, how many had their text read, how many faces were found, how many wait for a larger image and which command gets it, and whether it would use the GPU or the CPU |
 
 Chitra keeps a small preview of every photo on this computer, but a thumbnail only of those you
 have scrolled past. A preview is enough to search by what a photo shows, but not to read text or find faces:
-that is what the two `--fetch` options are for. Nothing is downloaded without them. The app must be running
-and signed in; if it isn't, the command says so and the index is still built. With both, the text comes first,
+that is what the two `--fetch` options are for. Nothing is downloaded without them. Chitra may be open or closed: the
+command uses the sign-in Chitra saved. If it can't download, it says why, and the index is still built. With both, the text comes first,
 and `--fetch-limit` (then up to 5,000) counts for each separately. Run the command again for the next ones;
 Ctrl+C keeps what was downloaded and read. A photo iCloud has no image of is reported as failed.
 
@@ -542,12 +542,17 @@ Files are named by capture time, local to the photo (`20240310-050000_IMG_0001.j
 that is there instead.
 
 What isn't cached is downloaded from iCloud, with progress on stderr; `--timeout <seconds>`
-(default 300) gives up when no download has finished for that long. The app does it if it is
-running. If it isn't, the command does it itself, with the sign-in the app saved: no window
-opens, and nothing keeps running afterwards. It never asks you to sign in. When iCloud wants
-that, it says so, and you open Chitra on the computer that has the library. If you open Chitra
-while a command is downloading, Chitra shows your library at once and connects to iCloud when
-the files being downloaded are done; the rest is then left to the app. Previews can't be downloaded: the app makes them from thumbnails.
+(default 300) gives up when no download has finished for that long. Chitra may be
+open or closed: the command uses the sign-in Chitra saved, no window opens, and nothing keeps
+running for it afterwards. You can open or close Chitra while a command is downloading. It never
+asks you to sign in. When iCloud wants that, it says so, and you open Chitra on the computer that
+has the library. Previews can't be downloaded: the app makes them from thumbnails.
+
+Commands can't download if your library's folder (`~/.local/share/chitra`) is on a file system
+without file locks or sockets, as some network drives are: Chitra's programs can't share the
+library there. That goes for `export`, `chitra index --fetch`, `--fetch-thumbnails` and the
+[agent tools](#use-chitra-from-your-agent), also while Chitra is open. Chitra itself
+downloads as usual, and commands can use what it has downloaded.
 
 `--json` prints `{"to", "exported": [{"id", "file", "size", "bytes"}], "missing": [{"id",
 "reason"}], "not_found": [id]}`. The exit code is 3 when some or all photos are missing or
@@ -635,8 +640,8 @@ nothing unless you confirm. It can't edit, delete, hide or upload anything.
   and opens that one file only. Chitra can't make it end sooner.
 - Hidden and deleted photos are never listed, exported or sent.
 - The server uploads nothing and listens on no network port. `export` and `get` can download
-  files from iCloud, through the running app or, while it is closed, through Chitra's sync
-  program, which then only downloads and ends with the request. `show` and `propose_album`
+  files from iCloud through Chitra's sync program, whether or not the app is open. While it is
+  closed, that program only downloads and ends with the request. `show` and `propose_album`
   start or raise the app, which syncs as it always does.
 
 `--setup` runs `claude mcp add` (for every project) or `codex mcp add`, and replaces an

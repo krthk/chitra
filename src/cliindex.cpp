@@ -2,7 +2,7 @@
 // (#435, #445, #446). The rest of a search is read from the index itself (IndexReader).
 // The work is done by share/index/chitra_index.py, one process per command (but see keepDescriptionHelper()); its contract is
 // in docs/architecture.md, "Image index". (The search field asks it too: SearchController.) `--fetch` and
-// `--fetch-thumbnails` have the running app download images large enough to read.
+// `--fetch-thumbnails` have images large enough to read downloaded (clifetch.h).
 
 #include "clicatalog.h"
 
@@ -28,9 +28,9 @@
 
 #include "backend.h"
 #include "catalogdb.h"
+#include "clifetch.h"
 #include "descriptionhelper.h"
 #include "indexworker.h"
-#include "singleinstance.h"
 
 namespace cli {
 
@@ -39,10 +39,11 @@ namespace {
 using chitra::query::CachedFile;
 
 constexpr int kCancelled = 130;
-// What --fetch and --fetch-thumbnails ask the app for. A batch is downloaded, then read, before the
-// next one: the app makes room in a full cache every few seconds, by removing the medium sizes
-// opened longest ago and the thumbnails of the oldest photos. Batches this large fit in what it frees
-// unless the user set a very small limit; a file gone before it is read is offered again by the next run.
+// What --fetch and --fetch-thumbnails ask for. A batch is downloaded, then read, before the next one:
+// a running app makes room in a full cache every few seconds, and without one this command does,
+// by removing the medium sizes opened longest ago and the thumbnails of the oldest photos. Batches
+// this large fit in what that frees unless the user set a very small limit; a file gone before it is
+// read is offered again by the next run.
 struct Fetch {
     chitra::CacheTier tier;
     const char *flag;
@@ -263,10 +264,8 @@ private:
 
     void showFetched(const QJsonObject &e) {
         const QString outcome = e.value(QStringLiteral("outcome")).toString();
-        if (outcome == QLatin1String("app_not_running"))
-            line(QStringLiteral("Chitra isn't running, so larger images can't be downloaded: open it and run this again"));
-        else if (outcome == QLatin1String("offline"))
-            line(QStringLiteral("Chitra is offline or signed out of iCloud, so larger images can't be downloaded now"));
+        if (const QString reason = e.value(QStringLiteral("reason")).toString(); !reason.isEmpty())
+            line(QStringLiteral("Larger images can't be downloaded: %1").arg(reason));
         else if (outcome == QLatin1String("timed_out"))
             line(QStringLiteral("Stopped waiting: no download has finished for %1 minutes").arg(kFetchTimeoutSec / 60));
         if (e.value(QStringLiteral("requested")).toInteger() > 0)
@@ -385,11 +384,11 @@ int runWorker(const QStringList &arguments, Progress &progress, const ShowLine &
     return runtimeError(brokenText(worker, offline));
 }
 
-// After a build: has the running app download a larger image of the photos that need one, and has
-// the worker look at those again. `done` is the last build's last event, and is replaced. *goOn is
-// false when asking the app for more is of no use now.
-int fetchLarger(const Fetch &what, QJsonObject *done, int limit, bool cpu, bool json, bool makeWay, Progress &progress,
-                const ShowLine &show, bool *goOn) {
+// After a build: has `fetcher` download a larger image of the photos that need one, and has the
+// worker look at those again. `done` is the last build's last event, and is replaced. *goOn is
+// false when asking for more is of no use now.
+int fetchLarger(const Fetch &what, Fetcher &fetcher, QJsonObject *done, int limit, bool cpu, bool json,
+                Progress &progress, const ShowLine &show, bool *goOn) {
     const bool thumbnails = what.tier == chitra::CacheTier::Thumb;
     const QString size = QLatin1String(what.size);
     const auto emitEvent = [&](const QJsonObject &event) {
@@ -404,17 +403,20 @@ int fetchLarger(const Fetch &what, QJsonObject *done, int limit, bool cpu, bool 
     QJsonArray failures;
     const auto finish = [&](QLatin1StringView outcome) {
         *goOn = outcome == QLatin1StringView("done");
-        emitEvent({{QStringLiteral("event"), QStringLiteral("fetch_done")},
-                   {QStringLiteral("size"), size},
-                   {QStringLiteral("outcome"), outcome},
-                   {QStringLiteral("requested"), requested},
-                   {QStringLiteral("fetched"), fetched},
-                   {QStringLiteral("failed"), failures.size()},
-                   {QStringLiteral("read"), read},
-                   {QStringLiteral("faces_read"), facesRead},
-                   {QStringLiteral("faces_found"), facesFound},
-                   {QStringLiteral("remaining"), remaining()},
-                   {QStringLiteral("failures"), failures}});
+        QJsonObject event{{QStringLiteral("event"), QStringLiteral("fetch_done")},
+                          {QStringLiteral("size"), size},
+                          {QStringLiteral("outcome"), outcome},
+                          {QStringLiteral("requested"), requested},
+                          {QStringLiteral("fetched"), fetched},
+                          {QStringLiteral("failed"), failures.size()},
+                          {QStringLiteral("read"), read},
+                          {QStringLiteral("faces_read"), facesRead},
+                          {QStringLiteral("faces_found"), facesFound},
+                          {QStringLiteral("remaining"), remaining()},
+                   {QStringLiteral("failures"), failures}};
+        if (outcome == QLatin1StringView("offline") || outcome == QLatin1StringView("not_shareable"))
+            event.insert(QStringLiteral("reason"), fetcher.problem());
+        emitEvent(event);
         return 0; // the index itself is built, whatever became of the downloads
     };
     const auto cancelled = [&] {
@@ -425,8 +427,6 @@ int fetchLarger(const Fetch &what, QJsonObject *done, int limit, bool cpu, bool 
     };
     if (remaining() == 0)
         return finish(QLatin1StringView("done"));
-    if (!chitra::SingleInstance::isRunning())
-        return finish(QLatin1StringView("app_not_running"));
 
     QByteArray listed;
     QJsonObject lastLine;
@@ -463,14 +463,10 @@ int fetchLarger(const Fetch &what, QJsonObject *done, int limit, bool cpu, bool 
         const QVector<CachedFile> batch = wanted.mid(from, what.batch);
         QStringList arguments{QStringLiteral("build"), QStringLiteral("--json-progress")};
         const qsizetype none = arguments.size();
-        const Downloads end = downloadFiles(batch, what.tier, kFetchTimeoutSec,
+        const Downloads end = downloadFiles(fetcher, batch, what.tier, kFetchTimeoutSec,
                                             [&](const CachedFile &file, const QString &reason) {
-            if (reason == chitra::kOfflineAnswer || reason == chitra::kWentOfflineAnswer) {
-                outcome = QLatin1StringView("offline");
-                return false;
-            }
-            if (!reason.isEmpty() && !chitra::SingleInstance::isRunning()) {
-                outcome = QLatin1StringView("app_not_running");
+            if (!fetcher.problem().isEmpty()) { // it is that of every photo
+                outcome = QLatin1StringView(fetcher.isNotShareable() ? "not_shareable" : "offline");
                 return false;
             }
             ++requested;
@@ -483,7 +479,7 @@ int fetchLarger(const Fetch &what, QJsonObject *done, int limit, bool cpu, bool 
             if (requested % what.progressStep == 0 && requested < from + batch.size())
                 showProgress();
             return true;
-        }, g_stopPipe[0], makeWay ? appDownloadForIndex : appDownload);
+        }, g_stopPipe[0]);
         if (g_stopped)
             return cancelled();
         if (end == Downloads::TimedOut)
@@ -520,7 +516,7 @@ int fetchLarger(const Fetch &what, QJsonObject *done, int limit, bool cpu, bool 
 int runIndex(const QStringList &args) {
     const QString command = QStringLiteral("index");
     QCommandLineParser parser;
-    // --make-way is the app's (IndexJob): it sees to it that the cache has room for them.
+    // --make-way is the app's (IndexJob): larger images leave a full cache before what the user opened.
     for (const char *name : {"json", "help", "cpu", "fetch", "fetch-thumbnails", "make-way"})
         parser.addOption(QCommandLineOption(QLatin1String(name)));
     for (const char *name : {"limit", "fetch-limit"})
@@ -548,8 +544,8 @@ int runIndex(const QStringList &args) {
             "             in as many, newest first\n"
             "  --json     One JSON object per line as it goes\n"
             "\n"
-            "Many photos have only a small preview on this computer, or a thumbnail. These have the\n"
-            "running Chitra app download more, then look at those photos again:\n"
+            "Many photos have only a small preview on this computer, or a thumbnail. These download\n"
+            "more with the iCloud sign-in saved in Chitra, then look at those photos again:\n"
             "\n"
             "  --fetch             Screen-size images of photos that seem to hold text: first those with\n"
             "                      only a preview, which can't be read, then those read from a thumbnail,\n"
@@ -620,12 +616,12 @@ int runIndex(const QStringList &args) {
     if (code == 0 && isBuild && !json)
         progress.suggestFetch(last, !parser.isSet(QStringLiteral("fetch")), !parser.isSet(QStringLiteral("fetch-thumbnails")));
     bool goOn = true;
+    Fetcher fetcher(chitra::Backend::defaultOptions(), parser.isSet(QStringLiteral("make-way")));
     for (const Fetch &what : kFetches) {
         if (code == 0 && goOn && parser.isSet(QLatin1String(what.flag)))
             code = g_stopped ? kCancelled
-                             : fetchLarger(what, &last, fetchLimit > 0 ? fetchLimit : what.defaultLimit,
-                                           parser.isSet(QStringLiteral("cpu")), json,
-                                           parser.isSet(QStringLiteral("make-way")), progress, show, &goOn);
+                             : fetchLarger(what, fetcher, &last, fetchLimit > 0 ? fetchLimit : what.defaultLimit,
+                                           parser.isSet(QStringLiteral("cpu")), json, progress, show, &goOn);
     }
     progress.end();
     return code;

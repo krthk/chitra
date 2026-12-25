@@ -145,27 +145,6 @@ AutoIndex::Look AutoIndex::look(const IndexQuestion::Paths &paths, const QString
     return out;
 }
 
-void AutoIndex::yieldImage(const QString &dbPath, const QString &sourceId, const QString &assetId, qint64 fromMs,
-                           qint64 toMs) {
-    const Reader catalog(dbPath, SQLITE_OPEN_READWRITE);
-    sqlite3_stmt *stmt = nullptr;
-    // Its key in the cache is that of its edited version, if it has one.
-    if (!catalog.db
-        || sqlite3_prepare_v2(catalog.db,
-                              "UPDATE cache_entries SET last_access_epoch_ms = last_access_epoch_ms / 1000 "
-                              "WHERE tier = 'display' AND last_access_epoch_ms BETWEEN ?3 AND ?4 AND cache_key IN (?1 || '|' || ?2, "
-                              "(SELECT edited_checksum FROM assets WHERE source_id = ?1 AND asset_id = ?2));",
-                              -1, &stmt, nullptr) != SQLITE_OK)
-        return;
-    const QByteArray source = sourceId.toUtf8(), asset = assetId.toUtf8();
-    sqlite3_bind_text(stmt, 1, source.constData(), int(source.size()), SQLITE_STATIC);
-    sqlite3_bind_text(stmt, 2, asset.constData(), int(asset.size()), SQLITE_STATIC);
-    sqlite3_bind_int64(stmt, 3, fromMs);
-    sqlite3_bind_int64(stmt, 4, toMs);
-    sqlite3_step(stmt);
-    sqlite3_finalize(stmt);
-}
-
 void AutoIndex::watch(IndexJob *job) {
     connect(job, &IndexJob::planChanged, this, &AutoIndex::planned);
     connect(job, &IndexJob::ended, this, &AutoIndex::ended);
@@ -458,9 +437,9 @@ void AutoIndex::ended(const QString &message, bool failed) {
     }
     if (m_lastStep == QLatin1String("local"))
         m_localDone = m_look.fingerprint;
-    else if (failed) // the connection, not the photos: it did what it could without them
+    else if (failed && !job->isNotShareable()) // the connection, not the photos: it did what it could without them
         m_noDownloads = true;
-    else if (job->photosRead() == 0) // iCloud has none, each failed, or the cache dropped them unread
+    else if (job->photosRead() == 0) // iCloud has none, each failed, the cache dropped them unread, or only the app can download
         (m_lastStep == QLatin1String("faces") ? m_facesAgain : m_textAgain).setRemainingTime(m_host.downloadsAgainMs);
     begin();
 }
