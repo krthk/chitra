@@ -366,7 +366,7 @@ class CliIndexTest(unittest.TestCase):
         self.library.add("slip", b"5 5 1 0\nTable 4021\nGuests 4022", media_kinds=1 << 7)
         self.build()
         with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db, db:  # photos gone since
-            db.executemany("INSERT INTO embeddings VALUES ('icloud', ?, 0, ?)", [(f"p{i}", index_vector("0 0 1 0")) for i in range(4000)])
+            db.executemany("INSERT INTO embeddings (source_id, asset_id, image_key, vector) VALUES ('icloud', ?, 0, ?)", [(f"p{i}", index_vector("0 0 1 0")) for i in range(4000)])
         both, one = ("--text", "4021 4022 0 0"), ("--text", "4021 4021 0 0")
 
         def scores(*args: str) -> dict[str, float]:
