@@ -217,6 +217,11 @@ class CliIndexTest(unittest.TestCase):
                          [f"chitra: 1 photo without a location matches the description too (best score {score['video']:g}): "
                           "--no-location in place of --near lists it",
                           f"chitra: nothing here scores 0.09 or more; without --near, --from and --to 4 photos do (best score {score['best']:g})"])
+        # --radius can't stay without them.
+        self.assertEqual(notes("--near", "48.857,2.352", "--radius", "5", *may),
+                         [f"chitra: 1 photo without a location matches the description too (best score {score['video']:g}): "
+                          "--no-location in place of --near and --radius lists it",
+                          f"chitra: nothing here scores 0.09 or more; without --near, --radius, --from and --to 4 photos do (best score {score['best']:g})"])
         self.assertEqual(notes("--place", "France", "--to", "2022-12-31"),
                          [f"chitra: nothing here scores 0.09 or more; without --place and --to 4 photos do (best score {score['best']:g})"])
         self.assertEqual(notes("--to", "2022-12-31", "--min-score", "0.99"),

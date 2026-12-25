@@ -575,17 +575,19 @@ int runCatalogCommand(const QStringList &args) {
     const QJsonObject unlocated = result.value(QStringLiteral("no_location")).toObject();
     if (!unlocated.isEmpty()) {
         const qint64 total = unlocated.value(QStringLiteral("total")).toInteger();
-        note(QStringLiteral("%1 without a location %2 the description too (best score %3): --no-location in place of --%4 lists %5")
+        // --radius goes too: it needs one of the two.
+        note(QStringLiteral("%1 without a location %2 the description too (best score %3): --no-location in place of --%4%5 lists %6")
                  .arg(total == 1 ? QStringLiteral("1 photo") : QStringLiteral("%1 photos").arg(total),
                       total == 1 ? QStringLiteral("matches") : QStringLiteral("match"),
                       QString::number(unlocated.value(QStringLiteral("best_score")).toDouble()),
                       filters.near ? QStringLiteral("near") : QStringLiteral("place"),
+                      parser.isSet(QStringLiteral("radius")) ? QStringLiteral(" and --radius") : QString(),
                       total == 1 ? QStringLiteral("it") : QStringLiteral("them")));
     }
     const QJsonObject elsewhere = result.value(QStringLiteral("without_place_and_dates")).toObject();
     if (!elsewhere.isEmpty()) {
         QStringList left;
-        for (const char *name : {"place", "near", "from", "to"}) {
+        for (const char *name : {"place", "near", "radius", "from", "to"}) {
             if (parser.isSet(QLatin1String(name)))
                 left << QStringLiteral("--") + QLatin1String(name);
         }
