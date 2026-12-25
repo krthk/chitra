@@ -1364,9 +1364,9 @@ Item {
         x: toolbarRow.x + searchContainer.x + (LayoutMirroring.enabled ? 0 : searchContainer.width - width)
         y: toolbarRow.y + searchContainer.y + searchContainer.height + 6
         width: 320
-        height: Math.min(260, searchResultsCol.implicitHeight + 8)
+        height: searchResultsCol.implicitHeight + 8
         radius: Math.min(10, root.cornerRadius + 2)
-        color: root.hudBg
+        color: Qt.alpha(root.hudBg, 1) // or the map's own names show between these
         border.color: root.hudBorder
         border.width: 1
         z: 80
@@ -1391,7 +1391,11 @@ Item {
                     radius: 6
                     Accessible.role: Accessible.ListItem
                     Accessible.name: modelData.name
-                    Accessible.description: [detailLabel, kindLabel].filter(l => l.visible).map(l => l.text).join(", ")
+                    Accessible.description: {
+                        const kind = root.placeKindLabel(modelData.kind)
+                        if (!modelData.detail) return kind
+                        return modelData.kind === "city" ? modelData.detail : modelData.detail + ", " + kind
+                    }
                     Accessible.selected: root.searchIndex === index
                     Accessible.onPressAction: root.jumpToSearchResult(modelData)
                     color: root.searchIndex === index ? root.selectionColor : "transparent"
@@ -1413,23 +1417,13 @@ Item {
                             elide: Text.ElideRight
                         }
                         Label {
-                            id: detailLabel
                             objectName: "mapSearchResultDetail"
-                            visible: text.length > 0
                             Layout.maximumWidth: srItem.width * 0.6
                             textFormat: Text.PlainText
-                            text: srItem.modelData.detail
+                            text: srItem.modelData.detail || root.placeKindLabel(srItem.modelData.kind)
                             font.pixelSize: 10
                             color: root.mutedColor
                             elide: Text.ElideRight
-                        }
-                        Label {
-                            id: kindLabel
-                            // Where a city is says enough; a region can share a city's name.
-                            visible: srItem.modelData.kind !== "city" || !detailLabel.visible
-                            text: root.placeKindLabel(srItem.modelData.kind)
-                            font.pixelSize: 10
-                            color: root.mutedColor
                         }
                     }
 

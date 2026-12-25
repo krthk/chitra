@@ -975,6 +975,11 @@ private slots:
         const QRectF resultsRect = results->mapRectToScene(results->boundingRect());
         QVERIFY(qAbs(rtl ? resultsRect.left() - boxRect.left() : resultsRect.right() - boxRect.right()) <= 1.0);
         QVERIFY(qAbs(resultsRect.top() - boxRect.bottom() - 6.0) <= 1.0);
+        // The map has names of its own, which must not show through between the results.
+        QCOMPARE(results->property("color").value<QColor>().alpha(), 255);
+        QQuickItem *lastResult = named(ui.root, "mapSearchResult_7");
+        QVERIFY(lastResult);
+        QCOMPARE(resultsRect.bottom() - lastResult->mapRectToScene(lastResult->boundingRect()).bottom(), 4.0);
         auto *map = qobject_cast<chitra::MapController *>(ui.backend->mapController());
         QVERIFY(map);
         const QString pickedName = map->searchPlaces("san").value(0).toMap().value("name").toString();
