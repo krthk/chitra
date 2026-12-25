@@ -210,7 +210,7 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
     QMap<qsizetype, qsizetype> apart;
     if (isUnspaced(text)) {
         for (const QString &name : names.unspaced()) {
-            for (qsizetype at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + name.size())) {
+            for (qsizetype at = text.indexOf(name, 0, Qt::CaseInsensitive); at >= 0; at = text.indexOf(name, at + name.size(), Qt::CaseInsensitive)) {
                 const auto after = apart.lowerBound(at);
                 const bool free = (after == apart.cend() || after.key() >= at + name.size())
                     && (after == apart.cbegin() || std::prev(after).key() + std::prev(after).value() <= at);

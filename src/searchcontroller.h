@@ -140,7 +140,7 @@ private:
     struct Waiting {
         QString text;
         QVector<SearchChip> chips;
-        bool again; // the names being read are of before a change
+        bool again = false; // names that were read before a change were read once more
     };
     std::optional<Waiting> m_waiting; // for the names, to search
     SearchResultPtr m_shown;

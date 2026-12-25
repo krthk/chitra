@@ -225,7 +225,7 @@ void SearchController::namesLoaded(std::shared_ptr<const SearchNames> names, con
         setReading(readNow(*m_typed, m_query.chips));
     // The catalog changed while these were read. A search waits for one more reading only, or a
     // sync that brings batch after batch would hold it up.
-    const bool again = m_waiting && std::exchange(m_waiting->again, false);
+    const bool again = m_waiting && m_namesOutdated && error.isEmpty() && !std::exchange(m_waiting->again, true);
     if (error.isEmpty() && (m_typed || again))
         prepare();
     if (again && m_loadingNames)
@@ -336,7 +336,7 @@ void SearchController::start(const QString &text, const QVector<SearchChip> &chi
     stop();
     emit superseded();
     setRunning(true);
-    m_waiting = Waiting{text, chips, m_namesOutdated};
+    m_waiting = Waiting{text, chips};
 }
 
 void SearchController::start(const SearchQuery &query) {
@@ -444,12 +444,14 @@ void SearchController::findInCatalog() {
         query::Matches matches;
         query::Catalog catalog(paths.dataDir, paths.cacheDir);
         if (catalog.open(&error))
-            matches = catalog.match(filters, &error);
+            matches = catalog.match(filters, [this, generation] { return generation != m_generation; }, &error);
         showHits(generation, matches, false, error);
     });
 }
 
 void SearchController::showHits(int generation, const query::Matches &matches, bool ranked, const QString &error) {
+    if (generation != m_generation)
+        return;
     QJsonArray keys;
     for (const query::Matches::Match &photo : matches.photos)
         keys << QJsonArray{photo.source, photo.id};

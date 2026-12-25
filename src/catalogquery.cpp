@@ -557,7 +557,7 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, QString *e
     return out;
 }
 
-Matches Catalog::match(const Filters &filters, QString *error) {
+Matches Catalog::match(const Filters &filters, const std::function<bool()> &stopped, QString *error) {
     const ReadTransaction transaction(*m_db);
     Scope scope;
     if (!resolve(filters, &scope, error))
@@ -568,7 +568,7 @@ Matches Catalog::match(const Filters &filters, QString *error) {
                    QStringLiteral("SELECT a.rowid, a.source_id, a.asset_id FROM %1 WHERE %2 ORDER BY %3")
                        .arg(scope.from, scope.where, kNewestFirst),
                    scope.values);
-    while (rows.next())
+    while (!stopped() && rows.next())
         out.photos.append({rows.integer(0), rows.text(1), rows.text(2), {}, {}, {}, 0});
     if (!rows.check(error))
         return {};

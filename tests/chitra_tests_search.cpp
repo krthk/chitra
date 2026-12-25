@@ -303,6 +303,27 @@ private slots:
         QCOMPARE(reading.query.chips.first().label, QString("Georgia, United States"));
     }
 
+    // #566: Enter before the names are here waits for those the catalog has by then.
+    void searchWaitsForTheNamesOfNow() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("s", QDate(2025, 1, 3), 1, 1)));
+        chitra::SearchController search({dir.path(), dir.filePath("cache"), false});
+        search.run("picnic");
+        QThread::msleep(200); // they are read by now, and wait for the event loop
+        QVERIFY(execSql(dbPath, "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'a1', 'album', 'Picnic');"));
+        search.catalogChanged();
+        QTRY_COMPARE_WITH_TIMEOUT(search.chips().value(0).toMap().value("kind").toString(), QString("album"), kWorkerMs);
+        QCOMPARE(search.text(), QString());
+
+        // A name with other letters in it is found in a run of characters, whatever their case.
+        chitra::SearchNames names;
+        names.add({QStringLiteral("京都Trip")}, {chitra::SearchChip::Album, QStringLiteral("京都Trip"), {}, {"a2"}});
+        const auto query = chitra::readSearch(QStringLiteral("京都tripの写真"), {}, names, QLocale("ja"), 2025, {}).query;
+        QCOMPARE(query.chips.size(), 1);
+        QCOMPARE(query.chips.first().names, QStringList{"a2"});
+    }
+
     // #566: a keystroke is read from memory: there is no catalog left to read, and nothing is started.
     void searchReadsKeystrokesFromMemory() {
         QTemporaryDir dir;

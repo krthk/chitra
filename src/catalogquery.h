@@ -13,6 +13,7 @@
 #include <QVector>
 
 #include <memory>
+#include <functional>
 #include <optional>
 
 #include "indexreader.h"
@@ -151,8 +152,8 @@ public:
     bool canFind(const QVector<QStringList> &people, IndexReader &index, QString *error);
     // In how many photos of the library each person with a name is, and in how many faces were looked for.
     IndexReader::PeopleCounts countPhotos(Library library, IndexReader &index, QString *error);
-    // All that the filters allow, newest first.
-    Matches match(const Filters &filters, QString *error);
+    // All that the filters allow, newest first. Whoever no longer wants them gets some of them.
+    Matches match(const Filters &filters, const std::function<bool()> &stopped, QString *error);
     Names names(QString *error);
     QJsonObject stats(StatsBy by, const Filters &filters, QString *error);
     QJsonArray albums(QString *error);
