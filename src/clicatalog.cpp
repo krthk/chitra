@@ -219,7 +219,8 @@ void printHelp(const QString &command) {
         out(QStringLiteral(
             "By content, best match first (run `chitra index` once before; filters apply too):\n"
             "  --text <description>                What the photo shows, like \"a dog on a beach\".\n"
-            "                                      Several rare words that are in its text count too\n"
+            "                                      Several rare words that are in its text count too,\n"
+            "                                      and near-duplicates come a little later\n"
             "  --like <id>                         Photos that look like this one\n"
             "  --min-score <number>                Leave out weaker matches (no default). For --text, below\n"
             "                                      about 0.09 is mostly noise, and above it is no proof of\n"

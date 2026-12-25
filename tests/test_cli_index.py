@@ -382,6 +382,23 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual(self.ids(*both, "--kind", "video"), ["video"])
         self.assertLess(scores("--like", "paris")["slip"], 1)
 
+    def test_a_description_ranks_photos_of_the_same_moment_lower(self):
+        # #595: "twin" is of the moment of "best", which scores a little higher; "later" scores less than both.
+        noon = 1_700_000_000_000
+        self.library.sql("UPDATE assets SET capture_epoch_ms = ? WHERE asset_id = 'best'", noon)
+        self.library.add("twin", b"8 1 0 0", capture_epoch_ms=noon + 120_000)
+        self.library.add("later", b"6 1 0 0", capture_epoch_ms=noon + 86_400_000)
+        self.build()
+        text = ("--text", "1 0 0 0")
+        first = self.search(*text)["assets"][:3]
+        self.assertEqual([a["id"] for a in first], ["best", "later", "twin"])
+        self.assertLess(first[1]["score"], first[2]["score"])  # each keeps its own
+        self.assertEqual([self.ids(*text, "--limit", "1", "--offset", str(i)) for i in range(3)], [["best"], ["later"], ["twin"]])
+        self.assertEqual(self.ids(*text, "--min-score", "0.99"), ["best", "twin"])
+        self.assertEqual(self.ids("--like", "best")[:2], ["twin", "later"])
+        self.library.sql("UPDATE assets SET capture_epoch_ms = capture_epoch_ms + 1 WHERE asset_id = 'twin'")
+        self.assertEqual(self.ids(*text)[:3], ["best", "twin", "later"])
+
     def add_people(self):
         self.library.add_person("ana", "Ana D\u00edaz", b"1 1 1 1\nface 1 0 0 0")
         self.library.add_person("bo", "Bo", b"1 1 1 1\nface 0 1 0 0")

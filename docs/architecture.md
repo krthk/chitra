@@ -958,6 +958,12 @@ unless there is a description to turn into a vector. It reads these tables and n
   (evidence − 14) + 0.0001, which may be more than any cosine. The least score to show applies to that. Every
   other photo keeps its cosine, and so do all while no text was read. It takes one lookup a word, which ends once the word is in too
   many photos to count; none is made when the words are too few to reach 14 together.
+- `embeddings` again for a description (not `--like`; #595), so that a burst doesn't fill the first results. Two photos are of the same
+  moment when they were taken at most 120 seconds apart and the cosine of their vectors is at least 0.90. Each photo
+  is put in order by its score − 0.01 × the number of better ones of its moment, after what its text added. Its `score`, and the
+  least score to show, stay about the photo alone, so nothing is left out for it, and the scores printed don't
+  only go down. The best 300 are compared and put in order among themselves, whatever page is asked for; the others follow by
+  score. A photo without a date is of no moment.
 - `face_crops`, `face_photos` and `faces`: who is in which photo, by the rule under *A match* above. Who has a name,
   who is merged with whom and which pictures iCloud has of them comes from `Catalog::people`, and where a picture is cached from
   `CacheManager`. A row of `face_crops` counts while the cached file is the one it was made from, or that has left the

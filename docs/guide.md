@@ -60,7 +60,8 @@ opens Chitra's sign-in.
   - Plain words describe the picture: `beach sunset` shows the photos that score as matches, best
     first, at most 200. In a small library nothing shows if nothing matches; in a large one some
     photos that only look alike still do. Several rare words that are in the text of a photo, such as
-    the names on a receipt, bring it up too.
+    the names on a receipt, bring it up too. Of several photos of the same moment that look alike,
+    the best comes first and the others a little further down.
     The first description takes a second or so longer than those right after it: what reads it stays in
     memory (about 0.3 GB) until you haven't searched that way for 90 seconds, or close Chitra.
   - The name of someone you named in iCloud Photos finds photos of them. A first name is
@@ -404,6 +405,9 @@ takes about 1.7 kB per photo.
   several words of the `--text` description that few other photos have, its `score` goes up, also above what the picture alone
   would get. A word of four letters or more may be the beginning of a longer one. Common words never
   count, nor does one word alone, nor any in an index of fewer than about 400 photos: use `--ocr` for those.
+- **Near-duplicates come a little later** with `--text`: a photo moves down for each better one that looks alike
+  and was taken within two minutes of it. Its `score` stays as it is, so the scores listed don't
+  always go down. With `--like` the order is by score alone.
 - **`total` counts the photos ranked**: every indexed photo the filters allow, with at least
   `--min-score`. The filters come first, so a narrow one finds its best matches however low they rank
   in the whole library.
