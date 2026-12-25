@@ -4,7 +4,6 @@
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
-#include <QProcess>
 #include <QSettings>
 #include <QSocketNotifier>
 
@@ -13,12 +12,12 @@
 #include <memory>
 
 #include <fcntl.h>
-#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
 #include "autoindex.h"
 #include "cachepass.h"
+#include "detached.h"
 #include "indexjob.h"
 #include "processfd.h"
 #include "processlock.h"
@@ -65,27 +64,7 @@ std::optional<config::Values> allowed(const Backend::Options &options) {
 }
 
 void start(const QStringList &program) {
-    QProcess process;
-    process.setProgram(program.first());
-    process.setArguments(program.mid(1) << QStringLiteral("index-after-close"));
-    process.setWorkingDirectory(QDir::rootPath());
-    // Whoever reads the app's output isn't kept waiting for this.
-    process.setStandardInputFile(QProcess::nullDevice());
-    process.setStandardOutputFile(QProcess::nullDevice());
-    process.setStandardErrorFile(QProcess::nullDevice());
-    // Its standard output is a socket on which it says that it holds the lock.
-    int pair[2];
-    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0)
-        return;
-    const Fd here(pair[0]);
-    Fd there(pair[1]);
-    process.setChildProcessModifier([fd = there.fd] { ::dup2(fd, STDOUT_FILENO); });
-    if (!process.startDetached()) {
-        std::fprintf(stderr, "chitra: could not start %s\n", qPrintable(process.program()));
-        return;
-    }
-    there = Fd();
-    ready(here.fd, kStartMs); // or that it has ended
+    startDetached(QStringList(program) << QStringLiteral("index-after-close"), kStartMs); // it says so once it holds the lock
 }
 
 void startAfterSync(const Backend::Options &options) {
@@ -118,8 +97,7 @@ int run() {
     if (const Fd log(::open(inData(options.dataDir, "index-after-close.log").constData(),
                             O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600)); log.fd >= 0)
         ::dup2(log.fd, STDERR_FILENO);
-    ::send(STDOUT_FILENO, "", 1, MSG_NOSIGNAL); // to start()
-    ::dup2(STDERR_FILENO, STDOUT_FILENO);
+    sayStarted(); // to start()
     const auto say = [](const QString &line) { std::fprintf(stderr, "%s\n", qPrintable(line)); };
 
     const QDir data(options.dataDir);

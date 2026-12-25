@@ -2,14 +2,17 @@
 iCloud of sync/tests/fake_icloud. How long ago the last sync was is written into the catalog, never waited for."""
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
+import select
 import subprocess
 import sys
 import time
 import unittest
 from pathlib import Path
+from typing import Any, Callable
 
 SYNC_TESTS = Path(__file__).resolve().parent.parent / "sync/tests"
 sys.path.insert(0, str(SYNC_TESTS))
@@ -42,27 +45,61 @@ class CliSyncTests(WorkCase):
         self.env |= {"XDG_DATA_HOME": str(self.data.parent), "XDG_CACHE_HOME": str(self.cache.parent),
                      "XDG_CONFIG_HOME": str(self.root / "config"), "CHITRA_SYNC_BIN": str(sidecar),
                      "CHITRA_POWER_SUPPLIES": str(self.root / "no-battery"),
+                     "CHITRA_SEARCH_INDEX": "manual",  # only the test about it lets an index run follow a sync
                      "CHITRA_INDEX_WORKER": f'"{sys.executable}" "{Path(__file__).with_name("index_worker.py")}"',
                      "CHITRA_INDEX_MODEL": "fake 1 4", "CHITRA_INDEX_FACE_MODEL": "fake-faces 4 0.9"}
         for name in ("CHITRA_OFFLINE", "CHITRA_BENCH", "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
             self.env.pop(name, None)
         self.env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent"
+        # Every process the binary starts, also a detached one, has the writing end: once the test's own is
+        # closed, the other one ends with the last of them. All but the server, which has its lock.
+        self.ended, self.running = os.pipe()
         self.synced(ago=OLD)
 
     def app(self, **kwargs) -> Client:
         return super().app(cache=self.cache, **kwargs)
 
     def stop_everything(self) -> None:
+        """Before the folder goes: nothing may work in it any more, however late it was started."""
         self.hold_sync.unlink(missing_ok=True)
-        super().stop_everything()
-        self.helper_ends()
+        os.close(self.running)
+        try:
+            for client in self.clients:
+                client.close()
+            self.assertTrue(select.select([self.ended], [], [], GUARD_SEC)[0], f"still running: {self.still_running()}")
+            # Nobody is left to start one. It lets go of its lock as its last step.
+            self.wait_until(lambda: not self.is_held("chitra-sync.lock", fcntl.flock), "chitra-sync to end")
+            for name in ("command-sync.lock", "index-after-close.lock"):
+                self.assertFalse(self.is_held(name, fcntl.lockf), name)
+        finally:
+            os.close(self.ended)
+            super().stop_everything()
+
+    def still_running(self) -> list[str]:
+        found, pipe = [], os.readlink(f"/proc/self/fd/{self.ended}")
+        for process in Path("/proc").glob("[0-9]*"):
+            with contextlib.suppress(OSError):  # another user's, or gone
+                if process.name != str(os.getpid()) and any(os.readlink(fd) == pipe for fd in (process / "fd").iterdir()):
+                    found.append((process / "cmdline").read_text().replace("\0", " "))
+        return found
+
+    def is_held(self, name: str, lock: Callable[[Any, int], None]) -> bool:
+        try:
+            with (self.data / name).open("r+") as file:
+                lock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+        except FileNotFoundError:
+            return False
+        except BlockingIOError:
+            return True
 
     def synced(self, *, ago: float) -> None:
         self.change("UPDATE sync_zones SET last_sync_epoch_ms = ? WHERE zone_name = ?",
                     int((time.time() - ago) * 1000), LAST_SYNC_KEY)
 
     def run_cli(self, *args: str, **env: str) -> subprocess.CompletedProcess:
-        return subprocess.run([BINARY, *args], env=self.env | env, capture_output=True, text=True, timeout=GUARD_SEC)
+        return subprocess.run([BINARY, *args], env=self.env | env, capture_output=True, text=True, timeout=GUARD_SEC,
+                              pass_fds=(self.running,))
 
     def read(self, *args: str, **env: str) -> dict:
         """What a command answers, as JSON."""
@@ -115,7 +152,8 @@ class CliSyncTests(WorkCase):
 
     def test_reads_at_the_same_time_make_one_sync(self) -> None:
         self.hold_sync.write_text("changes")
-        runs = [subprocess.Popen([BINARY, "albums", "--json"], env=self.env, stdout=subprocess.PIPE) for _ in range(4)]
+        runs = [subprocess.Popen([BINARY, "albums", "--json"], env=self.env, stdout=subprocess.PIPE,
+                                 pass_fds=(self.running,)) for _ in range(4)]
         for run in runs:
             self.assertIn(json.loads(run.communicate(timeout=GUARD_SEC)[0])["catalog"]["sync"], ("started", "running"))
         self.wait_until(lambda: self.journal("request"), "the sync's request")
@@ -137,7 +175,7 @@ class CliSyncTests(WorkCase):
         lines = [json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params})
                  for n, (method, params) in enumerate(calls)]
         run = subprocess.run([BINARY, "mcp", "--read-only"], env=self.env, input="\n".join(lines) + "\n",
-                             capture_output=True, text=True, timeout=GUARD_SEC)
+                             capture_output=True, text=True, timeout=GUARD_SEC, pass_fds=(self.running,))
         _, albums, got, synced = [json.loads(line)["result"] for line in run.stdout.splitlines()]
         for answer in (albums, got):
             self.assertEqual(answer["structuredContent"]["catalog"]["sync"], "current")
@@ -180,14 +218,25 @@ class CliSyncTests(WorkCase):
         self.hold_sync.unlink()
         self.all_end()
         self.assertEqual(self.count(), 123)
+        # The same sync: whoever waited left it only once the other had asked for it.
+        self.assertEqual((len(self.journal("server")), self.journal("sync")), (1, ["incremental"]))
+
+    def test_one_that_a_read_started_too_late_does_nothing(self) -> None:
+        for reason in ("another runs", "one has just failed"):
+            with self.subTest(reason), self.lock.open("w") as lock:
+                if reason == "another runs":
+                    fcntl.lockf(lock, fcntl.LOCK_EX)
+                else:
+                    lock.write("failed")
+                    lock.flush()
+                self.assertEqual(self.run_cli("sync", "--for-read").returncode, 0)
+                self.assertEqual(self.journal("server"), [])
+        self.forget_last_attempt()
+        self.assertEqual(self.run_cli("sync", "--for-read").returncode, 0)
+        self.assertEqual(self.journal("sync"), ["incremental"])
 
     def lock_is_held(self) -> bool:
-        try:
-            with self.lock.open("r+") as lock:
-                fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return False
-        except BlockingIOError:
-            return True
+        return self.is_held(self.lock.name, fcntl.lockf)
 
     # --- None ----------------------------------------------------------------------------------
 
@@ -201,6 +250,11 @@ class CliSyncTests(WorkCase):
         run = self.run_cli("sync", "--json")
         self.assertEqual((run.returncode, json.loads(run.stdout)["outcome"]), (1, "sign_in"))
         self.assertIn("open Chitra", self.run_cli("albums").stderr)
+        self.cache_thumbnail(self.b, b"here")
+        export = "export", "--to", str(self.root / "out"), "--json"
+        run = self.run_cli(*export, "--size", "original", self.a)
+        self.assertIn("sign-in has expired", json.loads(run.stdout)["missing"][0]["reason"])
+        self.assertEqual(len(json.loads(self.run_cli(*export, self.b).stdout)["exported"]), 1)
         self.assertEqual({what: self.journal(what) for what in asked}, asked)
 
         (self.root / "refuse").unlink()
@@ -259,7 +313,9 @@ class CliSyncTests(WorkCase):
                 run = self.run_cli("search", *search, "--json")
                 self.assertEqual(json.loads(run.stdout)["catalog"]["not_indexed"], 119, run.stderr)
                 self.assertIn("119 photos are not looked at for search yet", run.stderr)
-        self.assertNotIn("not_indexed", self.read()["catalog"])
+        for search in ((), ("search", "--ocr", "word"), ("search", "--like", self.a, "--ocr", "word"), ("people", "--photos")):
+            with self.subTest(search):  # text and faces come after that
+                self.assertNotIn("not_indexed", self.read(*search)["catalog"])
         # One that a sync adds counts at once; one that has an image, once it was looked at.
         self.change("INSERT INTO assets (source_id, asset_id, zone_name) VALUES ('icloud', 'new', 'PrimarySync')")
         self.assertEqual(self.read("search", "--like", self.a)["catalog"]["not_indexed"], 120)
@@ -271,6 +327,7 @@ class CliSyncTests(WorkCase):
         self.assertEqual(self.run_cli("search", "--like", self.a).stderr, "")
 
     def test_the_index_catches_up_after_a_sync(self) -> None:
+        self.env["CHITRA_SEARCH_INDEX"] = "auto"
         self.index_with_one_photo()
         self.cache_thumbnail(self.b, b"0 1 0 0")
         done = self.data / "index-after-close.log"

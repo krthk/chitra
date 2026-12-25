@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QEventLoop>
+#include <QFile>
 
 #include "cachepass.h"
 #include "clicatalog.h"
@@ -119,6 +120,9 @@ void Fetcher::request(const Request &request) {
 void Fetcher::start() {
     if (!m_paths.autoStartICloud)
         return fail(QStringLiteral("CHITRA_OFFLINE is set"));
+    // iCloud has refused the saved sign-in: nobody but the app asks it again. chitra-sync's marker holds the auth state.
+    if (QFile marker(QDir(m_paths.dataDir).filePath(QStringLiteral("sign-in-needed"))); marker.open(QIODevice::ReadOnly))
+        return fail(whyNoSession(QString::fromLatin1(marker.readAll().trimmed())));
     m_db = std::make_unique<chitra::CatalogDb>(QDir(m_paths.dataDir).filePath(QStringLiteral("catalog.db")));
     if (QString why; !m_db->openReadOnly(&why)) // also: only a catalog chitra-sync has nothing to migrate in
         return fail(why);

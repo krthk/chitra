@@ -123,6 +123,7 @@ class DemoModeTests(unittest.TestCase):
                 "XDG_CONFIG_HOME": str(self.root / "config"),
                 "TMPDIR": str(self.root / "tmp"),
                 "CHITRA_SYNC_BIN": str(self.root / "sidecar.sh"),
+                "CHITRA_SEARCH_INDEX": "manual",  # or a run could go on after the app, while the folder is deleted
                 "QT_QPA_PLATFORM": "offscreen",
                 "QT_QUICK_BACKEND": "software",
                 "OMARCHY_LOOK_SCREENSHOT": str(shot),

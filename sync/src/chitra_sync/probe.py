@@ -256,7 +256,8 @@ def _inspect_library(name: str, library: Any, sample_limit: int = 5) -> LibraryR
     return report
 
 
-def _discover_libraries(photos: Any, previous: dict[str, Any] | None = None) -> dict[str, Any]:
+def _discover_libraries(photos: Any, previous: dict[str, Any] | None = None,
+                        unlisted: list[Exception] | None = None) -> dict[str, Any]:
     """Discover CloudKit photo zones directly (bypassing CheckIndexingState failures).
 
     Apple can report CheckIndexingState=FAILED on PrimarySync for an unrelated
@@ -274,6 +275,7 @@ def _discover_libraries(photos: Any, previous: dict[str, Any] | None = None) -> 
     session's). A scope that lists, or a shared database that refuses because the account
     has none, replaces them, so a removed zone still goes. While any library is discovered
     or kept that is the result; only with none does pyicloud's own ``photos.libraries`` answer.
+    ``unlisted`` gets the errors of the listings that failed.
     """
     discovered: dict[str, Any] = {}
     private_client = getattr(photos, "_private_client", None)
@@ -291,7 +293,9 @@ def _discover_libraries(photos: Any, previous: dict[str, Any] | None = None) -> 
                 raise
             # no shared database to list: nothing is open there any more
             continue
-        except Exception:
+        except Exception as exc:
+            if unlisted is not None:
+                unlisted.append(exc)
             for key, lib in (previous or {}).items():
                 if getattr(lib, "service", None) is photos and getattr(lib, "_client", None) is client:
                     discovered.setdefault(key, lib)  # private first, as for listed zones

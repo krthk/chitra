@@ -29,6 +29,7 @@
 #include "clifetch.h"
 #include "fixture_assets.h"
 #include "indexafterclose.h"
+#include "processfd.h"
 #include "schemamigrations.h"
 #include "search_worker.h"
 #include "singleinstance.h"
@@ -67,9 +68,38 @@ int runChild(const QStringList &args) {
 
 } // namespace
 
+// The folder of a library that real processes use. Each one that is started while it exists has the writing end
+// of a pipe, a detached one too: the pipe ends with the last of them. All but chitra-sync's server, which can be asked.
+class LibraryHome : public QTemporaryDir {
+public:
+    LibraryHome() {
+        if (::pipe(m_pipe) == 0)
+            ::fcntl(m_pipe[0], F_SETFD, FD_CLOEXEC);
+    }
+    // Before the folder goes, or what still works in it would write into a folder that is being deleted.
+    ~LibraryHome() {
+        const QString left = stillThere();
+        ::close(m_pipe[0]);
+        if (QTest::currentTestFunction())
+            QVERIFY2(left.isEmpty(), qPrintable(left));
+    }
+    QString stillThere() {
+        using chitra::syncserver::Stop;
+        if (m_pipe[1] >= 0)
+            ::close(std::exchange(m_pipe[1], -1));
+        if (!chitra::ready(m_pipe[0], 30000))
+            return QStringLiteral("a process that the test started still runs");
+        const Stop server = chitra::syncserver::stop(filePath("chitra"), true);
+        return server == Stop::NotRunning || server == Stop::Stopped ? QString() : QStringLiteral("chitra-sync still runs");
+    }
+
+private:
+    int m_pipe[2] = {-1, -1};
+};
+
 class SingleInstanceTests : public QObject {
     Q_OBJECT
-    QTemporaryDir m_dataHome;
+    LibraryHome m_dataHome;
 
     // Starts a copy of this test binary without blocking this process's event loop,
     // which has to answer the child's D-Bus call.
@@ -354,7 +384,7 @@ class SingleInstanceTests : public QObject {
     // larger image shows, which doesn't arrive while the file "hold" exists. The app is this process; what
     // goes on without it is the built `chitra`.
     struct IndexedAlone {
-        QTemporaryDir home;
+        LibraryHome home;
         QMap<QByteArray, QByteArray> before;
         std::unique_ptr<chitra::Backend> app;
         chitra::Backend::Options options;
@@ -451,6 +481,11 @@ private slots:
         qunsetenv("CHITRA_MCP_MAX_READ_MB"); // whoever runs the suite may have one: servers here don't
         // Children inherit this: all of them name the same catalog, apart from any real one.
         qputenv("XDG_DATA_HOME", m_dataHome.path().toUtf8());
+    }
+
+    void cleanupTestCase() {
+        const QString left = m_dataHome.stillThere();
+        QVERIFY2(left.isEmpty(), qPrintable(left));
     }
 
     void nameIsScopedToTheDataDirectory() {
@@ -1195,7 +1230,7 @@ private slots:
     }
     void indexFetchesLargerImagesAndReadsThem() {
         QFETCH(bool, appRuns);
-        QTemporaryDir home;
+        LibraryHome home;
         QVERIFY(home.isValid());
         const auto restore = qScopeGuard([names = QList<QByteArray>{"XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"},
                                           values = QList<QByteArray>{qgetenv("XDG_DATA_HOME"), qgetenv("XDG_CACHE_HOME"),
@@ -1355,7 +1390,7 @@ private slots:
 
     // Photos the app has only a preview of: too small to read, or to find faces in.
     void indexFetchesLargerImagesOfPhotosWithOnlyAPreview() {
-        QTemporaryDir home;
+        LibraryHome home;
         QVERIFY(home.isValid());
         const auto restore = qScopeGuard([names = QList<const char *>{"XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"},
                                           values = QList<QByteArray>{qgetenv("XDG_DATA_HOME"), qgetenv("XDG_CACHE_HOME"),
@@ -1506,7 +1541,7 @@ private slots:
     // A stand-in for uv, which `chitra index` starts its worker with: "text" lists one photo (or
     // hangs), and reading the downloaded image needs the GPU runtime first.
     void indexFetchStopsAndReportsLikeTheBuild() {
-        QTemporaryDir home;
+        LibraryHome home;
         QVERIFY(home.isValid());
         const auto restore = qScopeGuard([path = qgetenv("PATH"), data = qgetenv("XDG_DATA_HOME"), cache = qgetenv("XDG_CACHE_HOME")] {
             qputenv("PATH", path);
@@ -2116,7 +2151,7 @@ private slots:
     // starts, instead of refusing a library only this version can't read yet.
     void proposeStartsTheAppOnACatalogToMigrate() {
         QVERIFY(QFile::exists(sidecarPath()) || makeLibrary());
-        QTemporaryDir home;
+        LibraryHome home;
         QVERIFY(QDir().mkpath(home.filePath("chitra")));
         const QString path = home.filePath("chitra/catalog.db");
         QVector<chitra::MigrationStep> steps = chitra::SchemaMigrations::load(chitra::SchemaMigrations::defaultDirectory());

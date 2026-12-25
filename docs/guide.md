@@ -390,7 +390,7 @@ Every answer says how current it is. In the JSON (also of `export`, and of the a
 |---|---|
 | `synced_at` | When everything new in iCloud was last read (UTC), also if that was nothing. `null`: not since Chitra keeps this time |
 | `sync` | `current`: less than 5 minutes ago. `started`: by this command. `running`: started by one before. Or why there is none: `paused` (you paused library updates), `sign_in` (open Chitra and sign in), `offline` (`CHITRA_OFFLINE` is set, or iCloud couldn't be reached), `failed` (one a few minutes ago; it is tried again after 5), `removing` (the library is being removed) |
-| `not_indexed` | How many photos aren't [ready for search](#getting-search-ready) yet. Only with `--text`, `--like`, `--ocr` and `--person`, and where people are counted: these can't find such a photo. Missing until Chitra has next added photos to an index from before it kept this number |
+| `not_indexed` | About how many photos `--text` and `--like` can't find yet, because Chitra hasn't [looked at them](#getting-search-ready): an estimate, which is put right whenever it looks at photos. Only with these two, and not together with `--ocr` or `--person`: reading text and finding faces come later, and nothing says here how far they are. Missing until Chitra has next added photos to an index from before it kept this number |
 
 Without `--json` there is a line about it on standard error, only when the answer may be old or lack photos.
 

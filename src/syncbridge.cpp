@@ -577,6 +577,11 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         return;
     }
 
+    if (event == QLatin1String("sync_accepted")) {
+        emit syncAccepted();
+        return;
+    }
+
     if (event == QLatin1String("sync_ended")) {
         emit syncEnded(obj);
         return;

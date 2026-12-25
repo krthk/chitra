@@ -1142,7 +1142,7 @@ class SyncServerTests(unittest.TestCase):
         lib = _FakeLibrary("PrimarySync", [])
         fake_api = _FakeService({"root": lib})
 
-        def slow_discover(_photos, _previous=None):
+        def slow_discover(_photos, _previous=None, *_):
             nonlocal discover_in_flight, max_concurrent
             with lock:
                 discover_in_flight += 1
@@ -1953,8 +1953,11 @@ class SyncServerTests(unittest.TestCase):
             )
             try:
                 srv._do_auth_resume("alice@example.com")
-                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                counted: list[list[int]] = []
+                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0), \
+                        patch.object(srv, "_answer_askers", side_effect=lambda _: counted.append(list(srv._sync_changes))):
                     srv._run_sync("incremental")
+                self.assertEqual(counted, [[3, 0]])  # what `chitra sync` says: with the Shared Album's photo
 
                 conn = sqlite3.connect(str(db_path))
                 # 1. GPS coordinates saved on assets
@@ -2870,7 +2873,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
         """A _discover_libraries that holds until released: (started, release, calls)."""
         started, release, calls = threading.Event(), threading.Event(), []
 
-        def discover(photos: Any, previous: Any = None) -> dict[str, Any]:
+        def discover(photos: Any, previous: Any = None, *_) -> dict[str, Any]:
             calls.append(photos)
             started.set()
             release.wait(10)  # a guard against a hang, not a timing assertion
@@ -3034,7 +3037,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
         self._patch_discovery.stop()
         newer = _FakeService({"root": self.personal})
 
-        def discover(photos: Any, previous: Any = None) -> dict[str, Any]:
+        def discover(photos: Any, previous: Any = None, *_) -> dict[str, Any]:
             calls.append(photos)
             if photos is old_api.photos:  # the old session's request, refused after the sign-in
                 release.wait(10)
@@ -3060,7 +3063,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
         searched: list[Any] = []
 
         def signed_in_again(result):
-            def discover(photos, previous=None):
+            def discover(photos, previous=None, *_):
                 searched.append(photos)
                 with self.srv._state_lock:  # what _open_session does, minus its own discovery
                     self.srv._api = newer
@@ -3095,7 +3098,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
         old_api, newer = self.srv._api, _FakeService({"root": newer_library})
         searched: list[Any] = []
 
-        def discover(photos: Any, previous: Any = None) -> dict[str, Any]:
+        def discover(photos: Any, previous: Any = None, *_) -> dict[str, Any]:
             searched.append(photos)
             if photos is old_api.photos:  # a sign-in completes while the old session's listing fails
                 self.srv._open_session(newer, self.srv._claim_session(newer))
@@ -3211,7 +3214,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
 
         discoveries = iter([PhotosAuthError("401 Unauthorized")])
 
-        def discover(photos: Any, previous: Any = None) -> dict[str, Any]:
+        def discover(photos: Any, previous: Any = None, *_) -> dict[str, Any]:
             failure = next(discoveries, None)
             if failure is not None:
                 raise failure

@@ -1,5 +1,6 @@
 // Core tests: cli. Run with `chitra_tests CliTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "detached.h"
 
 class CliTests : public ChitraTestBase {
     Q_OBJECT
@@ -1017,6 +1018,13 @@ private slots:
     }
 
     // `chitra mcp` (#434) over its pipes, as an agent drives it.
+    void aDetachedProcessSaysThatItRuns() {
+        using chitra::Started;
+        QCOMPARE(chitra::startDetached({"sh", "-c", "printf 1"}, 30000), Started::Yes);
+        QCOMPARE(chitra::startDetached({"sh", "-c", "exit 1"}, 30000), Started::Ended);
+        QCOMPARE(chitra::startDetached({"/nonexistent/chitra"}, 30000), Started::Ended);
+    }
+
     void mcpServerSpeaksTheProtocol() {
         QTemporaryDir home;
         const QString dataDir = home.filePath("data/chitra"), cacheDir = home.filePath("cache/chitra");

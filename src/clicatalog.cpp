@@ -161,14 +161,12 @@ void addText(QJsonObject *result, QString *error) {
 }
 
 // Adds how many photos each person is in, where the image index can tell. Without it the list still stands.
-void addPhotoCounts(QJsonObject *result, query::Catalog &catalog, const QString &dataDir, qint64 *notIndexed) {
+void addPhotoCounts(QJsonObject *result, query::Catalog &catalog, const QString &dataDir) {
     chitra::IndexReader index(dataDir);
     chitra::IndexReader::PeopleCounts counts;
     QString error;
-    if (index.open(false)) {
+    if (index.open(false))
         counts = catalog.countPhotos(chitra::Library::Both, index, &error);
-        *notIndexed = catalog.notIndexed(index);
-    }
     if (!index.failure().code.isEmpty())
         error = indexError(index.failure());
     if (!error.isEmpty()) {
@@ -474,7 +472,7 @@ int runCatalogCommand(const QStringList &args) {
 
     const bool json = parser.isSet(QStringLiteral("json"));
     QJsonObject fresh = freshness(paths, catalog);
-    qint64 notIndexed = -1; // only the commands that open the index say it
+    qint64 notIndexed = -1;
     QJsonObject result;
     QStringList weakPeople;
     QJsonArray list;
@@ -516,7 +514,8 @@ int runCatalogCommand(const QStringList &args) {
         if (index.open(byText) && (!described || index.describedVector(vector, &wanted.vector))
             && (like.source.isEmpty() || index.storedVector(like.source, like.id, &wanted.vector)))
             result = catalog.search(filters, page, index, wanted, &error);
-        notIndexed = catalog.notIndexed(index);
+        if (!byText && !byPerson) // text is read and faces are looked for later: this number says nothing of them
+            notIndexed = catalog.notIndexed(index);
         if (!index.failure().code.isEmpty())
             return runtimeError(indexError(index.failure()));
     } else if (isSearch)
@@ -525,7 +524,6 @@ int runCatalogCommand(const QStringList &args) {
         chitra::IndexReader index(paths.dataDir);
         if (index.open(false))
             result = catalog.stats(by, filters, &error, &index, people);
-        notIndexed = catalog.notIndexed(index);
         if (!index.failure().code.isEmpty())
             return runtimeError(indexError(index.failure()));
     } else if (isStats)
@@ -537,7 +535,7 @@ int runCatalogCommand(const QStringList &args) {
     } else if (isPeople) {
         result = catalog.people(parser.isSet(QStringLiteral("all")), &error);
         if (error.isEmpty() && parser.isSet(QStringLiteral("photos")))
-            addPhotoCounts(&result, catalog, paths.dataDir, &notIndexed);
+            addPhotoCounts(&result, catalog, paths.dataDir);
     } else
         list = catalog.albums(&error);
     if (!error.isEmpty())

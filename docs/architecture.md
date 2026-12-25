@@ -570,19 +570,22 @@ that, it starts `chitra sync` detached and answers from what is there. That proc
 downloads above, and ends with its sync. Nothing is resident, and nothing starts it but a read.
 
 - **At most one, and not again at once.** The process holds a record lock on `command-sync.lock` beside the catalog, so a read
-  sees that one runs. The file's time is when the last one began and its text why that came to nothing, so a sync
-  that fails isn't tried again by reads for the same 5 minutes. The sidecar has the last word: it counts the app's syncs
+  sees that one runs. Its text says why the last one came to nothing, if it did, and the file's time when, so a sync
+  that fails isn't tried again by reads for the same 5 minutes. A process that a read started (`--for-read`) looks at both again
+  once it has the lock, and ends if it is too late. One that a waiting `chitra sync` starts as its timeout runs out (`--go-on`)
+  joins the sync before that one leaves (`startDetached()`). The sidecar has the last word: it counts the app's syncs
   too, and makes one of two that are asked for at once ([protocol](sync-protocol.md#a-guests-sync-v20)).
 - **A refused session is asked once.** The sidecar leaves `sign-in-needed`, and while that is there neither a read nor
-  `chitra sync` starts anything. Only a sign-in in the app, or a session that works again there, removes it. The same goes for a pause, a removal and `CHITRA_OFFLINE`.
+  `chitra sync` starts anything, nor does a download for a command (`Fetcher::start`). Only a sign-in in the app, or a session that works again there, removes it. The same goes for a pause, a removal and `CHITRA_OFFLINE`.
 - **The index** catches up as after the window: once the sync has ended, `chitra sync` starts `index-after-close`
   under the same conditions (`startAfterSync()`), unless the app is open, which looks for itself. A sync without the app
   downloads no thumbnails, and neither does the index for a photo without any image here: its `Thumbnails` step only replaces
   previews that are too small to find faces in (`larger`), and a preview is made by the app. So a photo that arrived this way waits
   for the app. The run is for what else a sync changes, and what was left: reference pictures of people, photos that have an image.
-- **`not_indexed`** costs the commands that search the image index next to nothing: each build leaves in the index's
+- **`not_indexed`** costs a search by description or likeness next to nothing: each build leaves in the index's
   `meta` how many photos it lacks (`lacking`) and the catalog's highest rowid (`newest`), and only the photos above that are
-  counted. A photo hidden or deleted meanwhile counts until the next build.
+  counted. It is an estimate between builds: a photo hidden or deleted meanwhile still counts, one unhidden or restored doesn't.
+  It counts vectors, so `--ocr` and people leave it out: text and faces are looked at after those.
 
 **One sidecar per library (#617).** One server process serves the app and every command, over
 the socket `chitra-sync.sock` beside the catalog. Each `serve` is a relay between its own stdio
@@ -1279,7 +1282,7 @@ The full contract, **Sync Protocol v19**, with every command, event, field and t
 - **Favorite (v5) & Delete (v7).** Both take 1 to 500 photos and answer for each one (v16); the sidecar writes them 100 at a time. Favorite overlays the pending hearts without mutating the shared snapshot or writing SQLite; a photo iCloud refuses, auth loss, sidecar exit or timeout rolls back what wasn't confirmed. Delete updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.
 - **Pause Sync (v3).** The UI keeps the pause (`icloud/sync_paused` in `settings.ini`): while paused it sends no `sync_start` (sign-in, focus, `R`), and pausing sends `sync_stop`, which ends the running sync at its next checkpoint. `hello` carries the pause (v17), so a sidecar that starts while paused asks for no sync of its own either, as after an upload it can't read back. While paused with writes on and `canAlbums` off, focus and `R` send `libraries_open` (v9) instead, which only opens the libraries a failed discovery after sign-in left closed. On-demand downloads keep working, so the grid still fills in.
 - **Mass-delete guard (v10).** Deletions iCloud reports are recorded in `pending_deletions` before the sync token passes them, and decided once per sync, after every zone is read: up to max(500, 5% of the library) are applied, more are held until the user chooses Apply. `settle_deletions()` in `db.py` decides. See [Held deletions](sync-protocol.md#held-deletions-v10).
-- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `background_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `deletions_held`, `album_created`, `album_added`, `libraries_failed`, `asset_ready`, `asset_progress`, `asset_failed`, `asset_link`, `sync_ended`, `library_cleared`, `library_removal`, `shutdown`, `error`.
+- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `background_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `deletions_held`, `album_created`, `album_added`, `libraries_failed`, `asset_ready`, `asset_progress`, `asset_failed`, `asset_link`, `sync_accepted`, `sync_ended`, `library_cleared`, `library_removal`, `shutdown`, `error`.
 - Video playback adds `open_video`/`close_video` and
   `video_stream_ready`/`video_stream_failed`, gated by `hello.video_streaming`.
   The sidecar downloads the video into the cache and an ephemeral loopback range

@@ -843,8 +843,8 @@ private:
                                 "the library last synced with iCloud (\"synced_at\", UTC), and \"sync\": current, "
                                 "started or running (this answer is from before it; ask again soon, or call sync), "
                                 "or why there is none: paused, sign_in, offline, removing, failed. "
-                                "\"not_indexed\" is how many photos a search by description, text or person "
-                                "can't find yet.")
+                                "\"not_indexed\" is about how many photos a search by description can't find yet; the text "
+                                "and people in new photos take longer.")
                      + QLatin1String(m_readOnly ? " This server is read-only: it has no tools to export photos to a "
                                                   "folder, show one in Chitra or propose an album." : "")},
             });

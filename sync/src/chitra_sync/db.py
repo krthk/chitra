@@ -520,6 +520,12 @@ class SyncDatabase:
         state = self.get_zone_state(LAST_SYNC_KEY)
         return state is not None and 0 <= time.time() * 1000 - state.last_sync_epoch_ms < seconds * 1000
 
+    def has_shared_library(self) -> bool:
+        """Whether photos of an iCloud Shared Library were synced."""
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM sync_zones WHERE source_id = 'icloud' AND zone_name LIKE 'SharedSync%' "
+                                      "LIMIT 1").fetchone() is not None
+
     def save_sync_token(self, zone_name: str, sync_token: str, source_id: str = "icloud") -> None:
         """Checkpoint a changes/zone cursor after every change before it has been applied."""
         with self._write() as cur:

@@ -146,7 +146,7 @@ public:
 
     // When a sync last read all that iCloud had changed; nullopt: never. Costs one row.
     std::optional<qint64> lastSyncMs();
-    // How many photos the index hasn't looked at: those its last build left, and those added since. -1: not known,
+    // About how many photos have no vector in the index: those its last build left, and those added since. -1: not known,
     // as with an index that wasn't built since it records that. Reads only the new ones.
     qint64 notIndexed(IndexReader &index);
 

@@ -52,7 +52,7 @@ catalog's photos, or look for downloads where this server puts none: it gets the
 | Commands | All | The seven above; its `sync_start` is [another one](#a-guests-sync-v20) |
 | `hello` | Tells it of a sync under way (`sync_progress`, `background_progress`), without restarting it. Starts what waits for the app: held uploads, held deletions, an unfinished library removal, the sweep of partial files left by a process that was cut short | Only the reply, without `video_streaming` |
 | `auth_resume` | Also records the library's owner, moves the upload queue and opens the libraries, whoever resumed the session | Opens nothing: the first download or link does |
-| Receives | Every event but the answers to a guest's commands. Also `asset_ready` for what a guest had downloaded (v18): it is new in the cache, whose limit the app keeps | The answers to its own commands, `auth_state`, `sync_ended`, and `asset_ready`, `asset_failed` and `asset_progress` for what it asked for and hasn't cancelled |
+| Receives | Every event but the answers to a guest's commands. Also `asset_ready` for what a guest had downloaded (v18): it is new in the cache, whose limit the app keeps | The answers to its own commands, `auth_state`, `sync_accepted`, `sync_ended`, and `asset_ready`, `asset_failed` and `asset_progress` for what it asked for and hasn't cancelled |
 | Leaving | Its video and downloads stop. A running sync and the released uploads go on if `hello` said so (`work_after_close`, v19), updates aren't paused, the session is usable and no library is being removed; else they stop too, but for a sync that a guest waits for. An upload or other write that is already running finishes in any case | Its downloads and links stop, and the sync it asked for, unless the app is connected, another guest asked too, or the work goes on without the app |
 
 - Commands of all clients run one at a time, in the order they arrive. `id` and `request_id`
@@ -111,7 +111,7 @@ process. It holds `chitra-sync.lock` if the file system has locks, so a command 
 | 17 | `hello.sync_paused` |
 | 18 | `fetch_assets.make_way`; the app gets `asset_ready` for a guest's downloads |
 | 19 | `hello.work_after_close`, `work_after_close`; the socket's `status` and `stop` |
-| 20 | `sync_start` for a guest, with `unless_within`; `sync_ended` |
+| 20 | `sync_start` for a guest, with `unless_within`; `sync_accepted`, `sync_ended` |
 
 Except for v16, which changed two commands in place (the UI and the sidecar ship together, and
 an older sidecar refuses the new form as `invalid_request` without writing anything), versions
@@ -262,14 +262,18 @@ arrive in P2 as new commands, each gated by its capability below.
 ### A guest's sync (v20)
 
 A guest sends `sync_start` with `unless_within` (seconds) and no `mode`, once it is signed in. The server
-decides whether there is a sync now, an incremental one, and answers each request with one `sync_ended`:
+decides whether there is a sync now, an incremental one, and answers each request with one `sync_ended`. If there is
+one, `sync_accepted` comes first: from then on the sync goes on for this guest, whoever else leaves.
 
 - `ok: true`, with `changed` (photos added or changed) and `deleted`, when the sync has read all that iCloud had
-  changed. The passes that may follow (media types, details, people) aren't waited for. A request that comes while a sync
-  runs, the app's or another guest's, is answered with that one.
+  changed: every photo library, and the albums, also the shared ones. The passes that may follow (media types, details, people)
+  aren't waited for. A request that comes while a sync still reads, the app's or another guest's, is answered with that one,
+  whatever `unless_within` says. A crawl that an earlier sync began doesn't show what changed since in the photos that one read,
+  so a second run follows it before the answer.
 - `ok: false` and a `reason`. At once: `removing` (a library removal is under way), `paused` (by the app that is, or
   was last, connected), `sign_in`, `offline`, or `recent`: a sync has ended less than `unless_within` ago, whoever asked for it.
-  Or when the sync ended without having read everything: one of the first three, or `failed`, with a `message`.
+  Or when the sync ended without having read everything: one of the first four, or `failed`, with a `message`. Signing out
+  and removing the library answer at once.
 
 The app gets its events as for a sync of its own, and the guest none of them. When a sync has read everything the
 sidecar stores the time in the catalog, also when nothing was new: `last_sync_epoch_ms` of the row `LastSync` in
@@ -313,6 +317,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `asset_progress` | `asset_id`, `tier`, `received`, `total` | Byte progress of a large download, throttled |
 | `asset_failed` | `source_id`, `asset_id`, `tier`, `reason` | A download gave up; `reason` is redacted, user-readable text |
 | `asset_link` | `source_id`, `asset_id`, `request_id`, and either `url`, `size` (bytes) and, when known, `expires` (Unix seconds), or `error` (a short English reason) | v15. The one answer to an `asset_link` command |
+| `sync_accepted` | `id` | v20. A guest's `sync_start` is one that the sync now waits for: another client's leaving no longer ends it |
 | `sync_ended` | `id`, `ok`, `reason`; `changed` and `deleted`, or `message` | v20. The one answer to a guest's `sync_start`; see [A guest's sync](#a-guests-sync-v20) |
 | `shutdown` | `id`, `ok` | Reply to `shutdown` |
 | `error` | `id` (optional), `code`, `message`, `reason` (optional) | `code` is one of `auth`, `network`, `protocol` (unparseable line), `unknown_cmd`, `schema_error`, `schema_too_new`, `schema_migration_failed`, `clear_library` (v6), `downloads_only`, `app_connected`, `other_folders`, `command_failed`. Schema errors are sent before the sidecar exits with status 3. `message` is redacted. When `reason` is one of `account_locked`, `security_keys_unsupported`, `photos_not_enabled`, `icloud_unreachable`, `invalid_credentials`, `legacy_2sa_unsupported`, `invalid_2fa_code` or `remove_library` (v11), the UI translates it locally and falls back to `message` otherwise |

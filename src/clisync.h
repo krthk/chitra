@@ -2,8 +2,8 @@
 // which a read starts by itself, detached, when the last sync is too long ago.
 //
 // It is a guest of the library's chitra-sync, which has the last word on whether to sync now. It holds a lock on
-// command-sync.lock beside the catalog while it runs. The file's time is when the last one began, and its
-// text the reason when that one came to nothing: reads start none for a while after that either.
+// command-sync.lock beside the catalog while it runs. Its text is the
+// reason when the last one came to nothing, and the file's time when: reads start none for a while after that either.
 
 #pragma once
 
