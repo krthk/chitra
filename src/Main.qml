@@ -2502,14 +2502,14 @@ ApplicationWindow {
                                             asset = backend.rowModel.assetIndexAt(row + 1, 0)
                                             onHeader = asset >= 0
                                         } else {
-                                            // Empty slots are invisible, so Row lays out only the row's own
-                                            // tiles: an RTL tail row runs right-to-left within their span.
+                                            // A row's tiles start at the grid's leading edge, the right
+                                            // one in RTL, and a tail row has fewer than the grid's columns.
                                             let cols = 1
                                             while (cols < backend.rowModel.columns && backend.rowModel.assetIndexAt(row, cols) >= 0)
                                                 ++cols
                                             const stride = Math.max(1, tileSize + tileGap)
-                                            const rawCol = Math.floor(Math.max(0, gp.x) / stride)
-                                            const logicalCol = Math.max(0, Math.min(cols - 1, win.rightToLeft ? (cols - 1 - rawCol) : rawCol))
+                                            const fromLeading = win.rightToLeft ? gridList.width - gp.x : gp.x
+                                            const logicalCol = Math.max(0, Math.min(cols - 1, Math.floor(Math.max(0, fromLeading) / stride)))
                                             asset = backend.rowModel.assetIndexAt(row, logicalCol)
                                             if (asset < 0)
                                                 asset = firstInRow
@@ -3442,6 +3442,9 @@ ApplicationWindow {
                                     // Fixed-slot N-tile thumbnail row (preserves delegate subtrees across ListView recycling)
                                     Row {
                                         visible: !rowDelegate.isHeader
+                                        // As wide as the grid, not as its own tiles: a short row then
+                                        // starts at the edge a full one does, in either direction (#575).
+                                        width: parent.width
                                         spacing: gridArea.tileGap
                                         height: gridArea.tileSize
 
