@@ -132,13 +132,15 @@ public:
     struct Ranked {
         struct Photo {
             qsizetype at = 0; // in the photos given
-            double score = 0; // the cosine similarity, to 6 decimals
+            double score = 0; // the cosine similarity, and more for strong matches in its text; to 6 decimals
         };
         QVector<Photo> best;
         qsizetype total = 0; // of the photos given: in the index, and with at least the least score
     };
     // Those of `photos` most like `vector` (from storedVector() or describedVector()), best first, at most `most`.
-    bool rank(const QByteArray &vector, PhotoKeys &photos, std::optional<double> least, qsizetype most, Ranked *ranked);
+    // With the description it is of, photos with several of its rare words in them score higher (#594).
+    bool rank(const QByteArray &vector, PhotoKeys &photos, std::optional<double> least, qsizetype most, Ranked *ranked,
+              const QString &description = {});
 
     // The vector of a description, from what the worker's `embed` printed. Needs no index: open() may not have been called.
     bool describedVector(const QByteArray &json, QByteArray *vector);
@@ -151,6 +153,9 @@ private:
     bool matchFaces(const People &people, const std::vector<bool> &wanted, double least, const std::function<bool(qint64 photo)> &skips,
                     const std::function<void(qint64 photo, int person, float score)> &found);
     bool hasMeta(const char *key, bool *has);
+    // The photos whose text is strong evidence for the description, in no order, and what each scores more for it.
+    // None when no text was read yet.
+    bool findEvidence(const QString &description, PhotoKeys *photos, std::vector<double> *more);
 
     const QString m_path;
     sqlite3 *m_db = nullptr;

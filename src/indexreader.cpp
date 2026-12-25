@@ -1,5 +1,6 @@
 #include "indexreader.h"
 
+#include <QByteArrayList>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -36,6 +37,13 @@ constexpr const char *kModel = "siglip2-base-patch16-224 dedd1e35000301332db9d8d
 // between 0.42 and 0.46 were too small or unclear to judge.
 constexpr const char *kFaceModel = "yunet-sface-1 128 0.46";
 constexpr double kWeakPerson = 0.50; // whoever's best match is below this has poor reference pictures
+
+// When the words of a description count in the text of photos (#594), measured with questions about real photos.
+// A word weighs ln(photos in the index / photos with it) and counts from kLeastWeight, so common ones never do, in
+// any language. The weights of those in a photo are its evidence, which adds to its score from kLeastEvidence:
+// questions about text found the photo first in 92% of cases instead of 69%, and others stayed as they were.
+constexpr double kLeastWeight = 6, kLeastEvidence = 14, kScorePerEvidence = 0.01, kScoreOfEvidence = 0.0001;
+constexpr size_t kPrefixLetters = 4; // a shorter word must be a whole word in the text
 
 constexpr int kBusyTimeoutMs = 30000, kBusyWaitMs = 10;
 // Up to this many photos are looked up one by one; for more, reading every vector in order is faster.
@@ -147,6 +155,7 @@ public:
     // The text must outlive the statement's use.
     void bind(int at, std::string_view text) { sqlite3_bind_text(m_stmt, at, text.data(), int(text.size()), SQLITE_STATIC); }
     void bind(int at, qint64 value) { sqlite3_bind_int64(m_stmt, at, value); }
+    void bind(int at, void *pointer, const char *type) { sqlite3_bind_pointer(m_stmt, at, pointer, type, nullptr); }
     bool next() {
         if (m_rc == SQLITE_OK || m_rc == SQLITE_ROW)
             m_rc = sqlite3_step(m_stmt);
@@ -177,6 +186,36 @@ private:
 
 std::string_view view(const QByteArray &bytes) {
     return {bytes.constData(), size_t(bytes.size())};
+}
+
+// The FTS5 queries for the words of a description that can count, each word once. FTS5's own tokenizer, set up as
+// the worker does for `ocr_text`, splits and folds them, so each matches what it would with --ocr.
+bool evidenceQueries(sqlite3 *db, const QString &description, QByteArrayList *queries) {
+    fts5_api *fts = nullptr;
+    Statement api(db, "SELECT fts5(?)"); // how SQLite hands it out
+    api.bind(1, &fts, "fts5_api_ptr");
+    api.next();
+    void *context = nullptr;
+    fts5_tokenizer tokenizer;
+    Fts5Tokenizer *words = nullptr;
+    const char *options[] = {"remove_diacritics", "2"};
+    if (!fts || fts->xFindTokenizer(fts, "unicode61", &context, &tokenizer) != SQLITE_OK
+        || tokenizer.xCreate(context, options, 2, &words) != SQLITE_OK)
+        return false;
+    const QByteArray text = description.toUtf8();
+    const int read = tokenizer.xTokenize(words, queries, FTS5_TOKENIZE_QUERY, text.constData(), int(text.size()),
+                                         [](void *queries, int, const char *word, int bytes, int, int) {
+        const auto letters = QString::fromUtf8(word, bytes).toUcs4();
+        if (letters.size() > 1 || (letters.size() == 1 && QChar::isDigit(letters[0]))) {
+            const QByteArray query = '"' + QByteArray(word, bytes) + (size_t(letters.size()) >= kPrefixLetters ? "\"*" : "\"");
+            auto *all = static_cast<QByteArrayList *>(queries);
+            if (!all->contains(query))
+                all->append(query);
+        }
+        return SQLITE_OK;
+    });
+    tokenizer.xDelete(words);
+    return read == SQLITE_OK;
 }
 
 size_t hashOf(std::string_view source, std::string_view id) {
@@ -585,7 +624,60 @@ bool IndexReader::describedVector(const QByteArray &json, QByteArray *vector) {
         || fail("internal", QStringLiteral("the image index worker gave a vector of the wrong size for the description"));
 }
 
-bool IndexReader::rank(const QByteArray &vector, PhotoKeys &photos, std::optional<double> least, qsizetype most, Ranked *ranked) {
+bool IndexReader::findEvidence(const QString &description, PhotoKeys *photos, std::vector<double> *more) {
+    QByteArrayList queries;
+    bool hasText = false;
+    if (!hasMeta("ocr", &hasText))
+        return false;
+    if (!hasText)
+        return true;
+    if (!evidenceQueries(m_db, description, &queries))
+        return failRead();
+    Statement count(m_db, "SELECT COUNT(*) FROM embeddings");
+    if (!count.next())
+        return failRead();
+    const double all = double(count.integer(0));
+    // No word that counts is in more photos than this, and none weighs more than one that is in a single photo.
+    const qint64 atMost = qint64(all / std::exp(kLeastWeight));
+    if (atMost == 0 || double(queries.size()) * std::log(all) < kLeastEvidence)
+        return true;
+
+    QHash<qint64, double> evidence; // by ocr.id
+    std::vector<qint64> with;
+    Statement rows(m_db, "SELECT rowid FROM ocr_text WHERE ocr_text MATCH ? LIMIT ?");
+    for (const QByteArray &query : std::as_const(queries)) {
+        with.clear();
+        rows.again();
+        rows.bind(1, view(query));
+        rows.bind(2, atMost + 1);
+        while (rows.next())
+            with.push_back(rows.integer(0));
+        if (rows.failed())
+            return failRead();
+        if (with.empty() || qint64(with.size()) > atMost)
+            continue;
+        const double weight = std::log(all / double(with.size()));
+        for (const qint64 row : with)
+            evidence[row] += weight;
+    }
+    Statement photo(m_db, "SELECT source_id, asset_id FROM ocr WHERE id = ?");
+    for (auto it = evidence.cbegin(); it != evidence.cend(); ++it) {
+        if (*it < kLeastEvidence)
+            continue;
+        photo.again();
+        photo.bind(1, it.key());
+        if (photo.next()) {
+            photos->add(photo.text(0), photo.text(1));
+            more->push_back(kScorePerEvidence * (*it - kLeastEvidence) + kScoreOfEvidence);
+        }
+        if (photo.failed())
+            return failRead();
+    }
+    return true;
+}
+
+bool IndexReader::rank(const QByteArray &vector, PhotoKeys &photos, std::optional<double> least, qsizetype most, Ranked *ranked,
+                       const QString &description) {
     const qsizetype bytes = vector.size();
     std::vector<qfloat16> halves(size_t(bytes) / sizeof(qfloat16));
     std::vector<float> wanted(halves.size()), stored(halves.size());
@@ -627,6 +719,20 @@ bool IndexReader::rank(const QByteArray &vector, PhotoKeys &photos, std::optiona
         }
         if (rows.failed())
             return failRead();
+    }
+
+    PhotoKeys withText;
+    std::vector<double> more;
+    if (!description.isEmpty() && !findEvidence(description, &withText, &more))
+        return false;
+    if (!more.empty()) {
+        if (photos.size() <= kLookUpAtMost)
+            photos.index();
+        QHash<qsizetype, double> moreAt;
+        for (qsizetype i = 0; i < withText.size(); ++i)
+            moreAt.insert(photos.find(withText.source(i), withText.id(i)), more[size_t(i)]); // -1: filtered out
+        for (Scored &photo : found)
+            photo.score = float(double(photo.score) + moreAt.value(photo.at, 0));
     }
 
     if (least)

@@ -931,6 +931,13 @@ unless there is a description to turn into a vector. It reads these tables and n
   quotes, ignoring case and accents. The text around the words is read only for the photos of the page that is printed.
 - `embeddings`: a photo's vector (`--like`), and the ranking by a vector. Scores compare within one search only: a good
   match of a description is around 0.1, a similar photo far higher.
+- `ocr_text` again for a description (`--text`, not `--like`; #594): its words, split and folded by the table's own tokenizer, each once and
+  without single letters, are looked up in the text of all photos, those of four characters or more also as the beginning of
+  a word. A word weighs ln(rows of `embeddings` / photos with it) and counts from 6, so common words never do. A
+  photo's evidence is the sum of the weights of those in its text, and from 14 its score is the cosine + 0.01 ×
+  (evidence − 14) + 0.0001, which may be more than any cosine. The least score to show applies to that. Every
+  other photo keeps its cosine, and so do all while no text was read. It takes one lookup a word, which ends once the word is in too
+  many photos to count; none is made when the words are too few to reach 14 together.
 - `face_crops`, `face_photos` and `faces`: who is in which photo, by the rule under *A match* above. Who has a name,
   who is merged with whom and which pictures iCloud has of them comes from `Catalog::people`, and where a picture is cached from
   `CacheManager`. A row of `face_crops` counts while the cached file is the one it was made from, or that has left the

@@ -416,6 +416,7 @@ void SearchController::findInIndex(const QByteArray &described) {
     query::IndexSearch wanted;
     wanted.words = quoted(m_query);
     wanted.people = people(m_query);
+    wanted.description = m_query.text;
     if (wanted.words.isEmpty())
         wanted.minScore = kMinDescriptionScore;
     const bool ranked = !m_query.text.isEmpty();

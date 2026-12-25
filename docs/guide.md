@@ -59,7 +59,8 @@ opens Chitra's sign-in.
   type what you are looking for and press `Enter`.
   - Plain words describe the picture: `beach sunset` shows the photos that score as matches, best
     first, at most 200. In a small library nothing shows if nothing matches; in a large one some
-    photos that only look alike still do.
+    photos that only look alike still do. Several rare words that are in the text of a photo, such as
+    the names on a receipt, bring it up too.
     The first description takes a second or so longer than those right after it: what reads it stays in
     memory (about 0.3 GB) until you haven't searched that way for 90 seconds, or close Chitra.
   - The name of someone you named in iCloud Photos finds photos of them. A first name is
@@ -71,7 +72,8 @@ opens Chitra's sign-in.
   - `videos`, `screenshots`, `favorites` and the other **Media Types** keep to those, by their names in
     your language or in English.
   - A camera keeps to the photos it took: `iPhone 15 Pro`.
-  - `"Quoted words"` find text in photos, such as signs and receipts. With plain words too,
+  - `"Quoted words"` find text in photos, such as signs and receipts. Use them to look for one exact
+    word: without quotes, one alone doesn't count. With plain words too,
     none of those photos is left out for scoring low: the words only put them in order.
 
   While you type, the bar says how it is read, in the place of the count: *Will search: Person: Rose
@@ -395,6 +397,10 @@ takes about 1.7 kB per photo.
   none unless you give it. For `--text`, below about 0.09 is mostly noise, and a score above it
   is not proof of a match. Chitra's window shows only 0.09 and higher for a description, except
   with quoted text: then every photo holding the text is ranked by the description, none hidden.
+- **Rare words count in the text of photos too.** When a photo's [text](#search-by-the-text-in-photos) has
+  several words of the `--text` description that few other photos have, its `score` goes up, also above what the picture alone
+  would get. A word of four letters or more may be the beginning of a longer one. Common words never
+  count, nor does one word alone, nor any in an index of fewer than about 400 photos: use `--ocr` for those.
 - **`total` counts the photos ranked**: every indexed photo the filters allow, with at least
   `--min-score`. The filters come first, so a narrow one finds its best matches however low they rank
   in the whole library.

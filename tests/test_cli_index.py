@@ -3,6 +3,7 @@ binary driving a real worker process, with the stand-in model of tests/index_wor
 import contextlib
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import pty
@@ -353,6 +354,27 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual(self.ids("--ocr", "total", "--text", "1 0 0 0", "--min-score", "0.9"), ["old"])
         self.assertEqual(self.ids("--ocr", "total", "--like", "weak"), ["new", "old"])
         self.assertEqual(self.ids("--ocr", "total", "--like", "old"), ["new"])
+
+    def test_a_description_counts_several_rare_words_in_the_text(self):
+        # #594. The stand-in model takes numbers, so the words of these descriptions are numbers too.
+        self.library.add("slip", b"5 5 1 0\nTable 4021\nGuests 4022", media_kinds=1 << 7)
+        self.build()
+        with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db, db:  # photos gone since
+            db.executemany("INSERT INTO embeddings VALUES ('icloud', ?, 0, ?)", [(f"p{i}", index_vector("0 0 1 0")) for i in range(4000)])
+        both, one = ("--text", "4021 4022 0 0"), ("--text", "4021 4021 0 0")
+
+        def scores(*args: str) -> dict[str, float]:
+            return {a["id"]: a["score"] for a in self.search(*args)["assets"]}
+
+        self.assertEqual(self.ids(*one)[:2], ["paris", "slip"])
+        self.assertEqual(self.ids(*both)[:2], ["slip", "paris"])
+        self.assertAlmostEqual(scores(*both)["slip"], scores(*one)["slip"] + 0.01 * (2 * math.log(4008) - 14) + 0.0001, places=3)
+        self.assertEqual(self.ids(*both, "--min-score", "1"), ["slip"])
+        self.assertEqual(self.ids(*one, "--min-score", "1"), [])
+        self.assertEqual(self.ids(*both, "--ocr", "guests"), ["slip"])  # which stays a filter
+        self.assertEqual(self.ids(*both, "--ocr", "nowhere"), [])
+        self.assertEqual(self.ids(*both, "--kind", "video"), ["video"])
+        self.assertLess(scores("--like", "paris")["slip"], 1)
 
     def add_people(self):
         self.library.add_person("ana", "Ana D\u00edaz", b"1 1 1 1\nface 1 0 0 0")

@@ -210,7 +210,8 @@ void printHelp(const QString &command) {
     if (command == QLatin1String("search"))
         out(QStringLiteral(
             "By content, best match first (run `chitra index` once before; filters apply too):\n"
-            "  --text <description>                What the photo shows, like \"a dog on a beach\"\n"
+            "  --text <description>                What the photo shows, like \"a dog on a beach\".\n"
+            "                                      Several rare words that are in its text count too\n"
             "  --like <id>                         Photos that look like this one\n"
             "  --min-score <number>                Leave out weaker matches (no default). For --text, below\n"
             "                                      about 0.09 is mostly noise, and above it is no proof of\n"
@@ -466,6 +467,7 @@ int runCatalogCommand(const QStringList &args) {
         if (!byContent)
             wanted.minPerson = minScore;
         wanted.surestFirst = byPerson && !page.oldestFirst;
+        wanted.description = text;
         QByteArray vector;
         if (described) {
             // Before the model is loaded for nothing.
