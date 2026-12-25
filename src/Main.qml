@@ -2259,6 +2259,9 @@ ApplicationWindow {
                             // The row a jump positions again once laid out; -1 once focus moves on.
                             property int jumpRow: -1
                             property int jumpGeneration: 0
+                            // The rail shows the selected photo's date, not the viewport top's, until
+                            // the view scrolls or navigates: a catalog refresh keeps it (#343).
+                            property bool dateFromFocus: false
                             property int restoreGeneration: -1 // jumpGeneration when a place was last returned to
 
                             function cancelTimelineJump() {
@@ -3057,16 +3060,19 @@ ApplicationWindow {
                                 }
                             }
 
+                            // True when the rail's date was taken from the focused photo.
                             function updateActiveMonthFromFocus() {
                                 if (backend.viewerOpen || win.inMap || isCompressedView || backend.focusedIndex < 0)
-                                    return
+                                    return false
                                 // Dense rows can span years: use the photo's date, not its row's.
                                 const asset = backend.rowModel.assetAt(backend.focusedIndex)
                                 if (asset.localDay === undefined)
-                                    return
+                                    return false
                                 activeYear = Math.floor(asset.localDay / 10000)
                                 activeMonth = Math.floor(asset.localDay / 100) % 100
                                 activeMonthLabel = backend.rowModel.fullMonthLabel(activeYear, activeMonth)
+                                dateFromFocus = true
+                                return true
                             }
 
                             // Catalog and layout refreshes re-read the viewport date without
@@ -3078,7 +3084,8 @@ ApplicationWindow {
                             }
 
                             function retryActiveMonth() {
-                                updateActiveMonth(true)
+                                if (!dateFromFocus) // a photo selected since then has the last word
+                                    updateActiveMonth(true)
                             }
                             function updateActiveMonth(isRetry) {
                                 if (isCompressedView) {
@@ -3086,7 +3093,12 @@ ApplicationWindow {
                                         win.activeCompressedView.syncActiveFromView()
                                     return
                                 }
+                                // Scrolling and navigation hand the rail back to the viewport; a
+                                // refresh doesn't.
+                                if (!scrubberRail.passiveRefresh)
+                                    dateFromFocus = false
                                 if (gridList.count <= 0) {
+                                    dateFromFocus = false
                                     activeMonthLabel = ""
                                     activeYear = 0
                                     activeMonth = 0
@@ -3103,11 +3115,17 @@ ApplicationWindow {
                                         Qt.callLater(gridArea.retryActiveMonth)
                                     return
                                 }
-                                activeMonthLabel = backend.rowModel.monthLabelForRow(first)
-                                activeYear = backend.rowModel.yearForRow(first)
-                                activeMonth = backend.rowModel.monthForRow(first)
+                                const year = backend.rowModel.yearForRow(first)
+                                const month = backend.rowModel.monthForRow(first)
+                                // The selected photo may have gone or changed with the refresh: read it again.
+                                if (!dateFromFocus || !updateActiveMonthFromFocus()) {
+                                    dateFromFocus = false
+                                    activeMonthLabel = backend.rowModel.monthLabelForRow(first)
+                                    activeYear = year
+                                    activeMonth = month
+                                }
                                 const item = gridList.itemAtIndex(first)
-                                backend.noteViewportTop(first, activeYear, activeMonth, item ? gridList.contentY - item.y : 0)
+                                backend.noteViewportTop(first, year, month, item ? gridList.contentY - item.y : 0)
                             }
 
                             // At the top of the viewport, but for the offset scrolled past it.
