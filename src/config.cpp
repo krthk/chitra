@@ -567,6 +567,11 @@ void Writer::set(const QString &id, const QVariant &value) {
     m_pending.insert(id, value);
 }
 
+bool Writer::hasPending() {
+    QMutexLocker lock(&m_pendingMutex);
+    return !m_pending.isEmpty();
+}
+
 bool Writer::flush(QString *error) {
     QMutexLocker fileLock(&m_fileMutex);
     return flushLocked(error);

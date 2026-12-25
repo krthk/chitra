@@ -98,6 +98,8 @@ public:
     // False with error set when the file couldn't be read or saved, or an edit wouldn't
     // count as written (a syntax error, cache = { … }); the values wait.
     bool flush(QString *error = nullptr);
+    // Whether a value given to set() hasn't reached the file yet.
+    bool hasPending();
     // load(path, iniPath) after saving what is pending, serialised with saves. Values
     // still waiting to be saved count over what the file says.
     Values reload();

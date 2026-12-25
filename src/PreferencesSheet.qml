@@ -221,7 +221,7 @@ Item {
     }
 
     // What went wrong with config.toml, shown in the footer until the sheet closes,
-    // "Open config file" is tried again, or a later save works.
+    // "Open config file" is tried again, or a setting that couldn't be saved has been.
     property string problem: ""
     onVisibleChanged: if (!visible) problem = ""
     Connections {

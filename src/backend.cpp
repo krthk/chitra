@@ -5451,14 +5451,16 @@ void Backend::saveSetting(const QString &id, const QVariant &value) {
                 return;
             if (!saved) {
                 self->appendDebugLog(error);
+                // Saves run on a pool of two and can report out of order: a newer one, or a
+                // reload, may have written this one's values already.
+                if (!self->m_configWriter->hasPending())
+                    return;
                 const QString problem = tr("Couldn't save the setting to config.toml. Diagnostics (D) has details.");
                 self->setError(problem);
                 self->reportConfigProblem(problem, true);
                 return;
             }
-            // The footer mustn't go on saying a setting couldn't be saved; other problems stay.
-            if (self->m_saveProblemShown)
-                self->reportConfigProblem({});
+            self->settleSaveProblem();
             // Read the file again once saved: a read this change discarded may have carried
             // an edit made on disk meanwhile, and an unchanged file sends no new event.
             self->m_configDebounce.start();
@@ -5489,7 +5491,10 @@ void Backend::reloadConfig() {
         // settings.ini keep applying, and move once the file can be saved.
         config::Values values = writer->reload();
         QMetaObject::invokeMethod(qApp, [self, generation, values = std::move(values)] {
-            if (self && self->m_configGeneration == generation)
+            if (!self)
+                return;
+            self->settleSaveProblem(); // a reload saves what was waiting, once the file is fixed
+            if (self->m_configGeneration == generation)
                 self->applyConfig(values);
         }, Qt::QueuedConnection);
     });
@@ -5538,6 +5543,13 @@ void Backend::reportConfigWarnings(const QStringList &warnings) {
 void Backend::reportConfigProblem(const QString &message, bool failedSave) {
     m_saveProblemShown = failedSave;
     emit configProblem(message);
+}
+
+// Takes a failed save back from Preferences' footer once nothing waits to be saved any more,
+// whichever save or reload wrote it. Other problems stay.
+void Backend::settleSaveProblem() {
+    if (m_saveProblemShown && m_configWriter && !m_configWriter->hasPending())
+        reportConfigProblem({});
 }
 
 void Backend::setNotice(const QString &msg) {

@@ -1592,7 +1592,7 @@ private slots:
     }
 
     // #311: the sheet covers the toast, so its footer says when a setting couldn't be saved
-    // or config.toml gains a mistake while it is open, and drops the former once a save works.
+    // or config.toml gains a mistake while it is open, and drops the former once the setting is saved.
     void preferencesShowsSaveProblemsWhileOpen_data() {
         preferencesSheet_data();
     }
@@ -1648,8 +1648,8 @@ private slots:
         QVERIFY(footer->height() >= footer->property("contentHeight").toReal());
         QVERIFY(ui.snapshot("preferences-save-failed"));
 
+        // Fixed in the editor: the setting is saved by the reload, and the footer says so again.
         QVERIFY(write("[cache]\nlimit_gb = 12\n"));
-        pressKey(ui.window, Qt::Key_Space);
         QTRY_COMPARE(footer->property("text").toString(), footerText);
 
         QVERIFY(write("[cache]\nlimit_gb = \"lots\"\n"));

@@ -1630,7 +1630,8 @@ private slots:
     }
 
     // #311: Preferences covers the toast, so a failed save and a mistake made in the file
-    // while the app runs are also sent to it; a later save that works takes the former back.
+    // while the app runs are also sent to it. A failed save is taken back once its value is in
+    // the file, which fixing the file is enough for.
     void configProblemsAreReportedToPreferences() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);
@@ -1648,10 +1649,11 @@ private slots:
         QCOMPARE(problems.last().first().toString(), saveError);
         QCOMPARE(backend.errorMessage(), saveError);
 
+        // The file is fixed in the editor: the reload saves what was waiting, with no other change.
         QVERIFY(writeConfig(opts, "[cache]\nprepare_previews = false\n"));
-        backend.setSetting("cache.limit_gb", 8);
         QTRY_COMPARE(problems.count(), 2);
         QCOMPARE(problems.last().first().toString(), QString());
+        QVERIFY(chitra::config::readText(opts.configPath).contains("limit_gb = 7"));
 
         // Another save that works says nothing: it mustn't take back anything else.
         backend.setSetting("cache.limit_gb", 9);

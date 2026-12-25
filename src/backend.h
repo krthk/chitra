@@ -650,7 +650,7 @@ signals:
     void cacheChanged();
     void settingsChanged();
     // A problem with config.toml (couldn't open or save it, or can't use all of it), for
-    // Preferences' footer while it is open; an empty message means a later save worked.
+    // Preferences' footer while it is open; an empty message means a failed save has since been saved.
     void configProblem(const QString &message);
     void activeMonthChanged();
     void gridGranularityChanged();
@@ -856,6 +856,7 @@ private:
     void applyConfig(const config::Values &values);
     void reportConfigWarnings(const QStringList &warnings);
     void reportConfigProblem(const QString &message, bool failedSave = false);
+    void settleSaveProblem();
     void updateActiveMonthForRow(int rowIndex);
     void rebuildSummariesIfActive();
     void setNotice(const QString &msg);
