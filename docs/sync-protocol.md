@@ -1,4 +1,4 @@
-# Sync Protocol v21 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v22 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
@@ -83,9 +83,9 @@ of its own build. Work under way resumes there as after any restart, from the ca
 `{"sync": {"running", "phase", "done", "total"}, "background": {"phase", "done", "total"},
 "uploading", "auth", "app", "stopping"}`, where `app` says whether the app is connected. `stop` ends the server,
 except while `app` is true. `chitra status`, `chitra stop` and the app, before it migrates the
-catalog, use them. A `sync` that is owed to a command counts as running, also while its session is still being resumed. `sync.reading` (v21) says that the photos' changes are being read or will be, by this sync or the one queued after it: a read that sees it asks for nothing, and one that sees a sync in its later passes asks.
+catalog, use them. A `sync` that is owed to a command counts as running, also while its session is still being resumed. `sync.reading` (v22) says that the photos' changes are being read or will be, by this sync or the one queued after it: a read that sees it asks for nothing, and one that sees a sync in its later passes asks.
 
-**Asking for a sync and leaving (v21).** `{"role": "sync", "unless_within": N, "version", "db", "cache_dir",
+**Asking for a sync and leaving (v22).** `{"role": "sync", "unless_within": N, "version", "db", "cache_dir",
 "session_dir"}` is checked like a client's first line, so a server of another build ends, and gets one line,
 `{"sync": "running"}` (one is reading the photos' changes or about to) or `{"sync": "started"}`, and the end of the connection. It is no client. The server does what it does for
 [a guest's `sync_start`](#a-guests-sync-v20), and tells nobody how it ended. If no session is open, it resumes the saved one by itself, or joins the
@@ -124,7 +124,7 @@ process. It holds `chitra-sync.lock` if the file system has locks, so a command 
 | 22 | The socket's `sync`; a guest's sync goes on without it; the reason `stopped`. `sync_accepted` (v20) is gone |
 
 Except for v16, which changed two commands in place (the UI and the sidecar ship together, and
-an older sidecar refuses the new form as `invalid_request` without writing anything), and v21, which dropped an event, versions
+an older sidecar refuses the new form as `invalid_request` without writing anything), and v22, which dropped an event, versions
 only **add** commands, events and fields. Both ends ignore events, commands'
 extra fields and event fields they don't know, so either side can be older:
 
@@ -273,7 +273,7 @@ arrive in P2 as new commands, each gated by its capability below.
 
 A guest sends `sync_start` with `unless_within` (seconds) and no `mode`, once it is signed in. The server
 decides whether there is a sync now, an incremental one, and answers each request with one `sync_ended`. If there is
-one, the server finishes it whoever leaves, this guest included (v21): with the albums, and then without the passes, which are for the app or
+one, the server finishes it whoever leaves, this guest included (v22): with the albums, and then without the passes, which are for the app or
 what it left to do. Only a pause, a sign-out, a removal, a refused session or `chitra stop` ends it before.
 
 - `ok: true`, with `changed` (photos added or changed) and `deleted`, when the sync has read the changes of every photo
@@ -284,7 +284,7 @@ what it left to do. Only a pause, a sign-out, a removal, a refused session or `c
   `unless_within` says. What changes during a crawl, as of a first sync, in the photos it had read comes with the next sync.
 - `ok: false` and a `reason`. At once: `removing` (a library removal is under way), `paused` (by the app that is, or
   was last, connected), `sign_in`, `offline`, or `recent`: a sync has read the photos' changes less than `unless_within` ago, whoever asked for it.
-  `stopped`: `chitra stop` ended it (v21).
+  `stopped`: `chitra stop` ended it (v22).
   Or when the sync couldn't read them all: one of the first four, or `failed`, with a `message`: also
   before the albums. Signing out and removing the library answer at once.
 
@@ -292,7 +292,7 @@ The app gets its events as for a sync of its own, and the guest none of them. Wh
 sidecar stores the time in the catalog, also when nothing was new: `last_sync_epoch_ms` of the row `LastSync` in
 `sync_zones`. So the next server knows it, and the commands without a server.
 
-When a sync, whoever asked for it, couldn't read the photos' changes, the server writes why to `sync-attempt` beside the catalog (v21): `failed`; `offline`, if
+When a sync, whoever asked for it, couldn't read the photos' changes, the server writes why to `sync-attempt` beside the catalog (v22): `failed`; `offline`, if
 the session couldn't be resumed for a read; or `stopped`, by `chitra stop`. The file's time is when. A sync that a pause or the app's end cut short leaves
 none, and the next one that reads the changes removes it. Reads look there and start none for 5 minutes; `chitra sync` doesn't.
 
