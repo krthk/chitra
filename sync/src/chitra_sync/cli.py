@@ -146,7 +146,7 @@ def _serve(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl+C in a command's terminal: no traceback
     args.session_dir = args.session_dir or default_session_dir()
     server_args = ["--db", str(args.db), "--cache-dir", str(args.cache_dir), "--session-dir", str(args.session_dir)]
-    code = relay.serve(args.db.parent, server_args, _folders(args), guest=args.downloads_only)
+    code = relay.serve(args.db.parent, server_args, _paths(args), guest=args.downloads_only)
     if code is not None:
         return code
     if args.downloads_only:
@@ -156,8 +156,8 @@ def _serve(args: argparse.Namespace) -> int:
     return _serve_alone(args)
 
 
-def _folders(args: argparse.Namespace) -> dict[str, str]:
-    return {"cache_dir": os.path.realpath(args.cache_dir), "session_dir": os.path.realpath(args.session_dir)}
+def _paths(args: argparse.Namespace) -> dict[str, str]:
+    return {name: os.path.realpath(getattr(args, name)) for name in ("db", "cache_dir", "session_dir")}
 
 
 def _serve_alone(args: argparse.Namespace) -> int:
@@ -188,7 +188,7 @@ def _run_server(args: argparse.Namespace) -> int:
     starter = sys.stdout
     sys.stdout = sys.stderr = RedactingTextIO(sys.stderr)
     try:
-        hub = Hub(args.db.parent, _folders(args))
+        hub = Hub(args.db.parent, _paths(args))
     except OSError as exc:
         sys.stderr.write(f"Could not listen for clients beside the catalog: {exc.strerror}\n")
         sys.stderr.flush()

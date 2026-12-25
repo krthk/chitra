@@ -910,12 +910,12 @@ class SyncServer:
         if cmd == "auth_login":
             apple_id = str(msg.get("apple_id") or "").strip().lower()
             password = str(msg.get("password") or "")
-            with self._auth_lock:
+            with self._session_lock, self._auth_lock:
                 self._start_sign_in(self._do_auth_login, apple_id, password)
             return
         if cmd == "auth_2fa":
             code = str(msg.get("code") or "").strip()
-            with self._auth_lock:
+            with self._session_lock, self._auth_lock:
                 self._start_sign_in(self._do_auth_2fa, code)
             return
         if cmd in ("set_favorite", "delete_asset"):
@@ -986,7 +986,8 @@ class SyncServer:
         self._emit({"event": "error", "id": req_id, "code": "unknown_cmd", "message": f"Unknown command: {cmd}"})
 
     def _start_sign_in(self, work: Callable[..., None], *args: Any) -> None:
-        """Run a sign-in or resume on a thread; the caller holds _auth_lock."""
+        """Run a sign-in or resume on a thread. The caller holds _session_lock, so an earlier one
+        opens its session before this or not at all (_overtaken), and _auth_lock."""
         attempt = self._sign_in = self._newest_sign_in = object()
 
         def run() -> None:
@@ -1005,12 +1006,37 @@ class SyncServer:
         mine = getattr(self._this_thread, "sign_in", None)
         return mine is not None and mine is not self._newest_sign_in
 
+    def _overtaken(self, api: Any, guard: SessionGuard | None) -> bool:
+        """Whether a newer sign-in or a sign-out has taken over from the one that opens ``api``
+        under ``guard``; hold _session_lock. Then it saves nothing and opens nothing."""
+        with self._state_lock:
+            replaced = self._replaced_sign_in()
+            if self._session_guard is guard and not self._retired and not replaced:
+                return False
+            # A session that waits for its 2FA code stays: a second code may be on its way.
+            if replaced and guard is not None and self._unverified_api is not api:
+                guard.close()
+        return True
+
+    def _save_sign_in(self, api: Any, guard: SessionGuard, apple_id: str) -> bool:
+        """Remember the account that signed in; False if this sign-in has been overtaken."""
+        with self._session_lock:
+            if self._overtaken(api, guard):
+                return False
+            try:
+                guard.persist(lambda: self._save_apple_id(apple_id))
+            except Exception as exc:
+                self._log(f"Could not save Apple ID: {exc}")
+        return True
+
     def _begin_sign_in(self, apple_id: str) -> bool:
-        """Name the account being signed in; False if a newer sign-in has named its own."""
+        """Name the account being signed in, with no session usable until it is; False if a newer
+        sign-in has named its own."""
         with self._auth_lock:
             if self._replaced_sign_in():
                 return False
             self._apple_id = apple_id
+            self._auth_ready.clear()
             return True
 
     def _resume(self, apple_id: str, client: Hashable) -> None:
@@ -1302,13 +1328,11 @@ class SyncServer:
     def _open_session(self, api: Any, guard: SessionGuard | None, *, replace_library: bool = False) -> None:
         """Last step of every sign-in: go online, unless this library is someone else's.
 
-        ``guard`` is the claim the sign-in started under; a newer sign-in has taken over if
-        it isn't current any more, and this one opens nothing.
+        ``guard`` is the claim the sign-in started under. One that has been overtaken opens nothing.
         """
-        with self._session_lock:  # a newer sign-in claims the session before this, or after it
-            with self._state_lock:
-                if self._session_guard is not guard or self._retired:
-                    return
+        with self._session_lock:  # a newer sign-in starts, and claims the session, before this or after it
+            if self._overtaken(api, guard):
+                return
             app_here = self._app_here
             if not app_here:  # recording the owner is the app's
                 mine = self.db.library_open_to(_account_id(api))
@@ -1615,13 +1639,9 @@ class SyncServer:
             if guard is None:
                 return
             if reuse_cached_session(candidate):
-                if self._session_guard is not guard:
-                    return
                 _configure_session_pool(candidate)
-                try:  # an older version kept it in the keyring only
-                    guard.persist(lambda: self._save_apple_id(resolved))
-                except OSError as exc:
-                    self._log(f"Could not save Apple ID: {exc}")
+                if not self._save_sign_in(candidate, guard, resolved):  # an older version kept it in the keyring only
+                    return
                 self._log(f"Resumed cached iCloud session for {resolved}")
                 self._open_session(candidate, guard)
                 return
@@ -1650,7 +1670,6 @@ class SyncServer:
             return
         if not self._begin_sign_in(apple_id):
             return
-        self._auth_ready.clear()
         try:
             api = self._factory(
                 apple_id,
@@ -1702,10 +1721,8 @@ class SyncServer:
             return
 
         _configure_session_pool(api)
-        try:
-            guard.persist(lambda: self._save_apple_id(apple_id))
-        except Exception as exc:
-            self._log(f"Could not save Apple ID: {exc}")
+        if not self._save_sign_in(api, guard, apple_id):
+            return
 
         if getattr(api, "requires_2sa", False) and not getattr(api, "requires_2fa", False):
             self._emit({"event": "error", "code": "auth", "reason": "legacy_2sa_unsupported",
@@ -1715,9 +1732,9 @@ class SyncServer:
 
         if getattr(api, "requires_2fa", False):
             with self._session_lock:  # a newer sign-in claims before this, clearing it, or after
+                if self._overtaken(api, guard):
+                    return
                 with self._state_lock:
-                    if self._session_guard is not guard or self._retired:
-                        return
                     self._api = None
                     self._unverified_api = api
                 self._emit_auth_state({

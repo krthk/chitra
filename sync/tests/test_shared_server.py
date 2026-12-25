@@ -19,6 +19,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
+from unittest.mock import patch
 
 from test_accounts import ALICE, BOB, AccountTestCase
 
@@ -32,15 +33,15 @@ TESTS = Path(__file__).parent
 class Client:
     """A `serve` process, spoken to as the app and the commands do."""
 
-    def __init__(self, test: SharedServerTests, *extra: str, version: str = "", cache: Path | None = None,
-                 sessions: Path | None = None) -> None:
+    def __init__(self, test: SharedServerTests, *extra: str, version: str = "", db: Path | None = None,
+                 cache: Path | None = None, sessions: Path | None = None) -> None:
         self.test = test
         self.events: list[dict[str, Any]] = []
         self.received = b""
         self.log = test.root / f"log-{len(test.clients)}"
         with self.log.open("wb") as log:
             self.proc = subprocess.Popen(
-                [sys.executable, "-m", "chitra_sync.cli", "serve", "--db", str(test.db), "--cache-dir",
+                [sys.executable, "-m", "chitra_sync.cli", "serve", "--db", str(db or test.db), "--cache-dir",
                  str(cache or test.root / "cache"), "--session-dir", str(sessions or test.sessions), *extra],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, bufsize=0, start_new_session=True,
                 env={**test.env, "FAKE_VERSION": version})
@@ -224,16 +225,19 @@ class SharedServerTests(AccountTestCase):
         self.assertIn("fetch_assets failed: TypeError", app.log.read_text())
         self.assertEqual(len(self.journal("server")), 1)
 
-    def test_a_client_with_other_folders_is_refused(self) -> None:
+    def test_a_client_with_another_catalog_or_other_folders_is_refused(self) -> None:
         app = self.app().sign_in()
-        for folders in ({"cache": self.root / "elsewhere"}, {"sessions": self.root / "elsewhere"}):
-            with self.subTest(folders=list(folders)):
-                other = self.guest(**folders)
+        for paths in ({"db": self.db.with_name("another.db")}, {"cache": self.root / "elsewhere"},
+                      {"sessions": self.root / "elsewhere"}):
+            with self.subTest(paths=list(paths)):
+                other = self.guest(**paths)
                 other.wait("error", code="other_folders")
                 self.assertEqual(other.exit_code(), 1)
         link = self.root / "link"
         link.symlink_to(self.root / "cache")
-        same = self.guest(cache=link).sign_in()  # the same folder by another name
+        db_link = self.db.with_name("link.db")
+        db_link.symlink_to(self.db)
+        same = self.guest(db=db_link, cache=link).sign_in()  # the same ones by other names
         same.fetch(self.a)
         same.wait("asset_ready", asset_id=self.a)
         app.settle()
@@ -709,18 +713,62 @@ class SupersededResumeTests(AccountTestCase):
         self.assertEqual(self.srv._apple_id, BOB)
         self.assertIs(self.srv._session_guard, self.srv._api_guard)
 
-    def held(self, result: Callable[..., Any]) -> tuple[Callable[..., Any], threading.Event, threading.Event]:
-        """``result``, whose first call waits for the first event and sets the second."""
+    def held(self, result: Callable[..., Any], *, only: str = "", fails: bool = False,
+             ) -> tuple[Callable[..., Any], threading.Event, threading.Event]:
+        """``result``, whose first call (for the account ``only``) waits for the first event and
+        sets the second."""
         hold, asked = threading.Event(), threading.Event()
         self.addCleanup(hold.set)
 
         def call(*args: Any, **kwargs: Any) -> Any:
-            if not asked.is_set():
+            if not asked.is_set() and (not only or args[0] == only):
                 asked.set()
                 hold.wait(GUARD_SEC)
+                if fails:
+                    raise OSError("unreadable")
             return result(*args, **kwargs)
 
         return call, hold, asked
+
+    def resume_and_login(self, *, login_fails: bool) -> None:
+        """The resume has claimed the session when the login starts, and goes on before that claims it."""
+        self.srv._factory, answer_login, login_asked = self.held(self.apple.service, only=BOB, fails=login_fails)
+        reuse, go_on, resume_asked = self.held(lambda _api: True)
+        with patch("chitra_sync.server.reuse_cached_session", reuse):
+            self.srv.handle_command({"cmd": "auth_resume", "apple_id": ALICE}, "guest")
+            self.assertTrue(resume_asked.wait(GUARD_SEC))
+            guard = self.srv._session_guard
+            self.assertIsNotNone(guard)
+            resume, = (t for t in threading.enumerate() if t.name == "chitra-sign-in")
+            self.send("auth_login", apple_id=BOB, password="pw")
+            self.assertTrue(login_asked.wait(GUARD_SEC))
+            if login_fails:
+                answer_login.set()
+                self.wait(self.auth_states, "the login")
+            go_on.set()
+            resume.join(GUARD_SEC)
+        self.assertFalse(self.srv._auth_ready.is_set())
+        self.assertIsNone(self.srv._api)
+        self.assertIsNone(self.saved_id)
+        self.assertTrue(guard._closed)
+        answer_login.set()
+
+    def test_one_that_goes_on_after_the_login_failed(self) -> None:
+        self.resume_and_login(login_fails=True)
+        self.assertEqual(self.auth_states(), ["needs_login"])
+        with patch.object(self.srv._outlet, "send") as send:
+            self.srv.handle_command({"cmd": "fetch_assets", "tier": "thumb", "asset_ids": ["p"]}, "guest")
+        (failed, clients), = (call.args for call in send.call_args_list)
+        self.assertEqual((failed["event"], failed["asset_id"], clients), ("asset_failed", "p", ("guest",)))
+
+    def test_one_that_goes_on_before_the_login_succeeds(self) -> None:
+        self.resume_and_login(login_fails=False)
+        self.wait(self.auth_states, "the login")
+        self.assertEqual(self.auth_states(), ["authenticated"])
+        self.assertTrue(self.srv._auth_ready.is_set())
+        self.assertEqual((self.srv._apple_id, self.saved_id), (BOB, BOB))
+        self.assertIs(self.srv._session_guard, self.srv._api_guard)
+        self.assertFalse(self.srv._api_guard._closed)
 
     def test_one_that_finds_no_saved_sign_in(self) -> None:
         self.srv._load_apple_id, *events = self.held(lambda: None)

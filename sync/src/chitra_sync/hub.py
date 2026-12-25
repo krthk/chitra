@@ -64,12 +64,12 @@ class _Conn:
 class Hub:
     """SyncServer's outlet (``send``) and the text stream it logs to (``write``)."""
 
-    def __init__(self, data_dir: Path, folders: dict[str, str]) -> None:
+    def __init__(self, data_dir: Path, paths: dict[str, str]) -> None:
         """Listen in ``data_dir``, whose lock this process holds. OSError where sockets can't be.
 
-        ``folders`` are the cache and session folders, as a client's first line names them.
+        ``paths`` are the catalog and the cache and session folders, as a client's first line names them.
         """
-        self._folders = folders
+        self._paths = paths
         self._dir = os.open(data_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         self._lock = threading.Lock()  # the last one taken; nothing is called while it is held
         self._listener: socket.socket | None = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -323,9 +323,10 @@ class Hub:
             self._left(conn)
             self._stop()
             return
-        folders = {key: msg.get(key) for key in self._folders}
-        if folders != self._folders:  # it would look for its files where this server puts none
-            self._refuse(conn, "other_folders", "This library is in use with another cache or session folder")
+        if any(msg.get(name) != path for name, path in self._paths.items()):
+            # It would get another catalog's photos, or look for its files where this server puts none.
+            self._refuse(conn, "other_folders",
+                         "This folder is in use with another catalog, cache folder or session folder")
             return
         before = self._app
         if role == "app" and before is not None:

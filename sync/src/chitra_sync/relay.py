@@ -24,12 +24,12 @@ EXIT_NOT_SHAREABLE = 4  # the server's: no locks or no sockets here. kExitNotLoc
 LEAVE_SEC = 1.0
 
 
-def serve(data_dir: Path, server_args: list[str], folders: dict[str, str], *, guest: bool) -> int | None:
+def serve(data_dir: Path, server_args: list[str], paths: dict[str, str], *, guest: bool) -> int | None:
     """Be a client of the library in ``data_dir`` until stdin closes or the server goes.
 
-    ``folders``: see Hub. Returns the exit code, or None where the file system can't hold a shared server.
+    ``paths``: see Hub. Returns the exit code, or None where the file system can't hold a shared server.
     """
-    intro = json.dumps({"role": "guest" if guest else "app", "version": __version__, **folders}).encode() + b"\n"
+    intro = json.dumps({"role": "guest" if guest else "app", "version": __version__, **paths}).encode() + b"\n"
     for _ in range(3):  # a server of another version, or on its way out, attaches nobody
         link = _attach(data_dir, intro)
         if link is None:

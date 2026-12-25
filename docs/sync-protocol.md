@@ -31,16 +31,17 @@ server is still on its way out, `serve` waits for the lock, and ends quietly if 
 closed meanwhile.
 
 **On the socket.** The client's first line says who it is, `{"role": "app" | "guest", "version":
-"<chitra-sync's>", "cache_dir": …, "session_dir": …}`, with the canonical paths of its two folders.
+"<chitra-sync's>", "db": …, "cache_dir": …, "session_dir": …}`, with the canonical paths of its catalog
+and its two folders.
 The server's first line is `welcome`. After that the client sends commands as on `stdin`. The server sends a line of one of three kinds: an event (`{…`), for
 `serve`'s `stdout`; a log line (`#…`), for its `stderr`; or `=N`, which ends the connection and is
 the status `serve` exits with. Log lines go to every client, and the first client also gets the last
 200 lines logged before it came. A connection that ends without a welcome (the server is stopping,
 or is of another version) makes `serve` start the next server.
 
-A client whose folders aren't the server's own is refused, because it would look for downloads
-where this server puts none: it gets the `welcome`, an `error` with the code `other_folders`, and
-`serve` exits with status 1.
+A client whose catalog or folders aren't the server's own is refused, because it would get another
+catalog's photos, or look for downloads where this server puts none: it gets the `welcome`, an
+`error` with the code `other_folders`, and `serve` exits with status 1.
 
 **Two roles.**
 
