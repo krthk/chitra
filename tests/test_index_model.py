@@ -253,8 +253,11 @@ class ModelTest(unittest.TestCase):
                                input=json.dumps(texts), stdout=subprocess.PIPE, text=True, check=True).stdout.split()
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, "models").symlink_to(models)
+            uv = {variable: subprocess.run(["uv", *where, "dir"], stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
+                  for variable, where in {"UV_CACHE_DIR": ["cache"], "UV_PYTHON_INSTALL_DIR": ["python"]}.items()}
             with subprocess.Popen(["uv", "run", "--script", WORKER, "embed", "--serve", "--json", "--data-dir", folder],
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as helper:
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                  env=os.environ | uv | {"HOME": folder, "XDG_CACHE_HOME": f"{folder}/cache"}) as helper:
                 for text, expected in zip(texts, plain, strict=True):
                     helper.stdin.write(json.dumps({"text": text}) + "\n")
                     helper.stdin.flush()
@@ -265,6 +268,8 @@ class ModelTest(unittest.TestCase):
                 print(f"the helper holds {held} MB")
                 self.assertLess(held, 450)
                 helper.stdin.close()
+            # Where onnxruntime keeps what it would report to Microsoft, which it does by default.
+            self.assertEqual([path.name for path in Path(folder).rglob("*") if "onnxruntime" in str(path)], [])
 
     def test_a_large_face_is_not_found_again_in_pieces(self):
         portraits = [p for p in sorted((ROOT / "fixtures/portraits").glob("*.jpg")) if not p.name.startswith("crop-")]

@@ -754,7 +754,8 @@ background. One command is one process (one of them, [`embed --serve`](#the-desc
 installs the dependencies named in the script on first use and starts them offline after.
 Only `build` may download. Everything that asks (`chitra index status`, `chitra search`, an
 agent's included, and the app) runs it with uv's `--offline`, so it also answers without a
-network: with the runtime not in uv's cache it fails instead. The worker is the only one that writes
+network: with the runtime not in uv's cache it fails instead. The script switches off onnxruntime's telemetry, which would
+otherwise contact Microsoft. The worker is the only one that writes
 `index.db` and the only place its tables are defined; the app also [reads it](#reading-the-index-559-560).
 
 - **Model:** SigLIP 2 base, patch 16, 224 px (Apache 2.0), as fp16 ONNX from

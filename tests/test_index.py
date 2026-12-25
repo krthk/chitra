@@ -794,6 +794,12 @@ class IndexTest(WorkerTest):
             self.assertEqual(helper.wait(60), 0)
         self.assertFails("usage", "embed", "--serve", "--text", "x", "--json")
 
+    def test_onnxruntime_reports_nothing(self):
+        """What is indexed and searched for stays here. (tests/test_index_model.py: with the real one.)"""
+        source = WORKER.read_text()
+        self.assertEqual(os.environ["ORT_DISABLE_TELEMETRY"], "1")
+        self.assertLess(source.index('os.environ["ORT_DISABLE_TELEMETRY"]'), source.index("import onnxruntime"))
+
     def test_the_app_expects_this_index(self):
         reader = (WORKER.parents[2] / "src/indexreader.cpp").read_text()
         model = chitra_index.Siglip2

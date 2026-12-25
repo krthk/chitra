@@ -56,6 +56,10 @@ import sys
 import time
 import urllib.request
 
+# onnxruntime reports its use to Microsoft, with an id it keeps in ~/.cache. Its disable_telemetry_events() doesn't
+# stop the connection; this does, set before the first import of it.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
 FORMAT_VERSION = 1  # the app reads the index too: src/indexreader.cpp has this and the names of the models below
 SOURCE = "icloud"
 VIDEO, SCREENSHOT = 1 << 0, 1 << 7  # their bits in assets.media_kinds
