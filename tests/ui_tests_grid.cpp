@@ -3742,6 +3742,405 @@ private slots:
         ui.warnings.removeIf([](const QString &warning) { return warning.contains("Source disconnected"); });
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+
+    // #546: when a reflowed tile holds its previous pixels past the 180 ms grace timer,
+    // dropping the hold must hide the stale texture via opacity without toggling
+    // QQuickImageBase::retainWhileLoading off (which cancels pendingPix in Qt 6.8+ and
+    // leaves the tile permanently stuck in Image.Loading).
+    void gridZoomReassignedTileRecoversAfterGraceTimerExpires() {
+        if (!isOffscreenPlatform())
+            QSKIP("Window sizes are owned by the compositor on a live session");
+        if (QLibraryInfo::version() < QVersionNumber(6, 8))
+            QSKIP("Image.retainWhileLoading needs Qt 6.8");
+        UiHarness ui;
+        const QString green = ui.dir.filePath("green.png");
+        const QString blue = ui.dir.filePath("blue.png");
+        const QString release = ui.dir.filePath("release");
+        const QString mock = ui.dir.filePath("zoom-grace-sync");
+        QVERIFY(saveSolidPng(green, QColor("#208050")));
+        QVERIFY(saveSolidPng(blue, QColor("#2050d0")));
+        const QByteArray script = QByteArray(
+            "#!/usr/bin/env python3\nimport json, os, shutil, sys, time\nfrom pathlib import Path\n"
+            "args=sys.argv[1:]\ncache=Path(args[args.index('--cache-dir')+1])\n"
+            "blue, release = ") + QStringLiteral("'%1', '%2'\n").arg(blue, release).toUtf8() + QByteArray(
+            "for line in sys.stdin:\n"
+            "    msg=json.loads(line)\n"
+            "    if msg.get('cmd')=='auth_resume':\n"
+            "        print(json.dumps({'event':'auth_state','state':'authenticated'}),flush=True)\n"
+            "    elif msg.get('cmd')=='fetch_assets' and msg.get('tier')=='thumb':\n"
+            "        while not os.path.exists(release): time.sleep(0.01)\n"
+            "        for aid in msg.get('asset_ids',[]):\n"
+            "            rel='thumbs/test/'+aid+'.png'\n"
+            "            target=cache/rel\n"
+            "            target.parent.mkdir(parents=True,exist_ok=True)\n"
+            "            shutil.copy(blue,str(target)+'.tmp')\n"
+            "            os.replace(str(target)+'.tmp',target)\n"
+            "            print(json.dumps({'event':'asset_ready','asset_id':aid,'tier':'thumb','rel_path':rel,'cache_key':'t-'+aid}),flush=True)\n"
+            "    elif msg.get('cmd')=='shutdown': break\n");
+        QVERIFY(writeFile(mock, script));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        const int count = 60;
+        const auto seed = [&green, count](const QString &data, const QString &root) {
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::SourceInfo src;
+            src.sourceId = "icloud";
+            src.kind = "icloud";
+            src.label = "iCloud Photos";
+            src.configJson = "{}";
+            if (!db.upsertSource(src))
+                return false;
+            QList<chitra::LightAsset> assets;
+            for (int i = 0; i < count; ++i) {
+                chitra::LightAsset a;
+                a.sourceId = src.sourceId;
+                a.assetId = QStringLiteral("gr-%1").arg(i);
+                a.filename = a.assetId + ".png";
+                a.localDay = 20261215;
+                a.captureEpochMs = 1797336000000LL - i * 60000LL;
+                a.width = 96;
+                a.height = 72;
+                a.thumbChecksum = "t-" + a.assetId;
+                assets.append(a);
+            }
+            if (!fixtures::seedAssets(db, src.sourceId, assets))
+                return false;
+            QFile gf(green);
+            if (!gf.open(QIODevice::ReadOnly))
+                return false;
+            const QByteArray bytes = gf.readAll();
+            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
+            for (int i = 0; i < count; i += 3) {
+                if (cache.storeBytes(assets.at(i).thumbChecksum, chitra::CacheTier::Thumb, "png", bytes).isEmpty())
+                    return false;
+            }
+            return true;
+        };
+        QVERIFY(ui.init("grid-zoom-grace-recover", "en", false, seed, mock, true));
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(gridArea);
+        const auto key = [](int i) { return QStringLiteral("icloud|gr-%1").arg(i); };
+        const int cols = gridArea->property("computedColumns").toInt();
+        QVERIFY(cols >= 5 && 2 * cols < count);
+        int first = cols;
+        while (first % 3 != 0)
+            ++first;
+        ui.verifyTileRenderedColor(key(first), isGreenPixel, "the tile starts green");
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+
+        QPointer<QQuickItem> tile = ui.visibleTile(key(first));
+        QVERIFY(tile);
+        const int decodeBucketBefore = gridArea->property("settledDecodePixels").toInt();
+        // Resize the window narrower so the column count drops without changing the
+        // decode bucket (sourceSize stays unchanged, so nothing masks a cancelled load).
+        int w = ui.window->width();
+        while (w > 500 && gridArea->property("computedColumns").toInt() == cols) {
+            w -= 40;
+            ui.window->resize(w, ui.window->height());
+            QCoreApplication::processEvents();
+        }
+        QTRY_VERIFY(gridArea->property("computedColumns").toInt() < cols);
+        QCOMPARE(gridArea->property("settledDecodePixels").toInt(), decodeBucketBefore);
+        const QString reassignedKey = tile->property("compositeKey").toString();
+        QVERIFY(reassignedKey != key(first) && !reassignedKey.isEmpty());
+        auto *thumb = named(tile, "tileThumbnail");
+        QVERIFY(thumb);
+        QCOMPARE(thumb->property("status").toInt(), 2); // Image.Loading
+
+        // Let the 180 ms grace timer expire while the fake sidecar still holds the download
+        // (don't assert holdingPrevious before expiry: slow runners can cross 180 ms during resize).
+        QTRY_VERIFY(!thumb->property("holdingPrevious").toBool() && thumb->property("delayedLoad").toBool());
+        QCOMPARE(thumb->property("status").toInt(), 2);
+        QCOMPARE(thumb->opacity(), 0.0);
+
+        // Once the thumbnail arrives, the in-flight request must still complete and render blue.
+        QVERIFY(writeFile(release, "go"));
+        QTRY_COMPARE(thumb->property("status").toInt(), 1); // Image.Ready
+        QTRY_COMPARE(thumb->opacity(), 1.0);
+        ui.verifyTileRenderedColor(reassignedKey, isBluePixel, "reassigned tile renders blue after grace timeout");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #546: visible grid tiles must render arriving thumbnails across Loading, Error, and
+    // Loading-to-Error arrival races without staying blank.
+    void gridTilesRenderArrivingThumbnailsAcrossStates() {
+        UiHarness ui;
+        const QString red = ui.dir.filePath("red.png");
+        const QString blue = ui.dir.filePath("blue.png");
+        const QString green = ui.dir.filePath("green.png");
+        const QString goLoading = ui.dir.filePath("go-loading");
+        const QString goError = ui.dir.filePath("go-error");
+        const QString failRace = ui.dir.filePath("fail-race");
+        const QString raceAsked = ui.dir.filePath("race-asked");
+        const QString mock = ui.dir.filePath("arrival-states-sync");
+        QVERIFY(saveSolidPng(red, QColor("#d02040")));
+        QVERIFY(saveSolidPng(blue, QColor("#2050d0")));
+        QVERIFY(saveSolidPng(green, QColor("#208050")));
+        const QByteArray script = QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, os, shutil, sqlite3, sys, threading, time\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "db_path = Path(args[args.index('--db') + 1])\n"
+            "cache = Path(args[args.index('--cache-dir') + 1])\n"
+            "red, blue, green = ") + QStringLiteral("'%1', '%2', '%3'\n").arg(red, blue, green).toUtf8() + QByteArray(
+            "go_loading, go_error, fail_race, race_asked = ") + QStringLiteral("'%1', '%2', '%3', '%4'\n").arg(goLoading, goError, failRace, raceAsked).toUtf8() + QByteArray(
+            "lock = threading.Lock()\n"
+            "def emit(*objs):\n"
+            "    payload = ''.join(json.dumps(o) + '\\n' for o in objs)\n"
+            "    with lock:\n"
+            "        sys.stdout.write(payload)\n"
+            "        sys.stdout.flush()\n"
+            "def stage_cache(aid, src_png):\n"
+            "    rel = 'thumbs/test/' + aid + '.png'\n"
+            "    target = cache / rel\n"
+            "    target.parent.mkdir(parents=True, exist_ok=True)\n"
+            "    shutil.copy(src_png, str(target) + '.tmp')\n"
+            "    os.replace(str(target) + '.tmp', target)\n"
+            "    con = sqlite3.connect(str(db_path))\n"
+            "    con.execute('INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) VALUES (?, \"thumb\", ?, ?, 1)',\n"
+            "                ('t-' + aid, rel, target.stat().st_size))\n"
+            "    con.commit()\n"
+            "    con.close()\n"
+            "    return rel\n"
+            "def deliver(aid, src_png):\n"
+            "    rel = stage_cache(aid, src_png)\n"
+            "    emit({'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'thumb', 'rel_path': rel, 'cache_key': 't-' + aid})\n"
+            "started = set()\n"
+            "def handle_loading():\n"
+            "    while not os.path.exists(go_loading): time.sleep(0.01)\n"
+            "    deliver('arr-loading', red)\n"
+            "def handle_error():\n"
+            "    emit({'event': 'asset_failed', 'source_id': 'icloud', 'asset_id': 'arr-error', 'tier': 'thumb', 'reason': 'injected-error'})\n"
+            "    while not os.path.exists(go_error): time.sleep(0.01)\n"
+            "    deliver('arr-error', blue)\n"
+            "def handle_race():\n"
+            "    Path(race_asked).write_text('asked')\n"
+            "    while not os.path.exists(fail_race): time.sleep(0.01)\n"
+            "    rel = stage_cache('arr-race', green)\n"
+            "    # Write asset_failed and asset_ready together so SyncBridge reads both in one\n"
+            "    # GUI-thread pass: onAssetFailed drops the waiter and queues Image.Error, then\n"
+            "    # asset_ready emits assetThumbReady while the tile is still in Image.Loading.\n"
+            "    emit({'event': 'asset_failed', 'source_id': 'icloud', 'asset_id': 'arr-race', 'tier': 'thumb', 'reason': 'injected-race-error'},\n"
+            "         {'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': 'arr-race', 'tier': 'thumb', 'rel_path': rel, 'cache_key': 't-arr-race'})\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if msg.get('cmd') == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated'})\n"
+            "    elif msg.get('cmd') == 'fetch_assets' and msg.get('tier') == 'thumb':\n"
+            "        for aid in msg.get('asset_ids', []):\n"
+            "            if aid in started: continue\n"
+            "            started.add(aid)\n"
+            "            fn = {'arr-loading': handle_loading, 'arr-error': handle_error, 'arr-race': handle_race}.get(aid)\n"
+            "            if fn: threading.Thread(target=fn, daemon=True).start()\n"
+            "    elif msg.get('cmd') == 'shutdown':\n"
+            "        break\n");
+        QVERIFY(writeFile(mock, script));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        const auto seed = [](const QString &data, const QString &) {
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::SourceInfo src;
+            src.sourceId = "icloud";
+            src.kind = "icloud";
+            src.label = "iCloud Photos";
+            src.configJson = "{}";
+            if (!db.upsertSource(src))
+                return false;
+            QList<chitra::LightAsset> assets;
+            int idx = 0;
+            for (const QString &aid : {QString("arr-loading"), QString("arr-error"), QString("arr-race")}) {
+                chitra::LightAsset a;
+                a.sourceId = src.sourceId;
+                a.assetId = aid;
+                a.filename = aid + ".png";
+                a.localDay = 20261215;
+                a.captureEpochMs = 1797336000000LL - (idx++) * 60000LL;
+                a.width = 96;
+                a.height = 72;
+                a.thumbChecksum = "t-" + aid;
+                assets.append(a);
+            }
+            return fixtures::seedAssets(db, src.sourceId, assets);
+        };
+
+        QVERIFY(ui.init("grid-arrival-states", "en", false, seed, mock, true));
+        QTRY_VERIFY(ui.visibleTile("icloud|arr-loading")
+                    && ui.visibleTile("icloud|arr-error")
+                    && ui.visibleTile("icloud|arr-race"));
+        auto *loadingTile = ui.visibleTile("icloud|arr-loading");
+        auto *errorTile = ui.visibleTile("icloud|arr-error");
+        auto *raceTile = ui.visibleTile("icloud|arr-race");
+        auto *loadingImg = named(loadingTile, "tileThumbnail");
+        auto *errorImg = named(errorTile, "tileThumbnail");
+        auto *raceImg = named(raceTile, "tileThumbnail");
+        QVERIFY(loadingImg && errorImg && raceImg);
+
+        // Wait until arr-loading and arr-race are in Image.Loading and arr-error has reached Image.Error.
+        QTRY_COMPARE(loadingImg->property("status").toInt(), 2); // Image.Loading
+        QTRY_COMPARE(errorImg->property("status").toInt(), 3);   // Image.Error
+        QTRY_COMPARE(raceImg->property("status").toInt(), 2);    // Image.Loading
+        QTRY_VERIFY(QFile::exists(raceAsked));
+
+        // 1) Loading state: sidecar delivers directly to the live waiter -> renders red.
+        QVERIFY(writeFile(goLoading, "go"));
+        QTRY_COMPARE(loadingImg->property("status").toInt(), 1);
+        QTRY_COMPARE(loadingImg->opacity(), 1.0);
+        ui.verifyTileRenderedColor("icloud|arr-loading", isRedPixel, "tile in Loading renders red on arrival");
+
+        // 2) Error state: sidecar delivers after an earlier failure -> tile retries and renders blue.
+        QVERIFY(writeFile(goError, "go"));
+        QTRY_COMPARE(errorImg->property("status").toInt(), 1);
+        QTRY_COMPARE(errorImg->opacity(), 1.0);
+        ui.verifyTileRenderedColor("icloud|arr-error", isBluePixel, "tile in Error retries and renders blue on arrival");
+
+        // 3) Loading-to-Error race driven through the real sidecar pipe: asset_failed removes
+        // the waiter and queues Image.Error, then asset_ready immediately emits assetThumbReady
+        // while the tile is still in Image.Loading. It must not change source before Image.Error
+        // arrives, and must then retry once and render green.
+        QSignalSpy raceSourceSpy(raceImg, SIGNAL(sourceChanged(QUrl)));
+        QVERIFY(raceSourceSpy.isValid());
+        bool sawArrivalWhileLoading = false;
+        connect(ui.backend.get(), &chitra::Backend::assetThumbReady, raceImg, [&](const QString &key) {
+            if (key == QLatin1String("icloud|arr-race")) {
+                QCOMPARE(raceImg->property("status").toInt(), 2); // still Loading when arrival fires
+                QCOMPARE(raceSourceSpy.count(), 0);               // in-flight request not cancelled
+                sawArrivalWhileLoading = true;
+            }
+        });
+
+        QVERIFY(writeFile(failRace, "fail"));
+        QTRY_COMPARE(raceImg->property("status").toInt(), 1);
+        QTRY_COMPARE(raceImg->opacity(), 1.0);
+        QVERIFY(sawArrivalWhileLoading);
+        QCOMPARE(raceSourceSpy.count(), 1);
+        ui.verifyTileRenderedColor("icloud|arr-race", isGreenPixel, "tile renders green after Loading-to-Error arrival race");
+
+        ui.warnings.removeIf([](const QString &w) {
+            return w.contains("injected-error") || w.contains("injected-race-error");
+        });
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #546: Years/Months HeroImage must also recover from a Loading-to-Error arrival race
+    // driven through the sidecar without restarting its in-flight request prematurely.
+    void heroImageRecoversFromLoadingToErrorArrivalRace() {
+        UiHarness ui;
+        ui.configText = "[grid]\ndefault_view = \"months\"\n";
+        const QString green = ui.dir.filePath("hero-green.png");
+        const QString failRace = ui.dir.filePath("hero-fail-race");
+        const QString raceAsked = ui.dir.filePath("hero-race-asked");
+        const QString mock = ui.dir.filePath("hero-race-sync");
+        QVERIFY(saveSolidPng(green, QColor("#208050")));
+        const QByteArray script = QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, os, shutil, sqlite3, sys, threading, time\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "db_path = Path(args[args.index('--db') + 1])\n"
+            "cache = Path(args[args.index('--cache-dir') + 1])\n"
+            "green, fail_race, race_asked = ") + QStringLiteral("'%1', '%2', '%3'\n").arg(green, failRace, raceAsked).toUtf8() + QByteArray(
+            "lock = threading.Lock()\n"
+            "def emit(*objs):\n"
+            "    payload = ''.join(json.dumps(o) + '\\n' for o in objs)\n"
+            "    with lock:\n"
+            "        sys.stdout.write(payload)\n"
+            "        sys.stdout.flush()\n"
+            "def handle_hero():\n"
+            "    Path(race_asked).write_text('asked')\n"
+            "    while not os.path.exists(fail_race): time.sleep(0.01)\n"
+            "    rel = 'thumbs/test/hero-0.png'\n"
+            "    target = cache / rel\n"
+            "    target.parent.mkdir(parents=True, exist_ok=True)\n"
+            "    shutil.copy(green, str(target) + '.tmp')\n"
+            "    os.replace(str(target) + '.tmp', target)\n"
+            "    con = sqlite3.connect(str(db_path))\n"
+            "    con.execute('INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) VALUES (?, \"thumb\", ?, ?, 1)',\n"
+            "                ('t-hero-0', rel, target.stat().st_size))\n"
+            "    con.commit()\n"
+            "    con.close()\n"
+            "    emit({'event': 'asset_failed', 'source_id': 'icloud', 'asset_id': 'hero-0', 'tier': 'thumb', 'reason': 'injected-hero-race-error'},\n"
+            "         {'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': 'hero-0', 'tier': 'thumb', 'rel_path': rel, 'cache_key': 't-hero-0'})\n"
+            "started = False\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if msg.get('cmd') == 'auth_resume':\n"
+            "        emit({'event': 'auth_state', 'state': 'authenticated'})\n"
+            "    elif msg.get('cmd') == 'fetch_assets' and msg.get('tier') == 'thumb':\n"
+            "        if 'hero-0' in msg.get('asset_ids', []) and not started:\n"
+            "            started = True\n"
+            "            threading.Thread(target=handle_hero, daemon=True).start()\n"
+            "    elif msg.get('cmd') == 'shutdown':\n"
+            "        break\n");
+        QVERIFY(writeFile(mock, script));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        const auto seed = [](const QString &data, const QString &) {
+            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::SourceInfo src;
+            src.sourceId = "icloud";
+            src.kind = "icloud";
+            src.label = "iCloud Photos";
+            src.configJson = "{}";
+            if (!db.upsertSource(src))
+                return false;
+            chitra::LightAsset a;
+            a.sourceId = src.sourceId;
+            a.assetId = "hero-0";
+            a.filename = "hero-0.png";
+            a.localDay = 20261215;
+            a.captureEpochMs = 1797336000000LL;
+            a.width = 96;
+            a.height = 72;
+            a.thumbChecksum = "t-hero-0";
+            return fixtures::seedAssets(db, src.sourceId, {a});
+        };
+
+        QVERIFY(ui.init("hero-arrival-race", "en", false, seed, mock, true));
+        QTRY_VERIFY(named(ui.root, "monthsList") && named(ui.root, "monthsList")->isVisible());
+        QTRY_VERIFY(named(ui.root, "monthCard_2026_12") != nullptr);
+        QQuickItem *card = named(ui.root, "monthCard_2026_12");
+        QQuickItem *heroImg = findItem(card, [](QQuickItem *item) {
+            return item->inherits("QQuickImage")
+                && item->property("source").toUrl().toString().startsWith(QLatin1String("image://chitra/thumb/"));
+        });
+        QVERIFY(heroImg);
+        QTRY_COMPARE(heroImg->property("status").toInt(), 2); // Image.Loading
+        QTRY_VERIFY(QFile::exists(raceAsked));
+
+        QSignalSpy heroSourceSpy(heroImg, SIGNAL(sourceChanged(QUrl)));
+        QVERIFY(heroSourceSpy.isValid());
+        bool sawArrivalWhileLoading = false;
+        connect(ui.backend.get(), &chitra::Backend::assetThumbReady, heroImg, [&](const QString &key) {
+            if (key == QLatin1String("icloud|hero-0")) {
+                QCOMPARE(heroImg->property("status").toInt(), 2);
+                QCOMPARE(heroSourceSpy.count(), 0);
+                sawArrivalWhileLoading = true;
+            }
+        });
+
+        QVERIFY(writeFile(failRace, "fail"));
+        QTRY_COMPARE(heroImg->property("status").toInt(), 1); // Image.Ready
+        QVERIFY(sawArrivalWhileLoading);
+        QCOMPARE(heroSourceSpy.count(), 1);
+
+        // Verify the rendered month hero area actually painted the delivered green pixels.
+        QTRY_VERIFY([&] {
+            const QImage frame = grabScene(ui.window);
+            const QPointF pt = heroImg->mapToScene(QPointF(heroImg->width() / 2, heroImg->height() * 0.25));
+            const QPoint px = (pt * frame.devicePixelRatio()).toPoint();
+            return frame.rect().contains(px) && isGreenPixel(frame.pixelColor(px));
+        }());
+
+        ui.warnings.removeIf([](const QString &w) { return w.contains("injected-hero-race-error"); });
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS(GridUiTests)
