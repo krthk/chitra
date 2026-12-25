@@ -2683,6 +2683,70 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #575: a row with fewer photos than columns starts at the edge a full row starts at: the
+    // right one in a right-to-left language, where it used to sit at the left.
+    void shortRowsStartWhereFullRowsDo_data() {
+        QTest::addColumn<QString>("language");
+        QTest::newRow("en") << QString("en");
+        QTest::newRow("ar-rtl") << QString("ar");
+    }
+
+    void shortRowsStartWhereFullRowsDo() {
+        QFETCH(QString, language);
+        if (!isOffscreenPlatform())
+            QSKIP("Window sizes are owned by the compositor on a live session");
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("short-rows-" + language, language, false, seedMultiYearCatalog));
+        auto *gridArea = named(ui.root, "gridArea");
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(gridArea && grid);
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0") != nullptr);
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+        // Each fixture month is one day of six photos: at fewer than six columns the day is a
+        // full row and then a short one.
+        for (int i = 0; i < 12 && gridArea->property("computedColumns").toInt() >= 6; ++i) {
+            pressChar(ui.window, '+');
+            QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+        }
+        const int columns = gridArea->property("computedColumns").toInt();
+        QVERIFY2(columns >= 2 && columns < 6, qPrintable(QString::number(columns)));
+        settle(ui.window);
+
+        const QString fullKey = "icloud|2026-12-0";
+        const QString shortKey = QStringLiteral("icloud|2026-12-%1").arg(columns);
+        QTRY_VERIFY(ui.visibleTile(fullKey) && ui.visibleTile(shortKey));
+        auto *full = ui.visibleTile(fullKey);
+        auto *tail = ui.visibleTile(shortKey);
+        const QRectF fullRect = full->mapRectToItem(grid, full->boundingRect());
+        const QRectF tailRect = tail->mapRectToItem(grid, tail->boundingRect());
+        QVERIFY(tailRect.top() > fullRect.bottom()); // the row below
+        const bool rtl = language == "ar";
+        QCOMPARE(QGuiApplication::layoutDirection(), rtl ? Qt::RightToLeft : Qt::LeftToRight);
+        const qreal fullEdge = rtl ? fullRect.right() : fullRect.left();
+        const qreal tailEdge = rtl ? tailRect.right() : tailRect.left();
+        QVERIFY2(qAbs(fullEdge - tailEdge) < 0.5,
+                 qPrintable(QStringLiteral("the full row starts at %1, the short one at %2").arg(fullEdge).arg(tailEdge)));
+        // And that edge is the grid's own, within the gap a row may leave.
+        const qreal gridEdge = rtl ? grid->width() : 0;
+        QVERIFY2(qAbs(tailEdge - gridEdge) < full->width() / 2,
+                 qPrintable(QStringLiteral("the row starts %1 px from the grid's edge").arg(qAbs(tailEdge - gridEdge))));
+
+        // The pointer finds that photo where it is drawn: a click, and the zoom's anchor.
+        click(ui.window, tail);
+        QTRY_COMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), shortKey);
+        const QPointF at = gridArea->mapFromItem(tail, QPointF(tail->width() / 2, tail->height() / 2));
+        QVariant anchor;
+        QVERIFY(QMetaObject::invokeMethod(gridArea, "focalAnchor", Q_RETURN_ARG(QVariant, anchor),
+                                          Q_ARG(QVariant, at.x()), Q_ARG(QVariant, at.y())));
+        QCOMPARE(anchor.toMap().value("asset").toInt(), tail->property("flatIdx").toInt());
+        QVERIFY(ui.snapshot("short-row"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // #361/#367: a column change hands live tiles other photos. A tile whose new photo is
     // still loading keeps the pixels it had, also across a second step taken before the
     // first replacement arrived, and then shows the replacement.
