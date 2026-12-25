@@ -1,6 +1,6 @@
 // `chitra index`, and what `chitra search --text` and `chitra info --ocr` ask the image index worker
 // (#435, #445, #446). The rest of a search is read from the index itself (IndexReader).
-// The work is done by share/index/chitra_index.py, one process per command; its contract is
+// The work is done by share/index/chitra_index.py, one process per command (but see keepDescriptionHelper()); its contract is
 // in docs/architecture.md, "Image index". (The search field asks it too: SearchController.) `--fetch` and
 // `--fetch-thumbnails` have the running app download images large enough to read.
 
@@ -9,6 +9,7 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
+#include <QEventLoop>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -27,6 +28,7 @@
 
 #include "backend.h"
 #include "catalogdb.h"
+#include "descriptionhelper.h"
 #include "indexworker.h"
 #include "singleinstance.h"
 
@@ -55,11 +57,15 @@ constexpr Fetch kFetches[] = {
 };
 constexpr int kFetchTimeoutSec = 300; // as for `chitra export`
 
-// Starts the worker; its stderr is this command's. False when it can't, with the reason.
-bool startWorker(QProcess &worker, const QStringList &arguments, QString *error, bool offline = false) {
+constexpr const char *kNoRuntime = "; if its runtime was never installed or uv's cache was cleaned, `chitra index` installs it";
+
+chitra::DescriptionHelper *keptHelper = nullptr;
+
+// Finds the worker. False when it can't, with the reason.
+bool findWorker(const QStringList &arguments, bool offline, chitra::indexworker::Command *found, QString *error) {
     using chitra::indexworker::Command;
     const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
-    const Command command = chitra::indexworker::command(arguments, paths.dataDir, paths.cacheDir, offline);
+    const Command command = *found = chitra::indexworker::command(arguments, paths.dataDir, paths.cacheDir, offline);
     if (command.problem == Command::Problem::NoScript) {
         *error = QStringLiteral("could not find chitra_index.py, which should be installed with Chitra; reinstall it");
         return false;
@@ -69,6 +75,14 @@ bool startWorker(QProcess &worker, const QStringList &arguments, QString *error,
                                 "On Arch: sudo pacman -S uv. Elsewhere: https://docs.astral.sh/uv/");
         return false;
     }
+    return true;
+}
+
+// Starts the worker; its stderr is this command's. False when it can't, with the reason.
+bool startWorker(QProcess &worker, const QStringList &arguments, QString *error, bool offline = false) {
+    chitra::indexworker::Command command;
+    if (!findWorker(arguments, offline, &command, error))
+        return false;
     chitra::indexworker::prepare(worker, command);
     worker.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     worker.start();
@@ -104,9 +118,7 @@ QString brokenText(const QProcess &worker, bool offline) {
     const QString text = worker.exitStatus() == QProcess::NormalExit
         ? QStringLiteral("the image index worker failed (exit code %1)").arg(worker.exitCode())
         : QStringLiteral("the image index worker was killed");
-    return offline ? text + QStringLiteral("; if its runtime was never installed or uv's cache was cleaned, "
-                                           "`chitra index` installs it")
-                   : text;
+    return offline ? text + QLatin1String(kNoRuntime) : text;
 }
 
 QString number(const QJsonObject &event, const char *name) {
@@ -636,6 +648,34 @@ QByteArray askIndex(const QStringList &arguments, QString *error) {
     // No JSON: the worker never ran.
     *error = failure.isEmpty() ? brokenText(worker, /*offline=*/true) : errorText(failure);
     return {};
+}
+
+void keepDescriptionHelper(chitra::DescriptionHelper *helper) { keptHelper = helper; }
+
+QByteArray describe(const QString &text, QString *error) {
+    using chitra::DescriptionHelper, chitra::IndexProblem;
+    if (!keptHelper)
+        return askIndex({QStringLiteral("embed"), QStringLiteral("--text=") + text}, error);
+    chitra::indexworker::Command command;
+    if (!findWorker(DescriptionHelper::arguments(), /*offline=*/true, &command, error))
+        return {};
+    QByteArray vector;
+    QEventLoop loop;
+    QObject::connect(keptHelper, &DescriptionHelper::answered, &loop, [&](const QByteArray &json) {
+        vector = json;
+        loop.quit();
+    });
+    QObject::connect(keptHelper, &DescriptionHelper::failed, &loop, [&](IndexProblem problem, const QString &detail) {
+        const char *code = problem == IndexProblem::NoIndex ? "index_missing" : problem == IndexProblem::OtherVersion ? "index_mismatch" : "";
+        *error = errorText({{QStringLiteral("code"), QLatin1String(code)}, {QStringLiteral("message"), detail}});
+        if (problem == IndexProblem::NoRuntime)
+            *error += QLatin1String(kNoRuntime);
+        loop.quit();
+    });
+    // From inside the loop: a remembered description is answered at once.
+    QMetaObject::invokeMethod(&loop, [&] { keptHelper->ask(text, command); }, Qt::QueuedConnection);
+    loop.exec();
+    return vector;
 }
 
 } // namespace cli

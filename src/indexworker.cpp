@@ -96,6 +96,23 @@ void prepare(QProcess &worker, const Command &command, bool background) {
             }
         }
     });
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+    // Without copying this process's page tables first: starting takes the GUI thread 0.1 ms.
+    QProcess::UnixProcessParameters how = worker.unixProcessParameters();
+    how.flags |= QProcess::UnixProcessFlag::UseVFork;
+    worker.setUnixProcessParameters(how);
+#endif
+}
+
+void kill(QProcess &worker) {
+    const auto killAll = [&worker] {
+        if (const qint64 pid = worker.processId(); pid > 0)
+            ::kill(pid_t(-pid), SIGKILL); // the group prepare() made with setsid()
+    };
+    if (worker.state() == QProcess::Starting)
+        QObject::connect(&worker, &QProcess::started, &worker, killAll);
+    else
+        killAll();
 }
 
 void stop(QProcess &worker) {

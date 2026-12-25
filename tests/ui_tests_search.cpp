@@ -200,7 +200,9 @@ private slots:
         QVERIFY(ui.backend->search()->isRunning());
         pressKey(ui.window, Qt::Key_Escape);
         QVERIFY(!ui.backend->search()->isRunning());
-        QTRY_COMPARE_WITH_TIMEOUT(worker.stopped(), 1, kWorkerMs);
+        worker.hold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.answered(), 1, kWorkerMs);
+        QTest::qWait(50); // time enough to show what nobody waits for any more
         QCOMPARE(ui.backend->activeView(), QString("all"));
         QCOMPARE(ui.backend->totalCount(), 648);
         QVERIFY(named(ui.root, "searchInput")->property("text").toString().isEmpty());
@@ -489,7 +491,7 @@ private slots:
         QVERIFY(focused("searchInput"));
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(shown(), QStringList({"2022-02-2", "2019-03-2"}), kWorkerMs);
-        QVERIFY2(worker.asked().last().contains("--text=japan dogs"), qPrintable(worker.asked().last()));
+        QCOMPARE(worker.asked().last(), QString("describe japan dogs"));
 
         // Tab: from the field to the parts in order, past the one without a choice, then the clear button.
         start("rose garden japan", "Person: Rose Carter | photos of “garden” | Place: Japan");
@@ -519,7 +521,7 @@ private slots:
         pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
         QVERIFY(focused("searchInput"));
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_VERIFY_WITH_TIMEOUT(worker.asked().last().contains("--text=rose garden japan"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().value(worker.asked().size() - 1), QString("describe rose garden japan"), kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
 
         // The line follows the catalog, and the keyboard stays on the part it was on.

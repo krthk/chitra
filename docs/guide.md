@@ -60,6 +60,8 @@ opens Chitra's sign-in.
   - Plain words describe the picture: `beach sunset` shows the photos that score as matches, best
     first, at most 200. In a small library nothing shows if nothing matches; in a large one some
     photos that only look alike still do.
+    The first description takes a second or so longer than those right after it: what reads it stays in
+    memory (about 0.3 GB) until you haven't searched that way for 90 seconds, or close Chitra.
   - The name of someone you named in iCloud Photos finds photos of them. A first name is
     enough; if several people share it, photos of any of them count.
   - A year, a month and year or a full date keeps to those days: `2019`, `June 2021`.

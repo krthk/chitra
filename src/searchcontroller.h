@@ -2,8 +2,8 @@
 // catalog and the image index, and hands them to Backend to show. Everything slow is off the GUI
 // thread: what is typed is read from memory on every keystroke (#566), with names a thread of their own
 // gets from the catalog when the field is first typed in, and again once the catalog has changed;
-// the photos are found on another, and in the worker process the model that a description
-// needs, and the faces of a search for people. Created when the field is first used.
+// the photos are found on another, and the model that a description needs is in a process that
+// DescriptionHelper keeps. Created when the field is first used.
 //
 // One search runs at a time. A newer one, or anything that makes its answer unwanted, stops it,
 // and what still arrives from it is dropped.
@@ -21,6 +21,7 @@
 #include <optional>
 
 #include "catalogquery.h"
+#include "descriptionhelper.h"
 #include "indexquestion.h"
 #include "searchquery.h"
 #include "types.h"
@@ -148,7 +149,7 @@ private:
     bool m_again = false;
     SearchResultPtr m_found; // told with found(), and not shown yet
     std::atomic<int> m_generation = 0; // changed on the GUI thread only
-    IndexQuestion m_question;
+    DescriptionHelper m_helper; // starts nothing before the first description
     QThreadPool m_pool; // one thread
     QThreadPool m_namesPool; // one too, so that no search waits for names it has no use for
 };

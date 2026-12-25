@@ -2,7 +2,8 @@
 
 Run as a script it is the worker with a stand-in model, for tests that need a real process.
 KILL_AFTER=<signal>:<batches> makes it signal itself once that many batches are embedded, and
-KILL_AFTER_TEXTS once that many photos' text is read, KILL_AFTER_FACES once that many were looked at for faces."""
+KILL_AFTER_TEXTS once that many photos' text is read, KILL_AFTER_FACES once that many were looked at for faces.
+SERVE_IDLE is how many seconds `embed --serve` waits, and SERVE_PIDS a file that gets a line for each one started."""
 import contextlib
 import importlib.util
 import io
@@ -60,11 +61,16 @@ class FakeModel:
         models.mkdir(exist_ok=True)
         (models / "fake").touch()
 
-    def embed_texts(self, models: Path, texts) -> list[bytes]:
-        return [vector(text) for text in texts]
+    def text_embedder(self, models: Path):
+        return FakeTexts()
 
     def image_embedder(self, models: Path, use_gpu: bool):
         return FakeImages(self, "cuda" if use_gpu else "fake")
+
+
+class FakeTexts:
+    def embed(self, texts) -> list[bytes]:
+        return [vector(text) for text in texts]
 
 
 class FakeOcr:
@@ -307,4 +313,8 @@ def cc0_assets() -> list[dict]:
 
 
 if __name__ == "__main__":
+    chitra_index.SERVE_IDLE_SECONDS = float(os.environ.get("SERVE_IDLE", chitra_index.SERVE_IDLE_SECONDS))
+    if "--serve" in sys.argv:
+        with open(os.environ.get("SERVE_PIDS", os.devnull), "a") as pids:
+            pids.write(f"{os.getpid()}\n")
     sys.exit(chitra_index.main(sys.argv[1:], FakeModel(), FakeOcr(), FakeFaces()))

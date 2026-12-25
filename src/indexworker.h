@@ -47,6 +47,10 @@ void prepare(QProcess &worker, const Command &command, bool background = false);
 // and that child neither becomes the worker nor ends.
 void stop(QProcess &worker);
 
+// SIGKILL for it and what it started: SIGKILL to uv alone would leave the worker behind. For one with nothing
+// to lose, that may hang. Like stop(), once its program runs.
+void kill(QProcess &worker);
+
 // False when nothing was ever indexed: there is no point in starting the worker to ask.
 bool hasIndex(const QString &dataDir);
 

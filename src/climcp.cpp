@@ -37,6 +37,7 @@
 #include "catalogquery.h"
 #include "clicatalog.h"
 #include "clifetch.h"
+#include "descriptionhelper.h"
 #include "dragout.h"
 
 namespace cli {
@@ -946,6 +947,9 @@ int serve() {
         return runtimeError(QStringLiteral("could not set up standard output"));
     adoptSessionEnvironment();
 
+    // The first search by description starts it, and it ends by itself. An agent often asks several times in a row.
+    chitra::DescriptionHelper helper;
+    keepDescriptionHelper(&helper);
     Server server(output);
     char *line = nullptr;
     size_t capacity = 0;
@@ -953,6 +957,7 @@ int serve() {
         server.handle(QByteArray::fromRawData(line, length));
     std::free(line);
     ::close(output);
+    keepDescriptionHelper(nullptr);
     return server.failed() ? 1 : 0;
 }
 

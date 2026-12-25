@@ -2,7 +2,9 @@
 
 In the folder it is given: answers with answer.json ({"ids": [...], "scores": [...], "silent": true: no vector} or {"code": "...",
 "exit": n} or {"exit": n}; asked for a description's vector, always with the same one, the index holding
-the photos: search_worker.h), or, asked for its status, with status.json or, told to build (as the worker,
+the photos: search_worker.h), through the worker's own serve(), as "embed --serve" does. There "garbled": true
+prints something else, "hang": TEXT never answers that one, "die": true ends it without an answer, helper-pids gets its process id, asked.jsonl has
+["describe", TEXT] for each one, "answered" when that is answered, and "idle" in the folder is how many seconds it waits. Or, asked for its status, with status.json or, told to build (as the worker,
 or as `chitra index`), with the lines in build.json (each from a list: with its first, until the last), and waits while "hold-build" exists; adds its arguments to asked.jsonl, and while the file "hold" exists doesn't
 answer. Told to stop, it adds "stopped" to asked.jsonl, and ends as if it were done while "finishes-on-stop" exists."""
 from base64 import b64encode
@@ -13,6 +15,8 @@ import signal
 import struct
 import sys
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share/index"))
 
 folder, arguments = Path(sys.argv[1]), sys.argv[2:]
 
@@ -30,7 +34,37 @@ def stop(*_) -> None:
     sys.exit(0 if (folder / "finishes-on-stop").exists() else 130)
 
 
+def held() -> None:
+    while (folder / "hold").exists():
+        time.sleep(0.01)
+
+
+def describe(text: str) -> dict:
+    note(["describe", text])
+    held()
+    answer = json.loads(file.read_text()) if (file := folder / "answer.json").exists() else {}
+    while answer.get("hang") == text:
+        time.sleep(1)
+    if "code" in answer:
+        print(json.dumps({"error": {"code": answer["code"], "message": "as the test asked"}}), flush=True)
+    if answer.get("garbled"):
+        print("Traceback (most recent call last):", flush=True)
+    if answer.get("die") or "exit" in answer:
+        os._exit(answer.get("exit", 0))
+    note("answered")
+    return {} if answer.get("silent") else {
+        "model": "fake", "revision": "1", "vector": b64encode(struct.pack("<4e", 1, 0, 0, 0)).decode()}
+
+
 signal.signal(signal.SIGTERM, stop)
+if arguments[0] == "embed":
+    from chitra_index import SERVE_IDLE_SECONDS, serve
+
+    with open(folder / "helper-pids", "a") as pids:
+        pids.write(f"{os.getpid()}\n")
+    idle = folder / "idle"
+    serve(describe, float(idle.read_text()) if idle.exists() else SERVE_IDLE_SECONDS)
+    sys.exit()
 builds = arguments[0] in ("build", "index")
 name = {"status": "status", "build": "build", "index": "build"}.get(arguments[0], "answer")
 answer = json.loads((folder / f"{name}.json").read_text())
@@ -46,14 +80,9 @@ if builds:
     while (folder / "hold-build").exists():
         time.sleep(0.01)
     sys.exit(answer.get("exit", 0))
-while (folder / "hold").exists():
-    time.sleep(0.01)
+held()
 if "code" in answer:
     print(json.dumps({"error": {"code": answer["code"], "message": "as the test asked"}}))
 elif name == "status":
     print(json.dumps(answer))
-elif arguments[0] == "embed" and answer.get("silent"):
-    pass
-elif arguments[0] == "embed" and "ids" in answer:
-    print(json.dumps({"model": "fake", "revision": "1", "vector": b64encode(struct.pack("<4e", 1, 0, 0, 0)).decode()}))
 sys.exit(answer.get("exit", 0))

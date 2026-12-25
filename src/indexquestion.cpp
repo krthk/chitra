@@ -63,12 +63,6 @@ void IndexQuestion::ask(const indexworker::Command &command, bool background) {
     stop();
     m_worker = new QProcess(this);
     indexworker::prepare(*m_worker, command, background);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
-    // Without copying this process's page tables first: starting takes the GUI thread 0.1 ms.
-    QProcess::UnixProcessParameters how = m_worker->unixProcessParameters();
-    how.flags |= QProcess::UnixProcessFlag::UseVFork;
-    m_worker->setUnixProcessParameters(how);
-#endif
     connect(m_worker, &QProcess::finished, this, &IndexQuestion::finished);
     connect(m_worker, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error != QProcess::FailedToStart)

@@ -110,8 +110,8 @@ SearchController::SearchController(const IndexQuestion::Paths &paths, QObject *p
     m_pool.setExpiryTimeout(1000);
     m_namesPool.setMaxThreadCount(1);
     m_namesPool.setExpiryTimeout(1000);
-    connect(&m_question, &IndexQuestion::answered, this, &SearchController::findInIndex);
-    connect(&m_question, &IndexQuestion::failed, this, &SearchController::end);
+    connect(&m_helper, &DescriptionHelper::answered, this, &SearchController::findInIndex);
+    connect(&m_helper, &DescriptionHelper::failed, this, &SearchController::end);
 }
 
 SearchController::~SearchController() {
@@ -317,7 +317,7 @@ void SearchController::stop() {
     m_again = false;
     m_found.reset();
     m_waiting.reset();
-    m_question.stop();
+    m_helper.stop();
     setRunning(false);
 }
 
@@ -360,7 +360,7 @@ void SearchController::start(const SearchQuery &query) {
             const QVector<QStringList> who = people(query);
             query::Catalog catalog(paths.dataDir, paths.cacheDir);
             if (index.open(byWords) && (who.isEmpty() || (catalog.open(&error) && catalog.canFind(who, index, &error))))
-                prepared = IndexQuestion::prepare({QStringLiteral("embed"), QStringLiteral("--json"), QStringLiteral("--text=") + query.text}, paths);
+                prepared = IndexQuestion::prepare(DescriptionHelper::arguments(), paths);
             else if (index.failure().code.isEmpty())
                 prepared = {IndexProblem::Failed, error, {}};
             else {
@@ -384,7 +384,7 @@ void SearchController::start(const SearchQuery &query) {
             } else if (!asks) {
                 endWith({m_query, nullptr, false, IndexProblem::None, {}});
             } else {
-                m_question.ask(prepared.command);
+                m_helper.ask(query.text, prepared.command);
             }
         }, Qt::QueuedConnection);
     });

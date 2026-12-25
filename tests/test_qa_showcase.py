@@ -334,7 +334,8 @@ class ShowcaseTests(unittest.TestCase):
                 if found is None:
                     self.assertEqual(env, {})
                     continue
-                run = subprocess.run(shlex.split(env["CHITRA_INDEX_WORKER"]) + ["embed"], capture_output=True, text=True, timeout=30)
+                run = subprocess.run([*shlex.split(env["CHITRA_INDEX_WORKER"]), "embed", "--serve"], input='{"text": "dogs"}\n',
+                                     capture_output=True, text=True, timeout=30)
                 self.assertEqual(json.loads(run.stdout)["model"], "fake")
                 ids = [f"cc0-{number:03d}" for number in found]
                 with closing(sqlite3.connect(session / "data/chitra/index.db")) as db:  # what the app ranks itself

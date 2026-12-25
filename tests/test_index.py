@@ -17,7 +17,7 @@ import types
 import unittest
 from unittest import mock
 
-from index_worker import WORKER, FakeImages, FakeModel, FakeReader, WorkerTest, chitra_index, vector
+from index_worker import ROOT, WORKER, FakeImages, FakeModel, FakeReader, WorkerTest, chitra_index, vector
 
 
 class IndexTest(WorkerTest):
@@ -766,6 +766,33 @@ class IndexTest(WorkerTest):
         self.assertFails("usage", "embed", "--json")
         (self.library.data / "index.db").unlink()  # it takes the model alone
         self.assertEqual(self.run_worker("embed", "--text", "3 4 0 0", "--json")[1], [answer])
+
+    def test_a_helper_describes_one_after_another(self):
+        command = [sys.executable, str(ROOT / "tests/index_worker.py"), "embed", "--serve", "--json", *self.library.args]
+
+        def serve(lines: str, **env: str) -> tuple[int, list[dict]]:
+            run = subprocess.run(command, input=lines, stdout=subprocess.PIPE, text=True, timeout=60, env=os.environ | env)
+            return run.returncode, [json.loads(line) for line in run.stdout.splitlines()]
+
+        code, [failure] = serve('{"text": "3 4 0 0"}\n')
+        self.assertEqual((code, failure["error"]["code"]), (chitra_index.EXIT["model_missing"], "model_missing"))
+        self.library.add("p", b"3 4 0 0")
+        self.build()
+        texts = ("3 4 0 0", "0 1 0 0", "3 4 0 0")
+        one_by_one = [self.run_worker("embed", "--text", text, "--json")[1][0] for text in texts]
+        # Until the input ends, or a line that makes no sense.
+        lines = "".join(json.dumps({"text": text}) + "\n" for text in texts)
+        self.assertEqual(serve(lines), (0, one_by_one))
+        code, answers = serve(lines + "nonsense\n" + lines)
+        self.assertEqual((code, answers[:-1], answers[-1]["error"]["code"]), (chitra_index.EXIT["internal"], one_by_one, "internal"))
+        # Or until nothing comes for a while, here with the input still open.
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                              env=os.environ | {"SERVE_IDLE": "0.2"}) as helper:
+            helper.stdin.write(lines)
+            helper.stdin.flush()
+            self.assertEqual([json.loads(line) for line in helper.stdout], one_by_one)
+            self.assertEqual(helper.wait(60), 0)
+        self.assertFails("usage", "embed", "--serve", "--text", "x", "--json")
 
     def test_the_app_expects_this_index(self):
         reader = (WORKER.parents[2] / "src/indexreader.cpp").read_text()

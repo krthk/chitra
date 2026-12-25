@@ -17,7 +17,7 @@ text in them or by who is in them. This makes it; the app searches it (src/index
 
     uv run --script chitra_index.py build  [--json-progress] [--limit N] [--batch B] [--cpu] [--photo ID]...
     uv run --script chitra_index.py status [--json]
-    uv run --script chitra_index.py embed  --text TEXT [--json]
+    uv run --script chitra_index.py embed  (--text TEXT | --serve) [--json]
     uv run --script chitra_index.py text   ID... [--json]
     uv run --script chitra_index.py larger (medium | thumb) [--json]
 
@@ -46,6 +46,7 @@ from itertools import batched, islice
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import signal
 import sqlite3
@@ -70,6 +71,8 @@ EXCLUDE_NEWER = "2026-12-23T00:00:00Z"
 MIN_CUDA_VERSION = 13000  # what onnxruntime-gpu 1.32 is built for: driver 580 or newer
 GPU_ENV_MARKER = "CHITRA_INDEX_GPU_RUNTIME"
 GPU_MEMORY_LIMIT = 2 << 30
+
+SERVE_IDLE_SECONDS = 90  # `embed --serve` ends when no description comes for this long
 
 # Exit codes start at 10 because uv itself exits with 1 or 2 when it can't start the script.
 EXIT = {
@@ -181,6 +184,9 @@ class Siglip2(HubModel):
     tokenizer = ModelFile("tokenizer.model", 4241003,
                           "61a7b147390c64585d6c3543dd6fc636906c9af3865a5548f27f31aee1d4c8e2")
     files = (vision, text, tokenizer)
+    # The table of token vectors in the text model, 70% of the file: where its float16 start, and its shape.
+    # They belong to that checksum. (tests/test_index_model.py compares with the model as it is.)
+    token_table = ("text_model.embeddings.token_embedding.weight", 166185, (256000, 768))
     text_tokens = 64
     # Photos at least this similar to one of these are likely to hold text worth reading. Chosen
     # on 151 pictures of documents, signs, labels and screenshots (all found when they hold ten
@@ -195,25 +201,51 @@ class Siglip2(HubModel):
     def image_embedder(self, models: Path, use_gpu: bool) -> SiglipImages:
         return SiglipImages(self.path(models, self.vision), use_gpu)
 
-    def embed_texts(self, models: Path, texts: Iterable[str]) -> list[bytes]:
-        """Always on the CPU: one short text takes 40 ms there, and starting CUDA takes longer."""
+    def text_embedder(self, models: Path) -> SiglipTexts:
+        return SiglipTexts(self, models)
+
+
+class SiglipTexts:
+    """Always on the CPU: one short text takes 40 ms there, and starting CUDA takes longer.
+
+    Set up to hold little memory between texts, for `embed --serve`: 0.3 GB, where onnxruntime's defaults
+    hold 1.3 GB. None of it changes a vector."""
+
+    def __init__(self, model: Siglip2, models: Path):
         import numpy as np
         import onnxruntime as ort
         import sentencepiece
 
-        tokenizer = sentencepiece.SentencePieceProcessor(model_file=str(self.path(models, self.tokenizer)))
+        self.length = model.text_tokens
+        self.tokenizer = sentencepiece.SentencePieceProcessor(model_file=str(model.path(models, model.tokenizer)))
         options = ort.SessionOptions()
         options.log_severity_level = 3
-        # Optimising the graph takes longer than it saves on a single run.
+        # Optimising the graph takes longer than it saves on a few runs.
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-        session = ort.InferenceSession(self.path(models, self.text), options, providers=["CPUExecutionProvider"])
+        # The CPU computes in 32 bits, so every run makes such a copy of the weights; the arena would keep it.
+        options.enable_cpu_mem_arena = False
+        # Else its threads go on taking CPU time after a run, waiting for the next.
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        # The table stays in the file, mapped: of its 256,000 rows only those of the text's tokens are ever read.
+        # (It starts at an odd byte. Only Gather uses it, which copies rows as bytes.)
+        name, offset, shape = model.token_table
+        table = np.memmap(model.path(models, model.text), np.float16, "r", offset, shape)
+        self.table = ort.OrtValue.ortvalue_from_numpy(table)  # has to outlive the session
+        options.add_initializer(name, self.table)
+        self.session = ort.InferenceSession(model.path(models, model.text), options, providers=["CPUExecutionProvider"])
+
+    def embed(self, texts: Iterable[str]) -> list[bytes]:
+        import numpy as np
+
         vectors = []
         for text in texts:
             # The model was trained on lowercase text, ending in <eos> (1) and padded with <pad> (0).
-            tokens = [*tokenizer.encode(text.lower())[:self.text_tokens - 1], 1]
-            ids = np.zeros((1, self.text_tokens), dtype=np.int64)
+            tokens = [*self.tokenizer.encode(text.lower())[:self.length - 1], 1]
+            ids = np.zeros((1, self.length), dtype=np.int64)
             ids[0, :len(tokens)] = tokens
-            vectors += pack(session.run(["pooler_output"], {"input_ids": ids})[0])
+            vectors += pack(self.session.run(["pooler_output"], {"input_ids": ids})[0])
+        with suppress(AttributeError):  # glibc's: gives what loading and running freed back to the system
+            ctypes.CDLL(None).malloc_trim(0)
         return vectors
 
 
@@ -1136,7 +1168,7 @@ def choose_for_text(db: sqlite3.Connection, model, models: Path, photos: list[Ph
                                  (*photo.id, photo.image_key)).fetchone():
                 vectors[photo.id] = row[0]
         if vectors and prompts is None:
-            prompts = model.embed_texts(models, model.text_prompts)
+            prompts = model.text_embedder(models).embed(model.text_prompts)
         scores = {}
         if vectors:
             scores = dict(zip(vectors, map(max, zip(*(similarities(p, [*vectors.values()]) for p in prompts)))))
@@ -1332,13 +1364,26 @@ def need_faces(db: sqlite3.Connection) -> None:
         raise IndexFailure("faces_missing", "The faces in photos haven't been looked for yet; build the index again")
 
 
-def embed(args: argparse.Namespace, model) -> dict:
-    """The vector of a description, as the index stores those of photos, for the app to rank them by."""
+def describer(args: argparse.Namespace, model) -> Callable[[str], dict]:
+    """Gives the vector of a description, as the index stores those of photos, for the app to rank them by."""
     models = args.data_dir / "models"
     if not model.downloaded(models):
         raise IndexFailure("model_missing", "The model isn't downloaded; build the index first")
-    [vector] = model.embed_texts(models, [args.text])
-    return {"model": model.name, "revision": model.revision, "vector": b64encode(vector).decode()}
+    embedder = model.text_embedder(models)
+
+    def describe(text: str) -> dict:
+        [vector] = embedder.embed([text])
+        return {"model": model.name, "revision": model.revision, "vector": b64encode(vector).decode()}
+    return describe
+
+
+def serve(describe: Callable[[str], dict], idle: float) -> None:
+    """Answers each line {"text": T} with one, until the input ends or nothing comes for `idle` seconds."""
+    begun = b""
+    while select.select([0], [], [], idle)[0] and (more := os.read(0, 1 << 16)):
+        *lines, begun = (begun + more).split(b"\n")
+        for line in lines:
+            print(json.dumps(describe(json.loads(line)["text"])), flush=True)
 
 
 def larger(args: argparse.Namespace, model, ocr, faces) -> list[dict]:
@@ -1450,7 +1495,10 @@ def parse(argv: list[str]) -> argparse.Namespace:
     command = commands.add_parser("status", parents=[common], help="what is indexed")
     command.add_argument("--json", action="store_true")
     command = commands.add_parser("embed", parents=[common], help="the vector of a description, in base64")
-    command.add_argument("--text", required=True)
+    texts = command.add_mutually_exclusive_group(required=True)
+    texts.add_argument("--text")
+    texts.add_argument("--serve", action="store_true", help="read descriptions from standard input instead, "
+                       '{"text": TEXT} a line, until it ends or none comes for a while')
     command.add_argument("--json", action="store_true")
     command = commands.add_parser("text", parents=[common], help="the text read in photos")
     command.add_argument("ids", nargs="+", metavar="[SOURCE:]ID")
@@ -1481,9 +1529,11 @@ def main(argv: list[str], model=None, ocr=None, faces=None) -> int:
         elif args.command == "status":
             result = status(args, model, ocr, faces)
             print(json.dumps(result) if as_json else "\n".join(f"{k}: {v}" for k, v in result.items()))
+        elif args.command == "embed" and args.serve:
+            serve(describer(args, model), SERVE_IDLE_SECONDS)
         else:
             result = text(args, model) if args.command == "text" \
-                else embed(args, model) if args.command == "embed" \
+                else describer(args, model)(args.text) if args.command == "embed" \
                 else larger(args, model, ocr, faces)
             rows = [result] if args.command == "embed" else result
             print(json.dumps(result) if as_json else "\n".join(
