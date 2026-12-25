@@ -1731,6 +1731,46 @@ private slots:
         QTRY_VERIFY(ui.backend->albumPicker()->idle());
         QCOMPARE(ui.backend->activeView(), QString("all"));
 
+        // The second click of a double click on what opened the sheet, landing on an album: adds nothing.
+        ui.backend->clearSelection();
+        click(ui.window, ui.visibleTile(tileName(3)));
+        pressChar(ui.window, 'a');
+        QVERIFY(pickerOpens(ui));
+        const QPoint onRow = sceneRect(named(ui.root, "albumPickerRow_1")).center().toPoint();
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(pickerClosed(ui));
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::ControlModifier, onRow); // wherever that is in the grid
+        settle(ui.window);
+        ui.backend->clearSelection();
+        ui.backend->setFocusedIndex(ui.backend->rowModel()->indexForKey(tileName(3)));
+        pressChar(ui.window, 'a');
+        QVERIFY(pickerOpens(ui));
+        QVERIFY(sceneRect(named(ui.root, "albumPickerRow_1")).contains(onRow));
+        QTest::lastMouseTimestamp -= QTest::mouseDoubleClickInterval; // mouseClick adds it to keep clicks apart
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, onRow);
+        settle(ui.window);
+        QVERIFY(ui.backend->albumPicker()->asking());
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(pickerClosed(ui));
+        QTest::qWait(100);
+        QCOMPARE(albumWrites(ui).size(), want.size() + 2);
+
+        // Not for a photo nobody sees: Years and Months show cards, not the focused photo.
+        pressChar(ui.window, '1');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("years"));
+        settle(ui.window);
+        pressChar(ui.window, 'a');
+        settle(ui.window);
+        QVERIFY(ui.backend->albumPicker()->idle() && !pickerDialog(ui)->property("visible").toBool());
+        ui.backend->toggleSelected(ui.backend->rowModel()->indexForKey(tileName(3))); // a selection is another matter
+        pressChar(ui.window, 'a');
+        QVERIFY(pickerOpens(ui));
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(pickerClosed(ui));
+        pressChar(ui.window, '3');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
+        settle(ui.window);
+
         // Not in Recently Deleted.
         ui.backend->clearSelection();
         QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET is_deleted = 1, in_recently_deleted = 1 WHERE asset_id = 'sel-011';"));

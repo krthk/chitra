@@ -1357,8 +1357,13 @@ private slots:
         for (const QJsonValue &photo : rig.answers.last().value("skipped").toArray())
             QCOMPARE(photo.toObject().value("reason").toString(), QString("not confirmed by iCloud: it may be in the album"));
         QCOMPARE(rig.answers.last().value("skipped").toArray().size(), 2);
-        QVERIFY2(said.contains("Created “Trip”, but iCloud didn’t confirm adding 2 items. Check the album before trying again."),
-                 qPrintable(said.join('|')));
+        // It is what stays on screen, after the notice that the sidecar stopped.
+        QTRY_COMPARE(rig.backend->errorMessage(),
+                     QString("Created “Trip”, but iCloud didn’t confirm adding 2 items. Check the album before trying again."));
+        QTest::qWait(100);
+        QCOMPARE(rig.backend->errorMessage(),
+                 QString("Created “Trip”, but iCloud didn’t confirm adding 2 items. Check the album before trying again."));
+        QVERIFY2(said.size() >= 2, qPrintable(said.join('|'))); // the sidecar's own notice came too
     }
 
     // #573: the user adds photos to one of their albums. Nothing is sent before addTo(), then one
@@ -1454,6 +1459,20 @@ private slots:
         QCOMPARE(rig.commands().last().value("album_id").toString(), QString("INNER"));
         QCOMPARE(AlbumRig::ids(rig.commands().last()), QStringList{"P3"});
         QTRY_VERIFY(picker->idle());
+
+        // A viewer with its own list of photos, as Places and `chitra show` open it: the photo on
+        // screen, not the grid's.
+        rig.backend->closeViewer();
+        rig.backend->setFocusedIndex(rig.index("P1"));
+        rig.backend->openViewerForKeys({"icloud|P4", "icloud|P2"}, 1);
+        QTRY_COMPARE(rig.backend->viewerAsset().value("assetId").toString(), QString("P2"));
+        picker->open();
+        QTRY_VERIFY(picker->asking());
+        QCOMPARE(picker->count(), 1);
+        picker->addTo("INNER");
+        QTRY_COMPARE(rig.commands().size(), 3);
+        QCOMPARE(AlbumRig::ids(rig.commands().last()), QStringList{"P2"});
+        QTRY_VERIFY(picker->idle());
     }
 
     void pickedNewAlbumIsCreatedThenFilled() {
@@ -1528,15 +1547,28 @@ private slots:
         picker->create("Unseen");
         rig.backend->setView("favorites");
         QTRY_COMPARE(rig.backend->noticeMessage(), QString("Created “Unseen”."));
-        const auto listed = [&] {
+        const auto listed = [&](const QString &title) {
             for (const QVariant &a : rig.backend->userAlbums())
-                if (a.toMap().value("title").toString() == "Unseen")
+                if (a.toMap().value("title").toString() == title)
                     return true;
             return false;
         };
-        QTRY_VERIFY(listed());
+        QTRY_VERIFY(listed("Unseen"));
         QTest::qWait(100);
         QCOMPARE(rig.backend->activeView(), QString("favorites"));
+
+        // Nor after a look at a photo meanwhile, back in the same view.
+        rig.backend->setView("all");
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        picker->openNew();
+        picker->create("Behind");
+        rig.backend->openViewer(rig.index("P1"));
+        QVERIFY(rig.backend->viewerOpen());
+        rig.backend->closeViewer();
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Created “Behind”."));
+        QTRY_VERIFY(listed("Behind"));
+        QTest::qWait(100);
+        QCOMPARE(rig.backend->activeView(), QString("all"));
     }
 
     // Each way iCloud, or the sidecar, can leave photos out: one line, nothing sent again.

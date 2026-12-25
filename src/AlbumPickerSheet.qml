@@ -2,8 +2,8 @@
 // open. It has two steps: pick an album, and name a new one. Choosing an album adds the photos;
 // a new album is only made with Create, as Chitra can't delete one from iCloud yet. No album is
 // highlighted until the user types or presses an arrow key, so Return right after A adds to none.
-// A held Return, or the second click of a double click on New Album, chooses nothing here: it
-// belongs to what opened the sheet or the step.
+// A held Return, or the second click of a double click, chooses nothing here: it belongs to
+// what opened the sheet or the step.
 
 pragma ComponentBehavior: Bound
 
@@ -215,6 +215,9 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     onClicked: root.choose(row.index)
+                    // The sheet can come up under the second click of a double click on what
+                    // opened it (a menu's Add to album…): that click chooses no album.
+                    onDoubleClicked: {}
                 }
                 // A cover that wasn't cached is downloaded on its own: draw it when it comes.
                 Connections {

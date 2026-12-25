@@ -467,8 +467,13 @@ void Backend::initialize(bool autoStartICloud) {
                 const QVariantMap target = albumTarget();
                 if (!target.value(QStringLiteral("enabled")).toBool())
                     return AlbumPicker::Target{};
-                if (m_viewerOpen || selectedCount() == 0)
+                if (m_viewerOpen || selectedCount() == 0) {
+                    // Years and Months show cards: the focused photo isn't on screen, so it isn't chosen.
+                    const QString grid = gridGranularity();
+                    if (!m_viewerOpen && (grid == QLatin1String("years") || grid == QLatin1String("months")))
+                        return AlbumPicker::Target{};
                     return AlbumPicker::Target{{target.value(QStringLiteral("assetId")).toString()}, 0};
+                }
                 const QStringList ids = assetIds(selectionWrite().assets);
                 return AlbumPicker::Target{ids, selectedCount() - int(ids.size())};
             },
@@ -501,6 +506,11 @@ void Backend::initialize(bool autoStartICloud) {
     connect(this, &Backend::viewChanged, this, [this] {
         m_openNewAlbum = false;
         m_albumToOpen.clear();
+    });
+    // A photo opened meanwhile, even if closed again: the user moved on.
+    connect(this, &Backend::viewerChanged, this, [this] {
+        if (m_viewerOpen)
+            m_openNewAlbum = false;
     });
     // What the catalog says is waiting, for badges and the status popup before (or without) a sidecar.
     m_ioPool.start([db = &m_db, uploads = QPointer<UploadController>(m_uploads.get())] {

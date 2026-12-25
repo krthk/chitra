@@ -658,7 +658,7 @@ leave the album empty.
 
 `AlbumPicker` (`src/albumpicker.*`, `backend.albumPicker`, #573) adds library photos to an
 album the user picks, or to a new one. `open()` takes the viewer's photo, the selection or the
-focused photo, checks the ids as a proposal does, and keeps them with the albums offered until
+focused photo (not in Years or Months, which don't show it), checks the ids as a proposal does, and keeps them with the albums offered until
 the sheet closes, so a sync or another selection changes neither. `AlbumPickerSheet.qml` is
 loaded while it is open. Only a row in it (`album_add`) or its Create button (`album_create`,
 then `album_add` if there are photos) leads to a write; the menus, `A` and the buttons only open it.
