@@ -30,6 +30,9 @@ QJsonObject silence(const QString &reason) {
 // it says so for all.
 constexpr QLatin1String kNoSession("offline or signed out of iCloud");
 
+// ICloudSource's word for a sidecar that only the app can have.
+constexpr QLatin1String kNotLockable("library_not_lockable");
+
 constexpr QLatin1String kOpenChitra("open Chitra on the computer that has this library");
 
 // Only the user can do something about most of these, in the app.
@@ -47,9 +50,9 @@ QString whyNot(const QString &authState) {
         return QStringLiteral("the library belongs to another Apple Account than the one signed in: %1").arg(kOpenChitra);
     if (authState == QLatin1String("sidecar_missing"))
         return QStringLiteral("chitra-sync could not be started: reinstall Chitra or check CHITRA_SYNC_BIN");
-    if (authState == QLatin1String("library_not_lockable"))
-        return QStringLiteral("files can't be locked where the library is stored, so only Chitra itself can "
-                              "download: %1").arg(kOpenChitra);
+    if (authState == kNotLockable)
+        return QStringLiteral("the library's folder can't be shared between Chitra's programs, because its file system "
+                              "has no file locks or no sockets: only the app can download there");
     if (authState == QLatin1String("offline"))
         return QStringLiteral("iCloud could not be reached, or chitra-sync stopped");
     return QStringLiteral("iCloud can't be used now (%1): %2").arg(authState, kOpenChitra);
@@ -133,11 +136,13 @@ void Fetcher::start() {
     connect(m_source.get(), &chitra::ICloudSource::assetFailed, this,
             [this](const QString &source, const QString &id, CacheTier tier, const QString &reason) {
                 if (reason == kNoSession)
-                    return fail(QStringLiteral("%1: %2").arg(kNoSession, kOpenChitra));
+                    return sessionEnded();
                 ended([&](const Request &r) { return r.tier == tier && r.file.id == id && r.file.source == source; },
                       error(reason));
             });
     connect(m_source.get(), &chitra::ICloudSource::assetLink, this, [this](int request, const QJsonObject &link) {
+        if (link.value(QStringLiteral("error")) == kNoSession)
+            return sessionEnded();
         ended([&](const Request &r) { return !r.tier && r.linkId == request; }, link);
     });
     m_state = State::Resuming;
@@ -148,6 +153,7 @@ void Fetcher::authChanged(const QString &state) {
     if (state == QLatin1String("resuming"))
         return;
     if (state != QLatin1String("authenticated")) {
+        m_notShareable = state == kNotLockable;
         fail(whyNot(state));
     } else if (m_state == State::Resuming) {
         m_state = State::Ready;
@@ -190,6 +196,10 @@ void Fetcher::ended(const std::function<bool(const Request &)> &which, const QJs
         request.answer(answer);
         break;
     }
+}
+
+void Fetcher::sessionEnded() {
+    fail(QStringLiteral("%1: %2").arg(kNoSession, kOpenChitra));
 }
 
 // Everything asked for, now and later in this request, gets the same reason: nothing is tried again.

@@ -753,12 +753,14 @@ private slots:
         QVERIFY(!QJsonDocument(late).toJson().contains("links.example"));
 
         // Signed out while a link is awaited.
-        sendGet({"slow"});
+        sendGet({"slow", "huge"});
         QTRY_COMPARE_WITH_TIMEOUT(linked().last(), QStringLiteral("slow"), 15000);
         QVERIFY(mark("auth", "needs_login"));
         backend.signOut();
         QCOMPARE(reasons(reply().value("structuredContent").toObject()),
-                 QStringList{"slow: not signed in to iCloud: open Chitra on the computer that has this library and sign in"});
+                 (QStringList{"slow: offline or signed out of iCloud: open Chitra on the computer that has this library",
+                              "huge: offline or signed out of iCloud: open Chitra on the computer that has this library"}));
+        QCOMPARE(linked().last(), QStringLiteral("slow")); // the next one isn't asked for
         QVERIFY(QFile::remove(m_dataHome.filePath("auth")));
         mcp->closeWriteChannel();
         QTRY_VERIFY_WITH_TIMEOUT(ended(*mcp), 15000);
@@ -951,8 +953,8 @@ private slots:
         auto process = exportOriginals({"ok"});
         QCOMPARE(finish(*process), 3);
         QCOMPARE(reasons(output(*process)), QStringList{
-            "ok: files can't be locked where the library is stored, so only Chitra itself can download: "
-            "open Chitra on the computer that has this library"});
+            "ok: the library's folder can't be shared between Chitra's programs, because its file system has no "
+            "file locks or no sockets: only the app can download there"});
         QVERIFY(sidecarsGone());
     }
 
@@ -1232,7 +1234,20 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);
         QCOMPARE(process->exitCode(), 0);
         const QByteArray text = process->readAllStandardOutput();
-        QCOMPARE(text.count("Larger images can't be downloaded now: not signed in to iCloud: open Chitra"), 1);
+        QCOMPARE(text.count("Larger images can't be downloaded: not signed in to iCloud: open Chitra"), 1);
+        QCOMPARE(asked(), QStringList());
+
+        // A folder that can't be shared is no outage, and opening the app wouldn't help.
+        QVERIFY(writeFile(home.filePath("auth"), "not_lockable"));
+        process = fetchingCli({"index", "--fetch", "--json"}, sidecar);
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);
+        QCOMPARE(process->exitCode(), 0);
+        result = lastLine(*process);
+        QCOMPARE(result.value("outcome").toString(), QStringLiteral("not_shareable"));
+        QVERIFY(result.value("reason").toString().startsWith("the library's folder can't be shared between Chitra's programs"));
+        process = fetchingCli({"index", "--fetch"}, sidecar);
+        QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);
+        QCOMPARE(process->readAllStandardOutput().count("Larger images can't be downloaded: the library's folder can't be shared"), 1);
         QCOMPARE(asked(), QStringList());
     }
 
@@ -1382,7 +1397,7 @@ private slots:
         QVERIFY(writeFile(home.filePath("auth"), "needs_login"));
         backend.signOut();
         QVERIFY(index({"--fetch", "--fetch-thumbnails"}));
-        QCOMPARE(output.count("can't be downloaded now: not signed in"), 1);
+        QCOMPARE(output.count("can't be downloaded: not signed in"), 1);
         QCOMPARE(asked(), QStringList());
     }
 

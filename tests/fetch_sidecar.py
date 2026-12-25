@@ -57,7 +57,9 @@ class Server:
         self.db = SyncDatabase(args.db)
         self.session = threading.Event()
         self.app_here = False
+        self.links = []  # (client, request) that iCloud is still asked for
         self.kept = {}  # tier: the files downloaded, in order
+        self.kept_lock = threading.Lock()  # without the app both viewer workers download exports
         self.downloads = Downloader(
             db=self.db, cache_dir=args.cache_dir, stop_event=threading.Event(), auth_ready=self.session,
             emit=hub.send, log=self._log, download=self.download, current_session=lambda: None,
@@ -84,16 +86,22 @@ class Server:
             if asset_id == "raw":
                 f.truncate(50 * 1024 * 1024 + 1)
         if (home / "room").exists():
-            kept = self.kept.setdefault(tier, [])
-            kept.append(target)
-            for old in kept[:-int((home / "room").read_text())]:
-                kept.remove(old)
+            room = int((home / "room").read_text())
+            with self.kept_lock:
+                kept = self.kept.setdefault(tier, [])
+                kept.append(target)
+                gone, kept[:] = kept[:-room], kept[-room:]
+            for old in gone:
                 old.unlink(missing_ok=True)
         log("downloaded", tier, asset_id)
         return target.stat().st_size
 
     def link(self, asked, client):
         wait_for_release(asked["asset_id"])
+        try:
+            self.links.remove((client, asked))
+        except ValueError:
+            return  # answered as the session ended
         found = LINKS.get(asked["asset_id"])
         self.hub.send({"event": "asset_link", "source_id": "icloud", **asked,
                        **({"url": "https://links.example/" + asked["asset_id"], **found} if found
@@ -121,6 +129,10 @@ class Server:
         elif cmd == "sign_out":
             self.session.clear()
             self.downloads.fail_guests("offline or signed out of iCloud")
+            while self.links:
+                asking, asked = self.links.pop()
+                self.hub.send({"event": "asset_link", "source_id": "icloud", **asked,
+                               "error": "offline or signed out of iCloud"}, (asking,))
             self.hub.send({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""}, None)
         elif cmd == "fetch_assets":
             priority = {"high": PRIO_VIEWER_OR_EXPORT, "normal": PRIO_BACKGROUND,
@@ -131,6 +143,7 @@ class Server:
             self.downloads.cancel_fetches(tier=tier, asset_ids=ids, client=client)
         elif cmd == "asset_link":
             asked = {"asset_id": msg["asset_id"], "request_id": msg["request_id"]}
+            self.links.append((client, asked))
             threading.Thread(target=self.link, args=(asked, client), daemon=True).start()
 
     def client_left(self, client):

@@ -264,8 +264,8 @@ private:
 
     void showFetched(const QJsonObject &e) {
         const QString outcome = e.value(QStringLiteral("outcome")).toString();
-        if (outcome == QLatin1String("offline"))
-            line(QStringLiteral("Larger images can't be downloaded now: %1").arg(e.value(QStringLiteral("reason")).toString()));
+        if (const QString reason = e.value(QStringLiteral("reason")).toString(); !reason.isEmpty())
+            line(QStringLiteral("Larger images can't be downloaded: %1").arg(reason));
         else if (outcome == QLatin1String("timed_out"))
             line(QStringLiteral("Stopped waiting: no download has finished for %1 minutes").arg(kFetchTimeoutSec / 60));
         if (e.value(QStringLiteral("requested")).toInteger() > 0)
@@ -414,7 +414,7 @@ int fetchLarger(const Fetch &what, Fetcher &fetcher, QJsonObject *done, int limi
                           {QStringLiteral("faces_found"), facesFound},
                           {QStringLiteral("remaining"), remaining()},
                    {QStringLiteral("failures"), failures}};
-        if (outcome == QLatin1StringView("offline"))
+        if (outcome == QLatin1StringView("offline") || outcome == QLatin1StringView("not_shareable"))
             event.insert(QStringLiteral("reason"), fetcher.problem());
         emitEvent(event);
         return 0; // the index itself is built, whatever became of the downloads
@@ -466,7 +466,7 @@ int fetchLarger(const Fetch &what, Fetcher &fetcher, QJsonObject *done, int limi
         const Downloads end = downloadFiles(fetcher, batch, what.tier, kFetchTimeoutSec,
                                             [&](const CachedFile &file, const QString &reason) {
             if (!fetcher.problem().isEmpty()) { // it is that of every photo
-                outcome = QLatin1StringView("offline");
+                outcome = QLatin1StringView(fetcher.isNotShareable() ? "not_shareable" : "offline");
                 return false;
             }
             ++requested;

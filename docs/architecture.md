@@ -555,6 +555,13 @@ needs the libraries opens them, and the only thing recorded in the catalog for a
 files it cached. An answer that needs the user ends the whole
 request with one reason that names the fix; nothing is tried again.
 
+**Not on every file system.** The sidecar can only be shared where the data directory has file
+locks and sockets. Elsewhere the app serves itself, alone, and a command can't download, also while
+the app is open: it says that the folder can't be shared, and the index ends its downloads as
+`not_shareable`. This is accepted: the alternative is a second path, through the app, for a rare setup.
+Where there are locks but no sockets, the open app holds the lock, so a command waits for it and
+times out instead.
+
 **One sidecar per library (#617).** One server process serves the app and every command, over
 the socket `chitra-sync.sock` beside the catalog. Each `serve` is a relay between its own stdio
 and that socket (`relay.py`), and the first one starts the server, in a session of its own so that
@@ -925,7 +932,8 @@ stderr without the flag. Exit codes: 10 `model_missing`, 11 `index_missing`, 12
 `[{"id", "reason"}]`). Between those come the `start` and `progress` of the builds that look at each batch (`images`, `text`, `faces`). `requested` counts downloads that ended, `read` and `faces_read` the photos read and
 looked at since, and `remaining` is what `larger` would still list. With both flags `medium` comes first, and
 `thumb` follows only if its `outcome` is `done`. `outcome` is `done`, `offline` (nothing can be
-downloaded now, signed out included; `reason` says why) or `timed_out` (no download ended for 5 minutes); the exit code is 0 for all of them, as the index
+downloaded now, signed out included), `not_shareable` ([the library's folder can't be shared](#downloads-for-the-commands-500-619), so
+only the app can download), both with a `reason`, or `timed_out` (no download ended for 5 minutes); the exit code is 0 for all of them, as the index
 is built. A worker that fails or is stopped ends the output with its `error` and exit code.
 
 `tests/test_index.py` and `tests/test_index_faces.py` cover all of this with stand-in models. `tests/test_index_model.py`
@@ -1081,7 +1089,7 @@ reached again, and once when the first thumbnail arrives on a computer without a
   Search and People finding no usable index asks for one more look per start.
 - **Steps**: photos on this computer, then at most 5,000 thumbnails for faces, then at most 500 larger images for text,
   each followed by another look and `status`: photos that arrived meanwhile are looked at, too. A download step that
-  ended normally but gave the index nothing (iCloud has no such image, or the cache dropped it) isn't repeated for an
+  ended normally but gave the index nothing (iCloud has no such image, the cache dropped it, or only the app can download) isn't repeated for an
   hour or until the next start: a time compared the next time it looks. Nothing is remembered as done that wasn't: a
   dropped connection only ends the pass, and the next one goes on.
 - **`waitingFor`** says why it rests although photos may wait (none here yet, iCloud offline, the setting, no room in the

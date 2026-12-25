@@ -966,6 +966,54 @@ class SharedFetchTests(AccountTestCase):
             downloads.download_one(aid, tier, gen)
         self.assertEqual(made_way, [True, False])
 
+    def test_the_app_hears_of_a_file_whose_guest_gave_up_as_it_was_recorded(self) -> None:
+        downloads, record = self.srv._downloader, self.srv.db.record_cache_entry
+        self.fetch("guest", "high")
+
+        def record_then_cancel(*args: Any, **kwargs: Any) -> None:
+            record(*args, **kwargs)
+            self.cancel("guest")
+
+        with downloads._cond:
+            aid, tier, gen = downloads._pop_fetch_locked(viewer_only=True)
+        with (patch.object(self.srv.db, "record_cache_entry", record_then_cancel),
+              patch.object(downloads, "_download", return_value=1)):
+            downloads.download_one(aid, tier, gen)
+        self.assertEqual([(e["asset_id"], e["tier"]) for e in self.events("asset_ready")], [("p", "original")])
+
+    def test_the_worker_kept_for_the_viewer_is_free_once_the_app_leaves(self) -> None:
+        """It looks again when it is woken, and nothing wakes it after that."""
+        downloads = self.srv._downloader
+        for asset_id in ("p", "q"):
+            self.srv.handle_command({"cmd": "fetch_assets", "tier": "original", "asset_ids": [asset_id],
+                                     "priority": "export"}, "guest")
+        waiting = threading.Event()
+        taken: list[Any] = []
+
+        def worker() -> None:
+            with downloads._cond:
+                taken.append(downloads._pop_fetch_locked(viewer_only=True))
+                waiting.set()  # under the lock: nobody can notify before the wait
+                downloads._cond.wait()
+                taken.append(downloads._pop_fetch_locked(viewer_only=True))
+
+        with downloads._cond:
+            self.assertEqual(downloads._pop_fetch_locked(viewer_only=True)[0], "p")
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        self.assertTrue(waiting.wait(GUARD_SEC))
+        drop_client = downloads.drop_client
+
+        def drop_and_let_it_look(client: Any) -> None:
+            drop_client(client)
+            thread.join(GUARD_SEC)
+
+        with patch.object(downloads, "drop_client", drop_and_let_it_look):
+            self.srv.client_left(None)
+        self.assertFalse(thread.is_alive())
+        self.assertIsNone(taken[0])
+        self.assertEqual(taken[1] and taken[1][0], "q")
+
     def fetch_display(self, client: str | None, **fields: Any) -> None:
         self.srv.handle_command({"cmd": "fetch_assets", "tier": "display", "asset_ids": ["p"], "priority": "high",
                                  **fields}, client)

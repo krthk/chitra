@@ -830,12 +830,13 @@ class SyncServer:
     def client_left(self, client: Hashable) -> None:
         """``client`` is gone while others stay: end what only it wanted. The app takes its
         sync, video and uploads with it, as when the sidecar ended with it."""
+        if client is None:
+            with self._session_lock:
+                self._app_here = False  # before drop_client wakes the worker that was kept for the viewer
         self._downloader.drop_client(client)
         with self._link_lock:
             self._link_requests = collections.deque(r for r in self._link_requests if r[0] is not client)
         if client is None:
-            with self._session_lock:
-                self._app_here = False
             # The writes it asked for finish, so the writes switch stays as it left it; a guest
             # can send none. The next upload and any sync wait for the app's next hello.
             self._sync_paused = True

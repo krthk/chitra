@@ -718,7 +718,7 @@ class CliIndexTest(unittest.TestCase):
         self.assertIn("1 could be read better from a larger image: `chitra index --fetch`", self.run_cli("index").stdout)
         run = self.run_cli("index", "--fetch")
         self.assertEqual((run.returncode, run.stderr), (0, ""))
-        self.assertIn("Larger images can't be downloaded now: CHITRA_OFFLINE is set", run.stdout)
+        self.assertIn("Larger images can't be downloaded: CHITRA_OFFLINE is set", run.stdout)
         self.assertIn("1 with text still have only a thumbnail or preview", run.stdout)
 
     def test_fetch_options_are_checked(self):

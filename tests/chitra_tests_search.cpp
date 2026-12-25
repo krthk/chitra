@@ -2702,6 +2702,8 @@ private slots:
                                  << "Chitra looked at the photos on this computer, but iCloud is offline or signed out." << true;
         QTest::newRow("timed out") << fetched("timed_out", 5) << 0
                                    << "Chitra looked at the photos on this computer, but couldn’t download more." << true;
+        QTest::newRow("not shareable") << fetched("not_shareable", 5) << 0
+                                       << "Chitra looked at the photos on this computer, but couldn’t download more." << true;
         QTest::newRow("locked") << error("locked") << 14 << "Chitra is looking at your photos in a terminal already." << true;
         QTest::newRow("no download") << error("download_failed") << 13
                                      << "Couldn’t download what search needs. Check your connection and try again." << true;
@@ -3025,6 +3027,20 @@ private slots:
         QVERIFY(lib.sync());
         QCOMPARE(lib.asked().filter("fetch").size(), 2);
         QCOMPARE(lib.backend->autoIndex()->waitingFor(), QString());
+    }
+
+    // Where the library's folder can't be shared the connection is fine, and its return changes nothing.
+    void autoIndexDoesntBlameTheConnectionForAFolderThatCantBeShared() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        lib.worker->status(lib.status(70, 0));
+        lib.worker->build({lib.fetched(0, "not_shareable")});
+        QVERIFY(lib.startConnected());
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.asked().filter("fetch").isEmpty() && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.backend->autoIndex()->waitingFor(), QString("downloads"));
+        QVERIFY(lib.sync());
+        QCOMPARE(lib.asked().filter("fetch").size(), 1);
     }
 
     // #560: a search only uses the pictures of people that a build has looked at, so new ones lead to one. They

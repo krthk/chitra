@@ -437,9 +437,9 @@ void AutoIndex::ended(const QString &message, bool failed) {
     }
     if (m_lastStep == QLatin1String("local"))
         m_localDone = m_look.fingerprint;
-    else if (failed) // the connection, not the photos: it did what it could without them
+    else if (failed && !job->isNotShareable()) // the connection, not the photos: it did what it could without them
         m_noDownloads = true;
-    else if (job->photosRead() == 0) // iCloud has none, each failed, or the cache dropped them unread
+    else if (job->photosRead() == 0) // iCloud has none, each failed, the cache dropped them unread, or only the app can download
         (m_lastStep == QLatin1String("faces") ? m_facesAgain : m_textAgain).setRemainingTime(m_host.downloadsAgainMs);
     begin();
 }

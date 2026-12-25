@@ -461,7 +461,7 @@ class Downloader:
             # Whoever asks from here on has it recorded again, but one may have come just before.
             if makes_way and not self._makes_way(key):
                 self._db.record_cache_entry(cache_key, tier, rel_path, size)
-            if clients and None not in clients:
+            if clients is not None and None not in clients:  # also when whoever asked has just given up
                 clients += (None,)  # the app shows it, and keeps the cache under its limit
             answer("asset_ready", clients, cache_key=cache_key, rel_path=rel_path)
 

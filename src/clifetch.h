@@ -52,6 +52,8 @@ public:
 
     // Why nothing can be fetched now, for any photo; empty while something may be.
     QString problem() const { return m_reason; }
+    // That reason is where the library is stored, which neither a connection nor a sign-in changes.
+    bool isNotShareable() const { return m_notShareable; }
 
     // The file is part of the answer: the cache limit doesn't remove it during this request.
     void keep(const QString &path);
@@ -71,6 +73,7 @@ private:
     void sendWaiting();
     void authChanged(const QString &state);
     void ended(const std::function<bool(const Request &)> &which, const QJsonObject &answer);
+    void sessionEnded();
     void fail(const QString &reason);
     void keepCacheLimit();
 
@@ -81,6 +84,7 @@ private:
     std::unique_ptr<chitra::ICloudSource> m_source;
     State m_state = State::None;
     QString m_reason; // once it Failed
+    bool m_notShareable = false;
     QList<Request> m_waiting, m_sent;
     QTimer m_cacheLimit;
     QSet<QString> m_kept; // paths under the cache root
