@@ -420,6 +420,18 @@ for line in sys.stdin:
             "done": done,
             "failed": [] if ok else [{{"asset_id": i, "code": "refused"}} for i in message["asset_ids"]],
         }})
+    elif cmd == "album_add":
+        ok = can_write and auth_state == "authenticated" and db is not None
+        album_id, added = message["album_id"], message["asset_ids"] if ok else []
+        if ok:
+            with sqlite3.connect(db) as conn:
+                conn.executemany("INSERT OR IGNORE INTO album_assets (source_id, album_id, asset_id, position) "
+                                 "VALUES ('icloud', ?, ?, 0)", [(album_id, asset_id) for asset_id in added])
+                conn.execute("UPDATE albums SET item_count=(SELECT COUNT(*) FROM album_assets a WHERE "
+                             "a.source_id=albums.source_id AND a.album_id=albums.album_id) WHERE album_id=?", (album_id,))
+            emit({{"event": "albums_updated"}})
+        emit({{"event": "album_added", "id": message["id"], "album_id": album_id, "ok": ok, "added": added,
+              "failed": [] if ok else [{{"asset_id": i, "code": "refused"}} for i in message["asset_ids"]]}})
     elif cmd == "deletions_apply" and db is not None:
         with sqlite3.connect(db) as conn:
             count = conn.execute("UPDATE assets SET is_deleted=1 WHERE asset_id IN "
