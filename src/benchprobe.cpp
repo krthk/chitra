@@ -634,7 +634,7 @@ private:
                 m_arrivalStartNs = 0;
                 m_wantGrid.storeRelease(0);
                 QTimer::singleShot(300, this, &Probe::nextArrival);
-            } else if (m_stage == Stage::Zoom && m_zoomStepStartNs > 0 && f.swapNs > m_zoomStepStartNs) {
+            } else if (m_stage == Stage::Zoom && m_zoomStepStartNs > 0 && f.startNs > m_zoomStepStartNs) {
                 const double toFrame = ms(f.swapNs - m_zoomStepStartNs);
                 const qint64 qobjs = g_guiObjects.load(std::memory_order_relaxed) - m_zoomBefore.qobjects;
                 const qint64 sql = g_sqlStatements.load(std::memory_order_relaxed) - m_zoomBefore.sql;
@@ -1038,10 +1038,23 @@ private:
             finish();
             return;
         }
+        m_savedZoomState = true;
+        m_savedGranularity = m_backend->gridGranularity();
+        m_savedDaysZoom = m_backend->daysTileZoom();
+        m_savedAllZoom = m_backend->allTileZoom();
         m_stage = Stage::Zoom;
         m_window->resize(1120, 740);
         m_zoomIndex = 0;
         QTimer::singleShot(300, this, &Probe::prepareZoomStep);
+    }
+
+    void restoreZoomSettings() {
+        if (!m_savedZoomState)
+            return;
+        m_savedZoomState = false;
+        m_backend->setDaysTileZoom(m_savedDaysZoom);
+        m_backend->setAllTileZoom(m_savedAllZoom);
+        m_backend->setGridGranularity(m_savedGranularity);
     }
 
     static const QVector<ZoomPlan> &zoomPlans() {
@@ -1075,6 +1088,7 @@ private:
             return;
         const auto &plans = zoomPlans();
         if (m_zoomIndex >= plans.size()) {
+            restoreZoomSettings();
             if (!m_zoomOnly)
                 m_displayCache = displayCacheAdmission();
             finish();
@@ -1421,6 +1435,7 @@ private:
     void finish(int code = 0) {
         if (m_stage == Stage::Done)
             return;
+        restoreZoomSettings();
         m_stage = Stage::Done;
         const QByteArray json = QJsonDocument(report()).toJson(QJsonDocument::Indented);
         if (m_outPath.isEmpty()) {
@@ -1524,6 +1539,10 @@ private:
     QVector<double> m_arrivalSql;
     int m_arrivalTimeouts = 0;
 
+    bool m_savedZoomState = false;
+    QString m_savedGranularity;
+    double m_savedDaysZoom = 1.0;
+    double m_savedAllZoom = 1.0;
     int m_zoomIndex = 0;
     int m_zoomFromCols = 0;
     int m_zoomToCols = 0;

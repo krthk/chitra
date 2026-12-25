@@ -37,8 +37,10 @@ Image {
                            && !delayedLoad && !(hasRetainWhileLoading && showingCurrentKey)
         if (loadCoordinator) {
             if (needsGrace) {
-                graceArmed = true
-                loadCoordinator.armThumbGrace(root)
+                if (!graceArmed) {
+                    graceArmed = true
+                    loadCoordinator.armThumbGrace(root)
+                }
             } else if (graceArmed) {
                 graceArmed = false
                 loadCoordinator.cancelThumbGrace(root)
@@ -83,6 +85,11 @@ Image {
         holdingPrevious = holdOnKeyChange && contentKey !== "" && (renderedKey !== "" || holdingPrevious)
         delayedLoad = false
         renderedKey = ""
+        // New photo identity gets a fresh 180 ms grace deadline if it needs one.
+        if (graceArmed && loadCoordinator) {
+            graceArmed = false
+            loadCoordinator.cancelThumbGrace(root)
+        }
         syncGraceAndOpacity(false)
     }
 

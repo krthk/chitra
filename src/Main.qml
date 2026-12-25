@@ -2797,25 +2797,30 @@ ApplicationWindow {
                                 if (anchor.atTop) {
                                     if (!gridList.atYBeginning)
                                         gridList.positionViewAtBeginning()
-                                    return
+                                } else {
+                                    const assetRow = backend.rowModel.rowForAssetIndex(anchor.asset)
+                                    const row = anchor.header && assetRow > 0 ? assetRow - 1 : assetRow
+                                    if (row < 0 || row >= gridList.count)
+                                        return
+                                    gridList.forceLayout()
+                                    const item = gridList.itemAtIndex(row)
+                                    if (!item) {
+                                        restoreFocalAnchor(anchor)
+                                        return
+                                    }
+                                    if (anchor.screenY >= 0) {
+                                        const wantCenterY = anchor.rowFrac >= 0
+                                            ? anchor.pointerY + (0.5 - anchor.rowFrac) * item.height
+                                            : anchor.screenY
+                                        const curScreenY = (item.y - gridList.contentY) + item.height * 0.5
+                                        if (Math.abs(curScreenY - wantCenterY) > 0.5)
+                                            gridWheelHandler.setPosition(gridList.contentY + (curScreenY - wantCenterY))
+                                    }
                                 }
-                                const assetRow = backend.rowModel.rowForAssetIndex(anchor.asset)
-                                const row = anchor.header && assetRow > 0 ? assetRow - 1 : assetRow
-                                if (row < 0 || row >= gridList.count)
-                                    return
-                                gridList.forceLayout()
-                                const item = gridList.itemAtIndex(row)
-                                if (!item) {
-                                    restoreFocalAnchor(anchor)
-                                    return
-                                }
-                                if (anchor.screenY >= 0) {
-                                    const wantCenterY = anchor.rowFrac >= 0
-                                        ? anchor.pointerY + (0.5 - anchor.rowFrac) * item.height
-                                        : anchor.screenY
-                                    const curScreenY = (item.y - gridList.contentY) + item.height * 0.5
-                                    if (Math.abs(curScreenY - wantCenterY) > 0.5)
-                                        gridWheelHandler.setPosition(gridList.contentY + (curScreenY - wantCenterY))
+                                if (anchor.focused >= 0) {
+                                    const fRow = backend.rowModel.rowForAssetIndex(anchor.focused)
+                                    if (fRow >= 0 && fRow < gridList.count)
+                                        gridList.positionViewAtIndex(fRow, ListView.Contain)
                                 }
                             }
 
@@ -3539,17 +3544,13 @@ ApplicationWindow {
                                 if (!hasDeferredOffscreenRows || deferTileUpdates)
                                     return
                                 hasDeferredOffscreenRows = false
-                                const wasReassigning = reassigningTiles
-                                reassigningTiles = true
-                                try {
-                                    const items = gridList.contentItem.children
-                                    for (let i = 0; i < items.length; ++i) {
-                                        const child = items[i]
-                                        if (child && child.visible && typeof child.syncTiles === "function")
-                                            child.syncTiles()
-                                    }
-                                } finally {
-                                    reassigningTiles = wasReassigning
+                                // Flush deferred off-screen rows without retained-texture hold so newly
+                                // scrolled-in tiles never show a previous photo while a slow thumb loads.
+                                const items = gridList.contentItem.children
+                                for (let i = 0; i < items.length; ++i) {
+                                    const child = items[i]
+                                    if (child && child.visible && typeof child.syncTiles === "function")
+                                        child.syncTiles()
                                 }
                             }
                             // Tiles kept alive (visible rows plus the ListView cacheBuffer) and their
@@ -3628,12 +3629,15 @@ ApplicationWindow {
                                 enabled: !gridArea.isCompressedView && !backend.viewerOpen
                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 Accessible.ignored: true
+                                property string pressedKey: ""
                                 onPressed: function(mouse) {
                                     const tile = gridArea.tileAtViewportPos(Qt.point(mouse.x, mouse.y))
                                     if (!tile || tile.flatIdx < 0) {
+                                        pressedKey = ""
                                         mouse.accepted = false
                                         return
                                     }
+                                    pressedKey = tile.compositeKey
                                     gridArea.forceActiveFocus(Qt.MouseFocusReason)
                                     if (mouse.button === Qt.RightButton) {
                                         const pos = mapToItem(null, mouse.x, mouse.y)
@@ -3641,11 +3645,12 @@ ApplicationWindow {
                                         mouse.accepted = true
                                     }
                                 }
+                                onCanceled: pressedKey = ""
                                 onClicked: function(mouse) {
                                     if (mouse.button !== Qt.LeftButton)
                                         return
                                     const tile = gridArea.tileAtViewportPos(Qt.point(mouse.x, mouse.y))
-                                    if (!tile || tile.flatIdx < 0)
+                                    if (!tile || tile.flatIdx < 0 || tile.compositeKey !== pressedKey)
                                         return
                                     gridArea.clickToggledKey = ""
                                     if (mouse.modifiers & Qt.ShiftModifier) {
@@ -3665,7 +3670,7 @@ ApplicationWindow {
                                     if (mouse.button !== Qt.LeftButton)
                                         return
                                     const tile = gridArea.tileAtViewportPos(Qt.point(mouse.x, mouse.y))
-                                    if (!tile || tile.flatIdx < 0)
+                                    if (!tile || tile.flatIdx < 0 || tile.compositeKey !== pressedKey)
                                         return
                                     if (gridArea.clickToggledKey === tile.compositeKey)
                                         backend.toggleSelected(tile.flatIdx)
@@ -3829,6 +3834,8 @@ ApplicationWindow {
                                     }
                                     onIsHeaderChanged: syncTiles()
                                     onRowTilesChanged: syncTiles()
+                                    // Resync when the grid returns from Months/Years/Map or a pooled row is shown.
+                                    onVisibleChanged: if (visible) syncTiles()
                                     ListView.onReused: syncTiles()
 
                                     // Date header row
