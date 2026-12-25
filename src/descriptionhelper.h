@@ -32,7 +32,7 @@ public:
     static QStringList arguments();
 
     explicit DescriptionHelper(QObject *parent = nullptr, std::chrono::milliseconds deadline = kDeadline);
-    ~DescriptionHelper() override { discard(); }
+    ~DescriptionHelper() override;
 
     // Replaces the description before, if that one still waits. `command` starts the helper, if none runs.
     // May answer at once: recent descriptions are remembered.
