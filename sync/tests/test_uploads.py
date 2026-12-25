@@ -656,6 +656,22 @@ class UploadQueueTests(unittest.TestCase):
         self.assertEqual(self.members("TRIP"), [("icloud", "A_a")])
         self.assertEqual(self.server.db.pending_uploads(), [])
 
+    def test_a_session_refused_at_the_album_sends_no_further_file(self):
+        self.album("TRIP")
+        first, second = self.file("a.jpg"), self.file("b.jpg")
+        self.close_app()
+        self.icloud.modify_failures = [PhotosAuthError("401")]
+        self.server.db.enqueue_uploads([{"path": first}, {"path": second}], album_id="TRIP")
+        self.server._uploader.kick()
+        self.drain()
+        self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
+        self.assertEqual([(Path(row["path"]).name, row["state"], row["error_code"])
+                          for row in self.server.db.pending_uploads()],
+                         [("a.jpg", "failed", "album_failed"), ("b.jpg", "queued", "")])
+        self.assertIn("A_a", self.catalog_ids())
+        self.assertNotIn("A_b", self.catalog_ids())
+        self.assertFalse(self.server.works_alone())
+
     def test_a_pasted_image_uploaded_after_the_app_closed_is_removed(self):
         pasted = self.root / "pasted"
         (pasted / "sub").mkdir(parents=True)

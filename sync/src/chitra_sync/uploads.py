@@ -223,7 +223,7 @@ class Uploader:
                 seeded = self._seed_cache(catalog_row, path, sent)
             # Through the server, so a favorite or delete confirmed meanwhile isn't undone.
             self._s._upsert_asset_batch([catalog_row])
-        album_code = self._add_to_album(row, lib, asset_id if asset is not None else "", api)
+        album_code = self._add_to_album(row, lib, asset_id if asset is not None else "", api, session)
         if album_code and not self._s._app_here:
             # Nobody would hear of it. Kept as failed: a retry finds the photo in iCloud, and adds it.
             self._catalog_changed(inserted=int(asset is not None))
@@ -253,7 +253,7 @@ class Uploader:
         except OSError as exc:
             self._s._log(f"Upload: could not remove the pasted image: {exc.strerror}")
 
-    def _add_to_album(self, row: dict[str, Any], lib: Any, asset_id: str, api: Any) -> str:
+    def _add_to_album(self, row: dict[str, Any], lib: Any, asset_id: str, api: Any, session: Session) -> str:
         """Put the photo (new, or the one iCloud already had) in the upload's album.
 
         Returns "" or album_failed: the photo is in iCloud either way, so the upload is done.
@@ -272,6 +272,7 @@ class Uploader:
                                                            "album again shortly"))
         except Exception as exc:
             self._s._log(f"Upload: could not add to the album: {exc}")
+            self._s._report_refused(session, exc)  # if that is why: no further file is sent under it
             return "album_failed"
         self._s.db.add_album_member(album_id, asset_id)
         if self._s.db.refresh_album_summaries("icloud", [album_id])[0] > 0:
