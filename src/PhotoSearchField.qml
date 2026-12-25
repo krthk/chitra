@@ -171,6 +171,8 @@ FocusScope {
             onRoomChanged: Qt.callLater(keepInSight)
             onFocusedChanged: if (focused >= 0) keepInSight()
             function keepInSight() {
+                if (width <= 0) // laid out now, it would drop its chips; it is called again with the width
+                    return
                 forceLayout() // the names may have changed since the last one
                 if (focused >= 0)
                     positionViewAtIndex(focused, ListView.Contain)

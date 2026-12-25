@@ -1755,6 +1755,7 @@ ApplicationWindow {
                                 readonly property bool typingInNarrow: typing && !gridPage.wideToolbar
                                 // With both side panels open in a small window: what is searched for needs the room.
                                 readonly property bool searchInTiny: !win.selecting && (typing || win.inSearch) && gridPage.width < 480
+                                readonly property bool searchInTiniest: searchInTiny && gridPage.width < 360
                                 anchors.fill: parent
                                 anchors.leftMargin: 16 + win.sidebarButtonInset
                                 anchors.rightMargin: 16
@@ -1802,7 +1803,7 @@ ApplicationWindow {
                                     id: photoCountLabel
                                     objectName: "photoCountLabel"
                                     visible: !win.selecting && !barRow.typingInNarrow && !win.inPeople && !win.searchReading
-                                             && !(win.inSearch && gridPage.width < 360) && (!win.inSearch || (backend.search.problem === "" && !backend.search.outdated))
+                                             && !barRow.searchInTiniest && (!win.inSearch || (backend.search.problem === "" && !backend.search.outdated))
                                     text: {
                                         const _lang = translator.language
                                         // More photos scored as matches than are shown: say that these are the best.
@@ -2111,7 +2112,7 @@ ApplicationWindow {
 
                                 IconButton {
                                     objectName: "importButton"
-                                    visible: backend.canUpload && !win.selecting
+                                    visible: backend.canUpload && !win.selecting && !barRow.searchInTiniest // Ctrl+Shift+I still works
                                     glyph: win.glyphPlus
                                     tip: qsTr("Add photos and videos to iCloud (Ctrl+Shift+I)")
                                     Accessible.name: qsTr("Import…")

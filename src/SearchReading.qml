@@ -47,7 +47,13 @@ FocusScope { // the window asks it whether the keyboard is here
     // Where it doesn't fit the lead goes first, then the beginning: what is being typed stays in sight.
     readonly property bool showsLead: lead.implicitWidth + 8 + row.implicitWidth <= width
     readonly property bool cut: row.implicitWidth > width
-    property real pulled: 0 // how far a focused piece from the beginning was brought into sight
+    property Item focusedPiece: null
+    readonly property real pulled: { // how far a focused piece from the beginning is brought into sight
+        if (!cut || !focusedPiece)
+            return 0
+        const start = row.LayoutMirroring.enabled ? row.width - focusedPiece.x - focusedPiece.width : focusedPiece.x
+        return Math.max(0, row.width - start - view.width)
+    }
 
     readonly property string spoken: {
         const _lang = root.languageKey
@@ -186,12 +192,10 @@ FocusScope { // the window asks it whether the keyboard is here
                     }
                     onClicked: root.turn(modelData.part, activeFocus)
                     onActiveFocusChanged: {
-                        if (!activeFocus) {
-                            root.pulled = 0
-                            return
-                        }
-                        const start = row.width - (row.LayoutMirroring.enabled ? row.width - x - width : x)
-                        root.pulled = root.cut ? Math.max(0, start - view.width) : 0
+                        if (activeFocus)
+                            root.focusedPiece = piece
+                        else if (root.focusedPiece === piece)
+                            root.focusedPiece = null
                     }
                     Keys.onReturnPressed: clicked()
                     Keys.onEnterPressed: clicked()

@@ -226,7 +226,8 @@ private slots:
         QCOMPARE(ui.backend->gridGranularity(), QString("days"));
         QTRY_COMPARE_WITH_TIMEOUT(chips(), 1, kWorkerMs);
         QVERIFY(text().isEmpty());
-        auto *chip = named(ui.root, "searchChip0");
+        QQuickItem *chip = nullptr;
+        QTRY_VERIFY((chip = named(ui.root, "searchChip0"))); // drawn after it is counted
         QCOMPARE(QAccessible::queryAccessibleInterface(chip)->text(QAccessible::Name), QString("Date: March 2019"));
 
         // Text in photos as well.
@@ -602,16 +603,23 @@ private slots:
         const QRectF line = sceneRect(named(ui.root, "searchReading")), first = sceneRect(readingPieces(ui).first());
         QVERIFY(readingPieces(ui).first()->hasActiveFocus());
         QVERIFY(first.left() >= line.left() - 0.5 && first.right() <= line.right() + 0.5);
+        // Also when the room changes, up to where all of it fits.
+        for (const int wider : {width + 100, 3200}) {
+            ui.window->resize(wider, 600);
+            QTRY_COMPARE(ui.root->width(), qreal(wider));
+            settle(ui.window);
+            QVERIFY(readingPieces(ui).first()->hasActiveFocus());
+            const QRectF line = sceneRect(named(ui.root, "searchReading")), first = sceneRect(readingPieces(ui).first());
+            QVERIFY2(first.left() >= line.left() - 0.5 && first.right() <= line.right() + 0.5, qPrintable(QString::number(wider)));
+        }
+        QVERIFY(!named(ui.root, "searchReadingCut")->isVisible());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
     static void resizeWithInfo(UiHarness &ui, int width, bool info) {
         ui.window->resize(width, 600);
         QTRY_COMPARE(ui.root->width(), qreal(width));
-        if (info) {
-            pressChar(ui.window, 'I');
-            QTRY_VERIFY(ui.backend->info()->isOpen());
-        }
+        ui.backend->info()->setOpen(info); // not by its key: held for long, as on a slow machine, that only peeks
         settle(ui.window);
     }
 
@@ -727,20 +735,32 @@ private slots:
         QTest::addColumn<QString>("language");
         QTest::addColumn<QString>("typed");
         QTest::addColumn<int>("chips");
+        QTest::addColumn<bool>("upload"); // with the import button's place in the bar
         for (const char *language : {"en", "ar", "de"}) {
-            QTest::addRow("%s-description", language) << QString(language) << "sleeping dogs" << 0;
-            QTest::addRow("%s-chip", language) << QString(language) << "garden party" << 1;
-            QTest::addRow("%s-chips", language) << QString(language) << "rose japan" << 2;
-            QTest::addRow("%s-many-chips", language) << QString(language) << "rose japan 2019" << 3;
-            QTest::addRow("%s-chip-and-description", language) << QString(language) << "garden party dogs" << 1;
+            QTest::addRow("%s-description", language) << QString(language) << "sleeping dogs" << 0 << false;
+            QTest::addRow("%s-chip", language) << QString(language) << "garden party" << 1 << false;
+            QTest::addRow("%s-chips", language) << QString(language) << "rose japan" << 2 << false;
+            QTest::addRow("%s-many-chips", language) << QString(language) << "rose japan 2019" << 3 << false;
+            QTest::addRow("%s-chip-and-description", language) << QString(language) << "garden party dogs" << 1 << false;
+            QTest::addRow("%s-upload", language) << QString(language) << "garden party dogs" << 1 << true;
         }
     }
     void searchFieldStaysReadableInANarrowBar() {
         QFETCH(QString, language);
         QFETCH(QString, typed);
         QFETCH(int, chips);
+        QFETCH(bool, upload);
         UiHarness ui;
-        QVERIFY(ui.init(QStringLiteral("search-narrow-%1").arg(QTest::currentDataTag()), language, false, seedNamesCatalog));
+        QString sidecar;
+        if (upload) {
+            sidecar = ui.dir.filePath("upload.py");
+            QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), sidecar));
+            QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+            qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        }
+        QVERIFY(ui.init(QStringLiteral("search-narrow-%1").arg(QTest::currentDataTag()), language, false, seedNamesCatalog, sidecar, upload));
+        if (upload)
+            QTRY_VERIFY_WITH_TIMEOUT(ui.backend->canUpload(), kWorkerMs);
         QTRY_COMPARE(ui.backend->totalCount(), 648);
         SearchWorker worker(ui.dir.filePath("data"));
         worker.find({"2019-03-2", "2020-05-1", "2019-03-0"});
