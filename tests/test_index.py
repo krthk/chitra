@@ -365,6 +365,7 @@ class IndexTest(WorkerTest):
     def test_a_photo_that_comes_as_the_build_reads_the_catalog_is_counted_once(self):
         self.library.sql("PRAGMA journal_mode = WAL")  # as the app's
         self.library.add("old", b"1 0 0 0")
+        self.library.add("shared", None, source="icloud_shared")
         connect, added = sqlite3.connect, []
 
         def connect_and_watch(path, **options):
@@ -385,7 +386,7 @@ class IndexTest(WorkerTest):
         meta = dict(self.index_sql("SELECT key, value FROM meta"))
         with contextlib.closing(connect(self.library.catalog)) as db:
             later, = db.execute("SELECT COUNT(*) FROM assets WHERE rowid > ?", (int(meta["newest"]),)).fetchone()
-        self.assertEqual(int(meta["lacking"]) + later, 1)
+        self.assertEqual((int(meta["lacking"]), later), (0, 1))  # what a search looks through: no Shared Album photo
 
     def test_second_build_says_so_and_changes_nothing(self):
         self.library.add("p", b"1 0 0 0")

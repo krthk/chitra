@@ -278,7 +278,7 @@ int runSync(const QStringList &args) {
             // Another process waits for it. chitra-sync has to know before this one leaves, or it would end the sync.
             { const Fd closed = std::move(lock); }
             if (chitra::startDetached({QCoreApplication::applicationFilePath(), command, QStringLiteral("--go-on")}, kGoOnMs)
-                == chitra::Started::Ended)
+                != chitra::Started::Yes)
                 outcome = {QStringLiteral("failed"), QStringLiteral("it took too long and couldn't go on in the background")};
         } else if (mine) {
             noteAttempt(lock, done ? QString() : outcome.name);
@@ -306,7 +306,8 @@ int runSync(const QStringList &args) {
     } else {
         note(QStringLiteral("not synced: %1").arg(outcome.message.isEmpty() ? explain(outcome.name) : outcome.message));
     }
-    if (outcome.name == QLatin1String("synced"))
+    // With --go-on, "recent" is the sync that was handed over: it ended just before.
+    if (outcome.name == QLatin1String("synced") || (parser.isSet(QStringLiteral("go-on")) && outcome.name == QLatin1String("recent")))
         chitra::indexafterclose::startAfterSync(paths);
     return upToDate || outcome.name == QLatin1String("running") ? 0 : 1;
 }

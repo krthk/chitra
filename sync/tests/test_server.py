@@ -1953,11 +1953,9 @@ class SyncServerTests(unittest.TestCase):
             )
             try:
                 srv._do_auth_resume("alice@example.com")
-                counted: list[list[int]] = []
-                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0), \
-                        patch.object(srv, "_answer_askers", side_effect=lambda _: counted.append(list(srv._sync_changes))):
+                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")
-                self.assertEqual(counted, [[3, 0]])  # what `chitra sync` says: with the Shared Album's photo
+                self.assertEqual(srv._sync_changes, [3, 0])  # what `chitra sync` says: with the Shared Album's photo
 
                 conn = sqlite3.connect(str(db_path))
                 # 1. GPS coordinates saved on assets

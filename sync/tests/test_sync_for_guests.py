@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import queue
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -273,6 +274,11 @@ class WhatASyncReadTests(unittest.TestCase):
     def forget_last_sync(self) -> None:
         self.write(f"DELETE FROM sync_zones WHERE zone_name = '{LAST_SYNC_KEY}'")
 
+    def is_favorite(self, key: int) -> bool:
+        with self.srv.db._write() as cur:
+            return bool(cur.execute("SELECT is_favorite FROM assets WHERE asset_id = ?",
+                                    (self.zone.asset_name(key),)).fetchone()[0])
+
     def begin_crawl(self) -> None:
         """A first sync that ends halfway, and a change in what it read that the rest won't show."""
         def cut_short(kind: str, offset: int) -> None:
@@ -296,9 +302,39 @@ class WhatASyncReadTests(unittest.TestCase):
         answer = self.answers.get(timeout=GUARD_SEC)
         self.assertTrue(answer["ok"] and self.current(), answer)
         self.assertGreater(answer["changed"], 200)  # of both runs
-        with self.srv.db._write() as cur:
-            favorite = cur.execute("SELECT is_favorite FROM assets WHERE asset_id = ?", (self.zone.asset_name(450),)).fetchone()
-        self.assertEqual(favorite[0], 1)
+        self.assertTrue(self.is_favorite(450))
+
+    def test_who_waits_for_a_first_sync_gets_what_changed_during_it_too(self) -> None:
+        def edited(kind: str, offset: int) -> None:
+            if kind == "query" and offset >= 300:
+                self.zone.fault_hook = None
+                self.zone.set_favorite([599], True)  # the newest: read already
+
+        self.zone.fault_hook = edited
+        self.ask()
+        self.assertTrue(self.answers.get(timeout=GUARD_SEC)["ok"])
+        self.assertTrue(self.current())
+        self.assertTrue(self.is_favorite(599))
+
+    def test_a_failure_is_answered_before_the_passes_that_follow(self) -> None:
+        self.zone.add_album("AL1", [1])
+        self.zone.failing_albums = {"AL1"}
+        release = threading.Event()
+        self.addCleanup(release.set)
+        with patch.object(self.srv, "_backfill_people", side_effect=lambda *_: release.wait(GUARD_SEC)) as people:
+            self.ask()
+            self.assertEqual(self.answers.get(timeout=GUARD_SEC / 3)["reason"], "failed")
+            release.set()
+            self.srv._sync_thread.join(GUARD_SEC)
+        people.assert_called_once()
+
+    def test_so_does_a_recently_deleted_that_could_not_be_listed(self) -> None:
+        self.zone.soft_delete([5])
+        self.zone.deleted_index_ignores_rank = True
+        self.ask()
+        answer = self.answers.get(timeout=GUARD_SEC)
+        self.assertEqual((answer["reason"], self.current()), ("failed", False))
+        self.assertIn("Recently Deleted", answer["message"])
 
     def test_an_album_that_could_not_be_read_makes_it_one_that_failed(self) -> None:
         self.zone.add_album("AL1", [1, 2])

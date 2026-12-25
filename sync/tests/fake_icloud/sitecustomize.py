@@ -11,6 +11,7 @@ In $FAKE_ICLOUD, `journal` gets a line for each thing the server does, and these
   refuse   if it exists, iCloud refuses a sync's requests and uploads, as of an expired session
   break_sync  if it exists, a sync's requests fail
   break_command  if it exists, a guest's sync_start fails in the server
+  hold_command  while it exists, only the first sync_start of a guest is looked at
   refuse_downloads  the same, of downloads only
   hold_upload  while it exists, uploads don't end
   signals_elsewhere  if it exists, the kernel gives SIGTERM to another thread than the main one
@@ -97,6 +98,8 @@ if "server" in sys.orig_argv:
         really(self, mode)
 
     def sync_for_guest(self, *args, really=server.SyncServer._sync_for_guest) -> None:
+        while (home / "hold_command").exists() and "guest_sync" in (home / "journal").read_text():
+            time.sleep(0.01)
         if (home / "break_command").exists():
             raise RuntimeError("out of order")
         really(self, *args)

@@ -1934,8 +1934,8 @@ class SyncServer:
         """This sync has read all there was. Whoever waits is answered: the passes after it are not
         waited for.
 
-        ``but_changes``: it finished a crawl that an earlier one began, so what changed since then
-        in the photos that one read is still to come, by their token. That takes another run, which
+        ``but_changes``: it crawled the library, so what changed since the crawl began in the photos
+        it had read by then is still to come, by the token from before. That takes another run, which
         starts at once if somebody waits: then this returns False, and this run is over.
         """
         if not but_changes:
@@ -1949,6 +1949,13 @@ class SyncServer:
             askers = self._take_askers_locked()
         self._answer_askers(askers)
         return True
+
+    def _not_everything_read(self) -> None:
+        """Whoever waits hears it now, not after the passes to come, which can take hours."""
+        with self._state_lock:
+            self._sync_reading = False
+            askers = self._take_askers_locked()
+        self._answer_askers(askers, self._refuse_sync(0) or "failed")
 
     def _start_sync(self, *, mode: str, unless_paused: bool = False) -> None:
         with self._state_lock:
@@ -2611,7 +2618,8 @@ class SyncServer:
                 )
                 self._recently_deleted_stale(zone_name)
                 self.db.owe_people(zone_name)  # a crawl doesn't see what changed since the last token
-                but_changes = but_changes or (mode != "full" and state is not None and not state.initial_crawl_done)
+                # Not a crawl because the token was refused: with one that always is, no run would be the last.
+                but_changes = but_changes or mode == "full" or state is None or not state.initial_crawl_done
                 self._crawl_zone_newest_first(zone_name, lib, mode=mode, existing_state=state)
                 refreshed = self.db.get_zone_state(zone_name)
                 if refreshed and refreshed.initial_crawl_done:
@@ -2668,9 +2676,11 @@ class SyncServer:
                 self._queue_missing_album_covers()
 
             # Albums and shared photos that couldn't be read are what a sync is for, too.
-            if (every_zone_read and not self._sync_failure and not self._sync_stopping()
-                    and not self._everything_read(but_changes=but_changes)):
-                return
+            if not self._sync_stopping():
+                if not every_zone_read or self._sync_failure:
+                    self._not_everything_read()
+                elif not self._everything_read(but_changes=but_changes):
+                    return
 
             # Media types, then details, for zones crawled before they were stored
             # (migrations 008 and 017). Media types first: the sidebar counts them.
@@ -3074,7 +3084,7 @@ class SyncServer:
                         del rows[asset_id]  # live in iCloud: the index has yet to catch up
         except Exception as exc:
             if not self._sync_lost_session(exc):
-                self._log(f"Recently Deleted listing failed for {zone_name}; nothing changed: {exc}")
+                self._album_failed(f"Recently Deleted listing failed for {zone_name}; nothing changed", exc)
             return
         finally:
             # A query moves the library's token; the zone's saved position is the delta's.

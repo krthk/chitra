@@ -268,12 +268,12 @@ one, `sync_accepted` comes first: from then on the sync goes on for this guest, 
 - `ok: true`, with `changed` (photos added or changed) and `deleted`, when the sync has read all that iCloud had
   changed: every photo library, and the albums, also the shared ones. The passes that may follow (media types, details, people)
   aren't waited for. A request that comes while a sync still reads, the app's or another guest's, is answered with that one,
-  whatever `unless_within` says. A crawl that an earlier sync began doesn't show what changed since in the photos that one read,
-  so a second run follows it before the answer.
+  whatever `unless_within` says. A crawl, as of a first sync, doesn't show what changed meanwhile in the photos it had read, so
+  a second, short run follows it before the answer.
 - `ok: false` and a `reason`. At once: `removing` (a library removal is under way), `paused` (by the app that is, or
   was last, connected), `sign_in`, `offline`, or `recent`: a sync has ended less than `unless_within` ago, whoever asked for it.
-  Or when the sync ended without having read everything: one of the first four, or `failed`, with a `message`. Signing out
-  and removing the library answer at once.
+  Or when the sync ended without having read everything: one of the first four, or `failed`, with a `message`: also
+  before those passes. Signing out and removing the library answer at once.
 
 The app gets its events as for a sync of its own, and the guest none of them. When a sync has read everything the
 sidecar stores the time in the catalog, also when nothing was new: `last_sync_epoch_ms` of the row `LastSync` in

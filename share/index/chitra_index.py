@@ -725,7 +725,7 @@ def photos_and_newest(catalog: Path) -> tuple[list[Photo], int]:
     try:
         with closing(sqlite3.connect(f"{catalog.resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as db:
             db.execute("BEGIN")  # both of the same moment, or a photo that comes in between counts twice
-            newest, = db.execute("SELECT COALESCE(MAX(rowid), 0) FROM assets WHERE source_id = ?", (SOURCE,)).fetchone()
+            newest, = db.execute("SELECT COALESCE(MAX(rowid), 0) FROM assets").fetchone()
             return [photo(*row) for row in db.execute(sql, (SOURCE,))], newest
     except sqlite3.Error as error:
         raise IndexFailure("catalog_unavailable", f"Can't read {catalog}: {error}") from error

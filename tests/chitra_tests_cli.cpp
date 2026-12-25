@@ -883,6 +883,7 @@ private slots:
             env.insert("XDG_DATA_HOME", home.filePath("data"));
             env.insert("XDG_CACHE_HOME", home.filePath("cache"));
             env.insert("XDG_CONFIG_HOME", home.filePath("config"));
+            env.insert("CHITRA_OFFLINE", "1"); // or a read starts a sync
             // No display at all: these commands must not need one.
             env.remove("DISPLAY");
             env.remove("WAYLAND_DISPLAY");

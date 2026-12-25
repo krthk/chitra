@@ -232,6 +232,16 @@ class CliSyncTests(WorkCase):
         # The same sync: whoever waited left it only once the other had asked for it.
         self.assertEqual((len(self.journal("server")), self.journal("sync")), (1, ["incremental"]))
 
+    def test_a_helper_that_was_not_heard_of_is_no_hand_over(self) -> None:
+        self.hold_sync.write_text("changes")
+        hold = self.root / "hold_command"
+        hold.touch()
+        try:
+            run = self.run_cli("sync", "--timeout", "2", "--json")
+        finally:
+            hold.unlink()
+        self.assertEqual((run.returncode, json.loads(run.stdout)["outcome"]), (1, "failed"))
+
     def test_one_that_a_read_started_too_late_does_nothing(self) -> None:
         for reason in ("another runs", "one has just failed"):
             with self.subTest(reason), self.lock.open("w") as lock:
@@ -356,8 +366,14 @@ class CliSyncTests(WorkCase):
         self.read("sync")
         self.assertTrue(done.exists())
         self.wait_until(lambda: not self.is_held("index-after-close.lock", fcntl.lockf), "the index run to end")
+        # One that goes on for another, whose sync ended just before it asked.
+        done.unlink()
+        self.cache_thumbnail(self.c, b"0 0 1 0")
+        self.assertEqual(self.read("sync", "--go-on")["outcome"], "recent")
+        self.assertTrue(done.exists())
+        self.wait_until(lambda: not self.is_held("index-after-close.lock", fcntl.lockf), "the index run to end")
         self.synced(ago=RECENT)
-        self.assertEqual({a["id"] for a in self.read("search", "--text", "1 0 0 0")["assets"]}, {self.a, self.b})
+        self.assertEqual({a["id"] for a in self.read("search", "--text", "1 0 0 0")["assets"]}, {self.a, self.b, self.c})
 
 
 if __name__ == "__main__":
