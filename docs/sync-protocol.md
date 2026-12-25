@@ -265,17 +265,18 @@ A guest sends `sync_start` with `unless_within` (seconds) and no `mode`, once it
 decides whether there is a sync now, an incremental one, and answers each request with one `sync_ended`. If there is
 one, `sync_accepted` comes first: from then on the sync goes on for this guest, whoever else leaves.
 
-- `ok: true`, with `changed` (photos added or changed) and `deleted`, when the sync has read all that iCloud had
-  changed: every photo library, and the albums, also the shared ones. The passes that may follow (media types, details, people)
-  aren't waited for. A request that comes while a sync still reads, the app's or another guest's, is answered with that one,
-  whatever `unless_within` says. A crawl, as of a first sync, doesn't show what changed meanwhile in the photos it had read, so
-  a second, short run follows it before the answer.
+- `ok: true`, with `changed` (photos added or changed) and `deleted`, when the sync has read the changes of every photo
+  library to their end and applied the deletions among them, or held them (the mass-delete guard). What follows isn't waited
+  for, and its failures don't fail the sync: the albums, also the shared ones and their photos, which aren't counted, and the
+  passes (media types, details, people). Nor does a Recently Deleted that couldn't be listed. The next sync makes up for these.
+  A request that comes while a sync still reads the photos, the app's or another guest's, is answered with that one, whatever
+  `unless_within` says. What changes during a crawl, as of a first sync, in the photos it had read comes with the next sync.
 - `ok: false` and a `reason`. At once: `removing` (a library removal is under way), `paused` (by the app that is, or
-  was last, connected), `sign_in`, `offline`, or `recent`: a sync has ended less than `unless_within` ago, whoever asked for it.
-  Or when the sync ended without having read everything: one of the first four, or `failed`, with a `message`: also
-  before those passes. Signing out and removing the library answer at once.
+  was last, connected), `sign_in`, `offline`, or `recent`: a sync has read the photos' changes less than `unless_within` ago, whoever asked for it.
+  Or when the sync couldn't read them all: one of the first four, or `failed`, with a `message`: also
+  before the albums. Signing out and removing the library answer at once.
 
-The app gets its events as for a sync of its own, and the guest none of them. When a sync has read everything the
+The app gets its events as for a sync of its own, and the guest none of them. When a sync has read the photos' changes the
 sidecar stores the time in the catalog, also when nothing was new: `last_sync_epoch_ms` of the row `LastSync` in
 `sync_zones`. So the next server knows it, and the commands without a server.
 

@@ -1955,7 +1955,6 @@ class SyncServerTests(unittest.TestCase):
                 srv._do_auth_resume("alice@example.com")
                 with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")
-                self.assertEqual(srv._sync_changes, [3, 0])  # what `chitra sync` says: with the Shared Album's photo
 
                 conn = sqlite3.connect(str(db_path))
                 # 1. GPS coordinates saved on assets

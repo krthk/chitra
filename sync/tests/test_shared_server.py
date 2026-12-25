@@ -123,7 +123,6 @@ class SharedServerCase(AccountTestCase):
                                     clear_apple_id_fn=None)
         self.srv._do_auth_login(ALICE, "pw")
         self.sync()
-        self.sync()  # what changed during the first: only then is the library up to date
         self.srv.shutdown()
         self.a, self.b, self.c, self.d = (self.zones[ALICE].asset_name(n) for n in (3, 4, 5, 6))
         self.hold, self.hang = self.root / "hold", self.root / "hang"
