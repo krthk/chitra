@@ -15,6 +15,10 @@
 #include "catalogquery.h"
 #include "indexreader.h"
 
+namespace chitra {
+class DescriptionHelper;
+}
+
 namespace cli {
 
 class Fetcher;
@@ -31,6 +35,9 @@ int runIndex(const QStringList &args); // returns the worker's exit code when it
 
 // What the image index worker answers, as JSON: its `embed` or `text` command with its arguments. Empty when it can't answer, with the reason in *error.
 QByteArray askIndex(const QStringList &arguments, QString *error);
+// The vector of a description, as `embed` prints it. Starts the worker for each one, unless there is a helper to keep.
+QByteArray describe(const QString &text, QString *error);
+void keepDescriptionHelper(chitra::DescriptionHelper *helper); // of the caller, for as long as it answers commands; null: none
 // Why IndexReader has no answer, and what to do about it.
 QString indexError(const chitra::IndexFailure &failure);
 

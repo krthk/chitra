@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from index_worker import WORKER, FakeModel, Library, chitra_index, vector as index_vector
@@ -192,6 +193,77 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual(([a["id"] for a in page["assets"]], page["total"]), (["video", "paris"], 5))
         page = self.search(*text, "--offset", "9")
         self.assertEqual((page["assets"], page["total"]), ([], 5))
+
+    def test_the_mcp_server_keeps_a_helper_for_descriptions(self):
+        self.build()
+        pids = self.root / "helpers"
+
+        def helpers() -> list[int]:
+            return [int(pid) for pid in pids.read_text().split()] if pids.exists() else []
+
+        def lives(pid: int) -> bool:
+            try:  # a zombie doesn't: when its parent was killed, whoever adopts it may never ask how it ended
+                return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] not in "ZX"
+            except (FileNotFoundError, ProcessLookupError):
+                return False
+
+        def assert_gone(pid: int) -> None:
+            until = time.monotonic() + 60
+            while lives(pid) and time.monotonic() < until:
+                time.sleep(0.01)
+            self.assertFalse(lives(pid))
+
+        @contextlib.contextmanager
+        def server(**env: str):
+            process = subprocess.Popen([BINARY, "mcp"], env=self.env | {"SERVE_PIDS": str(pids)} | env, text=True,
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+            def ask(method: str, **params) -> dict:
+                process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}) + "\n")
+                process.stdin.flush()
+                return json.loads(process.stdout.readline())["result"]
+
+            def search(**arguments) -> list[str] | str:
+                result = ask("tools/call", name="search", arguments=arguments)
+                text = result["content"][0]["text"]
+                return text if result.get("isError") else [a["id"] for a in json.loads(text)["assets"]]
+
+            with process:
+                try:
+                    ask("initialize", protocolVersion="2025-11-25", capabilities={}, clientInfo={"name": "test", "version": "1"})
+                    yield process, search
+                finally:
+                    process.kill()
+
+        with server() as (process, search):
+            self.assertEqual(search(like="weak", limit=1), ["paris"])
+            self.assertEqual(helpers(), [])
+            for limit in (1, 2):
+                self.assertEqual(search(text="1 0 0 0", limit=limit), VISIBLE[:limit])
+            self.assertEqual(search(text="-1 0 0 0", limit=1), ["opposite"])
+            [helper] = helpers()
+            self.assertTrue(lives(helper))
+            process.stdin.close()
+            assert_gone(helper)
+        with server() as (process, search):
+            self.assertEqual(search(text="1 0 0 0", limit=1), VISIBLE[:1])
+            helper = helpers()[-1]
+            self.assertTrue(lives(helper))
+            process.kill()
+            assert_gone(helper)
+        with server(SERVE_IDLE="0.2") as (_, search):
+            for text, found in ("1 0 0 0", "best"), ("-1 0 0 0", "opposite"):  # the second with another one
+                self.assertEqual(search(text=text, limit=1), [found])
+                assert_gone(helpers()[-1])
+        self.assertEqual(len(set(helpers())), 4)
+        # What is missing is said as `chitra search` says it.
+        (self.library.data / "models/fake").unlink()
+        with server() as (_, search):
+            self.assertIn("run `chitra index` first", search(text="1 0 0 0"))
+        with server(CHITRA_INDEX_WORKER=self.fake_worker("", 2)) as (_, search):
+            self.assertIn("`chitra index` installs it", search(text="1 0 0 0"))
+        with server(CHITRA_INDEX_WORKER="", PATH=str(self.root / "bin")) as (_, search):
+            self.assertIn("needs uv", search(text="1 0 0 0"))
 
     def test_the_mcp_search_tool_ranks_by_content(self):
         self.library.add_person("bo", "Bo", b"1 1 1 1\nface 0 1 0 0")

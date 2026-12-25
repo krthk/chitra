@@ -140,7 +140,7 @@ public:
     // Those of `photos` most like `vector` (from storedVector() or describedVector()), best first, at most `most`.
     bool rank(const QByteArray &vector, PhotoKeys &photos, std::optional<double> least, qsizetype most, Ranked *ranked);
 
-    // The vector of a description, from what the worker's `embed` printed.
+    // The vector of a description, from what the worker's `embed` printed. Needs no index: open() may not have been called.
     bool describedVector(const QByteArray &json, QByteArray *vector);
 
 private:

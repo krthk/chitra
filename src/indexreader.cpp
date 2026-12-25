@@ -581,7 +581,8 @@ bool IndexReader::describedVector(const QByteArray &json, QByteArray *vector) {
     if (answer.value(QStringLiteral("model")).toString() != wanted.name || answer.value(QStringLiteral("revision")).toString() != wanted.revision)
         return fail("index_mismatch", QStringLiteral("The image index is from another version; build it again"));
     *vector = QByteArray::fromBase64(answer.value(QStringLiteral("vector")).toString().toLatin1());
-    return isVector(vector->size());
+    return vector->size() == wanted.dim * qsizetype(sizeof(qfloat16))
+        || fail("internal", QStringLiteral("the image index worker gave a vector of the wrong size for the description"));
 }
 
 bool IndexReader::rank(const QByteArray &vector, PhotoKeys &photos, std::optional<double> least, qsizetype most, Ranked *ranked) {

@@ -472,7 +472,7 @@ int runCatalogCommand(const QStringList &args) {
             chitra::IndexReader index(paths.dataDir);
             if (!index.open(byText) || (byPerson && !catalog.canFind(wanted.people, index, &error)))
                 return runtimeError(index.failure().code.isEmpty() ? error : indexError(index.failure()));
-            vector = askIndex({QStringLiteral("embed"), QStringLiteral("--text=") + text}, &error);
+            vector = describe(text, &error);
             if (!error.isEmpty())
                 return runtimeError(error);
         }

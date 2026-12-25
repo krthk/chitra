@@ -205,10 +205,32 @@ public:
     }
     // Every question so far, as its arguments joined with spaces, without the paths. Each comes from a
     // process of its own, and one told to stop may say so after the next was asked: stopped() counts those.
+    // Descriptions ("describe dogs") are all asked of one helper, one at a time: the next waits for answered().
     QStringList asked() const {
         return entries(false);
     }
     int stopped() const { return int(entries(true).count("stopped")); }
+    int answered() const { return int(entries(true).count("answered")); }
+    // The process of every helper started so far.
+    QList<qint64> helpers() const {
+        QList<qint64> pids;
+        for (const QByteArray &line : readAll(m_dir.filePath("helper-pids")).split('\n')) {
+            if (!line.isEmpty())
+                pids << line.toLongLong();
+        }
+        return pids;
+    }
+    void helperIdlesFor(double seconds) { write(m_dir.filePath("idle"), QByteArray::number(seconds)); }
+    static qint64 parentOf(qint64 pid) {
+        const QByteArray stat = readAll(QStringLiteral("/proc/%1/stat").arg(pid));
+        return stat.mid(stat.lastIndexOf(')') + 2).split(' ').value(1).toLongLong();
+    }
+    // Not a zombie either: when its parent was killed, whoever adopts it may never ask how it ended.
+    static bool lives(qint64 pid) {
+        const QByteArray stat = readAll(QStringLiteral("/proc/%1/stat").arg(pid));
+        const QByteArray state = stat.mid(stat.lastIndexOf(')') + 2, 1);
+        return !state.isEmpty() && state != "Z" && state != "X";
+    }
 
 private:
     static constexpr const char *kText = "exit happy new dogs invoice";

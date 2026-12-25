@@ -87,6 +87,27 @@ with tempfile.TemporaryDirectory() as folder:
     print(json.dumps([image.shape, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before]))
 """
 
+PLAIN_TEXTS = """
+import json, sys
+from base64 import b64encode
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import numpy, onnxruntime, sentencepiece
+import chitra_index
+model, models = chitra_index.Siglip2(), Path(sys.argv[2])
+if not model.downloaded(models):
+    model.download(models, lambda event: None)
+tokenizer = sentencepiece.SentencePieceProcessor(model_file=str(model.path(models, model.tokenizer)))
+options = onnxruntime.SessionOptions()
+options.graph_optimization_level = onnxruntime.GraphOptimizationLevel.ORT_DISABLE_ALL
+session = onnxruntime.InferenceSession(model.path(models, model.text), options, providers=["CPUExecutionProvider"])
+for text in json.load(sys.stdin):
+    tokens = [*tokenizer.encode(text.lower())[:63], 1]
+    ids = numpy.array([tokens + [0] * (64 - len(tokens))], dtype=numpy.int64)
+    [vector] = chitra_index.pack(session.run(["pooler_output"], {"input_ids": ids})[0])
+    print(b64encode(vector).decode())
+"""
+
 COUNT_FACES = """
 import json, sys
 from pathlib import Path
@@ -222,6 +243,33 @@ class ModelTest(unittest.TestCase):
                     with self.subTest(person=person):
                         print(f"{done['provider']}  {person}: {[(photo, round(score, 2)) for photo, score in own.items()]}")
                         self.assertEqual(own.keys(), photos[person])
+
+    def test_the_helper_gives_the_vectors_of_the_model_as_it_is(self):
+        """What keeps its memory low (SiglipTexts) changes no bit of them, and does keep it low (#561)."""
+        texts = [*TEXT, "", "\u00e9t\u00e9 \u00e0 la plage", "\u6d77\u8fba\u306e\u72ac", "a long walk " * 40]
+        models = Path(MODELS).resolve()
+        plain = subprocess.run(["uv", "run", "--isolated", "--no-project", "--with", "numpy==2.5.5", "--with", "onnxruntime==1.32.0",
+                                "--with", "sentencepiece==0.2.3", "python", "-c", PLAIN_TEXTS, WORKER.parent, models],
+                               input=json.dumps(texts), stdout=subprocess.PIPE, text=True, check=True).stdout.split()
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "models").symlink_to(models)
+            uv = {variable: subprocess.run(["uv", *where, "dir"], stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
+                  for variable, where in {"UV_CACHE_DIR": ["cache"], "UV_PYTHON_INSTALL_DIR": ["python"]}.items()}
+            with subprocess.Popen(["uv", "run", "--script", WORKER, "embed", "--serve", "--json", "--data-dir", folder],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                  env=os.environ | uv | {"HOME": folder, "XDG_CACHE_HOME": f"{folder}/cache"}) as helper:
+                for text, expected in zip(texts, plain, strict=True):
+                    helper.stdin.write(json.dumps({"text": text}) + "\n")
+                    helper.stdin.flush()
+                    with self.subTest(text=text):
+                        self.assertEqual(json.loads(helper.stdout.readline())["vector"], expected)
+                [worker] = [pid for task in Path(f"/proc/{helper.pid}/task").iterdir() for pid in (task / "children").read_text().split()]
+                held = int(re.search(r"VmRSS:\s+(\d+)", Path(f"/proc/{worker}/status").read_text())[1]) // 1024
+                print(f"the helper holds {held} MB")
+                self.assertLess(held, 450)
+                helper.stdin.close()
+            # Where onnxruntime keeps what it would report to Microsoft, which it does by default.
+            self.assertEqual([path.name for path in Path(folder).rglob("*") if "onnxruntime" in str(path)], [])
 
     def test_a_large_face_is_not_found_again_in_pieces(self):
         portraits = [p for p in sorted((ROOT / "fixtures/portraits").glob("*.jpg")) if not p.name.startswith("crop-")]

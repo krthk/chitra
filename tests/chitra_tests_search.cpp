@@ -1,10 +1,23 @@
 // Core tests: search. Run with `chitra_tests SearchTests [testFunction...]`.
 #include "chitra_test_support.h"
 #include "autoindex.h"
+#include "descriptionhelper.h"
 #include "indexjob.h"
 #include "peoplecontroller.h"
 #include "searchcontroller.h"
 #include "syncbridge.h"
+
+// What starts the helper for the index in this folder.
+static chitra::indexworker::Command helperCommand(const QTemporaryDir &dir) {
+    return chitra::IndexQuestion::prepare(chitra::DescriptionHelper::arguments(), {dir.path(), dir.path()}).command;
+}
+
+// Puts a process between the app and the worker, as uv is. Unlike uv it passes no signal on.
+static bool startThroughAShell(const QTemporaryDir &dir) {
+    const QString shell = dir.filePath("between");
+    qputenv("CHITRA_INDEX_WORKER", '"' + shell.toUtf8() + "\" " + qgetenv("CHITRA_INDEX_WORKER"));
+    return write(shell, "#!/bin/sh\n\"$@\"\nexit $?\n") && QFile::setPermissions(shell, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+}
 
 class SearchTests : public ChitraTestBase {
     Q_OBJECT
@@ -407,7 +420,7 @@ private slots:
         search->run("  dogs  playing ");
         QVERIFY(search->isRunning());
         QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
-        QVERIFY2(worker.asked().first().startsWith("embed --json --text=dogs playing --data-dir"), qPrintable(worker.asked().first()));
+        QCOMPARE(worker.asked().first(), QString("describe dogs playing"));
         QCOMPARE(viewChanged.count(), 0);
         QCOMPARE(model->snapshot(), library);
         QCOMPARE(backend.gridGranularity(), QString("days"));
@@ -508,7 +521,7 @@ private slots:
 
         // With a description too, those are ordered by it and none is hidden (#552), person or not.
         QVERIFY(run("\"exit\" dogs"));
-        QVERIFY2(worker.asked().last().startsWith("embed --json --text=dogs --data-dir"), qPrintable(worker.asked().last()));
+        QCOMPARE(worker.asked().last(), QString("describe dogs"));
         QCOMPARE(shown(), found);
         QVERIFY(!search->isCapped());
         worker.faces("p1", {found[4], found[1], found[3], found[0], rows[200].id});
@@ -517,7 +530,7 @@ private slots:
         QCOMPARE(shown(), ofAnna);
         // A person can be in thousands: the floor stays.
         QVERIFY(run("Anna dogs"));
-        QVERIFY2(worker.asked().last().startsWith("embed --json --text=dogs --data-dir"), qPrintable(worker.asked().last()));
+        QCOMPARE(worker.asked().last(), QString("describe dogs"));
         QCOMPARE(shown(), ofAnna.mid(0, 2));
 
         worker.find(found, {0.0899, 0.05, 0.04, 0.02, 0.01});
@@ -1001,38 +1014,50 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(model->loadedCount(), 12, kWorkerMs);
         chitra::SearchController *search = backend.search();
 
-        // A newer search stops the older one.
+        // A newer search replaces the older one, and those between that were never asked.
+        QSignalSpy found(search, &chitra::SearchController::found);
         worker.find({rows[1].id});
         worker.hold(true);
         search->run("first");
         QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
-        search->run("second");
-        QTRY_COMPARE_WITH_TIMEOUT(worker.stopped(), 1, kWorkerMs);
-        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 2, kWorkerMs);
-        // Escape stops it too, and what was there stays.
+        for (const char *text : {"between", "second"}) {
+            search->run(text);
+            QTRY_COMPARE_WITH_TIMEOUT(search->text(), QString(text), kWorkerMs); // it has got to the helper
+        }
+        worker.hold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
+        QCOMPARE(worker.asked(), QStringList({"describe first", "describe second"}));
+        QCOMPARE(found.count(), 1);
+        // Escape ends it too, and what was there stays.
+        backend.leaveSearch();
+        worker.hold(true);
+        search->run("escaped");
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 3, kWorkerMs);
         backend.leaveSearch();
         QVERIFY(!search->isRunning());
-        QTRY_COMPARE_WITH_TIMEOUT(worker.stopped(), 2, kWorkerMs);
         QCOMPARE(backend.activeView(), QString("all"));
         // As do going somewhere else, staying and opening a photo.
         const QVector<std::function<void()>> elsewhere{[&] { backend.setView("favorites"); }, [&] { backend.setView("favorites"); },
                                                        [&] { backend.setView("all"); }, [&] { backend.openViewer(0); }};
         for (const auto &go : elsewhere) {
             const qsizetype before = worker.asked().size();
-            const int stopped = worker.stopped();
-            search->run("third");
+            worker.hold(false);
+            QTRY_COMPARE_WITH_TIMEOUT(worker.answered(), before, kWorkerMs); // to nobody
+            worker.hold(true);
+            search->run(QStringLiteral("third %1").arg(before));
             QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), before + 1, kWorkerMs);
             go();
             QVERIFY(!search->isRunning());
             QVERIFY(search->text().isEmpty());
-            QTRY_COMPARE_WITH_TIMEOUT(worker.stopped(), stopped + 1, kWorkerMs);
         }
         worker.hold(false);
+        QCOMPARE(found.count(), 1);
+        QCOMPARE(worker.helpers().size(), 1);
         // Its photos being read already: the last moment to change one's mind.
         backend.closeViewer();
         connect(search, &chitra::SearchController::found, &backend, [&] { backend.setView("all"); });
         search->run("fourth");
-        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().last().section(' ', 2, 2), QString("--text=fourth"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().last(), QString("describe fourth"), kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(!search->isRunning(), kWorkerMs);
         QTest::qWait(50);
         QCOMPARE(backend.activeView(), QString("all"));
@@ -1104,7 +1129,7 @@ private slots:
                 worker.hold(!reading);
                 if (reading) // Backend was connected first: its read has begun
                     connect(search, &chitra::SearchController::found, &backend, step.go, Qt::SingleShotConnection);
-                search->run("dogs");
+                search->run(QStringLiteral("dogs %1").arg(asked)); // a description it was given before isn't asked again
                 QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), asked + 1, kWorkerMs);
                 if (reading)
                     QTRY_COMPARE_WITH_TIMEOUT(found.count(), 1, kWorkerMs);
@@ -1115,6 +1140,7 @@ private slots:
                     search->cancel();
                 }
                 worker.hold(false);
+                QTRY_COMPARE_WITH_TIMEOUT(worker.answered(), worker.asked().size(), kWorkerMs);
                 QTest::qWait(30);
                 QTRY_VERIFY2_WITH_TIMEOUT(!backend.viewLoading(), where, kWorkerMs);
                 if (backend.activeView() == "search" && !survived.contains(where))
@@ -1242,9 +1268,8 @@ private slots:
         QCOMPARE(search->text(), QString("second"));
         next.clear();
         worker.find({rows[4].id, rows[5].id});
-        // It read its answer before that: ask again.
         search->run("third");
-        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 3, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(search->text(), QString("third"), kWorkerMs);
         worker.hold(false);
         QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
         QCOMPARE(views.count(), 1);
@@ -1276,7 +1301,7 @@ private slots:
         QCOMPARE(backend.search()->chips().size(), 1);
         QCOMPARE(backend.search()->text(), QString("Rex"));
         QCOMPARE(backend.totalCount(), 1);
-        QVERIFY(worker.asked().last().startsWith("embed --json --text=Rex "));
+        QCOMPARE(worker.asked().last(), QString("describe Rex"));
     }
 
     // Every way the library changes reaches the search, and an answer for another one is asked for again.
@@ -1324,21 +1349,21 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 0, kWorkerMs);
         backend.setLibrary("personal");
         QTRY_VERIFY_WITH_TIMEOUT(!backend.viewLoading(), kWorkerMs);
-        const qsizetype asked = worker.asked().size();
+        QSignalSpy found(search, &chitra::SearchController::found);
         backend.goBack();
         QCOMPARE(backend.activeView(), QString("search"));
         QVERIFY(search->isOutdated()); // nothing is said about them until the others are here
         QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 3, kWorkerMs);
         QVERIFY(!search->isOutdated());
-        QCOMPARE(worker.asked().size(), asked + 1);
+        QCOMPARE(found.count(), 1);
         backend.goBack();
         backend.goForward(); // the same library: as it was
         QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 3, kWorkerMs);
-        QCOMPARE(worker.asked().size(), asked + 1);
+        QCOMPARE(found.count(), 1);
 
         worker.hold(true);
         search->run("cats");
-        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), asked + 2, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked(), QStringList({"describe dogs", "describe cats"}), kWorkerMs);
         backend.signOut(true); // back to both, and nothing of the old library arrives later
         QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QString("needs_login"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 5, kWorkerMs);
@@ -1476,6 +1501,228 @@ private slots:
     }
 
     // Not every photo there is, as if no description had been given.
+    // #561: the helper that turns descriptions into vectors is started by the first one, and kept.
+    void descriptionsShareOneHelper() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 6, 2);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Anna');"));
+        SearchWorker worker(opts.dataDir);
+        worker.find({rows[1].id, rows[2].id});
+        worker.faces("p1", {rows[2].id});
+        QList<qint64> helpers;
+        {
+            chitra::Backend backend(opts, nullptr);
+            QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 12, kWorkerMs);
+            chitra::SearchController *search = backend.search();
+            const auto run = [&](const char *text) {
+                backend.leaveSearch();
+                search->run(text);
+                return QTest::qWaitFor([&] { return !search->isRunning(); }, kWorkerMs) && search->problem().isEmpty()
+                    ? backend.totalCount() : -1;
+            };
+            // Nor for anything but a description.
+            QCOMPARE(run("\"exit\""), 2);
+            QCOMPARE(run("Anna"), 1);
+            QCOMPARE(run("2025"), 6);
+            QCOMPARE(worker.helpers(), QList<qint64>());
+
+            QCOMPARE(run("dogs"), 2);
+            QCOMPARE(run("cats"), 2);
+            QCOMPARE(run("Anna cats"), 1); // remembered
+            QCOMPARE(run("dogs"), 2);
+            QCOMPARE(worker.asked(), QStringList({"describe dogs", "describe cats"}));
+            helpers = worker.helpers();
+            QCOMPARE(helpers.size(), 1);
+            QVERIFY(SearchWorker::lives(helpers.first()));
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(helpers.first()), kWorkerMs); // it went with the app
+    }
+
+    // An agent may send any amount of text: that isn't kept.
+    void descriptionHelperRemembersNoLongText() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        chitra::DescriptionHelper helper;
+        QSignalSpy answered(&helper, &chitra::DescriptionHelper::answered);
+        int asked = 0;
+        for (const auto &[length, times] : {std::pair(1000, 1), std::pair(1001, 2)}) {
+            for (int i = 0; i < 2; ++i) {
+                const qsizetype before = answered.count();
+                helper.ask(QString(length, QLatin1Char('x')), helperCommand(dir));
+                QTRY_COMPARE_WITH_TIMEOUT(answered.count(), before + 1, kWorkerMs);
+            }
+            QCOMPARE(worker.asked().size(), asked += times);
+        }
+    }
+
+    void descriptionHelperEndsWhenIdle() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.helperIdlesFor(0.2);
+        chitra::DescriptionHelper helper;
+        QSignalSpy answered(&helper, &chitra::DescriptionHelper::answered), failed(&helper, &chitra::DescriptionHelper::failed);
+        for (int i = 1; i <= 2; ++i) { // the next one starts another
+            helper.ask(QString::number(i), helperCommand(dir));
+            QTRY_COMPARE_WITH_TIMEOUT(answered.count(), i, kWorkerMs);
+            QCOMPARE(worker.helpers().size(), i);
+            QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(worker.helpers().last()), kWorkerMs);
+        }
+        QCOMPARE(failed.count(), 0);
+        // Asked just as it ends, before that is known here: no event is handled in between.
+        helper.ask("3", helperCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 3, kWorkerMs);
+        const qint64 last = worker.helpers().last();
+        QElapsedTimer waited;
+        for (waited.start(); SearchWorker::lives(last) && !waited.hasExpired(kWorkerMs);)
+            QThread::msleep(5);
+        QVERIFY(!SearchWorker::lives(last));
+        helper.ask("4", helperCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 4, kWorkerMs);
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(worker.asked().size(), 4);
+    }
+
+    // It costs the search at hand, at most, and never the next.
+    void descriptionHelperThatBreaksIsReplaced_data() {
+        QTest::addColumn<QJsonObject>("how");
+        QTest::newRow("dies") << QJsonObject{{"die", true}};
+        QTest::newRow("prints something else") << QJsonObject{{"garbled", true}};
+        QTest::newRow("no vector") << QJsonObject{{"vector", QJsonValue::Null}};
+        QTest::newRow("empty vector") << QJsonObject{{"vector", ""}};
+        QTest::newRow("short vector") << QJsonObject{{"vector", "ADwAAA=="}};
+        QTest::newRow("reports a failure") << QJsonObject{{"code", "internal"}, {"exit", 70}};
+    }
+    void descriptionHelperThatBreaksIsReplaced() {
+        QFETCH(QJsonObject, how);
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        chitra::DescriptionHelper helper;
+        QSignalSpy answered(&helper, &chitra::DescriptionHelper::answered), failed(&helper, &chitra::DescriptionHelper::failed);
+        // One that never worked isn't tried twice.
+        worker.answer(how);
+        helper.ask("first", helperCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, kWorkerMs);
+        QCOMPARE(worker.helpers().size(), 1);
+        // One that did is replaced, once. What was wrong isn't remembered.
+        worker.answer({});
+        helper.ask("first", helperCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 1, kWorkerMs);
+        QCOMPARE(worker.helpers().size(), 2);
+        worker.answer(how);
+        worker.hold(true);
+        helper.ask("third", helperCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 3, kWorkerMs);
+        worker.hold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 2, kWorkerMs);
+        QCOMPARE(worker.helpers().size(), 3);
+        // Killed from outside, it is a slower search.
+        worker.answer({});
+        helper.ask("fourth", helperCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 2, kWorkerMs);
+        QCOMPARE(::kill(pid_t(worker.helpers().last()), SIGKILL), 0);
+        helper.ask("fifth", helperCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 3, kWorkerMs);
+        QCOMPARE(worker.helpers().size(), 5);
+        QCOMPARE(failed.count(), 2);
+    }
+
+    // One that hangs is killed, with what is between it and the app: the search that waits for it fails,
+    // and one that replaced that is answered by another helper.
+    void descriptionHelperThatHangsIsKilled() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        QVERIFY(startThroughAShell(dir));
+        worker.answer({{"hang", "stuck"}});
+        constexpr std::chrono::seconds deadline(10); // enough to start in
+        chitra::DescriptionHelper waiting(nullptr, deadline), replaced(nullptr, deadline);
+        QSignalSpy failed(&waiting, &chitra::DescriptionHelper::failed), noAnswer(&waiting, &chitra::DescriptionHelper::answered);
+        QSignalSpy answered(&replaced, &chitra::DescriptionHelper::answered), alsoFailed(&replaced, &chitra::DescriptionHelper::failed);
+        waiting.ask("stuck", helperCommand(dir));
+        replaced.ask("stuck", helperCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 2, kWorkerMs);
+        const QList<qint64> stuck = worker.helpers();
+        QCOMPARE(stuck.size(), 2);
+        replaced.ask("next", helperCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 1, kWorkerMs);
+        for (const qint64 pid : stuck)
+            QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(pid), kWorkerMs);
+        QCOMPARE(noAnswer.count() + alsoFailed.count(), 0);
+        QCOMPARE(worker.helpers().size(), 3);
+        QVERIFY(SearchWorker::lives(worker.helpers().last()));
+    }
+
+    // Killed is only what is between, and the helper hangs: it is told nothing, and doesn't look at its input.
+    void descriptionHelperThatHangsEndsWithWhatStartedIt() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        QVERIFY(startThroughAShell(dir));
+        worker.answer({{"hang", "stuck"}});
+        chitra::DescriptionHelper helper;
+        QSignalSpy failed(&helper, &chitra::DescriptionHelper::failed);
+        helper.ask("stuck", helperCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
+        const qint64 pid = worker.helpers().first(), shell = SearchWorker::parentOf(pid);
+        QVERIFY(shell > 1 && shell != QCoreApplication::applicationPid());
+        QCOMPARE(::kill(pid_t(shell), SIGKILL), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(pid), kWorkerMs);
+    }
+
+    void descriptionHelperEndsWithAKilledApp_data() {
+        QTest::addColumn<bool>("shell");
+        QTest::addColumn<bool>("hangs");
+        QTest::newRow("child") << false << false;
+        QTest::newRow("grandchild, as through uv") << true << false; // and what is between ends without a word to it
+        QTest::newRow("child that hangs") << false << true;
+        QTest::newRow("grandchild that hangs") << true << true;
+    }
+    void descriptionHelperEndsWithAKilledApp() {
+        QFETCH(bool, shell);
+        QFETCH(bool, hangs);
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), syncRows("s", QDate(2025, 1, 3), 2, 2)));
+        SearchWorker worker(opts.dataDir);
+        worker.answer({{"ids", QJsonArray{"s-0000-000"}}, {"hang", hangs ? "dogs" : ""}});
+        QVERIFY(!shell || startThroughAShell(dir));
+        QProcess app;
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("CHITRA_TEST_APP_FOLDER", dir.path());
+        app.setProcessEnvironment(environment);
+        app.setProcessChannelMode(QProcess::MergedChannels);
+        app.start(QCoreApplication::applicationFilePath(), {"SearchTests", "appToBeKilled"});
+        QByteArray said;
+        if (hangs)
+            QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, 2 * kWorkerMs);
+        else
+            QTRY_VERIFY2_WITH_TIMEOUT((said += app.readAll()).contains("search: 1\n"), said, 2 * kWorkerMs);
+        QCOMPARE(worker.helpers().size(), 1);
+        QVERIFY(SearchWorker::lives(worker.helpers().first()));
+        app.kill(); // SIGKILL
+        QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(worker.helpers().first()), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(app.state(), QProcess::NotRunning, kWorkerMs);
+    }
+    // The app of the test above, in a process of its own.
+    void appToBeKilled() {
+        const QString folder = qEnvironmentVariable("CHITRA_TEST_APP_FOLDER");
+        if (folder.isEmpty())
+            return; // nothing to test by itself
+        const chitra::Backend::Options opts = backendOptions(folder);
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 4, kWorkerMs);
+        backend.search()->run("dogs");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), 4 * kWorkerMs);
+        std::printf("search: %d\n", backend.totalCount());
+        std::fflush(stdout);
+        QTest::qWait(4 * kWorkerMs);
+    }
+
     void backendSearchWithoutAVectorFails() {
         QTemporaryDir dir;
         const auto opts = backendOptions(dir);
@@ -3237,8 +3484,10 @@ private slots:
         QVERIFY(backend.indexJob()->start());
         QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 2, kWorkerMs);
         worker.hold(true);
+        QSignalSpy started(backend.search(), &chitra::SearchController::superseded);
         backend.search()->run("dogs");
-        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 3, kWorkerMs); // it will answer: nothing
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 3, kWorkerMs);
+        started.clear();
         worker.find({rows[1].id});
         worker.holdBuild(false);
         QTRY_VERIFY_WITH_TIMEOUT(!backend.isIndexRunning(), kWorkerMs);
@@ -3246,7 +3495,8 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 1, kWorkerMs);
         QCOMPARE(backend.rowModel()->compositeKeyAt(0), "icloud|" + rows[1].id);
-        QCOMPARE(worker.asked().size(), 4);
+        QCOMPARE(started.count(), 1); // again, once
+        QCOMPARE(worker.asked().size(), 3); // the description is the same
     }
 
     // #467: a run that ends while one of the people is looked at: Esc comes back to the new numbers.
@@ -3297,38 +3547,39 @@ private slots:
         chitra::Backend backend(opts, nullptr);
         QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 6, kWorkerMs);
         chitra::SearchController *search = backend.search();
-        const auto asked = [&](const char *text) {
-            const QString argument = QStringLiteral("--text=") + QLatin1String(text);
-            return int(worker.asked().filter(argument).size());
-        };
+        QStringList ended; // what was searched for, each time
+        const auto note = [&](const chitra::SearchResultPtr &result) { ended << result->query.text; };
+        connect(search, &chitra::SearchController::found, this, note);
+        const auto has = [&](const char *text) { return worker.asked().contains(QStringLiteral("describe ") + QLatin1String(text)); };
         const auto again = [&] { connect(search, &chitra::SearchController::found, search, [&] { search->runAgain(); }, Qt::SingleShotConnection); };
 
         // Found, and its photos being read: once more after that.
         again();
         search->run("first");
-        QTRY_COMPARE_WITH_TIMEOUT(asked("first"), 2, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(ended, QStringList({"first", "first"}), kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(!search->isRunning(), kWorkerMs);
         QCOMPARE(backend.activeView(), QString("search"));
 
         // Ended by the user: neither that one nor what was there before.
         worker.hold(true);
         search->run("second");
-        QTRY_COMPARE_WITH_TIMEOUT(asked("second"), 1, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(has("second"), kWorkerMs);
         search->runAgain();
         search->cancel();
         QCoreApplication::sendPostedEvents(search);
         QVERIFY(!search->isRunning());
         search->run("second");
-        QTRY_COMPARE_WITH_TIMEOUT(asked("second"), 2, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(search->text(), QString("second"), kWorkerMs);
         search->runAgain();
         backend.setView("all");
         QCoreApplication::sendPostedEvents(search);
         QVERIFY(!search->isRunning());
-        QCOMPARE(asked("first"), 2);
+        QCOMPARE(ended.size(), 2);
 
         // Shown, and before it runs again a newer one is started, or that is ended.
         worker.hold(false);
         chitra::SearchController alone({opts.dataDir, opts.cacheDir, false});
+        connect(&alone, &chitra::SearchController::found, this, note);
         for (const bool ends : {false, true}) {
             chitra::SearchResultPtr result;
             connect(&alone, &chitra::SearchController::found, this, [&](const chitra::SearchResultPtr &found) { result = found; }, Qt::SingleShotConnection);
@@ -3343,10 +3594,10 @@ private slots:
             QCoreApplication::sendPostedEvents(&alone);
             QCOMPARE(alone.isRunning(), !ends);
             if (!ends)
-                QTRY_COMPARE_WITH_TIMEOUT(asked("newer"), 1, kWorkerMs);
+                QTRY_COMPARE_WITH_TIMEOUT(alone.text(), QString("newer"), kWorkerMs);
             alone.cancel();
             worker.hold(false);
-            QCOMPARE(asked("third"), ends ? 2 : 1);
+            QCOMPARE(ended.count("third"), ends ? 2 : 1);
         }
     }
 

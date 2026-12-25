@@ -393,7 +393,7 @@ private:
     QStringList m_closed;
 };
 
-inline chitra::Backend::Options backendOptions(const QTemporaryDir &dir) {
+inline chitra::Backend::Options backendOptions(const QDir &dir) {
     chitra::Backend::Options opts;
     opts.dataDir = dir.filePath("data");
     opts.cacheDir = dir.filePath("cache");
@@ -403,6 +403,7 @@ inline chitra::Backend::Options backendOptions(const QTemporaryDir &dir) {
     opts.autoStartICloud = false;
     return opts;
 }
+inline chitra::Backend::Options backendOptions(const QTemporaryDir &dir) { return backendOptions(QDir(dir.path())); }
 
 // Replaces the config.toml the next Backend made from opts reads, as a user would.
 inline bool writeConfig(const chitra::Backend::Options &opts, const QByteArray &toml) {

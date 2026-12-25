@@ -1,5 +1,5 @@
-// One question to the image index worker, asked by the window without waiting for it: the vector of a
-// description (SearchController), and what is indexed (IndexJob).
+// One question to the image index worker, asked by the window without waiting for it: what is
+// indexed (IndexJob). Also why it has no answer, for every question to it (DescriptionHelper has the others).
 
 #pragma once
 

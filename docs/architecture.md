@@ -753,11 +753,12 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 `share/index/chitra_index.py` (installed as `share/chitra/index/chitra_index.py`) makes the index by which
 photos are found by description, by likeness, by the text in them or by who is in them (#446). It is a separate program with its own dependencies:
 the app and `chitra-sync` never load or start it by themselves, and it does nothing in the
-background. One command is one process, run as `uv run --script chitra_index.py …`; uv
+background. One command is one process (one of them, [`embed --serve`](#the-description-helper-561), is kept for a while), run as `uv run --script chitra_index.py …`; uv
 installs the dependencies named in the script on first use and starts them offline after.
 Only `build` may download. Everything that asks (`chitra index status`, `chitra search`, an
 agent's included, and the app) runs it with uv's `--offline`, so it also answers without a
-network: with the runtime not in uv's cache it fails instead. The worker is the only one that writes
+network: with the runtime not in uv's cache it fails instead. The script switches off onnxruntime's telemetry, which would
+otherwise contact Microsoft. The worker is the only one that writes
 `index.db` and the only place its tables are defined; the app also [reads it](#reading-the-index-559-560).
 
 - **Model:** SigLIP 2 base, patch 16, 224 px (Apache 2.0), as fp16 ONNX from
@@ -866,6 +867,7 @@ network: with the runtime not in uv's cache it fails instead. The worker is the 
 | `build [--limit N] [--batch B] [--cpu] [--photo ID]...` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`, and for text and faces `again`: how many of `total` were looked at before and now have a better image), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `failed` counts unreadable images, which stay `pending`. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped`, `waiting`, `needs_larger`, `no_image` and `thumbnail_only` in the whole index, as in `status` but only of photos chosen for their text (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting`, `needs_larger` and `no_image` in the whole index as in `status`, `provider`, `seconds`. `--limit` applies to each stage. `--photo` (repeatable) only reads the text and finds the faces in these photos, where a file large enough or a better one is cached now, and indexes nothing new |
 | `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `index_bytes`, `model`, `revision`, `model_downloaded`, `missing_bytes` (still to download: `model`, and `face_model` for faces), `provider`, `provider_reason`, `gpu_runtime_downloaded` (a GPU can be used and its software starts without the network), `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged), `larger_here` (those of `thumbnail_only` with a larger image cached since: the next `build` reads it); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with nothing larger than a preview cached), `no_image` (as for text), `found`, the faces in those `read`, and `crops`, the reference pictures of people with a name that a build has yet to look at |
 | `embed --text T` | `{"model", "revision", "vector"}`: the description's vector as `embeddings` stores those of photos, in base64. It needs the model, not the index |
+| `embed --serve` | The same for each line `{"text": T}` it reads from standard input, one line each, in order. [Ends by itself](#the-description-helper-561) |
 | `text [SOURCE:]ID...` | `[{"source", "id", "state", "rendition", "width", "height", "text"}]` in the order asked, `rendition` being `medium`, `original` or `thumb`; null where there is nothing |
 | `larger medium` | `[{"source", "id"}]`: photos whose text a medium size would help to read. First `needs_larger`, then `thumbnail_only`, each newest first. Cache it and run `build` again |
 | `larger thumb` | The same for photos that need a thumbnail to look for faces in (`needs_larger` of `faces`), newest first |
@@ -890,6 +892,30 @@ is built. A worker that fails or is stopped ends the output with its `error` and
 
 `tests/test_index.py` and `tests/test_index_faces.py` cover all of this with stand-in models. `tests/test_index_model.py`
 runs the real ones over the CC0 pack, rendered text and painted portraits (`fixtures/portraits`), and says how; it is not part of the suite.
+
+#### The description helper (#561)
+
+Starting Python and loading the text model takes most of a search by description; the vector itself takes a twentieth
+of a second. So `DescriptionHelper` (`src/descriptionhelper.*`) keeps one `embed --serve` for the next descriptions. The
+search field has one, and so has `chitra mcp`. `chitra search` is over after one search and runs `embed --text`.
+
+- **Its life:** the first description starts it, never the app's start or another kind of search. It ends when no
+  description comes for 90 seconds (`SERVE_IDLE_SECONDS`), a wait in `select()` that takes no CPU time. It also ends when its input
+  closes, which the kernel sees to however the app ends: a SIGKILL too, and also through `uv`, whose child it is.
+  Should it hang by then, and not look, a thread that waits for the other end of its output to close ends it.
+  Quitting kills it with its process group; it has nothing to lose.
+- **What it does:** a description in, its vector out. The app filters and ranks.
+- **One at a time:** a newer description replaces the one that waits, and is sent when the answer to the one the helper has
+  arrives (unless it is the same). Leaving a search doesn't stop the helper. The last 32 answers are remembered, so
+  repeating a search, or paging through one, asks nothing.
+- **When it breaks:** one that had answered before and dies or prints something else is replaced once, without the user noticing: it may
+  have ended for want of descriptions just then. One that never answered is an error, with the same reasons as the other commands
+  have. So is one that takes longer than 60 seconds, which is killed.
+- **Memory:** 0.3 GB while it lives (1.0 GB for the moment the model loads), where onnxruntime's defaults hold 1.3 GB.
+  The CPU computes in 32 bits, so each run makes a 32-bit copy of the 16-bit weights; without onnxruntime's memory
+  arena that is given back after the run. The model's table of 256,000 token vectors, 70% of it, stays in the mapped
+  file, of which only the rows of the words asked for are read. The vectors are the same to the last bit;
+  `tests/test_index_model.py` compares them.
 
 #### Reading the index (#559, #560)
 
@@ -938,17 +964,17 @@ selection, viewer, Info and export every view has. `SearchController` is created
    states with a visible photo in them. A thread of its own reads them when the field gets the keyboard, and again after a
    sync batch or a change of the albums, the counts or the language: at once while the field is typed in (the line follows), else
    when it is next used. A search that no line was shown for waits for them.
-2. For a description the [image index worker](#image-index-435-445) runs `embed`
-   as a `QProcess` of the GUI process, which only starts it and collects its output. Text in photos and people alone start nothing.
+2. For a description, [a helper](#the-description-helper-561) that the first one starts gives the vector. It is a
+   `QProcess` of the GUI process, which only writes to it and collects its output. Text in photos and people alone start nothing.
    It is started from the GUI thread because the kernel's SIGTERM on the parent's death follows
-   the thread that forked. There is no resident worker: nothing runs between searches.
+   the thread that forked.
 3. `Catalog::match`, on the search's own thread, finds the photos in [the index](#reading-the-index-559-560), and `CatalogLoader` reads them
    (`CatalogFilter.hits`) as one complete first part. Places, albums, kinds and cameras are `query::Filters`, as on the
    command line, but by id: the name was looked up while typing. Without a description, quoted text or a person they need no index.
    Dates, favorites and one kind alone are a plain `CatalogFilter`, as a view's.
 
 **Nothing changes until that first part arrives**: view, layout and photos switch in one turn.
-A newer search, `Esc` or going anywhere else stops the worker (SIGTERM) and raises the
+A newer search, `Esc` or going anywhere else raises the
 generation, so what still arrives is dropped. A failure shows as a search without photos and
 `SearchState.qml` says why.
 
