@@ -793,15 +793,8 @@ ThumbImageProvider *Backend::createImageProvider() {
             QMetaObject::invokeMethod(
                 this,
                 [this, sourceId, assetId, tier] {
-                    // An image no longer shown cancels its download only if nothing else
-                    // waits for it: another image of the same photo (the viewer's, a
-                    // slideshow's), the zoomed viewer's original, a copy or a drag-out.
-                    const QString key = sourceId + QLatin1Char('|') + assetId;
-                    if ((m_imageProvider && m_imageProvider->hasLiveWaiter(sourceId, assetId, tier))
-                        || transferWaitsFor(key, tier)
-                        || (tier == CacheTier::Original && m_viewerOriginalLoading && key == m_viewerOriginalKey))
-                        return;
-                    cancelAssetFromSource(sourceId, assetId, tier);
+                    // An image no longer shown.
+                    cancelUnlessAwaited(sourceId, assetId, tier);
                 },
                 Qt::QueuedConnection);
         });
@@ -1200,8 +1193,7 @@ void Backend::failPendingTransfersForSource(const QString &sourceId) {
     if (m_dragOut.active) {
         for (auto it = m_dragOut.pending.cbegin(); it != m_dragOut.pending.cend(); ++it) {
             if (it.key().startsWith(prefix)) {
-                resetDragOut();
-                setError(tr("The drag was interrupted. Try again."));
+                failDragOut(tr("The drag was interrupted. Try again."));
                 break;
             }
         }
@@ -1288,6 +1280,17 @@ bool Backend::transferWaitsFor(const QString &key, CacheTier tier) const {
         return false;
     const int idx = drag.value();
     return idx >= 0 && idx < m_dragOut.sources.size() && m_dragOut.sources.at(idx).fetchTier == tier;
+}
+
+// Cancels a download only if nothing else waits for it: an image of the same photo (the
+// viewer's, a slideshow's), the zoomed viewer's original, a copy or a drag-out.
+void Backend::cancelUnlessAwaited(const QString &sourceId, const QString &assetId, CacheTier tier) {
+    const QString key = sourceId + QLatin1Char('|') + assetId;
+    if ((m_imageProvider && m_imageProvider->hasLiveWaiter(sourceId, assetId, tier))
+        || transferWaitsFor(key, tier)
+        || (tier == CacheTier::Original && m_viewerOriginalLoading && key == m_viewerOriginalKey))
+        return;
+    cancelAssetFromSource(sourceId, assetId, tier);
 }
 
 void Backend::cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier) {
@@ -3827,10 +3830,8 @@ void Backend::failUnavailableDownloads() {
     failClipboardFiles({}, unavailableDownloadReason(CacheTier::Video));
     if (!m_openWith.waitingKey.isEmpty())
         failOpenWith(noDownloadReason());
-    if (m_dragOut.active && !m_dragOut.pending.isEmpty()) {
-        resetDragOut();
-        setError(unavailableDownloadReason(CacheTier::Original));
-    }
+    if (m_dragOut.active && !m_dragOut.pending.isEmpty())
+        failDragOut(unavailableDownloadReason(CacheTier::Original));
     if (m_viewerOriginalLoading) {
         m_viewerOriginalLoading = false;
         m_viewerOriginalFailed = true;
@@ -5394,8 +5395,12 @@ QString Backend::dragStagingRoot() const {
 }
 
 void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &accentText) {
-    if (m_dragOut.active)
-        return;
+    if (m_dragOut.active) {
+        if (m_dragOut.failure.isEmpty())
+            return;
+        resetDragOut(); // its release never came
+    }
+    m_dragAlbum.reset();
 
     std::optional<LightAsset> pressed;
     std::optional<LightAsset> singleAsset;
@@ -5434,6 +5439,18 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
         }
     } else {
         return;
+    }
+
+    // Recently Deleted is read-only; photos of Shared Albums and uploads can't be in an album.
+    const bool readOnly = m_activeView == QLatin1String("deleted");
+    m_dragAlbum = DragAlbum{};
+    if (!singleAsset) {
+        m_dragAlbum->tooMany = count > kMaxAssetWrite;
+        if (!readOnly)
+            m_dragAlbum->ids = assetIds(selectionWrite().assets);
+        m_dragAlbum->leftOut = count - int(m_dragAlbum->ids.size());
+    } else if (!readOnly && singleAsset->sourceId == QLatin1String("icloud") && !singleAsset->assetId.isEmpty()) {
+        m_dragAlbum->ids = {singleAsset->assetId};
     }
 
     const dragout::Format format = dragout::formatFromSetting(m_config.value(QStringLiteral("drag.format")).toString());
@@ -5509,9 +5526,10 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
                     [self, id, skippedUploads, locker] {
                         if (!self || !self->m_dragOut.active || self->m_dragOut.id != id)
                             return;
-                        self->resetDragOut();
                         if (skippedUploads > 0)
-                            self->setNotice(tr("This file is still uploading to iCloud."));
+                            self->failDragOut(tr("This file is still uploading to iCloud."), false);
+                        else
+                            self->resetDragOut();
                     },
                     Qt::QueuedConnection);
                 return;
@@ -5557,8 +5575,8 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
                 [self, id, locker] {
                     if (!self || !self->m_dragOut.active || self->m_dragOut.id != id)
                         return;
-                    self->resetDragOut();
-                    self->setNotice(tr("Too many of these photos still need downloading to drag them. Drag fewer, or use Export."));
+                    self->failDragOut(
+                        tr("Too many of these photos still need downloading to drag them. Drag fewer, or use Export."), false);
                 },
                 Qt::QueuedConnection);
             return;
@@ -5592,8 +5610,7 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
                     return;
                 self->m_dragOut.lookupKey.clear();
                 if (sessionGen != self->m_transferSessionGen) {
-                    self->resetDragOut();
-                    self->setError(self->noDownloadReason());
+                    self->failDragOut(self->noDownloadReason());
                     return;
                 }
                 if (skippedUploads > 0)
@@ -5605,8 +5622,8 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
                 emit self->dragOutChanged();
                 for (const PendingFetch &pf : pendingFetches) {
                     self->requestAssetFromSource(pf.sourceId, pf.assetId, pf.tier, true);
-                    if (!self->m_dragOut.active || self->m_dragOut.id != id)
-                        return; // a download that can't arrive ended it, and said why
+                    if (!self->m_dragOut.active || self->m_dragOut.id != id || !self->m_dragOut.failure.isEmpty())
+                        return; // a download that can't arrive ended it
                 }
                 self->setDragBusyCursor(true);
             },
@@ -5618,10 +5635,85 @@ void Backend::endDragGesture() {
     if (!m_dragOut.active)
         return;
     const bool downloading = !m_dragOut.pending.isEmpty();
+    const QString failure = m_dragOut.failure;
+    const bool isError = m_dragOut.failureIsError;
     resetDragOut();
+    if (!failure.isEmpty())
+        isError ? setError(failure) : setNotice(failure);
     // The downloads carry on, so the next drag of these photos starts at once.
-    if (downloading)
+    else if (downloading)
         setNotice(tr("Still downloading. Drag again in a moment."));
+}
+
+// The files can't go out. While the photos can still be dropped on an album, which needs no
+// files, the drag goes on inside the window and the reason waits for the release.
+void Backend::failDragOut(const QString &message, bool isError) {
+    if (!canAlbums() || m_ownAlbums.isEmpty()) {
+        resetDragOut();
+        isError ? setError(message) : setNotice(message);
+        return;
+    }
+    m_dragOut.failure = message;
+    m_dragOut.failureIsError = isError;
+    m_dragOut.released->store(true);
+    cancelDragDownloads();
+    setDragBusyCursor(false);
+    emit dragOutChanged();
+}
+
+void Backend::cancelDragDownloads() {
+    const QHash<QString, int> pending = std::exchange(m_dragOut.pending, {});
+    m_dragOut.lookupKey.clear();
+    for (auto it = pending.cbegin(); it != pending.cend(); ++it) {
+        const qsizetype bar = it.key().indexOf(QLatin1Char('|'));
+        cancelUnlessAwaited(it.key().left(bar), it.key().mid(bar + 1), m_dragOut.sources.at(it.value()).fetchTier);
+    }
+}
+
+int Backend::dragAlbumCount() const {
+    return m_dragAlbum ? int(m_dragAlbum->ids.size()) : 0;
+}
+
+QString Backend::dragAlbumProblem(const QString &albumId) const {
+    if (!m_dragAlbum)
+        return {};
+    const auto album = std::find_if(m_albums.cbegin(), m_albums.cend(),
+                                    [&](const AlbumInfo &a) { return a.albumId == albumId; });
+    if (album != m_albums.cend() && album->kind == QLatin1String("shared"))
+        return tr("Shared albums can’t take photos from Chitra yet.");
+    if (album != m_albums.cend() && album->kind == QLatin1String("folder"))
+        return tr("Folders hold albums, not photos. Drop on an album inside it.");
+    if (album == m_albums.cend() || album->sourceId != QLatin1String("icloud"))
+        return tr("This album can’t take photos. Choose an album of your own.");
+    if (!m_icloudWrites || !canAlbums())
+        return tr("Adding to albums is unavailable");
+    if (m_activeView == QLatin1String("album") && m_activeAlbumId == albumId)
+        return tr("Already in “%1”.").arg(album->title.isEmpty() ? tr("Untitled Album") : album->title);
+    if (m_dragAlbum->tooMany)
+        return tr("Select up to %Ln photos at a time", "", kMaxAssetWrite);
+    if (m_dragAlbum->ids.isEmpty())
+        return tr("These photos can’t be added to an album.");
+    // As writeTarget(): one change to these photos at a time.
+    if (!m_favoriteAssets.isEmpty() || !m_deleteKeys.isEmpty())
+        return tr("Still saving your last change. Try again in a moment.");
+    return {};
+}
+
+bool Backend::dropDragOnAlbum(const QString &albumId) {
+    if (!m_dragAlbum)
+        return false;
+    const QString problem = dragAlbumProblem(albumId);
+    const AlbumPicker::Target target{m_dragAlbum->ids, m_dragAlbum->leftOut};
+    m_dragAlbum.reset();
+    if (m_dragOut.active) { // no files are wanted any more
+        cancelDragDownloads();
+        resetDragOut();
+    }
+    if (!problem.isEmpty()) {
+        setError(problem);
+        return false;
+    }
+    return m_albumPicker->addDropped(albumId, target);
 }
 
 void Backend::onDragAssetReady(const QString &key, CacheTier tier, const QString &localPath) {
@@ -5649,8 +5741,7 @@ void Backend::onDragAssetFailed(const QString &key, CacheTier tier, const QStrin
     const auto it = m_dragOut.pending.constFind(key);
     if (it == m_dragOut.pending.cend() || m_dragOut.sources.at(it.value()).fetchTier != tier)
         return;
-    resetDragOut();
-    setError(reason.isEmpty() ? tr("Download failed.") : reason);
+    failDragOut(reason.isEmpty() ? tr("Download failed.") : reason);
 }
 
 void Backend::resetDragOut() {
@@ -5663,6 +5754,7 @@ void Backend::resetDragOut() {
     m_dragOut.sources.clear();
     m_dragOut.pending.clear();
     m_dragOut.thumbPath.clear();
+    m_dragOut.failure.clear();
     setDragBusyCursor(false);
     if (wasActive)
         emit dragOutChanged();

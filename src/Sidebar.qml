@@ -16,7 +16,7 @@ Rectangle {
     required property var mediaTypes // [{ view, glyph, label }] in MediaKind bit order
     required property var libraryName // function(key): the name of a library to show
     required property bool filesDragged // over the window, to be uploaded
-    required property var dropTarget // what albumAt() found under them, or null
+    required property var dropTarget // what albumAt() found under them or dragged photos, or null
     required property string glyphFamily
     required property string glyphChevronDown
     required property string glyphChevronRight
@@ -714,7 +714,7 @@ Rectangle {
                         readonly property bool isFolder: modelData.kind === "folder"
                         readonly property bool isActiveAlbum: backend.activeView === "album"
                                                               && backend.activeAlbumId === modelData.albumId
-                        readonly property bool isDropTarget: !isFolder && root.filesDragged && root.dropTarget !== null
+                        readonly property bool isDropTarget: !isFolder && root.dropTarget !== null
                                                              && root.dropTarget.albumId === modelData.albumId
                         readonly property string coverKey: modelData.coverKey || ""
                         property int thumbRetryRev: 0

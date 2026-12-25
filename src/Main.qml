@@ -1431,8 +1431,9 @@ ApplicationWindow {
     }
 
     // Files and folders dropped anywhere on the window go to iCloud (F3.7). A drag that started
-    // in Chitra (photos dragged out of the grid) has a source and is turned away, so a photo
-    // dropped back never uploads twice.
+    // in Chitra (photos dragged out of the grid) is never uploaded, so a photo dropped back
+    // never uploads twice: it only goes into a sidebar album (#574), before the system drag
+    // starts (heldAt, release) or during it (the handlers below).
     DropArea {
         id: uploadDrop
         objectName: "uploadDropArea"
@@ -1441,6 +1442,39 @@ ApplicationWindow {
         property int itemCount: 0
         // The sidebar album under the pointer, if any: {albumId, title, kind}.
         property var sidebarTarget: null
+        property bool ownDrag: false // the system drag over the window is of photos from here
+        // What Backend::launchSystemDrag gives its QDrag as source. A test whose platform has no
+        // system drag sets null, the source of the events it sends.
+        property var ownSource: backend
+        readonly property bool photosDragged: ownDrag || (backend.dragOutPreparing && sidebarTarget !== null)
+        // Dragged photos while their files are prepared: the drag is Chitra's own still.
+        function heldAt(scenePos) {
+            if (!backend.dragOutPreparing)
+                return
+            const p = mapFromItem(null, scenePos.x, scenePos.y)
+            track(p.x, p.y)
+        }
+        function release(canceled) {
+            if (!backend.dragOutPreparing)
+                return // the system drag has it now, or nothing does
+            const target = sidebarTarget
+            clearTarget()
+            if (target && !canceled)
+                backend.dropDragOnAlbum(target.albumId)
+            backend.endDragGesture()
+        }
+        function clearTarget() {
+            sidebarTarget = null
+            folderOpenTimer.stop()
+        }
+        Connections {
+            target: backend
+            // The system drag takes over, or the drag ended.
+            function onDragOutChanged() {
+                if (!backend.dragOutPreparing && !uploadDrop.containsDrag)
+                    uploadDrop.clearTarget()
+            }
+        }
         function openAlbumShared(): bool {
             const _revision = backend.sharedAlbums.revision // contains() asked again when the list changes
             return backend.activeView === "album" && backend.sharedAlbums.contains(backend.activeAlbumId)
@@ -1461,7 +1495,7 @@ ApplicationWindow {
             interval: 600
             onTriggered: {
                 const t = uploadDrop.sidebarTarget
-                if (uploadDrop.containsDrag && t && t.kind === "folder" && !t.expanded) {
+                if (t && t.kind === "folder" && !t.expanded) {
                     backend.toggleAlbumFolder(t.albumId)
                     uploadDrop.sidebarTarget = null
                 }
@@ -1470,6 +1504,13 @@ ApplicationWindow {
         // Files are always copied, never moved: the source keeps its originals. An image
         // dragged out of a web page (no file) is taken only to say why it can't be added.
         onEntered: drag => {
+            // Taken wherever it enters: a drag turned away here would not be heard of again.
+            ownDrag = drag.source === ownSource
+            if (ownDrag) {
+                drag.accept(Qt.CopyAction)
+                track(drag.x, drag.y)
+                return
+            }
             const image = drag.formats.some(f => f.startsWith("image/"))
             if (drag.source || !(drag.supportedActions & Qt.CopyAction) || !(drag.hasUrls || image)) {
                 drag.accepted = false
@@ -1479,15 +1520,26 @@ ApplicationWindow {
             drag.accept(Qt.CopyAction)
             track(drag.x, drag.y)
         }
-        onPositionChanged: drag => track(drag.x, drag.y)
+        onPositionChanged: drag => {
+            track(drag.x, drag.y)
+            if (ownDrag)
+                drag.accepted = sidebarTarget !== null
+        }
         onExited: {
-            sidebarTarget = null
-            folderOpenTimer.stop()
+            clearTarget()
+            ownDrag = false
         }
         onDropped: drop => {
             const target = sidebarTarget
-            sidebarTarget = null
-            folderOpenTimer.stop()
+            clearTarget()
+            if (ownDrag) {
+                ownDrag = false
+                if (target && backend.dropDragOnAlbum(target.albumId))
+                    drop.accept(Qt.CopyAction)
+                else
+                    drop.accepted = false
+                return
+            }
             if (drop.source || !(drop.supportedActions & Qt.CopyAction))
                 return
             drop.accept(Qt.CopyAction)
@@ -1501,12 +1553,13 @@ ApplicationWindow {
         }
         Rectangle {
             objectName: "uploadDropHint"
-            visible: uploadDrop.containsDrag
+            // Dragged photos show only the pill, and only over the sidebar's rows.
+            visible: uploadDrop.photosDragged ? uploadDrop.sidebarTarget !== null : uploadDrop.containsDrag
             anchors.fill: parent
             anchors.margins: 6
             color: "transparent"
             radius: theme.radius
-            border.width: 2
+            border.width: uploadDrop.photosDragged ? 0 : 2
             border.color: theme.accent
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -1526,6 +1579,13 @@ ApplicationWindow {
                     textFormat: Text.PlainText
                     text: {
                         const t = uploadDrop.sidebarTarget
+                        if (uploadDrop.photosDragged) {
+                            if (!t)
+                                return ""
+                            const _changes = [backend.canAlbums, backend.activeAlbumId, translator.language]
+                            return backend.dragAlbumProblem(t.albumId)
+                                || qsTr("Drop to add %Ln items to “%1”", "", backend.dragAlbumCount()).arg(t.title)
+                        }
                         if (!backend.canUpload)
                             return qsTr("Can’t add to iCloud right now")
                         if ((t && t.kind === "shared") || (!t && uploadDrop.openAlbumShared()))
@@ -1612,7 +1672,7 @@ ApplicationWindow {
                 applicationMenuOpen: applicationMenu.opened
                 mediaTypes: win.mediaTypes
                 libraryName: win.libraryName
-                filesDragged: uploadDrop.containsDrag
+                filesDragged: uploadDrop.containsDrag && !uploadDrop.ownDrag
                 dropTarget: uploadDrop.sidebarTarget
                 glyphFamily: mediaGlyphFont.name
                 glyphChevronDown: win.glyphChevronDown
@@ -3867,9 +3927,13 @@ ApplicationWindow {
                                                             dragOutGhost.begin(tile.thumbUrl,
                                                                                centroid.scenePosition)
                                                             backend.beginDragOut(tile.flatIdx, theme.accent, theme.accentForeground)
-                                                        } else if (!active) {
-                                                            backend.endDragGesture()
                                                         }
+                                                    }
+                                                    // Not when active ends: that comes before canceled, too.
+                                                    onCanceled: uploadDrop.release(true)
+                                                    onGrabChanged: transition => {
+                                                        if (transition === PointerDevice.UngrabExclusive)
+                                                            uploadDrop.release(false)
                                                     }
                                                     onCentroidChanged: {
                                                         if (active)
@@ -5436,13 +5500,16 @@ ApplicationWindow {
                                             backend.beginDragOut(-1, theme.accent, theme.accentForeground)
                                         }
                                     } else {
-                                        if (draggingOut) {
-                                            draggingOut = false
-                                            backend.endDragGesture()
-                                        } else if (viewerZoom.userZoomed) {
+                                        if (!draggingOut && viewerZoom.userZoomed) {
                                             viewerZoom.scheduleDetail()
                                         }
                                     }
+                                }
+                                // Not when active ends: that comes before canceled, too.
+                                onCanceled: uploadDrop.release(true)
+                                onGrabChanged: transition => {
+                                    if (transition === PointerDevice.UngrabExclusive)
+                                        uploadDrop.release(false)
                                 }
                                 onCentroidChanged: {
                                     if (!active)
@@ -5697,7 +5764,8 @@ ApplicationWindow {
             objectName: "dragOutGhost"
             property url thumbSource: ""
             property bool shown: false
-            visible: shown && backend.dragOutPreparing
+            // At once over an album, where a release adds the photos.
+            visible: (shown || uploadDrop.sidebarTarget !== null) && backend.dragOutPreparing
             enabled: false
             z: 30
             width: 92
@@ -5714,6 +5782,7 @@ ApplicationWindow {
                 const p = parent.mapFromItem(null, scenePos.x, scenePos.y)
                 x = p.x - width / 2
                 y = p.y - height / 2
+                uploadDrop.heldAt(scenePos)
             }
 
             Timer {
@@ -5767,7 +5836,7 @@ ApplicationWindow {
                     anchors.centerIn: parent
                     width: 36
                     height: 36
-                    running: dragOutGhost.visible
+                    running: dragOutGhost.visible && !backend.dragOutFailed
                 }
             }
 

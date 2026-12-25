@@ -74,6 +74,9 @@ for line in sys.stdin:
     elif command == "sign_out":
         emit({"event": "auth_state", "state": "needs_login"})
         emit({"event": "capabilities"})
+    elif command in ("fetch_assets", "cancel_fetches"):  # never answered; kept apart from the writes
+        with script.with_suffix(".fetches").open("a") as f:
+            f.write(json.dumps(message) + "\n")
     elif command == "upload":
         log(message)
         # As uploads._files() marks them: a video by its extension.

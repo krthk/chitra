@@ -124,7 +124,7 @@ opens Chitra's sign-in.
 
 ## Get photos out
 
-- Copy photos (`Ctrl+C`), drag them into other apps, or export originals (`Ctrl+S`).
+- Copy photos (`Ctrl+C`), drag them into other apps or onto an album, or export originals (`Ctrl+S`).
   With several photos selected, all of them go: a copy puts them on the clipboard as files. The
   bar above them has the same actions.
 - **Open With…** (`Ctrl+O`) opens a photo or video in another app, downloading it first
@@ -229,6 +229,10 @@ effect at the next start. With writes on, you can:
   Type to narrow the albums down or press `↓`, then press `Enter`, or click an album. Photos of the
   Shared Library go in like your own. Photos that can't go into an album, such as those of a
   Shared Album or one still uploading, are left out, and the sheet says how many.
+- **Drag photos onto an album** in the sidebar: the selected photos if you drag one of them,
+  otherwise just the one you drag (also the photo in the viewer). A closed folder opens when you
+  hold over it. Originals that aren't on this computer don't need to download for it, and the
+  same limit of 500 applies.
 - **Create an album**: choose **New Album…** in that sheet, or the **+** beside **My Albums**
   for an empty one, which opens once iCloud has made it.
 - **Delete an album**: right-click it in the sidebar and choose **Delete Album…**. Chitra asks

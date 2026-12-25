@@ -65,6 +65,10 @@ public:
     // As AlbumProposal's.
     void connectionChanged();
 
+    // Photos dropped on a sidebar album (#574): the choice is made, so there is no sheet. The
+    // caller has seen that there are photos and that the album takes them.
+    bool addDropped(const QString &albumId, const Target &target);
+
     // Asks where to put the photos chosen right now. What is added is what was chosen here,
     // whatever is selected later.
     Q_INVOKABLE void open();
@@ -83,6 +87,8 @@ private:
     enum class State { Idle, Checking, Asking, Writing };
 
     bool refused();
+    bool stillAdding();
+    void lookUp(const QStringList &ids);
     void checked(const QVector<CatalogDb::AlbumCandidate> &candidates);
     void sent(const QString &title, bool creating, const QString &notice);
     void written(const AlbumWrite::Result &result);
@@ -101,6 +107,7 @@ private:
     int m_leftOut = 0;
     QVariantList m_albums;
     QString m_title; // of the album being written to
+    QString m_dropAlbum; // the photos were dropped on it
     bool m_creating = false;
 };
 

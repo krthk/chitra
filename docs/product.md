@@ -582,7 +582,7 @@ in the grid, the viewer's menu and the bar above selected photos; the **+** besi
 album. It is offered only while iCloud takes album changes, for photos of your Personal and Shared Library (#627), up to
 500 at a time, and nothing is sent before an album or Create is chosen; no album is highlighted
 until you type or press an arrow key, so `A` then `Enter` adds nothing. Not chosen, or later:
-dragging photos onto a sidebar album, an Undo window, and a submenu of albums. Renaming
+dragging photos onto a sidebar album (added 2026-12-25, #574), an Undo window, and a submenu of albums. Renaming
 albums and removing photos from them stay with Q15 (#33); Q63 adds deleting.
 
 **Q55. Do unquoted words count in the text of photos (#594)?** ✅ **Decided (2026-12-24):** Yes, when
