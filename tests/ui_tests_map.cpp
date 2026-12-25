@@ -939,6 +939,9 @@ private slots:
         // 4. Selecting the first result jumps, closes the popup, keeps placeholder hidden, and clears focus.
         auto *firstResult = named(ui.root, "mapSearchResult_0");
         QVERIFY(firstResult != nullptr && firstResult->isVisible());
+        // Names start at the row's leading edge, though most are in Latin letters.
+        QCOMPARE(named(firstResult, "mapSearchResultName")->property("effectiveHorizontalAlignment").toInt(),
+                 int(rtl ? Qt::AlignRight : Qt::AlignLeft));
         QQuickItem *results = named(ui.root, "mapSearchResults");
         const QRectF resultsRect = results->mapRectToScene(results->boundingRect());
         QVERIFY(qAbs(rtl ? resultsRect.left() - boxRect.left() : resultsRect.right() - boxRect.right()) <= 1.0);

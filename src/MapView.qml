@@ -1400,6 +1400,7 @@ Item {
                             Layout.fillWidth: true
                             textFormat: Text.PlainText
                             text: srItem.modelData.name
+                            horizontalAlignment: Text.AlignLeft // mirrored, whatever script the name is in
                             font.pixelSize: 12
                             color: root.foregroundColor
                             elide: Text.ElideRight
