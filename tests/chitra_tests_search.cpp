@@ -1673,6 +1673,64 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(pid), kWorkerMs);
     }
 
+    // #625: the app and `chitra mcp` end with a helper still running. It ends with them, and Qt says nothing.
+    void descriptionHelperEndsWithoutAWarning_data() {
+        QTest::addColumn<bool>("shell");
+        QTest::addColumn<QString>("hangs"); // the description it never answers
+        QTest::addColumn<bool>("started");
+        QTest::newRow("child") << false << QString() << true;
+        QTest::newRow("grandchild, as through uv") << true << QString() << true;
+        QTest::newRow("child that hangs") << false << QString("dogs") << true;
+        QTest::newRow("still starting") << false << QString() << false;
+    }
+    void descriptionHelperEndsWithoutAWarning() {
+        QFETCH(bool, shell);
+        QFETCH(QString, hangs);
+        QFETCH(bool, started);
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.answer({{"hang", hangs}});
+        QVERIFY(!shell || startThroughAShell(dir));
+        const auto processes = [] { return qApp->findChildren<QProcess *>(Qt::FindDirectChildrenOnly); };
+        const QList<QProcess *> others = processes();
+
+        static QStringList warnings;
+        static QtMessageHandler previous;
+        warnings.clear();
+        previous = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext &context, const QString &message) {
+            if (type == QtWarningMsg)
+                warnings << message;
+            previous(type, context, message);
+        });
+        const auto restore = qScopeGuard([] { qInstallMessageHandler(previous); });
+
+        qint64 pid = 0, child = 0;
+        {
+            chitra::DescriptionHelper helper;
+            QSignalSpy answered(&helper, &chitra::DescriptionHelper::answered);
+            helper.ask("dogs", helperCommand(dir));
+            if (started) {
+                QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
+                if (hangs.isEmpty())
+                    QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 1, kWorkerMs);
+                pid = worker.helpers().first();
+                child = shell ? SearchWorker::parentOf(pid) : pid;
+                QVERIFY(SearchWorker::lives(pid));
+                QVERIFY(child > 1 && child != QCoreApplication::applicationPid());
+            }
+        }
+        // What the application still holds, it destroys as it ends.
+        for (QProcess *process : processes()) {
+            if (!others.contains(process))
+                delete process;
+        }
+        QCOMPARE(warnings.filter("Destroyed while process"), QStringList());
+        if (started) {
+            QVERIFY(!SearchWorker::lives(child)); // reaped before the helper was gone
+            QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(pid), kWorkerMs);
+        }
+    }
+
     void descriptionHelperEndsWithAKilledApp_data() {
         QTest::addColumn<bool>("shell");
         QTest::addColumn<bool>("hangs");

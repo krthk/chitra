@@ -1,6 +1,5 @@
 #include "descriptionhelper.h"
 
-#include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -12,6 +11,7 @@
 namespace chitra {
 
 namespace {
+constexpr int kReapMs = 1000; // a killed process is gone in milliseconds
 constexpr qsizetype kRemembered = 32; // 2 KB each, and
 constexpr qsizetype kLongest = 1000; // characters: an agent may send any number of them, of which the model reads 64 tokens
 }
@@ -26,6 +26,13 @@ DescriptionHelper::DescriptionHelper(QObject *parent, std::chrono::milliseconds 
     connect(&m_deadline, &QTimer::timeout, this, [this] {
         broken(IndexProblem::Failed, QStringLiteral("the image index worker doesn't answer"), /*hung=*/true);
     });
+}
+
+// A helper let go of just before counts too. Left running, Qt would warn as it destroys the QProcess.
+DescriptionHelper::~DescriptionHelper() {
+    discard();
+    for (QProcess *process : findChildren<QProcess *>(Qt::FindDirectChildrenOnly))
+        process->waitForFinished(kReapMs); // false at once for one that is gone
 }
 
 void DescriptionHelper::ask(const QString &description, const indexworker::Command &command) {
@@ -120,7 +127,6 @@ void DescriptionHelper::discard() {
     m_sent.reset();
     if (QProcess *process = std::exchange(m_process, nullptr)) {
         process->disconnect(this);
-        process->setParent(QCoreApplication::instance());
         connect(process, &QProcess::finished, process, &QObject::deleteLater);
         if (process->state() == QProcess::NotRunning)
             process->deleteLater();
