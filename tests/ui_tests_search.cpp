@@ -744,6 +744,7 @@ private slots:
             QTest::addRow("%s-chip-and-description", language) << QString(language) << "garden party dogs" << 1 << false;
         }
         QTest::newRow("en-upload") << "en" << "garden party dogs" << 1 << true;
+        QTest::newRow("en-personal") << "en" << "garden party dogs" << 1 << false;
     }
     void searchFieldStaysReadableInANarrowBar() {
         QFETCH(QString, language);
@@ -758,10 +759,19 @@ private slots:
             QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
             qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         }
-        QVERIFY(ui.init(QStringLiteral("search-narrow-%1").arg(QTest::currentDataTag()), language, false, seedNamesCatalog, sidecar, upload));
+        QVERIFY(ui.init(QStringLiteral("search-narrow-%1").arg(QTest::currentDataTag()), language, false, [](const QString &dataDir, const QString &rootDir) {
+            return seedNamesCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id = '2018-01-0';");
+        }, sidecar, upload));
         if (upload)
             QTRY_VERIFY_WITH_TIMEOUT(ui.backend->canUpload(), kWorkerMs);
         QTRY_COMPARE(ui.backend->totalCount(), 648);
+        const bool personal = QByteArray(QTest::currentDataTag()).endsWith("personal"); // its name would be in the bar
+        if (personal) {
+            ui.backend->setLibrary("personal");
+            QTRY_COMPARE(ui.backend->totalCount(), 647);
+            QVERIFY(named(ui.root, "viewLibraryLabel")->isVisible());
+        }
         SearchWorker worker(ui.dir.filePath("data"));
         worker.find({"2019-03-2", "2020-05-1", "2019-03-0"});
         worker.faces("p1", {"2019-03-0", "2019-03-1", "2019-03-2"});
@@ -780,6 +790,8 @@ private slots:
         const QRectF bar = sceneRect(named(ui.root, "gridBar")), box = sceneRect(named(ui.root, "searchBox"));
         const QRectF info = sceneRect(named(ui.root, "gridInfoButton"));
         QVERIFY(bar.width() < 300); // what this is about
+        if (personal) // said by the sidebar alone
+            QVERIFY(!named(ui.root, "viewLibraryLabel")->isVisible() && ui.window->property("sidebarOpen").toBool());
         QVERIFY2(box.width() >= 120, qPrintable(QString::number(box.width())));
         QVERIFY(bar.contains(box) && bar.contains(info) && !box.intersects(info));
         QVERIFY(input->isVisible());

@@ -1820,10 +1820,8 @@ ApplicationWindow {
                                 // Never let one library pass for all the photos there are.
                                 Label {
                                     objectName: "viewLibraryLabel"
-                                    visible: !win.selecting && !barRow.typingInNarrow && win.viewLibrary !== "both"
-                                    Layout.fillWidth: barRow.searchInTiny
-                                    Layout.maximumWidth: Math.ceil(implicitWidth)
-                                    elide: Text.ElideRight
+                                    // The sidebar, always open where a search has so little room, says it too.
+                                    visible: !win.selecting && !barRow.typingInNarrow && !barRow.searchInTiny && win.viewLibrary !== "both"
                                     text: win.libraryName(win.viewLibrary)
                                     font.pixelSize: 13
                                     color: theme.colors.muted || theme.foreground
@@ -1915,7 +1913,7 @@ ApplicationWindow {
                                     readonly property bool compact: width < 90
                                     visible: !win.selecting
                                     Layout.fillWidth: !barRow.typing
-                                    Layout.minimumWidth: win.inSearch ? 120 : 34
+                                    Layout.minimumWidth: barRow.searchInTiny && win.inSearch ? 120 : 34
                                     Layout.preferredWidth: barRow.typing ? Math.max(200, Math.min(240, barRow.width * 0.45), Math.round(barRow.width * 0.42)) : 240
                                     Layout.maximumWidth: win.searchInUse ? Number.POSITIVE_INFINITY : 240
                                     Layout.preferredHeight: 34
