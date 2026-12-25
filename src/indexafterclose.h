@@ -14,12 +14,13 @@
 #include <optional>
 
 #include "backend.h"
+#include "config.h"
 
 namespace chitra::indexafterclose {
 
-// Whether the user's settings let it, as they are on disk now.
-bool allowed(const Backend::Options &options);
-// Starts it, detached. `program`: this one.
+// The user's settings as they are on disk now, if they and the state of the library let it.
+std::optional<config::Values> allowed(const Backend::Options &options);
+// Starts it, detached, and waits until it holds the lock: then whoever comes next sees it. `program`: this one.
 void start(const QStringList &program);
 // Is it: returns the exit code once nothing is left that it may do.
 int run();

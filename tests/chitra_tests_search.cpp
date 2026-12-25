@@ -2920,6 +2920,45 @@ private slots:
         QCOMPARE(alone, goesOn);
     }
 
+    // It rested because iCloud was offline, goes on and is interrupted: that reason isn't one any more.
+    void autoIndexForgetsWhyItRestedAsItGoesOn() {
+        AutoIndexed lib;
+        QVERIFY(lib.init(/*online=*/false));
+        const auto look = [&] { return chitra::AutoIndex::look({lib.opts.dataDir, lib.opts.cacheDir, false}, lib.opts.powerSupplies); };
+        lib.worker->status(lib.status(200, 0));
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.backend->autoIndex()->waitingFor(), QString("offline"), kWorkerMs);
+        lib.backend.reset();
+        QCOMPARE(chitra::AutoIndex::waitingFor(look(), "auto"), QString("offline"));
+        lib.opts.autoStartICloud = true;
+        lib.worker->holdBuild(true);
+        lib.start();
+        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().last().startsWith("index"), kWorkerMs);
+        lib.backend.reset();
+        QCOMPARE(chitra::AutoIndex::waitingFor(look(), "auto"), QString("app"));
+    }
+
+    // For `chitra status`: what is so now comes before what was remembered.
+    void indexSaysWhyItRestsWithoutTheApp() {
+        const auto why = [](bool settled, const char *remembered, bool battery, const char *mode) {
+            chitra::AutoIndex::Look look;
+            look.photos = true;
+            look.settled = settled;
+            look.waitingFor = remembered;
+            look.battery = battery;
+            return chitra::AutoIndex::waitingFor(look, mode);
+        };
+        QCOMPARE(why(true, "", true, "auto"), QString());
+        QCOMPARE(why(true, "offline", false, "manual"), QString());
+        QCOMPARE(why(true, "offline", false, "auto"), QString("offline"));
+        QCOMPARE(why(true, "offline", true, "auto"), QString("battery"));
+        QCOMPARE(why(true, "offline", false, "local"), QString("setting"));
+        QCOMPARE(why(true, "setting", false, "auto"), QString("app")); // changed since
+        QCOMPARE(why(false, "offline", false, "auto"), QString("app"));
+        QCOMPARE(why(false, "offline", true, "local"), QString("battery"));
+        QCOMPARE(chitra::AutoIndex::waitingFor({}, "auto"), QString());
+    }
+
     // Nothing waits, so iCloud has nothing to add: the worker isn't asked again once it is connected.
     void autoIndexAsksOnceWhenNothingWaits() {
         AutoIndexed lib;

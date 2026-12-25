@@ -92,6 +92,10 @@ void print(const QJsonObject &status) {
         out(QStringLiteral("  Getting search ready waits for iCloud. Open Chitra to go on."));
     } else if (indexWaits == QLatin1String("room")) {
         out(QStringLiteral("  Getting search ready waits for room in the cache."));
+    } else if (indexWaits == QLatin1String("setting")) {
+        out(QStringLiteral("  Getting search ready may not download the photos it still needs (search.index)."));
+    } else if (indexWaits == QLatin1String("downloads")) {
+        out(QStringLiteral("  Some photos that getting search ready needs couldn't be downloaded. Open Chitra to try again."));
     }
     if (failed > 0)
         out(QStringLiteral("  %1 failed. Retry or discard in Chitra.").arg(items(failed, "upload")));
@@ -111,11 +115,9 @@ QJsonObject indexStatus(const chitra::Backend::Options &paths, const chitra::con
     QJsonObject index = step(running.value_or(QJsonObject()));
     index.insert(QStringLiteral("running"), running.has_value());
     QString waiting;
-    if (!running && !window && readable && config.value(QStringLiteral("search.index")).toString() != QLatin1String("manual")) {
-        const chitra::AutoIndex::Look look = chitra::AutoIndex::look({paths.dataDir, paths.cacheDir, false}, paths.powerSupplies);
-        if (look.photos)
-            waiting = look.settled ? look.waitingFor : look.battery ? QStringLiteral("battery") : QStringLiteral("app");
-    }
+    if (!running && !window && readable)
+        waiting = chitra::AutoIndex::waitingFor(chitra::AutoIndex::look({paths.dataDir, paths.cacheDir, false}, paths.powerSupplies),
+                                                config.value(QStringLiteral("search.index")).toString());
     index.insert(QStringLiteral("waiting_for"), waiting);
     return index;
 }

@@ -2661,10 +2661,12 @@ void Backend::doubtIndex(const QString &problem) {
 
 void Backend::whenIndexStopped(std::function<void()> then) {
     m_autoIndex->cancel();
+    // Then the one without the window, should it not be gone yet. In ~Backend it is by the time that is null.
+    auto alone = [this, then = std::move(then)] { m_autoIndex ? m_autoIndex->whenAlone(then) : then(); };
     if (m_indexJob)
-        m_indexJob->stopThen(std::move(then));
+        m_indexJob->stopThen(std::move(alone));
     else
-        then();
+        alone();
 }
 
 bool Backend::isIndexRunning() const {

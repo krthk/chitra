@@ -107,6 +107,12 @@ public:
     // Whether a run without the window would go on with something, under this setting. For the app as it
     // quits: reads the catalog.
     bool leavesWork(const QString &mode);
+    // For whoever isn't running it: why it doesn't go on, by what `look` says and under this setting. As
+    // waitingFor(), or "battery", or "app": the next start of the app would go on. "": nothing waits.
+    static QString waitingFor(const Look &look, const QString &mode);
+    // Calls `then` once no run without the window is left (Host::takeOver): at once if there can't be one. Nothing
+    // begins before that. Also when this is destroyed first.
+    void whenAlone(std::function<void()> then);
     // The user wants it now: after a stop or a failure, or on battery.
     Q_INVOKABLE void resume();
     // Until then, or the next start of the app.
@@ -162,6 +168,7 @@ private:
     bool m_recheck = false;   // whatever was remembered
     bool m_doubted = false;
     bool m_sawImage = false;
+    std::function<void()> m_whenAlone;
     bool m_noDownloads = false; // they stopped arriving: not before the next consider()
     QString m_lastStep;
     QByteArray m_localDone;     // the fingerprint before the last run over the photos here, once it ended well

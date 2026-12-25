@@ -355,6 +355,7 @@ class SingleInstanceTests : public QObject {
         QMap<QByteArray, QByteArray> before;
         std::unique_ptr<chitra::Backend> app;
         chitra::Backend::Options options;
+        int started = 0; // runs without the app
 
         void set(const QByteArray &name, const QByteArray &value) {
             before.insert(name, qgetenv(name.constData()));
@@ -386,7 +387,10 @@ class SingleInstanceTests : public QObject {
             set("CHITRA_POWER_SUPPLIES", home.filePath("power").toUtf8());
             options = chitra::Backend::defaultOptions();
             options.program = {QCoreApplication::applicationDirPath() + "/chitra"};
-            options.startIndexAfterClose = [program = options.program] { chitra::indexafterclose::start(program); };
+            options.startIndexAfterClose = [this] {
+                ++started;
+                chitra::indexafterclose::start(options.program);
+            };
             const QDir root(home.path()), cache(options.cacheDir);
             if (!options.dataDir.startsWith(home.path()) || !root.mkpath("chitra") || !cache.mkpath("thumb") || !root.mkpath("power/AC")
                 || !root.mkpath("power/BAT0") || !root.mkpath("config/chitra") || !write("power/AC/type", "Mains")
@@ -1886,6 +1890,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 1, 30000);
         QVERIFY(!lib.alone());
         lib.close();
+        QVERIFY(lib.alone()); // whoever comes next sees it
         QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 2, 30000);
         const QJsonObject status = lib.status();
         QCOMPARE(status.value("window"), QJsonValue(false));
@@ -1916,7 +1921,7 @@ private slots:
         lib.open();
         QTRY_COMPARE_WITH_TIMEOUT(lib.app->authState(), QStringLiteral("authenticated"), 15000);
         lib.close();
-        QVERIFY(!lib.alone());
+        QCOMPARE(lib.started, 2); // as before
         QCOMPARE(lib.journal(" start"), servers + 1); // the app's
         QCOMPARE(lib.asked(), 4);
     }
@@ -1950,12 +1955,54 @@ private slots:
         lib.open();
         QTRY_COMPARE_WITH_TIMEOUT(lib.app->autoIndex()->state(), QStringLiteral("battery"), 15000);
         lib.close();
-        QVERIFY(!lib.alone());
+        QCOMPARE(lib.started, 2); // as before
 
         QVERIFY(lib.plugIn(true));
         lib.open();
         QTRY_VERIFY_WITH_TIMEOUT(lib.app->autoIndex()->state() == "idle" && lib.app->autoIndex()->waitingFor().isEmpty(), 30000);
         QCOMPARE(lib.asked(), 4);
+    }
+
+    // Until it is gone, a library is neither removed nor migrated.
+    void theIndexWithoutTheWindowEndsBeforeTheLibraryChanges() {
+        IndexedAlone lib;
+        QVERIFY(lib.init());
+        lib.open();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 1, 30000);
+        lib.close();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 2, 30000);
+        bool gone = false;
+        QPointer<chitra::Backend> app;
+        lib.open();
+        app = lib.app.get();
+        QObject::connect(app, &chitra::Backend::authChanged, app, [&] {
+            if (app->authState() == "clearing_library")
+                gone = !lib.alone();
+        });
+        app->signOut(true);
+        QTRY_COMPARE_WITH_TIMEOUT(app->authState(), QStringLiteral("clearing_library"), 30000);
+        QVERIFY(gone);
+        QCOMPARE(lib.asked(), 2);
+        lib.close();
+        QCOMPARE(lib.started, 1);
+
+        chitra::indexafterclose::start(lib.options.program);
+        QVERIFY(lib.alone());
+        const QString path = lib.home.filePath("old/catalog.db");
+        QVERIFY(QDir(lib.home.path()).mkpath("old"));
+        QVector<chitra::MigrationStep> steps = chitra::SchemaMigrations::load(chitra::SchemaMigrations::defaultDirectory());
+        steps.removeLast();
+        sqlite3 *raw = nullptr;
+        QCOMPARE(sqlite3_open(path.toUtf8().constData(), &raw), SQLITE_OK);
+        QCOMPARE(chitra::SchemaMigrations::migrate(raw, path, steps).status, chitra::MigrationOutcome::Status::Migrated);
+        QCOMPARE(sqlite3_close(raw), SQLITE_OK);
+        for (const char *suffix : {"-wal", "-shm"})
+            QFile::remove(lib.options.dataDir + "/catalog.db" + suffix);
+        QVERIFY(QFile::remove(lib.options.dataDir + "/catalog.db") && QFile::rename(path, lib.options.dataDir + "/catalog.db"));
+        chitra::CatalogDb db(lib.options.dataDir + "/catalog.db");
+        QVERIFY(db.open());
+        QCOMPARE(db.migrationOutcome().status, chitra::MigrationOutcome::Status::Migrated);
+        QVERIFY(!lib.alone());
     }
 
     // What it may not do: take the room of what the user opened, ask a second time without a session,
@@ -1969,6 +2016,14 @@ private slots:
         };
         QVERIFY(lib.write("config/chitra/config.toml", "[icloud]\nwork_after_close = false\n"));
         QCOMPARE(run(), 0);
+        QVERIFY(lib.write("config/chitra/config.toml", {}) && lib.write("chitra/library-removal", {}));
+        QCOMPARE(run(), 0);
+        QVERIFY(QFile::remove(lib.home.filePath("chitra/library-removal")));
+        if (getuid() != 0) { // who can read anything
+            QVERIFY(QFile::setPermissions(lib.home.filePath("config/chitra/config.toml"), {}));
+            QCOMPARE(run(), 0);
+            QVERIFY(QFile::setPermissions(lib.home.filePath("config/chitra/config.toml"), QFile::ReadOwner | QFile::WriteOwner));
+        }
         QVERIFY(!QFile::exists(lib.options.dataDir + "/index.db"));
 
         QVERIFY(lib.write("config/chitra/config.toml", "[cache]\nlimit_gb = 1\n"));

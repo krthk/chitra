@@ -13,12 +13,12 @@
 #include <memory>
 
 #include <fcntl.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
 #include "autoindex.h"
 #include "cachepass.h"
-#include "config.h"
 #include "indexjob.h"
 #include "processfd.h"
 #include "thumbnailcap.h"
@@ -28,6 +28,7 @@ namespace chitra::indexafterclose {
 namespace {
 
 constexpr int kStopMs = 10000; // IndexJob gives a run 3 s to end, then kills it
+constexpr int kStartMs = 5000; // takes about 0.1 s
 constexpr int kReportBytes = 128; // each replaces the one before
 
 QByteArray inData(const QString &dataDir, const char *name) {
@@ -59,14 +60,18 @@ void askedToStop(int) {
 
 } // namespace
 
-bool allowed(const Backend::Options &options) {
-    if (!options.autoIndex || options.demo)
-        return false;
-    const config::Values config = config::resolve(config::readText(options.configPath));
-    return !config.readFailed && config.value(QStringLiteral("icloud.work_after_close")).toBool()
-        && config.value(QStringLiteral("search.index")).toString() != QLatin1String("manual")
-        && !QSettings(QDir(options.dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat)
-                .value(QStringLiteral("icloud/sync_paused"), false).toBool();
+std::optional<config::Values> allowed(const Backend::Options &options) {
+    const QDir data(options.dataDir);
+    if (!options.autoIndex || options.demo || data.exists(QStringLiteral("library-removal"))) // chitra-sync's marker
+        return std::nullopt;
+    QString error;
+    const config::Values config = config::resolve(config::readText(options.configPath, &error));
+    if (!error.isEmpty() || config.readFailed || !config.value(QStringLiteral("icloud.work_after_close")).toBool()
+        || config.value(QStringLiteral("search.index")).toString() == QLatin1String("manual")
+        || QSettings(data.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat)
+               .value(QStringLiteral("icloud/sync_paused"), false).toBool())
+        return std::nullopt;
+    return config;
 }
 
 void start(const QStringList &program) {
@@ -78,13 +83,26 @@ void start(const QStringList &program) {
     process.setStandardInputFile(QProcess::nullDevice());
     process.setStandardOutputFile(QProcess::nullDevice());
     process.setStandardErrorFile(QProcess::nullDevice());
-    if (!process.startDetached())
+    // Its standard output is a socket on which it says that it holds the lock.
+    int pair[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0)
+        return;
+    const Fd here(pair[0]);
+    Fd there(pair[1]);
+    process.setChildProcessModifier([fd = there.fd] { ::dup2(fd, STDOUT_FILENO); });
+    if (!process.startDetached()) {
         std::fprintf(stderr, "chitra: could not start %s\n", qPrintable(process.program()));
+        return;
+    }
+    there = Fd();
+    ready(here.fd, kStartMs); // or that it has ended
 }
 
 int run() {
+    QCoreApplication *const app = QCoreApplication::instance(); // qApp says it is a QGuiApplication
     const Backend::Options options = Backend::defaultOptions();
-    if (!allowed(options) || ::pipe2(g_stopPipe, O_CLOEXEC | O_NONBLOCK) != 0)
+    const std::optional<config::Values> config = allowed(options);
+    if (!config || ::pipe2(g_stopPipe, O_CLOEXEC | O_NONBLOCK) != 0)
         return 0;
     // Before the lock: whoever sees that may send the signal.
     std::signal(SIGTERM, askedToStop);
@@ -98,9 +116,10 @@ int run() {
     if (const Fd log(::open(inData(options.dataDir, "index-after-close.log").constData(),
                             O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600)); log.fd >= 0)
         ::dup2(log.fd, STDERR_FILENO);
+    ::send(STDOUT_FILENO, "", 1, MSG_NOSIGNAL); // to start()
+    ::dup2(STDERR_FILENO, STDOUT_FILENO);
     const auto say = [](const QString &line) { std::fprintf(stderr, "%s\n", qPrintable(line)); };
 
-    const config::Values config = config::resolve(config::readText(options.configPath));
     const QDir data(options.dataDir);
     const IndexQuestion::Paths paths{options.dataDir, options.cacheDir, false};
     // Nobody signs in here. One download that finds no session ends them all: AutoIndex asks for none after it.
@@ -108,6 +127,7 @@ int run() {
 
     std::unique_ptr<IndexJob> job; // goes after the AutoIndex that could go on with it
     std::unique_ptr<AutoIndex> index;
+    std::optional<CacheLimit> cacheLimit; // measured once for each run of the job, which is what changes the cache
     AutoIndex::Host host;
     host.paths = paths;
     host.job = [&] {
@@ -118,6 +138,7 @@ int run() {
                 const QByteArray line = QJsonDocument(job->progress()).toJson(QJsonDocument::Compact).leftJustified(kReportBytes);
                 [[maybe_unused]] const ssize_t written = ::pwrite(lock, line.constData(), size_t(line.size()), 0);
             });
+            QObject::connect(job.get(), &IndexJob::ended, job.get(), [&cacheLimit] { cacheLimit.reset(); });
             index->watch(job.get());
         }
         return job.get();
@@ -125,19 +146,21 @@ int run() {
     host.canDownload = canDownload;
     host.mayRun = [] { return true; }; // only the app removes the library, and it ended this first
     host.cacheLimit = [&] {
-        return cacheLimitFor(cachelimit::fixedBytes(config.value(QStringLiteral("cache.limit_gb"))), options.cacheDir,
-                             ThumbnailCap::measure(data.filePath(QStringLiteral("catalog.db"))));
+        if (!cacheLimit)
+            cacheLimit = cacheLimitFor(cachelimit::fixedBytes(config->value(QStringLiteral("cache.limit_gb"))), options.cacheDir,
+                                       ThumbnailCap::measure(data.filePath(QStringLiteral("catalog.db"))));
+        return *cacheLimit;
     };
     host.powerSupplies = options.powerSupplies;
     index = std::make_unique<AutoIndex>(std::move(host));
     QObject::connect(index.get(), &AutoIndex::logged, index.get(), say);
 
     QSocketNotifier stopped(g_stopPipe[0], QSocketNotifier::Read);
-    QObject::connect(&stopped, &QSocketNotifier::activated, qApp, &QCoreApplication::quit);
-    index->setMode(config.value(QStringLiteral("search.index")).toString());
+    QObject::connect(&stopped, &QSocketNotifier::activated, app, &QCoreApplication::quit);
+    index->setMode(config->value(QStringLiteral("search.index")).toString());
     if (!index->isBusy())
         return 0;
-    QObject::connect(index.get(), &AutoIndex::changed, qApp, [&index] {
+    QObject::connect(index.get(), &AutoIndex::changed, app, [&index] {
         if (!index->isBusy())
             QCoreApplication::quit();
     });

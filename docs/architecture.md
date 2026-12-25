@@ -1135,12 +1135,15 @@ reached again, and once when the first thumbnail arrives on a computer without a
   removal, or before the notice about the first download was shown. `allowed()` reads `icloud.work_after_close`, `search.index` and the pause from
   disk at that moment, and again in the new process. What the app knows from its session the host has from elsewhere:
   whether iCloud can be asked is the absence of `sign-in-needed` (and the first download that finds no session ends them all), and
-  the cache limit is measured each time. `index/settled` in `settings.ini` is shared, so neither repeats what the other finished.
+  the cache limit is measured once per step. `index/settled` in `settings.ini` is shared, so neither repeats what the other finished;
+  a step that starts removes it, as it may be interrupted.
   - It holds a record lock (`fcntl`) on `index-after-close.lock` and writes there how far it is. The kernel names the holder (`F_GETLK`), so
     `chitra stop` and a starting app send SIGTERM through a pidfd and wait on that until the process is gone, at most the 3 s
-    `IndexJob` gives its worker and what killing it takes.
+    `IndexJob` gives its worker and what killing it takes. The app quits only when the new process holds the lock (it says so on a socket,
+    which takes about 0.1 s), so whoever comes next sees it.
   - **The app takes over**: `AutoIndex` ends such a run on its own thread as it is made, and again before each look, then goes on
     from what is done. The window doesn't wait for it, and there is no second run.
+    A removal of the library waits for the same (`whenAlone()`), and a migration ends the run first (`CatalogDb::open`).
   - Nothing starts it but the app as it quits, and on battery or offline it ends instead of waiting. `CHITRA_POWER_SUPPLIES` names a stand-in for
     `/sys/class/power_supply` in tests.
 - **Off** in tests (`Backend::Options::autoIndex`), with `CHITRA_OFFLINE=1`, in the bench and in the demo; the QA
