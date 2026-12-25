@@ -314,13 +314,16 @@ class CliIndexTest(unittest.TestCase):
         # "maybe" is a little like Bo too, but more like Ana: no score makes it Bo's.
         self.assertEqual(self.ids("--person", "Bo", "--min-score", "0.1"), ["sure"])
         self.assertNotIn("person", self.search("--favorite")["assets"][0])
-        # By date instead of surest first ("sure" is from 2020, the others from 2024).
-        ana = ("--person", "Ana D\u00edaz", "--min-score", "0.5", "--oldest")
-        result = self.search(*ana)
+        # By date instead of surest first: "maybe", the least sure, is taken before "likely" here.
+        self.library.sql("UPDATE assets SET local_day = 20230101 WHERE asset_id = 'maybe'")
+        ana = ("--person", "Ana D\u00edaz", "--min-score", "0.5")
+        self.assertEqual(self.ids(*ana), ["sure", "likely", "maybe"])
+        result = self.search(*ana, "--oldest")
         self.assertEqual(([a["id"] for a in result["assets"]], result["order"], result["total"]),
-                         (["sure", "likely", "maybe"], "date", 3))
-        self.assertEqual(self.ids(*ana, "--limit", "1", "--offset", "2"), ["maybe"])
+                         (["sure", "maybe", "likely"], "date", 3))
+        self.assertEqual(self.ids(*ana, "--oldest", "--limit", "1", "--offset", "2"), ["likely"])
         self.assertAlmostEqual(result["assets"][0]["person"], 1, places=3)
+        self.library.sql("UPDATE assets SET local_day = 20240602 WHERE asset_id = 'maybe'")
         line = self.run_cli("search", "--person", "Bo").stdout.splitlines()[0]
         self.assertEqual(line.split("  ")[:2], ["sure", "1.0000"])
 
