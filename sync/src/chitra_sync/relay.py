@@ -24,15 +24,16 @@ EXIT_NOT_SHAREABLE = 4  # the server's: no locks or no sockets here. kExitNotLoc
 LEAVE_SEC = 1.0
 
 
-def serve(data_dir: Path, server_args: list[str], *, guest: bool) -> int | None:
+def serve(data_dir: Path, server_args: list[str], folders: dict[str, str], *, guest: bool) -> int | None:
     """Be a client of the library in ``data_dir`` until stdin closes or the server goes.
 
-    Returns the exit code, or None where the file system can't hold a shared server.
+    ``folders``: see Hub. Returns the exit code, or None where the file system can't hold a shared server.
     """
-    intro = json.dumps({"role": "guest" if guest else "app", "version": __version__}).encode() + b"\n"
+    intro = json.dumps({"role": "guest" if guest else "app", "version": __version__, **folders}).encode() + b"\n"
     for _ in range(3):  # a server of another version, or on its way out, attaches nobody
         link = _attach(data_dir, intro)
         if link is None:
+            starting = None
             try:
                 # One at a time: whoever comes second finds the server the first one started.
                 starting = wait_for_turn(data_dir, 0, START_LOCK_NAME)
@@ -50,7 +51,9 @@ def serve(data_dir: Path, server_args: list[str], *, guest: bool) -> int | None:
             except OSError as exc:
                 _print_log(f"Could not make sure this is the only chitra-sync: {exc.strerror}\n".encode())
                 return None
-            os.close(starting)
+            finally:
+                if starting is not None:
+                    os.close(starting)
         if link is not None:
             return _pump(*link)
     _print_log(b"The chitra-sync server ended as soon as it started\n")

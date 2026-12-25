@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Hashable, Iterable, NamedTuple
 
 from . import __version__
 from .onlyone import SOCKET_NAME, socket_path
+from .redact import redact_text
 
 if TYPE_CHECKING:
     from .server import SyncServer
@@ -36,6 +37,7 @@ FIRST_CLIENT_SEC = 10.0  # a server that nobody connects to ends
 EXIT_SEC = 2.5
 MAX_UNSENT_BYTES = 16 * 1024 * 1024  # a client this far behind has stopped reading
 EARLY_LOG_LINES = 200
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 
 
 class _Asked(NamedTuple):
@@ -62,8 +64,12 @@ class _Conn:
 class Hub:
     """SyncServer's outlet (``send``) and the text stream it logs to (``write``)."""
 
-    def __init__(self, data_dir: Path) -> None:
-        """Listen in ``data_dir``, whose lock this process holds. OSError where sockets can't be."""
+    def __init__(self, data_dir: Path, folders: dict[str, str]) -> None:
+        """Listen in ``data_dir``, whose lock this process holds. OSError where sockets can't be.
+
+        ``folders`` are the cache and session folders, as a client's first line names them.
+        """
+        self._folders = folders
         self._dir = os.open(data_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         self._lock = threading.Lock()  # the last one taken; nothing is called while it is held
         self._listener: socket.socket | None = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -86,7 +92,6 @@ class Hub:
         # (connection, its command, or None once it has left); None to stop
         self._commands: queue.SimpleQueue[tuple[_Conn, dict[str, Any] | None] | None] = queue.SimpleQueue()
         self._woken, self._wake_fd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
-        self._stop_asked = False
 
     # --- What SyncServer calls, on any thread ----------------------------------------------
 
@@ -149,8 +154,11 @@ class Hub:
 
     def run(self, server: SyncServer) -> None:
         """Serve until the last client has gone, or SIGTERM or SIGINT, then stop ``server``."""
-        for signum in (signal.SIGTERM, signal.SIGINT):
-            signal.signal(signum, self._on_signal)
+        # The kernel may give a signal to any thread, and a Python handler would then wait for this
+        # one to wake up. The number written to this pipe wakes the reading thread, which stops.
+        for signum in STOP_SIGNALS:
+            signal.signal(signum, lambda *_: None)
+        signal.set_wakeup_fd(self._wake_fd)
 
         def log_thread_error(args: threading.ExceptHookArgs) -> None:
             server._log(f"Unhandled thread error in {args.thread}: {args.exc_type.__name__}: {args.exc_value}")
@@ -163,15 +171,19 @@ class Hub:
                 # Only this client leaves (see _take), the app too. SyncServer would stop for everyone.
                 self.send({"event": "shutdown", "id": msg["id"], "ok": True}, (conn.client,))
             elif msg is not None:
-                server = server.handle_command(msg, conn.client) or server
+                try:
+                    server = server.handle_command(msg, conn.client) or server
+                except Exception as exc:  # e.g. a field of the wrong type: the sender's problem only
+                    if server._retired:
+                        raise  # a sign-out that got no successor: nothing here works any more
+                    what = f"{msg.get('cmd')} failed: {type(exc).__name__}"
+                    server._log(f"{what}: {exc}")
+                    self.send({"event": "error", "id": msg["id"], "code": "command_failed",
+                               "message": redact_text(what)}, (conn.client,))
             else:
                 server.client_left(conn.client)
                 self._end(conn, 0)
         server.shutdown()
-
-    def _on_signal(self, _signum: int, _frame: Any) -> None:
-        self._stop_asked = True
-        self._wake()
 
     def _end(self, conn: _Conn, status: int) -> None:
         """Have the client's `serve` exit with ``status``."""
@@ -205,7 +217,7 @@ class Hub:
 
     def _wake(self) -> None:
         with contextlib.suppress(BlockingIOError):
-            os.write(self._wake_fd, b"x")
+            os.write(self._wake_fd, b"\0")  # no signal's number
 
     def _serve_sockets(self) -> None:
         first_client_by: float | None = time.monotonic() + FIRST_CLIENT_SEC
@@ -231,10 +243,8 @@ class Hub:
                 first_client_by = None
             wait = None if first_client_by is None else max(0.0, first_client_by - time.monotonic()) * 1000
             ready = dict(poll.poll(wait))
-            if self._woken in ready:
-                with contextlib.suppress(BlockingIOError):
-                    os.read(self._woken, 4096)
-            if self._stop_asked or (not ready and listener is not None):
+            woken_by = os.read(self._woken, 4096) if self._woken in ready else b""
+            if any(signum in woken_by for signum in STOP_SIGNALS) or (not ready and listener is not None):
                 self._stop()
                 first_client_by = None
             for fd, events in ready.items():
@@ -287,7 +297,7 @@ class Hub:
     def _take(self, conn: _Conn, line: bytes) -> None:
         try:
             msg = json.loads(line)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             if conn.known:
                 self.send({"event": "error", "code": "protocol", "message": f"Invalid JSON: {exc}"}, (conn.client,))
                 return
@@ -313,6 +323,10 @@ class Hub:
             self._left(conn)
             self._stop()
             return
+        folders = {key: msg.get(key) for key in self._folders}
+        if folders != self._folders:  # it would look for its files where this server puts none
+            self._refuse(conn, "other_folders", "This library is in use with another cache or session folder")
+            return
         before = self._app
         if role == "app" and before is not None:
             while before.reading and self._read(before):  # it may have left just now
@@ -320,14 +334,11 @@ class Hub:
         if self._listener is None:  # stopping: no welcome, as above
             self._left(conn)
             return
+        if role == "app" and before is not None and before.reading:
+            self._refuse(conn, "app_connected", "Chitra is already connected to this library")
+            return
         with self._lock:
             self._write_locked(conn, b"welcome\n")
-            if role == "app" and before is not None and before.reading:
-                self._write_locked(conn, json.dumps({"event": "error", "code": "app_connected", "message":
-                                                     "Chitra is already connected to this library"}).encode() + b"\n")
-                self._write_locked(conn, b"=1\n")
-                conn.reading, conn.done = False, True
-                return
             conn.known = True
             if role == "app":
                 conn.client = None
@@ -335,6 +346,13 @@ class Hub:
             early, self._early_log = self._early_log or (), None
             for line in early:
                 self._log_locked(conn, line)
+
+    def _refuse(self, conn: _Conn, code: str, message: str) -> None:
+        """Turn away a client that no other server would serve either; its `serve` exits with 1."""
+        error = json.dumps({"event": "error", "code": code, "message": message}).encode()
+        with self._lock:
+            self._write_locked(conn, b"welcome\n" + error + b"\n=1\n")
+        self._left(conn)
 
     def _left(self, conn: _Conn) -> None:
         conn.reading = False

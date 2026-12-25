@@ -29,18 +29,12 @@ from pyicloud.services.photos.constants import PRIMARY_ZONE, DirectionEnum
 from pyicloud.services.photos.exceptions import PhotosAuthError
 from pyicloud.services.photos.service import PhotoLibrary
 
+from .onlyone import default_session_dir
 from .redact import redact_email, redact_path, redact_text
 
 KEYRING_SERVICE = "chitra.icloud"
 KEYRING_APPLE_ID_USER = "apple_id"
 APPLE_ID_FILE = "apple-id"  # in the session folder
-
-
-def default_session_dir() -> Path:
-    """Return the XDG data directory for iCloud session cookies (0700)."""
-    xdg_data = os.environ.get("XDG_DATA_HOME")
-    base = Path(xdg_data) if xdg_data else Path.home() / ".local" / "share"
-    return base / "chitra" / "icloud-session"
 
 
 def _owns_keyring_entry(session_dir: Path) -> bool:

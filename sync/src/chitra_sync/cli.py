@@ -104,7 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     for cmd in (serve_cmd, server_cmd):
         cmd.add_argument("--db", type=Path, required=True, help="Path to SQLite WAL catalog.db")
         cmd.add_argument("--cache-dir", type=Path, required=True, help="Path to two-tier disk cache root")
-        cmd.add_argument("--session-dir", type=Path, default=None, help="Directory for iCloud session cookies")
+        cmd.add_argument("--session-dir", type=Path, default=None, required=cmd is server_cmd, help="Directory for iCloud session cookies")
     serve_cmd.add_argument(
         "--downloads-only",
         action="store_true",
@@ -115,7 +115,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _make_server(args: argparse.Namespace, out: TextIO, log: TextIO, **kwargs: Any) -> Any:
     """The SyncServer for ``args``, or None once ``out`` says why this catalog can't be served."""
-    from .probe import default_session_dir
     from .redact import redact_text
     from .schema import SchemaError
     from .server import SyncServer
@@ -124,7 +123,7 @@ def _make_server(args: argparse.Namespace, out: TextIO, log: TextIO, **kwargs: A
         return SyncServer(
             db_path=args.db,
             cache_dir=args.cache_dir,
-            session_dir=args.session_dir or default_session_dir(),
+            session_dir=args.session_dir,
             out_stream=out,
             err_stream=log,
             **kwargs,
@@ -142,12 +141,12 @@ def _make_server(args: argparse.Namespace, out: TextIO, log: TextIO, **kwargs: A
 
 def _serve(args: argparse.Namespace) -> int:
     from . import relay
+    from .onlyone import default_session_dir
 
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl+C in a command's terminal: no traceback
-    server_args = ["--db", str(args.db), "--cache-dir", str(args.cache_dir)]
-    if args.session_dir:
-        server_args += ["--session-dir", str(args.session_dir)]
-    code = relay.serve(args.db.parent, server_args, guest=args.downloads_only)
+    args.session_dir = args.session_dir or default_session_dir()
+    server_args = ["--db", str(args.db), "--cache-dir", str(args.cache_dir), "--session-dir", str(args.session_dir)]
+    code = relay.serve(args.db.parent, server_args, _folders(args), guest=args.downloads_only)
     if code is not None:
         return code
     if args.downloads_only:
@@ -157,8 +156,19 @@ def _serve(args: argparse.Namespace) -> int:
     return _serve_alone(args)
 
 
+def _folders(args: argparse.Namespace) -> dict[str, str]:
+    return {"cache_dir": os.path.realpath(args.cache_dir), "session_dir": os.path.realpath(args.session_dir)}
+
+
 def _serve_alone(args: argparse.Namespace) -> int:
+    from .onlyone import wait_for_turn
     from .redact import RedactingTextIO
+
+    try:
+        if wait_for_turn(args.db.parent, 0) is None:  # held until this process ends
+            return 0
+    except OSError:
+        pass  # no locks here: the commands stay away for the same reason
 
     # Protect the JSON-lines protocol channel and redact all third-party stderr/stdout output.
     proto_out = sys.stdout
@@ -178,7 +188,7 @@ def _run_server(args: argparse.Namespace) -> int:
     starter = sys.stdout
     sys.stdout = sys.stderr = RedactingTextIO(sys.stderr)
     try:
-        hub = Hub(args.db.parent)
+        hub = Hub(args.db.parent, _folders(args))
     except OSError as exc:
         sys.stderr.write(f"Could not listen for clients beside the catalog: {exc.strerror}\n")
         sys.stderr.flush()

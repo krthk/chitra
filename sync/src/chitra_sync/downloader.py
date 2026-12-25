@@ -295,7 +295,11 @@ class Downloader:
                 for client in [c for c in st.wanted if c is not None]:
                     failed.append((*key, client))
                     self._unwant_locked([key], client)
-        infos = self._db.lookup_assets_zone_batch(list({aid for aid, _, _ in failed})) if failed else {}
+        self.report_failed(failed, reason)
+
+    def report_failed(self, failed: list[tuple[str, str, Hashable]], reason: str) -> None:
+        """Answer (asset, tier, client) requests that no download will."""
+        infos = self._db.lookup_assets_zone_batch(aid for aid, _, _ in failed) if failed else {}
         for aid, tier, client in failed:
             source_id = str((infos.get(aid) or {}).get("source_id") or "icloud")
             self._emit({"event": "asset_failed", "source_id": source_id, "asset_id": aid, "tier": tier,

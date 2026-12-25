@@ -123,7 +123,7 @@ class Uploader:
     def _run(self) -> None:
         while True:
             try:
-                while not self._s._stop_event.is_set() and self._s.capabilities()["canUpload"]:
+                while not self._s._stop_event.is_set() and self._may_start():
                     if self._yield_to_browsing():
                         continue  # time passed: look at the session and the queue again
                     with self._lock:
@@ -143,6 +143,11 @@ class Uploader:
                     self._thread = None
                     return
                 self._again = False
+
+    def _may_start(self) -> bool:
+        """Whether another file may be sent. Not once the app has left the server to a guest: the
+        file on its way still finishes, its album included, and the rest waits for the app."""
+        return self._s._app_here and self._s.capabilities()["canUpload"]
 
     def _yield_to_browsing(self) -> bool:
         """Hold the next file while the user waits for photos to download (#243).
@@ -175,7 +180,7 @@ class Uploader:
         if lib is None or client is None:
             return self._wait(row, "unavailable")
         self._state(row, "uploading")
-        if self._s._api is not api or not self._s.capabilities()["canUpload"]:
+        if self._s._api is not api or not self._may_start():
             return self._wait(row, "")
         try:
             result = client.upload_file(str(path), zone_name=PERSONAL_ZONE)

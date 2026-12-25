@@ -5,13 +5,17 @@ In $FAKE_ICLOUD, `journal` gets a line for each thing the server does, and these
   hold     while it exists, downloads and links don't end (a download notices being cancelled)
   hang     while it exists, iCloud answers no request about the session
   stuck    if it exists, SyncServer.shutdown() never returns
+  no_sockets  if it exists, the server can't bind one
+  signals_elsewhere  if it exists, the kernel gives SIGTERM to another thread than the main one
 $FAKE_VERSION, if set, is the version of the process, and $FAKE_HUB, as JSON, replaces constants
 of hub.py.
 """
 
 import json
 import os
+import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -68,6 +72,18 @@ if "server" in sys.orig_argv:
                 time.sleep(60)
         really(self)
 
+    def run(self, sync_server, really=hub.Hub.run) -> None:
+        if (home / "signals_elsewhere").exists():
+            threading.Thread(target=threading.Event().wait, daemon=True).start()
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})  # and in the threads to come
+        really(self, sync_server)
+
+    hub.Hub.run = run
+    if (home / "no_sockets").exists():
+        def socket_path(_dir_fd: int) -> str:
+            raise PermissionError(1, "Operation not permitted")
+
+        hub.socket_path = socket_path
     vars(hub).update(json.loads(os.environ.get("FAKE_HUB", "{}")))
     server.SyncServer.shutdown = shutdown
     apple = Apple({"alice@example.com": ("1001", FakeZone(count=120, prefix="alice-"))})

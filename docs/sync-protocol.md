@@ -31,12 +31,16 @@ server is still on its way out, `serve` waits for the lock, and ends quietly if 
 closed meanwhile.
 
 **On the socket.** The client's first line says who it is, `{"role": "app" | "guest", "version":
-"<chitra-sync's>"}`, and the server's first line is `welcome`. After that the client sends
-commands as on `stdin`. The server sends a line of one of three kinds: an event (`{…`), for
+"<chitra-sync's>", "cache_dir": …, "session_dir": …}`, with the canonical paths of its two folders.
+The server's first line is `welcome`. After that the client sends commands as on `stdin`. The server sends a line of one of three kinds: an event (`{…`), for
 `serve`'s `stdout`; a log line (`#…`), for its `stderr`; or `=N`, which ends the connection and is
 the status `serve` exits with. Log lines go to every client, and the first client also gets the last
 200 lines logged before it came. A connection that ends without a welcome (the server is stopping,
 or is of another version) makes `serve` start the next server.
+
+A client whose folders aren't the server's own is refused, because it would look for downloads
+where this server puts none: it gets the `welcome`, an `error` with the code `other_folders`, and
+`serve` exits with status 1.
 
 **Two roles.**
 
@@ -47,15 +51,18 @@ or is of another version) makes `serve` start the next server.
 | `hello` | Starts what waits for the app: held uploads, held deletions, an unfinished library removal, the sweep of partial files left by a process that was cut short | Only the reply, without `video_streaming` |
 | `auth_resume` | Also records the library's owner, moves the upload queue and opens the libraries, whoever resumed the session | Opens nothing: the first download or link does |
 | Receives | Every event but the answers to a guest's commands | The answers to its own commands, `auth_state`, and `asset_ready`, `asset_failed` and `asset_progress` for what it asked for and hasn't cancelled |
-| Leaving | Its sync, video, downloads and waiting uploads stop | Its downloads and links stop |
+| Leaving | Its sync, video, downloads and waiting uploads stop. An upload or other write that is already running finishes | Its downloads and links stop |
 
 - Commands of all clients run one at a time, in the order they arrive. `id` and `request_id`
   belong to a connection: two clients may use the same ones.
+- A command that fails unexpectedly, for example because a field has the wrong type, is answered
+  with an `error` whose code is `command_failed` and that carries its `id`. The server goes on.
 - A download that several clients want runs once, as urgently as the most urgent of them asked,
   and is answered to each. `cancel_fetches` takes back only the sender's request.
 - An `auth_resume` doesn't touch a session that is open or being opened: it is answered with the
-  current `auth_state`, or with the outcome. For a guest that holds for every state but `offline`,
-  which is tried again.
+  current `auth_state`, or with the outcome. For a guest that holds for every state but
+  `offline`, which is tried again. An `auth_login` replaces a resume under way, which then changes
+  nothing and reports nothing.
 - When the session ends by `sign_out` or `clear_library`, a guest's requests end with
   `asset_failed`, or an `asset_link` with an `error`. So do those it sends while signed out.
 
@@ -68,7 +75,7 @@ of its own version.
 
 **Where the catalog can't be shared**, because its file system has no locks or no sockets,
 `--downloads-only` exits with status 4, and for the app `serve` is the server itself, as the only
-process.
+process. It holds `chitra-sync.lock` if the file system has locks, so a command waits for it.
 
 ## Versions and compatibility
 
@@ -273,7 +280,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `asset_failed` | `source_id`, `asset_id`, `tier`, `reason` | A download gave up; `reason` is redacted, user-readable text |
 | `asset_link` | `source_id`, `asset_id`, `request_id`, and either `url`, `size` (bytes) and, when known, `expires` (Unix seconds), or `error` (a short English reason) | v15. The one answer to an `asset_link` command |
 | `shutdown` | `id`, `ok` | Reply to `shutdown` |
-| `error` | `id` (optional), `code`, `message`, `reason` (optional) | `code` is one of `auth`, `network`, `protocol` (unparseable line), `unknown_cmd`, `schema_error`, `schema_too_new`, `schema_migration_failed`, `clear_library` (v6), `downloads_only`, `app_connected`. Schema errors are sent before the sidecar exits with status 3. `message` is redacted. When `reason` is one of `account_locked`, `security_keys_unsupported`, `photos_not_enabled`, `icloud_unreachable`, `invalid_credentials`, `legacy_2sa_unsupported`, `invalid_2fa_code` or `remove_library` (v11), the UI translates it locally and falls back to `message` otherwise |
+| `error` | `id` (optional), `code`, `message`, `reason` (optional) | `code` is one of `auth`, `network`, `protocol` (unparseable line), `unknown_cmd`, `schema_error`, `schema_too_new`, `schema_migration_failed`, `clear_library` (v6), `downloads_only`, `app_connected`, `other_folders`, `command_failed`. Schema errors are sent before the sidecar exits with status 3. `message` is redacted. When `reason` is one of `account_locked`, `security_keys_unsupported`, `photos_not_enabled`, `icloud_unreachable`, `invalid_credentials`, `legacy_2sa_unsupported`, `invalid_2fa_code` or `remove_library` (v11), the UI translates it locally and falls back to `message` otherwise |
 
 ## One account per library (v6)
 

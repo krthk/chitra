@@ -504,6 +504,8 @@ class SyncServer:
         self._auth_lock = threading.Lock()
         self._auth_state: dict[str, Any] | None = None  # the last one every client was told
         self._sign_in: object | None = None  # the sign-in or resume under way; its outcome is told to all
+        self._newest_sign_in: object | None = None  # the last one started, under way or not
+        self._this_thread = threading.local()  # .sign_in: the one this thread runs
         self._asset_write_busy = False
         self._apply_thread: threading.Thread | None = None
         self._applying = False  # between the user's Apply and its answer
@@ -631,9 +633,15 @@ class SyncServer:
             self._log(f"Orphan temp sweep error: {exc}")
 
     def _emit(self, payload: dict[str, Any], clients: Iterable[Hashable] | None = None) -> None:
-        """Send an event to ``clients``, or to whoever gets such events unasked (see Outlet)."""
+        """Send an event to ``clients``, or to whoever gets such events unasked (see Outlet).
+
+        Once retired, only a guest's own answers: it was told that its other requests failed,
+        but one that a worker was just answering is known to that worker alone.
+        """
         with self._out_lock:
-            if not self._retired:
+            if self._retired:
+                clients = tuple(client for client in clients or () if client is not None)
+            if clients is None or clients:
                 self._outlet.send(payload, clients)
 
     def _emit_sync_progress(
@@ -690,8 +698,15 @@ class SyncServer:
         self._emit({"event": "background_progress", "phase": phase, "done": done, "total": total})
 
     def _emit_auth_state(self, payload: dict[str, Any]) -> None:
-        """Emits an auth_state transition, then the capabilities it leaves the UI with."""
+        """Emits an auth_state transition, then the capabilities it leaves the UI with.
+
+        Nothing from a sign-in or resume that a newer one has replaced: that one's outcome counts.
+        """
         with self._auth_lock:  # together, so a client that asks meanwhile gets this one or a later one
+            if self._replaced_sign_in():
+                return
+            if payload["state"] != "authenticated":
+                self._auth_ready.clear()
             self._sign_in = None
             self._auth_state = payload
             self._emit(payload)
@@ -722,13 +737,11 @@ class SyncServer:
         self._emit({"event": "capabilities", **self.capabilities()})
 
     def _emit_adp_blocked(self) -> None:
-        self._auth_ready.clear()
         self._emit_auth_state({"event": "auth_state", "state": "adp_blocked", "apple_id": self._apple_id,
                                "hint": "Advanced Data Protection blocked Photos web access.",
                                "hint_code": "adp_blocked"})
 
     def _emit_session_expired(self) -> None:
-        self._auth_ready.clear()
         self._emit_auth_state({"event": "auth_state", "state": "session_expired", "apple_id": self._apple_id, "hint": ""})
 
     def _log(self, message: str) -> None:
@@ -818,7 +831,9 @@ class SyncServer:
         if client is None:
             with self._session_lock:
                 self._app_here = False
-            self._icloud_writes = False  # the file uploading finishes; the queue waits for the app
+            # The writes it asked for finish, so the writes switch stays as it left it; a guest
+            # can send none. The next upload and any sync wait for the app's next hello.
+            self._sync_paused = True
             self._stop_sync()
             self._close_video()
 
@@ -943,9 +958,8 @@ class SyncServer:
             tier = str(msg.get("tier") or "thumb")
             asset_ids = [str(x) for x in (msg.get("asset_ids") or []) if x]
             if client is not None and self._signed_out():  # sent before it heard: nothing would come of it
-                for aid in dict.fromkeys(asset_ids):
-                    self._emit({"event": "asset_failed", "source_id": "icloud", "asset_id": aid, "tier": tier,
-                                "reason": LINK_NO_SESSION}, (client,))
+                self._downloader.report_failed([(aid, tier, client) for aid in dict.fromkeys(asset_ids)],
+                                               LINK_NO_SESSION)
                 return
             priority = str(msg.get("priority") or "normal")
             if priority == "high":
@@ -972,9 +986,10 @@ class SyncServer:
 
     def _start_sign_in(self, work: Callable[..., None], *args: Any) -> None:
         """Run a sign-in or resume on a thread; the caller holds _auth_lock."""
-        attempt = self._sign_in = object()
+        attempt = self._sign_in = self._newest_sign_in = object()
 
         def run() -> None:
+            self._this_thread.sign_in = attempt
             try:
                 work(*args)
             finally:
@@ -983,6 +998,19 @@ class SyncServer:
                         self._sign_in = None
 
         threading.Thread(target=run, daemon=True, name="chitra-sign-in").start()
+
+    def _replaced_sign_in(self) -> bool:
+        """Whether this thread runs a sign-in or resume that is no longer the newest."""
+        mine = getattr(self._this_thread, "sign_in", None)
+        return mine is not None and mine is not self._newest_sign_in
+
+    def _begin_sign_in(self, apple_id: str) -> bool:
+        """Name the account being signed in; False if a newer sign-in has named its own."""
+        with self._auth_lock:
+            if self._replaced_sign_in():
+                return False
+            self._apple_id = apple_id
+            return True
 
     def _resume(self, apple_id: str, client: Hashable) -> None:
         """auth_resume: resume the saved session, unless another client has done it already.
@@ -1211,11 +1239,15 @@ class SyncServer:
             session, url, headers={"Range": byte_range, "Accept-Encoding": "identity"}, timeout=(15, 30))
 
     def _claim_session(self, api: Any) -> SessionGuard | None:
-        """Make ``api`` the only session that may save itself; None once signed out."""
+        """Make ``api`` the only session that may save itself; None once signed out, or if a
+        newer sign-in has started, whose session it is to be."""
         guard = SessionGuard(api)
         # Under the session lock: an older session's discovery reports its failure before
         # anything this sign-in reports (needs_2fa, offline...), never after.
         with self._session_lock, self._state_lock:
+            if self._replaced_sign_in():
+                guard.close()
+                return None
             previous, self._session_guard = self._session_guard, guard
             self._unverified_api = self._mismatched_api = None
         if previous is not None:
@@ -1567,11 +1599,11 @@ class SyncServer:
         try:
             resolved = apple_id or (self._load_apple_id() or "")
             if not resolved:
-                self._auth_ready.clear()
                 self._emit_auth_state({"event": "auth_state", "state": "needs_login", "hint": ""})
                 return
 
-            self._apple_id = resolved
+            if not self._begin_sign_in(resolved):
+                return
             candidate = self._factory(
                 resolved,
                 password=None,
@@ -1604,7 +1636,6 @@ class SyncServer:
 
         if guard is not None and self._session_guard is not guard:
             return  # a newer sign-in took over while this one waited for the network
-        self._auth_ready.clear()
         payload: dict[str, Any] = {"event": "auth_state", "state": state, "apple_id": self._apple_id, "hint": hint}
         if hint_code:
             payload["hint_code"] = hint_code
@@ -1612,12 +1643,12 @@ class SyncServer:
 
     def _do_auth_login(self, apple_id: str, password: str) -> None:
         if not apple_id or not password:
-            self._auth_ready.clear()
             self._emit_auth_state({"event": "auth_state", "state": "needs_login",
                                    "hint": "Apple ID and password required.",
                                    "hint_code": "credentials_required"})
             return
-        self._apple_id = apple_id
+        if not self._begin_sign_in(apple_id):
+            return
         self._auth_ready.clear()
         try:
             api = self._factory(
@@ -1703,7 +1734,6 @@ class SyncServer:
         with self._state_lock:
             api, guard = self._unverified_api, self._session_guard
         if api is None:
-            self._auth_ready.clear()
             self._emit_auth_state({"event": "auth_state", "state": "needs_login",
                                    "hint": "Sign in first.", "hint_code": "sign_in_first"})
             return
@@ -1739,9 +1769,9 @@ class SyncServer:
 
         self._open_session(api, guard)
 
-    def _start_sync(self, *, mode: str) -> None:
+    def _start_sync(self, *, mode: str, unless_paused: bool = False) -> None:
         with self._state_lock:
-            if self._api is None:
+            if self._api is None or (unless_paused and self._sync_paused):
                 return
             if self._sync_running:
                 if self._sync_cancel.is_set() or self._sync_backfilling:
@@ -1762,7 +1792,7 @@ class SyncServer:
             if self._sync_running and not self._sync_cancel.is_set():
                 self._sync_next_mode = self._sync_next_mode or "incremental"
                 return
-        self._start_sync(mode="incremental")
+        self._start_sync(mode="incremental", unless_paused=True)
 
     def _stop_sync(self) -> None:
         with self._state_lock:

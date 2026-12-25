@@ -18,6 +18,13 @@ START_LOCK_NAME = "chitra-sync.start.lock"  # held while looking for a server an
 SOCKET_NAME = "chitra-sync.sock"
 
 
+def default_session_dir() -> Path:
+    """Return the XDG data directory for iCloud session cookies (0700)."""
+    xdg_data = os.environ.get("XDG_DATA_HOME")
+    base = Path(xdg_data) if xdg_data else Path.home() / ".local" / "share"
+    return base / "chitra" / "icloud-session"
+
+
 def socket_path(dir_fd: int) -> str:
     """The socket in the open directory ``dir_fd``, however long that directory's own path is:
     a socket's address holds 107 bytes."""

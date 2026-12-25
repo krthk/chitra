@@ -13,12 +13,14 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 
-from test_accounts import ALICE, AccountTestCase
+from test_accounts import ALICE, BOB, AccountTestCase
 
 from chitra_sync import onlyone
 from chitra_sync.downloader import PRIO_BACKGROUND, PRIO_VIEWER_OR_EXPORT
@@ -30,7 +32,8 @@ TESTS = Path(__file__).parent
 class Client:
     """A `serve` process, spoken to as the app and the commands do."""
 
-    def __init__(self, test: SharedServerTests, *extra: str, version: str = "") -> None:
+    def __init__(self, test: SharedServerTests, *extra: str, version: str = "", cache: Path | None = None,
+                 sessions: Path | None = None) -> None:
         self.test = test
         self.events: list[dict[str, Any]] = []
         self.received = b""
@@ -38,7 +41,7 @@ class Client:
         with self.log.open("wb") as log:
             self.proc = subprocess.Popen(
                 [sys.executable, "-m", "chitra_sync.cli", "serve", "--db", str(test.db), "--cache-dir",
-                 str(test.root / "cache"), "--session-dir", str(test.sessions), *extra],
+                 str(cache or test.root / "cache"), "--session-dir", str(sessions or test.sessions), *extra],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, bufsize=0, start_new_session=True,
                 env={**test.env, "FAKE_VERSION": version})
         test.clients.append(self)
@@ -207,6 +210,34 @@ class SharedServerTests(AccountTestCase):
         self.assertLessEqual({e["event"] for e in guest.events},
                              {"hello", "error", "auth_state", "asset_link", "asset_ready"})
         self.assertEqual([e["code"] for e in guest.got("error")], ["downloads_only"] * 2)
+
+    def test_a_command_that_fails_is_answered_and_ends_nothing(self) -> None:
+        app, guest = self.app().sign_in(), self.guest().sign_in()
+        guest.send("fetch_assets", id=41, tier="original", asset_ids=5)
+        app.send("cancel_fetches", id=42, asset_ids=5)
+        guest.wait("error", id=41, code="command_failed")
+        app.wait("error", id=42, code="command_failed")
+        for client, asset in ((app, self.a), (guest, self.b)):
+            client.fetch(asset)
+            client.wait("asset_ready", asset_id=asset)
+        self.assertEqual((len(app.got("error")), len(guest.got("error"))), (1, 1))
+        self.assertIn("fetch_assets failed: TypeError", app.log.read_text())
+        self.assertEqual(len(self.journal("server")), 1)
+
+    def test_a_client_with_other_folders_is_refused(self) -> None:
+        app = self.app().sign_in()
+        for folders in ({"cache": self.root / "elsewhere"}, {"sessions": self.root / "elsewhere"}):
+            with self.subTest(folders=list(folders)):
+                other = self.guest(**folders)
+                other.wait("error", code="other_folders")
+                self.assertEqual(other.exit_code(), 1)
+        link = self.root / "link"
+        link.symlink_to(self.root / "cache")
+        same = self.guest(cache=link).sign_in()  # the same folder by another name
+        same.fetch(self.a)
+        same.wait("asset_ready", asset_id=self.a)
+        app.settle()
+        self.assertEqual(len(self.journal("server")), 1)
 
     def test_a_second_client_leaves_the_open_session_alone(self) -> None:
         self.hang.touch()
@@ -485,6 +516,14 @@ class SharedServerTests(AccountTestCase):
                     self.hang.unlink(missing_ok=True)
                     self.assertFalse((self.db.parent / onlyone.SOCKET_NAME).exists())
 
+    def test_sigterm_ends_the_server_whichever_thread_gets_it(self) -> None:
+        (self.root / "signals_elsewhere").touch()
+        app = self.app().start()
+        server, = self.servers()
+        signal.pidfd_send_signal(server, signal.SIGTERM)
+        self.assert_gone(server)
+        self.assertEqual(app.exit_code(), 0)
+
     def test_a_server_that_cannot_stop_is_gone_all_the_same(self) -> None:
         self.env["FAKE_HUB"] = json.dumps({"EXIT_SEC": 0.3})
         (self.root / "stuck").touch()
@@ -510,8 +549,20 @@ class SharedServerTests(AccountTestCase):
         self.assertFalse((self.db.parent / onlyone.SOCKET_NAME).exists())
         self.assert_lock_free()
 
-    def assert_lock_free(self) -> None:
-        with (self.db.parent / onlyone.LOCK_NAME).open() as lock:
+    def test_without_sockets_the_app_serves_itself_and_holds_the_library(self) -> None:
+        (self.root / "no_sockets").touch()
+        app = self.app().start()
+        self.assert_lock_free(onlyone.START_LOCK_NAME)
+        with self.assertRaises(BlockingIOError):
+            self.assert_lock_free()
+        guest = self.guest()
+        self.wait_until(lambda: self.blocked(guest), "the guest to wait for the app")
+        self.assertEqual(app.end(), 0)
+        self.assertEqual(guest.exit_code(), 4)
+        self.assert_lock_free()
+
+    def assert_lock_free(self, name: str = onlyone.LOCK_NAME) -> None:
+        with (self.db.parent / name).open() as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_the_server_outlives_the_client_that_started_it(self) -> None:
@@ -561,6 +612,107 @@ class SharedServerTests(AccountTestCase):
         """Waiting for a lock, as the kernel lists it."""
         return any(" -> " in line and f" {client.proc.pid} " in line
                    for line in Path("/proc/locks").read_text().splitlines())
+
+
+class GuestAnswerTests(AccountTestCase):
+    """What a guest is answered as the session it was using ends."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.sent: list[tuple[dict[str, Any], Any]] = []
+        outlet = SimpleNamespace(send=lambda payload, clients: self.sent.append((payload, clients)))
+        self.srv.shutdown()
+        self.srv = self.make_server(outlet=outlet)
+        self.srv._do_auth_login(ALICE, "pw")
+
+    def answers(self, event: str) -> list[dict[str, Any]]:
+        return [payload for payload, clients in self.sent if payload["event"] == event and clients == ("guest",)]
+
+    def test_an_answer_under_way_as_the_app_signs_out_still_arrives(self) -> None:
+        photo = self.zones[ALICE].asset_name(3)
+        old, emit = self.srv, self.srv._downloader._emit
+        taken, signed_out = threading.Event(), threading.Event()
+        self.addCleanup(signed_out.set)
+
+        def late(payload: dict[str, Any], clients: Any) -> None:
+            taken.set()  # it is nobody's request any more, and not answered yet
+            signed_out.wait(GUARD_SEC)
+            emit(payload, clients)
+
+        old._downloader._emit = late
+        old._open_asset_download = lambda asset, version: SimpleNamespace(content=b"the file")
+        old.handle_command({"cmd": "fetch_assets", "tier": "original", "asset_ids": [photo], "priority": "high"}, "guest")
+        self.assertTrue(taken.wait(GUARD_SEC))
+        self.srv = old.handle_command({"cmd": "sign_out"})
+        signed_out.set()
+        old._downloader.join(GUARD_SEC)
+        self.assertEqual([e["asset_id"] for e in self.answers("asset_ready") + self.answers("asset_failed")], [photo])
+        old._emit({"event": "albums_updated"})  # what the app gets stays with the session that ended
+        old._emit({"event": "asset_ready"}, (None,))
+        self.assertEqual([p for p, _ in self.sent if p["event"] in ("albums_updated", "asset_ready") and p.keys() == {"event"}], [])
+
+    def test_a_signed_out_guest_hears_of_a_shared_album_photo_by_its_source(self) -> None:
+        with self.srv.db._write() as cur:
+            cur.execute("INSERT INTO sources (source_id, kind, label) VALUES ('icloud_shared', 'icloud_shared', 'S')")
+            cur.execute("INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day) "
+                        "VALUES ('icloud_shared', 'stream', 'SharedStream:x', 'm', 0, 19700101)")
+        self.send("sign_out")
+        self.srv.handle_command({"cmd": "fetch_assets", "tier": "thumb", "asset_ids": ["stream", "gone"]}, "guest")
+        self.assertEqual([(e["source_id"], e["asset_id"], e["tier"]) for e in self.answers("asset_failed")],
+                         [("icloud_shared", "stream", "thumb"), ("icloud", "gone", "thumb")])
+
+
+class SupersededResumeTests(AccountTestCase):
+    """The app signs in while a guest's resume is still under way."""
+
+    def sign_in_during(self, hold: threading.Event, asked: threading.Event) -> None:
+        self.srv.handle_command({"cmd": "auth_resume"}, "guest")
+        self.assertTrue(asked.wait(GUARD_SEC))
+        resume, = (t for t in threading.enumerate() if t.name == "chitra-sign-in")
+        self.send("auth_login", apple_id=BOB, password="pw")
+        self.wait(self.auth_states, "the sign-in")
+        hold.set()
+        resume.join(GUARD_SEC)
+        self.assertEqual(self.auth_states(), ["authenticated"])
+        self.assertTrue(self.srv._auth_ready.is_set())
+        self.assertEqual(self.srv._apple_id, BOB)
+        self.assertIs(self.srv._session_guard, self.srv._api_guard)
+
+    def held(self, result: Callable[..., Any]) -> tuple[Callable[..., Any], threading.Event, threading.Event]:
+        """``result``, whose first call waits for the first event and sets the second."""
+        hold, asked = threading.Event(), threading.Event()
+        self.addCleanup(hold.set)
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            if not asked.is_set():
+                asked.set()
+                hold.wait(GUARD_SEC)
+            return result(*args, **kwargs)
+
+        return call, hold, asked
+
+    def test_one_that_finds_no_saved_sign_in(self) -> None:
+        self.srv._load_apple_id, *events = self.held(lambda: None)
+        self.sign_in_during(*events)
+
+    def test_one_that_finds_another_saved_sign_in(self) -> None:
+        self.srv._load_apple_id, *events = self.held(lambda: ALICE)
+        self.sign_in_during(*events)
+
+    def test_one_that_is_still_opening_its_session(self) -> None:
+        self.saved_id = ALICE
+        self.srv._factory, *events = self.held(self.apple.service)
+        self.sign_in_during(*events)
+
+    def test_one_that_fails_to_open_its_session(self) -> None:
+        def service(apple_id: str, **kwargs: Any) -> Any:
+            if apple_id == ALICE:
+                raise OSError("unreadable")
+            return self.apple.service(apple_id, **kwargs)
+
+        self.saved_id = ALICE
+        self.srv._factory, *events = self.held(service)
+        self.sign_in_during(*events)
 
 
 class SharedFetchTests(AccountTestCase):
