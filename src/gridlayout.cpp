@@ -69,13 +69,17 @@ int decodeBucketForPixels(int physicalPixels) {
     // Thresholds stay within ~4px of each bucket so tiles decode at native sharpness
     // without shrinking the decoded-thumbnail cache below the visible tile size.
     static constexpr int kThresholds[] = {98, 132, 166, 212, 262, 328, 424};
-    static constexpr int kBuckets[] = {96, 128, 160, 208, 256, 320, 416, 512};
+    static constexpr int kBuckets[] = {96, 128, 160, 208, 256, 320, 416, kMaxDecodePixels};
     const int px = qMax(1, physicalPixels);
     for (int i = 0; i < int(sizeof(kThresholds) / sizeof(kThresholds[0])); ++i) {
         if (px <= kThresholds[i])
             return kBuckets[i];
     }
     return kBuckets[sizeof(kBuckets) / sizeof(kBuckets[0]) - 1];
+}
+
+int settledDecodePixelsForPixels(int physicalPixels) {
+    return qBound(kMinDecodePixels, physicalPixels, kMaxDecodePixels);
 }
 
 int minColumnsForWidth(int baseTileWidth, double usableWidth, int maxColumns) {
@@ -104,7 +108,9 @@ Metrics computeMetrics(bool dense, double usableWidth, double screenWidth, doubl
     m.tileRadius = approxTile < 64.0 ? 2 : (approxTile < 105.0 ? 3 : 4);
     m.tileSize = qMax(24, int(std::floor((u - double(m.tileGap) * double(m.columns - 1)) / double(m.columns))));
     m.chromeTier = m.tileSize <= kDenseChromeMaxPx ? 0 : (m.tileSize <= kCompactChromeMaxPx ? 1 : 2);
-    m.decodeBucketPx = decodeBucketForPixels(int(std::ceil(double(m.tileSize) * scale)));
+    const int physicalTilePx = int(std::ceil(double(m.tileSize) * scale));
+    m.decodeBucketPx = decodeBucketForPixels(physicalTilePx);
+    m.settledDecodePx = settledDecodePixelsForPixels(physicalTilePx);
     return m;
 }
 
@@ -190,6 +196,7 @@ QVariantMap toVariantMap(const Metrics &m) {
         {QStringLiteral("tileRadius"), m.tileRadius},
         {QStringLiteral("tileSize"), m.tileSize},
         {QStringLiteral("decodeBucketPx"), m.decodeBucketPx},
+        {QStringLiteral("settledDecodePx"), m.settledDecodePx},
         {QStringLiteral("chromeTier"), m.chromeTier},
     };
 }

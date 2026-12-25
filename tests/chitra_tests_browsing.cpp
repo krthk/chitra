@@ -1634,6 +1634,53 @@ private slots:
         QCOMPARE(decodeBucketForPixels(324), 320);
         QCOMPARE(decodeBucketForPixels(960), 512);
 
+        // Exact settled decode size stays bounded [kMinDecodePixels..kMaxDecodePixels] (Q39, #358).
+        QCOMPARE(settledDecodePixelsForPixels(-10), kMinDecodePixels);
+        QCOMPARE(settledDecodePixelsForPixels(0), kMinDecodePixels);
+        QCOMPARE(settledDecodePixelsForPixels(24), kMinDecodePixels);
+        QCOMPARE(settledDecodePixelsForPixels(kMinDecodePixels), kMinDecodePixels);
+        QCOMPARE(settledDecodePixelsForPixels(48), 48);
+        QCOMPARE(settledDecodePixelsForPixels(177), 177);
+        QCOMPARE(settledDecodePixelsForPixels(266), 266);
+        QCOMPARE(settledDecodePixelsForPixels(354), 354);
+        QCOMPARE(settledDecodePixelsForPixels(kMaxDecodePixels), kMaxDecodePixels);
+        QCOMPARE(settledDecodePixelsForPixels(513), kMaxDecodePixels);
+        QCOMPARE(settledDecodePixelsForPixels(960), kMaxDecodePixels);
+
+        // Issue #358 cases: 1x 1920px @ 1628px usable decodes at exact 177px (not 208px bucket),
+        // HiDPI scales via ceil(tileSize * dpr), large 2-col tiles stay capped at 512px,
+        // and dense small tiles decode at exact size without rounding up to 96px.
+        {
+            const Metrics days1x = computeMetrics(false, 1628, 1920, 1.0, 1.0);
+            QCOMPARE(days1x.tileSize, 177);
+            QCOMPARE(days1x.decodeBucketPx, 208);
+            QCOMPARE(days1x.settledDecodePx, 177);
+            QCOMPARE(toVariantMap(days1x).value("settledDecodePx").toInt(), 177);
+
+            const Metrics days15x = computeMetrics(false, 1628, 1920, 1.5, 1.0);
+            QCOMPARE(days15x.settledDecodePx,
+                     settledDecodePixelsForPixels(int(std::ceil(double(days15x.tileSize) * 1.5))));
+            QVERIFY(days15x.settledDecodePx < days15x.decodeBucketPx);
+
+            const Metrics days2x = computeMetrics(false, 1628, 1920, 2.0, 1.0);
+            QCOMPARE(days2x.settledDecodePx,
+                     settledDecodePixelsForPixels(int(std::ceil(double(days2x.tileSize) * 2.0))));
+            QVERIFY(days2x.settledDecodePx < days2x.decodeBucketPx);
+
+            const Metrics twoCols = computeMetrics(false, 1600, 1920, 1.0,
+                                                   zoomForColumns(false, 2, 1600, 1920, 1.0));
+            QCOMPARE(twoCols.columns, 2);
+            QVERIFY(twoCols.tileSize > kMaxDecodePixels);
+            QCOMPARE(twoCols.decodeBucketPx, kMaxDecodePixels);
+            QCOMPARE(twoCols.settledDecodePx, kMaxDecodePixels);
+
+            const Metrics denseSmall = computeMetrics(true, 1200, 1920, 1.0,
+                                                      zoomForColumns(true, 24, 1200, 1920, 1.0));
+            QVERIFY(denseSmall.tileSize >= kMinDecodePixels && denseSmall.tileSize < 96);
+            QCOMPARE(denseSmall.decodeBucketPx, 96);
+            QCOMPARE(denseSmall.settledDecodePx, denseSmall.tileSize);
+        }
+
         // Compressed Months & Years card sizing adapts to viewport width and resolution.
         {
             const MonthCardMetrics mNarrow = computeMonthCards(520, 1920, 1.0);

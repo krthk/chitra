@@ -2351,8 +2351,16 @@ ApplicationWindow {
                             readonly property int tileRadius: Math.min(Number(gridMetrics.tileRadius), theme.radius)
                             readonly property real tileSize: Number(gridMetrics.tileSize)
                             readonly property int chromeTier: Number(gridMetrics.chromeTier)
-                            readonly property int targetDecodePixels: Number(gridMetrics.decodeBucketPx)
+                            readonly property int bucketDecodePixels: Number(gridMetrics.decodeBucketPx)
+                            readonly property int targetDecodePixels: Number(gridMetrics.settledDecodePx)
                             property int settledDecodePixels: 160
+                            property int lastDecodeUsableWidth: 0
+                            onUsableWidthChanged: {
+                                Qt.callLater(() => {
+                                    if (gridArea.width > 0)
+                                        gridArea.lastDecodeUsableWidth = gridArea.usableWidth
+                                })
+                            }
                             property string activeMonthLabel: ""
                             property int activeYear: 0
                             property int activeMonth: 0
@@ -3105,10 +3113,17 @@ ApplicationWindow {
                             }
 
                             onTargetDecodePixelsChanged: {
-                                if (!zoomBusy)
-                                    settledDecodePixels = targetDecodePixels
-                                else
+                                if (zoomBusy) {
+                                    // Use quantized buckets while a zoom gesture or its animation runs
+                                    // (Q39, #358); decodeSettleTimer refines to the exact size once idle.
+                                    settledDecodePixels = Number(gridMetrics.decodeBucketPx)
                                     decodeSettleTimer.restart()
+                                } else if (lastDecodeUsableWidth > 0 && lastDecodeUsableWidth !== usableWidth && gridList.count > 0) {
+                                    decodeSettleTimer.restart()
+                                } else {
+                                    decodeSettleTimer.stop()
+                                    settledDecodePixels = targetDecodePixels
+                                }
                             }
                             onZoomBusyChanged: {
                                 if (!zoomBusy && settledDecodePixels !== targetDecodePixels)
@@ -3357,7 +3372,8 @@ ApplicationWindow {
                             }
 
                             // Tiles kept alive (visible rows plus the ListView cacheBuffer) and their
-                            // quantized decode bucket size the decoded-thumbnail memory budget.
+                            // active decode size (exact at rest, quantized during zoom gestures) size
+                            // the decoded-thumbnail memory budget.
                             readonly property int liveTiles: computedColumns
                                 * (Math.ceil((height + 2 * gridList.cacheBuffer) / Math.max(1, tileSize + tileGap)) + 1)
                             readonly property int tilePixels: settledDecodePixels
@@ -3370,6 +3386,8 @@ ApplicationWindow {
                                 if (isDenseMode)
                                     lastGridMode = "all"
                                 settledDecodePixels = targetDecodePixels
+                                if (width > 0)
+                                    lastDecodeUsableWidth = usableWidth
                                 backend.rowModel.columns = computedColumns
                                 backend.rowModel.trimTileSlots()
                                 Qt.callLater(gridArea.updateActiveMonth)
