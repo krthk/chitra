@@ -4320,6 +4320,133 @@ private slots:
         ui.warnings.removeIf([](const QString &w) { return w.contains("injected-hero-race-error"); });
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+
+    // #375: a scrolled dense-grid zoom step binds visible tiles once (not twice across
+    // setColumns + positionViewAtIndex), holds retained pixels across the reassignment without
+    // flashing blank, keeps tile delegates slim (no per-tile DragHandler/MouseArea/Timer/Behavior),
+    // and flushes deferred off-screen cacheBuffer rows immediately when scrolling resumes.
+    void scrolledDenseZoomRebindsOnceAndKeepsTilesSlim() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("dense-zoom-rebind", "en", false, seedMultiYearCatalog));
+        auto *gridArea = named(ui.root, "gridArea");
+        auto *gridList = named(ui.root, "gridList");
+        QVERIFY(gridArea && gridList);
+
+        ui.backend->setGridGranularity("all");
+        QTRY_VERIFY(ui.backend->rowModel()->denseMode());
+        // Zoom out to near-densest columns so many rows are live and scrolled positioning jumps far.
+        const int maxCols = gridArea->property("maxColumns").toInt();
+        const int minCols = gridArea->property("minColumns").toInt();
+        const int autoCols = gridArea->property("autoColumns").toInt();
+        const int startCols = ui.backend->steppedGridColumns(maxCols, +1, minCols, maxCols, autoCols);
+        QVERIFY(startCols >= 10 && maxCols > startCols);
+        const double usable = gridArea->property("usableWidth").toDouble();
+        const double screenW = ui.window->screen() ? ui.window->screen()->size().width() : 1920.0;
+        ui.backend->setAllTileZoom(ui.backend->zoomForGridColumns(true, startCols, usable, screenW, ui.window->devicePixelRatio()));
+        QTRY_COMPARE(gridArea->property("computedColumns").toInt(), startCols);
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+
+        // Scroll well into the middle of the library so zooming jumps rows rather than staying at row 0.
+        const int rows = ui.backend->rowModel()->rowCount();
+        QVERIFY(rows > 30);
+        QMetaObject::invokeMethod(gridList, "positionViewAtIndex", Q_ARG(int, rows / 2), Q_ARG(int, 1));
+        QTRY_VERIFY(!gridList->property("atYBeginning").toBool());
+
+        QList<QPointer<QQuickItem>> before;
+        collectNamed(gridList, "tileThumbnail", before);
+        QVERIFY(before.size() >= startCols * 3);
+        QTRY_VERIFY(std::all_of(before.cbegin(), before.cend(), [](const QPointer<QQuickItem> &img) {
+            return !img || !img->isVisible() || img->property("status").toInt() == 1;
+        }));
+
+        // Verify per-tile delegate stays slim: no per-tile DragHandler, MouseArea, Timer, or Behavior.
+        int perTileDrag = 0, perTileMouse = 0, perTileTimer = 0, perTileBehavior = 0;
+        for (const QPointer<QQuickItem> &img : std::as_const(before)) {
+            if (!img || !img->parentItem())
+                continue;
+            QQuickItem *tile = img->parentItem();
+            std::function<void(QObject *)> scan = [&](QObject *obj) {
+                if (obj->inherits("QQuickDragHandler")) ++perTileDrag;
+                if (obj->inherits("QQuickMouseArea") && obj->objectName() != QLatin1String("tileSelectTick")) ++perTileMouse;
+                if (obj->inherits("QQmlTimer")) ++perTileTimer;
+                if (obj->inherits("QQuickBehavior")) ++perTileBehavior;
+                for (QObject *child : obj->children())
+                    scan(child);
+            };
+            scan(tile);
+        }
+        QCOMPARE(perTileDrag, 0);
+        QCOMPARE(perTileMouse, 0);
+        QCOMPARE(perTileTimer, 0);
+        QCOMPARE(perTileBehavior, 0);
+
+        // Watch visible tiles across a scrolled zoom-out step to the densest rung.
+        const auto onScreen = [gridList](QQuickItem *img) {
+            const qreal y = img->mapToItem(gridList, QPointF(0, 0)).y();
+            return img->isVisible() && y >= 0 && y + img->height() <= gridList->height();
+        };
+        std::vector<std::pair<QPointer<QQuickItem>, std::unique_ptr<QSignalSpy>>> spies;
+        QSet<QQuickItem *> blanked;
+        QObject guard;
+        for (const QPointer<QQuickItem> &img : std::as_const(before)) {
+            if (!img || !onScreen(img))
+                continue;
+            auto spy = std::make_unique<QSignalSpy>(img.data(), SIGNAL(sourceChanged(QUrl)));
+            QVERIFY(spy->isValid());
+            spies.emplace_back(img, std::move(spy));
+            connect(img.data(), &QQuickItem::opacityChanged, &guard, [&blanked, item = img.data()] {
+                if (item->opacity() < 1.0)
+                    blanked.insert(item);
+            });
+        }
+        QVERIFY(spies.size() >= startCols);
+
+        pressChar(ui.window, '-');
+        QTRY_COMPARE(gridArea->property("computedColumns").toInt(), maxCols);
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+
+        // No tile that stayed on screen with a photo may have double-bound or flashed blank.
+        int doubleBound = 0;
+        int blankedOnScreen = 0;
+        for (const auto &[img, spy] : spies) {
+            if (!img || !onScreen(img) || img->property("contentKey").toString().isEmpty())
+                continue;
+            if (spy->count() > 1)
+                ++doubleBound;
+            if (blanked.contains(img.data()))
+                ++blankedOnScreen;
+        }
+        QCOMPARE(doubleBound, 0);
+        if (QLibraryInfo::version() >= QVersionNumber(6, 8))
+            QCOMPARE(blankedOnScreen, 0);
+
+        // Zoom back in and scroll immediately (before offscreenFlushTimer expires) to verify
+        // off-screen rows flush cleanly on scroll with real rendered pixels.
+        pressChar(ui.window, '+');
+        QTRY_COMPARE(gridArea->property("computedColumns").toInt(), startCols);
+        gridList->setProperty("contentY", gridList->property("contentY").toReal() + 180.0);
+        QTRY_VERIFY(!gridArea->property("hasDeferredOffscreenRows").toBool());
+        QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+        QList<QPointer<QQuickItem>> after;
+        collectNamed(gridList, "tileThumbnail", after);
+        QQuickItem *visibleThumb = nullptr;
+        for (const QPointer<QQuickItem> &img : std::as_const(after)) {
+            if (img && onScreen(img) && !img->property("contentKey").toString().isEmpty()) {
+                visibleThumb = img.data();
+                break;
+            }
+        }
+        QVERIFY(visibleThumb);
+        QTRY_COMPARE(visibleThumb->property("status").toInt(), 1);
+        QTRY_COMPARE(visibleThumb->opacity(), 1.0);
+        ui.verifyTileRenderedColor(visibleThumb->property("contentKey").toString(), isGreenPixel,
+                                   "scrolled dense tile renders green after zoom and immediate scroll");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS(GridUiTests)

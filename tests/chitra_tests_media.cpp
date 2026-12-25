@@ -3389,6 +3389,19 @@ private slots:
         watchers.arrived("b");
         watchers.arrived(QString());
         QCOMPARE(QList<int>({one.arrivals, two.arrivals}), QList<int>({3, 1}));
+
+        // Shared grace timer (#375): fires for armed items, skips cancelled and destroyed items.
+        ThumbTile due, cancelled;
+        auto deleted = std::make_unique<ThumbTile>();
+        watchers.armGrace(&due, 25);
+        watchers.armGrace(&cancelled, 25);
+        watchers.armGrace(deleted.get(), 25);
+        watchers.cancelGrace(&cancelled);
+        deleted.reset();
+        QTRY_COMPARE(due.graceExpired, 1);
+        QTest::qWait(50);
+        QCOMPARE(due.graceExpired, 1);
+        QCOMPARE(cancelled.graceExpired, 0);
     }
 
     // A lookup of missing thumbnails still under way when it is no longer wanted asks the sidecar

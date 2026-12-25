@@ -94,13 +94,16 @@ class FlattenTests(unittest.TestCase):
         self.assertIsNone(idle["gui_watchdog_stalls"])  # Release build: watchdog compiled out
 
     def test_details_report_objects_by_class_and_stage(self):
-        doc = {"mode": "details", "search": {"date_ms": {"p50": 41.23456}}, "display_cache_4k": {"photos": []},
+        doc = {"mode": "details", "search": {"date_ms": {"p50": 41.23456}},
+               "dense_zoom": {"buckets": {"cols_densest": {"call_ms": {"p50": 17.5}}}},
+               "display_cache_4k": {"photos": []},
                "live_objects": {"browse": {"total": 9, "by_class": {"QQuickItem": 6, "Tile": 2, "QTimer": 1}},
                                 "startup": {"total": 5, "by_class": {"QQuickItem": 4, "QTimer": 1}}}}
         report = benchlib.details_report(doc, top=2)
         self.assertEqual(list(report["live_objects"]), ["startup", "browse"])  # in the order they ran
         self.assertEqual(report["live_objects"]["browse"],
                          {"total": 9, "largest": {"QQuickItem": 6, "Tile": 2}, "added": {"QQuickItem": 2, "Tile": 2}})
+        self.assertEqual(report["dense_zoom"], {"buckets": {"cols_densest": {"call_ms": {"p50": 17.5}}}})
         self.assertEqual(report["display_cache_4k"], {"photos": []})
         self.assertNotIn("thumb_arrival", report)  # the run ended before it
         self.assertEqual(benchlib.details_metrics(doc), {"search_latency_ms": 41.235})

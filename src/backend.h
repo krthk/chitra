@@ -179,6 +179,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     // Deletions the mass-delete guard holds for the user to decide on; 0 once ignored (F2.14).
     Q_PROPERTY(int heldDeletions READ heldDeletions NOTIFY heldDeletionsChanged)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
+    Q_PROPERTY(bool supportsRetainWhileLoading READ supportsRetainWhileLoading CONSTANT)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY noticeChanged)
     Q_PROPERTY(QString noticeMessage READ noticeMessage NOTIFY noticeChanged)
     Q_PROPERTY(QStringList debugLogs READ debugLogs NOTIFY debugLogChanged)
@@ -413,6 +414,13 @@ public:
     int backgroundTotal() const { return m_backgroundTotal; }
     int heldDeletions() const { return m_heldDeletionsIgnored ? 0 : m_heldDeletions; }
     QString appVersion() const;
+    bool supportsRetainWhileLoading() const {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+        return true;
+#else
+        return false;
+#endif
+    }
     QString errorMessage() const { return m_errorMessage; }
     QString noticeMessage() const { return m_noticeMessage; }
     QStringList debugLogs() const { return m_debugLogs; }
@@ -620,6 +628,8 @@ public:
     Q_INVOKABLE void refreshCacheStats();
     // A grid tile showing key: its thumbArrived() is called when that thumbnail lands.
     Q_INVOKABLE void watchThumb(QObject *tile, const QString &key) { m_thumbWatchers.watch(tile, key); }
+    Q_INVOKABLE void armThumbGrace(QObject *item, int delayMs = 180) { m_thumbWatchers.armGrace(item, delayMs); }
+    Q_INVOKABLE void cancelThumbGrace(QObject *item) { m_thumbWatchers.cancelGrace(item); }
     Q_INVOKABLE void clearNotice();
     Q_INVOKABLE void copyDiagnostics();
     Q_INVOKABLE void reportPlaybackError(const QString &message);

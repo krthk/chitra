@@ -436,12 +436,13 @@ QJsonObject displayCacheAdmission() {
 class Probe : public QObject {
     Q_OBJECT
 public:
-    // mode: "startup", "full", or "details": the full scenario with the per-class object counts,
-    // then the report-only measurements that would disturb the compared runs.
+    // mode: "startup", "full", "details" (full + per-class objects and report-only checks),
+    // or "zoom" (startup + dense-grid zoom steps only, for fast local profiling).
     Probe(QQmlEngine *engine, QQuickWindow *window, Backend *backend, const QString &mode, QString outPath)
         : QObject(window), m_engine(engine), m_window(window), m_backend(backend),
           m_full(mode == QLatin1String("full") || mode == QLatin1String("details")),
-          m_details(mode == QLatin1String("details")), m_outPath(std::move(outPath)) {
+          m_details(mode == QLatin1String("details")),
+          m_zoomOnly(mode == QLatin1String("zoom")), m_outPath(std::move(outPath)) {
         m_installNs = nowNs();
         bool ok = false;
         m_t0Ns = qEnvironmentVariable("CHITRA_BENCH_T0_NS").toLongLong(&ok);
@@ -454,6 +455,7 @@ public:
         m_readAheadPoll.setInterval(5);
         connect(&m_readAheadPoll, &QTimer::timeout, this, &Probe::nextViewerStep);
 
+        m_gridArea = findItem(window->contentItem(), QStringLiteral("gridArea"));
         m_grid = findItem(window->contentItem(), QStringLiteral("gridList"));
         m_viewerImage = findItem(window->contentItem(), QStringLiteral("viewerImage"));
 
@@ -470,8 +472,13 @@ public:
         connect(model, &QAbstractItemModel::modelAboutToBeReset, this, [this] { m_resetStartNs = nowNs(); });
         connect(model, &PhotoRowModel::columnsAboutToChange, this, [this] { m_resetStartNs = nowNs(); });
         connect(model, &PhotoRowModel::columnsChanged, this, [this] {
-            if (m_resetStartNs > 0 && m_stage == Stage::Layout)
-                m_layoutMs.push_back(ms(nowNs() - m_resetStartNs));
+            if (m_resetStartNs > 0) {
+                const double elapsed = ms(nowNs() - m_resetStartNs);
+                if (m_stage == Stage::Layout)
+                    m_layoutMs.push_back(elapsed);
+                else if (m_stage == Stage::Zoom)
+                    m_zoomSetColsMs = elapsed;
+            }
             m_resetStartNs = 0;
             m_columnsChangedNs = nowNs();
         });
@@ -491,7 +498,7 @@ private slots:
     }
 
 private:
-    enum class Stage { Startup, Settle, Fling, Scroll, Albums, Viewer, Layout, Steady, Search, Arrival, Idle, Done };
+    enum class Stage { Startup, Settle, Fling, Scroll, Albums, Viewer, Layout, Steady, Search, Arrival, Zoom, Idle, Done };
     enum class StepKind { Open, Next, Prev };
 
     struct Frame {
@@ -586,6 +593,8 @@ private:
                     checkpoint("settle");
                     if (m_full)
                         startFling();
+                    else if (m_zoomOnly)
+                        startZoom();
                     else
                         finish();
                 });
@@ -625,6 +634,14 @@ private:
                 m_arrivalStartNs = 0;
                 m_wantGrid.storeRelease(0);
                 QTimer::singleShot(300, this, &Probe::nextArrival);
+            } else if (m_stage == Stage::Zoom && m_zoomStepStartNs > 0 && f.swapNs > m_zoomStepStartNs) {
+                const double toFrame = ms(f.swapNs - m_zoomStepStartNs);
+                const qint64 qobjs = g_guiObjects.load(std::memory_order_relaxed) - m_zoomBefore.qobjects;
+                const qint64 sql = g_sqlStatements.load(std::memory_order_relaxed) - m_zoomBefore.sql;
+                recordZoomStep(toFrame, qobjs, sql);
+                m_zoomStepStartNs = 0;
+                // Wait past the 165 ms settle animation before the next step.
+                QTimer::singleShot(260, this, &Probe::nextZoomStep);
             }
         }
     }
@@ -954,8 +971,7 @@ private:
         const int sample = m_arrivalSample++;
         const int first = model->rowCount() * (sample + 1) / (kSamples + 2);
         if (sample >= kSamples || !m_grid || model->rowCount() < kSamples * 3 * kRows) {
-            m_displayCache = displayCacheAdmission();
-            finish();
+            startZoom();
             return;
         }
         struct Arrived {
@@ -1002,6 +1018,155 @@ private:
                 }
             });
         });
+    }
+
+    // Dense-grid zoom steps (#375): time the synchronous GUI-thread stall of stepZoom(),
+    // PhotoRowModel::setColumns(), and the wait to the first frame at 5, 10, and the densest
+    // column rung in All Photos (at 1120x740, ~820 px grid -> max 16 columns) and dense Days.
+    struct ZoomPlan {
+        const char *bucket;
+        bool dense;
+        int startCols; // 0 = densest rung below maxColumns
+        int dir;       // -1 zoom out (more cols), +1 zoom in (fewer cols)
+        bool trimBefore;
+    };
+
+    void startZoom() {
+        if (!m_gridArea || !m_grid) {
+            if (!m_zoomOnly)
+                m_displayCache = displayCacheAdmission();
+            finish();
+            return;
+        }
+        m_stage = Stage::Zoom;
+        m_window->resize(1120, 740);
+        m_zoomIndex = 0;
+        QTimer::singleShot(300, this, &Probe::prepareZoomStep);
+    }
+
+    static const QVector<ZoomPlan> &zoomPlans() {
+        static const QVector<ZoomPlan> kPlans = {
+            // 5 columns (All Photos): step out (5->6) and back in (6->5), twice.
+            {"cols_5", true, 5, -1, true},
+            {"cols_5", true, 6, +1, false},
+            {"cols_5", true, 5, -1, false},
+            {"cols_5", true, 6, +1, false},
+            // 10 columns (All Photos): step out (10->12) and back in (12->10), cold then warm.
+            {"cols_10", true, 10, -1, true},
+            {"cols_10", true, 12, +1, false},
+            {"cols_10", true, 10, -1, false},
+            {"cols_10", true, 12, +1, false},
+            // Densest columns (All Photos, 14->16 and 16->14 at 1120x740): cold then warm.
+            {"cols_densest", true, 0, -1, true},
+            {"cols_densest", true, -1, +1, false},
+            {"cols_densest", true, 0, -1, false},
+            {"cols_densest", true, -1, +1, false},
+            // Densest Days view (with day headers): cold then warm.
+            {"days_densest", false, 0, -1, true},
+            {"days_densest", false, -1, +1, false},
+            {"days_densest", false, 0, -1, false},
+            {"days_densest", false, -1, +1, false},
+        };
+        return kPlans;
+    }
+
+    void prepareZoomStep() {
+        if (m_stage != Stage::Zoom)
+            return;
+        const auto &plans = zoomPlans();
+        if (m_zoomIndex >= plans.size()) {
+            if (!m_zoomOnly)
+                m_displayCache = displayCacheAdmission();
+            finish();
+            return;
+        }
+        const ZoomPlan &p = plans[m_zoomIndex];
+        const QString wantGran = p.dense ? QStringLiteral("all") : QStringLiteral("days");
+        if (m_backend->gridGranularity() != wantGran)
+            m_backend->setGridGranularity(wantGran);
+
+        const double usable = m_gridArea->property("usableWidth").toDouble();
+        const int maxCols = m_gridArea->property("maxColumns").toInt();
+        const int minCols = m_gridArea->property("minColumns").toInt();
+        const int autoCols = m_gridArea->property("autoColumns").toInt();
+        const double screenW = m_window->screen() ? m_window->screen()->size().width() : 1920.0;
+        const double dpr = m_window->devicePixelRatio();
+        int targetCols = p.startCols;
+        if (targetCols == 0)
+            targetCols = m_backend->steppedGridColumns(maxCols, +1, minCols, maxCols, autoCols);
+        else if (targetCols == -1)
+            targetCols = maxCols;
+        const double z = m_backend->zoomForGridColumns(p.dense, targetCols, usable, screenW, dpr);
+        if (p.dense)
+            m_backend->setAllTileZoom(z);
+        else
+            m_backend->setDaysTileZoom(z);
+        if (p.trimBefore)
+            m_backend->rowModel()->trimTileSlots();
+
+        // Position in the middle of the library so every row is full and we are off atYBeginning.
+        const int rows = m_backend->rowModel()->rowCount();
+        if (rows > 40)
+            QMetaObject::invokeMethod(m_grid, "positionViewAtIndex", Q_ARG(int, rows / 3), Q_ARG(int, 1));
+
+        // Let thumbnails decode into RAM and settle before timing the zoom step.
+        QTimer::singleShot(350, this, &Probe::runZoomStep);
+    }
+
+    void runZoomStep() {
+        if (m_stage != Stage::Zoom)
+            return;
+        const ZoomPlan &p = zoomPlans()[m_zoomIndex];
+        m_zoomFromCols = m_backend->rowModel()->columns();
+        m_zoomSetColsMs = 0.0;
+        m_zoomBefore = Counters{g_guiObjects.load(std::memory_order_relaxed),
+                                g_sqlStatements.load(std::memory_order_relaxed), 0};
+        m_zoomStepStartNs = nowNs();
+        QMetaObject::invokeMethod(m_gridArea, "stepZoom",
+                                  Q_ARG(QVariant, p.dir), Q_ARG(QVariant, -1),
+                                  Q_ARG(QVariant, -1), Q_ARG(QVariant, false));
+        m_zoomCallMs = ms(nowNs() - m_zoomStepStartNs);
+        m_zoomToCols = m_backend->rowModel()->columns();
+        m_window->update();
+        const int idx = m_zoomIndex;
+        QTimer::singleShot(5000, this, [this, idx] {
+            if (m_stage == Stage::Zoom && m_zoomIndex == idx && m_zoomStepStartNs > 0) {
+                ++m_zoomTimeouts;
+                m_zoomStepStartNs = 0;
+                nextZoomStep();
+            }
+        });
+    }
+
+    void recordZoomStep(double toFrameMs, qint64 qobjs, qint64 sql) {
+        const ZoomPlan &p = zoomPlans()[m_zoomIndex];
+        const QString bucket = QString::fromLatin1(p.bucket);
+        m_zoomSteps.append(QJsonObject{
+            {QStringLiteral("bucket"), bucket},
+            {QStringLiteral("view"), p.dense ? QStringLiteral("all") : QStringLiteral("days")},
+            {QStringLiteral("from_cols"), m_zoomFromCols},
+            {QStringLiteral("to_cols"), m_zoomToCols},
+            {QStringLiteral("cold_slots"), p.trimBefore},
+            {QStringLiteral("call_ms"), m_zoomCallMs},
+            {QStringLiteral("set_columns_ms"), m_zoomSetColsMs},
+            {QStringLiteral("to_frame_ms"), toFrameMs},
+            {QStringLiteral("qobjects"), double(qobjs)},
+            {QStringLiteral("sql_statements"), double(sql)},
+        });
+        auto &agg = m_zoomBuckets[bucket];
+        agg.callMs.push_back(m_zoomCallMs);
+        agg.setColsMs.push_back(m_zoomSetColsMs);
+        agg.toFrameMs.push_back(toFrameMs);
+        agg.qobjects.push_back(double(qobjs));
+        if (bucket == QLatin1String("cols_densest") && p.dir == -1 && m_zoomDenseLiveObjects.isEmpty())
+            m_zoomDenseLiveObjects = liveObjects({m_window, m_engine, m_backend, qApp});
+    }
+
+    void nextZoomStep() {
+        if (m_stage != Stage::Zoom)
+            return;
+        ++m_zoomIndex;
+        prepareZoomStep();
     }
 
     // Idle: the window loses focus, then is hidden. Each window just waits;
@@ -1103,7 +1268,9 @@ private:
         };
         QJsonObject doc{
             {QStringLiteral("probe_version"), 1},
-            {QStringLiteral("mode"), m_details ? QStringLiteral("details") : m_full ? QStringLiteral("full") : QStringLiteral("startup")},
+            {QStringLiteral("mode"), m_details ? QStringLiteral("details")
+                                   : m_zoomOnly ? QStringLiteral("zoom")
+                                   : m_full ? QStringLiteral("full") : QStringLiteral("startup")},
             {QStringLiteral("qt_version"), QString::fromLatin1(qVersion())},
             {QStringLiteral("platform"), QGuiApplication::platformName()},
             {QStringLiteral("scene_graph_backend"), QQuickWindow::sceneGraphBackend()},
@@ -1146,8 +1313,11 @@ private:
         });
         if (!m_error.isEmpty())
             doc.insert(QStringLiteral("error"), m_error);
-        if (!m_full)
+        if (!m_full) {
+            if (m_zoomOnly)
+                doc.insert(QStringLiteral("dense_zoom"), zoomReport());
             return doc;
+        }
 
         QVector<double> intervals, costs;
         int overBudget = 0;
@@ -1216,8 +1386,29 @@ private:
             {QStringLiteral("sql_statements"), distribution(m_arrivalSql)},
             {QStringLiteral("timeouts"), m_arrivalTimeouts},
         });
+        doc.insert(QStringLiteral("dense_zoom"), zoomReport());
         doc.insert(QStringLiteral("display_cache_4k"), m_displayCache);
         return doc;
+    }
+
+    QJsonObject zoomReport() const {
+        QJsonObject buckets;
+        for (auto it = m_zoomBuckets.cbegin(); it != m_zoomBuckets.cend(); ++it) {
+            buckets.insert(it.key(), QJsonObject{
+                {QStringLiteral("call_ms"), distribution(it->callMs)},
+                {QStringLiteral("set_columns_ms"), distribution(it->setColsMs)},
+                {QStringLiteral("to_frame_ms"), distribution(it->toFrameMs)},
+                {QStringLiteral("qobjects"), distribution(it->qobjects)},
+            });
+        }
+        QJsonObject out{
+            {QStringLiteral("buckets"), buckets},
+            {QStringLiteral("steps"), m_zoomSteps},
+            {QStringLiteral("timeouts"), m_zoomTimeouts},
+        };
+        if (!m_zoomDenseLiveObjects.isEmpty())
+            out.insert(QStringLiteral("dense_live_objects"), m_zoomDenseLiveObjects);
+        return out;
     }
 
     void fail(const QString &why) {
@@ -1250,7 +1441,9 @@ private:
     Backend *m_backend;
     bool m_full;
     bool m_details;
+    bool m_zoomOnly;
     QString m_outPath;
+    QQuickItem *m_gridArea = nullptr;
     QQuickItem *m_grid = nullptr;
     QQuickItem *m_viewerImage = nullptr;
     QWindow *m_decoy = nullptr;
@@ -1330,6 +1523,24 @@ private:
     QVector<double> m_arrivalObjects;
     QVector<double> m_arrivalSql;
     int m_arrivalTimeouts = 0;
+
+    int m_zoomIndex = 0;
+    int m_zoomFromCols = 0;
+    int m_zoomToCols = 0;
+    qint64 m_zoomStepStartNs = 0;
+    double m_zoomCallMs = 0.0;
+    double m_zoomSetColsMs = 0.0;
+    Counters m_zoomBefore;
+    int m_zoomTimeouts = 0;
+    struct ZoomBucket {
+        QVector<double> callMs;
+        QVector<double> setColsMs;
+        QVector<double> toFrameMs;
+        QVector<double> qobjects;
+    };
+    QHash<QString, ZoomBucket> m_zoomBuckets;
+    QJsonArray m_zoomSteps;
+    QJsonObject m_zoomDenseLiveObjects;
 
     QJsonObject m_liveObjects;
     QJsonObject m_displayCache;

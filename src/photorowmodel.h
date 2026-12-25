@@ -38,11 +38,10 @@ struct AssetLocator {
 struct GridTile {
     Q_GADGET
     Q_PROPERTY(int flatIndex MEMBER flatIndex)
-    Q_PROPERTY(QString sourceId MEMBER sourceId)
-    Q_PROPERTY(QString assetId MEMBER assetId)
     Q_PROPERTY(QString compositeKey MEMBER compositeKey)
     Q_PROPERTY(QString thumbUrl MEMBER thumbUrl)
     Q_PROPERTY(QString durationText MEMBER durationText)
+    Q_PROPERTY(QString uploadId MEMBER uploadId)
     Q_PROPERTY(int localDay MEMBER localDay)
     Q_PROPERTY(bool isFavorite MEMBER isFavorite)
     Q_PROPERTY(bool isVideo MEMBER isVideo)
@@ -50,11 +49,10 @@ struct GridTile {
     Q_PROPERTY(bool isNew MEMBER isNew)
 public:
     int flatIndex = -1;
-    QString sourceId;
-    QString assetId;
     QString compositeKey;
     QString thumbUrl;
     QString durationText;
+    QString uploadId;
     int localDay = 0;
     bool isFavorite = false;
     bool isVideo = false;

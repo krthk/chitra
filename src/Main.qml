@@ -370,16 +370,21 @@ ApplicationWindow {
             id: previewPixels
             objectName: "tilePreview"
             readonly property var host: parent
+            readonly property var owner: host ? host.owner : null
             readonly property bool hasPreview: status === Image.Ready
                 && (implicitWidth > 1 || implicitHeight > 1)
             asynchronous: true
             cache: false
             fillMode: Image.PreserveAspectCrop
-            source: host ? host.previewUrl : ""
+            source: owner && owner.compositeKey !== ""
+                ? "image://chitra/preview/" + encodeURIComponent(owner.compositeKey)
+                    + "?r=" + encodeURIComponent(owner.thumbUrl)
+                    + "&v=" + owner.previewRetryRev
+                : ""
             Loader {
                 anchors.fill: parent
-                active: !previewPixels.hasPreview && !previewPixels.host.previewIsVideo
-                sourceComponent: gridPhotoCue
+                active: !previewPixels.hasPreview
+                sourceComponent: previewPixels.owner && previewPixels.owner.isVideo ? tilePlayCue : gridPhotoCue
             }
         }
     }
@@ -2341,10 +2346,8 @@ ApplicationWindow {
                             readonly property real currentTileZoom: isDenseMode ? backend.allTileZoom : backend.daysTileZoom
                             readonly property var gridMetrics: backend.computeGridLayout(
                                 isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, currentTileZoom)
-                            readonly property int computedColumns: Number(gridMetrics.columns)
-                            // Auto's column count: a zoom step rung, so stepping back to it restores Auto.
-                            readonly property int autoColumns: Number(backend.computeGridLayout(
-                                isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, 1.0).columns)
+                            // Declare geometry metrics before computedColumns so tileSize and tileGap
+                            // update before onComputedColumnsChanged repositions the ListView (#375).
                             readonly property int minColumns: Number(gridMetrics.minColumns)
                             readonly property int maxColumns: Number(gridMetrics.maxColumns)
                             readonly property real tileGap: Number(gridMetrics.tileGap)
@@ -2353,6 +2356,10 @@ ApplicationWindow {
                             readonly property int chromeTier: Number(gridMetrics.chromeTier)
                             readonly property int bucketDecodePixels: Number(gridMetrics.decodeBucketPx)
                             readonly property int targetDecodePixels: Number(gridMetrics.settledDecodePx)
+                            readonly property int computedColumns: Number(gridMetrics.columns)
+                            // Auto's column count: a zoom step rung, so stepping back to it restores Auto.
+                            readonly property int autoColumns: Number(backend.computeGridLayout(
+                                isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, 1.0).columns)
                             property int settledDecodePixels: 160
                             property bool gridReady: false
                             property string activeMonthLabel: ""
@@ -2406,6 +2413,65 @@ ApplicationWindow {
                                 const _lang = translator.language
                                 return qsTr("LIVE")
                             }
+                            readonly property bool inDeletedView: backend.activeView === "deleted"
+                            // Shared arrival-fade coordinator for slow-loading LoadingThumbnail items
+                            // (grace deadlines live in C++ via backend.armThumbGrace/cancelThumbGrace).
+                            property var thumbFadeItems: []
+                            property var thumbFadeElapsed: []
+                            function armThumbGrace(item) {
+                                backend.armThumbGrace(item, 180)
+                            }
+                            function cancelThumbGrace(item) {
+                                backend.cancelThumbGrace(item)
+                            }
+                            function startThumbFade(item) {
+                                const idx = thumbFadeItems.indexOf(item)
+                                if (idx >= 0) {
+                                    thumbFadeElapsed[idx] = 0
+                                } else {
+                                    thumbFadeItems.push(item)
+                                    thumbFadeElapsed.push(0)
+                                }
+                                if (!thumbFadeAnim.running)
+                                    thumbFadeAnim.start()
+                            }
+                            function cancelThumbFade(item) {
+                                const idx = thumbFadeItems.indexOf(item)
+                                if (idx >= 0) {
+                                    thumbFadeItems.splice(idx, 1)
+                                    thumbFadeElapsed.splice(idx, 1)
+                                    if (thumbFadeItems.length === 0 && thumbFadeAnim.running)
+                                        thumbFadeAnim.stop()
+                                }
+                            }
+                            FrameAnimation {
+                                id: thumbFadeAnim
+                                onTriggered: {
+                                    const dt = Math.max(1, Math.min(50, frameTime * 1000))
+                                    const items = gridArea.thumbFadeItems
+                                    const elapsed = gridArea.thumbFadeElapsed
+                                    for (let i = items.length - 1; i >= 0; --i) {
+                                        const item = items[i]
+                                        if (!item || typeof item.opacity !== "number") {
+                                            items.splice(i, 1)
+                                            elapsed.splice(i, 1)
+                                            continue
+                                        }
+                                        const next = elapsed[i] + dt
+                                        const t = Math.min(1.0, next / 120.0)
+                                        item.opacity = 1.0 - Math.pow(1.0 - t, 3)
+                                        if (t >= 1.0) {
+                                            item.fading = false
+                                            items.splice(i, 1)
+                                            elapsed.splice(i, 1)
+                                        } else {
+                                            elapsed[i] = next
+                                        }
+                                    }
+                                    if (items.length === 0)
+                                        stop()
+                                }
+                            }
                             // What the resting pointer is over: a day's heading row, or a tile. Kept here,
                             // not in the tiles, so hovering costs them nothing while they scroll by.
                             property Item hoverHeading: null
@@ -2420,6 +2486,17 @@ ApplicationWindow {
                             function clearHover() {
                                 hoverHeading = null
                                 hoverTile = null
+                            }
+                            function tileAtViewportPos(viewportPos) {
+                                const pos = gridViewportClip.mapToItem(gridList.contentItem, viewportPos)
+                                const index = gridList.indexAt(pos.x, pos.y)
+                                if (index < 0)
+                                    return null
+                                const row = gridList.itemAtIndex(index)
+                                if (!row || backend.rowModel.assetIndexAt(index, 0) < 0)
+                                    return null
+                                const strip = row.childAt(pos.x - row.x, pos.y - row.y)
+                                return strip ? strip.childAt(pos.x - row.x - strip.x, pos.y - row.y - strip.y) : null
                             }
                             function updateHover() {
                                 if (!takesHover || !gridHover.hovered) {
@@ -2461,6 +2538,11 @@ ApplicationWindow {
 
                             // True while a column change hands the live tiles their new photos.
                             property bool reassigningTiles: false
+                            // Defers per-tile rebinding while setColumns() and ListView repositioning
+                            // both run, so tiles bind once at the destination row instead of twice (#375).
+                            property bool deferTileUpdates: false
+                            property bool hasDeferredOffscreenRows: false
+                            property real pendingZoomRatio: 1.0
                             property real wheelAngleAccum: 0
                             property var pendingZoomAnchor: null
                             readonly property bool zoomBusy: gridPinch.active || zoomSettleAnim.running
@@ -2709,6 +2791,34 @@ ApplicationWindow {
                                 }
                             }
 
+                            function adjustFocalAnchor(anchor) {
+                                if (!anchor || anchor.asset < 0 || gridList.count <= 0)
+                                    return
+                                if (anchor.atTop) {
+                                    if (!gridList.atYBeginning)
+                                        gridList.positionViewAtBeginning()
+                                    return
+                                }
+                                const assetRow = backend.rowModel.rowForAssetIndex(anchor.asset)
+                                const row = anchor.header && assetRow > 0 ? assetRow - 1 : assetRow
+                                if (row < 0 || row >= gridList.count)
+                                    return
+                                gridList.forceLayout()
+                                const item = gridList.itemAtIndex(row)
+                                if (!item) {
+                                    restoreFocalAnchor(anchor)
+                                    return
+                                }
+                                if (anchor.screenY >= 0) {
+                                    const wantCenterY = anchor.rowFrac >= 0
+                                        ? anchor.pointerY + (0.5 - anchor.rowFrac) * item.height
+                                        : anchor.screenY
+                                    const curScreenY = (item.y - gridList.contentY) + item.height * 0.5
+                                    if (Math.abs(curScreenY - wantCenterY) > 0.5)
+                                        gridWheelHandler.setPosition(gridList.contentY + (curScreenY - wantCenterY))
+                                }
+                            }
+
                             function stepZoom(dir, localX, localY, useDetent) {
                                 if (dir === 0 || backend.totalCount <= 0)
                                     return
@@ -2758,12 +2868,16 @@ ApplicationWindow {
                                     pendingZoomAnchor = anchor
                                     const nextZoom = backend.zoomForGridColumns(
                                         isDenseMode, nextCols, usableWidth, Screen.width, Screen.devicePixelRatio)
+                                    const nextTileSize = Number(backend.computeGridLayout(
+                                        isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, nextZoom).tileSize)
+                                    pendingZoomRatio = oldTileSize / Math.max(1, nextTileSize)
                                     setCurrentTileZoom(nextZoom)
                                     pendingZoomAnchor = null
                                     const ratio = oldTileSize / Math.max(1, tileSize)
                                     animateVisualSettle(ratio, anchor ? anchor.originX : -1, anchor ? anchor.originY : -1, 165, false)
                                 } finally {
                                     pendingZoomAnchor = null
+                                    pendingZoomRatio = 1.0
                                     zoomTransactionActive = false
                                 }
                                 wakeZoomHud()
@@ -2788,6 +2902,9 @@ ApplicationWindow {
                                 zoomTransactionActive = true
                                 try {
                                     pendingZoomAnchor = anchor
+                                    const autoTileSize = Number(backend.computeGridLayout(
+                                        isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, 1.0).tileSize)
+                                    pendingZoomRatio = oldTileSize / Math.max(1, autoTileSize)
                                     backend.resetTileZoom(isDenseMode ? "all" : "days")
                                     pendingZoomAnchor = null
                                     if (Math.abs(oldTileSize - tileSize) > 0.5) {
@@ -2801,6 +2918,7 @@ ApplicationWindow {
                                     }
                                 } finally {
                                     pendingZoomAnchor = null
+                                    pendingZoomRatio = 1.0
                                     zoomTransactionActive = false
                                 }
                                 wakeZoomHud()
@@ -2828,10 +2946,15 @@ ApplicationWindow {
                                 zoomTransactionActive = true
                                 try {
                                     pendingZoomAnchor = anchor
-                                    setCurrentTileZoom(backend.zoomForGridColumns(
-                                        isDenseMode, cols, usableWidth, Screen.width, Screen.devicePixelRatio))
+                                    const nextZoom = backend.zoomForGridColumns(
+                                        isDenseMode, cols, usableWidth, Screen.width, Screen.devicePixelRatio)
+                                    const nextTileSize = Number(backend.computeGridLayout(
+                                        isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, nextZoom).tileSize)
+                                    pendingZoomRatio = targetTile / Math.max(1, nextTileSize)
+                                    setCurrentTileZoom(nextZoom)
                                 } finally {
                                     pendingZoomAnchor = null
+                                    pendingZoomRatio = 1.0
                                     zoomTransactionActive = false
                                 }
                                 const residual = targetTile / Math.max(1, tileSize)
@@ -3124,22 +3247,29 @@ ApplicationWindow {
                                 if (backend.rowModel.columns !== cols) {
                                     const zoomAnchor = pendingZoomAnchor
                                     const anchor = zoomAnchor ? zoomAnchor : viewAnchor()
+                                    offscreenFlushTimer.stop()
+                                    deferTileUpdates = true
                                     reassigningTiles = true
-                                    syncDecodePixels()
-                                    backend.rowModel.columns = cols
-                                    reassigningTiles = false
-                                    slotTrimTimer.restart()
+                                    try {
+                                        syncDecodePixels()
+                                        backend.rowModel.columns = cols
+                                        slotTrimTimer.restart()
+                                        if (zoomAnchor)
+                                            restoreFocalAnchor(zoomAnchor)
+                                        else
+                                            restoreViewAnchor(anchor)
+                                    } finally {
+                                        flushDeferredTiles(pendingZoomRatio, zoomAnchor !== null)
+                                        reassigningTiles = false
+                                    }
                                     if (zoomAnchor) {
-                                        restoreFocalAnchor(zoomAnchor)
-                                        // Row heights follow tileSize, whose binding can update after this
-                                        // handler: correct once the new heights are in, unless a scroll
-                                        // has started since.
+                                        // Correct only if ListView row heights settled slightly off after
+                                        // the synchronous restore, avoiding a second full forceLayout pass.
                                         Qt.callLater(() => {
                                             if (!gridWheelHandler.easing && !gridWheelHandler.coasting && !gridList.moving)
-                                                restoreFocalAnchor(zoomAnchor)
+                                                adjustFocalAnchor(zoomAnchor)
                                         })
-                                    } else
-                                        restoreViewAnchor(anchor)
+                                    }
                                 } else if (settledDecodePixels !== Number(gridMetrics.settledDecodePx)) {
                                     syncDecodePixels()
                                 }
@@ -3370,6 +3500,58 @@ ApplicationWindow {
                                     gridList.positionViewAtIndex(backend.rowModel.rowForAssetIndex(anchor.focused), ListView.Contain)
                             }
 
+                            Timer {
+                                id: offscreenFlushTimer
+                                interval: 40
+                                repeat: false
+                                onTriggered: gridArea.flushAllDeferredTiles()
+                            }
+
+                            function flushDeferredTiles(fromScale, deferOffscreen) {
+                                deferTileUpdates = false
+                                const items = gridList.contentItem.children
+                                // Cover rows exposed if the settle animation scales the grid down
+                                // (zooming in: fromScale < 1), plus one row of safety margin.
+                                const extra = fromScale > 0 && fromScale < 1.0
+                                    ? Math.ceil(gridList.height * (1.0 / Math.max(0.5, fromScale) - 1.0) * 0.6) + tileSize
+                                    : tileSize
+                                const topY = gridList.contentY - extra
+                                const botY = gridList.contentY + gridList.height + extra
+                                let deferredAny = false
+                                for (let i = 0; i < items.length; ++i) {
+                                    const child = items[i]
+                                    if (!child || !child.visible || typeof child.syncTiles !== "function")
+                                        continue
+                                    if (!deferOffscreen || (child.y + child.height > topY && child.y < botY))
+                                        child.syncTiles()
+                                    else
+                                        deferredAny = true
+                                }
+                                hasDeferredOffscreenRows = deferredAny
+                                if (deferredAny)
+                                    offscreenFlushTimer.restart()
+                                else
+                                    offscreenFlushTimer.stop()
+                            }
+
+                            function flushAllDeferredTiles() {
+                                offscreenFlushTimer.stop()
+                                if (!hasDeferredOffscreenRows || deferTileUpdates)
+                                    return
+                                hasDeferredOffscreenRows = false
+                                const wasReassigning = reassigningTiles
+                                reassigningTiles = true
+                                try {
+                                    const items = gridList.contentItem.children
+                                    for (let i = 0; i < items.length; ++i) {
+                                        const child = items[i]
+                                        if (child && child.visible && typeof child.syncTiles === "function")
+                                            child.syncTiles()
+                                    }
+                                } finally {
+                                    reassigningTiles = wasReassigning
+                                }
+                            }
                             // Tiles kept alive (visible rows plus the ListView cacheBuffer) and their
                             // active decode size (exact at rest, quantized during zoom gestures) size
                             // the decoded-thumbnail memory budget.
@@ -3407,6 +3589,89 @@ ApplicationWindow {
                                 id: gridHover
                                 onHoveredChanged: gridArea.updateHover()
                                 onPointChanged: gridArea.updateHover()
+                            }
+
+                            // Shared drag-out handler (#2, #375): one DragHandler for the whole grid
+                            // instead of one (plus two DragAxes) on every tile.
+                            DragHandler {
+                                id: gridTileDrag
+                                target: null
+                                enabled: !gridArea.isCompressedView && !backend.viewerOpen
+                                property bool draggingTile: false
+                                onActiveChanged: {
+                                    if (active) {
+                                        const tile = gridArea.tileAtViewportPos(centroid.pressPosition)
+                                        if (tile && tile.flatIdx >= 0 && tile.uploadId === "") {
+                                            draggingTile = true
+                                            dragOutGhost.begin(tile.thumbUrl, centroid.scenePosition)
+                                            backend.beginDragOut(tile.flatIdx, theme.accent, theme.accentForeground)
+                                        } else {
+                                            draggingTile = false
+                                        }
+                                    } else if (draggingTile) {
+                                        draggingTile = false
+                                        backend.endDragGesture()
+                                    }
+                                }
+                                onCentroidChanged: {
+                                    if (active && draggingTile)
+                                        dragOutGhost.moveTo(centroid.scenePosition)
+                                }
+                            }
+
+                            // Shared click/right-click/double-click handler (#375): sits behind gridList
+                            // (which has acceptedButtons: Qt.NoButton) so tileSelectTick and daySelectButton
+                            // take priority while clicks on tiles fall through without a MouseArea per tile.
+                            MouseArea {
+                                id: gridTileMouse
+                                anchors.fill: parent
+                                enabled: !gridArea.isCompressedView && !backend.viewerOpen
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                Accessible.ignored: true
+                                onPressed: function(mouse) {
+                                    const tile = gridArea.tileAtViewportPos(Qt.point(mouse.x, mouse.y))
+                                    if (!tile || tile.flatIdx < 0) {
+                                        mouse.accepted = false
+                                        return
+                                    }
+                                    gridArea.forceActiveFocus(Qt.MouseFocusReason)
+                                    if (mouse.button === Qt.RightButton) {
+                                        const pos = mapToItem(null, mouse.x, mouse.y)
+                                        win.openGridContextMenu(tile.flatIdx, pos.x, pos.y, false)
+                                        mouse.accepted = true
+                                    }
+                                }
+                                onClicked: function(mouse) {
+                                    if (mouse.button !== Qt.LeftButton)
+                                        return
+                                    const tile = gridArea.tileAtViewportPos(Qt.point(mouse.x, mouse.y))
+                                    if (!tile || tile.flatIdx < 0)
+                                        return
+                                    gridArea.clickToggledKey = ""
+                                    if (mouse.modifiers & Qt.ShiftModifier) {
+                                        backend.selectRangeTo(tile.flatIdx)
+                                    } else if (mouse.modifiers & Qt.ControlModifier) {
+                                        backend.toggleSelected(tile.flatIdx)
+                                    } else if (backend.selectedCount > 0) {
+                                        backend.toggleSelected(tile.flatIdx)
+                                        gridArea.clickToggledKey = tile.compositeKey
+                                    }
+                                    backend.setFocusedIndex(tile.flatIdx)
+                                    // Clicking an already-focused tile after scrolling
+                                    // emits no focusChanged, but still selects its date.
+                                    gridArea.updateActiveMonthFromFocus()
+                                }
+                                onDoubleClicked: function(mouse) {
+                                    if (mouse.button !== Qt.LeftButton)
+                                        return
+                                    const tile = gridArea.tileAtViewportPos(Qt.point(mouse.x, mouse.y))
+                                    if (!tile || tile.flatIdx < 0)
+                                        return
+                                    if (gridArea.clickToggledKey === tile.compositeKey)
+                                        backend.toggleSelected(tile.flatIdx)
+                                    gridArea.clickToggledKey = ""
+                                    backend.openViewer(tile.flatIdx)
+                                }
                             }
 
                             // The hovered tile's tick: one for the whole grid, moved into that tile. It
@@ -3498,6 +3763,8 @@ ApplicationWindow {
                                     origin.y: gridArea.visualOriginY - gridViewportClip.y - gridList.y
                                 }
                                 onContentYChanged: {
+                                    if (gridArea.hasDeferredOffscreenRows)
+                                        gridArea.flushAllDeferredTiles()
                                     gridArea.clearHover()
                                     gridArea.updateActiveMonth()
                                     // Throttle, not debounce: a wheel ease moves the view every
@@ -3546,6 +3813,23 @@ ApplicationWindow {
                                     // A day header has no tiles until the view reuses it as a tile
                                     // row, which then keeps them.
                                     property bool tilesBuilt: false
+                                    // Committed row tiles: frozen across setColumns() + anchor restore
+                                    // so live tiles bind once at the destination row instead of twice.
+                                    property var appliedTiles: null
+                                    property bool tilesDeferred: false
+                                    function syncTiles() {
+                                        if (gridArea.deferTileUpdates) {
+                                            tilesDeferred = true
+                                            return
+                                        }
+                                        tilesDeferred = false
+                                        const next = isHeader ? null : rowTiles
+                                        if (appliedTiles !== next)
+                                            appliedTiles = next
+                                    }
+                                    onIsHeaderChanged: syncTiles()
+                                    onRowTilesChanged: syncTiles()
+                                    ListView.onReused: syncTiles()
 
                                     // Date header row
                                     RowLayout {
@@ -3600,10 +3884,9 @@ ApplicationWindow {
                                             delegate: Rectangle {
                                                 id: tile
                                                 required property int index
-                                                readonly property var tileData: (!rowDelegate.isHeader && rowDelegate.rowTiles
-                                                                                 && index < rowDelegate.rowTileCount
-                                                                                 && index < rowDelegate.rowTiles.length)
-                                                                                ? rowDelegate.rowTiles[index] : null
+                                                readonly property var tileData: (rowDelegate.appliedTiles
+                                                                                 && index < rowDelegate.appliedTiles.length)
+                                                                                ? rowDelegate.appliedTiles[index] : null
                                                 readonly property int flatIdx: tileData ? tileData.flatIndex : -1
                                                 readonly property string compositeKey: tileData ? tileData.compositeKey : ""
                                                 // Every refresh of a row brings new tileData, mostly with the
@@ -3616,11 +3899,13 @@ ApplicationWindow {
                                                 readonly property bool isNew: tileData ? tileData.isNew : false
                                                 readonly property string durationText: tileData ? tileData.durationText : ""
                                                 // A file waiting to upload, by its id; "" for a photo.
-                                                readonly property string uploadId: tileData && tileData.sourceId === "upload" ? tileData.assetId : ""
+                                                readonly property string uploadId: tileData ? tileData.uploadId : ""
                                                 readonly property bool isFocused: flatIdx >= 0 && backend.focusedIndex === flatIdx
                                                 readonly property bool isTileSelected: {
+                                                    if (backend.selectedCount <= 0 || flatIdx < 0)
+                                                        return false
                                                     const _rev = backend.selectionRevision
-                                                    return flatIdx >= 0 && backend.isSelected(flatIdx)
+                                                    return backend.isSelected(flatIdx)
                                                 }
                                                 property int thumbRetryRev: 0
                                                 property int previewRetryRev: 0
@@ -3682,24 +3967,21 @@ ApplicationWindow {
                                                 Loader {
                                                     id: tileFallback
                                                     anchors.fill: parent
+                                                    readonly property var owner: tile
                                                     readonly property Image previewImage: item as Image
                                                     readonly property bool hasPreview: previewImage !== null && previewImage.status === Image.Ready
                                                         && (previewImage.implicitWidth > 1 || previewImage.implicitHeight > 1)
-                                                    readonly property bool previewIsVideo: tile.isVideo
-                                                    readonly property string previewUrl: tile.flatIdx >= 0
-                                                        ? "image://chitra/preview/" + encodeURIComponent(tile.compositeKey)
-                                                            + "?r=" + encodeURIComponent(tile.thumbUrl)
-                                                            + "&v=" + tile.previewRetryRev
-                                                        : ""
-                                                    active: tile.flatIdx >= 0 && (!tile.isVideo || tileImg.delayedLoad)
-                                                        && tileImg.opacity < 1
-                                                    sourceComponent: tileImg.delayedLoad ? gridPreviewPixels : gridPhotoCue
+                                                    active: tile.flatIdx >= 0 && tileImg.opacity < 1
+                                                    sourceComponent: tileImg.delayedLoad ? gridPreviewPixels
+                                                                                         : (tile.isVideo ? tilePlayCue : gridPhotoCue)
                                                 }
 
                                                 LoadingThumbnail {
                                                     id: tileImg
                                                     objectName: "tileThumbnail"
                                                     contentKey: tile.compositeKey
+                                                    hasRetainWhileLoading: backend.supportsRetainWhileLoading
+                                                    loadCoordinator: gridArea
                                                     holdOnKeyChange: gridArea.reassigningTiles
                                                     anchors.fill: parent
                                                     animationAllowed: rowDelegate.arrivalsFade
@@ -3716,9 +3998,10 @@ ApplicationWindow {
                                                         appliedUrl = targetUrl
                                                         source = targetUrl
                                                     }
-                                                    Component.onCompleted: if (!holdOnKeyChange) syncSource()
-                                                    onTargetUrlChanged: if (!holdOnKeyChange) syncSource()
-                                                    onHoldOnKeyChangeChanged: if (!holdOnKeyChange) syncSource()
+                                                    readonly property bool sourceDefer: holdOnKeyChange || rowDelegate.tilesDeferred
+                                                    Component.onCompleted: if (!sourceDefer) syncSource()
+                                                    onTargetUrlChanged: if (!sourceDefer) syncSource()
+                                                    onSourceDeferChanged: if (!sourceDefer) syncSource()
                                                     onStatusChanged: {
                                                         if (status === Image.Error && tile.retryThumbOnError) {
                                                             tile.retryThumbOnError = false
@@ -3727,55 +4010,6 @@ ApplicationWindow {
                                                             tile.retryThumbOnError = false
                                                         }
                                                     }
-                                                }
-
-                                                // Badges below are Loaders: most tiles show none, and a tile row creates a tile per column,
-                                                // so creating only what is shown keeps resizes and new rows cheap (F0.8).
-
-                                                // Subtle centered play indicator on blank video tiles while loading or on error
-                                                Loader {
-                                                    active: tile.isVideo
-                                                            && tileImg.status !== Image.Ready && !tileImg.retainTexture
-                                                            && !tileFallback.hasPreview
-                                                    anchors.centerIn: parent
-                                                    sourceComponent: tilePlayCue
-                                                }
-
-                                                TileRings {
-                                                    selected: tile.isTileSelected
-                                                    tileRadius: tile.radius
-                                                    // Not behind the viewer, where the focus moves with every step.
-                                                    active: tile.visible && (tile.isFocused || selected)
-                                                    anchors.fill: parent
-                                                    sourceComponent: tileRings
-                                                }
-
-                                                // Top-left corner: the accent dot on photos counted by the "new" badge, or in
-                                                // Recently Deleted the days until iCloud removes the photo for good. No days
-                                                // badge without a date iCloud gave that makes sense (deletedDaysLeft).
-                                                Loader {
-                                                    id: cornerBadge
-                                                    readonly property bool inDeletedView: backend.activeView === "deleted"
-                                                    readonly property int daysLeft: {
-                                                        const _count = backend.deletedCount // re-read with the catalog
-                                                        return inDeletedView && tile.compositeKey !== ""
-                                                            ? backend.deletedDaysLeft(tile.compositeKey) : -1
-                                                    }
-                                                    active: inDeletedView ? daysLeft > 0 && gridArea.chromeTier >= 1
-                                                                          : tile.isNew
-                                                    anchors.top: parent.top
-                                                    anchors.left: parent.left
-                                                    anchors.margins: gridArea.chromeTier === 2 ? (inDeletedView ? 5 : 6) : 4
-                                                    sourceComponent: inDeletedView ? gridDaysLeftBadge : gridNewDot
-                                                }
-
-                                                // Multi-select checkmark badge
-                                                Loader {
-                                                    active: tile.isTileSelected
-                                                    anchors.top: parent.top
-                                                    anchors.right: parent.right
-                                                    anchors.margins: gridArea.chromeTier === 2 ? 6 : 4
-                                                    sourceComponent: tileCheckmark
                                                 }
 
                                                 // What kind of media it is; a plain photo says nothing. The items stay with the tile,
@@ -3835,79 +4069,19 @@ ApplicationWindow {
                                                     }
                                                 }
 
-                                                // One corner badge: a placeholder's upload state, or a favorite's heart
-                                                // (a placeholder is never a favorite). Its components are shared by every
-                                                // tile, so a tile without a badge costs one inactive Loader.
-                                                TileCornerBadge {
-                                                    uploadState: tile.uploadId !== ""
-                                                        ? (backend.uploads.tileStates[tile.uploadId] || "waiting") : ""
-                                                    badgeSize: gridArea.chromeTier === 2 ? 20 : (gridArea.chromeTier === 1 ? 16 : 14)
-                                                    active: uploadState !== "" || tile.isFavorite
+                                                // Single Loader for all rare tile chrome (focus/selection rings, checkmark,
+                                                // new/deleted corner badge, favorite heart, upload badge). Favorite-only tiles
+                                                // load the single-Text heart directly; plain tiles pay one inactive Loader (#375).
+                                                TileBadges {
+                                                    owner: tile
+                                                    readonly property bool hasExtra: tile.isFocused || tile.isTileSelected || tile.isNew
+                                                        || tile.uploadId !== "" || gridArea.inDeletedView
+                                                    active: tile.visible && (tile.isFavorite || hasExtra)
                                                     anchors.bottom: parent.bottom
                                                     anchors.right: parent.right
-                                                    anchors.margins: gridArea.chromeTier === 2 ? 5 : (gridArea.chromeTier === 1 ? 4 : 3)
-                                                    sourceComponent: uploadState !== "" ? tileUploadBadge : tileFavoriteBadge
-                                                }
-
-                                                // Drag-out (#2): a plain drag past the threshold drags this photo, or
-                                                // the whole selection when it is selected. The backend downloads
-                                                // what is missing and starts the system drag itself.
-                                                DragHandler {
-                                                    id: tileDrag
-                                                    target: null
-                                                    // A file waiting to upload is already on this computer.
-                                                    enabled: tile.uploadId === ""
-                                                    onActiveChanged: {
-                                                        if (active && tile.flatIdx >= 0) {
-                                                            dragOutGhost.begin(tile.thumbUrl,
-                                                                               centroid.scenePosition)
-                                                            backend.beginDragOut(tile.flatIdx, theme.accent, theme.accentForeground)
-                                                        } else if (!active) {
-                                                            backend.endDragGesture()
-                                                        }
-                                                    }
-                                                    onCentroidChanged: {
-                                                        if (active)
-                                                            dragOutGhost.moveTo(centroid.scenePosition)
-                                                    }
-                                                }
-
-                                                MouseArea {
-                                                    anchors.fill: parent
-                                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                                    onPressed: function(mouse) {
-                                                        gridArea.forceActiveFocus(Qt.MouseFocusReason)
-                                                        if (mouse.button === Qt.RightButton && tile.flatIdx >= 0) {
-                                                            const pos = mapToItem(null, mouse.x, mouse.y)
-                                                            win.openGridContextMenu(tile.flatIdx, pos.x, pos.y, false)
-                                                            mouse.accepted = true
-                                                        }
-                                                    }
-                                                    onClicked: function(mouse) {
-                                                        if (mouse.button !== Qt.LeftButton || tile.flatIdx < 0)
-                                                            return
-                                                        gridArea.clickToggledKey = ""
-                                                        if (mouse.modifiers & Qt.ShiftModifier) {
-                                                            backend.selectRangeTo(tile.flatIdx)
-                                                        } else if (mouse.modifiers & Qt.ControlModifier) {
-                                                            backend.toggleSelected(tile.flatIdx)
-                                                        } else if (backend.selectedCount > 0) {
-                                                            backend.toggleSelected(tile.flatIdx)
-                                                            gridArea.clickToggledKey = tile.compositeKey
-                                                        }
-                                                        backend.setFocusedIndex(tile.flatIdx)
-                                                        // Clicking an already-focused tile after scrolling
-                                                        // emits no focusChanged, but still selects its date.
-                                                        gridArea.updateActiveMonthFromFocus()
-                                                    }
-                                                    onDoubleClicked: function(mouse) {
-                                                        if (mouse.button !== Qt.LeftButton || tile.flatIdx < 0)
-                                                            return
-                                                        if (gridArea.clickToggledKey === tile.compositeKey)
-                                                            backend.toggleSelected(tile.flatIdx)
-                                                        gridArea.clickToggledKey = ""
-                                                        backend.openViewer(tile.flatIdx)
-                                                    }
+                                                    anchors.margins: hasExtra ? 0
+                                                        : (gridArea.chromeTier === 2 ? 5 : (gridArea.chromeTier === 1 ? 4 : 3))
+                                                    sourceComponent: hasExtra ? tileFullOverlay : tileFavoriteBadge
                                                 }
                                             }
                                         }
@@ -6429,18 +6603,21 @@ ApplicationWindow {
     // tile without any costs one inactive Loader each.
     Component {
         id: tilePlayCue
-        Rectangle {
-            width: 40
-            height: 40
-            radius: 20
-            color: "#66000000"
-
-            Label {
+        Item {
+            Rectangle {
                 anchors.centerIn: parent
-                anchors.horizontalCenterOffset: 2
-                text: "▶"
-                font.pixelSize: 16
-                color: "#CCFFFFFF"
+                width: 40
+                height: 40
+                radius: 20
+                color: "#66000000"
+
+                Label {
+                    anchors.centerIn: parent
+                    anchors.horizontalCenterOffset: 2
+                    text: "▶"
+                    font.pixelSize: 16
+                    color: "#CCFFFFFF"
+                }
             }
         }
     }
@@ -6460,45 +6637,19 @@ ApplicationWindow {
             }
         }
     }
-    // Dual-ring focus / selection frame (inner dark contrast ring + outer accent border)
-    component TileRings: Loader {
-        property bool selected: false
-        property real tileRadius: 0
-    }
-    Component {
-        id: tileRings
-        Item {
-            id: rings
-            readonly property bool selected: (parent as TileRings)?.selected ?? false
-            readonly property real tileRadius: (parent as TileRings)?.tileRadius ?? 0
-            Rectangle {
-                anchors.fill: parent
-                anchors.margins: rings.selected ? 3 : 2
-                color: "transparent"
-                radius: Math.max(0, rings.tileRadius - (rings.selected ? 3 : 2))
-                border.width: 1
-                border.color: "#CC000000"
-            }
-            Rectangle {
-                anchors.fill: parent
-                color: "transparent"
-                radius: rings.tileRadius
-                border.width: rings.selected ? 3 : 2
-                border.color: theme.accent
-            }
-        }
-    }
-    // A grid tile's corner badge and the two badges it shows, shared by every tile.
-    component TileCornerBadge: Loader {
-        property string uploadState
-        property int badgeSize: 20
+    // Single Loader for all rare tile chrome (focus/selection rings, checkmark, new/deleted
+    // corner badge, upload badge, favorite heart). Plain tiles hold one inactive Loader with
+    // a single constant tile reference; favorite-only tiles load tileFavoriteBadge directly.
+    component TileBadges: Loader {
+        property var owner: null
     }
     Component {
         id: tileUploadBadge
         Rectangle {
             objectName: "tileUploadBadge"
-            readonly property string uploadState: (parent as TileCornerBadge)?.uploadState ?? ""
-            readonly property int sz: (parent as TileCornerBadge)?.badgeSize ?? 20
+            readonly property var host: parent
+            readonly property string uploadState: host ? host.uploadState : ""
+            readonly property int sz: host ? host.badgeSize : 20
             readonly property bool failed: uploadState === "failed"
             width: sz
             height: sz
@@ -6525,7 +6676,7 @@ ApplicationWindow {
         // Outlined, so it reads on any photo without a disc behind it.
         Text {
             objectName: "tileFavoriteBadge"
-            readonly property int sz: (parent as TileCornerBadge)?.badgeSize ?? 20
+            readonly property int sz: gridArea.chromeTier === 2 ? 20 : (gridArea.chromeTier === 1 ? 16 : 14)
             width: sz
             height: sz
             horizontalAlignment: Text.AlignHCenter
@@ -6536,6 +6687,88 @@ ApplicationWindow {
             style: Text.Outline
             styleColor: "#B3000000"
             Accessible.ignored: true
+        }
+    }
+    Component {
+        id: tileFullOverlay
+        Item {
+            id: overlay
+            readonly property var tile: (parent as TileBadges)?.owner ?? null
+            width: tile ? tile.width : 0
+            height: tile ? tile.height : 0
+            readonly property bool focused: tile ? tile.isFocused : false
+            readonly property bool selected: tile ? tile.isTileSelected : false
+            readonly property bool isNew: tile ? tile.isNew : false
+            readonly property bool isFavorite: tile ? tile.isFavorite : false
+            readonly property real tileRadius: tile ? tile.radius : 0
+            readonly property string compositeKey: tile ? tile.compositeKey : ""
+            readonly property string uploadId: tile ? tile.uploadId : ""
+            readonly property int badgeSize: gridArea.chromeTier === 2 ? 20 : (gridArea.chromeTier === 1 ? 16 : 14)
+            readonly property string uploadState: uploadId !== ""
+                ? (backend.uploads.tileStates[uploadId] || "waiting") : ""
+
+            // Dual-ring focus / selection frame
+            Rectangle {
+                visible: overlay.focused || overlay.selected
+                anchors.fill: parent
+                anchors.margins: overlay.selected ? 3 : 2
+                color: "transparent"
+                radius: Math.max(0, overlay.tileRadius - (overlay.selected ? 3 : 2))
+                border.width: 1
+                border.color: "#CC000000"
+            }
+            Rectangle {
+                visible: overlay.focused || overlay.selected
+                anchors.fill: parent
+                color: "transparent"
+                radius: overlay.tileRadius
+                border.width: overlay.selected ? 3 : 2
+                border.color: theme.accent
+            }
+
+            // Top-left corner: new dot or Recently Deleted days-left badge
+            Loader {
+                readonly property bool inDeletedView: gridArea.inDeletedView
+                readonly property int daysLeft: {
+                    const _count = backend.deletedCount
+                    return inDeletedView && overlay.compositeKey !== ""
+                        ? backend.deletedDaysLeft(overlay.compositeKey) : -1
+                }
+                active: inDeletedView ? daysLeft > 0 && gridArea.chromeTier >= 1 : overlay.isNew
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.margins: gridArea.chromeTier === 2 ? (inDeletedView ? 5 : 6) : 4
+                sourceComponent: inDeletedView ? gridDaysLeftBadge : gridNewDot
+            }
+
+            // Top-right multi-select checkmark badge
+            Loader {
+                active: overlay.selected
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: gridArea.chromeTier === 2 ? 6 : 4
+                sourceComponent: tileCheckmark
+            }
+
+            // Bottom-right upload badge
+            Loader {
+                readonly property string uploadState: overlay.uploadState
+                readonly property int badgeSize: overlay.badgeSize
+                active: uploadState !== ""
+                anchors.bottom: parent.bottom
+                anchors.right: parent.right
+                anchors.margins: gridArea.chromeTier === 2 ? 5 : (gridArea.chromeTier === 1 ? 4 : 3)
+                sourceComponent: tileUploadBadge
+            }
+
+            // Bottom-right favorite heart when combined with focus/selection/new/deleted
+            Loader {
+                active: overlay.uploadState === "" && overlay.isFavorite
+                anchors.bottom: parent.bottom
+                anchors.right: parent.right
+                anchors.margins: gridArea.chromeTier === 2 ? 5 : (gridArea.chromeTier === 1 ? 4 : 3)
+                sourceComponent: tileFavoriteBadge
+            }
         }
     }
 

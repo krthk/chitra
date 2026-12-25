@@ -1050,10 +1050,10 @@ GridTile PhotoRowModel::gridTile(const CatalogSnapshot &snap, int flatIndex) con
     tile.flatIndex = flatIndex;
     if (!a.isLoaded()) // startup fill: an empty tile in the right place, filled in shortly
         return tile;
-    tile.sourceId = a.sourceId();
-    tile.assetId = a.assetId();
     tile.compositeKey = a.compositeKey();
     tile.thumbUrl = thumbUrl(tile.compositeKey, a.string(GridText::ThumbChecksum));
+    if (a.sourceId() == QLatin1String("upload"))
+        tile.uploadId = a.assetId();
     tile.localDay = a.localDay;
     tile.isFavorite = favoriteValue(tile.compositeKey, a.isFavorite());
     tile.isVideo = a.isVideo();

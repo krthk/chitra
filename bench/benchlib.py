@@ -261,7 +261,7 @@ def details_report(d: dict[str, Any], top: int = 25) -> dict[str, Any]:
             "added": dict(sorted(((k, v) for k, v in added.items() if v), key=lambda kv: (-abs(kv[1]), kv[0]))[:top]),
         }
         before = now
-    return {"live_objects": objects, **{k: d[k] for k in ("search", "thumb_arrival", "display_cache_4k") if k in d}}
+    return {"live_objects": objects, **{k: d[k] for k in ("search", "thumb_arrival", "dense_zoom", "display_cache_4k") if k in d}}
 
 
 def qml_cache_report(cold: list[dict[str, Any]], warm: list[dict[str, Any]], files: int) -> dict[str, Any]:
