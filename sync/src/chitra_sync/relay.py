@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .onlyone import START_LOCK_NAME, socket_path, wait_for_turn
+from .onlyone import START_LOCK_NAME, peer_is_us, socket_path, wait_for_turn
 
 EXIT_NOT_SHAREABLE = 4  # the server's: no locks or no sockets here. kExitNotLockable in src/syncbridge.cpp
 # What a client that closed its stdin still waits for: the answers to its last commands and, if
@@ -61,7 +61,10 @@ def serve(data_dir: Path, server_args: list[str], paths: dict[str, str], *, gues
 
 
 def _attach(data_dir: Path, intro: bytes) -> tuple[socket.socket, bytes] | None:
-    """Connect to the server, if one takes this client: the socket, and what it sent so far."""
+    """Connect to the server, if one takes this client: the socket, and what it sent so far.
+
+    Ends this process if another user listens there: it would be sent the Apple password.
+    """
     try:
         dir_fd = os.open(data_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -70,6 +73,9 @@ def _attach(data_dir: Path, intro: bytes) -> tuple[socket.socket, bytes] | None:
     received = b""
     try:
         sock.connect(socket_path(dir_fd))
+        if not peer_is_us(sock):
+            sock.close()
+            sys.exit("Another user's process answers for this library, so chitra-sync won't connect to it")
         sock.sendall(intro)
         while b"\n" not in received:
             data = sock.recv(65536)
@@ -95,11 +101,13 @@ def _start_server(lock: int, server_args: list[str]) -> int | None:
     """
     import subprocess
 
-    proc = subprocess.Popen(
-        [sys.executable, "-P", "-m", "chitra_sync.cli", "server", *server_args, "--lock-fd", str(lock)],
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        pass_fds=(lock,), start_new_session=True)
-    os.close(lock)
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-P", "-m", "chitra_sync.cli", "server", *server_args, "--lock-fd", str(lock)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            pass_fds=(lock,), start_new_session=True)
+    finally:
+        os.close(lock)  # also if there is no server: this process may take the lock itself then
     assert proc.stdout is not None
     with proc.stdout:
         for line in proc.stdout:

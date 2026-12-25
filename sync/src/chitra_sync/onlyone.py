@@ -10,6 +10,8 @@ from __future__ import annotations
 import fcntl
 import os
 import select
+import socket
+import struct
 import threading
 from pathlib import Path
 
@@ -29,6 +31,12 @@ def socket_path(dir_fd: int) -> str:
     """The socket in the open directory ``dir_fd``, however long that directory's own path is:
     a socket's address holds 107 bytes."""
     return f"/proc/self/fd/{dir_fd}/{SOCKET_NAME}"
+
+
+def peer_is_us(sock: socket.socket) -> bool:
+    """Whether the process at the other end of this Unix socket is the same user's."""
+    _pid, uid, _gid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    return uid == os.getuid()
 
 
 def wait_for_turn(data_dir: Path, stdin_fd: int, name: str = LOCK_NAME) -> int | None:

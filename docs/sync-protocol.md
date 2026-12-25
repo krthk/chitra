@@ -23,10 +23,10 @@ the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sid
 ## One server, several clients
 
 One server process per catalog serves the app and the commands (#617). `serve` finds it at the
-Unix socket `chitra-sync.sock` beside the catalog (mode 0600; the server also checks the peer's
-user). If nobody answers there, it starts the server, which holds `chitra-sync.lock` from before it
-opens the catalog until its process is gone. `chitra-sync.start.lock` is held while a server is
-looked for and started, so clients that start at once end up on the same one. While an earlier
+Unix socket `chitra-sync.sock` beside the catalog (mode 0600). Both ends check that the
+other is the same user's; if it isn't, `serve` sends nothing and exits with status 1. If nobody
+answers there, it starts the server, which holds `chitra-sync.lock` from before it opens the
+catalog until its process is gone. `chitra-sync.start.lock` is held while a server is looked for and started, so clients that start at once end up on the same one. While an earlier
 server is still on its way out, `serve` waits for the lock, and ends quietly if its `stdin` is
 closed meanwhile.
 

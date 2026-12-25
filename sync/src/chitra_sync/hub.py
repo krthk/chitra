@@ -19,14 +19,13 @@ import queue
 import select
 import signal
 import socket
-import struct
 import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Hashable, Iterable, NamedTuple
 
 from . import __version__
-from .onlyone import SOCKET_NAME, socket_path
+from .onlyone import SOCKET_NAME, peer_is_us, socket_path
 from .redact import redact_text
 
 if TYPE_CHECKING:
@@ -270,8 +269,7 @@ class Hub:
             sock, _ = listener.accept()
         except OSError:
             return
-        _pid, uid, _gid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        if uid != os.getuid():
+        if not peer_is_us(sock):
             sock.close()
             return
         sock.setblocking(False)
@@ -375,6 +373,12 @@ class Hub:
 
         def leave() -> None:
             time.sleep(EXIT_SEC)
+            # Tell who is still there that this is no crash, without waiting for anything that hangs.
+            if self._lock.acquire(timeout=0.1):
+                for conn in self._conns:
+                    if conn.known and not conn.done:
+                        with contextlib.suppress(OSError):
+                            conn.sock.send(conn.unsent + b"=0\n", socket.MSG_DONTWAIT)
             os._exit(0)
 
         threading.Thread(target=leave, daemon=True, name="chitra-exit").start()

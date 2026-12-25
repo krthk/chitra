@@ -4,11 +4,13 @@ server they start, on a temporary library with a fake iCloud (fake_icloud/sitecu
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import json
 import os
 import select
 import signal
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -24,7 +26,7 @@ from unittest.mock import patch
 from pyicloud.services.photos.exceptions import PhotosAuthError
 from test_accounts import ALICE, BOB, AccountTestCase
 
-from chitra_sync import onlyone
+from chitra_sync import onlyone, relay
 from chitra_sync.downloader import PRIO_BACKGROUND, PRIO_VIEWER_OR_EXPORT
 
 GUARD_SEC = 30.0  # against a hang, not a timing assertion
@@ -563,13 +565,51 @@ class SharedServerTests(AccountTestCase):
     def test_a_server_that_cannot_stop_is_gone_all_the_same(self) -> None:
         self.env["FAKE_HUB"] = json.dumps({"EXIT_SEC": 0.3})
         (self.root / "stuck").touch()
-        app = self.app().start()
-        server, = self.servers()
-        app.proc.stdin.close()
-        self.assert_gone(server)
-        self.assertEqual(self.journal("shutdown"), ["stuck"])  # it was the deadline that ended it
-        self.assertEqual(app.exit_code(), 0)
+        ways: dict[str, Callable[[Client, int], Any]] = {
+            "stdin closed": lambda client, _server: client.proc.stdin.close(),
+            "shutdown": lambda client, _server: client.send("shutdown"),
+            "server terminated": lambda _client, server: signal.pidfd_send_signal(server, signal.SIGTERM)}
+        for name, way in ways.items():
+            with self.subTest(name):
+                (self.root / "journal").unlink(missing_ok=True)
+                app = self.app().start()
+                server, = self.servers()
+                way(app, server)
+                self.assert_gone(server)
+                self.assertEqual(self.journal("shutdown"), ["stuck"])  # it was the deadline that ended it
+                self.assertEqual(app.exit_code(), 0)
+                self.assert_lock_free()
+
+    def test_a_socket_of_another_user_is_told_nothing(self) -> None:
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        dir_fd = os.open(self.db.parent, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, dir_fd)
+        listener.bind(onlyone.socket_path(dir_fd))
+        listener.listen()
+        told = []
+
+        def welcome_anyone() -> None:
+            conn, _ = listener.accept()
+            with conn:
+                told.append(conn.recv(65536))
+                with contextlib.suppress(BrokenPipeError):
+                    conn.sendall(b"welcome\n=0\n")
+
+        impostor = threading.Thread(target=welcome_anyone, daemon=True)
+        impostor.start()
+        with patch("os.getuid", return_value=os.getuid() + 1), self.assertRaises(SystemExit) as end:
+            relay.serve(self.db.parent, [], {}, guest=False)
+        impostor.join(GUARD_SEC)
+        self.assertEqual(told, [b""])
+        self.assertIn("Another user", str(end.exception.code))  # Python prints it, and exits with 1
+
+    def test_a_server_that_cannot_be_started_leaves_the_library_free(self) -> None:
+        with patch("subprocess.Popen", side_effect=BlockingIOError(errno.EAGAIN, "try again")), \
+                patch.object(relay, "_print_log"):
+            self.assertIsNone(relay.serve(self.db.parent, [], {}, guest=False))  # the app serves itself
         self.assert_lock_free()
+        self.assert_lock_free(onlyone.START_LOCK_NAME)
 
     def test_a_server_that_nobody_connects_to_ends(self) -> None:
         lock = onlyone.wait_for_turn(self.db.parent, 0)
