@@ -42,6 +42,7 @@ from dataclasses import dataclass
 import fcntl
 import hashlib
 from functools import partial
+from heapq import nlargest
 from itertools import batched, islice
 import json
 import os
@@ -50,6 +51,7 @@ import select
 import shutil
 import signal
 import sqlite3
+import statistics
 import struct
 import subprocess
 import sys
@@ -60,6 +62,8 @@ import urllib.request
 # onnxruntime reports its use to Microsoft, with an id it keeps in ~/.cache. Its disable_telemetry_events() doesn't
 # stop the connection; this does, set before the first import of it.
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+# numpy only has small products to do here: on many threads they take longer, and 60 times the processor time.
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
 FORMAT_VERSION = 1  # the app reads the index too: src/indexreader.cpp has this and the names of the models below
 SOURCE = "icloud"
@@ -326,6 +330,18 @@ def pack(vectors) -> list[bytes]:
     vectors = vectors.astype(np.float32)
     vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
     return [row.tobytes() for row in vectors.astype("<f2")]
+
+
+def most_alike(queries: list[bytes], vectors: list[bytes], most: int) -> list[list[tuple[float, int]]]:
+    """For each query the vectors most like it, as (similarity, place in vectors), in no order."""
+    try:
+        import numpy as np
+    except ImportError:  # as below
+        return [nlargest(most, zip(similarities(query, vectors), range(len(vectors)))) for query in queries]
+    left, right = (np.frombuffer(b"".join(side), dtype="<f2").reshape(len(side), -1).astype(np.float32) for side in (queries, vectors))
+    scores = left @ right.T
+    places = np.argpartition(-scores, min(most, len(vectors)) - 1, axis=1)[:, :most]
+    return [list(zip(row[at].tolist(), at.tolist())) for row, at in zip(scores, places)]
 
 
 def similarities(query: bytes, vectors: list[bytes]) -> list[float]:
@@ -670,6 +686,7 @@ class Photo:
     source_id: str
     asset_id: str
     image_key: int  # changes when iCloud has a new thumbnail, i.e. the photo was edited
+    captured: int  # in ms, 0: unknown
     screenshot: bool
     video: bool
     # Where its images may be, best first, relative to the cache.
@@ -691,7 +708,7 @@ def photos_and_newest(catalog: Path) -> tuple[list[Photo], int]:
     """Every photo and video the index may hold, newest first, and the highest rowid there is: a photo that
     a sync adds later gets a higher one, and keeps it. Cache keys as in CacheManager::lookupKeys."""
     sql = """
-        SELECT a.source_id, a.asset_id, a.key, a.media_kinds, a.edited_checksum, a.composite, a.video, a.original,
+        SELECT a.source_id, a.asset_id, a.key, a.capture_epoch_ms, a.media_kinds, a.edited_checksum, a.composite, a.video, a.original,
                t.rel_path, c.rel_path, p.rel_path, d.rel_path, e.rel_path, o.rel_path, q.rel_path
         FROM (SELECT a.source_id, a.asset_id, a.capture_epoch_ms, a.media_kinds, a.edited_checksum,
                      a.source_id || '|' || a.asset_id AS composite,
@@ -712,13 +729,13 @@ def photos_and_newest(catalog: Path) -> tuple[list[Photo], int]:
         LEFT JOIN cache_entries q ON q.cache_key = a.composite AND q.tier = 'original' AND a.original IS NOT NULL
         ORDER BY a.capture_epoch_ms DESC"""
 
-    def photo(source, asset, key, kinds, edited, composite, video, original, thumb, own_thumb, preview,
+    def photo(source, asset, key, captured, kinds, edited, composite, video, original, thumb, own_thumb, preview,
               medium, own_medium, original_file, own_original) -> Photo:
         larger = [("medium", edited, medium), ("medium", composite, own_medium)]
         if original is not None:
             larger += [("original", original and f"original:{original}", original_file),
                        ("original", f"original:{composite}", own_original)]
-        return Photo(source, asset, key_hash(key), bool(kinds & SCREENSHOT), bool(video or kinds & VIDEO),
+        return Photo(source, asset, key_hash(key), captured, bool(kinds & SCREENSHOT), bool(video or kinds & VIDEO),
                      some(thumb, own_thumb), some(preview), tuple(ImageFile(*file) for file in larger if file[2]),
                      some(*(key for _, key, _ in larger)))
 
@@ -820,6 +837,15 @@ FACE_TABLES = {
     vector BLOB) WITHOUT ROWID""",
 }
 
+# When people looked as in each of those pictures (#679), NULL when no face says, and when the photos looked at were
+# taken, without those that have no date. Apart from the tables above, so that an index from before gets them without
+# looking for all faces again. A picture without a row waits for the next build.
+DATE_TABLES = ("CREATE TABLE IF NOT EXISTS crop_dates (crop_id TEXT PRIMARY KEY, capture_ms INTEGER) WITHOUT ROWID",
+               "CREATE TABLE IF NOT EXISTS photo_dates (photo INTEGER PRIMARY KEY, capture_ms INTEGER NOT NULL)")
+DATED_BY = 5  # the median date of so many faces most like the picture
+DATED_FROM = 0.6  # that are at least this similar to it
+FACES_AT_ONCE = 20000
+
 
 class Index:
     """<data>/index.db: one row per photo and what built them. Safe to delete at any time."""
@@ -881,6 +907,8 @@ class Index:
                     for create in FACE_TABLES.values():
                         db.execute(create)
                     break
+            for sql in DATE_TABLES:
+                db.execute(sql)
             if not self.meta.items() <= dict(db.execute("SELECT key, value FROM meta")).items():
                 # New, or another model's: its vectors are of no use. The text and faces don't depend on it, and
                 # took downloads and hours.
@@ -1001,6 +1029,7 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
             db.executemany("DELETE FROM ocr WHERE id = ?", forget)
             db.executemany("DELETE FROM faces WHERE photo = ?", forget_faces)
             db.executemany("DELETE FROM face_photos WHERE id = ?", forget_faces)
+            db.executemany("DELETE FROM photo_dates WHERE photo = ?", forget_faces)  # another photo may get the id
             # So that a search knows how many it lacks without counting: these, and those above newest.
             db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [
                 ("newest", str(newest)), ("lacking", str(sum(not embedded(known.get(p.id), p) for p in photos)))])
@@ -1304,6 +1333,7 @@ def read_faces(db: sqlite3.Connection, faces, models: Path, photos: list[Photo],
         for crop, file, vector in embed_crops(session, args.cache_dir, new):
             with db:
                 db.execute("INSERT OR REPLACE INTO face_crops VALUES (?, ?, ?, ?)", (crop, file, faces.name, vector))
+                db.execute("DELETE FROM crop_dates WHERE crop_id = ?", (crop,))
     if todo:
         again = sum(row is not None and row.model == faces.name for _, row, _ in todo)
         report({"event": "start", "stage": "faces", "total": len(todo), "again": again, "provider": session.provider})
@@ -1334,10 +1364,41 @@ def read_faces(db: sqlite3.Connection, faces, models: Path, photos: list[Photo],
             counts["found"] += len(found or ())
             provider = session.provider
             report(progress("faces", counts["read"] + counts["failed"], len(todo), started, provider))
+    date_crops(db, faces, photos)
     left = faces_known(face_rows(db), faces, photos, args.cache_dir)
     return {"read": counts["read"], "failed": counts["failed"], "found": counts["found"],
             **{key: left[key] for key in WAITING}, "provider": provider,
             "seconds": round(time.monotonic() - started, 1)}
+
+
+def date_crops(db: sqlite3.Connection, faces, photos: list[Photo]) -> None:
+    """When people looked as in each reference picture: iCloud doesn't say when one was taken, and the faces most
+    like it do. In every build, as any new face or date can change it."""
+    captured = {photo.id: photo.captured for photo in photos if photo.captured > 0}
+    rows = db.execute("SELECT id, source_id, asset_id FROM face_photos WHERE model = ?", (faces.name,))
+    dates = {row: captured[tuple(photo)] for row, *photo in rows if tuple(photo) in captured}
+    crops = db.execute("SELECT crop_id, vector FROM face_crops WHERE model = ?", (faces.name,)).fetchall()
+    pictures = {crop: vector for crop, vector in crops if vector}
+    alike = {crop: [] for crop in pictures}  # (similarity, date of the photo)
+    if pictures:
+        dated = ((photo, vector) for photo, vector in db.execute("SELECT photo, vector FROM faces") if photo in dates)
+        for chunk in batched(dated, FACES_AT_ONCE):
+            for crop, best in zip(alike, most_alike([*pictures.values()], [vector for _, vector in chunk], DATED_BY)):
+                alike[crop] = nlargest(DATED_BY, alike[crop] + [(score, dates[chunk[at][0]]) for score, at in best if score >= DATED_FROM])
+    known = dict(db.execute("SELECT photo, capture_ms FROM photo_dates"))
+    with db:
+        db.executemany("DELETE FROM photo_dates WHERE photo = ?", [(photo,) for photo in known.keys() - dates.keys()])
+        db.executemany("INSERT OR REPLACE INTO photo_dates VALUES (?, ?)", sorted(dates.items() - known.items()))
+        db.execute("DELETE FROM crop_dates")
+        db.executemany("INSERT INTO crop_dates VALUES (?, ?)",
+                       [(crop, int(statistics.median(date for _, date in best)) if (best := alike.get(crop)) else None) for crop, _ in crops])
+
+
+def undated(db: sqlite3.Connection, crops: set[str]) -> set[str]:
+    """Those that no build has dated: all of them in an index from before."""
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'crop_dates'").fetchone():
+        return crops
+    return crops - {crop for crop, in db.execute("SELECT crop_id FROM crop_dates")}
 
 
 def current(row: ReadRow | None, faces, photo: Photo) -> bool:
@@ -1401,7 +1462,8 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
             if has_faces(db):
                 seen = face_rows(db)
                 found = dict(db.execute("SELECT photo, COUNT(*) FROM faces GROUP BY photo"))
-                _, crops = crops_known(db, faces, args)
+                looked, new = crops_known(db, faces, args)
+                crops = [*new, *undated(db, looked)]
     if crops is None:
         _, crops = crops_known(None, faces, args)
     stale = [p for p in photos if not embedded(known.get(p.id), p)]

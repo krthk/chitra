@@ -120,6 +120,67 @@ class FacesTest(WorkerTest):
         self.build()
         self.assertEqual(self.crops(), {"a-0": vector("0 1 0 0")})
 
+    def dates(self) -> tuple[dict, dict]:
+        """Of the reference pictures, and of the photos."""
+        return dict(self.index("SELECT crop_id, capture_ms FROM crop_dates")), \
+            dict(self.index("SELECT p.asset_id, d.capture_ms FROM photo_dates d JOIN face_photos p ON p.id = d.photo"))
+
+    def test_a_reference_picture_is_from_when_the_faces_most_like_it_are(self):
+        self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA, b"1 1 1 1\n" + EVA, b"1 1 1 1")
+        self.library.add_person("b", "Bo", b"1 1 1 1\n" + BO)
+        # From the most like Ana down; the last of these is the sixth. Of Bo there is one that is hardly like him.
+        for n, (captured, other) in enumerate(((500, 0), (100, 0.1), (400, 0.2), (200, 0.3), (900, 0.4), (90000, 0.5))):
+            self.add_photo(f"ana{n}", f"face 1 0 0 {other}".encode(), capture_epoch_ms=captured)
+        self.add_photo("undated", ANA, ANA, ANA)
+        self.add_photo("bo", b"face 0 0.59 0 0.807", capture_epoch_ms=700)
+        self.build()
+        crops, photos = self.dates()
+        self.assertEqual(crops, {"a-0": 400, "a-1": None, "a-2": None, "b-0": None})
+        self.assertEqual(photos, {"ana0": 500, "ana1": 100, "ana2": 400, "ana3": 200, "ana4": 900, "ana5": 90000, "bo": 700})
+        # Whatever changes the answer, the next build notices, without looking at any picture again.
+        self.faces.looked_at.clear()
+        self.library.sql("UPDATE assets SET capture_epoch_ms = 0 WHERE asset_id = 'ana4'")
+        self.library.sql("UPDATE assets SET capture_epoch_ms = 450 WHERE asset_id = 'ana2'")
+        self.library.sql("UPDATE assets SET is_deleted = 1 WHERE asset_id IN ('ana1', 'ana5')")
+        self.build()
+        self.assertEqual(self.faces.looked_at, [])
+        self.assertEqual(self.dates(), (crops | {"a-0": 450}, {"ana0": 500, "ana2": 450, "ana3": 200, "bo": 700}))
+
+    def test_faces_are_compared_in_parts(self):
+        self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA)
+        for n, captured in enumerate((100, 200, 300, 900, 800)):
+            self.add_photo(f"p{n}", ANA, capture_epoch_ms=captured)
+        self.patch(chitra_index, "FACES_AT_ONCE", new=2)
+        self.build()
+        self.assertEqual(self.dates()[0], {"a-0": 300})
+
+    def test_an_index_from_before_gets_dates_from_a_build_the_app_starts(self):
+        self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA, b"1 1 1 1")
+        self.add_photo("p", ANA, capture_epoch_ms=500)
+        self.build()
+        self.index("DROP TABLE crop_dates")
+        self.index("DROP TABLE photo_dates")
+        self.assertEqual(self.status()["faces"]["crops"], 2)  # why the app starts one
+        self.faces.looked_at.clear()
+        self.build()
+        self.assertEqual(self.faces.looked_at, [])
+        self.assertEqual((self.dates(), self.status()["faces"]["crops"]), (({"a-0": 500, "a-1": None}, {"p": 500}), 0))
+        # The date of a picture that iCloud replaced says nothing about the new one, if the build ends before it has another.
+        self.library.write_crop("a-0", b"9 9 9 9 \n" + BO)
+        with mock.patch.object(chitra_index, "date_crops", side_effect=chitra_index.Cancelled):
+            self.assertFails("cancelled", "build", "--json-progress")
+        self.assertEqual((self.dates()[0], self.status()["faces"]["crops"]), ({"a-1": None}, 1))
+
+    def test_a_photo_does_not_get_the_date_of_one_that_left(self):
+        """Its place in the index can be the same."""
+        self.add_photo("old", ANA, capture_epoch_ms=500)
+        self.build()
+        self.library.sql("UPDATE assets SET is_deleted = 1")
+        self.add_photo("new", ANA)
+        with mock.patch.object(chitra_index, "date_crops", side_effect=chitra_index.Cancelled):
+            self.assertFails("cancelled", "build", "--json-progress")
+        self.assertEqual((self.with_face(ANA), self.dates()[1]), (["new"], {}))
+
     def test_status_counts_reference_pictures_without_an_index(self):
         self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA, None)
         self.assertEqual(self.status()["faces"]["crops"], 1)

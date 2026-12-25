@@ -2066,6 +2066,124 @@ private slots:
         QCOMPARE(find({{"Ben"}}), QString("no_face_crops"));
     }
 
+    // #679: siblings who look alike at the same age, years apart. Dee was a baby in 2005, Ben in 2015, Cy in 2024.
+    void facesOfLookAlikesGoByWhenTheyWereTaken() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db"), indexPath = QDir(opts.dataDir).filePath("index.db");
+        const struct {
+            const char *what;
+            int year; // 0: unknown
+            float ben, cy; // how alike the face is
+            const char *owner;     // whose it is
+            const char *undated;   // and without any dates: whom it is most like
+            float dee = 0;
+        } faces[] = {
+            {"a baby in 2015", 2015, .65f, .68f, "ben", "cy"},
+            {"a baby in 2024", 2024, .60f, .55f, "cy", "ben"},
+            {"like Cy only, whatever the year", 2015, .45f, .50f, "cy", "cy"},
+            {"like Ben only, whatever the year", 2024, .50f, .45f, "ben", "ben"},
+            {"when is unknown", 0, .65f, .68f, "cy", "cy"},
+            {"more alike than years can make up for", 2015, .50f, .75f, "cy", "cy"},
+            {"like nobody", 2015, .35f, .40f, "", ""},
+            {"from Dee's time, but too little like Dee", 2005, .55f, .50f, "ben", "ben", .44f},
+        };
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 30), int(std::size(faces)), 1);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'ben', 'Ben'), ('icloud', 'cy', 'Cy'), ('icloud', 'dee', 'Dee');"
+                                "INSERT INTO face_crops (source_id, crop_id, person_id, cached) VALUES "
+                                "('icloud', 'b1', 'ben', 1), ('icloud', 'b2', 'ben', 1), ('icloud', 'c1', 'cy', 1), ('icloud', 'd1', 'dee', 1);"));
+        SearchWorker worker(opts.dataDir);
+        worker.people({});
+        const auto vector = [](float x, float y, float z) {
+            qfloat16 all[32] = {};
+            all[0] = qfloat16(x);
+            all[1] = qfloat16(y);
+            all[2] = qfloat16(z);
+            all[31] = qfloat16(std::sqrt(std::max(0.f, 1 - x * x - y * y - z * z)));
+            return "x'" + QByteArray(reinterpret_cast<const char *>(all), sizeof(all)).toHex() + "'";
+        };
+        const auto ms = [](int year) { return QByteArray::number(QDateTime(QDate(year, 7, 1), QTime(), QTimeZone::UTC).toMSecsSinceEpoch()); };
+        // The reference pictures of Ben and Cy are 0.6 alike.
+        QByteArray fill = "INSERT INTO face_crops VALUES ('b1', 'f', 'fake-faces', " + vector(1, 0, 0) + "), ('c1', 'f', 'fake-faces', " + vector(.6f, .8f, 0)
+            + "), ('d1', 'f', 'fake-faces', " + vector(0, 0, 1) + ");"
+            "INSERT INTO crop_dates VALUES ('b1', " + ms(2015) + "), ('c1', " + ms(2024) + "), ('d1', " + ms(2005) + ");";
+        for (int i = 0; i < int(std::size(faces)); ++i) {
+            const QByteArray photo = QByteArray::number(i + 1);
+            fill += "INSERT INTO faces VALUES (" + photo + ", 0, 0, 0, 50, 50, 0.9, " + vector(faces[i].ben, (faces[i].cy - .6f * faces[i].ben) / .8f, faces[i].dee) + ");";
+            if (faces[i].year)
+                fill += "INSERT INTO photo_dates VALUES (" + photo + ", " + ms(faces[i].year) + ");";
+        }
+        QVERIFY(execSql(indexPath, fill));
+
+        QString error;
+        chitra::query::Catalog catalog(opts.dataDir, opts.cacheDir);
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        // Which faces are whose, and how alike, by their place above.
+        using Found = QMap<int, int>; // in hundredths
+        const auto find = [&](const char *person, std::optional<double> least = {}) {
+            chitra::IndexReader index(opts.dataDir);
+            chitra::query::IndexSearch wanted;
+            wanted.people = {{person}};
+            wanted.minPerson = least;
+            Found out;
+            if (!index.open(false))
+                return Found{{-1, 0}};
+            for (const auto &photo : catalog.match({}, index, wanted, 100, &error).photos) {
+                const auto at = std::find_if(rows.begin(), rows.end(), [&](const SyncRow &row) { return row.id == photo.id; });
+                out.insert(int(at - rows.begin()), qRound(photo.person.value_or(0) * 100));
+            }
+            return out;
+        };
+        // The score is always how alike the face is, with nothing off for the years.
+        const auto expected = [&](const char *person, bool dated, double least = 0.46) {
+            Found out;
+            for (int i = 0; i < int(std::size(faces)); ++i) {
+                const float score = *person == 'b' ? faces[i].ben : faces[i].cy;
+                if (QByteArray(dated ? faces[i].owner : faces[i].undated) == person && score >= float(least))
+                    out.insert(i, qRound(score * 100));
+            }
+            return out;
+        };
+        const auto counted = [&] {
+            chitra::IndexReader index(opts.dataDir);
+            const auto counts = index.open(false) ? catalog.countPhotos(chitra::Library::Both, index, &error) : chitra::IndexReader::PeopleCounts();
+            return std::pair(counts.photos.value("ben", -1), counts.photos.value("cy", -1));
+        };
+        QCOMPARE(find("ben"), expected("ben", true));
+        QCOMPARE(find("cy"), expected("cy", true));
+        QCOMPARE(find("dee"), Found());
+        QCOMPARE(counted(), std::pair(3, 4));
+        // Another bar shows more or fewer of them, and gives none to someone else: 0 is Ben's, though more like Cy.
+        QCOMPARE(find("cy", 0.66), expected("cy", true, 0.66));
+        QCOMPARE(find("ben", 0.66), Found());
+        QCOMPARE(find("ben", 0.3), expected("ben", true, 0.3));
+        Found more = expected("cy", true, 0.3);
+        more.insert(6, 40); // nobody's at the usual bar: whose it is most like
+        QCOMPARE(find("cy", 0.3), more);
+
+        // Several pictures: each has its own date. One of Ben as he looked in 2024 gives him the faces of then that are most like him.
+        QVERIFY(execSql(indexPath, "INSERT INTO face_crops SELECT 'b2', file, model, vector FROM face_crops WHERE crop_id = 'b1';"
+                                   "INSERT INTO crop_dates VALUES ('b2', " + ms(2024) + ");"));
+        QCOMPARE(find("ben").keys(), QList<int>({0, 1, 3, 7}));
+        QVERIFY(execSql(indexPath, "DELETE FROM face_crops WHERE crop_id = 'b2'; DELETE FROM crop_dates WHERE crop_id = 'b2';"));
+
+        // Nothing is taken off for a picture without a date.
+        QVERIFY(execSql(indexPath, "UPDATE crop_dates SET capture_ms = NULL WHERE crop_id = 'c1';"));
+        QCOMPARE(find("cy").keys(), QList<int>({0, 1, 2, 4, 5, 7}));
+        // Nor, for any picture, in a photo without one: 4 stays Cy's.
+        QVERIFY(execSql(indexPath, "UPDATE crop_dates SET capture_ms = CASE crop_id WHEN 'c1' THEN " + ms(2024) + " END WHERE crop_id != 'd1';"));
+        QCOMPARE(find("cy").keys(), QList<int>({2, 4, 5}));
+        // Without any dates, also in an index from before there were some, a face is whose it is most like.
+        for (const char *without : {"UPDATE crop_dates SET capture_ms = NULL;", "DELETE FROM crop_dates;", "DROP TABLE crop_dates; DROP TABLE photo_dates;"}) {
+            QVERIFY(execSql(indexPath, without));
+            QCOMPARE(find("ben"), expected("ben", false));
+            QCOMPARE(find("cy"), expected("cy", false));
+            QCOMPARE(counted(), std::pair(3, 4));
+        }
+    }
+
     // #560: "looked at" counts the photos that are still what the index saw, as the worker's build has it.
     void peopleCountPhotosAsTheyAreNow() {
         QTemporaryDir dir;

@@ -94,7 +94,7 @@ public:
     bool textAround(const QString &words, qint64 row, QString *text);
 
     // Whose faces to look for, and the reference pictures of everyone with a name: a face belongs to whom
-    // it is most like.
+    // it is most like, as people looked around the time of the photo.
     struct People {
         struct Person {
             QString id;
@@ -105,6 +105,7 @@ public:
         QVector<Person> all;        // everyone given
         std::vector<float> vectors; // of their reference pictures, one after another
         std::vector<int> owners;    // of each vector: its place in `all`
+        std::vector<qint64> dates;  // of each vector: when people looked like that, in ms; 0: unknown
         QVector<QStringList> names; // as they were asked for
         QVector<QVector<int>> wanted; // for each of those: who goes by one of the names, as places in `all`
     };
@@ -162,7 +163,7 @@ private:
     bool fail(const char *code, const QString &message);
     bool failRead(); // with SQLite's own message
     bool isVector(qsizetype bytes);
-    // Calls `found` for each face that is most like one of the people `wanted`, and at least this much, by photo.
+    // Calls `found` for each face that belongs to one of the people `wanted` and is at least this much like them, by photo.
     bool matchFaces(const People &people, const std::vector<bool> &wanted, double least, const std::function<bool(qint64 photo)> &skips,
                     const std::function<void(qint64 photo, int person, float score)> &found);
     bool hasMeta(const char *key, bool *has);

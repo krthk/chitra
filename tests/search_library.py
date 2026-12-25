@@ -5,6 +5,7 @@ import contextlib
 import io
 from pathlib import Path
 import random
+import sqlite3
 import sys
 
 from index_worker import FakeFaces, FakeModel, FakeOcr, Library, chitra_index
@@ -48,6 +49,9 @@ def make(root: Path) -> Library:
     with contextlib.redirect_stdout(io.StringIO()) as said:
         if chitra_index.main(["build", "--json-progress", "--cpu", *library.args], FakeModel(), FakeOcr(), FakeFaces()) != 0:
             sys.exit(said.getvalue())
+    # The answers are from before a reference picture had a date, which can make a face someone else's (#679).
+    with contextlib.closing(sqlite3.connect(library.data / "index.db")) as index, index:
+        index.execute("UPDATE crop_dates SET capture_ms = NULL")
     # Since the build: some hidden, one deleted, some edited, one new, and a reference picture gone from the cache.
     library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id IN ('r01', 'r10')")
     library.sql("UPDATE assets SET is_deleted = 1 WHERE asset_id = 'r44'")

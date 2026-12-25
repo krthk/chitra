@@ -613,7 +613,8 @@ $ chitra people --photos
   (`person_weak` in the JSON).
 - **Pets** that iCloud Photos knows are listed by `chitra people` but can't be searched for.
 - **A face counts for one person only**: whoever's reference pictures it is most like, among everyone you have
-  named. So naming the people who look alike makes both easier to tell apart. A `--min-score` below the usual
+  named. So naming the people who look alike makes both easier to tell apart. Between several who look alike, the time
+  of the photo counts too: a baby in an old photo is the older sibling rather than the one born years later. A `--min-score` below the usual
   0.46 finds more photos, but never a face that is more like someone else.
 - **Some photos are missed**: faces turned away, someone much younger than in the reference pictures
   (children change fast), and faces smaller than about a twenty-fifth of the picture's longer side

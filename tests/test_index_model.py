@@ -224,12 +224,14 @@ class ModelTest(unittest.TestCase):
             models.mkdir(parents=True, exist_ok=True)
             (library.data / "models").symlink_to(models)
             photos: dict[str, set[str]] = {}
+            taken: dict[str, int] = {}
             for portrait in portraits:
                 image = (ROOT / "fixtures/portraits" / portrait["file"]).read_bytes()
                 if portrait["file"].startswith("crop-"):
                     library.add_person(portrait["file"], portrait["person"], image)
                 else:
-                    library.add(portrait["file"], image)
+                    taken.setdefault(portrait["person"], 10**12 + len(taken))
+                    library.add(portrait["file"], image, capture_epoch_ms=taken[portrait["person"]])
                     photos.setdefault(portrait["person"], set()).add(portrait["file"])
             for asset in cc0_assets()[:20]:
                 library.add(asset["id"], (ROOT / "fixtures/cc0" / asset["file"]).read_bytes())
@@ -237,12 +239,16 @@ class ModelTest(unittest.TestCase):
             self.assertEqual((done["provider"], done["failed"], done["waiting"]), ("cpu" if flags else "cuda", 0, 0))
             self.assertGreaterEqual(done["found"], sum(map(len, photos.values())))
             found = people(library)
+            with contextlib.closing(sqlite3.connect(library.data / "index.db")) as db:
+                dates = dict(db.execute("SELECT crop_id, capture_ms FROM crop_dates WHERE capture_ms IS NOT NULL"))
+            self.assertTrue(dates)  # most painters saw someone else
             for portrait in portraits:
                 if portrait["file"].startswith("crop-"):
                     person, own = portrait["person"], found[f"{portrait['file']}-0"]
                     with self.subTest(person=person):
                         print(f"{done['provider']}  {person}: {[(photo, round(score, 2)) for photo, score in own.items()]}")
                         self.assertEqual(own.keys(), photos[person])
+                        self.assertEqual(dates.get(f"{portrait['file']}-0", taken[person]), taken[person])
 
     def test_the_helper_gives_the_vectors_of_the_model_as_it_is(self):
         """What keeps its memory low (SiglipTexts) changes no bit of them, and does keep it low (#561)."""

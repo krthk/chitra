@@ -178,6 +178,8 @@ public:
                           "CREATE TABLE IF NOT EXISTS faces (photo INTEGER NOT NULL, n INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, "
                           "width INTEGER NOT NULL, height INTEGER NOT NULL, score REAL NOT NULL, vector BLOB NOT NULL, PRIMARY KEY (photo, n)) WITHOUT ROWID;"
                           "CREATE TABLE IF NOT EXISTS face_crops (crop_id TEXT PRIMARY KEY, file TEXT NOT NULL, model TEXT NOT NULL, vector BLOB) WITHOUT ROWID;"
+                          "CREATE TABLE IF NOT EXISTS crop_dates (crop_id TEXT PRIMARY KEY, capture_ms INTEGER) WITHOUT ROWID;"
+                          "CREATE TABLE IF NOT EXISTS photo_dates (photo INTEGER PRIMARY KEY, capture_ms INTEGER NOT NULL);"
                           "DELETE FROM meta; DELETE FROM embeddings; DELETE FROM ocr; DELETE FROM ocr_text;"
                           "INSERT INTO meta VALUES ('format_version', '1'), ('model', 'fake'), ('revision', '1'), ('dim', '4'), "
                           "('dtype', 'float16'), ('ocr', '1'), ('faces', '1');";

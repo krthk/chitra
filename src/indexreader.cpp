@@ -37,6 +37,10 @@ constexpr const char *kModel = "siglip2-base-patch16-384 99f5d40afb5331b81eecee4
 // between 0.42 and 0.46 were too small or unclear to judge.
 constexpr const char *kFaceModel = "yunet-sface-1 128 0.46";
 constexpr double kWeakPerson = 0.50; // whoever's best match is below this has poor reference pictures
+// How much less a reference picture says about a face for each year between them, up to so many years: siblings look
+// alike at the same age. From a trial on a real library, issue 679.
+constexpr float kLessPerYear = 0.04f, kMostYears = 5;
+constexpr float kYearMs = 365.25f * 86400000;
 
 // When the words of a description count in the text of photos (#594), measured with questions about real photos.
 // A word weighs ln(photos in the index / photos with it) and counts from kLeastWeight, so common ones never do, in
@@ -442,7 +446,13 @@ bool IndexReader::readPeople(const QVector<PersonFaces> &everyone, const QString
     std::vector<float> vector(halves.size());
     // Of whom every picture is here and shows no face, and of whom one is here that no build has looked at.
     std::vector<bool> faceless, unread;
-    Statement row(m_db, "SELECT file, vector FROM face_crops WHERE crop_id = ? AND model = ?");
+    Statement dated(m_db, "SELECT 1 FROM sqlite_schema WHERE name = 'crop_dates'"); // not before the next build of an older index
+    const bool hasDates = dated.next();
+    if (dated.failed())
+        return failRead();
+    Statement row(m_db, hasDates ? "SELECT c.file, c.vector, d.capture_ms FROM face_crops c LEFT JOIN crop_dates d ON d.crop_id = c.crop_id "
+                                   "WHERE c.crop_id = ? AND c.model = ?"
+                                 : "SELECT file, vector, NULL FROM face_crops WHERE crop_id = ? AND model = ?");
     for (const PersonFaces &person : everyone) {
         people->all.append({person.id, person.name, plainName(person.name), false});
         bool isUnread = false, isMissing = false; // isMissing: nothing is known of one of them
@@ -463,6 +473,7 @@ bool IndexReader::readPeople(const QVector<PersonFaces> &everyone, const QString
             unpack(row.blob(1), &halves, &vector);
             people->vectors.insert(people->vectors.end(), vector.begin(), vector.end());
             people->owners.push_back(int(people->all.size()) - 1);
+            people->dates.push_back(row.integer(2));
             people->all.last().known = true;
         }
         unread.push_back(isUnread);
@@ -497,8 +508,32 @@ bool IndexReader::matchFaces(const People &people, const std::vector<bool> &want
     const size_t ofWanted = size_t(std::count_if(people.owners.begin(), people.owners.end(), [&](int person) { return wanted[size_t(person)]; }));
     if (ofWanted == 0)
         return true;
+    // Whom a face can belong to doesn't depend on `least`, so that asking for surer ones never gives it to someone else.
+    const float threshold = float(faceModel().threshold);
     std::vector<qfloat16> halves(static_cast<size_t>(dim));
-    std::vector<float> face(halves.size());
+    std::vector<float> face(halves.size()), scores(order.size());
+    constexpr float kNone = -2;
+    std::vector<float> plain(wanted.size()), aged(wanted.size()); // of each person's pictures, the best
+    const auto bestOf = [](const std::vector<float> &all) { return int(std::max_element(all.begin(), all.end()) - all.begin()); };
+
+    const bool anyDate = std::any_of(people.dates.begin(), people.dates.end(), [](qint64 date) { return date > 0; });
+    Statement date(m_db, anyDate ? "SELECT capture_ms FROM photo_dates WHERE photo = ?" : "SELECT 0");
+    qint64 datedPhoto = -1, captureMs = 0;
+    const auto readDate = [&](qint64 photo) {
+        if (!anyDate || std::exchange(datedPhoto, photo) == photo)
+            return true;
+        date.again();
+        date.bind(1, photo);
+        captureMs = date.next() ? date.integer(0) : 0;
+        return !date.failed();
+    };
+    // A score less what the years between the picture and the photo of readDate() take off.
+    const auto agedScore = [&](size_t i) {
+        const qint64 then = people.dates[order[i]];
+        const bool dated = captureMs > 0 && then > 0;
+        return scores[i] - (dated ? kLessPerYear * std::min(float(std::abs(captureMs - then)) / kYearMs, kMostYears) : 0);
+    };
+
     Statement rows(m_db, "SELECT photo, vector FROM faces ORDER BY photo");
     while (rows.next()) {
         const qint64 photo = rows.integer(0);
@@ -506,22 +541,43 @@ bool IndexReader::matchFaces(const People &people, const std::vector<bool> &want
         if (rows.size(1) != dim * qsizetype(sizeof(qfloat16)) || skips(photo))
             continue;
         unpack(rows.blob(1), &halves, &face);
-        float best = 0;
-        int owner = -1;
-        for (size_t i = 0; i < order.size(); ++i) {
-            if (i == ofWanted && best < float(least))
-                break;
-            const int person = people.owners[order[i]];
-            const float score = dot(people.vectors.data() + order[i] * size_t(dim), face.data(), dim);
-            if (owner < 0 || score > best || (score == best && person < owner)) {
-                best = score;
-                owner = person;
-                if (i >= ofWanted)
-                    break; // somebody else's
-            }
+        const auto compare = [&](size_t i) { return scores[i] = dot(people.vectors.data() + order[i] * size_t(dim), face.data(), dim); };
+        float best = kNone;
+        for (size_t i = 0; i < ofWanted; ++i)
+            best = std::max(best, compare(i));
+        if (best < float(least))
+            continue;
+        if (ofWanted < order.size()) {
+            if (!readDate(photo))
+                return failRead();
+            best = kNone;
+            for (size_t i = 0; i < ofWanted; ++i)
+                best = std::max(best, agedScore(i));
+            bool isOthers = false;
+            for (size_t i = ofWanted; i < order.size() && !isOthers; ++i)
+                isOthers = compare(i) >= threshold && agedScore(i) > best;
+            if (isOthers)
+                continue;
         }
-        if (best >= float(least) && wanted[size_t(owner)])
-            found(photo, owner, best);
+        std::fill(plain.begin(), plain.end(), kNone);
+        for (size_t i = 0; i < order.size(); ++i) {
+            float &score = plain[size_t(people.owners[order[i]])];
+            score = std::max(score, scores[i]);
+        }
+        int owner = bestOf(plain);
+        if (std::count_if(plain.begin(), plain.end(), [&](float score) { return score >= threshold; }) > 1) {
+            if (!readDate(photo))
+                return failRead();
+            std::fill(aged.begin(), aged.end(), kNone);
+            for (size_t i = 0; i < order.size(); ++i) {
+                const size_t person = size_t(people.owners[order[i]]);
+                if (plain[person] >= threshold)
+                    aged[person] = std::max(aged[person], agedScore(i));
+            }
+            owner = bestOf(aged);
+        }
+        if (wanted[size_t(owner)] && plain[size_t(owner)] >= float(least))
+            found(photo, owner, plain[size_t(owner)]);
     }
     return rows.failed() ? failRead() : true;
 }
