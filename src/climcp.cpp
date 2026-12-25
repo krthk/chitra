@@ -120,9 +120,11 @@ constexpr Param kFilters[] = {
     {"place", Type::String,
      "A country, state or province (English name, all of it; for example \"Japan\" or "
      "\"Punjab, India\"), a park, island, lake or coast (for example \"Yosemite\"), or a city "
-     "(within radius km). Not together with near."},
+     "(within radius km). A photo without a location is in no place: see no_location. Not together with near."},
     {"near", Type::String, "\"latitude,longitude\" in degrees; matches within radius km."},
     {"radius", Type::Number, "Kilometres around a city or near. Default 25."},
+    {"no_location", Type::Boolean,
+     "Only photos without a location, which place and near never find. Not together with them."},
     {"library", Type::String, "Personal library, iCloud Shared Library, or both (default).", "personal|shared|all"},
 };
 constexpr Param kWithGps{"with_gps", Type::Boolean,
@@ -471,7 +473,10 @@ const Tool kTools[] = {
      "combine with every filter, so a description plus place and dates narrows well; a result "
      "ranked by text is a guess to check, for example by looking at them with get, size thumb. "
      "Shared Albums are searched only when named with album, and not by text, like, ocr or person. "
-     "Hidden and deleted photos are never returned. Pass the ids to info, get, export or show.",
+     "Hidden and deleted photos are never returned. Pass the ids to info, get, export or show. "
+     "A photo without a location is in no place, and one saved from a message or exported from a camera may "
+     "carry the day it was saved, not taken: with text, the result says what a place left out (\"no_location\") "
+     "and, when nothing matches well, what matches without the place and the dates (\"without_place_and_dates\").",
      kSearch, kFilters},
     {"info",
      "Photo details",

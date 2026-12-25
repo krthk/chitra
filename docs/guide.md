@@ -337,6 +337,7 @@ Filters all have to match:
 | `--camera <text>`, `--lens <text>` | Part of the camera's or lens's name, ignoring case for the letters A to Z |
 | `--place <name>` | Anywhere in a country, state or province (English names), or in a park, island, lake or coast; or within `--radius` km (default 25) of a city |
 | `--near <lat>,<lon>` | Within `--radius` km of a point |
+| `--no-location` | Only photos without a location, which `--place` and `--near` never find; not together with them |
 | `--library personal\|shared\|all` | One library, or both (the default, whatever the window shows) |
 
 `search` covers your iCloud library; Shared Albums are searched only when you name one
@@ -543,6 +544,13 @@ takes about 1.7 kB per photo.
 - **`total` counts the photos ranked**: every indexed photo the filters allow, with at least
   `--min-score`. The filters come first, so a narrow one finds its best matches however low they rank
   in the whole library.
+- **A place and the dates leave out photos you may want.** A photo without a location is in no place, and one saved from a
+  message or exported from a camera may carry the day it was saved, not taken. So the first page of a `--text` search says
+  what they left out, on standard error and in the JSON, with how many photos (`total`) and the score of the best
+  (`best_score`). Only photos scoring at least 0.09 count, or `--min-score` if that is higher.
+  - `no_location`, with `--place` or `--near`: photos without a location that match all the other filters, dates included.
+    Put `--no-location` in place of the place to list them.
+  - `without_place_and_dates`, with a place or dates, only when no result scores that much: what matches without them.
 - `--like` leaves out the photo itself. Shared Albums aren't indexed. A photo hidden or
   deleted since the last `chitra index` is never listed.
 

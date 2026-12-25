@@ -469,7 +469,7 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         // The unary + keeps SQLite on the date-order index. An index that starts with the source
         // holds all it takes to list the whole library.
         const bool unfiltered = f.kind.isEmpty() && !f.favorite && !f.from.isValid() && !f.to.isValid()
-            && f.camera.isEmpty() && f.lens.isEmpty() && f.place.isEmpty() && !f.near && f.library == Library::Both
+            && f.camera.isEmpty() && f.lens.isEmpty() && f.place.isEmpty() && !f.near && !f.noLocation && f.library == Library::Both
             && f.regions.isEmpty() && f.albums.isEmpty() && f.mediaKinds.isEmpty() && f.cameras.isEmpty();
         where << QStringLiteral("%1a.source_id IN (%2)")
                      .arg(among == Among::Indexed && unfiltered ? QString() : QStringLiteral("+"), kLibrarySources);
@@ -507,6 +507,9 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         where << QStringLiteral("a.local_day > 0 AND a.local_day <= ?"); // 0: no date
         scope->values << f.to.year() * 10000 + f.to.month() * 100 + f.to.day();
     }
+
+    if (f.noLocation)
+        where << QStringLiteral("(a.latitude IS NULL OR a.longitude IS NULL)");
 
     ResolvedPlace place;
     place.center = f.near;
@@ -865,6 +868,37 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, IndexReade
     QJsonObject out = pageOf(matches, page, wanted.vector.isEmpty() && !wanted.surestFirst, error);
     if (!matches.weakPeople.isEmpty() && !matches.photos.isEmpty())
         out.insert(QStringLiteral("person_weak"), QJsonArray::fromStringList(matches.weakPeople));
+    if (wanted.description.isEmpty() || page.offset > 0 || !error->isEmpty())
+        return out;
+
+    // A photo without a location is in no place, and one saved from a message may carry the day it was
+    // saved: say when such photos match, or nobody learns that they exist (#663).
+    IndexSearch good = wanted;
+    good.minScore = std::max(kMinDescriptionScore, wanted.minScore.value_or(kMinDescriptionScore));
+    const auto add = [&](const QString &name, const Filters &others) {
+        const Matches found = matchInRead(others, index, good, {1, 0}, error);
+        if (!found.photos.isEmpty())
+            out.insert(name, QJsonObject{{QStringLiteral("total"), found.total},
+                                         {QStringLiteral("best_score"), *found.photos.first().score}});
+        return error->isEmpty();
+    };
+    const bool placed = !filters.place.isEmpty() || filters.near;
+    Filters others = filters;
+    others.place.clear();
+    others.near.reset();
+    if (placed) {
+        others.noLocation = true;
+        if (!add(QStringLiteral("no_location"), others))
+            return {};
+        others.noLocation = filters.noLocation;
+    }
+    // The first photo has the best score: one of the same moment as a better one only moves down.
+    const bool foundGood = !matches.photos.isEmpty() && *matches.photos.first().score >= *good.minScore;
+    if ((placed || filters.from.isValid() || filters.to.isValid()) && !foundGood) {
+        others.from = others.to = QDate();
+        if (!add(QStringLiteral("without_place_and_dates"), others))
+            return {};
+    }
     return out;
 }
 

@@ -31,6 +31,12 @@ namespace query {
 constexpr int kDefaultLimit = 50;
 constexpr int kMaxLimit = 500;
 constexpr double kDefaultRadiusKm = 25.0;
+// The least a photo must score for a description to count as found: a floor on the cosine similarity,
+// measured in #475, and again for the current model (SigLIP 2 base, 384 px) in #596, where it stayed.
+// To be measured again if the model changes. Below it is mostly noise; above it is no proof of a match.
+// Not for scores of other things (faces, text in photos). The search field shows nothing below it; `chitra
+// search` has no floor unless asked, and goes by this one to say what its filters leave out.
+constexpr double kMinDescriptionScore = 0.09;
 
 struct LatLon {
     double lat = 0;
@@ -48,6 +54,7 @@ struct Filters {
     QString place;  // a country or state (all of it), else a city (within radiusKm); excludes `near`
     std::optional<LatLon> near;
     double radiusKm = kDefaultRadiusKm; // for a city and near
+    bool noLocation = false; // only photos without one, which `place` and `near` never find
     Library library = Library::Both;
     // What the search field reads (#566): not looked up by name again, and every entry must match.
     QVector<int> regions;        // Regions ids
@@ -154,7 +161,8 @@ public:
     // album or place, or a failed query).
     QJsonObject search(const Filters &filters, const Page &page, QString *error);
     // Those of the index search, with their "score", "ocr" and "person", and "person_weak": the names of whom
-    // all matches are doubtful. When it is the index that can't answer, its failure() says why.
+    // all matches are doubtful. The first page for a description also says what a place and the dates left out
+    // ("no_location", "without_place_and_dates"). When it is the index that can't answer, its failure() says why.
     QJsonObject search(const Filters &filters, const Page &page, IndexReader &index, const IndexSearch &wanted, QString *error);
     // Without reading more about each photo, nor the text around the words: at most the first `most`, or all.
     Matches match(const Filters &filters, IndexReader &index, const IndexSearch &wanted, int most, QString *error);
