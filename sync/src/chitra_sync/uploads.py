@@ -3,7 +3,8 @@
 The queue lives in the catalog (``upload_queue``), so pending work survives restarts and
 lost sessions. Files upload only while the sidecar may write (``canUpload``); otherwise
 they wait. Nothing retries on a timer: the queue moves again when the UI adds or retries
-files, signs in, or starts a sync. A file that fails for a reason a retry won't fix waits,
+files, signs in, or starts a sync. It also goes on after the app has closed, until it is empty
+or has to wait. A file that fails for a reason a retry won't fix waits,
 marked failed, until the user retries or discards it. Each file waits to start while
 the user waits for downloads (the viewer, exports, thumbnails on screen), so uploads
 never slow browsing.
@@ -112,6 +113,11 @@ class Uploader:
             self._thread = threading.Thread(target=self._run, daemon=True, name="chitra-upload")
             self._thread.start()
 
+    def busy(self) -> bool:
+        """Whether there may be a file to send now. Not once the queue waits, for a sign-in, say."""
+        with self._lock:
+            return self._thread is not None
+
     def join(self, timeout: float) -> None:
         with self._lock:  # kick() holds it until the thread it made has started
             thread = self._thread
@@ -141,13 +147,14 @@ class Uploader:
             with self._lock:
                 if not self._again or self._s._stop_event.is_set():
                     self._thread = None
-                    return
+                    break
                 self._again = False
+        self._s._work_ended()
 
     def _may_start(self) -> bool:
-        """Whether another file may be sent. Not once the app has left the server to a guest: the
-        file on its way still finishes, its album included, and the rest waits for the app."""
-        return self._s._app_here and self._s.capabilities()["canUpload"]
+        """Whether another file may be sent. Not once the app has left and nothing is to go on
+        without it: the file on its way still finishes, its album included, and the rest waits."""
+        return (self._s._app_here or self._s._working_on) and self._s.capabilities()["canUpload"]
 
     def _yield_to_browsing(self) -> bool:
         """Hold the next file while the user waits for photos to download (#243).
@@ -210,7 +217,7 @@ class Uploader:
             # until then a duplicate keeps what its photo already has.
             catalog_row.details = None
             asset_id = catalog_row.asset_id
-            if not duplicate:
+            if not duplicate and self._s._app_here:  # which keeps the cache under its limit
                 # Before the photo is published, so opening it never starts a download.
                 seeded = self._seed_cache(catalog_row, path, sent)
             # Through the server, so a favorite or delete confirmed meanwhile isn't undone.

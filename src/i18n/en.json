@@ -443,6 +443,8 @@
   "Opens a sample library without signing in. Nothing in it is kept.": "Opens a sample library without signing in. Nothing in it is kept.",
   "%1 in %2": "%1 in %2",
   "Allow changes to iCloud": "Allow changes to iCloud",
+  "Keep working after closing": "Keep working after closing",
+  "Finish a running sync and uploads after the window closes.": "Finish a running sync and uploads after the window closes.",
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "Auto keeps it to a tenth of the disk, less when the disk is nearly full.",
   "Cache limit": "Cache limit",
   "Photos kept here so they open fast. iCloud keeps every original.": "Photos kept here so they open fast. iCloud keeps every original.",

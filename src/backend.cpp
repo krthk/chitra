@@ -395,6 +395,7 @@ void Backend::initialize(bool autoStartICloud) {
     m_icloudSource = std::make_unique<ICloudSource>(&m_db, &m_cache, m_opts.sessionDir, m_opts.syncExecutable,
                                                     m_icloudWrites);
     m_icloudSource->setSyncPaused(m_syncPaused);
+    m_icloudSource->setWorkAfterClose(m_config.value(QStringLiteral("icloud.work_after_close")).toBool());
     m_uploads = std::make_unique<UploadController>(
         &m_ioPool, QDir(m_opts.dataDir).filePath(QStringLiteral("pasted")),
         UploadController::Hooks{
@@ -6097,6 +6098,8 @@ void Backend::applyConfig(const config::Values &values) {
     if (changed)
         emit settingsChanged();
     updateAutoIndex();
+    if (m_icloudSource)
+        m_icloudSource->setWorkAfterClose(m_config.value(QStringLiteral("icloud.work_after_close")).toBool());
     m_cacheLimitUnknown = false;
     if (limitChanged) {
         m_cacheLimitFixedBytes = cachelimit::fixedBytes(limit);

@@ -459,6 +459,7 @@ class SyncServerTests(unittest.TestCase):
 
     def test_a_fetch_queued_while_the_heap_is_compacted_still_reaches_a_worker(self) -> None:
         queue = Downloader.__new__(Downloader)
+        queue._app_here = lambda: True
         queue._lock = threading.Lock()
         queue._cond = threading.Condition(queue._lock)
         queue._dl_heap, queue._viewer_heap = [], []
@@ -2801,7 +2802,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
     def test_hello_announces_its_version_and_a_baseline_with_everything_off(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         events = _parse_events(self.out)
-        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 18, "ok": True,
+        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 19, "ok": True,
                                      "video_streaming": True, "asset_links": True})
         # Not signed in yet: nothing may be offered, whatever the switch says.
         self.assertEqual(events[1], self._all(False))

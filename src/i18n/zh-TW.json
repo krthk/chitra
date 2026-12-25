@@ -517,6 +517,8 @@
   "Opens a sample library without signing in. Nothing in it is kept.": "無需登入即可開啟範例圖庫。其中的任何內容都不會保留。",
   "%1 in %2": "%1（單位：%2）",
   "Allow changes to iCloud": "允許變更 iCloud",
+  "Keep working after closing": "關閉後繼續作業",
+  "Finish a running sync and uploads after the window closes.": "視窗關閉後，完成進行中的同步與上傳。",
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "「自動」會將快取控制在磁碟容量的十分之一以內，磁碟快滿時會更少。",
   "Cache limit": "快取上限",
   "Photos kept here so they open fast. iCloud keeps every original.": "照片保存在這裡以便快速開啟。所有原始檔都保留在 iCloud。",

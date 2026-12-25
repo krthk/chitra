@@ -465,6 +465,8 @@
   "Opens a sample library without signing in. Nothing in it is kept.": "Открывает демо-медиатеку без входа. Изменения в ней не сохраняются.",
   "%1 in %2": "%1 в %2",
   "Allow changes to iCloud": "Разрешить изменения в iCloud",
+  "Keep working after closing": "Продолжать работу после закрытия",
+  "Finish a running sync and uploads after the window closes.": "Завершать текущую синхронизацию и загрузки после закрытия окна.",
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "«Авто» ограничивает кэш десятой частью диска и уменьшает его, когда диск почти полон.",
   "Cache limit": "Лимит кэша",
   "Photos kept here so they open fast. iCloud keeps every original.": "Фото хранятся здесь, чтобы открываться быстро. Все оригиналы остаются в iCloud.",

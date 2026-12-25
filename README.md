@@ -89,7 +89,8 @@ Account and no network, and keeps nothing when you close it.
   photos, Chitra asks before removing them. Prefer it read-only? Set `writes = false`
   under `[icloud]` in its [settings](docs/guide.md#configuration).
 - **No background daemon.** Chitra checks for new photos when you switch to its window
-  or press `R`, and never polls.
+  or press `R`, and never polls. A sync or upload still running when you close the window
+  is finished first ([or not, if you prefer](docs/guide.md#after-you-close-the-window)).
 
 Chitra reaches iCloud through Apple's private web services (via
 [pyicloud](https://github.com/timlaing/pyicloud)), which Apple can change or block

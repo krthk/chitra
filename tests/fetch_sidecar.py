@@ -8,6 +8,7 @@ line for each step ("PID step ..."), and these files steer it:
            "not_lockable" stands for a file system without locks
   hold     while it exists, downloads of photos named "held..." and links to them don't end
   images   JSON: what the image of a photo whose id starts with the key holds
+  work     while it exists, the server has work that goes on without the app
   room     how many images it keeps of each size, as a full cache would: the newest downloads
 Nothing ever comes of "slow", and "bad" can't be had.
 """
@@ -149,6 +150,14 @@ class Server:
     def client_left(self, client):
         self.app_here = self.app_here and client is not None
         self.downloads.drop_client(client)
+
+    def works_alone(self):
+        return (home / "work").exists()
+
+    def report(self):
+        return {"sync": {"running": self.works_alone(), "phase": "crawl", "done": 20, "total": 80},
+                "background": {"phase": "", "done": 0, "total": 0}, "uploading": self.works_alone(),
+                "auth": "authenticated"}
 
     def shutdown(self):
         log("stop")

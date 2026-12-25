@@ -36,7 +36,7 @@ Agents that don't auto-discover `.agents/skills` must open the skill file direct
   never wipe the cache; Chitra keeps working read-only offline.
 - **Scope is an iCloud Photos client.** Local folder support is parked. Never build
   anything parked, dropped or listed as a non-goal in `docs/product.md` (non-goals:
-  editor, default image viewer, background daemon/polling, Electron/WebView, social
+  editor, default image viewer, resident daemon/polling, Electron/WebView, social
   features…). Push back if asked, and ask the owner.
 - Issues labelled `needs-decision` wait for the owner. Don't guess.
 - Writes to iCloud (favorite, hide, delete, albums, upload) are approved but must
@@ -129,7 +129,8 @@ PR pass. Invariants:
 - **Nothing blocking on the GUI thread**: no file/network I/O, image decoding or
   SQLite writes. Use the bounded thread pools; debug builds run a GUI-thread watchdog.
 - **Network and auth live only in the sidecar.** The UI process never talks to Apple.
-- **No polling, zero idle CPU.** Sync runs on window focus, `R`, and explicit actions.
+- **No polling, zero idle CPU.** Sync starts on window focus, `R`, and explicit actions. A
+  process may outlive the window only while it has work left, then it exits.
 - **Lazy-load optional subsystems** (video, map, future ML) via `Loader`/on first
   use: zero startup modules, zero RSS when unused. `bin/bench --startup-modules`
   must not grow.

@@ -7,6 +7,9 @@ download. docs/sync-protocol.md describes the socket.
 Two threads. One reads the sockets and accepts clients; the main one runs their commands, one
 at a time in the order they arrived, so SyncServer has one caller as it always had. Events are
 written by whichever thread of SyncServer has one, without ever waiting for a client.
+
+The process ends when it has no client and SyncServer nothing left that it may do without one
+(works_alone). Both only change with an event, so nothing here looks at the clock for it.
 """
 
 from __future__ import annotations
@@ -24,8 +27,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Hashable, Iterable, NamedTuple
 
-from . import __version__
-from .onlyone import SOCKET_NAME, peer_is_us, socket_path
+from .onlyone import SOCKET_NAME, build_id, peer_is_us, socket_path
 from .redact import redact_text
 
 if TYPE_CHECKING:
@@ -36,6 +38,9 @@ FIRST_CLIENT_SEC = 10.0  # a server that nobody connects to ends
 EXIT_SEC = 2.5
 MAX_UNSENT_BYTES = 16 * 1024 * 1024  # a client this far behind has stopped reading
 EARLY_LOG_LINES = 200
+# What is logged while there is no client, beside the catalog. One older file is kept.
+LOG_NAME = "chitra-sync.log"
+LOG_MAX_BYTES = 256 * 1024
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 
 
@@ -55,6 +60,7 @@ class _Conn:
         self.client: Hashable = self
         self.known = False  # it said who it is and was welcomed
         self.reading = True  # its end is still open
+        self.gone = False  # SyncServer knows that it has left
         self.done = False  # to be closed once it has been sent what is left
         self.received = b""
         self.unsent = bytearray()
@@ -69,6 +75,9 @@ class Hub:
         ``paths`` are the catalog and the cache and session folders, as a client's first line names them.
         """
         self._paths = paths
+        self._build = build_id()
+        self._server: SyncServer | None = None  # set by the main thread
+        self._decide_by: float | None = None  # when to stop although the main thread hasn't got to the last client's end
         self._dir = os.open(data_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         self._lock = threading.Lock()  # the last one taken; nothing is called while it is held
         self._listener: socket.socket | None = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -114,11 +123,14 @@ class Hub:
                     self._write_locked(conn, line)
 
     def write(self, text: str) -> int:
-        """Log lines, for every client's stderr. What is logged before there is one, the first gets."""
+        """Log lines, for every client's stderr, or the log file while there is none. What is logged
+        before the first client comes, that one gets."""
         with self._lock:
             for line in text.splitlines():
                 if self._early_log is not None:
                     self._early_log.append(line)
+                elif not any(conn.known and conn.reading for conn in self._conns):
+                    self._log_to_file(line)
                 for conn in self._conns:
                     if conn.known:
                         self._log_locked(conn, line)
@@ -126,6 +138,18 @@ class Hub:
 
     def flush(self) -> None:
         pass
+
+    def _log_to_file(self, line: str) -> None:
+        with contextlib.suppress(OSError):
+            with contextlib.suppress(FileNotFoundError):
+                if os.stat(LOG_NAME, dir_fd=self._dir).st_size >= LOG_MAX_BYTES:
+                    os.replace(LOG_NAME, LOG_NAME + ".1", src_dir_fd=self._dir, dst_dir_fd=self._dir)
+            log = os.open(LOG_NAME, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+                          dir_fd=self._dir)
+            try:
+                os.write(log, f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}\n".encode(errors="replace"))
+            finally:
+                os.close(log)
 
     def _log_locked(self, conn: _Conn, line: str) -> None:
         self._write_locked(conn, b"#" + line.encode(errors="replace") + b"\n")
@@ -147,12 +171,13 @@ class Hub:
             conn.unsent.clear()
             with contextlib.suppress(OSError):
                 conn.sock.shutdown(socket.SHUT_RDWR)
-        self._wake()
+        self.wake()
 
     # --- The main thread -------------------------------------------------------------------
 
     def run(self, server: SyncServer) -> None:
-        """Serve until the last client has gone, or SIGTERM or SIGINT, then stop ``server``."""
+        """Serve until the last client has gone and the work is done, or SIGTERM or SIGINT, then stop ``server``."""
+        self._server = server
         # The kernel may give a signal to any thread, and a Python handler would then wait for this
         # one to wake up. The number written to this pipe wakes the reading thread, which stops.
         for signum in STOP_SIGNALS:
@@ -171,7 +196,7 @@ class Hub:
                 self.send({"event": "shutdown", "id": msg["id"], "ok": True}, (conn.client,))
             elif msg is not None:
                 try:
-                    server = server.handle_command(msg, conn.client) or server
+                    server = self._server = server.handle_command(msg, conn.client) or server
                 except Exception as exc:  # e.g. a field of the wrong type: the sender's problem only
                     if server._retired:
                         raise  # a sign-out that got no successor: nothing here works any more
@@ -181,7 +206,8 @@ class Hub:
                                "message": redact_text(what)}, (conn.client,))
             else:
                 server.client_left(conn.client)
-                self._end(conn, 0)
+                conn.gone = True
+                self.wake()  # for _let_go
         server.shutdown()
 
     def _end(self, conn: _Conn, status: int) -> None:
@@ -189,7 +215,7 @@ class Hub:
         with self._lock:
             self._write_locked(conn, b"=%d\n" % status)
             conn.done = True
-        self._wake()
+        self.wake()
 
     def say_goodbye(self, status: int) -> None:
         """Send every client what is left for it, and that this is the end."""
@@ -214,13 +240,15 @@ class Hub:
 
     # --- The reading thread ----------------------------------------------------------------
 
-    def _wake(self) -> None:
+    def wake(self) -> None:
+        """Look at everything again. SyncServer calls it when a sync or the uploads end."""
         with contextlib.suppress(BlockingIOError):
             os.write(self._wake_fd, b"\0")  # no signal's number
 
     def _serve_sockets(self) -> None:
         first_client_by: float | None = time.monotonic() + FIRST_CLIENT_SEC
         while True:
+            self._let_go()
             poll = select.poll()
             poll.register(self._woken, select.POLLIN)
             watched: dict[int, _Conn] = {}
@@ -240,17 +268,33 @@ class Hub:
                 poll.register(listener, select.POLLIN)
             if self._early_log is None:
                 first_client_by = None
-            wait = None if first_client_by is None else max(0.0, first_client_by - time.monotonic()) * 1000
+            stop_by = first_client_by or self._decide_by
+            wait = None if stop_by is None else max(0.0, stop_by - time.monotonic()) * 1000
             ready = dict(poll.poll(wait))
             woken_by = os.read(self._woken, 4096) if self._woken in ready else b""
             if any(signum in woken_by for signum in STOP_SIGNALS) or (not ready and listener is not None):
                 self._stop()
-                first_client_by = None
+                first_client_by = self._decide_by = None
             for fd, events in ready.items():
                 if fd in watched:
                     self._attend(watched[fd], events)
             if self._listener is not None and self._listener.fileno() in ready:
                 self._accept(self._listener)
+
+    def _let_go(self) -> None:
+        """End the connections of the clients that have left, or the server if that was all."""
+        if self._listener is None:
+            return  # they stay open until this process has gone, which their `serve` waits for
+        with self._lock:
+            gone = [conn for conn in self._conns if conn.gone and not conn.done]
+            known = [conn for conn in self._conns if conn.known and not conn.gone]
+        if not any(not conn.reading for conn in known):
+            self._decide_by = None
+        if not known and self._early_log is None and not self._server.works_alone():
+            self._stop()
+            return
+        for conn in gone:
+            self._end(conn, 0)
 
     def _attend(self, conn: _Conn, events: int) -> None:
         if conn.unsent:
@@ -312,10 +356,13 @@ class Hub:
     def _introduce(self, conn: _Conn, msg: Any) -> None:
         """The first line: who the client is."""
         role = msg.get("role") if isinstance(msg, dict) else None
+        if role in ("status", "stop"):  # `chitra status` and `chitra stop`: no client, whatever its version
+            self._report(conn, stop=role == "stop")
+            return
         if role not in ("app", "guest"):
             self._left(conn)
             return
-        if msg.get("version") != __version__:
+        if msg.get("version") != self._build:
             # Chitra was updated. The client gets no welcome and starts its own version, which
             # waits until this server is gone.
             self._left(conn)
@@ -346,6 +393,16 @@ class Hub:
             for line in early:
                 self._log_locked(conn, line)
 
+    def _report(self, conn: _Conn, *, stop: bool) -> None:
+        """Say what goes on, and first stop if asked to. With the app here that is for the app."""
+        app = self._app is not None and self._app.reading
+        if stop and not app:
+            self._stop()
+        report = {**self._server.report(), "app": app, "stopping": self._listener is None}
+        with self._lock:
+            self._write_locked(conn, json.dumps(report, separators=(",", ":")).encode() + b"\n")
+        self._left(conn)
+
     def _refuse(self, conn: _Conn, code: str, message: str) -> None:
         """Turn away a client that no other server would serve either; its `serve` exits with 1."""
         error = json.dumps({"event": "error", "code": code, "message": message}).encode()
@@ -358,12 +415,11 @@ class Hub:
         if not conn.known:
             conn.done = True
             return
+        self._commands.put((conn, None))
         with self._lock:
             last = not any(c.known and c.reading for c in self._conns)
-        if last:  # its connection stays open until this process has gone, which its `serve` waits for
-            self._stop()
-        else:
-            self._commands.put((conn, None))
+        if last:
+            self._decide_by = time.monotonic() + EXIT_SEC
 
     def _stop(self) -> None:
         """Take no more clients, and end once the commands that came before this are done."""

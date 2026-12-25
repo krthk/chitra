@@ -15,12 +15,11 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__
-from .onlyone import START_LOCK_NAME, peer_is_us, socket_path, wait_for_turn
+from .onlyone import START_LOCK_NAME, build_id, peer_is_us, socket_path, wait_for_turn
 
 EXIT_NOT_SHAREABLE = 4  # the server's: no locks or no sockets here. kExitNotLockable in src/syncbridge.cpp
 # What a client that closed its stdin still waits for: the answers to its last commands and, if
-# it was the last client, the server's end. The app gives a sidecar 1.5 s in all.
+# it was the last client of a server with nothing left to do, that one's end. The app gives a sidecar 1.5 s in all.
 LEAVE_SEC = 1.0
 
 
@@ -29,7 +28,7 @@ def serve(data_dir: Path, server_args: list[str], paths: dict[str, str], *, gues
 
     ``paths``: see Hub. Returns the exit code, or None where the file system can't hold a shared server.
     """
-    intro = json.dumps({"role": "guest" if guest else "app", "version": __version__, **paths}).encode() + b"\n"
+    intro = json.dumps({"role": "guest" if guest else "app", "version": build_id(), **paths}).encode() + b"\n"
     for _ in range(3):  # a server of another version, or on its way out, attaches nobody
         link = _attach(data_dir, intro)
         if link is None:

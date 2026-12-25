@@ -517,6 +517,8 @@
   "Opens a sample library without signing in. Nothing in it is kept.": "无需登录即可打开示例图库。其中的更改不会被保存。",
   "%1 in %2": "%1（单位：%2）",
   "Allow changes to iCloud": "允许更改 iCloud",
+  "Keep working after closing": "关闭后继续工作",
+  "Finish a running sync and uploads after the window closes.": "窗口关闭后，完成正在进行的同步和上传。",
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "选择“自动”会将缓存控制在磁盘容量的十分之一以内，磁盘将满时会更少。",
   "Cache limit": "缓存上限",
   "Photos kept here so they open fast. iCloud keeps every original.": "照片保存在这里以便快速打开。所有原件都保留在 iCloud。",

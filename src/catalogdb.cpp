@@ -1,5 +1,7 @@
 #include "catalogdb.h"
 
+#include "syncserver.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -209,6 +211,9 @@ bool CatalogDb::open(QString *errorOut) {
         m_migration = MigrationOutcome();
         m_migration.error = loadErr.isEmpty() ? QStringLiteral("no migrations in %1").arg(m_migrationsDir) : loadErr;
     } else {
+        // A chitra-sync that works on after an update, for an app closed before it, has the old schema.
+        if (const int version = SchemaMigrations::userVersion(m_db); version > 0 && version < steps.last().version)
+            syncserver::stop(QFileInfo(m_dbPath).absolutePath());
         m_migration = SchemaMigrations::migrate(m_db, m_dbPath, steps);
     }
     QString schemaErr;

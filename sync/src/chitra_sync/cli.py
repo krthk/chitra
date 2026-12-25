@@ -195,7 +195,7 @@ def _run_server(args: argparse.Namespace) -> int:
         return EXIT_NOT_SHAREABLE
     log = RedactingTextIO(hub)
     try:
-        server = _make_server(args, starter, log, outlet=hub, app_here=False)
+        server = _make_server(args, starter, log, outlet=hub, app_here=False, on_settled=hub.wake)
         if server is None:
             return 3
         sys.stdout = sys.stderr = log

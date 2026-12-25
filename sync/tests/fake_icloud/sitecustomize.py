@@ -6,9 +6,13 @@ In $FAKE_ICLOUD, `journal` gets a line for each thing the server does, and these
   hang     while it exists, iCloud answers no request about the session
   stuck    if it exists, SyncServer.shutdown() never returns
   no_sockets  if it exists, the server can't bind one
+  zone     JSON: "new" photos were added to the library since it was synced, "gone" ones deleted
+  hold_sync  while it exists, a sync's requests of the kinds it names (query, changes, lookup) don't end
+  refuse   if it exists, iCloud refuses a sync's requests and uploads, as of an expired session
+  hold_upload  while it exists, uploads don't end
   signals_elsewhere  if it exists, the kernel gives SIGTERM to another thread than the main one
 $FAKE_VERSION, if set, is the version of the process, and $FAKE_HUB, as JSON, replaces constants
-of hub.py.
+of hub.py, $FAKE_DB those of db.py.
 """
 
 import json
@@ -29,7 +33,9 @@ if "server" in sys.orig_argv:
     from fake_apple import FakeApple, _Service
     from fake_cloudkit import FakeZone
 
-    from chitra_sync import hub, server, uploads
+    from pyicloud.services.photos.exceptions import PhotosAuthError
+
+    from chitra_sync import db, hub, server, uploads
 
     home = Path(os.environ["FAKE_ICLOUD"])
 
@@ -73,6 +79,11 @@ if "server" in sys.orig_argv:
             self._client = self
 
         def upload_file(self, path: str, **_):
+            journal("upload", Path(path).stem)
+            while (home / "hold_upload").exists():
+                time.sleep(0.01)
+            if (home / "refuse").exists():
+                raise PhotosAuthError("401 Unauthorized")
             return SimpleNamespace(cplAsset=f"A_{Path(path).stem}", is_duplicate=False)
 
         def _hydrate_uploaded_asset(self, _result):
@@ -101,9 +112,27 @@ if "server" in sys.orig_argv:
             raise PermissionError(1, "Operation not permitted")
 
         hub.socket_path = socket_path
+
+    def sync_request(kind: str, offset: int) -> None:
+        journal("request", kind, str(offset))
+        held = home / "hold_sync"
+        while held.exists() and kind in held.read_text():
+            time.sleep(0.01)
+        if (home / "refuse").exists():
+            raise PhotosAuthError("401 Unauthorized")
+
     vars(hub).update(json.loads(os.environ.get("FAKE_HUB", "{}")))
+    vars(db).update(json.loads(os.environ.get("FAKE_DB", "{}")))
     server.SyncServer.shutdown = shutdown
-    apple = Apple({"alice@example.com": ("1001", FakeZone(count=120, prefix="alice-"))})
+    zone = FakeZone(count=120, prefix="alice-")
+    if (home / "zone").exists():  # with the changes the catalog's sync token is after
+        zone.set_person("alice-person", "alice-name")
+        zone.set_crop("alice-crop", "alice-person")
+        since = json.loads((home / "zone").read_text())
+        zone.add_new(since.get("new", 0))
+        zone.remove_permanently(list(range(since.get("gone", 0))))
+    zone.fault_hook = sync_request
+    apple = Apple({"alice@example.com": ("1001", zone)})
     _Service.photos = property(photos)
     server.PyiCloudService = apple.service
     server._original_link = link
