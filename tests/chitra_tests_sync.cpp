@@ -1275,6 +1275,8 @@ private slots:
         proposal->create();
         QTRY_COMPARE(answers.size(), 10);
         QCOMPARE(outcome(), QString("failed"));
+        // It may be there all the same: the window says to check, as the answer does.
+        QTRY_COMPARE(backend->errorMessage(), QString("iCloud didn’t confirm “Gone”. Check your albums before trying again."));
         QCOMPARE(commands().size(), 5);
         QCOMPARE(commands().last().value("cmd").toString(), QString("album_create"));
 
@@ -1520,6 +1522,21 @@ private slots:
         QTRY_COMPARE(rig.backend->totalCount(), 0);
         QTest::qWait(100);
         QCOMPARE(rig.commands().size(), before + 1);
+
+        // Not over a view the user went to while iCloud made it.
+        picker->openNew();
+        picker->create("Unseen");
+        rig.backend->setView("favorites");
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Created “Unseen”."));
+        const auto listed = [&] {
+            for (const QVariant &a : rig.backend->userAlbums())
+                if (a.toMap().value("title").toString() == "Unseen")
+                    return true;
+            return false;
+        };
+        QTRY_VERIFY(listed());
+        QTest::qWait(100);
+        QCOMPARE(rig.backend->activeView(), QString("favorites"));
     }
 
     // Each way iCloud, or the sidecar, can leave photos out: one line, nothing sent again.
@@ -1531,7 +1548,7 @@ private slots:
         QTest::newRow("refused") << QByteArray("add_fails:refused,refused") << QString("2 photos couldn’t be added to “Trip”.");
         QTest::newRow("not-confirmed") << QByteArray("add_fails:not_confirmed") << check.arg(1);
         QTest::newRow("unknown-code") << QByteArray("add_fails:whatever") << check.arg(1);
-        QTest::newRow("mixed") << QByteArray("add_fails:refused,not_confirmed,not_addable") << check.arg(1);
+        QTest::newRow("mixed") << QByteArray("add_fails:refused,not_confirmed,not_addable") << check.arg(3); // all three
         QTest::newRow("busy") << QByteArray("add_turned_down:write_busy") << QString("3 photos couldn’t be added to “Trip”.");
         QTest::newRow("album-gone") << QByteArray("add_turned_down:album_unavailable") << QString("3 photos couldn’t be added to “Trip”.");
         QTest::newRow("no-word-on-any") << QByteArray("add_turned_down:album_add_failed") << check.arg(3);

@@ -171,7 +171,14 @@ void AlbumProposal::close() {
 void AlbumProposal::written(const AlbumWrite::Result &result) {
     if (!result.createProblem.isEmpty()) {
         const QString code = result.createProblem;
-        m_hooks.error(tr("Couldn’t create “%1” in iCloud. Nothing was added.").arg(m_title));
+        if (code == QLatin1String("interrupted") || code == QLatin1String("album_create_failed")) {
+            // iCloud may have made it all the same. Said after what else is said about a sidecar
+            // that stopped, which would replace it.
+            const QString check = tr("iCloud didn’t confirm “%1”. Check your albums before trying again.").arg(m_title);
+            QMetaObject::invokeMethod(this, [this, check] { m_hooks.error(check); }, Qt::QueuedConnection);
+        } else {
+            m_hooks.error(tr("Couldn’t create “%1” in iCloud. Nothing was added.").arg(m_title));
+        }
         finish(QStringLiteral("failed"), code,
                code == QLatin1String("interrupted")
                    ? QStringLiteral("the connection to iCloud ended before it confirmed the album; check that it isn't "
@@ -197,8 +204,9 @@ void AlbumProposal::written(const AlbumWrite::Result &result) {
     const int unconfirmed = result.unconfirmed; // iCloud may have taken these
     const int missing = int(m_ids.size()) - m_added;
     if (unconfirmed > 0) {
+        // The count is of all that aren't known to be in it, also those turned down.
         m_hooks.error(tr("Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.",
-                         "", unconfirmed).arg(m_title));
+                         "", missing).arg(m_title));
         finish(QStringLiteral("created"), QStringLiteral("unconfirmed"),
                QStringLiteral("the album was created and %1 of %2 photos were added; iCloud didn't confirm %3 others, which "
                               "may be in it too: check the album before trying again")

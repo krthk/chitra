@@ -1902,10 +1902,13 @@ private slots:
         QTRY_VERIFY(listed());
         QVERIFY(ui.snapshot("empty"));
 
-        // Without the libraries nothing can be made.
+        // Without the libraries nothing can be made, and the + that goes doesn't keep the keyboard.
+        button->forceActiveFocus(Qt::TabFocusReason);
+        QVERIFY(button->hasActiveFocus() && ui.window->property("headerControlFocused").toBool());
         QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "libraries_closed"));
         ui.backend->refreshNow();
         QTRY_VERIFY(!button->isVisible());
+        QTRY_VERIFY(!button->hasActiveFocus() && !ui.window->property("headerControlFocused").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

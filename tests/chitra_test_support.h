@@ -63,6 +63,7 @@
 #include <cstring>
 #include <thread>
 
+#include "albumpicker.h"
 #include "backend.h"
 #include "exifreader.h"
 #include "catalogloader.h"

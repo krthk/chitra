@@ -114,8 +114,11 @@ void AlbumPicker::create(const QString &title) {
     const QString name = title.trimmed();
     if (m_state != State::Asking || !titleOk(name) || !m_hooks.canAlbums())
         return;
-    if (m_write.create(name, m_ids))
+    if (m_write.create(name, m_ids)) {
+        if (m_ids.isEmpty())
+            m_hooks.makingEmpty();
         sent(name, true, tr("Creating “%1” in iCloud…").arg(name));
+    }
 }
 
 void AlbumPicker::sent(const QString &title, bool creating, const QString &notice) {
@@ -145,10 +148,11 @@ void AlbumPicker::written(const AlbumWrite::Result &result) {
     } else if (!result.createProblem.isEmpty()) {
         problem = tr("Couldn’t create “%1” in iCloud. Nothing was added.").arg(title);
     } else if (result.unconfirmed > 0) {
+        // Some may be in the album: the count is of all that aren't known to be, also those turned down.
         problem = (creating ? tr("Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.",
-                                 "", result.unconfirmed)
+                                 "", missing)
                             : tr("iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.",
-                                 "", result.unconfirmed)).arg(title);
+                                 "", missing)).arg(title);
     } else if (missing > 0) {
         problem = (creating ? tr("Created “%1”, but %Ln items couldn’t be added.", "", missing)
                             : tr("%Ln photos couldn’t be added to “%1”.", "", missing)).arg(title);

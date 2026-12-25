@@ -488,14 +488,20 @@ void Backend::initialize(bool autoStartICloud) {
             },
             [this](const QString &msg) { setNotice(msg); },
             [this](const QString &msg) { setError(msg); },
+            [this] { m_openNewAlbum = true; },
             [this](const QString &albumId) {
+                if (!std::exchange(m_openNewAlbum, false))
+                    return; // the user went elsewhere while iCloud made it
                 m_albumToOpen = albumId;
                 openNewAlbum();
             },
         });
     connect(this, &Backend::authChanged, m_albumPicker.get(), &AlbumPicker::connectionChanged);
     connect(this, &Backend::capabilitiesChanged, m_albumPicker.get(), &AlbumPicker::connectionChanged);
-    connect(this, &Backend::viewChanged, this, [this] { m_albumToOpen.clear(); });
+    connect(this, &Backend::viewChanged, this, [this] {
+        m_openNewAlbum = false;
+        m_albumToOpen.clear();
+    });
     // What the catalog says is waiting, for badges and the status popup before (or without) a sidecar.
     m_ioPool.start([db = &m_db, uploads = QPointer<UploadController>(m_uploads.get())] {
         QVector<UploadController::PendingUpload> rows;

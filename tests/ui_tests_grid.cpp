@@ -1,4 +1,5 @@
 // Click-through UI tests: grid. Run with `chitra_ui_tests GridUiTests [testFunction...]`.
+#include "albumpicker.h"
 #include "ui_test_support.h"
 #include "thumbnailcap.h"
 

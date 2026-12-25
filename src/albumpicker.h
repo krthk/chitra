@@ -48,7 +48,8 @@ public:
         std::function<QVariantList()> albums;
         std::function<void(const QString &)> notice;
         std::function<void(const QString &)> error;
-        std::function<void(const QString &albumId)> madeEmpty; // an album without photos was created
+        std::function<void()> makingEmpty;                     // an album without photos is being created
+        std::function<void(const QString &albumId)> madeEmpty; // and here it is
     };
 
     AlbumPicker(QThreadPool *pool, CatalogDb *db, ICloudSource *source, Hooks hooks, QObject *parent = nullptr);

@@ -1,4 +1,5 @@
 // Click-through UI tests: search. Run with `chitra_ui_tests SearchUiTests [testFunction...]`.
+#include "albumpicker.h"
 #include "ui_test_support.h"
 #include "autoindex.h"
 #include "indexjob.h"

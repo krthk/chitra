@@ -897,8 +897,9 @@ private:
     std::unique_ptr<AlbumProposal> m_albumProposal;
     std::unique_ptr<AlbumPicker> m_albumPicker;
     // An album just made in the sidebar, to open once the album list has it; "" as soon as the
-    // user goes anywhere else.
+    // user goes anywhere else. m_openNewAlbum: one is being made, and the user is still where they asked.
     QString m_albumToOpen;
+    bool m_openNewAlbum = false;
     void openNewAlbum();
     bool m_infoUpdatePending = false;
 

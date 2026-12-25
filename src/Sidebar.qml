@@ -665,6 +665,8 @@ Rectangle {
                         Keys.onReturnPressed: clicked()
                         Keys.onEnterPressed: clicked()
                         onActiveFocusChanged: if (activeFocus) root.revealSidebarItem(newAlbumButton)
+                        // Gone with canAlbums: it must not keep focus (and Return) while hidden.
+                        onVisibleChanged: if (!visible && activeFocus) root.focusReleased()
                         onClicked: backend.albumPicker.openNew()
                     }
 
