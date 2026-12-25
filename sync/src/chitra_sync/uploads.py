@@ -210,6 +210,7 @@ class Uploader:
             asset = lib._hydrate_uploaded_asset(result)
         except Exception as exc:
             self._s._log(f"Uploaded, but could not read it back yet: {exc}")
+            self._s._report_refused(session, exc)  # if that is why: no further file is sent under it
             asset = None
         seeded = None
         if asset is not None:
