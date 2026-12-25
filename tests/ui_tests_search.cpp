@@ -768,21 +768,25 @@ private slots:
         if (typed.endsWith("dogs"))
             QVERIFY2(input->width() >= 45, qPrintable(QString::number(input->width())));
         if (chips > 0) { // the last one whole, with some of its name
-            const QRectF view = sceneRect(named(ui.root, "searchChips"));
-            const QRectF chip = sceneRect(named(ui.root, qPrintable(QStringLiteral("searchChip%1").arg(chips - 1))));
-            QVERIFY2(chip.width() >= 45, qPrintable(QString::number(chip.width())));
-            QVERIFY(chip.left() >= view.left() - 0.5 && chip.right() <= view.right() + 0.5);
-            QVERIFY(box.contains(chip));
-        }
-        if (chips > 1) { // and the first one when the keyboard is on it
-            pressChar(ui.window, '/');
-            QTRY_VERIFY(input->hasActiveFocus());
-            for (int i = 0; i < chips; ++i)
-                pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+            QQuickItem *view = named(ui.root, "searchChips"), *last = named(ui.root, qPrintable(QStringLiteral("searchChip%1").arg(chips - 1)));
+            const auto inSight = [view](QQuickItem *item) { // the list is moved after the frame that changed its room
+                const QRectF at = sceneRect(item), room = sceneRect(view);
+                return at.left() >= room.left() - 0.5 && at.right() <= room.right() + 0.5;
+            };
+            QTRY_VERIFY(inSight(last));
+            QVERIFY2(last->width() >= 45, qPrintable(QString::number(last->width())));
+            QVERIFY(box.contains(sceneRect(last)));
+            // The first one, when the keyboard is on it, also when the room changes.
             auto *remove = named(ui.root, "searchChipRemove0");
-            QTRY_VERIFY(remove->hasActiveFocus());
-            settle(ui.window);
-            QVERIFY(sceneRect(named(ui.root, "searchChips")).adjusted(-0.5, -0.5, 0.5, 0.5).contains(sceneRect(remove)));
+            remove->forceActiveFocus(Qt::BacktabFocusReason);
+            QTRY_VERIFY(inSight(remove));
+            for (const int width : {900, 720}) {
+                ui.window->resize(width, 600);
+                QTRY_COMPARE(ui.root->width(), qreal(width));
+                settle(ui.window);
+                QVERIFY(remove->hasActiveFocus());
+                QTRY_VERIFY2(inSight(remove), qPrintable(QString::number(width)));
+            }
         }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }

@@ -163,8 +163,20 @@ FocusScope {
             clip: true
             spacing: 4
             model: root.search ? root.search.chips : []
-            onCountChanged: Qt.callLater(positionViewAtEnd)
-            onWidthChanged: Qt.callLater(positionViewAtEnd)
+            // The chip with the keyboard stays in sight, or else the last one, also when the room changes.
+            property int focused: -1
+            readonly property real room: root.chipRoom // the length of the names depends on it
+            onCountChanged: Qt.callLater(keepInSight)
+            onWidthChanged: Qt.callLater(keepInSight)
+            onRoomChanged: Qt.callLater(keepInSight)
+            onFocusedChanged: if (focused >= 0) keepInSight()
+            function keepInSight() {
+                forceLayout() // the names may have changed since the last one
+                if (focused >= 0)
+                    positionViewAtIndex(focused, ListView.Contain)
+                else
+                    positionViewAtEnd()
+            }
             Accessible.role: Accessible.List
             Accessible.name: qsTr("Search")
 
@@ -205,7 +217,7 @@ FocusScope {
                         focusPolicy: Qt.TabFocus
                         Accessible.role: Accessible.Button
                         Accessible.name: qsTr("Remove %1").arg(root.chipName(chip.modelData))
-                        onActiveFocusChanged: if (activeFocus) chipList.positionViewAtIndex(chip.index, ListView.Contain)
+                        onActiveFocusChanged: chipList.focused = activeFocus ? chip.index : -1
                         Keys.onReturnPressed: clicked()
                         Keys.onEnterPressed: clicked()
                         Keys.onDeletePressed: clicked()
