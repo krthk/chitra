@@ -4510,6 +4510,42 @@ private slots:
             QTest::mouseMove(ui.window, p1);
             QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::ControlModifier, p1);
             QCOMPARE(ui.backend->selectedCount(), 0);
+
+            // Rapid clicks across a tile boundary must select/focus the second tile instead of
+            // being swallowed or opening the viewer as a double-click (#375).
+            const int flat0 = t0->property("flatIdx").toInt();
+            const int flat1 = t1->property("flatIdx").toInt();
+            QTest::mouseClick(ui.window, Qt::LeftButton, Qt::ControlModifier, p0);
+            QTest::mouseClick(ui.window, Qt::LeftButton, Qt::ControlModifier, p1);
+            QVERIFY(!ui.backend->viewerOpen());
+            QCOMPARE(ui.backend->focusedIndex(), flat1);
+            QVERIFY(ui.backend->isSelected(flat0));
+            QVERIFY(ui.backend->isSelected(flat1));
+            ui.backend->clearSelection();
+
+            // Grid motion between mouse press and drag activation must still drag the tile
+            // that received the press, not whatever moved under pressPosition (#375).
+            QString draggedFile;
+            ui.backend->setDragLauncher([&](const QList<QUrl> &urls, const QImage &) {
+                if (!urls.isEmpty())
+                    draggedFile = urls.first().fileName();
+            });
+            const QString key0 = t0->property("compositeKey").toString();
+            const int targetIdx = t0->property("flatIdx").toInt();
+            const QString expectedFile = model->assetAt(targetIdx).value("filename").toString();
+            QImage dispImg(32, 32, QImage::Format_RGB32);
+            dispImg.fill(QColor("#208050"));
+            QByteArray dispPng;
+            QBuffer dispBuf(&dispPng);
+            QVERIFY(dispBuf.open(QIODevice::WriteOnly) && dispImg.save(&dispBuf, "PNG"));
+            QVERIFY(!ui.backend->cacheManager()->storeBytes(key0, chitra::CacheTier::Display, "png", dispPng).isEmpty());
+            const QPoint pressPt = t0->mapToScene(QPointF(t0->width() * 0.5, t0->height() * 0.5)).toPoint();
+            QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, pressPt);
+            gridList->setProperty("contentY", gridList->property("contentY").toReal() + t0->height() * 2.0);
+            QTest::mouseMove(ui.window, pressPt + QPoint(35, 25));
+            QTest::mouseMove(ui.window, pressPt + QPoint(70, 50));
+            QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, pressPt + QPoint(70, 50));
+            QTRY_COMPARE(draggedFile, expectedFile);
         }
 
         // Column change while hidden in Months must resynchronize tiles on return (#375).

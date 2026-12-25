@@ -3601,11 +3601,32 @@ ApplicationWindow {
                                 property bool draggingTile: false
                                 onActiveChanged: {
                                     if (active) {
-                                        const tile = gridArea.tileAtViewportPos(centroid.pressPosition)
-                                        if (tile && tile.flatIdx >= 0 && tile.uploadId === "") {
+                                        // Use the tile captured at press time (not cleared when this
+                                        // DragHandler takes over the grab from gridTileMouse) so wheel
+                                        // easing or zoom settling before the threshold never exports
+                                        // another photo.
+                                        let flatIdx = -1
+                                        let thumbUrl = ""
+                                        let uploadId = ""
+                                        if (gridTileMouse.dragKey !== "") {
+                                            const idx = gridTileMouse.dragFlatIdx
+                                            if (idx >= 0 && backend.rowModel.assetAt(idx).compositeKey === gridTileMouse.dragKey) {
+                                                flatIdx = idx
+                                                thumbUrl = gridTileMouse.dragThumbUrl
+                                                uploadId = gridTileMouse.dragUploadId
+                                            }
+                                        } else {
+                                            const tile = gridArea.tileAtViewportPos(centroid.pressPosition)
+                                            if (tile && tile.flatIdx >= 0) {
+                                                flatIdx = tile.flatIdx
+                                                thumbUrl = tile.thumbUrl
+                                                uploadId = tile.uploadId
+                                            }
+                                        }
+                                        if (flatIdx >= 0 && uploadId === "") {
                                             draggingTile = true
-                                            dragOutGhost.begin(tile.thumbUrl, centroid.scenePosition)
-                                            backend.beginDragOut(tile.flatIdx, theme.accent, theme.accentForeground)
+                                            dragOutGhost.begin(thumbUrl, centroid.scenePosition)
+                                            backend.beginDragOut(flatIdx, theme.accent, theme.accentForeground)
                                         } else {
                                             draggingTile = false
                                         }
@@ -3630,14 +3651,32 @@ ApplicationWindow {
                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 Accessible.ignored: true
                                 property string pressedKey: ""
+                                // Preserved across onCanceled (which fires when gridTileDrag takes
+                                // over the grab) so the drag exports the tile that received the press.
+                                property string dragKey: ""
+                                property int dragFlatIdx: -1
+                                property string dragThumbUrl: ""
+                                property string dragUploadId: ""
+                                property string lastClickedKey: ""
+                                function clearDragPress() {
+                                    dragKey = ""
+                                    dragFlatIdx = -1
+                                    dragThumbUrl = ""
+                                    dragUploadId = ""
+                                }
                                 onPressed: function(mouse) {
                                     const tile = gridArea.tileAtViewportPos(Qt.point(mouse.x, mouse.y))
                                     if (!tile || tile.flatIdx < 0) {
                                         pressedKey = ""
+                                        clearDragPress()
                                         mouse.accepted = false
                                         return
                                     }
                                     pressedKey = tile.compositeKey
+                                    dragKey = tile.compositeKey
+                                    dragFlatIdx = tile.flatIdx
+                                    dragThumbUrl = tile.thumbUrl
+                                    dragUploadId = tile.uploadId
                                     gridArea.forceActiveFocus(Qt.MouseFocusReason)
                                     if (mouse.button === Qt.RightButton) {
                                         const pos = mapToItem(null, mouse.x, mouse.y)
@@ -3646,12 +3685,14 @@ ApplicationWindow {
                                     }
                                 }
                                 onCanceled: pressedKey = ""
+                                onReleased: clearDragPress()
                                 onClicked: function(mouse) {
                                     if (mouse.button !== Qt.LeftButton)
                                         return
                                     const tile = gridArea.tileAtViewportPos(Qt.point(mouse.x, mouse.y))
                                     if (!tile || tile.flatIdx < 0 || tile.compositeKey !== pressedKey)
                                         return
+                                    lastClickedKey = tile.compositeKey
                                     gridArea.clickToggledKey = ""
                                     if (mouse.modifiers & Qt.ShiftModifier) {
                                         backend.selectRangeTo(tile.flatIdx)
@@ -3670,8 +3711,14 @@ ApplicationWindow {
                                     if (mouse.button !== Qt.LeftButton)
                                         return
                                     const tile = gridArea.tileAtViewportPos(Qt.point(mouse.x, mouse.y))
-                                    if (!tile || tile.flatIdx < 0 || tile.compositeKey !== pressedKey)
+                                    if (!tile || tile.flatIdx < 0 || tile.compositeKey !== pressedKey
+                                            || tile.compositeKey !== lastClickedKey) {
+                                        // Two rapid clicks across a tile boundary: decline the
+                                        // double-click so Qt delivers a normal click to this tile.
+                                        mouse.accepted = false
                                         return
+                                    }
+                                    lastClickedKey = ""
                                     if (gridArea.clickToggledKey === tile.compositeKey)
                                         backend.toggleSelected(tile.flatIdx)
                                     gridArea.clickToggledKey = ""
