@@ -3,7 +3,7 @@
 In the folder it is given: answers with answer.json ({"ids": [...], "scores": [...], "silent": true: no vector} or {"code": "...",
 "exit": n} or {"exit": n}; asked for a description's vector, always with the same one, the index holding
 the photos: search_worker.h), through the worker's own serve(), as "embed --serve" does. There "garbled": true
-prints something else, "hang": TEXT never answers that one, "die": true ends it without an answer, helper-pids gets its process id, asked.jsonl has
+prints something else, "vector": V gives that one, "hang": TEXT never answers that one, "die": true ends it without an answer, helper-pids gets its process id, asked.jsonl has
 ["describe", TEXT] for each one, "answered" when that is answered, and "idle" in the folder is how many seconds it waits. Or, asked for its status, with status.json or, told to build (as the worker,
 or as `chitra index`), with the lines in build.json (each from a list: with its first, until the last), and waits while "hold-build" exists; adds its arguments to asked.jsonl, and while the file "hold" exists doesn't
 answer. Told to stop, it adds "stopped" to asked.jsonl, and ends as if it were done while "finishes-on-stop" exists."""
@@ -52,6 +52,8 @@ def describe(text: str) -> dict:
     if answer.get("die") or "exit" in answer:
         os._exit(answer.get("exit", 0))
     note("answered")
+    if "vector" in answer:
+        return {"model": "fake", "revision": "1", "vector": answer["vector"]}
     return {} if answer.get("silent") else {
         "model": "fake", "revision": "1", "vector": b64encode(struct.pack("<4e", 1, 0, 0, 0)).decode()}
 
@@ -63,7 +65,7 @@ if arguments[0] == "embed":
     with open(folder / "helper-pids", "a") as pids:
         pids.write(f"{os.getpid()}\n")
     idle = folder / "idle"
-    serve(describe, float(idle.read_text()) if idle.exists() else SERVE_IDLE_SECONDS)
+    serve(lambda: describe, float(idle.read_text()) if idle.exists() else SERVE_IDLE_SECONDS)
     sys.exit()
 builds = arguments[0] in ("build", "index")
 name = {"status": "status", "build": "build", "index": "build"}.get(arguments[0], "answer")

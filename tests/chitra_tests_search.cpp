@@ -1574,6 +1574,9 @@ private slots:
         QTest::addColumn<QJsonObject>("how");
         QTest::newRow("dies") << QJsonObject{{"die", true}};
         QTest::newRow("prints something else") << QJsonObject{{"garbled", true}};
+        QTest::newRow("no vector") << QJsonObject{{"vector", QJsonValue::Null}};
+        QTest::newRow("empty vector") << QJsonObject{{"vector", ""}};
+        QTest::newRow("short vector") << QJsonObject{{"vector", "ADwAAA=="}};
         QTest::newRow("reports a failure") << QJsonObject{{"code", "internal"}, {"exit", 70}};
     }
     void descriptionHelperThatBreaksIsReplaced() {
@@ -1587,9 +1590,9 @@ private slots:
         helper.ask("first", helperCommand(dir));
         QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, kWorkerMs);
         QCOMPARE(worker.helpers().size(), 1);
-        // One that did is replaced, once.
+        // One that did is replaced, once. What was wrong isn't remembered.
         worker.answer({});
-        helper.ask("second", helperCommand(dir));
+        helper.ask("first", helperCommand(dir));
         QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 1, kWorkerMs);
         QCOMPARE(worker.helpers().size(), 2);
         worker.answer(how);
@@ -1636,19 +1639,40 @@ private slots:
         QVERIFY(SearchWorker::lives(worker.helpers().last()));
     }
 
+    // Killed is only what is between, and the helper hangs: it is told nothing, and doesn't look at its input.
+    void descriptionHelperThatHangsEndsWithWhatStartedIt() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        QVERIFY(startThroughAShell(dir));
+        worker.answer({{"hang", "stuck"}});
+        chitra::DescriptionHelper helper;
+        QSignalSpy failed(&helper, &chitra::DescriptionHelper::failed);
+        helper.ask("stuck", helperCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
+        const qint64 pid = worker.helpers().first(), shell = SearchWorker::parentOf(pid);
+        QVERIFY(shell > 1 && shell != QCoreApplication::applicationPid());
+        QCOMPARE(::kill(pid_t(shell), SIGKILL), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(pid), kWorkerMs);
+    }
+
     void descriptionHelperEndsWithAKilledApp_data() {
         QTest::addColumn<bool>("shell");
-        QTest::newRow("child") << false;
-        QTest::newRow("grandchild, as through uv") << true; // and what is between ends without a word to it
+        QTest::addColumn<bool>("hangs");
+        QTest::newRow("child") << false << false;
+        QTest::newRow("grandchild, as through uv") << true << false; // and what is between ends without a word to it
+        QTest::newRow("child that hangs") << false << true;
+        QTest::newRow("grandchild that hangs") << true << true;
     }
     void descriptionHelperEndsWithAKilledApp() {
         QFETCH(bool, shell);
+        QFETCH(bool, hangs);
         QTemporaryDir dir;
         const auto opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
         QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), syncRows("s", QDate(2025, 1, 3), 2, 2)));
         SearchWorker worker(opts.dataDir);
-        worker.find({"s-0000-000"});
+        worker.answer({{"ids", QJsonArray{"s-0000-000"}}, {"hang", hangs ? "dogs" : ""}});
         QVERIFY(!shell || startThroughAShell(dir));
         QProcess app;
         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
@@ -1657,7 +1681,10 @@ private slots:
         app.setProcessChannelMode(QProcess::MergedChannels);
         app.start(QCoreApplication::applicationFilePath(), {"SearchTests", "appToBeKilled"});
         QByteArray said;
-        QTRY_VERIFY2_WITH_TIMEOUT((said += app.readAll()).contains("search: 1\n"), said, 2 * kWorkerMs);
+        if (hangs)
+            QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, 2 * kWorkerMs);
+        else
+            QTRY_VERIFY2_WITH_TIMEOUT((said += app.readAll()).contains("search: 1\n"), said, 2 * kWorkerMs);
         QCOMPARE(worker.helpers().size(), 1);
         QVERIFY(SearchWorker::lives(worker.helpers().first()));
         app.kill(); // SIGKILL
@@ -1673,7 +1700,7 @@ private slots:
         chitra::Backend backend(opts, nullptr);
         QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 4, kWorkerMs);
         backend.search()->run("dogs");
-        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), 4 * kWorkerMs);
         std::printf("search: %d\n", backend.totalCount());
         std::fflush(stdout);
         QTest::qWait(4 * kWorkerMs);

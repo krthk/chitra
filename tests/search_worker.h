@@ -221,6 +221,10 @@ public:
         return pids;
     }
     void helperIdlesFor(double seconds) { write(m_dir.filePath("idle"), QByteArray::number(seconds)); }
+    static qint64 parentOf(qint64 pid) {
+        const QByteArray stat = readAll(QStringLiteral("/proc/%1/stat").arg(pid));
+        return stat.mid(stat.lastIndexOf(')') + 2).split(' ').value(1).toLongLong();
+    }
     // Not a zombie either: when its parent was killed, whoever adopts it may never ask how it ended.
     static bool lives(qint64 pid) {
         const QByteArray stat = readAll(QStringLiteral("/proc/%1/stat").arg(pid));

@@ -7,6 +7,8 @@
 
 #include <algorithm>
 
+#include "indexreader.h"
+
 namespace chitra {
 
 namespace {
@@ -65,11 +67,14 @@ void DescriptionHelper::send() {
 void DescriptionHelper::read() {
     while (m_process && m_process->canReadLine()) {
         const QByteArray line = m_process->readLine();
-        const QJsonObject answer = QJsonDocument::fromJson(line).object();
-        if (const QJsonObject error = answer.value(QStringLiteral("error")).toObject(); !error.isEmpty()) {
+        IndexReader reader{QString()};
+        QByteArray vector;
+        if (const QJsonObject error = QJsonDocument::fromJson(line).object().value(QStringLiteral("error")).toObject(); !error.isEmpty()) {
             broken(indexProblemOf(error.value(QStringLiteral("code")).toString()), error.value(QStringLiteral("message")).toString());
-        } else if (!m_sent || !answer.contains(QStringLiteral("vector"))) {
-            broken(IndexProblem::Failed, QStringLiteral("the image index worker gave no vector for the description"));
+        } else if (!m_sent) {
+            broken(IndexProblem::Failed, QStringLiteral("the image index worker said something without being asked"));
+        } else if (!reader.describedVector(line, &vector)) { // before it is remembered
+            broken(indexProblemOf(reader.failure().code), reader.failure().message);
         } else {
             m_deadline.stop();
             m_proven = true;

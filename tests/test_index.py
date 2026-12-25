@@ -792,6 +792,14 @@ class IndexTest(WorkerTest):
             helper.stdin.flush()
             self.assertEqual([json.loads(line) for line in helper.stdout], one_by_one)
             self.assertEqual(helper.wait(60), 0)
+        # A SIGTERM doesn't wait for Python, which can't run while the model's code hangs. Nor does the end of who reads.
+        for end, code in ((lambda helper: helper.terminate(), -signal.SIGTERM), (lambda helper: helper.stdout.close(), 0)):
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as helper:
+                helper.stdin.write(lines)
+                helper.stdin.flush()
+                self.assertEqual(json.loads(helper.stdout.readline()), one_by_one[0])
+                end(helper)
+                self.assertEqual(helper.wait(60), code)
         self.assertFails("usage", "embed", "--serve", "--text", "x", "--json")
 
     def test_onnxruntime_reports_nothing(self):

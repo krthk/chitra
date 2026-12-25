@@ -899,6 +899,7 @@ search field has one, and so has `chitra mcp`. `chitra search` is over after one
 - **Its life:** the first description starts it, never the app's start or another kind of search. It ends when no
   description comes for 90 seconds (`SERVE_IDLE_SECONDS`), a wait in `select()` that takes no CPU time. It also ends when its input
   closes, which the kernel sees to however the app ends: a SIGKILL too, and also through `uv`, whose child it is.
+  Should it hang by then, and not look, a thread that waits for the other end of its output to close ends it.
   Quitting kills it with its process group; it has nothing to lose.
 - **What it does:** a description in, its vector out. The app filters and ranks.
 - **One at a time:** a newer description replaces the one that waits, and is sent when the answer to the one the helper has

@@ -53,6 +53,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 
@@ -1381,8 +1382,22 @@ def describer(args: argparse.Namespace, model) -> Callable[[str], dict]:
     return describe
 
 
-def serve(describe: Callable[[str], dict], idle: float) -> None:
-    """Answers each line {"text": T} with one, until the input ends or nothing comes for `idle` seconds."""
+def end_when_unread() -> None:
+    """Ends this process when nobody can read what it prints any more."""
+    output = select.poll()
+    output.register(1, 0)  # an error is reported unasked; nothing else wakes it
+    output.poll()
+    os._exit(0)
+
+
+def serve(load: Callable[[], Callable[[str], dict]], idle: float) -> None:
+    """Answers each line {"text": T} with one, until the input ends or nothing comes for `idle` seconds.
+
+    It must not outlive the app, also when it hangs in the model's code, where neither the end of the input is
+    seen nor Python's signal handlers run: a SIGTERM ends it as it is, and so does the end of who reads."""
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    threading.Thread(target=end_when_unread, daemon=True).start()
+    describe = load()
     begun = b""
     while select.select([0], [], [], idle)[0] and (more := os.read(0, 1 << 16)):
         *lines, begun = (begun + more).split(b"\n")
@@ -1534,7 +1549,7 @@ def main(argv: list[str], model=None, ocr=None, faces=None) -> int:
             result = status(args, model, ocr, faces)
             print(json.dumps(result) if as_json else "\n".join(f"{k}: {v}" for k, v in result.items()))
         elif args.command == "embed" and args.serve:
-            serve(describer(args, model), SERVE_IDLE_SECONDS)
+            serve(partial(describer, args, model), SERVE_IDLE_SECONDS)
         else:
             result = text(args, model) if args.command == "text" \
                 else describer(args, model)(args.text) if args.command == "embed" \
