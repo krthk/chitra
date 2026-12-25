@@ -3,6 +3,8 @@
 #include <QDir>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLoggingCategory>
@@ -227,11 +229,17 @@ int main(int argc, char *argv[]) {
             QObject::connect(job, &chitra::IndexJob::planChanged, job, [job] { job->start(); });
             job->check(QStringLiteral("faces"));
         }
-        // And a popup or dialog that no key opens (the iCloud menu, Sign Out), by objectName.
+        // And a popup or dialog that no key opens (the iCloud menu, Sign Out), by objectName, with
+        // what it is about, a JSON object of its properties.
         if (const QString popup = qEnvironmentVariable("CHITRA_LOOK_OPEN"); !popup.isEmpty()) {
             QTimer::singleShot(800, &app, [&engine, popup] {
-                if (QObject *object = engine.rootObjects().constFirst()->findChild<QObject *>(popup))
-                    QMetaObject::invokeMethod(object, "open");
+                QObject *object = engine.rootObjects().constFirst()->findChild<QObject *>(popup);
+                if (!object)
+                    return;
+                const QVariantMap about = QJsonDocument::fromJson(qgetenv("CHITRA_LOOK_OPEN_WITH")).object().toVariantMap();
+                for (auto it = about.cbegin(); it != about.cend(); ++it)
+                    object->setProperty(it.key().toUtf8().constData(), it.value());
+                QMetaObject::invokeMethod(object, "open");
             });
         }
         const QStringList keys = qEnvironmentVariable("OMARCHY_LOOK_KEYS").split(' ', Qt::SkipEmptyParts);

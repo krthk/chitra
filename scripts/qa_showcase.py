@@ -85,6 +85,8 @@ VIEW_PRESETS: dict[str, dict] = {
     "app-menu": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "applicationMenu"},
     "preferences": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "preferencesDialog"},
     "sign-out": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "signOutDialog"},
+    "delete-album": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "deleteAlbumDialog",
+                     "open_with": {"albumTitle": "Nordic Coast"}},
     # Searches: "found" is what the index holds for them (stage_search), by number in the manifest;
     # without it there is no index yet.
     "search": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "sunset by the sea",
@@ -978,6 +980,8 @@ def capture_shot(
             env["CHITRA_LOOK_VIEW"] = preset["view"]
         if preset.get("open"):
             env["CHITRA_LOOK_OPEN"] = preset["open"]
+        if preset.get("open_with"):
+            env["CHITRA_LOOK_OPEN_WITH"] = json.dumps(preset["open_with"])
         if preset.get("type"):
             env["CHITRA_LOOK_TYPE"] = preset["type"]
         if preset.get("search"):
