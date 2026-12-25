@@ -19,10 +19,11 @@ namespace chitra {
 namespace {
 
 // The least a photo must score for a description to show it here: a floor on the cosine similarity,
-// measured for the current model (SigLIP 2 base) in #475, and to be measured again if the model
-// changes. Below it is mostly noise; above it is no proof of a match. Not for scores of other things
-// (faces, text in photos), and `chitra search` has no floor unless asked. Nor is there one when quoted
-// text is searched for too: that has already narrowed the photos, so the description only orders them.
+// measured in #475, and again for the current model (SigLIP 2 base, 384 px) in #596, where it stayed.
+// To be measured again if the model changes. Below it is mostly noise; above it is no proof of a match.
+// Not for scores of other things (faces, text in photos), and `chitra search` has no floor unless asked.
+// Nor is there one when quoted text is searched for too: that has already narrowed the photos, so the
+// description only orders them.
 constexpr double kMinDescriptionScore = 0.09;
 
 QDate dateOf(int localDay) {

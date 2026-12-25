@@ -790,7 +790,7 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 ├── backups/                    # Newest 3 pre-migration copies of catalog.db (F0.3)
 ├── index.db, index.lock        # The image index, if the user built one; safe to delete
 ├── index-after-close.lock, .log  # The run that goes on without the window (#641): held while it runs; its last messages
-├── models/                     # The model it was built with (755 MB); safe to delete
+├── models/                     # The models it is built with (795 MB); safe to delete
 └── icloud-session/             # 0700 permissions; pyicloud session & trust cookies
 
 ~/.cache/chitra/
@@ -820,9 +820,10 @@ network: with the runtime not in uv's cache it fails instead. The script switche
 otherwise contact Microsoft. The worker is the only one that writes
 `index.db` and the only place its tables are defined; the app also [reads it](#reading-the-index-559-560).
 
-- **Model:** SigLIP 2 base, patch 16, 224 px (Apache 2.0), as fp16 ONNX from
-  `onnx-community/siglip2-base-patch16-224-ONNX`, pinned to a revision and checksums. The
-  first `build` downloads it (755 MB), and the face models below (39 MB); nothing uses the network after that. The smaller
+- **Model:** SigLIP 2 base, patch 16, 384 px (Apache 2.0), as fp16 ONNX from
+  `onnx-community/siglip2-base-patch16-384-ONNX`, pinned to a revision and checksums. The
+  first `build` downloads it (756 MB), and the face models below (39 MB); nothing uses the network after that. Once it is
+  there, the build removes the folders of the models used before it (`RETIRED_MODELS`). The smaller
   int8 weights are not an option: they push expected photos out of the top results.
 - **GPU:** `build` runs on an NVIDIA GPU with driver 580 or newer, and otherwise on the CPU;
   other vendors' GPUs are not supported. The script declares the CPU runtime (380 MB). When
@@ -834,8 +835,12 @@ otherwise contact Microsoft. The worker is the only one that writes
   (1.7 kB each, about 510 MB at 300k), and `meta(key, value)`: format version, model,
   revision, dimension and dtype. `vector` is 768 little-endian float16 of unit length, so
   a dot product is the cosine similarity. `image_key` is a hash of the thumbnail's cache key;
-  it changes when the photo is edited, and the photo is then embedded again. If anything in
-  `meta` differs, the index is rebuilt. The catalog is opened read-only.
+  it changes when the photo is edited, and the photo is then embedded again. If the format
+  version or dtype in `meta` differs, the next build starts over with an empty index. If only the model does, it
+  first removes the vectors and names the new model, in one transaction, and keeps the text and faces: they
+  don't depend on it, and took downloads and hours. It does so before it downloads the new model, because the
+  app refuses an index of another model: text and people can then be searched while photos are embedded
+  again, and also when the download fails. The catalog is opened read-only.
 - **From which file:** the cached thumbnail, else the preview, whose 192 pixels are fewer than the model takes, so
   that details are found less well. `rendition` says which: `thumb`, `preview`, or null in an index from before
   that was recorded (`build` adds the column in place). A vector that isn't from a thumbnail is made again
@@ -847,9 +852,10 @@ otherwise contact Microsoft. The worker is the only one that writes
   there is no second model download. It knows Latin scripts, Chinese and Japanese; Cyrillic,
   Korean, Arabic and Thai, among others, are not in its alphabet.
   - *Which photos:* screenshots by media kind, and photos whose vector has a cosine
-    similarity of at least 0.07 to one of 14 prompts ("a receipt", "a sign with text", …).
+    similarity of at least 0.068 to one of 14 prompts ("a receipt", "a sign with text", …).
     On test pictures that chose every document or sign with ten or more words and 13% of
-    ordinary photos, but only a third of the ordinary photos with a few words somewhere.
+    ordinary photos, but only a third of the ordinary photos with a few words somewhere (measured with the
+    224 px model at 0.07; 0.068 chooses the same share with this one, #596).
   - *From which file:* the cached medium size; else, as in the viewer, the cached original of a
     photo without edits, if Pillow can open it (not HEIC or RAW); else the thumbnail. A preview
     is too small. A photo read from its thumbnail is read again by the first `build` that finds
@@ -858,8 +864,9 @@ otherwise contact Microsoft. The worker is the only one that writes
   - *Tables:* `ocr` has a row for every photo looked at. `state` is `read`, `skipped` (unlikely
     to hold text), `failed` (no image of it can be decoded) or `waiting`. A photo whose reading
     fails for another reason, such as memory running out, is tried again by the next build.
-    `rule` is a hash of the prompts and threshold: when it changes, or a skipped photo turns out
-    to be a screenshot, the photo is looked at again. When the thumbnail's key (`image_key`) or
+    `rule` is a hash of the model's name, the prompts and the threshold: when it changes, or a skipped photo
+    turns out to be a screenshot, the photo is looked at again. One that is `read` stays so, with its text,
+    whatever the new rule would say. When the thumbnail's key (`image_key`) or
     that of the medium or original it was read from (`medium_key`) is no longer the photo's, it was edited:
     `build` removes its row and text before doing anything else. `ocr_text(text)` is an FTS5
     table on the same row ids, with lines in reading order. A build adds both to an older index
@@ -1004,7 +1011,7 @@ unless there is a description to turn into a vector. It reads these tables and n
   other photo keeps its cosine, and so do all while no text was read. It takes one lookup a word, which ends once the word is in too
   many photos to count; none is made when the words are too few to reach 14 together.
 - `embeddings` again for a description (not `--like`; #595), so that a burst doesn't fill the first results. Two photos are of the same
-  moment when they were taken at most 120 seconds apart and the cosine of their vectors is at least 0.90. Each photo
+  moment when they were taken at most 120 seconds apart and the cosine of their vectors is at least 0.91. Each photo
   is put in order by its score − 0.01 × the number of better ones of its moment, after what its text added. Its `score`, and the
   least score to show, stay about the photo alone, so nothing is left out for it, and the scores printed don't
   only go down. The best 300 are compared and put in order among themselves, whatever page is asked for; the others follow by

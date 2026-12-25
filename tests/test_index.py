@@ -408,19 +408,86 @@ class IndexTest(WorkerTest):
         self.assertFalse(self.library.catalog.exists())
         self.assertEqual(len(set(chitra_index.EXIT.values())), len(chitra_index.EXIT))
 
-    def test_an_index_of_another_model_or_not_an_index_is_rebuilt(self):
-        self.library.add("p", b"1 0 0 0")
+    def test_an_index_of_another_version_or_not_an_index_is_rebuilt(self):
+        self.add_text("p", "words")
         self.build()
-        for spoil in ("another model", "not a database"):
+        for spoil in ("format_version", "dtype", "not a database"):
             with self.subTest(spoil):
-                if spoil == "another model":
-                    self.model.revision = "2"
-                else:
+                if spoil == "not a database":
                     (self.library.data / "index.db").write_bytes(b"garbage" * 1000)
+                else:
+                    self.index("UPDATE meta SET value = 'other' WHERE key = ?", spoil)
                 self.assertFails("index_mismatch", "text", "--json", "p")
                 self.assertEqual((self.status()["index"], self.status()["pending"]), ("mismatch", 1))
+                self.ocr.read.clear()
                 self.assertEqual(self.build()["indexed"], 1)
-                self.assertEqual(self.library.indexed(), {"p"})
+                self.assertEqual((self.library.indexed(), self.ocr.read), ({"p"}, ["words"]))
+
+    def built_with_another_model(self) -> None:
+        """Text, a face and a photo with neither, and since then an update with another model, not downloaded yet."""
+        self.add_text("receipt", "words")
+        self.library.add("ana", b"1 0 0 0\nface 1 0 0 0")
+        self.library.add("beach", b"0 1 0 0")
+        self.build()
+        self.model.name, self.model.revision = "fake-2", "2"
+        (self.library.data / "models/fake").unlink()
+        for made in (self.model.embedded, self.ocr.read, self.faces.looked_at):
+            made.clear()
+
+    def test_another_model_makes_the_vectors_again_and_keeps_text_and_faces(self):
+        self.built_with_another_model()
+        self.assertFails("index_mismatch", "text", "--json", "receipt")
+        self.assertEqual((self.status()["index"], self.status()["pending"]), ("mismatch", 3))
+        # Text and people can be searched before the model is here, also when it can't be downloaded.
+        self.model.fail_download = True
+        self.assertFails("download_failed", "build", "--json-progress")
+        self.assertEqual((self.library.indexed(), self.with_word("words"), self.with_face(b"face 1 0 0 0")),
+                         (set(), ["receipt"], ["ana"]))
+        self.assertEqual(dict(self.index("SELECT key, value FROM meta WHERE key IN ('model', 'revision', 'dim')")),
+                         {"model": "fake-2", "revision": "2", "dim": "4"})
+        status = self.status()
+        self.assertEqual((status["index"], status["pending"], status["text"]["read"], status["faces"]["read"]), ("ok", 3, 1, 3))
+        self.model.fail_download = False
+        self.assertEqual(self.build()["indexed"], 3)
+        self.assertEqual((len(self.model.embedded), self.ocr.read, self.faces.looked_at), (3, [], []))
+        self.assertEqual((self.with_word("words"), self.with_face(b"face 1 0 0 0")), (["receipt"], ["ana"]))
+        self.assertEqual(self.build()["indexed"], 0)
+
+    def test_a_build_of_some_photos_after_another_model_keeps_text_and_faces(self):
+        self.built_with_another_model()
+        self.build("--photo", "receipt")
+        self.assertEqual((self.library.indexed(), self.with_word("words"), self.with_face(b"face 1 0 0 0")),
+                         (set(), ["receipt"], ["ana"]))
+        self.assertFalse(self.model.downloaded(self.library.data / "models"))
+        self.assertEqual(self.build()["indexed"], 3)
+
+    def test_a_build_killed_after_another_model_goes_on(self):
+        self.built_with_another_model()
+        self.model.name, self.model.revision = FakeModel.name, FakeModel.revision
+        self.index("UPDATE meta SET value = 'older' WHERE key = 'model'")
+        run = subprocess.run([sys.executable, Path(__file__).with_name("index_worker.py"), "build", "--json-progress",
+                              *self.library.args], capture_output=True, text=True,
+                             env={**os.environ, "KILL_AFTER": f"{int(signal.SIGKILL)}:1"}, timeout=60)
+        self.assertEqual(run.returncode, -signal.SIGKILL, run.stderr)
+        self.assertEqual((len(self.library.indexed()), self.with_word("words")), (2, ["receipt"]))
+        self.assertEqual(self.build()["indexed"], 1)  # not those of before the kill again
+        self.assertEqual((self.ocr.read, self.faces.looked_at), ([], []))
+
+    def test_the_files_of_a_retired_model_go_once_the_new_one_is_here(self):
+        self.library.add("p", b"1 0 0 0")
+        models = self.library.data / "models"
+        [retired] = chitra_index.RETIRED_MODELS
+        for name in (retired, "someone-elses"):
+            (models / name / "revision").mkdir(parents=True)
+            (models / name / "revision/model.onnx").write_bytes(b"weights")
+        self.model.fail_download = True
+        self.assertFails("download_failed", "build", "--json-progress")
+        self.assertTrue((models / retired / "revision/model.onnx").exists())
+        self.model.fail_download = False
+        self.build()
+        self.assertFalse((models / retired).exists())
+        self.assertTrue((models / "someone-elses/revision/model.onnx").exists())
+        self.assertNotIn(chitra_index.Siglip2.name, chitra_index.RETIRED_MODELS)
 
     def add_text(self, asset: str, text: str, **columns) -> None:
         """A photo that looks like it holds text, and does."""
@@ -511,19 +578,26 @@ class IndexTest(WorkerTest):
         self.assertEqual(self.with_word("secret"), ["kept"])
         self.assertIsNone(self.text("hidden")[0]["text"])
 
-    def test_a_new_rule_or_model_looks_at_every_photo_again(self):
-        self.add_text("text", "words")
-        self.library.add("art", b"0 0 1 0\nsignature")
+    def test_a_new_rule_decides_on_the_photos_not_read_and_a_new_model_reads_all_again(self):
+        self.add_text("text", "words", capture_epoch_ms=3)
+        self.library.add("art", b"0 0 1 0\nsignature", capture_epoch_ms=2)
+        self.library.add("beach", b"1 0 0 0\nsand", capture_epoch_ms=1)
         self.build()
         self.model.text_prompts = ("0 0 1 0",)
-        self.assertEqual(self.status()["text"]["waiting"], 2)
+        self.assertEqual((self.status()["text"]["read"], self.status()["text"]["waiting"]), (1, 2))
         self.model.embedded.clear()
+        self.ocr.read.clear()
+        text = self.build()["text"]
+        self.assertEqual((text["read"], text["skipped"], self.ocr.read), (1, 1, ["signature"]))
+        self.assertEqual((self.with_word("words"), self.with_word("signature")), (["text"], ["art"]))
+        self.assertEqual((self.status()["text"]["read"], self.status()["text"]["waiting"]), (2, 0))  # decided for good
+        self.library.cache_image("icloud|text", "display", b"0 0 0 1\nmore words")  # what was read can still be improved
         self.build()
-        self.assertEqual((self.with_word("words"), self.with_word("signature")), ([], ["art"]))
+        self.assertEqual(self.text("text")[0]["text"], "more words")
         self.ocr.name, self.ocr.read = "better-ocr", []
-        self.assertEqual(self.status()["text"]["waiting"], 1)
+        self.assertEqual(self.status()["text"]["waiting"], 2)
         self.build()
-        self.assertEqual((self.ocr.read, self.model.embedded), (["signature"], []))
+        self.assertEqual((self.ocr.read, self.model.embedded), (["more words", "signature"], []))
 
     def test_an_index_without_text_gets_it_without_embedding_again(self):
         self.add_text("p", "words")

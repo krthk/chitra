@@ -24,10 +24,10 @@ namespace chitra {
 
 namespace {
 
-// What the worker writes in `meta`, and builds the index again for when it differs: its FORMAT_VERSION
-// and Siglip2 (tests/test_index.py compares them).
+// What the worker writes in `meta`: its FORMAT_VERSION and Siglip2 (tests/test_index.py compares them). Its next
+// build makes what differs again: for another version everything, for another model only the vectors.
 constexpr const char *kFormatVersion = "1";
-constexpr const char *kModel = "siglip2-base-patch16-224 dedd1e35000301332db9d8d769b3c0f9d5af72ad 768";
+constexpr const char *kModel = "siglip2-base-patch16-384 99f5d40afb5331b81eecee4bb02c360fbb9cdf8a 768";
 
 // Its Faces: the models' name, how many numbers SFace makes of a face, and the threshold: a face at least this
 // similar to a reference picture, and to nobody else's more, is taken for that person. SFace's authors use 0.363,
@@ -48,9 +48,10 @@ constexpr size_t kPrefixLetters = 4; // a shorter word must be a whole word in t
 // When two photos are of the same moment (#595): taken at most this long apart, and this much alike. In a search by
 // description one ranks lower for each better one of its moment, so that a burst doesn't fill the first results. With
 // questions about real photos, the best 20 results then showed 1.41 more of the right moments on average, and one
-// question of 232 was worse off.
+// question of 232 was worse off. That was with the 224 px model and 0.90; with the 384 px one, 0.91 calls the same
+// share of the pairs taken within two minutes one moment (#596). To be measured again if the model changes.
 constexpr qint64 kMomentMs = 120000;
-constexpr float kSameMoment = 0.90f, kLowerPerBetter = 0.01f;
+constexpr float kSameMoment = 0.91f, kLowerPerBetter = 0.01f;
 // Only so many of the best are compared, as all pairs of them may be of one moment (scans that share a date): that
 // takes under 4 ms, and 500 took 10. The others follow in the order of their scores. The window shows 200.
 constexpr qsizetype kCompareAtMost = 300;

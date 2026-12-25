@@ -606,4 +606,10 @@ code, held deletions, an upload in its Undo window) waits for the app. On by def
 off (`icloud.work_after_close`), and no desktop notification: `chitra status` shows it and
 `chitra stop` ends it. Getting search ready goes on in the same way (#641), on AC power only.
 
+**Q59. Is the image model 384 px for everyone (#596)?** ✅ **Decided (2026-12-25):** Yes: one model,
+384 px. The right photo comes first more often, mostly for questions about a detail in it.
+Building the index takes about 3.5 times as long on any hardware, once, and a slow first build on
+weak machines is accepted. Text already read and faces already found are kept. Not chosen: 384 px
+only where there is a GPU, which would leave two models to keep.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

@@ -2537,7 +2537,7 @@ private slots:
             more.insert("provider", provider);
             return more;
         };
-        const qint64 model = 755'000'000, faceModel = 39'000'000, models = 794'000'000, runtime = 380'000'000, gpu = 2'400'000'000;
+        const qint64 model = 756'000'000, faceModel = 39'000'000, models = 795'000'000, runtime = 380'000'000, gpu = 2'400'000'000;
         QTest::newRow("new") << "faces" << false << status("missing", model, faceModel, "cpu")
                              << QVariantMap{{"setup", true}, {"download", models}, {"gpu", "no"}};
         QTest::newRow("new, models here, GPU") << "" << false << status("missing", 0, 0, "cuda")
@@ -2781,7 +2781,7 @@ private slots:
         AutoIndexed lib;
         QVERIFY(lib.init());
         lib.worker->statuses({QJsonObject{{"index", "missing"}, {"provider", "cpu"},
-                                          {"missing_bytes", QJsonObject{{"model", 755'000'000}, {"face_model", 39'000'000}}}},
+                                          {"missing_bytes", QJsonObject{{"model", 756'000'000}, {"face_model", 39'000'000}}}},
                               lib.status(6000, 30), lib.status(1000, 30), lib.status(0, 30), lib.status(0, 0)});
         QVERIFY(lib.startConnected());
         QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() >= 9 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
@@ -2810,6 +2810,21 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(lib.backend->totalCount(), 7, kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() >= all.size() + 4 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
         QCOMPARE(lib.asked().mid(all.size() + 1), (QStringList{status, "index --json", status}));
+    }
+
+    // #596: an update with another model. Nothing was left to do before it, and nobody has to ask for the new vectors.
+    void autoIndexBuildsAgainForAnotherModel() {
+        AutoIndexed lib;
+        QVERIFY(lib.init(false));
+        lib.worker->makeIndex();
+        QSettings(QDir(lib.opts.dataDir).filePath("settings.ini"), QSettings::IniFormat).setValue("index/settled", "the last version's/");
+        lib.worker->statuses({QJsonObject{{"index", "mismatch"}, {"provider", "cpu"},
+                                          {"missing_bytes", QJsonObject{{"model", 756'000'000}, {"face_model", 0}}}},
+                              lib.status(0, 0)});
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), (QStringList{"status", "index --json", "status"}), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.state(), QString("idle"));
     }
 
     void autoIndexKeepsStill_data() {
