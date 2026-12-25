@@ -77,7 +77,7 @@ if "server" in sys.orig_argv:
         return {"url": f"https://links.example/{asset.asset_id}", "size": 1}
 
     class Uploads:
-        """The library uploads go to. It takes every file, but can't read it back."""
+        """The library uploads go to. It takes every file but one named "bad", and can't read them back."""
 
         def __init__(self) -> None:
             self._client = self
@@ -88,6 +88,8 @@ if "server" in sys.orig_argv:
                 time.sleep(0.01)
             if (home / "refuse").exists():
                 raise PhotosAuthError("401 Unauthorized")
+            if Path(path).stem == "bad":
+                raise RuntimeError("not a photo")
             return SimpleNamespace(cplAsset=f"A_{Path(path).stem}", is_duplicate=False)
 
         def _hydrate_uploaded_asset(self, _result):
