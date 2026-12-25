@@ -698,6 +698,7 @@
   "Couldn’t finish syncing": "Synkroniseringen blev ikke færdig",
   "Chitra will try again at the next sync.": "Chitra prøver igen ved næste synkronisering.",
   "Can’t reach iCloud right now.": "Kan ikke få forbindelse til iCloud lige nu.",
+  "iCloud needs attention. Open the iCloud menu to continue.": "iCloud kræver din opmærksomhed. Åbn iCloud-menuen for at fortsætte.",
   "Sign in to iCloud to download this.": "Log ind på iCloud for at hente dette.",
   "The download was interrupted. Try again.": "Hentningen blev afbrudt. Prøv igen.",
   "Stop Preparing Search": "Stop klargøring af søgning",

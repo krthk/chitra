@@ -750,6 +750,7 @@
   "Couldn’t finish syncing": "無法完成同步",
   "Chitra will try again at the next sync.": "Chitra 會在下次同步時再試一次。",
   "Can’t reach iCloud right now.": "目前無法連線至 iCloud。",
+  "iCloud needs attention. Open the iCloud menu to continue.": "iCloud 需要處理。請打開 iCloud 選單以繼續。",
   "Sign in to iCloud to download this.": "請登入 iCloud 以下載此項目。",
   "The download was interrupted. Try again.": "下載中斷了。請再試一次。",
   "Stop Preparing Search": "停止準備搜尋",

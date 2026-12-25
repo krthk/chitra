@@ -3744,7 +3744,12 @@ QString Backend::noDownloadReason() const {
         return tr("The download was interrupted. Try again.");
     const bool signIn = m_authState == QLatin1String("needs_login") || m_authState == QLatin1String("session_expired")
         || m_authState == QLatin1String("needs_2fa");
-    return signIn ? tr("Sign in to iCloud to download this.") : tr("Can’t reach iCloud right now.");
+    if (signIn)
+        return tr("Sign in to iCloud to download this.");
+    // iCloud answers, but the user has to do something there first: the menu says what.
+    if (m_authState == QLatin1String("account_mismatch") || m_authState == QLatin1String("adp_blocked"))
+        return tr("iCloud needs attention. Open the iCloud menu to continue.");
+    return tr("Can’t reach iCloud right now.");
 }
 
 // What someone is waiting on while the session resumes waits with it; when it turns out to be

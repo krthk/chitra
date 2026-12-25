@@ -99,6 +99,8 @@ private slots:
             QTRY_COMPARE_WITH_TIMEOUT(state->property("text").toString(), QString("Preparing search: 300 of 648"), kWorkerMs);
         else
             QTRY_VERIFY_WITH_TIMEOUT(state->property("text").toString().contains("648") || state->property("text").toString().contains(QStringLiteral("٦٤٨")), kWorkerMs);
+        if (english)
+            QCOMPARE(named(ui.root, "searchStateTitle")->property("text").toString(), QString("Preparing search…")); // not "isn't set up yet"
         QCOMPARE(worker.asked().last(), QString("index --json"));
         QVERIFY(!named(ui.root, "searchStateCopy")->isVisible()); // it would only say that this one runs
         auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
@@ -120,6 +122,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(ui.visibleTile("icloud|2019-03-2"), kWorkerMs);
         QCOMPARE(ui.backend->totalCount(), 1);
         QCOMPARE(popup->findChild<QQuickItem *>("indexStatusLabel")->property("text").toString(), QString()); // it is over
+        QVERIFY(!named(ui.root, "searchStateTitle") || !named(ui.root, "searchStateTitle")->isVisible());
         if (english)
             QCOMPARE(ui.backend->noticeMessage(), QString("Search is ready"));
         pressKey(ui.window, Qt::Key_Escape);

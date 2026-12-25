@@ -147,7 +147,7 @@ private slots:
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 20);
+            QCOMPARE(sent.first().value("protocol").toInt(), 21);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -169,7 +169,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 20);
+            QCOMPARE(sent.first().value("protocol").toInt(), 21);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -552,7 +552,7 @@ private slots:
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(backend.totalCount(), 30);
-            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 20);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 21);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
             QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library
@@ -2696,11 +2696,13 @@ private slots:
     // thumbnails wait for the sign-in and arrive with it.
     void downloadsWithoutSessionSayWhyAndRecoverAfterSignIn() {
         const QString gone = "Sign in to iCloud to download this.";
-        for (const QString state : {"needs_login", "offline", "account_mismatch"}) {
+        const QString menu = "iCloud needs attention. Open the iCloud menu to continue.";
+        for (const auto &[state, why] : QList<QPair<QString, QString>>{{"needs_login", gone}, {"offline", "This photo isn’t downloaded, and iCloud can’t be reached."},
+                                                                       {"account_mismatch", menu}, {"adp_blocked", menu}}) {
             DownloadHarness h;
             QVERIFY2(h.init(state), qPrintable(state));
             h.backend->copyAssetToClipboard(1);
-            QTRY_VERIFY2(!h.backend->errorMessage().isEmpty(), qPrintable(state));
+            QTRY_COMPARE(h.backend->errorMessage(), why);
             h.backend->clearNotice();
             h.backend->beginDragOut(2);
             QTRY_VERIFY2(!h.backend->errorMessage().isEmpty(), qPrintable(state));

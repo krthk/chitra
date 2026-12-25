@@ -692,6 +692,7 @@
   "Couldn’t finish syncing": "Couldn’t finish syncing",
   "Chitra will try again at the next sync.": "Chitra will try again at the next sync.",
   "Can’t reach iCloud right now.": "Can’t reach iCloud right now.",
+  "iCloud needs attention. Open the iCloud menu to continue.": "iCloud needs attention. Open the iCloud menu to continue.",
   "Sign in to iCloud to download this.": "Sign in to iCloud to download this.",
   "The download was interrupted. Try again.": "The download was interrupted. Try again.",
   "Stop Preparing Search": "Stop Preparing Search",

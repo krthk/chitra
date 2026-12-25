@@ -2072,6 +2072,8 @@ class SyncServer:
                     self._sync_reading = True
                 mode = next_mode
         except BaseException:
+            if self._auth_ready.is_set():  # else the session's end is what the app shows
+                self._tell_outcome(ok=False)
             with self._state_lock:
                 self._end_background()
                 unanswered = self._sync_is_over_locked()

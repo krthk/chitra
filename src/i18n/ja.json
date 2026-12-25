@@ -692,6 +692,7 @@
   "Couldn’t finish syncing": "同期を完了できませんでした",
   "Chitra will try again at the next sync.": "次の同期でもう一度試します。",
   "Can’t reach iCloud right now.": "現在iCloudに接続できません。",
+  "iCloud needs attention. Open the iCloud menu to continue.": "iCloudの確認が必要です。iCloudメニューを開いて続けてください。",
   "Sign in to iCloud to download this.": "ダウンロードするにはiCloudにサインインしてください。",
   "The download was interrupted. Try again.": "ダウンロードが中断されました。もう一度お試しください。",
   "Stop Preparing Search": "検索の準備を停止",

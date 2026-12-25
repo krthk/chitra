@@ -704,6 +704,7 @@
   "Couldn’t finish syncing": "Impossible de terminer la synchronisation",
   "Chitra will try again at the next sync.": "Chitra réessaiera à la prochaine synchronisation.",
   "Can’t reach iCloud right now.": "iCloud est injoignable pour le moment.",
+  "iCloud needs attention. Open the iCloud menu to continue.": "iCloud requiert votre attention. Ouvrez le menu iCloud pour continuer.",
   "Sign in to iCloud to download this.": "Connectez-vous à iCloud pour télécharger cet élément.",
   "The download was interrupted. Try again.": "Le téléchargement a été interrompu. Réessayez.",
   "Stop Preparing Search": "Arrêter la préparation de la recherche",

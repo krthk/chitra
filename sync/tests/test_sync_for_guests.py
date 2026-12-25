@@ -336,6 +336,14 @@ class WhatASyncReadTests(unittest.TestCase):
         with patch.object(self.srv, "_session_libraries", side_effect=paused_meanwhile):
             self.srv._run_sync("incremental")
         self.assertNotIn("sync_outcome", [event for event, _ in told])
+        self.srv._sync_cancel.clear()
+        told.clear()
+
+        for step, outcome in (("_sync_recently_deleted", False), ("_queue_missing_album_covers", True)):  # after the photos
+            with self.subTest(step), patch.object(self.srv, step, side_effect=OSError("disk")), self.assertRaises(OSError):
+                self.srv._sync_until_done("incremental")
+            self.assertEqual(told, [("sync_outcome", outcome)])
+            told.clear()
 
     def app_syncs(self) -> None:
         self.srv._start_sync(mode="incremental")

@@ -925,6 +925,7 @@
   "Couldn’t finish syncing": "تعذّر إكمال المزامنة",
   "Chitra will try again at the next sync.": "سيحاول Chitra مجددًا عند المزامنة التالية.",
   "Can’t reach iCloud right now.": "يتعذّر الوصول إلى iCloud الآن.",
+  "iCloud needs attention. Open the iCloud menu to continue.": "iCloud يتطلب انتباهك. افتح قائمة iCloud للمتابعة.",
   "Sign in to iCloud to download this.": "سجّل الدخول إلى iCloud لتنزيل هذا.",
   "The download was interrupted. Try again.": "انقطع التنزيل. حاول مجددًا.",
   "Stop Preparing Search": "إيقاف تجهيز البحث",

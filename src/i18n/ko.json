@@ -692,6 +692,7 @@
   "Couldn’t finish syncing": "동기화를 마칠 수 없음",
   "Chitra will try again at the next sync.": "다음 동기화 때 Chitra가 다시 시도합니다.",
   "Can’t reach iCloud right now.": "지금은 iCloud에 연결할 수 없습니다.",
+  "iCloud needs attention. Open the iCloud menu to continue.": "iCloud 확인이 필요합니다. 계속하려면 iCloud 메뉴를 여세요.",
   "Sign in to iCloud to download this.": "다운로드하려면 iCloud에 로그인하세요.",
   "The download was interrupted. Try again.": "다운로드가 중단되었습니다. 다시 시도하세요.",
   "Stop Preparing Search": "검색 준비 중지",

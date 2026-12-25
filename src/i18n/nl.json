@@ -785,6 +785,7 @@
   "Couldn’t finish syncing": "Synchroniseren niet voltooid",
   "Chitra will try again at the next sync.": "Chitra probeert het opnieuw bij de volgende synchronisatie.",
   "Can’t reach iCloud right now.": "iCloud is nu niet bereikbaar.",
+  "iCloud needs attention. Open the iCloud menu to continue.": "iCloud vereist aandacht. Open het iCloud-menu om door te gaan.",
   "Sign in to iCloud to download this.": "Log in op iCloud om dit te downloaden.",
   "The download was interrupted. Try again.": "Het downloaden is onderbroken. Probeer het opnieuw.",
   "Stop Preparing Search": "Stop zoekvoorbereiding",

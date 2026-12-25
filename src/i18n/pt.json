@@ -820,6 +820,7 @@
   "Couldn’t finish syncing": "Não foi possível concluir a sincronização",
   "Chitra will try again at the next sync.": "O Chitra tentará novamente na próxima sincronização.",
   "Can’t reach iCloud right now.": "De momento não é possível aceder a iCloud.",
+  "iCloud needs attention. Open the iCloud menu to continue.": "O iCloud requer atenção. Abra o menu do iCloud para continuar.",
   "Sign in to iCloud to download this.": "Inicie sessão em iCloud para descarregar isto.",
   "The download was interrupted. Try again.": "A transferência foi interrompida. Tente novamente.",
   "Stop Preparing Search": "Parar preparação da pesquisa",
