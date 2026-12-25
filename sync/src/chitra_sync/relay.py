@@ -1,7 +1,8 @@
 """`chitra-sync serve`: connects whoever started it to the library's server (hub.py).
+`chitra-sync sync`: asks that server for a sync, and leaves.
 
-It passes lines between its stdin and stdout and the server's socket, and starts the server
-when there is none. It imports nothing of the sync itself, so that it stays small.
+`serve` passes lines between its stdin and stdout and the server's socket, and starts the server
+when there is none. This module imports nothing of the sync itself, so that it stays small.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import socket
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 from .onlyone import START_LOCK_NAME, build_id, peer_is_us, socket_path, wait_for_turn
 
@@ -28,9 +30,30 @@ def serve(data_dir: Path, server_args: list[str], paths: dict[str, str], *, gues
 
     ``paths``: see Hub. Returns the exit code, or None where the file system can't hold a shared server.
     """
-    intro = json.dumps({"role": "guest" if guest else "app", "version": build_id(), **paths}).encode() + b"\n"
+    link = _find_or_start(data_dir, server_args, {"role": "guest" if guest else "app", **paths})
+    return _pump(*link) if isinstance(link, tuple) else link
+
+
+def ask_for_sync(data_dir: Path, server_args: list[str], paths: dict[str, str], unless_within: float) -> int:
+    """Have the library synced unless that was done less than ``unless_within`` seconds ago; not waited for."""
+    link = _find_or_start(data_dir, server_args, {"role": "sync", "unless_within": unless_within, **paths})
+    if isinstance(link, tuple):
+        link[0].close()
+        code = 0 if link[1].startswith(b'{"sync"') else 1  # else the server turned it away, as it does a client
+    else:
+        code = EXIT_NOT_SHAREABLE if link is None else link
+    if code:
+        # No server leaves word of it, and the next read would start this process again at once.
+        with contextlib.suppress(OSError):
+            (data_dir / "sync-attempt").write_text("failed")
+    return code
+
+
+def _find_or_start(data_dir: Path, server_args: list[str], intro: dict[str, Any]) -> tuple[socket.socket, bytes] | int | None:
+    """The connection to a server that took ``intro``, and what it sent since; else as ``serve`` returns."""
+    first_line = json.dumps({**intro, "version": build_id()}).encode() + b"\n"
     for _ in range(3):  # a server of another version, or on its way out, attaches nobody
-        link = _attach(data_dir, intro)
+        link = _attach(data_dir, first_line)
         if link is None:
             starting = None
             try:
@@ -38,7 +61,7 @@ def serve(data_dir: Path, server_args: list[str], paths: dict[str, str], *, gues
                 starting = wait_for_turn(data_dir, 0, START_LOCK_NAME)
                 if starting is None:
                     return 0
-                link = _attach(data_dir, intro)
+                link = _attach(data_dir, first_line)
                 if link is None:
                     lock = wait_for_turn(data_dir, 0)  # until the one on its way out is gone
                     if lock is None:
@@ -46,7 +69,7 @@ def serve(data_dir: Path, server_args: list[str], paths: dict[str, str], *, gues
                     code = _start_server(lock, server_args)
                     if code is not None:
                         return None if code == EXIT_NOT_SHAREABLE else code
-                    link = _attach(data_dir, intro)
+                    link = _attach(data_dir, first_line)
             except OSError as exc:
                 _print_log(f"Could not make sure this is the only chitra-sync: {exc.strerror}\n".encode())
                 return None
@@ -54,13 +77,14 @@ def serve(data_dir: Path, server_args: list[str], paths: dict[str, str], *, gues
                 if starting is not None:
                     os.close(starting)
         if link is not None:
-            return _pump(*link)
+            return link
     _print_log(b"The chitra-sync server ended as soon as it started\n")
     return 1
 
 
 def _attach(data_dir: Path, intro: bytes) -> tuple[socket.socket, bytes] | None:
-    """Connect to the server, if one takes this client: the socket, and what it sent so far.
+    """Connect to the server, if one takes this client (`welcome`) or answers this request: the
+    socket, and what it sent after the welcome, or its answer.
 
     Ends this process if another user listens there: it would be sent the Apple password.
     """
@@ -85,9 +109,9 @@ def _attach(data_dir: Path, intro: bytes) -> tuple[socket.socket, bytes] | None:
         received = b""
     finally:
         os.close(dir_fd)
-    welcome, newline, rest = received.partition(b"\n")
-    if newline and welcome == b"welcome":
-        return sock, rest
+    answer, newline, rest = received.partition(b"\n")
+    if newline:
+        return sock, rest if answer == b"welcome" else received
     sock.close()
     return None
 

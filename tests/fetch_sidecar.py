@@ -157,6 +157,9 @@ class Server:
     def works_alone(self):
         return (home / "work").exists()
 
+    def stop_syncing(self):
+        pass
+
     def report(self):
         return {"sync": {"running": self.works_alone(), "phase": "crawl", "done": 20, "total": 80},
                 "background": {"phase": "", "done": 0, "total": 0}, "uploading": self.works_alone(),

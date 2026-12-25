@@ -1,9 +1,8 @@
-// How current the catalog is that a command answers from, and the sync that keeps it so (#621): `chitra sync`,
-// which a read starts by itself, detached, when the last sync is too long ago.
+// How current the catalog is that a command answers from, and the sync that keeps it so (#621): a read asks the
+// library's chitra-sync for one when the last is too long ago, and leaves; `chitra sync` is its guest, and waits.
 //
-// It is a guest of the library's chitra-sync, which has the last word on whether to sync now. It holds a lock on
-// command-sync.lock beside the catalog while it runs. Its text is the
-// reason when the last one came to nothing, and the file's time when: reads start none for a while after that either.
+// chitra-sync has the last word on whether to sync now, and finishes a sync whoever leaves (#660). It writes
+// sync-attempt beside the catalog when one came to nothing: why, and as the file's time when. Reads start none for a while after that.
 
 #pragma once
 

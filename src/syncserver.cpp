@@ -23,6 +23,7 @@ namespace chitra::syncserver {
 namespace {
 
 constexpr int kAnswerMs = 5000;
+constexpr int kGlanceMs = 500; // it takes less than one
 constexpr int kLockTries = 60, kLockTryMs = 50; // a server ends within 2.5 s of closing its socket
 constexpr int kStopMs = 10000; // it takes 2.5 s with a request to iCloud under way
 
@@ -45,12 +46,12 @@ Fd connectTo(const QString &dataDir, Fd *process) {
     return sock;
 }
 
-QJsonObject ask(int sock, const QByteArray &role) {
+QJsonObject ask(int sock, const QByteArray &role, int answerMs = kAnswerMs) {
     const QByteArray line = "{\"role\":\"" + role + "\"}\n";
     if (::send(sock, line.constData(), size_t(line.size()), MSG_NOSIGNAL) != line.size())
         return {};
     QByteArray answer;
-    while (!answer.contains('\n') && ready(sock, kAnswerMs)) {
+    while (!answer.contains('\n') && ready(sock, answerMs)) {
         char part[4096];
         const ssize_t n = ::recv(sock, part, sizeof part, 0);
         if (n <= 0)
@@ -60,12 +61,22 @@ QJsonObject ask(int sock, const QByteArray &role) {
     return QJsonDocument::fromJson(answer).object();
 }
 
+// Of chitra-sync, which locks with flock().
+bool isHeld(const QString &dataDir, const char *name) {
+    const Fd lock(::open(QFile::encodeName(dataDir + QLatin1Char('/') + QLatin1String(name)).constData(), O_RDWR | O_CLOEXEC));
+    return lock.fd >= 0 && ::flock(lock.fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+}
+
 } // namespace
 
 // A server closes its socket first and lets go of this last.
-bool isRunning(const QString &dataDir) {
-    const Fd lock(::open(QFile::encodeName(dataDir + QStringLiteral("/chitra-sync.lock")).constData(), O_RDWR | O_CLOEXEC));
-    return lock.fd >= 0 && ::flock(lock.fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+bool isRunning(const QString &dataDir) { return isHeld(dataDir, "chitra-sync.lock"); }
+
+bool isSyncing(const QString &dataDir) {
+    Fd process;
+    if (const Fd sock = connectTo(dataDir, &process); sock.fd >= 0)
+        return ask(sock.fd, "status", kGlanceMs).value(QStringLiteral("sync")).toObject().value(QStringLiteral("reading")).toBool();
+    return isHeld(dataDir, "chitra-sync.start.lock");
 }
 
 std::optional<QJsonObject> report(const QString &dataDir) {
