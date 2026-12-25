@@ -1456,9 +1456,11 @@ ApplicationWindow {
             const p = mapFromItem(null, scenePos.x, scenePos.y)
             track(p.x, p.y)
         }
-        function release(canceled) {
+        function release(canceled, scenePos) {
             if (!backend.dragOutPreparing)
                 return // the system drag has it now, or nothing does
+            if (scenePos)
+                heldAt(scenePos) // where it is let go: the list may have moved under a still pointer
             const target = sidebarTarget
             clearTarget()
             if (target && !canceled)
@@ -1532,6 +1534,7 @@ ApplicationWindow {
             ownDrag = false
         }
         onDropped: drop => {
+            track(drop.x, drop.y)
             const target = sidebarTarget
             clearTarget()
             if (ownDrag) {
@@ -1584,7 +1587,7 @@ ApplicationWindow {
                         if (uploadDrop.photosDragged) {
                             if (!t)
                                 return ""
-                            const _changes = [backend.canAlbums, backend.activeAlbumId, translator.language]
+                            const _changes = [backend.canAlbums, backend.activeAlbumId, backend.albumTarget, translator.language]
                             return backend.dragAlbumProblem(t.albumId)
                                 || qsTr("Drop to add %Ln items to “%1”", "", backend.dragAlbumCount()).arg(t.title)
                         }
@@ -3926,16 +3929,16 @@ ApplicationWindow {
                                                     enabled: tile.uploadId === ""
                                                     onActiveChanged: {
                                                         if (active && tile.flatIdx >= 0) {
-                                                            dragOutGhost.begin(tile.thumbUrl,
-                                                                               centroid.scenePosition)
                                                             backend.beginDragOut(tile.flatIdx, theme.accent, theme.accentForeground)
+                                                            dragOutGhost.begin(tile.thumbUrl, // after: it looks for an album there
+                                                                               centroid.scenePosition)
                                                         }
                                                     }
                                                     // Not when active ends: that comes before canceled, too.
                                                     onCanceled: uploadDrop.release(true)
                                                     onGrabChanged: (transition, point) => {
                                                         if (transition === PointerDevice.UngrabExclusive) // also when the window loses the keyboard focus
-                                                            uploadDrop.release(point.state !== EventPoint.Released)
+                                                            uploadDrop.release(point.state !== EventPoint.Released, point.scenePosition)
                                                     }
                                                     onCentroidChanged: {
                                                         if (active)
@@ -5498,8 +5501,8 @@ ApplicationWindow {
                                         dragLast = centroid.scenePosition
                                         draggingOut = !viewerZoom.userZoomed
                                         if (draggingOut) {
-                                            dragOutGhost.begin(backend.viewerAsset.thumbUrl || "", centroid.scenePosition)
                                             backend.beginDragOut(-1, theme.accent, theme.accentForeground)
+                                            dragOutGhost.begin(backend.viewerAsset.thumbUrl || "", centroid.scenePosition)
                                         }
                                     } else {
                                         if (!draggingOut && viewerZoom.userZoomed) {
@@ -5511,7 +5514,7 @@ ApplicationWindow {
                                 onCanceled: uploadDrop.release(true)
                                 onGrabChanged: (transition, point) => {
                                     if (transition === PointerDevice.UngrabExclusive) // also when the window loses the keyboard focus
-                                        uploadDrop.release(point.state !== EventPoint.Released)
+                                        uploadDrop.release(point.state !== EventPoint.Released, point.scenePosition)
                                 }
                                 onCentroidChanged: {
                                     if (!active)

@@ -68,6 +68,10 @@ void AlbumPicker::open() {
 }
 
 bool AlbumPicker::addDropped(const QString &albumId, const Target &target) {
+    if (m_state == State::Checking) { // an earlier drop's photos are being looked up
+        m_hooks.notice(tr("Still adding the last photos. Try again in a moment."));
+        return false;
+    }
     if (stillAdding() || m_state != State::Idle)
         return false;
     m_state = State::Checking;

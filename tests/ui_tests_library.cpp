@@ -1815,6 +1815,59 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #574: what takes the photos is the row under the pointer when the button is let go, also
+    // when the list moved under a still pointer, and after a drag of a single move.
+    void releaseIsReadWhereTheButtonIsLetGo() {
+        UiHarness ui;
+        openWithAlbums(ui, "album-drag-release-point", "en", true, {1280, 420});
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(QDir(ui.dir.filePath("cache/originals")).removeRecursively());
+        ui.backend->setDragLauncher([](const QList<QUrl> &, const QImage &) {});
+
+        // A folder that opened under the pointer still says why it takes nothing.
+        ui.backend->toggleAlbumFolder("FOLD");
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 3);
+        settle(ui.window);
+        QPoint at = centreOf(albumRow(ui, "FOLD"));
+        dragTile(ui, 5, at);
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 4);
+        settle(ui.window);
+        release(ui, at);
+        QVERIFY2(ui.backend->errorMessage().startsWith("Folders hold albums"), qPrintable(ui.backend->errorMessage()));
+        ui.backend->clearNotice();
+
+        // The list scrolls under the pointer: the album now under it takes them.
+        auto *scroll = named(ui.root, "sidebarScroll");
+        QVERIFY(scroll);
+        at = centreOf(albumRow(ui, "TRIP"));
+        const int by = centreOf(albumRow(ui, "TRIPOD")).y() - at.y();
+        const qreal end = scroll->property("contentHeight").toReal() - scroll->height();
+        QVERIFY2(by > 0 && scroll->property("contentY").toReal() + by <= end, qPrintable(QStringLiteral("%1 of %2").arg(by).arg(end)));
+        dragTile(ui, 5, at);
+        QTRY_COMPARE(dropHint(ui), QString("Drop to add 1 item to “Trip”"));
+        scroll->setProperty("contentY", scroll->property("contentY").toReal() + by);
+        settle(ui.window);
+        QCOMPARE(centreOf(albumRow(ui, "TRIPOD")), at);
+        release(ui, at);
+        QStringList want{"album_add TRIPOD sel-005"};
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_VERIFY(ui.backend->albumPicker()->idle());
+        scroll->setProperty("contentY", 0);
+        settle(ui.window);
+
+        // One move from the photo to the album, then the release.
+        at = centreOf(albumRow(ui, "TRIP"));
+        const QPoint from = centreOf(ui.visibleTile(tileName(4)));
+        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, from);
+        QTest::mouseMove(ui.window, at);
+        QVERIFY(ui.backend->dragOutPreparing());
+        release(ui, at);
+        want << "album_add TRIP sel-004";
+        QTRY_COMPARE(albumWrites(ui), want);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // #574: a row scrolled out of the sidebar's view is under its header, and takes nothing there.
     void albumsScrolledOutOfSightTakeNoDrop() {
         UiHarness ui;

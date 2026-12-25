@@ -2642,6 +2642,24 @@ private slots:
         QVERIFY(rig.backend->viewerMediaLoading());
     }
 
+    // #574: a drop while the last one's photos are still looked up says so, and sends nothing.
+    void secondDropWhileTheFirstIsLookedUpSaysSo() {
+        AlbumRig rig;
+        QVERIFY(rig.start());
+        QTRY_VERIFY(rig.backend->canAlbums() && !rig.backend->userAlbums().isEmpty() && rig.backend->totalCount() == 7);
+        rig.backend->setDragLauncher([](const QList<QUrl> &, const QImage &) {});
+        rig.backend->beginDragOut(rig.index("P1"));
+        QVERIFY(rig.backend->dropDragOnAlbum("TRIP"));
+        rig.backend->beginDragOut(rig.index("P2"));
+        QVERIFY(!rig.backend->dropDragOnAlbum("INNER"));
+        QCOMPARE(rig.backend->noticeMessage(), QString("Still adding the last photos. Try again in a moment."));
+        QTRY_COMPARE(rig.commands().size(), 1);
+        QCOMPARE(rig.commands().first().value("album_id").toString(), QString("TRIP"));
+        QCOMPARE(AlbumRig::ids(rig.commands().first()), QStringList{"P1"});
+        QTRY_VERIFY(rig.picker()->idle());
+        QCOMPARE(rig.commands().size(), 1);
+    }
+
     // #574: an album needs no files, so it takes photos that couldn't be copied for other apps.
     void albumDropWorksWhenTheFilesCannotBePrepared() {
         AlbumRig rig;
