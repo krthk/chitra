@@ -809,7 +809,7 @@ def stage_search(root: Path, session: Path, found: tuple[int, ...] | None) -> di
         ids = [f"cc0-{number:03d}" for number in found]
         with closing(make_index(root, session)) as db, db:
             # A description's vector is always (1, 0, 0, 0) in tests/search_worker.py; the app ranks the photos itself.
-            db.executemany("INSERT INTO embeddings VALUES ('icloud', ?, 0, ?)",
+            db.executemany("INSERT INTO embeddings (source_id, asset_id, image_key, vector) VALUES ('icloud', ?, 0, ?)",
                            [(asset, struct.pack("<4e", 1 - rank / 100, 0, 0, 0)) for rank, asset in enumerate(ids)])
             db.execute("INSERT INTO face_crops VALUES ('anna', '', 'fake-faces', ?)", (stand_in_face(0),))
             add_faces(db, catalog, [ids], 96)

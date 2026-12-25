@@ -143,6 +143,196 @@ class IndexTest(WorkerTest):
         self.assertEqual(self.build()["indexed"], 1)
         self.assertEqual(self.looks_like("edited"), vector("0 0 1 0"))
 
+    def index_sql(self, statement: str, *values) -> list[tuple]:
+        with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db, db:
+            return db.execute(statement, values).fetchall()
+
+    def with_text(self, word: str) -> list[str]:
+        """The photos a search for this word in their text finds, as the app looks them up."""
+        return [asset for asset, in self.index_sql("SELECT o.asset_id FROM ocr_text t JOIN ocr o ON o.id = t.rowid "
+                                                   "WHERE ocr_text MATCH ? ORDER BY 1", word)]
+
+    def embedded_from(self) -> dict[str, tuple[str | None, bytes]]:
+        """Each photo's rendition and vector."""
+        return {asset: (rendition, stored) for asset, rendition, stored in
+                self.index_sql("SELECT asset_id, rendition, vector FROM embeddings")}
+
+    def test_a_photo_embedded_from_its_preview_is_embedded_again_from_its_thumbnail(self):
+        self.library.add("p", b"1 0 0 0", tier="preview")
+        self.library.add("other", b"0 0 1 0", tier="preview")
+        self.build()
+        self.assertEqual(self.embedded_from()["p"], ("preview", vector("1 0 0 0")))
+        self.assertEqual(self.status()["sharper"], 0)
+        self.library.cache_image("ck-p", "thumb", b"0 1 0 0")
+        status = self.status()
+        self.assertEqual((status["sharper"], status["indexed"], status["pending"]), (1, 2, 0))
+        code, lines = self.run_worker("build", "--json-progress")
+        self.assertEqual((code, lines[0]["stage"], lines[0]["total"], lines[0]["again"]), (0, "images", 1, 1))
+        done = lines[-1]
+        self.assertEqual((done["sharpened"], done["indexed"], done["pending"]), (1, 0, 0))
+        expected = {"p": ("thumb", vector("0 1 0 0")), "other": ("preview", vector("0 0 1 0"))}
+        self.assertEqual(self.embedded_from(), expected)
+        self.assertEqual(self.status()["sharper"], 0)
+        self.model.embedded.clear()
+        done = self.build()
+        self.assertEqual((done["sharpened"], done["provider"], self.model.embedded), (0, None, []))
+        self.assertEqual(self.embedded_from(), expected)
+
+    def test_a_vector_from_a_thumbnail_outlives_it(self):
+        self.library.add("p", b"0 1 0 0")
+        self.library.cache_image("ck-p", "preview", b"1 0 0 0")
+        self.build()
+        for path in self.library.cache.glob("thumbs/*"):
+            path.unlink()
+        self.assertEqual(self.status()["sharper"], 0)
+        self.assertEqual(self.build()["sharpened"], 0)
+        self.assertEqual(self.embedded_from(), {"p": ("thumb", vector("0 1 0 0"))})
+
+    def test_a_damaged_thumbnail_leaves_the_vector_from_the_preview(self):
+        self.library.add("p", b"1 0 0 0", tier="preview")
+        self.build()
+        self.library.cache_image("ck-p", "thumb", b"not a picture")
+        done = self.build()
+        self.assertEqual((done["sharpened"], done["failed"], done["pending"]), (0, 1, 0))
+        self.assertEqual(self.embedded_from(), {"p": ("preview", vector("1 0 0 0"))})
+
+    def test_an_index_from_before_renditions_is_upgraded_in_place(self):
+        self.library.add("thumb", b"0 1 0 0\nface 0 1 0 0")
+        self.library.add("preview", b"0 0 1 0", tier="preview")
+        self.add_text("receipt", "Total 30.66")
+        self.build()
+        for statement in ("ALTER TABLE embeddings RENAME TO newer",
+                          "CREATE TABLE embeddings (source_id TEXT NOT NULL, asset_id TEXT NOT NULL, "
+                          "image_key INTEGER NOT NULL, vector BLOB NOT NULL, PRIMARY KEY (source_id, asset_id))",
+                          "INSERT INTO embeddings SELECT source_id, asset_id, image_key, vector FROM newer",
+                          "DROP TABLE newer"):
+            self.index_sql(statement)
+        self.index_sql("UPDATE embeddings SET vector = ? WHERE asset_id = 'thumb'", vector("1 0 0 0"))
+        tables = ("ocr", "ocr_text", "face_photos", "faces")
+        before = [self.index_sql(f"SELECT * FROM {table}") for table in tables]
+        status = self.status()  # it only reads: the old table has no such column yet
+        self.assertEqual((status["index"], status["indexed"], status["pending"], status["sharper"]), ("ok", 3, 0, 2))
+        done = self.build()
+        self.assertEqual((done["sharpened"], done["indexed"], done["text"]["read"], done["faces"]["read"]), (2, 0, 0, 0))
+        self.assertEqual(self.embedded_from(), {"thumb": ("thumb", vector("0 1 0 0")), "preview": (None, vector("0 0 1 0")),
+                                                "receipt": ("thumb", vector("0 0 0 1"))})
+        self.assertEqual([self.index_sql(f"SELECT * FROM {table}") for table in tables], before)
+        self.assertEqual(self.build()["sharpened"], 0)
+
+    def test_a_photo_embedded_again_is_considered_for_its_text_again(self):
+        self.library.add("blurry", b"1 0 0 0", tier="preview")
+        self.library.add("read", b"0 0 0 1", tier="preview")
+        self.library.cache_image("icloud|read", "display", b"0 0 0 1\nTotal 30.66")
+        self.build()
+        self.assertEqual([photo["state"] for photo in self.text("blurry", "read")], ["skipped", "read"])
+        self.library.cache_image("ck-blurry", "thumb", b"0 0 0 1\nBoarding pass")
+        self.library.cache_image("ck-read", "thumb", b"1 0 0 0")  # no longer looks like it holds text
+        done = self.build()
+        self.assertEqual((done["sharpened"], done["text"]["read"]), (2, 1))
+        self.assertEqual([(photo["state"], photo["text"]) for photo in self.text("blurry", "read")],
+                         [("read", "Boarding pass"), ("read", "Total 30.66")])
+        self.assertEqual((self.with_text("boarding"), self.with_text("total")), (["blurry"], ["read"]))
+
+    def test_new_and_changed_photos_come_before_those_embedded_again(self):
+        for name, taken in (("old", 1), ("again", 4), ("changed", 2)):
+            self.library.add(name, b"1 0 0 0", tier="preview", capture_epoch_ms=taken)
+        self.build()
+        self.library.cache_image("ck-again", "thumb", b"0 1 0 0")
+        self.library.sql("UPDATE masters SET thumb_checksum = 'ck-2' WHERE master_id = 'm-changed'")
+        self.library.cache_image("ck-2", "thumb", b"0 0 1 0")
+        self.library.add("new", b"0 0 1 0", capture_epoch_ms=3)
+        done = self.build("--limit", "2")
+        self.assertEqual((done["indexed"], done["sharpened"], done["pending"]), (2, 0, 0))
+        self.assertEqual({name: rendition for name, (rendition, _) in self.embedded_from().items()},
+                         {"old": "preview", "again": "preview", "changed": "thumb", "new": "thumb"})
+        self.assertEqual(self.status()["sharper"], 1)
+        self.assertEqual(self.build("--limit", "2")["sharpened"], 1)
+
+    def test_a_build_of_some_photos_embeds_only_those_again(self):
+        for name in ("fetched", "other", "edited"):
+            self.library.add(name, b"1 0 0 0", tier="preview")
+        self.build()
+        for name in ("fetched", "other"):
+            self.library.cache_image(f"ck-{name}", "thumb", b"0 1 0 0")
+        self.library.sql("UPDATE masters SET thumb_checksum = 'ck-2' WHERE master_id = 'm-edited'")
+        self.library.cache_image("ck-2", "thumb", b"0 1 0 0")
+        self.library.add("new", b"0 1 0 0")
+        code, lines = self.run_worker("build", "--json-progress", *(f"--photo={name}" for name in ("fetched", "edited", "new")))
+        self.assertEqual(code, 0, lines)
+        self.assertEqual([(e["event"], e["total"], e.get("again")) for e in lines if e.get("stage") == "images"],
+                         [("start", 1, 1), ("progress", 1, None)])
+        self.assertEqual({key: lines[-1][key] for key in ("indexed", "sharpened", "failed", "pending", "skipped_no_image")},
+                         {"indexed": 0, "sharpened": 1, "failed": 0, "pending": 0, "skipped_no_image": 0})
+        self.assertEqual(self.embedded_from(), {"fetched": ("thumb", vector("0 1 0 0")), "other": ("preview", vector("1 0 0 0")),
+                                                "edited": ("preview", vector("1 0 0 0"))})
+        self.assertEqual((self.status()["sharper"], self.status()["pending"]), (1, 2))  # for a build of the whole library
+
+    def test_a_build_of_some_photos_considers_only_those_for_their_text_again(self):
+        for name in ("fetched", "other"):
+            self.library.add(name, b"1 0 0 0", tier="preview")
+        self.build()
+        for name in ("fetched", "other"):
+            self.library.cache_image(f"ck-{name}", "thumb", b"0 0 0 1\nBoarding pass")
+        done = self.build("--photo", "fetched")
+        self.assertEqual((done["sharpened"], done["text"]["read"], done["text"]["skipped"]), (1, 1, 1))
+        self.assertEqual([photo["state"] for photo in self.text("fetched", "other")], ["read", "skipped"])
+        self.assertEqual(self.with_text("boarding"), ["fetched"])
+
+    def test_a_build_of_some_photos_stopped_before_their_text_decides_on_it_when_run_again(self):
+        self.library.add("fetched", b"1 0 0 0", tier="preview")
+        self.build()
+        self.library.cache_image("ck-fetched", "thumb", b"0 0 0 1\nBoarding pass")
+        with mock.patch.object(chitra_index, "choose_for_text", side_effect=chitra_index.Cancelled):
+            code, lines = self.run_worker("build", "--json-progress", "--photo", "fetched")
+        self.assertEqual((code, lines[-1]["error"]["code"]), (130, "cancelled"))
+        self.assertEqual(self.embedded_from()["fetched"][0], "thumb")  # that much was kept
+        self.assertEqual(self.text("fetched")[0]["state"], None)
+        done = self.build("--photo", "fetched")
+        self.assertEqual((done["sharpened"], done["text"]["read"]), (0, 1))
+        self.assertEqual(self.with_text("boarding"), ["fetched"])
+
+    def test_a_build_of_some_photos_leaves_choosing_the_others_to_a_build_of_all(self):
+        for name in ("fetched", "other"):
+            self.library.add(name, b"0 0 0 1", tier="preview")
+        self.build()
+        self.index_sql("DELETE FROM ocr")  # as when it was stopped before the text
+        self.index_sql("DELETE FROM meta WHERE key = 'ocr'")
+        self.library.cache_image("ck-fetched", "thumb", b"0 0 0 1\nBoarding pass")
+        self.assertEqual(self.build("--photo", "fetched")["sharpened"], 1)
+        # The app goes by this row: without it a search for text says the text isn't read yet, not that no photo has it.
+        self.assertEqual(self.index_sql("SELECT * FROM meta WHERE key = 'ocr'"), [])
+        self.assertEqual(self.with_text("boarding"), [])
+        self.assertEqual(self.build()["text"]["read"], 1)
+        self.assertEqual(self.with_text("boarding"), ["fetched"])
+
+    def test_a_build_of_some_photos_embeds_nothing_without_the_model(self):
+        self.library.add("p", b"1 0 0 0", tier="preview")
+        self.build()
+        self.library.cache_image("ck-p", "thumb", b"0 1 0 0\nface 1 0 0 0")
+        (self.library.data / "models/fake").unlink()
+        self.model.fail_download = True
+        self.model.embedded.clear()
+        done = self.build("--photo", "p")
+        self.assertEqual((done["sharpened"], done["failed"], done["provider"], done["faces"]["found"]), (0, 0, None, 1))
+        self.assertEqual((self.model.embedded, self.embedded_from()), ([], {"p": ("preview", vector("1 0 0 0"))}))
+
+    def test_a_photo_embedded_again_keeps_its_row(self):
+        def rows() -> dict[str, int]:
+            return dict(self.index_sql("SELECT asset_id, rowid FROM embeddings"))
+
+        for name in ("a", "b", "c"):
+            self.library.add(name, b"1 0 0 0", tier="preview")
+        self.build()
+        before = rows()
+        first = min(before, key=before.get)
+        self.library.cache_image(f"ck-{first}", "thumb", b"0 1 0 0")
+        self.assertEqual(self.build()["sharpened"], 1)
+        self.assertEqual(rows(), before)
+        self.library.sql("UPDATE masters SET thumb_checksum = 'ck-2' WHERE master_id = ?", f"m-{first}")
+        self.library.cache_image("ck-2", "thumb", b"0 0 1 0")
+        self.assertEqual(self.build()["indexed"], 1)  # edited
+        self.assertEqual((rows(), self.embedded_from()[first]), (before, ("thumb", vector("0 0 1 0"))))
+
     def test_a_damaged_image_is_counted_and_the_rest_indexed(self):
         self.library.add("damaged", b"not a picture")
         self.library.add("fine", b"1 0 0 0")

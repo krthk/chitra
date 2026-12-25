@@ -2229,7 +2229,7 @@ private slots:
         const auto closed = qScopeGuard([&] { sqlite3_finalize(insert); sqlite3_close(db); });
         QCOMPARE(sqlite3_open(dir.filePath("index.db").toUtf8().constData(), &db), SQLITE_OK);
         QCOMPARE(sqlite3_exec(db, "BEGIN; UPDATE meta SET value = '768' WHERE key = 'dim'", nullptr, nullptr, nullptr), SQLITE_OK);
-        QCOMPARE(sqlite3_prepare_v2(db, "INSERT INTO embeddings VALUES ('icloud', ?, 0, ?)", -1, &insert, nullptr), SQLITE_OK);
+        QCOMPARE(sqlite3_prepare_v2(db, "INSERT INTO embeddings (source_id, asset_id, image_key, vector) VALUES ('icloud', ?, 0, ?)", -1, &insert, nullptr), SQLITE_OK);
         for (int i = 0; i < kPhotos; ++i) {
             std::vector<qfloat16> vector(kDim);
             for (qfloat16 &value : vector)
@@ -2337,6 +2337,8 @@ private slots:
                                       << QVariantMap{{"gpu", "no"}, {"local", true}, {"fetch", 10}, {"fetchBytes", 1'000'000}};
         QTest::newRow("new photos") << "text" << true << status("ok", 0, 0, "cpu", {{"pending", 3}})
                                     << QVariantMap{{"gpu", "no"}, {"local", true}};
+        QTest::newRow("thumbnails for photos seen in a preview") << "faces" << true << status("ok", 0, 0, "cpu", {{"sharper", 3}})
+                                                                 << QVariantMap{{"gpu", "no"}, {"local", true}};
         QTest::newRow("nothing") << "faces" << true << status("ok", 0, 0, "cpu") << QVariantMap{{"gpu", "no"}};
     }
 
@@ -3171,16 +3173,28 @@ private slots:
     // Photos looked at again, in a larger image, were counted already (#551): with nothing else to do the
     // step counts only them.
     void autoIndexCountsPhotosLookedAtAgainOnce_data() {
+        QTest::addColumn<QJsonArray>("before");
         QTest::addColumn<QString>("stage");
         QTest::addColumn<int>("again");
         QTest::addColumn<int>("done");
         QTest::addColumn<int>("total");
-        QTest::newRow("text, again only") << "text" << 40 << 10 << 40;
-        QTest::newRow("text, new ones too") << "text" << 30 << 5'980 << 6'010;
-        QTest::newRow("text, new ones only") << "text" << 0 << 6'010 << 6'040;
-        QTest::newRow("faces, again only") << "faces" << 40 << 10 << 40;
+        const QJsonArray none;
+        QTest::newRow("images, again only") << none << "images" << 40 << 10 << 40;
+        QTest::newRow("images, new ones too") << none << "images" << 30 << 5'980 << 6'010;
+        QTest::newRow("text, again only") << none << "text" << 40 << 10 << 40;
+        QTest::newRow("text, new ones too") << none << "text" << 30 << 5'980 << 6'010;
+        QTest::newRow("text, new ones only") << none << "text" << 0 << 6'010 << 6'040;
+        QTest::newRow("faces, again only") << none << "faces" << 40 << 10 << 40;
+        // Each batch of downloaded photos is embedded again first, and each stage counts that batch.
+        QJsonArray batch{QJsonObject{{"event", "progress"}, {"stage", "fetch"}, {"done", 40}, {"total", 80}}};
+        QTest::newRow("images, downloaded") << batch << "images" << 40 << 10 << 40;
+        batch << QJsonObject{{"event", "start"}, {"stage", "images"}, {"total", 40}, {"again", 40}}
+              << QJsonObject{{"event", "progress"}, {"stage", "images"}, {"done", 40}, {"total", 40}, {"rate", 20.0}};
+        QTest::newRow("text, downloaded") << batch << "text" << 0 << 10 << 40;
+        QTest::newRow("faces, downloaded") << batch << "faces" << 0 << 10 << 40;
     }
     void autoIndexCountsPhotosLookedAtAgainOnce() {
+        QFETCH(QJsonArray, before);
         QFETCH(QString, stage);
         QFETCH(int, again);
         QFETCH(int, done);
@@ -3190,17 +3204,20 @@ private slots:
         lib.worker->makeIndex();
         QJsonObject status = lib.status(0, 0);
         const QJsonObject looked{{"read", 5'990}, {"failed", 10}, {"larger_here", 40}};
+        status["indexed"] = 6'000;
         status["text"] = looked;
         status["faces"] = looked;
         lib.worker->status(status);
-        lib.worker->build({QJsonObject{{"event", "start"}, {"stage", stage}, {"total", 40}, {"again", again}},
-                           QJsonObject{{"event", "progress"}, {"stage", stage}, {"done", 10}, {"total", 40}, {"rate", 20.0}}});
+        before << QJsonObject{{"event", "start"}, {"stage", stage}, {"total", 40}, {"again", again}}
+               << QJsonObject{{"event", "progress"}, {"stage", stage}, {"done", 10}, {"total", 40}, {"rate", 20.0}};
+        lib.worker->build(before);
         lib.worker->holdBuild(true);
         lib.start();
         const QLocale here;
         QTRY_COMPARE_WITH_TIMEOUT(lib.backend->isIndexRunning() ? lib.backend->indexJob()->statusText() : QString(),
-                                  QString(stage == "text" ? "Getting search ready, reading text in photos: %1 of %2"
-                                                          : "Getting search ready, looking for faces: %1 of %2")
+                                  QString(stage == "text"    ? "Getting search ready, reading text in photos: %1 of %2"
+                                          : stage == "faces" ? "Getting search ready, looking for faces: %1 of %2"
+                                                             : "Getting search ready: %1 of %2")
                                       .arg(here.toString(done), here.toString(total)), kWorkerMs);
     }
 

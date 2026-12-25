@@ -1277,7 +1277,7 @@ private slots:
                                    "                continue\n"
                                    "            rel = 'files/%s-%s' % (tier, aid)\n"
                                    "            with open(os.path.join(cache, rel), 'w') as f:\n"
-                                   "                f.write('1 0 0 0\\nface 1 0 0 0' if aid.startswith('face') else '0 0 0 1\\nfineprint')\n"
+                                   "                f.write('0 1 0 0\\nface 1 0 0 0' if aid.startswith('face') else '0 0 0 1\\nfineprint')\n"
                                    "            emit(event='asset_ready', cache_key='icloud|' + aid, rel_path=rel, **asset)\n"
                                    "    elif cmd == 'shutdown':\n"
                                    "        break\n"));
@@ -1357,6 +1357,17 @@ private slots:
         QCOMPARE(asked(), (QStringList{"empty thumb", "face0 thumb"}));
         QVERIFY2(output.contains("Downloaded thumbnails of 1 photos, read the text in 0 and found 1 faces in 1"), output.constData());
         QVERIFY2(output.contains("1 could not be downloaded (the first: Download returned no data)"), output.constData());
+        // What they show was looked at again too, in the same runs: the cache may drop a thumbnail before the next one.
+        QByteArray vectors;
+        sqlite3 *indexDb = nullptr;
+        const auto closeIndex = qScopeGuard([&] { sqlite3_close(indexDb); });
+        QCOMPARE(sqlite3_open_v2(home.filePath("chitra/index.db").toUtf8().constData(), &indexDb, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+        QCOMPARE(sqlite3_exec(indexDb, "SELECT asset_id || ' ' || rendition || ' ' || hex(vector) FROM embeddings "
+                                       "WHERE asset_id LIKE 'face%' OR asset_id = 'empty' ORDER BY asset_id",
+                              [](void *out, int, char **row, char **) { *static_cast<QByteArray *>(out) += QByteArray(row[0]) + '\n'; return 0; },
+                              &vectors, nullptr), SQLITE_OK);
+        QCOMPARE(vectors, QByteArray("empty preview 003C000000000000\nface0 thumb 0000003C00000000\n" // half floats
+                                     "face1 thumb 0000003C00000000\nface2 thumb 0000003C00000000\n"));
 
         // Signed out: said once for both.
         chitra::CatalogDb db(home.filePath("chitra/catalog.db"));

@@ -779,12 +779,18 @@ otherwise contact Microsoft. The worker is the only one that writes
   (2.4 GB), so machines without one never download it. If that can't be installed, or CUDA
   doesn't start or fails midway, a `warning` says so and the CPU does the rest. `embed` always uses the CPU, where
   a single text is quicker than starting CUDA.
-- **`index.db`:** `embeddings(source_id, asset_id, image_key, vector)`, one row per photo
+- **`index.db`:** `embeddings(source_id, asset_id, image_key, vector, rendition)`, one row per photo
   (1.7 kB each, about 510 MB at 300k), and `meta(key, value)`: format version, model,
   revision, dimension and dtype. `vector` is 768 little-endian float16 of unit length, so
   a dot product is the cosine similarity. `image_key` is a hash of the thumbnail's cache key;
-  it changes when the photo is edited, and the photo is then embedded again. If any of
-  these differs, the index is rebuilt. The catalog is opened read-only.
+  it changes when the photo is edited, and the photo is then embedded again. If anything in
+  `meta` differs, the index is rebuilt. The catalog is opened read-only.
+- **From which file:** the cached thumbnail, else the preview, whose 192 pixels are fewer than the model takes, so
+  that details are found less well. `rendition` says which: `thumb`, `preview`, or null in an index from before
+  that was recorded (`build` adds the column in place). A vector that isn't from a thumbnail is made again
+  by the first `build` that finds one cached, after the new and edited photos; if the photo was `skipped` for
+  its text, that is decided again by the new vector. `build --photo` does the same for the photos it names, so a
+  thumbnail just fetched counts before the cache drops it. A vector from a thumbnail stays when the thumbnail leaves the cache.
 - **Text in photos:** after embedding, `build` reads text with PP-OCRv6 small (Apache 2.0)
   through `rapidocr`, whose package contains the model files (31 MB, checksums verified), so
   there is no second model download. It knows Latin scripts, Chinese and Japanese; Cyrillic,
@@ -833,8 +839,8 @@ otherwise contact Microsoft. The worker is the only one that writes
     the catalog and starting the GPU), hence more than for text. Thumbnails have up to three quarters of the
     cache limit, less the previews. Over that, `ThumbnailCap` removes those of the oldest photos until a tenth is free: at
     the smallest automatic limit (2 GiB) up to 150 MB, room for several batches. A batch of the oldest photos can
-    lose files to such a pass before it is read; the next run offers them again. Once looked at, a photo
-    doesn't need its thumbnail any more. The sidecar queues these downloads behind the thumbnails on screen.
+    lose files to such a pass before it is read; the next run offers them again. Each batch is also embedded
+    again, from its thumbnails. Once looked at, a photo doesn't need its thumbnail any more. The sidecar queues these downloads behind the thumbnails on screen.
   - *Small faces:* the picture is shrunk or enlarged to YuNet's 640 pixels; one longer than 800 is also
     looked at in overlapping parts at 1200, for faces the first look is too coarse for. Faces under
     16 pixels wide are dropped. In a 480-pixel thumbnail, faces of 20 pixels are nearly all found and
@@ -872,8 +878,8 @@ otherwise contact Microsoft. The worker is the only one that writes
 
 | Command | Prints with `--json` (`build`: `--json-progress`) |
 |---|---|
-| `build [--limit N] [--batch B] [--cpu] [--photo ID]...` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`, and for text and faces `again`: how many of `total` were looked at before and now have a better image), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `failed` counts unreadable images, which stay `pending`. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped`, `waiting`, `needs_larger`, `no_image` and `thumbnail_only` in the whole index, as in `status` but only of photos chosen for their text (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting`, `needs_larger` and `no_image` in the whole index as in `status`, `provider`, `seconds`. `--limit` applies to each stage. `--photo` (repeatable) only reads the text and finds the faces in these photos, where a file large enough or a better one is cached now, and indexes nothing new |
-| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `index_bytes`, `model`, `revision`, `model_downloaded`, `missing_bytes` (still to download: `model`, and `face_model` for faces), `provider`, `provider_reason`, `gpu_runtime_downloaded` (a GPU can be used and its software starts without the network), `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged), `larger_here` (those of `thumbnail_only` with a larger image cached since: the next `build` reads it); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with nothing larger than a preview cached), `no_image` (as for text), `found`, the faces in those `read`, and `crops`, the reference pictures of people with a name that a build has yet to look at |
+| `build [--limit N] [--batch B] [--cpu] [--photo ID]...` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`, `again`: how many of `total` were looked at before and now have a better image), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `sharpened`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `indexed` counts new and edited photos, `sharpened` those embedded again from their thumbnail. `failed` counts unreadable images: new and edited photos stay `pending`, the others keep the vector they have. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped`, `waiting`, `needs_larger`, `no_image` and `thumbnail_only` in the whole index, as in `status` but only of photos chosen for their text (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting`, `needs_larger` and `no_image` in the whole index as in `status`, `provider`, `seconds`. `--limit` applies to each stage. `--photo` (repeatable) only looks at these photos again: it embeds those in the index that have a thumbnail now and a vector not made from one, then reads the text and finds the faces where a file large enough or a better one is cached now. It indexes nothing new, so `indexed`, `pending` and `skipped_no_image` are 0, and without the model, which it doesn't download, it embeds nothing |
+| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `sharper` (those of `indexed` that the next `build` embeds again: their thumbnail is cached now, and the vector isn't known to be from one), `index_bytes`, `model`, `revision`, `model_downloaded`, `missing_bytes` (still to download: `model`, and `face_model` for faces), `provider`, `provider_reason`, `gpu_runtime_downloaded` (a GPU can be used and its software starts without the network), `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged), `larger_here` (those of `thumbnail_only` with a larger image cached since: the next `build` reads it); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with nothing larger than a preview cached), `no_image` (as for text), `found`, the faces in those `read`, and `crops`, the reference pictures of people with a name that a build has yet to look at |
 | `embed --text T` | `{"model", "revision", "vector"}`: the description's vector as `embeddings` stores those of photos, in base64. It needs the model, not the index |
 | `embed --serve` | The same for each line `{"text": T}` it reads from standard input, one line each, in order. [Ends by itself](#the-description-helper-561) |
 | `text [SOURCE:]ID...` | `[{"source", "id", "state", "rendition", "width", "height", "text"}]` in the order asked, `rendition` being `medium`, `original` or `thumb`; null where there is nothing |
@@ -892,7 +898,7 @@ stderr without the flag. Exit codes: 10 `model_missing`, 11 `index_missing`, 12
 `size`, `medium` or `thumb`: `start` (`stage`: `fetch`, `total`), `progress` (`stage`, `done`, `total`,
 `failed`) after each batch and within one after each download (`medium`) or every 10 (`thumb`), and last
 `fetch_done` (`outcome`, `requested`, `fetched`, `failed`, `read`, `faces_read`, `faces_found`, `remaining`, `failures`:
-`[{"id", "reason"}]`). Between those come the `start` and `progress` of the builds that look at each batch. `requested` counts downloads that ended, `read` and `faces_read` the photos read and
+`[{"id", "reason"}]`). Between those come the `start` and `progress` of the builds that look at each batch (`images`, `text`, `faces`). `requested` counts downloads that ended, `read` and `faces_read` the photos read and
 looked at since, and `remaining` is what `larger` would still list. With both flags `medium` comes first, and
 `thumb` follows only if its `outcome` is `done`. `outcome` is `done`, `app_not_running`, `offline` (or signed out) or
 `timed_out` (no download ended for 5 minutes); the exit code is 0 for all of them, as the index
@@ -1023,7 +1029,7 @@ timer: it looks when the first photos are on screen, when a sync ends, when the 
 pictures of people after one, when previews were prepared, when iCloud can be
 reached again, and once when the first thumbnail arrives on a computer without any.
 
-- **Looking is cheap and off the GUI thread.** A hash of the app's version, whether `index.db` exists, the newest
+- **Looking is cheap and off the GUI thread.** A hash of the app's version and commit (another build may look at the same photos in another way), whether `index.db` exists, the newest
   asset, each zone's sync token, the number of cached thumbnails and previews, and who has a name and which reference pictures of
   them are cached is compared with the one kept in
   `settings.ini` (`index/settled`) when nothing was left. While a photo waits for a larger image, the number of those counts too: the

@@ -545,6 +545,15 @@ class CliIndexTest(unittest.TestCase):
         self.assertRegex(text, r"Text: .* 2 without an image")
         self.assertRegex(text, r"Faces: .* 3 without an image")
 
+    def test_photos_to_index_again_are_named_only_when_there_are_some(self):
+        status = {"index": "ok", "indexed": 5, "pending": 0, "no_image": 0, "model": "m", "model_downloaded": True}
+        done = {"event": "done", "indexed": 0, "removed": 0, "seconds": 1, "provider": "cpu"}
+        for count in (0, 1200):
+            text = self.run_cli("index", "status", CHITRA_INDEX_WORKER=self.fake_worker(json.dumps(status | {"sharper": count}), 0)).stdout
+            self.assertEqual("Again:     1,200 (" in text, count > 0, text)
+            text = self.run_cli("index", CHITRA_INDEX_WORKER=self.fake_worker(json.dumps(done | {"sharpened": count}), 0)).stdout
+            self.assertEqual("1,200 were indexed again" in text, count > 0, text)
+
     def test_a_catalog_to_upgrade_is_refused_before_any_work(self):
         self.library.sql("PRAGMA user_version = 18")
         worker = self.fake_worker("{}", 0)
@@ -628,7 +637,7 @@ class CliIndexTest(unittest.TestCase):
         self.build()
         better = [(f"p{i}", index_vector("9 0.5 0 0")) for i in range(50_001)]
         with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db, db:
-            db.executemany("INSERT INTO embeddings VALUES ('icloud', ?, 0, ?)", better)
+            db.executemany("INSERT INTO embeddings (source_id, asset_id, image_key, vector) VALUES ('icloud', ?, 0, ?)", better)
         with contextlib.closing(sqlite3.connect(self.library.catalog)) as db, db:
             db.executemany("INSERT INTO assets (source_id, asset_id, master_id) VALUES ('icloud', ?, '')", [(a,) for a, _ in better])
         for by in (("--text", "1 0 0 0"), ("--like", "best")):
