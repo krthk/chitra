@@ -512,7 +512,7 @@ class SyncDatabase:
             )
 
     def note_synced(self) -> None:
-        """The catalog has everything that was in iCloud a moment ago."""
+        """The catalog has the photos as they were in iCloud a moment ago; the albums may follow."""
         self.upsert_zone_state(LAST_SYNC_KEY, sync_token=None, total_remote_count=0, initial_crawl_done=True)
 
     def synced_within(self, seconds: float) -> bool:

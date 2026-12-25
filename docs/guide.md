@@ -381,20 +381,20 @@ $ chitra sync
 Up to date: 12 added or changed, 0 deleted.
 ```
 
-It ends when the library is up to date, or says why it isn't, with exit code 1. `--timeout <seconds>` waits no longer than that; the sync
+It ends when what changed in your photos is here, or says why it isn't, with exit code 1; what changed in albums may follow later. `--timeout <seconds>` waits no longer than that; the sync
 then goes on in the background. Nothing keeps running afterwards. `chitra status` shows a sync that runs and `chitra stop` ends it.
 
 Every answer says how current it is. In the JSON (also of `export`, and of the agent's tools) that is `catalog`:
 
 | Field | Meaning |
 |---|---|
-| `synced_at` | When everything new in iCloud was last read (UTC), also if that was nothing. `null`: not since Chitra keeps this time |
-| `sync` | `current`: less than 5 minutes ago. `started`: by this command. `running`: started by one before. Or why there is none: `paused` (you paused library updates), `sign_in` (open Chitra and sign in), `offline` (`CHITRA_OFFLINE` is set, or iCloud couldn't be reached), `failed` (one a few minutes ago; it is tried again after 5), `removing` (the library is being removed) |
+| `synced_at` | When what changed in your photos was last read from iCloud (UTC), also if that was nothing. Albums, also the shared ones, may follow a little later. `null`: not since Chitra keeps this time |
+| `sync` | `current`: less than 5 minutes ago. `started`: by this command. `running`: started by one before. Or why there is none: `paused` (you paused library updates), `sign_in` (open Chitra and sign in), `offline` (`CHITRA_OFFLINE` is set, or iCloud couldn't be reached), `failed` (one a few minutes ago couldn't read the photos' changes; it is tried again after 5), `removing` (the library is being removed) |
 | `not_indexed` | About how many photos `--text` and `--like` can't find yet, because Chitra hasn't [looked at them](#getting-search-ready): an estimate, which is put right whenever it looks at photos. Only with these two, and not together with `--ocr` or `--person`: reading text and finding faces come later, and nothing says here how far they are. Missing until Chitra has next added photos to an index from before it kept this number |
 
 Without `--json` there is a line about it on standard error, only when the answer may be old or lack photos.
 
-New photos are found by date, place and album after the sync, but not yet by `--text`, `--ocr` and `--person`: a sync
+New photos are found by date and place after the sync, and by album once the albums are read too, but not yet by `--text`, `--ocr` and `--person`: a sync
 without the window downloads no thumbnails, and Chitra can't look at a photo without one. Open Chitra once: it downloads
 them and looks at the photos, also [after you close it](#after-you-close-the-window) for those whose thumbnails are here by then.
 

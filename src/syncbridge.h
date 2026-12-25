@@ -166,7 +166,7 @@ signals:
     // link: "url", "size" and, when known, "expires" (Unix seconds); or "error". Don't log or keep it.
     void assetLink(int requestId, const QJsonObject &link);
     void syncAccepted();
-    // "reason": empty when the library is up to date; docs/sync-protocol.md, "A guest's sync".
+    // "reason": empty when the photos' changes were read; docs/sync-protocol.md, "A guest's sync".
     void syncEnded(const QJsonObject &answer);
 
 private slots:
