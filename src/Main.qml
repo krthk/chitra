@@ -1753,6 +1753,8 @@ ApplicationWindow {
                                 // Where there is little room, what is typed needs it more than the count.
                                 readonly property bool typing: !win.selecting && (win.searchFocused || win.searchReading)
                                 readonly property bool typingInNarrow: typing && !gridPage.wideToolbar
+                                // With both side panels open in a small window: what is searched for needs the room.
+                                readonly property bool searchInTiny: !win.selecting && (typing || win.inSearch) && gridPage.width < 480
                                 anchors.fill: parent
                                 anchors.leftMargin: 16 + win.sidebarButtonInset
                                 anchors.rightMargin: 16
@@ -1780,10 +1782,10 @@ ApplicationWindow {
                                     font.bold: true
                                 }
 
-                                // A long album title gives way in a narrow window and to typing, and any title to typing in a tiny one.
+                                // A long album title gives way in a narrow window and to typing, and any title to a search in a tiny one.
                                 Label {
                                     objectName: "viewHeading"
-                                    visible: !win.selecting && !(barRow.typing && gridPage.width < 480)
+                                    visible: !win.selecting && !barRow.searchInTiny
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: Math.min(160, Math.ceil(implicitWidth))
                                     Layout.maximumWidth: barRow.typing ? Layout.minimumWidth : Math.ceil(implicitWidth)
@@ -1800,7 +1802,7 @@ ApplicationWindow {
                                     id: photoCountLabel
                                     objectName: "photoCountLabel"
                                     visible: !win.selecting && !barRow.typingInNarrow && !win.inPeople && !win.searchReading
-                                             && (!win.inSearch || (backend.search.problem === "" && !backend.search.outdated))
+                                             && !(win.inSearch && gridPage.width < 360) && (!win.inSearch || (backend.search.problem === "" && !backend.search.outdated))
                                     text: {
                                         const _lang = translator.language
                                         // More photos scored as matches than are shown: say that these are the best.
@@ -1818,6 +1820,9 @@ ApplicationWindow {
                                 Label {
                                     objectName: "viewLibraryLabel"
                                     visible: !win.selecting && !barRow.typingInNarrow && win.viewLibrary !== "both"
+                                    Layout.fillWidth: barRow.searchInTiny
+                                    Layout.maximumWidth: Math.ceil(implicitWidth)
+                                    elide: Text.ElideRight
                                     text: win.libraryName(win.viewLibrary)
                                     font.pixelSize: 13
                                     color: theme.colors.muted || theme.foreground
@@ -1909,7 +1914,7 @@ ApplicationWindow {
                                     readonly property bool compact: width < 90
                                     visible: !win.selecting
                                     Layout.fillWidth: !barRow.typing
-                                    Layout.minimumWidth: 34
+                                    Layout.minimumWidth: win.inSearch ? 120 : 34
                                     Layout.preferredWidth: barRow.typing ? Math.max(200, Math.min(240, barRow.width * 0.45), Math.round(barRow.width * 0.42)) : 240
                                     Layout.maximumWidth: win.searchInUse ? Number.POSITIVE_INFINITY : 240
                                     Layout.preferredHeight: 34
