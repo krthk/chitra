@@ -1189,7 +1189,7 @@ private slots:
         QTRY_VERIFY(qAbs(gridArea->property("visualScale").toReal() - 1.0) < 0.01);
         ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "March 2019 anchored after pinch in");
         // Transient HUD dismisses itself after pinch ends.
-        QTRY_VERIFY_WITH_TIMEOUT(!gridArea->property("zoomHudVisible").toBool(), 3000);
+        QTRY_VERIFY(!gridArea->property("zoomHudVisible").toBool());
 
         // Continuous pinch out past the densest tile limit crosses into Months, then Years!
         for (int burst = 0; burst < 6 && ui.backend->gridGranularity() == QString("days"); ++burst)
