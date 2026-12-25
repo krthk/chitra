@@ -1275,7 +1275,7 @@ QVector<GeoAsset> CatalogDb::loadGeoAssets(Library library) const {
         "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(m.thumb_checksum, ''), "
         "       a.capture_epoch_ms, a.latitude, a.longitude, "
         "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, "
-        "       a.zone_name "
+        "       a.zone_name, a.local_day "
         "FROM assets a "
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
         "WHERE a.is_deleted = 0 AND a.is_hidden = 0 "
@@ -1306,6 +1306,7 @@ QVector<GeoAsset> CatalogDb::loadGeoAssets(Library library) const {
         if (sqlite3_column_int(stmt, 10) != 0) flags |= FlagEdited;
         if (columnText(stmt, 11).startsWith(QLatin1String("SharedSync"))) flags |= FlagShared;
         g.flags = flags;
+        g.localDay = sqlite3_column_int(stmt, 12);
         out.push_back(std::move(g));
     }
     sqlite3_finalize(stmt);
