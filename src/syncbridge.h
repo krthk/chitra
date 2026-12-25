@@ -19,7 +19,7 @@
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 18;
+inline constexpr int kSyncProtocolVersion = 19;
 // Photos one setFavorite() or deleteAssets() takes (the sidecar refuses more).
 inline constexpr int kMaxAssetWrite = 500;
 
@@ -93,6 +93,8 @@ public:
     // running one at its next checkpoint. Downloads (thumbnails, viewer) keep working.
     // Paused, refresh() only asks for the libraries while canAlbums waits for them (#269).
     void setSyncPaused(bool paused);
+    // Whether a running sync and uploads go on once this app has closed (icloud.work_after_close).
+    void setWorkAfterClose(bool on);
     bool syncPaused() const { return m_syncPaused; }
     void requestAsset(const QString &assetId, CacheTier tier, bool highPriority);
     void requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority);
@@ -202,6 +204,7 @@ private:
     QString m_appleId;
     bool m_icloudWrites = false;
     bool m_syncPaused = false;
+    bool m_workAfterClose = false;
     bool m_downloadsOnly = false;
     SyncCapabilities m_capabilities;
     bool m_librariesOpening = false;

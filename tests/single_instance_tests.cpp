@@ -29,8 +29,11 @@
 #include "fixture_assets.h"
 #include "schemamigrations.h"
 #include "singleinstance.h"
+#include "syncserver.h"
 
 #include <pwd.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #include "albumproposal.h"
 
@@ -180,7 +183,7 @@ class SingleInstanceTests : public QObject {
     // The same library with more photos, and tests/fetch_sidecar.py as chitra-sync, which the app and
     // the commands share.
     bool makeFetchLibrary() {
-        for (const char *file : {"journal", "hold", "auth", "images", "room"})
+        for (const char *file : {"journal", "hold", "auth", "images", "room", "work", "outdated", "chitra/sign-in-needed"})
             QFile::remove(m_dataHome.filePath(file));
         QDir(m_dataHome.filePath("cache/chitra/originals")).removeRecursively();
         QDir(m_dataHome.filePath("out")).removeRecursively();
@@ -189,7 +192,7 @@ class SingleInstanceTests : public QObject {
             return false;
         chitra::CatalogDb db(m_dataHome.filePath("chitra/catalog.db"));
         if (!db.open() || sqlite3_exec(db.handle(), "DELETE FROM cache_entries WHERE cache_key != 'icloud|a/b+c=%|d';"
-                                                      "DELETE FROM pending_deletions; UPDATE assets SET is_hidden = 0, is_deleted = 0;",
+                                                      "DELETE FROM pending_deletions; DELETE FROM upload_queue; UPDATE assets SET is_hidden = 0, is_deleted = 0;",
                                          nullptr, nullptr, nullptr))
             return false;
         for (const char *id : {"held1", "held2", "next1", "next2", "huge"}) {
@@ -1707,6 +1710,142 @@ private slots:
         QFile release(m_dataHome.filePath("album-release"));
         QVERIFY(release.open(QIODevice::WriteOnly));
         QTRY_COMPARE_WITH_TIMEOUT(backend.noticeMessage(), QString("Created “Slow” with 1 items."), 15000);
+    }
+
+    // #620: `status` and `stop` see what goes on without a window, and start nothing themselves.
+    void statusAndStopWithTheAppAndWithout() {
+        QVERIFY(makeFetchLibrary());
+        QVERIFY(mark("work"));
+        const auto cli = [this](const QStringList &args) {
+            auto process = fetchingCli(args, fetchSidecarPath());
+            finish(*process);
+            return process;
+        };
+        const auto json = [&] { return output(*cli({"status", "--json"})); };
+        QVERIFY(QDir(m_dataHome.path()).mkpath("config/chitra"));
+
+        QJsonObject none = json();
+        QCOMPARE(none.value("window"), QJsonValue(false));
+        QCOMPARE(none.value("working"), QJsonValue(false));
+        QCOMPARE(none.value("after_close"), QJsonValue(true));
+        QCOMPARE(none.value("waiting_for").toArray(), QJsonArray());
+        const QJsonObject idle{{"phase", ""}, {"done", 0}, {"total", 0}};
+        QCOMPARE(none.value("sync").toObject().value("pass").toObject(), idle);
+        auto process = cli({"stop"});
+        QCOMPARE(process->exitCode(), 0);
+        QCOMPARE(process->readAllStandardOutput(), QByteArray("Nothing is going on.\n"));
+        QCOMPARE(journal(), QStringList()); // neither started a sidecar
+
+        {
+            chitra::CatalogDb db(m_dataHome.filePath("chitra/catalog.db"));
+            QVERIFY(db.open());
+            QCOMPARE(sqlite3_exec(db.handle(),
+                                  "INSERT INTO upload_queue (path, state, created_ms) VALUES ('/a', 'queued', 1), ('/b', 'queued', 1), ('/c', 'failed', 1);"
+                                  "INSERT INTO pending_deletions VALUES ('icloud', 'ok', 1), ('icloud', 'bad', 0);",
+                                  nullptr, nullptr, nullptr), SQLITE_OK);
+        }
+        {
+            chitra::Backend backend(fetchingApp(fetchSidecarPath()));
+            QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QStringLiteral("authenticated"), 15000);
+            QCOMPARE(json().value("window"), QJsonValue(true));
+            process = cli({"stop"});
+            QCOMPARE(process->exitCode(), 1);
+            QVERIFY(process->readAllStandardError().contains("Chitra is open"));
+            QCOMPARE(chitra::syncserver::stop(m_dataHome.filePath("chitra")), chitra::syncserver::Stop::AppOpen);
+            QCOMPARE(backend.authState(), QStringLiteral("authenticated"));
+        }
+        QVERIFY(!sidecarsGone());
+
+        QVERIFY(mark("chitra/sign-in-needed", "session_expired"));
+        QVERIFY(mark("config/chitra/config.toml", "[icloud]\nwork_after_close = false\n"));
+        QSettings(m_dataHome.filePath("chitra/settings.ini"), QSettings::IniFormat).setValue("icloud/sync_paused", true);
+        const QJsonObject some = json();
+        QCOMPARE(some.value("window"), QJsonValue(false));
+        QCOMPARE(some.value("working"), QJsonValue(true));
+        QCOMPARE(some.value("after_close"), QJsonValue(false));
+        QCOMPARE(some.value("held_deletions"), QJsonValue(1));
+        QCOMPARE(some.value("waiting_for").toArray(), (QJsonArray{"sign_in", "deletions"}));
+        QCOMPARE(some.value("uploads").toObject(), (QJsonObject{{"running", true}, {"left", 2}, {"failed", 1}}));
+        QCOMPARE(some.keys(), none.keys());
+        const QJsonObject sync = some.value("sync").toObject();
+        QCOMPARE(sync.keys(), none.value("sync").toObject().keys());
+        QCOMPARE(sync.value("running"), QJsonValue(true));
+        QCOMPARE(sync.value("paused"), QJsonValue(true));
+        QCOMPARE(sync.value("done"), QJsonValue(20));
+        QCOMPARE(sync.value("total"), QJsonValue(80));
+        const QByteArray text = cli({"status"})->readAllStandardOutput();
+        for (const char *line : {"The Chitra window is closed. Work goes on", "Syncing with iCloud (20 of 80)", "Uploading: 2 files left",
+                                 "1 upload failed", "needs you to sign in", "1 deletion from iCloud held", "are paused",
+                                 "Work ends with the window"})
+            QVERIFY2(text.contains(line), text);
+
+        process = cli({"stop"});
+        QVERIFY2(process->exitCode() == 0, process->readAllStandardError());
+        QVERIFY(sidecarsGone()); // by the time it returns
+        QCOMPARE(journal().filter(QRegularExpression("^start$")).size(), 1);
+        QCOMPARE(json().value("working"), QJsonValue(false));
+        QCOMPARE(json().value("uploads").toObject().value("left"), QJsonValue(2));
+        QSettings(m_dataHome.filePath("chitra/settings.ini"), QSettings::IniFormat).remove("icloud/sync_paused");
+        QVERIFY(QFile::remove(m_dataHome.filePath("config/chitra/config.toml")));
+
+        QCOMPARE(cli({"stop", "now"})->exitCode(), 2);
+        QCOMPARE(cli({"status", "--help"})->exitCode(), 0);
+    }
+
+    // A sidecar that works on after Chitra was updated is stopped before its catalog is migrated, and
+    // only then: not when there is nothing to migrate, nor while a window uses it.
+    void aServerLeftRunningIsStoppedBeforeAMigration() {
+        QVERIFY(makeFetchLibrary());
+        QVERIFY(mark("work"));
+        const QString path = m_dataHome.filePath("chitra/catalog.db");
+        QVector<chitra::MigrationStep> steps = chitra::SchemaMigrations::load(chitra::SchemaMigrations::defaultDirectory());
+        steps.removeLast();
+        const auto makeOld = [&] {
+            for (const char *suffix : {"", "-wal", "-shm"})
+                QFile::remove(path + suffix);
+            sqlite3 *raw = nullptr;
+            return sqlite3_open(path.toUtf8().constData(), &raw) == SQLITE_OK
+                && chitra::SchemaMigrations::migrate(raw, path, steps).status == chitra::MigrationOutcome::Status::Migrated
+                && sqlite3_close(raw) == SQLITE_OK;
+        };
+        const auto open = [&] {
+            chitra::CatalogDb db(path);
+            return db.open() ? db.migrationOutcome().status : chitra::MigrationOutcome::Status::Failed;
+        };
+        for (const bool outdated : {false, true}) { // one that can't be asked gets a SIGTERM
+            QVERIFY(!outdated || mark("outdated"));
+            {
+                chitra::Backend backend(fetchingApp(fetchSidecarPath()));
+                QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QStringLiteral("authenticated"), 15000);
+            }
+            QVERIFY(!sidecarsGone());
+            QCOMPARE(open(), chitra::MigrationOutcome::Status::UpToDate);
+            QVERIFY(!sidecarsGone());
+            QVERIFY(makeOld());
+            QCOMPARE(open(), chitra::MigrationOutcome::Status::Migrated);
+            QVERIFY(sidecarsGone());
+        }
+
+        // One that closed its socket and hasn't let go of the library: nothing is migrated under it.
+        QVERIFY(makeOld());
+        const QString data = m_dataHome.filePath("chitra");
+        const int lock = ::open(qPrintable(data + "/chitra-sync.lock"), O_RDWR | O_CLOEXEC);
+        QCOMPARE(::flock(lock, LOCK_EX | LOCK_NB), 0);
+        {
+            chitra::CatalogDb db(path);
+            QString error;
+            QVERIFY(!db.open(&error));
+            QVERIFY2(error.contains("still at work"), qPrintable(error));
+            QCOMPARE(db.migrationOutcome().status, chitra::MigrationOutcome::Status::Failed);
+            QVERIFY(db.migrationOutcome().backupPath.isEmpty());
+        }
+        ::close(lock);
+        QCOMPARE(chitra::syncserver::stop(data), chitra::syncserver::Stop::NotRunning);
+        QCOMPARE(open(), chitra::MigrationOutcome::Status::Migrated); // and this time it is
+        QVERIFY(QFile::remove(data + "/chitra-sync.lock"));
+        QCOMPARE(chitra::syncserver::stop(data), chitra::syncserver::Stop::NotRunning);
+        QVERIFY(!QFile::exists(data + "/chitra-sync.lock"));
+        QVERIFY(makeLibrary()); // for the tests after this one
     }
 
     // The first start after an update migrates the catalog: `propose` leaves that to the app it

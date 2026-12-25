@@ -244,11 +244,17 @@ if(NOT CHITRA_SYNC_PYTHON)
 endif()
 # tests/fetch_sidecar.py uses the real sidecar's hub and download queue.
 target_compile_definitions(chitra_single_instance_tests PRIVATE CHITRA_SYNC_PYTHON="${CHITRA_SYNC_PYTHON}")
+# In two halves that run side by side, so that neither nears the caller's hang guard (docs/qa.md):
+# the files that start with a or s, which hold the tests that run real servers, and the rest.
 add_test(
-  NAME chitra_sync_tests
-  COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/sync/tests" -v
+  NAME chitra_sync_tests_1
+  COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/sync/tests" -p "test_[as]*.py" -v
 )
-set_tests_properties(chitra_sync_tests PROPERTIES
+add_test(
+  NAME chitra_sync_tests_2
+  COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/sync/tests" -p "test_[!as]*.py" -v
+)
+set_tests_properties(chitra_sync_tests_1 chitra_sync_tests_2 PROPERTIES
   ENVIRONMENT "PYTHONPATH=${CMAKE_SOURCE_DIR}/sync/src"
   LABELS "pure-python")
 add_test(

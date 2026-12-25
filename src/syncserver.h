@@ -1,0 +1,27 @@
+// The library's running `chitra-sync` server (docs/sync-protocol.md), asked without being its
+// client: what goes on, and to end. Never starts one. Blocks; not for a running window's GUI thread.
+
+#pragma once
+
+#include <QJsonObject>
+#include <QString>
+
+#include <optional>
+
+namespace chitra::syncserver {
+
+// What the server of the library in dataDir answers; nullopt when none runs. Empty when it gave
+// no answer, as one from before an update might.
+std::optional<QJsonObject> report(const QString &dataDir);
+
+enum class Stop {
+    NotRunning,
+    Stopped, // the process has gone, or at least let go of the library's lock
+    AppOpen, // it serves the Chitra window: nothing was changed
+    Failed,  // it is still there
+};
+// insist: also with SIGTERM, for a server that doesn't know the request (from before an update). Not
+// when a user asks: such a server can't say whether it serves an open window.
+Stop stop(const QString &dataDir, bool insist = false);
+
+} // namespace chitra::syncserver

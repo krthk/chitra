@@ -75,7 +75,7 @@ class FakeUploads:
 
     def _hydrate_uploaded_asset(self, result):
         if self.read_back_fails:
-            raise PhotosApiError("not indexed yet")
+            raise PhotosApiError("not indexed yet") if self.read_back_fails is True else self.read_back_fails
         video = result.filename.lower().endswith((".mov", ".mp4"))
         return _FakeAsset(result.cplAsset, result.filename, dt.datetime(2025, 9, 12, tzinfo=dt.timezone.utc),
                           item_type="movie" if video else "image")
@@ -630,6 +630,77 @@ class UploadQueueTests(unittest.TestCase):
         self.assertEqual(self.states()[-1], ("a.jpg", "done", "album_failed"))
         self.assertIn("A_a", self.catalog_ids())
         self.assertEqual(self.members("TRIP"), [])
+
+    def close_app(self):
+        """It closed, and its uploads go on (#620)."""
+        self.server._app_here, self.server._working_on = False, True
+
+    def test_a_photo_that_cant_join_its_album_after_the_app_closed_is_kept_to_retry(self):
+        self.album("TRIP")
+        path = self.file("a.jpg")
+        self.close_app()
+        self.icloud.modify_failures = [PhotosApiError("rejected")]
+        self.server.db.enqueue_uploads([{"path": path}], album_id="TRIP")
+        self.server._uploader.kick()
+        self.drain()
+        self.assertIn("A_a", self.catalog_ids())
+        (row,) = self.server.db.pending_uploads()
+        self.assertEqual((row["state"], row["error_code"]), ("failed", "album_failed"))
+
+        self.icloud.duplicates.add("a")  # iCloud has it by now
+        self.server.handle_command({"cmd": "hello", "id": 2, "icloud_writes": True})
+        self.assertEqual(self.states()[-1], ("a.jpg", "failed", "album_failed"))
+        self.server.handle_command({"cmd": "upload_retry", "upload_ids": [row["upload_id"]]})
+        self.drain()
+        self.assertEqual(self.states()[-1], ("a.jpg", "duplicate", ""))
+        self.assertEqual(self.members("TRIP"), [("icloud", "A_a")])
+        self.assertEqual(self.server.db.pending_uploads(), [])
+
+    def test_a_session_refused_at_the_album_sends_no_further_file(self):
+        self.album("TRIP")
+        first, second = self.file("a.jpg"), self.file("b.jpg")
+        self.close_app()
+        self.icloud.modify_failures = [PhotosAuthError("401")]
+        self.server.db.enqueue_uploads([{"path": first}, {"path": second}], album_id="TRIP")
+        self.server._uploader.kick()
+        self.drain()
+        self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
+        self.assertEqual([(Path(row["path"]).name, row["state"], row["error_code"])
+                          for row in self.server.db.pending_uploads()],
+                         [("a.jpg", "failed", "album_failed"), ("b.jpg", "queued", "")])
+        self.assertIn("A_a", self.catalog_ids())
+        self.assertNotIn("A_b", self.catalog_ids())
+        self.assertFalse(self.server.works_alone())
+
+    def test_a_session_refused_at_the_read_back_sends_no_further_file(self):
+        first, second = self.file("a.jpg"), self.file("b.jpg")
+        self.close_app()
+        self.icloud.read_back_fails = PhotosAuthError("401")
+        self.server.db.enqueue_uploads([{"path": first}, {"path": second}])
+        self.server._uploader.kick()
+        self.drain()
+        self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
+        self.assertEqual([call[0] for call in self.icloud.calls], [first])  # the first is in iCloud, and done
+        self.assertEqual([(Path(row["path"]).name, row["state"]) for row in self.server.db.pending_uploads()],
+                         [("b.jpg", "queued")])
+        self.assertFalse(self.server.works_alone())
+
+    def test_a_pasted_image_uploaded_after_the_app_closed_is_removed(self):
+        pasted = self.root / "pasted"
+        (pasted / "sub").mkdir(parents=True)
+        mine, below, link = pasted / "a.png", pasted / "sub" / "b.png", pasted / "c.png"
+        other = Path(self.file("d.png"))
+        for path in (mine, below):
+            path.write_bytes(b"png")
+        link.symlink_to(other)
+        self.upload(str(mine))
+        self.assertTrue(mine.exists())  # the app's to remove while it is there
+        self.close_app()
+        self.server.db.enqueue_uploads([{"path": str(p)} for p in (mine, below, link, other)])
+        self.server._uploader.kick()
+        self.drain()
+        self.assertEqual(self.server.db.pending_uploads(), [])
+        self.assertEqual([p.exists() for p in (mine, below, link, other)], [False, True, True, True])
 
     def test_a_file_gone_before_its_turn_fails_without_calling_icloud(self):
         path = self.file("a.jpg")

@@ -128,7 +128,7 @@ GC_COLLECT_EVERY_PAGES = 20
 SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 18
+PROTOCOL_VERSION = 19
 # All that a guest (`serve --downloads-only`) may do. No sign-in and no code: what needs the user
 # waits for the app. No sync and no write to iCloud either.
 DOWNLOADS_ONLY_COMMANDS = frozenset({"hello", "auth_resume", "fetch_assets", "cancel_fetches", "asset_link", "shutdown"})
@@ -450,10 +450,15 @@ class SyncServer:
         previous: SyncServer | None = None,
         outlet: Outlet | None = None,
         app_here: bool = True,
+        on_settled: Callable[[], None] = lambda: None,
     ) -> None:
-        """``outlet`` takes the events, by default ``out_stream``. ``app_here`` is False on a
+        """``on_settled`` is called when a sync or the uploads have ended. ``outlet`` takes the events, by default ``out_stream``. ``app_here`` is False on a
         server that commands may use before the app does (hub.py), until the app says hello."""
         self._app_here = previous._app_here if previous else app_here
+        # Finish the sync and the uploads when the app closes, as it says in `hello`...
+        self._work_after_close = previous._work_after_close if previous else False
+        self._working_on = False  # ...and they are to go on now, without it
+        self._on_settled = on_settled
         self.db = SyncDatabase(db_path)
         self.cache_dir = cache_dir
         self.cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -567,8 +572,7 @@ class SyncServer:
         # Throttled sync_progress tracking.
         self._progress_lock = threading.Lock()
         self._last_progress_emit_mono: float = 0.0
-        self._last_progress_phase: str = ""
-        self._last_progress_zone: str = ""
+        self._progress: tuple[str, int, int, str] = ("", 0, 0, "")  # zone, synced, total, phase, told or not
         # What runs after the sync's idle, as background_progress told it last: phase, done, total.
         self._background: tuple[str, int, int] = ("", 0, 0)
         self._background_emit_mono: float = 0.0
@@ -657,21 +661,27 @@ class SyncServer:
     ) -> None:
         now = time.monotonic()
         with self._progress_lock:
-            phase_changed = phase != self._last_progress_phase or zone != self._last_progress_zone
+            phase_changed = phase != self._progress[3] or zone != self._progress[0]
+            self._progress = (zone, synced, total, phase)
             if not force and not phase_changed and (now - self._last_progress_emit_mono) < SYNC_PROGRESS_MIN_INTERVAL_SEC:
                 return
             self._last_progress_emit_mono = now
-            self._last_progress_phase = phase
-            self._last_progress_zone = zone
-        self._emit({
-            "event": "sync_progress",
-            "zone": zone,
-            "synced": synced,
-            "total": total,
-            "phase": phase,
-        })
+            self._tell_progress_locked()
         if phase != "idle":  # after it, so that the UI doesn't show nothing running in between
             self._end_background()
+
+    def _tell_progress_locked(self) -> None:
+        """Under _progress_lock, or a returning app could hear of a phase after its end."""
+        zone, synced, total, phase = self._progress
+        self._emit({"event": "sync_progress", "zone": zone, "synced": synced, "total": total, "phase": phase})
+
+    def _tell_what_goes_on(self) -> None:
+        """To an app that comes back to a sync under way."""
+        with self._progress_lock:
+            if self._progress[3] not in ("", "idle"):
+                self._tell_progress_locked()
+            if self._background[0]:
+                self._tell_background_locked()
 
     def _begin_background(self, phase: str, zones: Iterable[tuple[str, int]] = ()) -> None:
         """Tell the UI that a pass after the sync starts. ``zones``: what it goes through, each
@@ -684,8 +694,9 @@ class SyncServer:
         self._emit_background((phase, sum(done for done, _ in counts), sum(total for _, total in counts)))
 
     def _step_background(self, count: int) -> None:
-        phase, done, total = self._background
-        self._background = (phase, min(done + count, total), total)
+        with self._progress_lock:
+            phase, done, total = self._background
+            self._background = (phase, min(done + count, total), total)
         if count and time.monotonic() - self._background_emit_mono >= SYNC_PROGRESS_MIN_INTERVAL_SEC:
             self._emit_background(self._background)
 
@@ -694,9 +705,13 @@ class SyncServer:
             self._emit_background(("", 0, 0))
 
     def _emit_background(self, background: tuple[str, int, int]) -> None:
-        self._background = background
-        self._background_emit_mono = time.monotonic()
-        phase, done, total = background
+        with self._progress_lock:
+            self._background = background
+            self._background_emit_mono = time.monotonic()
+            self._tell_background_locked()
+
+    def _tell_background_locked(self) -> None:
+        phase, done, total = self._background
         self._emit({"event": "background_progress", "phase": phase, "done": done, "total": total})
 
     def _emit_auth_state(self, payload: dict[str, Any]) -> None:
@@ -714,8 +729,24 @@ class SyncServer:
             if getattr(self._this_thread, "sign_in", None) is self._sign_in:
                 self._sign_in = None
             self._auth_state = payload
+            self._note_sign_in(payload["state"])
             self._emit(payload)
         self._emit_capabilities()
+
+    def _note_sign_in(self, state: str) -> None:
+        """Leave word for `chitra status` when the user has to sign in: the next one may find no server."""
+        if self._retired or state in ("offline", "clearing_library"):
+            return
+        note = self.db.db_path.with_name("sign-in-needed")
+        try:
+            if state == "authenticated":
+                note.unlink(missing_ok=True)
+            else:
+                note.write_text(state)
+        except OSError as exc:
+            self._log(f"Could not note the sign-in's state: {exc.strerror}")
+        if self._working_on and state != "authenticated":
+            self._log(f"The iCloud session has ended ({state}): the rest waits until Chitra is open")
 
     def capabilities(self) -> dict[str, bool]:
         """What the UI may offer right now: the `icloud.writes` switch, combined with a
@@ -828,20 +859,53 @@ class SyncServer:
             self.db.close()
 
     def client_left(self, client: Hashable) -> None:
-        """``client`` is gone while others stay: end what only it wanted. The app takes its
-        sync, video and uploads with it, as when the sidecar ended with it."""
+        """``client`` is gone: end what only it wanted. After the app that is its video, and also
+        the sync and the uploads unless they are to go on (`hello`, or paused, or no session)."""
         if client is None:
             with self._session_lock:
+                self._working_on = (self._work_after_close and not self._sync_paused and not self._clearing
+                                    and self._auth_ready.is_set())
                 self._app_here = False  # before drop_client wakes the worker that was kept for the viewer
         self._downloader.drop_client(client)
         with self._link_lock:
             self._link_requests = collections.deque(r for r in self._link_requests if r[0] is not client)
         if client is None:
-            # The writes it asked for finish, so the writes switch stays as it left it; a guest
-            # can send none. The next upload and any sync wait for the app's next hello.
-            self._sync_paused = True
-            self._stop_sync()
             self._close_video()
+            # The writes it asked for finish, so the writes switch stays as it left it; a guest
+            # can send none.
+            if self.works_alone():
+                self._log("Chitra has closed; its sync and uploads go on")
+            elif not self._working_on:
+                self._rest()
+
+    def _rest(self) -> None:
+        """Stop the sync and the uploads: the next of either waits for the app's next hello."""
+        self._working_on = False
+        self._sync_paused = True
+        self._stop_sync()
+
+    def works_alone(self) -> bool:
+        """Whether anything is left to do that needs no client: the one place that says so.
+
+        A sync with its passes, and uploads that can be sent. Not what waits for the user (a
+        sign-in, held deletions, an upload in its Undo window), nor what only the window needs.
+        """
+        # The uploads first: they may leave a sync to do, which runs before they end.
+        return self._working_on and (self._uploader.busy() or self._sync_running)
+
+    def _work_ended(self) -> None:
+        """A sync or the uploads have ended. No timer looks for that."""
+        if self._working_on and not self.works_alone():
+            self._log("Nothing is left to do until Chitra is open")
+        self._on_settled()
+
+    def report(self) -> dict[str, Any]:
+        """What goes on, for `chitra status`. Reads no file, and waits for nothing that takes long."""
+        _zone, done, total, phase = self._progress
+        return {"sync": {"running": self._sync_running, "phase": "" if phase == "idle" else phase,
+                         "done": done, "total": total},
+                "background": dict(zip(("phase", "done", "total"), self._background)),
+                "uploading": self._uploader.busy(), "auth": (self._auth_state or {}).get("state", "")}
 
     def handle_command(self, msg: dict[str, Any], client: Hashable = None) -> SyncServer | None:
         """Run one command of ``client``: None is the app, anything else a guest.
@@ -864,12 +928,17 @@ class SyncServer:
         if cmd == "hello":
             with self._session_lock:  # a session opens either before this or for the app
                 self._app_here = True
+                self._working_on = False
+            self._work_after_close = msg.get("work_after_close") is True
             self._sync_paused = msg.get("sync_paused") is True
+            if self._sync_paused:
+                self._stop_sync()  # one that went on without the app
             # A v1 UI sends no icloud_writes, so writes stay off for it.
             self._icloud_writes = msg.get("icloud_writes") is True
             self._emit({"event": "hello", "id": req_id, "protocol": PROTOCOL_VERSION, "ok": True,
                         "video_streaming": True, "asset_links": True})
             self._emit_capabilities()
+            self._tell_what_goes_on()
             if not self._swept:
                 self._swept = True
                 threading.Thread(target=self._sweep_partials, daemon=True, name="chitra-sweep").start()
@@ -879,6 +948,9 @@ class SyncServer:
                 self._start_removing_library(self._delete_session())
             elif self.db.held_deletions()[0]:
                 self._announce_held_deletions(notify=True)
+            return
+        if cmd == "work_after_close":  # the setting was changed
+            self._work_after_close = msg.get("on") is True
             return
         if cmd == "shutdown":  # from run_forever's one client; hub.py keeps its clients' own
             self._stop_event.set()
@@ -1322,6 +1394,7 @@ class SyncServer:
             save_apple_id_fn=self._save_apple_id,
             clear_apple_id_fn=self._clear_apple_id,
             previous=self,
+            on_settled=self._on_settled,
         )
         # The retired sync can't report its own end any more.
         successor._emit_sync_progress("", 0, 0, "idle", force=True)
@@ -1443,6 +1516,9 @@ class SyncServer:
                     self._emit_adp_blocked()
                 else:
                     self._emit_session_expired()
+                if self._working_on:  # whatever was refused: nothing asks again until the user signs in
+                    self._rest()
+                    self._on_settled()
             elif still_open and self._auth_ready.is_set():
                 self._auth_ready.clear()
                 self._emit_capabilities()
@@ -1488,6 +1564,8 @@ class SyncServer:
         # file it writes to, and the next one reads the catalog afresh.
         for suffix in ("", "-wal", "-shm"):
             self.db.db_path.with_name(f"index.db{suffix}").unlink(missing_ok=True)
+        for name in ("chitra-sync.log", "chitra-sync.log.1"):  # they name photos
+            self.db.db_path.with_name(name).unlink(missing_ok=True)
         self.db.drop_unused_cache_entries()  # again: the UI may have been saving a preview
         keep = self.db.cached_rel_paths()
         # A tier's files are spread evenly over its folders, so folders done is the progress.
@@ -1856,6 +1934,12 @@ class SyncServer:
         return self._api is not None and (self._api is not api or self._api_guard is not guard)
 
     def _sync_loop(self, mode: str) -> None:
+        try:
+            self._sync_until_done(mode)
+        finally:
+            self._work_ended()
+
+    def _sync_until_done(self, mode: str) -> None:
         try:
             while True:
                 self._run_sync(mode)

@@ -85,7 +85,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 | Cold start → first painted grid (cached library) | **≤ 400 ms** | Process exec to first frame with thumbnails from disk |
 | Scroll / fling | **No dropped frames** at display refresh (60/120 Hz) | p99 frame time < 1 frame interval during scripted fling |
 | Viewer next/prev (cached display image) | **≤ 50 ms** | Neighbors are prefetched |
-| Idle CPU (window unfocused or hidden) | **0%** (no timers, no polling) | Only event-driven wakeups |
+| Idle CPU (window unfocused or hidden) | **0%** (no timers, no polling) | Only event-driven wakeups. With the window closed and nothing left to do there is no process |
 | RSS, browsing 300k library | **≤ 168 MB** (post-F0.8 baseline 152 MB + 10%) | Steady-state VmRSS after fling, viewer and resize, offscreen software renderer. CI gates RSS against each PR's base ([benchmarking.md](benchmarking.md)). Was 553 MB before F0.8 |
 | RSS of optional modules when unused | **0 bytes** | Video player and future intelligence code load lazily and unload when done |
 | Search keystroke → results updated | **≤ 50 ms** (300k) | Indexed SQL or in-RAM filtering only |
@@ -97,7 +97,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 - **Lazy everything optional.** Qt Multimedia and any future ML code load via `Loader` or plugins only when first used, and never at startup.
 - **Network and auth live only in the sidecar.** `chitra-sync` only runs while it has work and exits when idle.
 - **SQLite is the index; RAM holds only `GridAsset`.** New metadata goes into new tables or columns read on demand, never into the in-RAM struct unless it's needed for grid layout or filtering.
-- **No background polling.** Sync runs on window focus, `R`, and explicit actions. "Eventually reflected" means "on the next focus or refresh".
+- **No background polling.** Sync starts on window focus, `R`, and explicit actions; one that is running when the window closes may finish (Q58). "Eventually reflected" means "on the next focus or refresh".
 - **Every new dependency needs a written justification** in its PR, covering what it costs in size, startup and idle time and why no in-tree option works.
 
 ---
@@ -154,7 +154,7 @@ These are **out of scope**. Agents should push back if asked to build them witho
 - Being the system's default image viewer.
 - A photo editor of any kind, including a RAW development pipeline. Use Open with….
 - Social features, comments, likes, or a web UI or server mode.
-- A resident background daemon or periodic polling; sync happens on focus, on explicit action, or through a user-scheduled CLI.
+- A resident background daemon or periodic polling; sync starts on focus, on explicit action, or through a user-scheduled CLI. A process may outlive the window only while it has work left (Q58).
 - Generated movies, music slideshows, or generative AI edits.
 - Electron, WebView or a browser engine anywhere in the process.
 - Syncing anything between Chitra machines other than through iCloud.
@@ -597,5 +597,13 @@ public domain), and GeoNames' other names of cities (former names, other spellin
 abbreviations) with a CC BY 4.0 credit. `--place` then finds Yosemite, Bombay and NYC, and
 refuses a name it doesn't know instead of matching letters inside another. The data is read
 on the first such lookup, never at startup.
+
+**Q58. Does work go on after the window closes (#620)?** ✅ **Decided (2026-12-24):** Yes, until it
+is done. A running sync with what follows it, and uploads already started, finish without the
+window; then no Chitra process is left. Nothing is resident and nothing periodic: no sync starts
+without the window, and nothing retries a sign-in there. What needs the user (signing in, a
+code, held deletions, an upload in its Undo window) waits for the app. On by default, with a setting to turn it
+off (`icloud.work_after_close`), and no desktop notification: `chitra status` shows it and
+`chitra stop` ends it. Getting search ready without the window is #641.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

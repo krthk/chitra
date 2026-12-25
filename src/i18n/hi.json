@@ -563,6 +563,8 @@
   "Opens a sample library without signing in. Nothing in it is kept.": "साइन इन किए बिना एक नमूना लाइब्रेरी खोलता है। इसमें कुछ भी सहेजा नहीं जाता।",
   "%1 in %2": "%2 में %1",
   "Allow changes to iCloud": "iCloud में बदलाव की अनुमति दें",
+  "Keep working after closing": "बंद करने के बाद भी काम जारी रखें",
+  "Finish a running sync and uploads after the window closes.": "विंडो बंद होने के बाद भी चल रहा सिंक और अपलोड पूरे करें।",
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "ऑटो इसे डिस्क के दसवें हिस्से तक रखता है, और डिस्क लगभग भरने पर उससे कम।",
   "Cache limit": "कैश सीमा",
   "Photos kept here so they open fast. iCloud keeps every original.": "फ़ोटो यहाँ रखे जाते हैं ताकि वे जल्दी खुलें। iCloud हर मूल फ़ाइल रखता है।",

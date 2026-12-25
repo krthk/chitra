@@ -147,7 +147,7 @@ private slots:
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 18);
+            QCOMPARE(sent.first().value("protocol").toInt(), 19);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -169,7 +169,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 18);
+            QCOMPARE(sent.first().value("protocol").toInt(), 19);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -552,7 +552,7 @@ private slots:
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(backend.totalCount(), 30);
-            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 18);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 19);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
             QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library
@@ -741,6 +741,85 @@ private slots:
             QCOMPARE(commands("sync_start").first().value("mode").toString(), QString("incremental"));
             QTRY_COMPARE(QSettings(settingsPath, QSettings::IniFormat).value("icloud/sync_paused").toBool(), false);
         }
+    }
+
+    // #620: the sidecar learns whether to go on after the window closes, and an app that comes back
+    // to a running sync shows it at once.
+    void workAfterCloseIsToldAndARunningSyncShown() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        const QString fakeSync = dir.filePath("fake-sync");
+        const QString logPath = fakeSync + ".commands", configPath = dir.filePath("config.toml");
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "auth = {'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''}\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
+            "        f.write(json.dumps(msg) + '\\n')\n"
+            "    answers = {'hello': [{'event': 'hello', 'id': msg.get('id'), 'ok': True},\n"
+            "                         {'event': 'sync_progress', 'zone': 'PrimarySync', 'synced': 20, 'total': 80, 'phase': 'crawl'},\n"
+            "                         {'event': 'background_progress', 'phase': 'details', 'done': 3, 'total': 9}],\n"
+            "               'auth_resume': [auth]}\n"
+            "    for answer in answers.get(msg['cmd'], []):\n"
+            "        print(json.dumps(answer), flush=True)\n"
+            "    if msg['cmd'] == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto told = [&logPath](const QString &name, const QString &field) {
+            QJsonArray values;
+            for (const QByteArray &line : readFile(logPath).split('\n')) {
+                const QJsonObject obj = QJsonDocument::fromJson(line).object();
+                if (obj.value("cmd").toString() == name)
+                    values << obj.value(field);
+            }
+            return values;
+        };
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = fakeSync;
+        opts.configPath = configPath;
+        FakeFilePicker picker;
+        {
+            chitra::Backend backend(opts, &picker);
+            QTRY_COMPARE(told("sync_start", "mode"), QJsonArray{"incremental"});
+            QCOMPARE(told("hello", "work_after_close"), QJsonArray{true}); // the default
+            QCOMPARE(backend.syncPhase(), QString("crawl"));
+            QCOMPARE(backend.syncSynced(), 20);
+            QCOMPARE(backend.syncTotal(), 80);
+            QCOMPARE(backend.backgroundPhase(), QString("details"));
+
+            backend.setSetting("icloud.work_after_close", false);
+        } // closed before the setting can have been saved and read again
+        QCOMPARE(told("work_after_close", "on"), QJsonArray{false});
+        QCOMPARE(told("shutdown", "id").size(), 1);
+        QVERIFY(readFile(configPath).contains("work_after_close = false"));
+        QVERIFY(QFile::remove(logPath));
+        {
+            chitra::Backend backend(opts, &picker);
+            QTRY_COMPARE(told("hello", "work_after_close"), QJsonArray{false});
+        }
+        QVERIFY(QFile::remove(logPath));
+        {
+            qputenv("CHITRA_WORK_AFTER_CLOSE", "1");
+            const auto unset = qScopeGuard([] { qunsetenv("CHITRA_WORK_AFTER_CLOSE"); });
+            chitra::Backend backend(opts, &picker);
+            QTRY_COMPARE(told("hello", "work_after_close"), QJsonArray{true});
+        }
+        // With CHITRA_OFFLINE there is no sidecar at all, so nothing can outlive the window.
+        QVERIFY(QFile::remove(logPath));
+        {
+            const QByteArray saved = qgetenv("CHITRA_OFFLINE");
+            qputenv("CHITRA_OFFLINE", "1");
+            opts.autoStartICloud = chitra::Backend::defaultOptions().autoStartICloud;
+            saved.isNull() ? qunsetenv("CHITRA_OFFLINE") : qputenv("CHITRA_OFFLINE", saved);
+            chitra::Backend backend(opts, &picker);
+            backend.onWindowActivated();
+            QCOMPARE(backend.authState(), QString("offline")); // "resuming" once it starts one
+        }
+        QVERIFY(!QFile::exists(logPath));
     }
 
     // #269: while paused, focus and R open the libraries a failed discovery left closed, so

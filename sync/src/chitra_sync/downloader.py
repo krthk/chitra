@@ -188,7 +188,11 @@ class Downloader:
 
         Viewer/export and on-screen requests are served first-come first-served;
         eager and background thumbnails newest capture first.
+
+        Those of no client are for the window: without one, a sync asks for none.
         """
+        if client is None and not self._app_here():
+            return
         ids = list(dict.fromkeys(a for a in asset_ids if a))
         if not ids:
             return
@@ -196,6 +200,8 @@ class Downloader:
             infos = self._db.lookup_assets_zone_batch(ids)
             order_ms = {aid: int((infos.get(aid) or {}).get("capture_epoch_ms") or 0) for aid in ids}
         with self._cond:
+            if client is None and not self._app_here():
+                return  # it left meanwhile, and drop_client() has been here
             if tier == "display" and not make_way:
                 self._display_wanted.update(ids)
             target_heap = self._heap_for_tier(tier)

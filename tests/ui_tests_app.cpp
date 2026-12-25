@@ -869,7 +869,7 @@ private slots:
 
         // Every setting in the schema is on the one page, under its heading, in this order.
         const QList<std::pair<QString, QStringList>> page = {
-            {"library", {"cache.limit_gb", "cache.prepare_previews", "icloud.writes"}},
+            {"library", {"cache.limit_gb", "cache.prepare_previews", "icloud.writes", "icloud.work_after_close"}},
             {"viewing", {"grid.default_view", "viewer.videos_start_muted", "slideshow.interval_s", "drag.format"}},
             {"search", {"search.index"}},
         };
@@ -1167,8 +1167,8 @@ private slots:
         QCOMPARE(marked(), 0);
 
         // Tab from one section's last setting into the next marks it and brings it into view.
-        auto *writes = control("settingToggle_icloud.writes");
-        writes->forceActiveFocus(Qt::TabFocusReason);
+        auto *last = control("settingToggle_icloud.work_after_close");
+        last->forceActiveFocus(Qt::TabFocusReason);
         QCOMPARE(marked(), 0);
         pressKey(ui.window, Qt::Key_Tab);
         auto *years = control("settingChoice_grid.default_view_years");

@@ -563,6 +563,8 @@
   "Opens a sample library without signing in. Nothing in it is kept.": "Opent een voorbeeldbibliotheek zonder in te loggen. Er wordt niets bewaard.",
   "%1 in %2": "%1 in %2",
   "Allow changes to iCloud": "Wijzigingen in iCloud toestaan",
+  "Keep working after closing": "Doorwerken na het sluiten",
+  "Finish a running sync and uploads after the window closes.": "Een lopende synchronisatie en uploads afmaken nadat het venster is gesloten.",
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "Auto houdt het op een tiende van de schijf, minder wanneer de schijf bijna vol is.",
   "Cache limit": "Cachelimiet",
   "Photos kept here so they open fast. iCloud keeps every original.": "Foto's worden hier bewaard zodat ze snel openen. iCloud bewaart elk origineel.",

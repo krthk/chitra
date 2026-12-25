@@ -264,7 +264,8 @@ bool isCatalogCommand(const QString &command) {
         || command == QLatin1String("albums") || command == QLatin1String("stats")
         || command == QLatin1String("people") || command == QLatin1String("index")
         || command == QLatin1String("export") || command == QLatin1String("show")
-        || command == QLatin1String("propose");
+        || command == QLatin1String("propose") || command == QLatin1String("status")
+        || command == QLatin1String("stop");
 }
 
 int runCatalogCommand(const QStringList &args) {
@@ -277,6 +278,8 @@ int runCatalogCommand(const QStringList &args) {
         return runIndex(args);
     if (command == QLatin1String("propose"))
         return runPropose(args);
+    if (command == QLatin1String("status") || command == QLatin1String("stop"))
+        return runStatus(args);
     const bool isSearch = command == QLatin1String("search");
     const bool isStats = command == QLatin1String("stats");
     const bool isInfo = command == QLatin1String("info");

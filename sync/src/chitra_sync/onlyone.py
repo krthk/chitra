@@ -13,11 +13,24 @@ import select
 import socket
 import struct
 import threading
+import zlib
 from pathlib import Path
+
+import chitra_sync
 
 LOCK_NAME = "chitra-sync.lock"
 START_LOCK_NAME = "chitra-sync.start.lock"  # held while looking for a server and starting one
 SOCKET_NAME = "chitra-sync.sock"
+
+
+def build_id() -> str:
+    """Another one whenever this package's code is: every development build has the same version.
+
+    From the names, sizes and times of its files. Read once by each process, as it starts.
+    """
+    with os.scandir(Path(__file__).parent) as entries:
+        files = sorted((e.name, e.stat().st_size, e.stat().st_mtime_ns) for e in entries if e.name.endswith(".py"))
+    return f"{chitra_sync.__version__}+{zlib.crc32(repr(files).encode()):08x}"
 
 
 def default_session_dir() -> Path:

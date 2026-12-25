@@ -89,6 +89,7 @@ void ICloudSource::start(bool autoResume) {
         {QStringLiteral("protocol"), kSyncProtocolVersion},
         {QStringLiteral("icloud_writes"), m_icloudWrites},
         {QStringLiteral("sync_paused"), m_syncPaused},
+        {QStringLiteral("work_after_close"), m_workAfterClose},
     });
     if (autoResume) {
         m_authState = QStringLiteral("resuming");
@@ -309,6 +310,14 @@ void ICloudSource::setSyncPaused(bool paused) {
         sendCommand(QStringLiteral("sync_stop"));
     else if (m_authState == QLatin1String("authenticated"))
         refresh();
+}
+
+void ICloudSource::setWorkAfterClose(bool on) {
+    if (m_workAfterClose == on)
+        return;
+    m_workAfterClose = on;
+    if (isRunning())
+        sendCommand(QStringLiteral("work_after_close"), {{QStringLiteral("on"), on}});
 }
 
 void ICloudSource::refresh() {

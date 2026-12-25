@@ -1,0 +1,419 @@
+"""What goes on once the app has closed (#620): real `serve` processes and the server they start,
+as in test_shared_server.py."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, Callable
+from unittest.mock import patch
+
+from test_shared_server import GUARD_SEC, Client, SharedServerCase
+
+from chitra_sync import hub, onlyone
+from chitra_sync.server import LOOKUP_BATCH_ASSETS
+
+LOOKUPS = 120 // LOOKUP_BATCH_ASSETS + 1  # to go through the fake library's photos once
+
+
+class AfterCloseTests(SharedServerCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.hold_sync, self.hold_upload = self.root / "hold_sync", self.root / "hold_upload"
+        self.zone(new=3)
+
+    def zone(self, **changes: int) -> None:
+        (self.root / "zone").write_text(json.dumps(changes))
+
+    def open(self, **fields: Any) -> Client:
+        return self.app().sign_in(**{"work_after_close": True, **fields})
+
+    def syncing(self, held: str = "changes", mode: str = "incremental", **fields: Any) -> Client:
+        """The app, with a sync whose next request of the kind ``held`` doesn't end."""
+        self.hold_sync.write_text(held)
+        app = self.open(**fields)
+        app.send("sync_start", mode=mode)
+        self.wait_until(lambda: any(r.startswith(held) for r in self.journal("request")), "the sync's request")
+        return app
+
+    def upload(self, app: Client, *names: str, **fields: Any) -> None:
+        files = [self.root / f"{name}.jpg" for name in names]
+        for file in files:
+            file.write_bytes(b"jpeg")
+        app.send("upload", id=5, files=[{"path": str(file)} for file in files], **fields)
+        app.wait("upload_queued", id=5, ok=True)
+
+    def ask(self, role: str) -> dict[str, Any]:
+        """As `chitra status` and `chitra stop` do."""
+        dir_fd = os.open(self.db.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(GUARD_SEC)
+                sock.connect(onlyone.socket_path(dir_fd))
+                sock.sendall(json.dumps({"role": role}).encode() + b"\n")
+                with sock.makefile("rb") as answer:
+                    return json.loads(answer.readline())
+        finally:
+            os.close(dir_fd)
+
+    def log(self) -> str:
+        path = self.db.with_name(hub.LOG_NAME)
+        return path.read_text() if path.exists() else ""
+
+    def count(self) -> int:
+        return self.rows("SELECT COUNT(*) FROM assets WHERE is_deleted = 0 AND asset_id LIKE 'alice%'")[0][0]
+
+    # --- Going on ----------------------------------------------------------------------------
+
+    def test_a_sync_finishes_and_the_server_is_gone(self) -> None:
+        app = self.syncing()
+        server, = self.servers()
+        self.assertEqual(app.end(), 0)
+        self.assert_running(server)
+        self.hold_sync.unlink()
+        self.assert_gone(server)
+        self.assertEqual(self.count(), 123)
+        self.assertEqual(self.journal("sync"), ["incremental"])
+        self.assertFalse((self.db.parent / onlyone.SOCKET_NAME).exists())
+        self.assert_lock_free()
+        self.assertIn("Chitra has closed; its sync and uploads go on", self.log())
+        self.assertIn("Nothing is left to do until Chitra is open", self.log())
+
+    def test_the_passes_after_a_sync_finish_too(self) -> None:
+        self.zone()
+        self.change("UPDATE sync_zones SET details_backfilled = 0, details_backfill_rowid = 0, "
+                    "media_kinds_backfilled = 0, media_kinds_backfill_rowid = 0")
+        app = self.syncing("lookup")
+        app.wait("background_progress", phase="media_types")
+        server, = self.servers()
+        app.end()
+        report = self.ask("status")
+        self.assertEqual((report["app"], report["background"]["phase"]), (False, "media_types"))
+        self.hold_sync.unlink()
+        self.assert_gone(server)
+        self.assertEqual(self.rows("SELECT media_kinds_backfilled, details_backfilled FROM sync_zones "
+                                   "WHERE zone_name = 'PrimarySync'"), [(1, 1)])
+
+    def test_uploads_finish_with_the_sync_they_ask_for(self) -> None:
+        self.hold_upload.touch()
+        app = self.open()
+        self.upload(app, "one", "two")
+        self.wait_journal("upload", "one")
+        server, = self.servers()
+        app.end()
+        self.assertTrue(self.ask("status")["uploading"])
+        self.hold_upload.unlink()
+        self.assert_gone(server)
+        self.assertEqual(self.journal("upload"), ["one", "two"])
+        self.assertEqual(self.rows("SELECT * FROM upload_queue"), [])
+        # The fake can't read an upload back, which takes a sync. That one is waited for as well.
+        self.assertIn("incremental", self.journal("sync"))
+        self.assertEqual(self.count(), 123)
+
+    def test_the_undo_window_of_an_upload_waits_for_the_app(self) -> None:
+        self.hold_upload.touch()
+        app = self.open()
+        self.upload(app, "one")
+        self.wait_journal("upload", "one")
+        self.upload(app, "undo", hold=True)
+        self.wait_until(lambda: len(self.rows("SELECT 1 FROM upload_queue")) == 2, "both to be queued")
+        server, = self.servers()
+        app.end()
+        self.hold_upload.unlink()
+        self.assert_gone(server)
+        self.assertEqual(self.journal("upload"), ["one"])
+        self.assertEqual(self.rows("SELECT state FROM upload_queue"), [("held",)])
+
+    def test_what_only_the_window_wanted_ends_with_it(self) -> None:
+        self.hold.touch()
+        cached = self.rows("SELECT * FROM cache_entries")
+        app = self.syncing()
+        app.fetch(self.a, self.b, self.c)
+        self.wait_journal("download", self.a, self.b)
+        server, = self.servers()
+        app.end()
+        self.hold_sync.unlink()  # which finds new photos, whose thumbnails nobody waits for
+        self.assert_gone(server)
+        self.assertEqual(sorted(self.journal("download")), [self.a, self.b])
+        self.assertEqual(self.rows("SELECT * FROM cache_entries"), cached)
+
+    def test_a_guest_stays_served_and_the_work_goes_on(self) -> None:
+        guest = self.guest().sign_in()
+        app = self.syncing()
+        server, = self.servers()
+        app.end()
+        guest.fetch(self.a)
+        guest.wait("asset_ready", asset_id=self.a)
+        self.hold_sync.unlink()
+        self.wait_until(lambda: self.count() == 123, "the sync")
+        guest.settle()
+        self.assert_running(server)
+        guest.end()
+        self.assert_gone(server)
+
+    # --- Not going on --------------------------------------------------------------------------
+
+    def test_nothing_goes_on_when_it_should_not(self) -> None:
+        def nothing(app: Client) -> None:
+            pass
+
+        def pause(app: Client) -> None:
+            app.send("sync_stop")
+
+        def switch_off(app: Client) -> None:
+            app.send("work_after_close", on=False)
+
+        def sign_out(app: Client) -> None:
+            app.send("sign_out")
+            app.wait("auth_state", state="needs_login")
+
+        ways: dict[str, tuple[dict[str, Any], Callable[[Client], None]]] = {
+            "switched off": ({"work_after_close": False}, nothing), "not said": ({"work_after_close": None}, nothing),
+            "switched off later": ({}, switch_off), "paused": ({}, pause),
+            "signed out": ({}, sign_out)}
+        for name, (fields, then) in ways.items():
+            with self.subTest(name):
+                (self.root / "journal").unlink(missing_ok=True)
+                app = self.syncing(**fields)
+                then(app)
+                server, = self.servers()
+                app.end()
+                self.assert_gone(server)  # although the sync's request is still held
+                self.assertEqual(self.count(), 120)
+                self.assertNotIn("go on", self.log())
+
+    def test_a_library_removal_waits_for_the_app(self) -> None:
+        app = self.syncing()
+        app.send("sign_out", remove_library=True)
+        server, = self.servers()
+        app.end()
+        self.assert_gone(server)
+        self.assertEqual(self.count(), 120)
+        self.assertNotIn("go on", self.log())
+        self.app().start().wait("auth_state", state="needs_login")
+        self.assertEqual(self.count(), 0)
+
+    def test_switched_on_while_open(self) -> None:
+        app = self.syncing(work_after_close=False)
+        app.send("work_after_close", on=True)
+        server, = self.servers()
+        app.end()
+        self.hold_sync.unlink()
+        self.assert_gone(server)
+        self.assertEqual(self.count(), 123)
+
+    def test_with_nothing_to_do_the_server_is_gone_at_once(self) -> None:
+        app = self.open()
+        app.settle()
+        server, = self.servers()
+        app.end()
+        self.assert_gone(server)
+        self.assertEqual(self.journal("sync"), [])
+
+    def test_an_expired_session_ends_the_work_once(self) -> None:
+        self.hold_upload.touch()
+        app = self.syncing()
+        self.upload(app, "one", "two")
+        self.wait_journal("upload", "one")
+        server, = self.servers()
+        app.end()
+        (self.root / "refuse").touch()
+        requests, sessions = self.journal("request"), self.journal("session")
+        self.hold_sync.unlink()
+        self.hold_upload.unlink()
+        self.assert_gone(server)
+        self.assertEqual((self.journal("request"), self.journal("session")), (requests, sessions))
+        self.assertEqual(self.journal("upload"), ["one"])
+        self.assertEqual(self.rows("SELECT state FROM upload_queue"), [("queued",), ("queued",)])
+        self.assertEqual(self.db.with_name("sign-in-needed").read_text(), "session_expired")
+
+        (self.root / "refuse").unlink()
+        app = self.open()
+        self.assertFalse(self.db.with_name("sign-in-needed").exists())
+        for name in ("one", "two"):
+            app.wait("upload_state", path=str(self.root / f"{name}.jpg"), state="done")
+
+    def test_a_guests_refused_download_ends_the_work_too(self) -> None:
+        guest = self.guest().sign_in()
+        app = self.syncing()
+        server, = self.servers()
+        app.end()
+        self.wait_until(lambda: not self.ask("status")["app"], "the app's end")
+        (self.root / "refuse_downloads").touch()
+        guest.fetch(self.a)
+        guest.wait("auth_state", state="session_expired")
+        requests = self.journal("request")
+        self.hold_sync.unlink()  # iCloud would answer the sync's next request
+        self.wait_until(lambda: not self.ask("status")["sync"]["running"], "the sync's end")
+        self.assertEqual(self.journal("request"), requests)
+        guest.end()
+        self.assert_gone(server)
+
+    def test_an_error_that_no_client_hears_is_logged(self) -> None:
+        app = self.syncing()
+        server, = self.servers()
+        app.end()
+        self.wait_until(lambda: "go on" in self.log(), "the app's end")
+        (self.root / "break_sync").touch()
+        self.hold_sync.unlink()
+        self.assert_gone(server)
+        self.assertRegex(self.log(), r"Error \w+: .*out of order")
+
+    def test_held_deletions_stay_held(self) -> None:
+        self.env["FAKE_DB"] = json.dumps({"MASS_DELETE_MIN": 5})
+        self.zone(gone=20)
+        app = self.syncing()
+        server, = self.servers()
+        app.end()
+        self.hold_sync.unlink()
+        self.assert_gone(server)
+        self.assertEqual(self.count(), 120)
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM pending_deletions WHERE held = 1"), [(20,)])
+        self.open().wait("deletions_held", count=20)
+
+    # --- Coming back -----------------------------------------------------------------------------
+
+    def test_a_returning_app_is_told_what_goes_on_and_restarts_nothing(self) -> None:
+        self.hold.touch()
+        self.hold_upload.touch()
+        app = self.syncing("query", mode="full")
+        self.upload(app, "one", "two")
+        self.wait_journal("upload", "one")
+        app.fetch(self.a)
+        self.wait_journal("download", self.a)
+        app.settle()
+        crawl = app.got("sync_progress")[-1]
+        app.end()
+
+        app = self.open()
+        self.assertEqual(app.got("sync_progress"), [crawl])
+        self.assertEqual([(Path(e["path"]).stem, e["state"]) for e in app.got("upload_state")],
+                         [("one", "uploading"), ("two", "queued")])
+        app.send("sync_start", mode="incremental")  # as it does once signed in
+        self.hold.unlink()
+        self.hold_upload.unlink()
+        app.wait("upload_state", path=str(self.root / "two.jpg"), state="done")
+        self.hold_sync.unlink()
+        app.wait("sync_progress", phase="idle")
+        app.settle()
+        self.assertEqual(self.journal("upload"), ["one", "two"])
+        self.assertEqual(self.journal("sync")[0], "full")
+        self.assertNotIn("full", self.journal("sync")[1:])
+        self.assertEqual((len(self.journal("server")), len(self.journal("session"))), (1, 1))
+        self.assertEqual([e for e in app.events if e.get("asset_id") == self.a], [])  # the last app's request
+        self.assertEqual(self.count(), 123)
+
+    def test_a_returning_app_hears_of_the_pass_under_way(self) -> None:
+        self.zone()
+        self.change("UPDATE sync_zones SET details_backfilled = 0, details_backfill_rowid = 0")
+        app = self.syncing("lookup")
+        told = app.wait("background_progress", phase="details")
+        app.end()
+        app = self.open()
+        self.assertEqual(app.got("background_progress"), [told])
+
+    def test_reopening_during_a_pass_keeps_what_the_pass_has_done(self) -> None:
+        self.zone()
+        self.change("UPDATE sync_zones SET details_backfilled = 0, details_backfill_rowid = 0")
+        self.syncing("lookup").end()
+        server, = self.servers()
+        app = self.open()
+        app.send("sync_start", mode="incremental")
+        app.settle()
+        self.hold_sync.unlink()
+        self.wait_until(lambda: self.rows("SELECT details_backfilled FROM sync_zones WHERE zone_name = 'PrimarySync'")
+                        == [(1,)], "the pass")
+        app.end()
+        self.assert_gone(server)
+        self.assertEqual(self.journal("sync"), ["incremental", "incremental"])
+        # Every photo looked up once, the batch under way as the app came back included.
+        self.assertEqual(len([r for r in self.journal("request") if r.startswith("lookup")]), LOOKUPS)
+        self.assertEqual([r for r in self.journal("request") if r.startswith("query")], [])
+
+    def test_a_returning_app_that_is_paused_ends_the_sync(self) -> None:
+        self.syncing().end()
+        app = self.open(sync_paused=True)
+        self.hold_sync.unlink()
+        app.wait("sync_progress", phase="idle")
+        self.assertEqual(self.count(), 120)
+
+    def test_an_app_of_another_build_takes_over(self) -> None:
+        self.syncing().end()
+        server, = self.servers()
+        self.hold_sync.write_text("nothing")
+        app = self.app(version="9.9.9").sign_in(work_after_close=True)
+        self.assert_gone(server)
+        self.assertEqual(len(self.journal("server")), 2)
+        app.send("sync_start", mode="incremental")
+        self.wait_until(lambda: self.count() == 123, "the sync")
+
+    # --- `chitra status` and `chitra stop` -----------------------------------------------------------
+
+    def test_status_is_no_client(self) -> None:
+        app = self.syncing()
+        report = self.ask("status")
+        self.assertEqual((report["app"], report["stopping"], report["auth"]), (True, False, "authenticated"))
+        self.assertTrue(report["sync"]["running"])
+        app.end()
+        server, = self.servers()
+        self.assertFalse(self.ask("status")["app"])
+        self.hold_sync.unlink()
+        self.assert_gone(server)
+
+    def test_stop_ends_the_work_and_the_next_start_resumes_it(self) -> None:
+        self.hold_upload.touch()
+        app = self.syncing()
+        self.upload(app, "one")
+        self.wait_journal("upload", "one")
+        server, = self.servers()
+        self.assertFalse(self.ask("stop")["stopping"])  # the app is open
+        app.settle()
+        app.end()
+        self.assertTrue(self.ask("stop")["stopping"])
+        self.assert_gone(server)  # with both requests still held
+        self.assert_lock_free()
+        self.hold_upload.unlink()
+        self.hold_sync.unlink()
+        self.assertEqual(self.count(), 120)
+        app = self.open()
+        app.wait("upload_state", path=str(self.root / "one.jpg"), state="done")
+        app.send("sync_start", mode="incremental")
+        self.wait_until(lambda: self.count() == 123, "the sync")
+
+    # --- The log -------------------------------------------------------------------------------------
+
+    def test_the_log_is_bounded_and_only_for_a_server_without_a_client(self) -> None:
+        self.env["FAKE_HUB"] = json.dumps({"LOG_MAX_BYTES": 40})
+        for _ in range(3):
+            (self.root / "journal").unlink(missing_ok=True)
+            app = self.syncing()
+            server, = self.servers()
+            before = self.log()
+            app.settle()
+            self.assertEqual(self.log(), before)
+            app.end()
+            signal.pidfd_send_signal(server, signal.SIGTERM)
+            self.assert_gone(server)
+        self.assertEqual(sorted(p.name for p in self.db.parent.glob(hub.LOG_NAME + "*")),
+                         [hub.LOG_NAME, hub.LOG_NAME + ".1"])
+        self.assertEqual(self.db.with_name(hub.LOG_NAME).stat().st_mode & 0o777, 0o600)
+        self.assertLessEqual(len(self.log().splitlines()), 2)
+
+
+class BuildIdTests(unittest.TestCase):
+    def test_it_changes_with_the_code(self) -> None:
+        with tempfile.TemporaryDirectory() as package:
+            module = Path(package, "onlyone.py")
+            module.write_text("a = 1\n")
+            with patch.object(onlyone, "__file__", str(module)):
+                first = onlyone.build_id()
+                self.assertEqual(onlyone.build_id(), first)
+                os.utime(module, ns=(1, 1))
+                second = onlyone.build_id()
+                Path(package, "another.py").touch()
+                self.assertEqual(len({first, second, onlyone.build_id()}), 3)

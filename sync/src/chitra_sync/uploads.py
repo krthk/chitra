@@ -3,7 +3,8 @@
 The queue lives in the catalog (``upload_queue``), so pending work survives restarts and
 lost sessions. Files upload only while the sidecar may write (``canUpload``); otherwise
 they wait. Nothing retries on a timer: the queue moves again when the UI adds or retries
-files, signs in, or starts a sync. A file that fails for a reason a retry won't fix waits,
+files, signs in, or starts a sync. It also goes on after the app has closed, until it is empty
+or has to wait. A file that fails for a reason a retry won't fix waits,
 marked failed, until the user retries or discards it. Each file waits to start while
 the user waits for downloads (the viewer, exports, thumbnails on screen), so uploads
 never slow browsing.
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import tempfile
 import threading
 from pathlib import Path
@@ -112,6 +114,11 @@ class Uploader:
             self._thread = threading.Thread(target=self._run, daemon=True, name="chitra-upload")
             self._thread.start()
 
+    def busy(self) -> bool:
+        """Whether there may be a file to send now. Not once the queue waits, for a sign-in, say."""
+        with self._lock:
+            return self._thread is not None
+
     def join(self, timeout: float) -> None:
         with self._lock:  # kick() holds it until the thread it made has started
             thread = self._thread
@@ -141,13 +148,14 @@ class Uploader:
             with self._lock:
                 if not self._again or self._s._stop_event.is_set():
                     self._thread = None
-                    return
+                    break
                 self._again = False
+        self._s._work_ended()
 
     def _may_start(self) -> bool:
-        """Whether another file may be sent. Not once the app has left the server to a guest: the
-        file on its way still finishes, its album included, and the rest waits for the app."""
-        return self._s._app_here and self._s.capabilities()["canUpload"]
+        """Whether another file may be sent. Not once the app has left and nothing is to go on
+        without it: the file on its way still finishes, its album included, and the rest waits."""
+        return (self._s._app_here or self._s._working_on) and self._s.capabilities()["canUpload"]
 
     def _yield_to_browsing(self) -> bool:
         """Hold the next file while the user waits for photos to download (#243).
@@ -202,6 +210,7 @@ class Uploader:
             asset = lib._hydrate_uploaded_asset(result)
         except Exception as exc:
             self._s._log(f"Uploaded, but could not read it back yet: {exc}")
+            self._s._report_refused(session, exc)  # if that is why: no further file is sent under it
             asset = None
         seeded = None
         if asset is not None:
@@ -210,15 +219,22 @@ class Uploader:
             # until then a duplicate keeps what its photo already has.
             catalog_row.details = None
             asset_id = catalog_row.asset_id
-            if not duplicate:
+            if not duplicate and self._s._app_here:  # which keeps the cache under its limit
                 # Before the photo is published, so opening it never starts a download.
                 seeded = self._seed_cache(catalog_row, path, sent)
             # Through the server, so a favorite or delete confirmed meanwhile isn't undone.
             self._s._upsert_asset_batch([catalog_row])
-        album_code = self._add_to_album(row, lib, asset_id if asset is not None else "", api)
-        self._s.db.remove_uploads([row["upload_id"]])
-        self._catalog_changed(inserted=int(asset is not None), deleted=1)
-        self._state(row, "duplicate" if duplicate else "done", album_code, asset_id=asset_id)
+        album_code = self._add_to_album(row, lib, asset_id if asset is not None else "", api, session)
+        if album_code and not self._s._app_here:
+            # Nobody would hear of it. Kept as failed: a retry finds the photo in iCloud, and adds it.
+            self._catalog_changed(inserted=int(asset is not None))
+            self._fail(row, album_code)
+        else:
+            self._s.db.remove_uploads([row["upload_id"]])
+            self._catalog_changed(inserted=int(asset is not None), deleted=1)
+            self._state(row, "duplicate" if duplicate else "done", album_code, asset_id=asset_id)
+            if not self._s._app_here:
+                self._remove_pasted(path)
         if seeded is not None:
             # Lets the UI keep the cache within its budget, as after any download.
             cache_key, rel_path = seeded
@@ -229,8 +245,16 @@ class Uploader:
             self._s._sync_after_upload()
         return True
 
+    def _remove_pasted(self, path: Path) -> None:
+        """An image pasted into Chitra only existed to be uploaded. The app removes it, if it is there."""
+        pasted = os.path.realpath(self._s.db.db_path.with_name("pasted"))
+        try:
+            if os.path.realpath(path.parent) == pasted and stat.S_ISREG(path.lstat().st_mode):
+                path.unlink()
+        except OSError as exc:
+            self._s._log(f"Upload: could not remove the pasted image: {exc.strerror}")
 
-    def _add_to_album(self, row: dict[str, Any], lib: Any, asset_id: str, api: Any) -> str:
+    def _add_to_album(self, row: dict[str, Any], lib: Any, asset_id: str, api: Any, session: Session) -> str:
         """Put the photo (new, or the one iCloud already had) in the upload's album.
 
         Returns "" or album_failed: the photo is in iCloud either way, so the upload is done.
@@ -249,6 +273,7 @@ class Uploader:
                                                            "album again shortly"))
         except Exception as exc:
             self._s._log(f"Upload: could not add to the album: {exc}")
+            self._s._report_refused(session, exc)  # if that is why: no further file is sent under it
             return "album_failed"
         self._s.db.add_album_member(album_id, asset_id)
         if self._s.db.refresh_album_summaries("icloud", [album_id])[0] > 0:

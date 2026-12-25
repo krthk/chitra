@@ -609,6 +609,8 @@
   "Opens a sample library without signing in. Nothing in it is kept.": "Abre uma fototeca de exemplo sem iniciar sessão. Nada nela é guardado.",
   "%1 in %2": "%1 em %2",
   "Allow changes to iCloud": "Permitir alterações em iCloud",
+  "Keep working after closing": "Continuar depois de fechar",
+  "Finish a running sync and uploads after the window closes.": "Concluir a sincronização em curso e os envios depois de fechar a janela.",
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "Automático limita a um décimo do disco, ou menos quando o disco está quase cheio.",
   "Cache limit": "Limite da cache",
   "Photos kept here so they open fast. iCloud keeps every original.": "Fotografias guardadas aqui para abrirem depressa. O iCloud mantém todos os originais.",

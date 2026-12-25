@@ -138,6 +138,37 @@ background polling. The sidebar's iCloud menu offers **Check now** and
 across restarts; photos you open can still download. Connection and sign-in problems
 show a prominent recovery action in the same menu.
 
+### After you close the window
+
+A sync that is still running, and photos still being added to iCloud, are finished after you close
+Chitra. Then nothing of it is left running. Opening Chitra meanwhile shows the progress and
+restarts nothing. Whatever needs you waits until you open it: signing in, deletions held for you to confirm,
+files added within the last seconds, which you could still undo, and photos that couldn't be put in their album,
+which you can retry. While library updates are paused,
+nothing goes on. New photos in iCloud are only looked for while Chitra is open.
+
+```console
+$ chitra status
+The Chitra window is closed. Work goes on; `chitra stop` ends it.
+  Syncing with iCloud (12000 of 48000)
+  Uploading: 3 files left
+Work goes on after the window closes (icloud.work_after_close).
+```
+
+- `chitra status` shows what goes on and what waits for you. It starts nothing. `--json` prints
+  `{"window", "working", "after_close", "sync": {"running", "phase", "done", "total", "pass":
+  {"phase", "done", "total"}, "paused"}, "uploads": {"running", "left", "failed"},
+  "held_deletions", "waiting_for": ["sign_in", "deletions"]}`.
+- `chitra stop` ends the work, within a few seconds. The next start of Chitra goes on from there.
+  It leaves alone a sidecar that an open Chitra window is connected to: it then changes nothing, says so,
+  and exits with 1.
+- To have the work end with the window, turn off **Keep working after closing** in Preferences.
+
+What went wrong meanwhile is in `~/.local/share/chitra/chitra-sync.log`, without your Apple ID or
+other private details.
+
+### In the background
+
 The cloud also shows when Chitra works in the background, and its menu says at what: syncing, adding photos,
 [getting search ready](#getting-search-ready), or, after a sync, getting media types, photo details and people. The
 arrows turn while Chitra syncs or adds photos. They stand still for the rest, which can take hours: you can go on using
@@ -760,6 +791,7 @@ and uncomment only what you change: the rest keeps following Chitra's defaults.
 | `[cache]` `prepare_previews = false` | | Disable background low-res preview preparation for uncached photos |
 | `[slideshow]` `interval_s = 10` | | Seconds each photo stays on screen in a slideshow (`Shift+S`): 5 by default, from 1 to 600 |
 | `[icloud]` `writes = false` | `CHITRA_ICLOUD_WRITES=0` | Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos. On by default; `false` makes Chitra read-only |
+| `[icloud]` `work_after_close = false` | `CHITRA_WORK_AFTER_CLOSE=0` | [Finish a running sync and uploads](#after-you-close-the-window) after the window closes. On by default |
 | `[viewer]` `videos_start_muted = true` | `CHITRA_VIDEOS_START_MUTED=1` | Start videos and Live Photos muted. If you mute or unmute in the viewer (`M`), that choice lasts until you quit |
 | `[grid]` `default_view = "months"` | `CHITRA_GRID_VIEW=months` | The grid view Chitra opens in: `years`, `months`, `days` (default) or `all`. Keys `1`-`4` switch views afterwards without changing it. Applies at the next start |
 | `[drag]` `format = "jpeg"` | `CHITRA_DRAG_FORMAT=jpeg` | The file other apps get when you drag a photo out: `auto` (default: the original when browsers and chat apps accept it, that is JPEG, PNG, GIF or WebP, else a JPEG), `jpeg` (always iCloud's JPEG rendition, with edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name) or `original` (always the original file, without edits). Videos always go out as they are |

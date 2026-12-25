@@ -36,7 +36,7 @@ TESTS = Path(__file__).parent
 class Client:
     """A `serve` process, spoken to as the app and the commands do."""
 
-    def __init__(self, test: SharedServerTests, *extra: str, version: str = "", db: Path | None = None,
+    def __init__(self, test: SharedServerCase, *extra: str, version: str = "", db: Path | None = None,
                  cache: Path | None = None, sessions: Path | None = None) -> None:
         self.test = test
         self.events: list[dict[str, Any]] = []
@@ -77,13 +77,13 @@ class Client:
         self.send("no_such_command", id=10_000 + self.test.barriers)
         self.wait("error", id=10_000 + self.test.barriers)
 
-    def start(self, *, sync_paused: bool = False) -> Client:
-        self.send("hello", protocol=18, icloud_writes=True, sync_paused=sync_paused)
+    def start(self, **fields: Any) -> Client:
+        self.send("hello", protocol=19, icloud_writes=True, **fields)
         self.wait("hello")
         return self
 
-    def sign_in(self, *, sync_paused: bool = False) -> Client:
-        self.start(sync_paused=sync_paused)
+    def sign_in(self, **fields: Any) -> Client:
+        self.start(**fields)
         self.send("auth_resume", id=2)
         self.wait("auth_state", state="authenticated")
         return self
@@ -109,7 +109,7 @@ class Client:
         self.proc.stdout.close()
 
 
-class SharedServerTests(AccountTestCase):
+class SharedServerCase(AccountTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.clients: list[Client] = []
@@ -182,6 +182,12 @@ class SharedServerTests(AccountTestCase):
         with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             db.execute(sql, values)
 
+    def assert_lock_free(self, name: str = onlyone.LOCK_NAME) -> None:
+        with (self.db.parent / name).open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+class SharedServerTests(SharedServerCase):
     # --- Answers ---------------------------------------------------------------------------
 
     def test_each_gets_the_answers_to_its_own_commands(self) -> None:
@@ -692,10 +698,6 @@ class SharedServerTests(AccountTestCase):
         self.assertEqual(app.end(), 0)
         self.assertEqual(guest.exit_code(), 4)
         self.assert_lock_free()
-
-    def assert_lock_free(self, name: str = onlyone.LOCK_NAME) -> None:
-        with (self.db.parent / name).open() as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_the_server_outlives_the_client_that_started_it(self) -> None:
         guest = self.guest().start()

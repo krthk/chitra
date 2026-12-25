@@ -184,7 +184,8 @@ int SchemaMigrations::userVersion(sqlite3 *db, bool *ok) {
 }
 
 MigrationOutcome SchemaMigrations::migrate(sqlite3 *db, const QString &dbPath, const QVector<MigrationStep> &steps,
-                                           int maxBackups, int busyTimeoutMs) {
+                                           int maxBackups, int busyTimeoutMs,
+                                           const std::function<QString()> &beforeUpgrade) {
     MigrationOutcome out;
     const int latest = steps.isEmpty() ? 0 : steps.last().version;
     out.toVersion = latest;
@@ -217,6 +218,11 @@ MigrationOutcome SchemaMigrations::migrate(sqlite3 *db, const QString &dbPath, c
                                    "Chitra 0.1.1 to upgrade it")
                         .arg(out.fromVersion);
         return out;
+    }
+    if (out.fromVersion > 0 && beforeUpgrade) {
+        out.error = beforeUpgrade();
+        if (!out.error.isEmpty())
+            return out;
     }
 
     // The backup reader must not block on the migrating writer, so switch to WAL

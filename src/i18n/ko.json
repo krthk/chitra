@@ -441,6 +441,8 @@
   "Opens a sample library without signing in. Nothing in it is kept.": "로그인하지 않고 샘플 보관함을 엽니다. 변경 사항은 저장되지 않습니다.",
   "%1 in %2": "%1 (%2)",
   "Allow changes to iCloud": "iCloud 변경 허용",
+  "Keep working after closing": "닫은 후에도 계속 작업",
+  "Finish a running sync and uploads after the window closes.": "창을 닫은 후에도 진행 중인 동기화와 업로드를 마칩니다.",
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "자동은 디스크 용량의 10분의 1 이하로 유지하며, 디스크가 거의 가득 차면 더 줄입니다.",
   "Cache limit": "캐시 한도",
   "Photos kept here so they open fast. iCloud keeps every original.": "사진을 빠르게 열 수 있도록 여기에 보관합니다. 모든 원본은 iCloud에 남습니다.",

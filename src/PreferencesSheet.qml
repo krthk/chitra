@@ -57,6 +57,11 @@ Item {
                 title: qsTr("Allow changes to iCloud"),
                 help: qsTr("Favorite, delete and add photos from Chitra.")
             },
+            "icloud.work_after_close": {
+                section: "library",
+                title: qsTr("Keep working after closing"),
+                help: qsTr("Finish a running sync and uploads after the window closes.")
+            },
             "grid.default_view": {
                 section: "viewing",
                 title: qsTr("Open in"),
