@@ -89,12 +89,19 @@ Item {
         root.searchPopupOpen = hits.length > 0
     }
 
-    // Lists the results again once it is known where each one is.
+    // Lists the results again once it is known where each one is. The highlight stays on its
+    // place; if that was a repeated town, now gone, it goes to the one of that name next to it.
     Connections {
         target: root.controller
         function onPlaceDetailsReady() {
-            if (root.searchPopupOpen)
-                root.searchResults = root.controller.searchPlaces(placeSearchInput.text)
+            if (!root.searchPopupOpen)
+                return
+            const chosen = root.searchResults[root.searchIndex]
+            const hits = root.controller.searchPlaces(placeSearchInput.text)
+            const away = hit => hit.kind === chosen.kind && hit.name === chosen.name
+                ? Math.abs(hit.lat - chosen.lat) + Math.abs(hit.lon - chosen.lon) : Infinity
+            root.searchResults = hits
+            root.searchIndex = hits.reduce((best, hit, i) => away(hit) < away(hits[best]) ? i : best, 0)
         }
     }
 

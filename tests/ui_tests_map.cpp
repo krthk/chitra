@@ -1,4 +1,5 @@
 // Click-through UI tests: map. Run with `chitra_ui_tests MapUiTests [testFunction...]`.
+#include "basemap.h"
 #include "ui_test_support.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
@@ -796,6 +797,34 @@ private slots:
         click(ui.window, named(ui.root, "mapSearchResult_1"));
         QVERIFY2(qAbs(map->centerLat() - 35.6) < 0.1 && qAbs(map->centerLon() + 105.2) < 0.1,
                  qPrintable(QString("map at %1,%2").arg(map->centerLat()).arg(map->centerLon())));
+
+        // Listing again when the outlines arrive drops the repeated towns. The highlight stays on
+        // its place, or goes to the row that is left of the two; Enter opens that one.
+        QQuickItem *view = named(ui.root, "mapView");
+        for (const QString name : {"Denpasar", "Springfield"}) {
+            QVariantList before; // as listed while the outlines load
+            for (const QVariant &hit : map->basemap()->searchPlaces(name, 16)) {
+                QVariantMap place = hit.toMap();
+                place["detail"] = QString();
+                before << place;
+            }
+            QVERIFY(before.size() > map->searchPlaces(name).size());
+            for (int i = 0; i < std::min(8, int(before.size())); ++i) {
+                click(ui.window, input);
+                input->setProperty("text", name);
+                view->setProperty("searchResults", before);
+                view->setProperty("searchIndex", i);
+                view->setProperty("searchPopupOpen", true);
+                emit map->placeDetailsReady();
+                pressKey(ui.window, Qt::Key_Return);
+                const QVariantMap place = before.at(i).toMap();
+                QVERIFY2(qAbs(map->centerLat() - place["lat"].toDouble()) < 0.15
+                             && qAbs(map->centerLon() - place["lon"].toDouble()) < 0.15,
+                         qPrintable(QString("%1, row %2: map at %3,%4").arg(name).arg(i)
+                                        .arg(map->centerLat()).arg(map->centerLon())));
+                map->jumpToPlace(0, 0, 3);
+            }
+        }
 
         // The same list from the keyboard: arrows move the highlight, and stop at the ends.
         for (int i = 0; i < places.size(); ++i) {
