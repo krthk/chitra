@@ -1467,8 +1467,8 @@ private slots:
     // A window with 12 photos (sel-000…, each its own colour) and, unless `albums` is off, the albums
     // Trip and Tripod, Inner in the folder Travels, and the Shared Album Trip with family.
     static void openWithAlbums(UiHarness &ui, const QString &name, const QString &language = "en", bool albums = true,
-                               const QSize &size = {1280, 800}) {
-        QVERIFY(ui.init(name, language, false, [albums](const QString &dataDir, const QString &rootDir) {
+                               const QSize &size = {1280, 800}, bool light = false) {
+        QVERIFY(ui.init(name, language, light, [albums](const QString &dataDir, const QString &rootDir) {
             return seedSelectable(dataDir, rootDir, 12)
                 && (!albums || execCatalog(dataDir,
                     "INSERT INTO sources (source_id, kind, label) VALUES ('icloud_shared', 'icloud_shared', 'Shared');"
@@ -1950,6 +1950,205 @@ private slots:
         QTRY_VERIFY(!button->isVisible());
         QTRY_VERIFY(!button->hasActiveFocus() && !ui.window->property("headerControlFocused").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    static QObject *deleteAlbumDialog(const UiHarness &ui) { return ui.window->findChild<QObject *>("deleteAlbumDialog"); }
+    static QObject *albumMenu(const UiHarness &ui) { return ui.window->findChild<QObject *>("albumContextMenu"); }
+    // The sidebar row of an album in My Albums.
+    static QQuickItem *albumRow(const UiHarness &ui, const QString &albumId) {
+        for (int i = 0; i < ui.backend->userAlbums().size(); ++i)
+            if (auto *row = named(ui.root, QStringLiteral("userAlbum_%1").arg(i));
+                row && mapProperty(row, "modelData").value("albumId").toString() == albumId)
+                return row;
+        return nullptr;
+    }
+    // Right-click, Delete Album…: whether the question is up, with Cancel focused.
+    static bool askToDelete(const UiHarness &ui, const QString &albumId) {
+        rightClick(ui.window, albumRow(ui, albumId));
+        if (!QTest::qWaitFor([&] { return albumMenu(ui)->property("opened").toBool(); }))
+            return false;
+        settle(ui.window);
+        click(ui.window, named(ui.root, "contextMenuItem_deleteAlbum"));
+        const bool asked = QTest::qWaitFor([&] {
+            auto *cancel = named(ui.root, "deleteAlbumCancelButton");
+            return deleteAlbumDialog(ui)->property("opened").toBool() && cancel && cancel->hasActiveFocus();
+        });
+        settle(ui.window);
+        return asked;
+    }
+
+    void deleteAlbumFromTheSidebar_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("dark-en") << "en" << false << QSize(1280, 800);
+        QTest::newRow("light-ar-minimum") << "ar" << true << QSize(720, 480);
+    }
+
+    // #672: right-click, Delete Album…, and only Delete deletes: that album, once.
+    void deleteAlbumFromTheSidebar() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QFETCH(QSize, size);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        openWithAlbums(ui, "delete-album-" + QString::fromLatin1(QTest::currentDataTag()), language, true, {1280, 800}, light);
+        if (QTest::currentTestFailed())
+            return;
+        ui.window->resize(size);
+        QTRY_COMPARE(ui.root->size().toSize(), size);
+        settle(ui.window);
+        const auto closed = [&] {
+            return QTest::qWaitFor([&] { return !deleteAlbumDialog(ui)->property("visible").toBool(); });
+        };
+        QVERIFY(ui.window->property("deleteAlbumSheet").value<QObject *>() == nullptr); // costs nothing until asked
+
+        // Folders and Shared Albums have no menu.
+        for (auto *row : {albumRow(ui, "FOLD"), named(ui.root, "sharedAlbum_0")}) {
+            rightClick(ui.window, row);
+            settle(ui.window);
+            QVERIFY(!albumMenu(ui)->property("visible").toBool());
+        }
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+
+        rightClick(ui.window, albumRow(ui, "TRIP"));
+        QTRY_VERIFY(albumMenu(ui)->property("opened").toBool());
+        settle(ui.window);
+        for (const char *item : {"addPhotos", "addFolder", "pasteIntoAlbum", "deleteAlbum"})
+            QVERIFY2(named(ui.root, QStringLiteral("contextMenuItem_") + item), item);
+        QVERIFY(ui.snapshot("menu"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!albumMenu(ui)->property("visible").toBool());
+
+        // Return right after it opens, Escape and Cancel all leave the album alone.
+        QVERIFY(askToDelete(ui, "TRIP"));
+        QVERIFY(ui.snapshot("dialog"));
+        QCOMPARE(named(ui.root, "deleteAlbumText")->property("text").toString(),
+                 QCoreApplication::translate("Main", "Delete “%1”?").arg("Trip"));
+        QVERIFY(ui.window->property("dialogTyping").toBool());
+        const bool sidebar = ui.window->property("sidebarOpen").toBool();
+        pressChar(ui.window, 's'); // a shortcut elsewhere
+        QCOMPARE(ui.window->property("sidebarOpen").toBool(), sidebar);
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(closed());
+        QVERIFY(askToDelete(ui, "TRIP"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(closed());
+        QVERIFY(askToDelete(ui, "TRIP"));
+        click(ui.window, named(ui.root, "deleteAlbumCancelButton"));
+        QVERIFY(closed());
+        QTest::qWait(100);
+        QVERIFY(albumWrites(ui).isEmpty());
+        QVERIFY(!ui.backend->deletingAlbum() && !ui.backend->viewerOpen());
+
+        // Another album than the open one: the view stays.
+        click(ui.window, albumRow(ui, "TRIP"));
+        QTRY_COMPARE(ui.backend->activeAlbumId(), QString("TRIP"));
+        QVERIFY(askToDelete(ui, "INNER"));
+        doubleClickSlowly(ui, sceneRect(named(ui.root, "deleteAlbumConfirmButton")).center().toPoint());
+        QVERIFY(closed());
+        QTRY_COMPARE(albumWrites(ui), QStringList{"album_delete INNER"});
+        QTRY_VERIFY(!albumRow(ui, "INNER"));
+        QTRY_VERIFY(!ui.backend->deletingAlbum());
+        QCOMPARE(ui.backend->activeAlbumId(), QString("TRIP"));
+
+        // The open one: the library shows.
+        QVERIFY(askToDelete(ui, "TRIP"));
+        click(ui.window, named(ui.root, "deleteAlbumConfirmButton"));
+        QVERIFY(closed());
+        QTRY_COMPARE(albumWrites(ui), (QStringList{"album_delete INNER", "album_delete TRIP"}));
+        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        QTRY_COMPARE(ui.backend->noticeMessage(), QCoreApplication::translate("Main", "Deleted “%1”.").arg("Trip"));
+        QTRY_VERIFY(!albumRow(ui, "TRIP") && albumRow(ui, "TRIPOD") && albumRow(ui, "FOLD"));
+        QTRY_COMPARE(ui.backend->totalCount(), 12);
+        const QColor want = QColor::fromHsv(9, 200, 200);
+        ui.verifyTileRenderedColor(tileName(1), [&](const QColor &c) { return sameColor(c, want); }, want.name());
+        QVERIFY(ui.snapshot("deleted"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // What the question is about can go away while it is up; and the menu follows what iCloud takes.
+    void deleteAlbumQuestionEndsWithItsAlbumOrTheConnection() {
+        UiHarness ui;
+        openWithAlbums(ui, "delete-album-ends");
+        if (QTest::currentTestFailed())
+            return;
+        const auto sync = [&](const char *mode) {
+            QVERIFY(writeFile(ui.dir.filePath("upload.mode"), mode));
+            ui.backend->refreshNow();
+        };
+        QVERIFY(askToDelete(ui, "TRIP"));
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE albums SET is_deleted = 1 WHERE album_id = 'TRIPOD';"));
+        sync("albums_updated");
+        QTRY_VERIFY(!albumRow(ui, "TRIPOD"));
+        QVERIFY(deleteAlbumDialog(ui)->property("opened").toBool()); // another album's end is nothing to it
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE albums SET is_deleted = 1 WHERE album_id = 'TRIP';"));
+        sync("albums_updated");
+        QTRY_VERIFY(!deleteAlbumDialog(ui)->property("visible").toBool());
+
+        QVERIFY(askToDelete(ui, "INNER"));
+        sync("libraries_closed");
+        QTRY_VERIFY(!deleteAlbumDialog(ui)->property("visible").toBool());
+        QVERIFY(!ui.backend->canAlbums());
+        rightClick(ui.window, albumRow(ui, "INNER"));
+        settle(ui.window);
+        QVERIFY(!albumMenu(ui)->property("visible").toBool());
+
+        // Albums but no uploads: Delete Album… alone. Not while one is being deleted.
+        sync("albums_only");
+        QTRY_VERIFY(ui.backend->canAlbums() && !ui.backend->canUpload());
+        QVERIFY(albumWrites(ui).isEmpty());
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "delete_silent"));
+        rightClick(ui.window, albumRow(ui, "INNER"));
+        QTRY_VERIFY(albumMenu(ui)->property("opened").toBool());
+        settle(ui.window);
+        const auto offered = [&] {
+            QStringList out;
+            for (const QVariant &item : albumMenu(ui)->property("normalizedItems").toList())
+                out << item.toMap().value("id").toString();
+            return out;
+        };
+        QCOMPARE(offered(), QStringList{"deleteAlbum"});
+        click(ui.window, named(ui.root, "contextMenuItem_deleteAlbum"));
+        QTRY_VERIFY(deleteAlbumDialog(ui)->property("opened").toBool());
+        click(ui.window, named(ui.root, "deleteAlbumConfirmButton"));
+        QTRY_VERIFY(ui.backend->deletingAlbum());
+        QCOMPARE(offered(), QStringList());
+        QTRY_COMPARE(albumWrites(ui), QStringList{"album_delete INNER"});
+        QVERIFY(albumRow(ui, "INNER")); // until iCloud confirms it
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A title of any length leaves the question and its buttons inside the smallest window.
+    void deleteAlbumQuestionFitsALongTitle() {
+        for (const QString &title : {QString("Summer ").repeated(150), QString(1000, 'W')}) {
+            UiHarness ui;
+            openWithAlbums(ui, "delete-album-long");
+            if (QTest::currentTestFailed())
+                return;
+            ui.window->resize(720, 480);
+            QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+            settle(ui.window);
+            QVERIFY(execCatalog(ui.dir.filePath("data"),
+                                "UPDATE albums SET title = '" + title.toUtf8() + "' WHERE album_id = 'TRIP';"));
+            QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "albums_updated"));
+            ui.backend->refreshNow();
+            QTRY_COMPARE(mapProperty(albumRow(ui, "TRIP"), "modelData").value("title").toString(), title);
+            QVERIFY(askToDelete(ui, "TRIP"));
+            QVERIFY(ui.snapshot(title.startsWith('W') ? "one-word" : "words"));
+            const QRectF window(QPointF(0, 0), QSizeF(720, 480));
+            auto *sheet = named(ui.root, "deleteAlbumSheet");
+            QVERIFY(window.contains(sceneRect(sheet)));
+            auto *text = named(ui.root, "deleteAlbumText"), *detail = named(ui.root, "deleteAlbumDetail");
+            QVERIFY(text->property("truncated").toBool() && !detail->property("truncated").toBool());
+            QVERIFY(text->property("contentWidth").toReal() <= text->width() + 0.5);
+            QVERIFY(sceneRect(text).bottom() <= sceneRect(detail).top());
+            for (const char *button : {"deleteAlbumConfirmButton", "deleteAlbumCancelButton"}) {
+                QVERIFY2(sceneRect(sheet).contains(sceneRect(named(ui.root, button))), button);
+                QVERIFY2(sceneRect(detail).bottom() <= sceneRect(named(ui.root, button)).top(), button);
+            }
+            QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+        }
     }
 
     // Nothing in a title may displace the photos or the buttons, at the smallest window.
@@ -2442,6 +2641,12 @@ private slots:
         QTRY_VERIFY(scan().contains("/typed.png"));
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(ui.backend->albumPicker()->idle());
+        // Delete Album: its question.
+        QVERIFY(askToDelete(ui, "mine"));
+        QTRY_COMPARE(scan().count("/mine.png"), 2); // sidebar and question
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!deleteAlbumDialog(ui)->property("visible").toBool());
+        QVERIFY(albumWrites(ui).isEmpty());
         click(ui.window, named(ui.root, "sharedAlbum_0"));
         QTRY_COMPARE(ui.backend->totalCount(), 1);
         QTRY_VERIFY(scan().count("/theirs.png") >= 2); // sidebar and heading

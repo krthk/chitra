@@ -1917,6 +1917,7 @@ for line in sys.stdin:
             {"accountDialog", "accountSheetLoader", "keepLibraryButton"},
             {"uploadConfirmDialog", "uploadConfirmSheetLoader", "uploadConfirmAddButton"},
             {"deleteDialog", "deleteSheetLoader", "deleteCancelButton"},
+            {"deleteAlbumDialog", "deleteAlbumSheetLoader", "deleteAlbumCancelButton"},
             {"debugDialog", "debugSheetLoader", "debugLog"},
         };
         const auto loaderOf = [&](const std::array<QString, 3> &d) {

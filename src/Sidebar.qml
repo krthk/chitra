@@ -24,7 +24,7 @@ Rectangle {
     required property string glyphPlus
 
     signal applicationMenuRequested(bool fromKeyboard)
-    signal albumMenuRequested(string albumId, real sceneX, real sceneY)
+    signal albumMenuRequested(string albumId, string title, real sceneX, real sceneY)
     signal authenticationRequested()
     signal signOutRequested()
     signal libraryRemovalRequested()
@@ -806,9 +806,10 @@ Rectangle {
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             onClicked: mouse => {
                                 if (mouse.button === Qt.RightButton) {
-                                    if (!userAlbumDelegate.isFolder && backend.canUpload && backend.canAlbums) {
+                                    if (!userAlbumDelegate.isFolder && backend.canAlbums) {
                                         const p = mapToItem(null, mouse.x, mouse.y)
-                                        root.albumMenuRequested(userAlbumDelegate.modelData.albumId, p.x, p.y)
+                                        root.albumMenuRequested(userAlbumDelegate.modelData.albumId,
+                                                                userAlbumDelegate.modelData.title, p.x, p.y)
                                     }
                                 } else if (userAlbumDelegate.isFolder) {
                                     backend.toggleAlbumFolder(userAlbumDelegate.modelData.albumId)

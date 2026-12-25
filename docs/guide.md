@@ -231,6 +231,9 @@ effect at the next start. With writes on, you can:
   Shared Album or one still uploading, are left out, and the sheet says how many.
 - **Create an album**: choose **New Album…** in that sheet, or the **+** beside **My Albums**
   for an empty one, which opens once iCloud has made it.
+- **Delete an album**: right-click it in the sidebar and choose **Delete Album…**. Chitra asks
+  first. Its photos stay in your library, but the album is removed from all your devices, and
+  this can't be undone. Folders and Shared Albums can't be deleted in Chitra.
 - **Add photos and videos**: drop files or folders anywhere on the window, paste with
   `Ctrl+V`, or use the **+** above the photos (`Ctrl+Shift+I`).
 
@@ -239,8 +242,8 @@ album, drop on it in the sidebar or use its right-click menu (**Add Photos…**,
 **Add Folder…**, **Paste into Album**). Dropping on **New Album**, which appears in the
 sidebar while you drag, asks for a name and creates the album first.
 
-Chitra can't remove photos from an album, or rename or delete an album, yet: use Photos on an
-Apple device or iCloud.com.
+Chitra can't remove photos from an album or rename an album yet: use Photos on an Apple device
+or iCloud.com.
 
 Added files appear at once at their capture date and upload one at a time. `Ctrl+Z`
 takes a batch back within 5 seconds, and folders or more than 50 files ask first.

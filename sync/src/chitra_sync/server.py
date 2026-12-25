@@ -106,8 +106,8 @@ from .redact import redact_email, redact_text
 from .sessionguard import SessionGuard
 from .uploads import PERSONAL_ZONE, Uploader
 from .writes import (
-    ALBUM_ADD_BATCH, ASSET_WRITE_BATCH, NOT_ACKNOWLEDGED, RETRYABLE_RECORD_ERRORS, UNAVAILABLE, add_batch_to_album,
-    album_title_ok, busy_code, create_album, update_assets,
+    ALBUM_ADD_BATCH, ASSET_WRITE_BATCH, NOT_ACKNOWLEDGED, RETRYABLE_RECORD_ERRORS, UNAVAILABLE, NotConfirmed,
+    add_batch_to_album, album_title_ok, busy_code, create_album, delete_album, update_assets,
 )
 
 # Immediately prefetch thumbnails for the newest items as the first crawl page arrives
@@ -143,7 +143,7 @@ ALBUM_ADD_MAX = 500  # photos one album_add takes; the UI never proposes more
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
 # for a write it can actually perform (favorite #23, single-asset delete #24, upload #236,
-# adding uploads to an album #237; hide remains unavailable).
+# albums #237, #573, #672; hide remains unavailable).
 WRITE_SUPPORT: dict[str, bool] = {key: key in ("canFavorite", "canDelete", "canUpload", "canAlbums")
                                   for key in CAPABILITY_KEYS}
 
@@ -522,6 +522,7 @@ class SyncServer:
         self._delta_read_to_end = False
         self._album_create_busy = False  # under _favorite_lock, like the other writes
         self._album_add_busy = False
+        self._album_delete_busy = False
         self._uploader = Uploader(self)
         # Confirmed writes during this sync override records fetched before the write.
         # Cleared before the next sync, whose fresh server reads are authoritative.
@@ -1049,6 +1050,9 @@ class SyncServer:
             return
         if cmd == "album_add":
             self._start_album_add(msg)
+            return
+        if cmd == "album_delete":
+            self._start_album_delete(msg)
             return
         if cmd == "upload":
             self._uploader.queue(msg)
@@ -2559,7 +2563,7 @@ class SyncServer:
             code = "album_unavailable"
         else:
             with self._favorite_lock:
-                if self._album_add_busy or self._stop_event.is_set():
+                if self._album_add_busy or self._album_delete_busy or self._stop_event.is_set():
                     code = "write_busy"
                 else:
                     self._album_add_busy = True
@@ -2624,6 +2628,60 @@ class SyncServer:
                 self._log(f"Album add: could not refresh the album: {exc}")
             self._emit({**reply, "ok": not failed, **({"code": "album_add_failed"} if failed else {}),
                         "added": added, "failed": [{"asset_id": i, "code": c} for i, c in failed.items()]})
+
+    def _start_album_delete(self, msg: dict[str, Any]) -> None:
+        album_id = msg.get("album_id")
+        reply = {"event": "album_deleted", "id": msg.get("id"), "album_id": album_id}
+        code = ""
+        if not isinstance(album_id, str) or not album_id:
+            code = "invalid_request"
+        elif not self.capabilities()["canAlbums"]:
+            code = "writes_unavailable"
+        elif not self.db.upload_album(album_id):  # nor a folder or a Shared Album: only what takes photos
+            code = "album_unavailable"
+        else:
+            with self._favorite_lock:
+                # Adds and deletes take turns: photos may be on their way into this very album.
+                if self._album_delete_busy or self._album_add_busy or self._stop_event.is_set():
+                    code = "write_busy"
+                else:
+                    self._album_delete_busy = True
+        if code:
+            self._emit({**reply, "ok": False, "code": code})
+            return
+        threading.Thread(target=self._write_album_delete, args=(reply,), daemon=True,
+                         name="chitra-album-delete").start()
+
+    def _write_album_delete(self, reply: dict[str, Any]) -> None:
+        """Delete a user album in iCloud, then in the catalog. No photo changes."""
+        result = {**reply, "ok": False, "code": "album_delete_failed"}
+        session = self._current_session()  # before any request
+        api = session[0]
+        try:
+            lib = self._uploader._personal_library()
+            if lib is None:
+                raise ValueError("iCloud library unavailable")
+            delete_album(lib, reply["album_id"],
+                         authorize=lambda: self._api is api and self.capabilities()["canAlbums"]
+                         and not self._stop_event.is_set())
+            result["code"] = "not_confirmed"  # gone in iCloud, whatever comes of the catalog
+            if self._retired:  # signed out meanwhile: this catalog is someone else's now
+                return
+            self.db.delete_album(reply["album_id"])
+            self._emit({"event": "albums_updated"})
+            result = {**reply, "ok": True}
+        except NotConfirmed as exc:
+            result["code"] = "not_confirmed"
+            if isinstance(exc.__cause__, Exception):
+                self._report_refused(session, exc.__cause__)
+            self._log(f"Album delete not confirmed: {exc}")
+        except Exception as exc:
+            self._report_refused(session, exc)
+            self._log(f"Album delete failed: {exc}")
+        finally:
+            with self._favorite_lock:
+                self._album_delete_busy = False
+            self._emit(result)
 
     def _run_sync(self, mode: str) -> None:
         with self._favorite_lock:
@@ -3622,6 +3680,8 @@ class SyncServer:
         # Every album kept takes relations, the unlisted too: once listed, an album already
         # known gets no rewind. Ids of folders among them match no relation.
         active_album_ids = set(self.db.get_album_sync_tags("icloud"))
+        # A listing can still show an album Chitra has deleted: the catalog didn't take it back.
+        albums_to_populate = [(aid, album) for aid, album in albums_to_populate if aid in active_album_ids]
         return active_album_ids, albums_to_populate, set(unlisted) <= gone
 
     def _drop_added_members_gone(self, zone_name: str, lib: Any) -> bool | None:

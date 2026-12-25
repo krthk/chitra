@@ -470,6 +470,13 @@
   "Add Photos…": "Fotos hinzufügen…",
   "Add Folder…": "Ordner hinzufügen…",
   "Paste into Album": "In Album einsetzen",
+  "Delete Album…": "Album löschen…",
+  "Delete Album": "Album löschen",
+  "Delete “%1”?": "„%1“ löschen?",
+  "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "Die Fotos darin bleiben in deiner Mediathek. Das Album verschwindet von all deinen Geräten. Das kann nicht widerrufen werden.",
+  "Deleted “%1”.": "„%1“ wurde gelöscht.",
+  "Couldn’t delete “%1”. Try again.": "„%1“ konnte nicht gelöscht werden. Versuche es erneut.",
+  "iCloud didn’t confirm deleting “%1”. Check your albums before trying again.": "iCloud hat das Löschen von „%1“ nicht bestätigt. Prüfe deine Alben, bevor du es erneut versuchst.",
   "Add %Ln files to “%1”?": {
     "one": "%Ln Datei zu „%1“ hinzufügen?",
     "other": "%Ln Dateien zu „%1“ hinzufügen?"

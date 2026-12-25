@@ -717,6 +717,7 @@ void Backend::initialize(bool autoStartICloud) {
                                  : tr("Moved photo to Recently Deleted"));
         reloadCatalog(ReloadKind::Verify);
     });
+    connect(m_icloudSource.get(), &ICloudSource::albumDeleted, this, &Backend::onAlbumDeleted);
     connect(m_icloudSource.get(), &ICloudSource::capabilitiesChanged, this, &Backend::capabilitiesChanged);
     connect(m_icloudSource.get(), &ICloudSource::debugLogLine, this, [this](const QString &line) {
         appendDebugLog(line);
@@ -728,6 +729,7 @@ void Backend::initialize(bool autoStartICloud) {
         cancelActiveViewportThumbs(); // a lookup begun before sign-out must not queue work for the next session
         failPendingTransfersForSource(QStringLiteral("icloud"));
         failPendingTransfersForSource(QStringLiteral("icloud_shared"));
+        onAlbumDeleted(m_albumDeletion, {}, false, QStringLiteral("not_confirmed"));
     });
     connect(m_icloudSource.get(), &ICloudSource::libraryCleared, this, &Backend::onLibraryCleared);
     connect(m_icloudSource.get(), &ICloudSource::deletionsHeld, this, [this](int count, int revision, bool notify) {
@@ -2226,6 +2228,41 @@ void Backend::deleteAssets(const QStringList &assetIds) {
     m_deleteSelection = ofSelection ? m_selectionRevision : -1;
     emit deleteChanged();
     emit favoriteChanged();
+}
+
+void Backend::deleteAlbum(const QString &albumId) {
+    const auto album = std::find_if(m_albums.cbegin(), m_albums.cend(), [&](const AlbumInfo &a) {
+        return a.albumId == albumId && a.sourceId == QLatin1String("icloud") && a.kind == QLatin1String("album");
+    });
+    if (deletingAlbum() || !m_icloudSource || album == m_albums.cend())
+        return;
+    m_albumDeletion = m_icloudSource->deleteAlbum(albumId);
+    if (!deletingAlbum())
+        return;
+    m_deletingAlbumTitle = album->title.isEmpty() ? tr("Untitled Album") : album->title;
+    emit deletingAlbumChanged();
+}
+
+void Backend::onAlbumDeleted(int requestId, const QString &albumId, bool ok, const QString &code) {
+    if (!deletingAlbum() || requestId != m_albumDeletion)
+        return;
+    m_albumDeletion = 0;
+    const QString title = std::exchange(m_deletingAlbumTitle, {});
+    emit deletingAlbumChanged();
+    if (!ok) {
+        const QString problem = code == QLatin1String("not_confirmed")
+            ? tr("iCloud didn’t confirm deleting “%1”. Check your albums before trying again.").arg(title)
+            : tr("Couldn’t delete “%1”. Try again.").arg(title);
+        // After what else is said about a sidecar that stopped, which would replace it.
+        QMetaObject::invokeMethod(this, [this, problem] { setError(problem); }, Qt::QueuedConnection);
+        return;
+    }
+    // Out of the list before it is read again, so that Back and Forward pass it by from now on.
+    m_albums.removeIf([&](const AlbumInfo &a) { return a.sourceId == QLatin1String("icloud") && a.albumId == albumId; });
+    rebuildAlbumsLists();
+    if (m_activeView == QLatin1String("album") && m_activeAlbumId == albumId)
+        setView(QStringLiteral("all"));
+    setNotice(tr("Deleted “%1”.").arg(title));
 }
 
 int Backend::cacheLimitGb() const {

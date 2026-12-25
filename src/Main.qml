@@ -80,6 +80,7 @@ ApplicationWindow {
     readonly property var accountSheet: accountSheetLoader.item
     readonly property var uploadConfirmSheet: uploadConfirmSheetLoader.item
     readonly property var deleteSheet: deleteSheetLoader.item
+    readonly property var deleteAlbumSheet: deleteAlbumSheetLoader.item
     readonly property var debugSheet: debugSheetLoader.item
     readonly property var albumProposalSheet: albumProposalLoader.item
     readonly property var albumPickerSheet: albumPickerLoader.item
@@ -88,7 +89,7 @@ ApplicationWindow {
                                          || preferencesDialog.opened || aboutDialog.visible || goToDateDialog.opened
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
                                          || signOutDialog.opened || albumProposalDialog.opened || indexDialog.opened
-                                         || albumPickerDialog.opened
+                                         || albumPickerDialog.opened || deleteAlbumDialog.opened
                                          // Keys typed while its photos are looked up are meant for its field.
                                          || Boolean(backend.albumPicker && backend.albumPicker.checking)
     // Return and Space press the focused header control, sidebar row, or timeline rail control instead of opening a photo.
@@ -1619,8 +1620,9 @@ ApplicationWindow {
                 glyphChevronLeft: win.glyphChevronLeft
                 glyphPlus: win.glyphPlus
                 onApplicationMenuRequested: fromKeyboard => win.toggleApplicationMenu(fromKeyboard)
-                onAlbumMenuRequested: (albumId, sceneX, sceneY) => {
+                onAlbumMenuRequested: (albumId, title, sceneX, sceneY) => {
                     albumContextMenu.albumId = albumId
+                    albumContextMenu.albumTitle = title
                     albumContextMenu.openAt(sceneX, sceneY, false, null)
                 }
                 onAuthenticationRequested: win.openAuthentication()
@@ -5997,6 +5999,63 @@ ApplicationWindow {
         }
     }
 
+    // Confirm deleting one of the user's albums; its photos stay (Q63).
+    Dialog {
+        id: deleteAlbumDialog
+        objectName: "deleteAlbumDialog"
+        anchors.centerIn: Overlay.overlay
+        contentWidth: 420
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        enter: null
+        exit: null
+        title: qsTr("Delete Album")
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        property string albumId: ""
+        property string albumTitle: ""
+
+        Connections {
+            target: backend
+            enabled: deleteAlbumDialog.opened
+            function onCapabilitiesChanged() {
+                if (!backend.canAlbums)
+                    deleteAlbumDialog.reject()
+            }
+        }
+        Connections {
+            target: backend.userAlbums
+            enabled: deleteAlbumDialog.opened
+            function onRevisionChanged() { // deleted on another device, say
+                if (!backend.userAlbums.contains(deleteAlbumDialog.albumId))
+                    deleteAlbumDialog.reject()
+            }
+        }
+
+        property bool everOpened: false
+        onAboutToShow: everOpened = true
+        onOpened: win.deleteAlbumSheet.focusDefault()
+        onAccepted: backend.deleteAlbum(albumId)
+
+        contentItem: Loader {
+            id: deleteAlbumSheetLoader
+            objectName: "deleteAlbumSheetLoader"
+            active: deleteAlbumDialog.everOpened
+            source: "qrc:/DeleteAlbumSheet.qml"
+            onLoaded: {
+                const sheet = win.deleteAlbumSheet
+                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
+                sheet.albumTitle = Qt.binding(() => deleteAlbumDialog.albumTitle)
+                sheet.confirmed.connect(deleteAlbumDialog.accept)
+                sheet.cancelled.connect(deleteAlbumDialog.reject)
+            }
+        }
+    }
+
     // Redacted Debug Log & Cache Info Dialog (D)
     Dialog {
         id: debugDialog
@@ -6654,7 +6713,7 @@ ApplicationWindow {
         onTriggered: function(actionId) { win.handleContextMenuAction(actionId) }
     }
 
-    // An album's own ways in (Q29): its sidebar row's context menu.
+    // An album's own ways in (Q29) and out (Q63): its sidebar row's context menu.
     PhotoContextMenu {
         id: albumContextMenu
         objectName: "albumContextMenu"
@@ -6662,10 +6721,14 @@ ApplicationWindow {
         themeObj: theme
         rightToLeft: win.rightToLeft
         property string albumId: ""
+        property string albumTitle: ""
         items: [
-            { id: "addPhotos", text: qsTr("Add Photos…") },
-            { id: "addFolder", text: qsTr("Add Folder…") },
-            { id: "pasteIntoAlbum", text: qsTr("Paste into Album") }
+            { id: "addPhotos", visible: backend.canUpload, text: qsTr("Add Photos…") },
+            { id: "addFolder", visible: backend.canUpload, text: qsTr("Add Folder…") },
+            { id: "pasteIntoAlbum", visible: backend.canUpload, text: qsTr("Paste into Album") },
+            { separator: true },
+            { id: "deleteAlbum", visible: backend.canAlbums && !backend.deletingAlbum, destructive: true,
+              text: qsTr("Delete Album…") }
         ]
         onTriggered: function(actionId) {
             if (actionId === "addPhotos")
@@ -6674,6 +6737,11 @@ ApplicationWindow {
                 backend.uploads.importFolder(albumId)
             else if (actionId === "pasteIntoAlbum")
                 backend.uploads.paste(albumId)
+            else if (actionId === "deleteAlbum") {
+                deleteAlbumDialog.albumId = albumId
+                deleteAlbumDialog.albumTitle = albumTitle
+                deleteAlbumDialog.open()
+            }
         }
     }
 

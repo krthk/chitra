@@ -3275,6 +3275,10 @@ class SyncProtocolV2Tests(unittest.TestCase):
                 self.assertEqual(self._events("album_created"),
                                  [{"event": "album_created", "id": 2, "title": "Trip", "ok": False,
                                    "code": "writes_unavailable"}])
+                self.srv.handle_command({"id": 4, "cmd": "album_delete", "album_id": "A"})
+                self.assertEqual(self._events("album_deleted"),
+                                 [{"event": "album_deleted", "id": 4, "album_id": "A", "ok": False,
+                                   "code": "writes_unavailable"}])
                 # Uploading into an album needs the same.
                 self.srv.handle_command({"id": 3, "cmd": "upload", "album_id": "A", "files": [{"path": str(photo)}]})
                 self.assertEqual(self._events("upload_queued"),

@@ -570,6 +570,13 @@
   "Add Photos…": "إضافة صور…",
   "Add Folder…": "إضافة مجلد…",
   "Paste into Album": "لصق في الألبوم",
+  "Delete Album…": "حذف الألبوم…",
+  "Delete Album": "حذف الألبوم",
+  "Delete “%1”?": "حذف «%1»؟",
+  "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "تبقى الصور الموجودة فيه في مكتبتك. سيختفي الألبوم من جميع أجهزتك، ولا يمكن التراجع عن ذلك.",
+  "Deleted “%1”.": "تم حذف «%1».",
+  "Couldn’t delete “%1”. Try again.": "تعذر حذف «%1». أعد المحاولة.",
+  "iCloud didn’t confirm deleting “%1”. Check your albums before trying again.": "لم يؤكد iCloud حذف «%1». تحقق من ألبوماتك قبل إعادة المحاولة.",
   "Add %Ln files to “%1”?": {
     "zero": "إضافة %Ln ملف إلى «%1»؟",
     "one": "إضافة ملف واحد إلى «%1»؟",

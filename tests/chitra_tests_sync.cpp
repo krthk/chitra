@@ -2200,6 +2200,139 @@ private slots:
         QCOMPARE(sent, (QStringList{"album_add P1", "album_create ", "album_add P2"}));
     }
 
+    // album_delete (v23): one command that names the album, and its answer, told apart by its id.
+    void deleteAlbumSpeaksTheProtocol() {
+        AlbumRig rig; // for its catalog and sidecar
+        QVERIFY(rig.start());
+        rig.backend.reset();
+        QFile::remove(rig.dir.filePath("upload.commands"));
+        chitra::CatalogDb db(rig.dbPath());
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, rig.opts.cacheDir);
+        chitra::ICloudSource source(&db, &cache, rig.opts.sessionDir, rig.opts.syncExecutable, true);
+        QSignalSpy deleted(&source, &chitra::ICloudSource::albumDeleted);
+        QSignalSpy albums(&source, &chitra::ICloudSource::albumsChanged);
+        QCOMPARE(source.deleteAlbum("TRIP"), 0); // no sidecar, so no capability
+        source.start();
+        QTRY_VERIFY(source.capabilities().albums);
+        QCOMPARE(source.deleteAlbum({}), 0);
+        const int first = source.deleteAlbum("TRIP");
+        QVERIFY(first > 0);
+        QTRY_COMPARE(deleted.size(), 1);
+        QCOMPARE(deleted.at(0), (QVariantList{first, "TRIP", true, QString()}));
+        QCOMPARE(albums.size(), 1); // told before the answer
+        QVERIFY(rig.setMode("delete_fails:not_confirmed"));
+        const int second = source.deleteAlbum("INNER");
+        QVERIFY(second > first);
+        QTRY_COMPARE(deleted.size(), 2);
+        QCOMPARE(deleted.at(1), (QVariantList{second, "INNER", false, QString("not_confirmed")}));
+        QCOMPARE(rig.commands(), (QList<QJsonObject>{
+            {{"cmd", "album_delete"}, {"id", first}, {"album_id", "TRIP"}},
+            {{"cmd", "album_delete"}, {"id", second}, {"album_id", "INNER"}}}));
+        source.stop();
+    }
+
+    // #672: the album goes once iCloud has it deleted, its photos stay, and no way back leads to it.
+    void deletedAlbumLeavesTheListItsViewAndTheHistory() {
+        AlbumRig rig;
+        QVERIFY(rig.start());
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        QTRY_VERIFY(rig.backend->canAlbums() && !rig.backend->userAlbums().isEmpty());
+        const auto listed = [&] {
+            QStringList out;
+            for (const QVariant &a : rig.backend->userAlbums())
+                out << a.toMap().value("albumId").toString();
+            out.sort();
+            return out;
+        };
+        QCOMPARE(listed(), (QStringList{"FOLD", "INNER", "TRIP"}));
+
+        // Not a folder, a Shared Album or one that isn't there.
+        for (const char *id : {"FOLD", "SH1", "NONE", ""})
+            rig.backend->deleteAlbum(id);
+        QVERIFY(!rig.backend->deletingAlbum());
+
+        rig.backend->setView("favorites");
+        rig.backend->openAlbum("icloud", "TRIP");
+        QTRY_COMPARE(rig.shown(), QStringList{"P4"});
+        rig.backend->openAlbum("icloud", "INNER");
+        rig.backend->goBack();
+        QCOMPARE(rig.backend->activeAlbumId(), QString("TRIP"));
+        QTRY_COMPARE(rig.shown(), QStringList{"P4"});
+        rig.backend->openViewer(0);
+        QVERIFY(rig.backend->viewerOpen());
+
+        QSignalSpy pending(rig.backend.get(), &chitra::Backend::deletingAlbumChanged);
+        rig.backend->deleteAlbum("TRIP");
+        QVERIFY(rig.backend->deletingAlbum());
+        QCOMPARE(listed(), (QStringList{"FOLD", "INNER", "TRIP"})); // until iCloud confirms it
+        rig.backend->deleteAlbum("INNER"); // one at a time
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Deleted “Trip”."));
+        QVERIFY(!rig.backend->deletingAlbum());
+        QCOMPARE(pending.size(), 2);
+        QCOMPARE(listed(), (QStringList{"FOLD", "INNER"}));
+        QCOMPARE(rig.backend->activeView(), QString("all"));
+        QCOMPARE(rig.backend->activeAlbumId(), QString());
+        QVERIFY(!rig.backend->viewerOpen());
+        QTRY_COMPARE(rig.backend->totalCount(), 7); // P4 among them
+        QVERIFY(rig.index("P4") >= 0);
+
+        rig.backend->goBack(); // past the album
+        QCOMPARE(rig.backend->activeView(), QString("favorites"));
+        rig.backend->goForward();
+        QCOMPARE(rig.backend->activeView(), QString("all"));
+        QTest::qWait(100);
+        QCOMPARE(listed(), (QStringList{"FOLD", "INNER"})); // the catalog says the same
+
+        // Another view stays where it is.
+        rig.backend->setView("favorites");
+        rig.backend->deleteAlbum("INNER");
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Deleted “Inner”."));
+        QCOMPARE(rig.backend->activeView(), QString("favorites"));
+        QCOMPARE(rig.commands().size(), 2);
+        QCOMPARE(rig.commands().at(0).value("cmd").toString(), QString("album_delete"));
+        QCOMPARE(rig.commands().at(0).value("album_id").toString(), QString("TRIP"));
+        QCOMPARE(rig.commands().at(1).value("album_id").toString(), QString("INNER"));
+    }
+
+    void albumThatWasNotDeletedStaysAndSaysWhy_data() {
+        QTest::addColumn<QByteArray>("mode");
+        QTest::addColumn<bool>("signOut");
+        QTest::addColumn<QString>("message");
+        const QString failed = "Couldn’t delete “Trip”. Try again.";
+        const QString check = "iCloud didn’t confirm deleting “Trip”. Check your albums before trying again.";
+        QTest::newRow("failed") << QByteArray("delete_fails:album_delete_failed") << false << failed;
+        QTest::newRow("busy") << QByteArray("delete_fails:write_busy") << false << failed;
+        QTest::newRow("not-confirmed") << QByteArray("delete_fails:not_confirmed") << false << check;
+        QTest::newRow("sidecar-stops") << QByteArray("delete_exits") << false << check;
+        QTest::newRow("signed-out") << QByteArray("delete_silent") << true << check;
+    }
+
+    void albumThatWasNotDeletedStaysAndSaysWhy() {
+        QFETCH(QByteArray, mode);
+        QFETCH(bool, signOut);
+        QFETCH(QString, message);
+        AlbumRig rig;
+        QVERIFY(rig.start(mode));
+        QTRY_VERIFY(rig.backend->canAlbums() && rig.backend->userAlbums().size() == 3);
+        rig.backend->openAlbum("icloud", "TRIP");
+        QTRY_COMPARE(rig.shown(), QStringList{"P4"});
+        rig.backend->deleteAlbum("TRIP");
+        QVERIFY(rig.backend->deletingAlbum());
+        if (signOut) {
+            QTRY_COMPARE(rig.commands().size(), 1);
+            rig.backend->signOut(false);
+        }
+        QTRY_COMPARE(rig.backend->errorMessage(), message);
+        QVERIFY(!rig.backend->deletingAlbum());
+        QTest::qWait(100);
+        QCOMPARE(rig.backend->errorMessage(), message); // it is what stays on screen
+        QCOMPARE(rig.commands().size(), 1);
+        QCOMPARE(rig.backend->activeAlbumId(), QString("TRIP"));
+        QCOMPARE(rig.shown(), QStringList{"P4"});
+        QCOMPARE(rig.backend->userAlbums().size(), 3);
+    }
+
     void albumTitlesAreOneLine() {
         for (const char16_t c : {u'\n', u'\r', u'\t', u'\v', u'\f', u'\x1b', u'\x7f', u'\x85', u'\x9b', u'\u2028', u'\u2029'})
             QVERIFY2(!chitra::AlbumProposal::titleProblem(QStringLiteral("a") + QChar(c) + QStringLiteral("b")).isEmpty(),
