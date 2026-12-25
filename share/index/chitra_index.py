@@ -938,9 +938,11 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
 
         # With --photo the model isn't downloaded, and photos that aren't indexed yet wait for a build of all.
         may_embed = not args.photo or model.downloaded(models)
-        todo, again, skipped = [], [], 0
+        todo, again, named, skipped = [], [], [], 0
         for photo in photos:
             if embedded(row := known.get(photo.id), photo):
+                if args.photo and chosen(args, photo):
+                    named.append(photo)
                 if may_embed and chosen(args, photo) and (path := sharper_image(args.cache_dir, photo, row)):
                     again.append((photo, "thumb", path))
             elif args.photo:
@@ -969,8 +971,9 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
         done |= {"removed": len(gone), "skipped_no_image": skipped, "pending": len(todo) - done["indexed"]}
         if not args.photo:
             choose_for_text(db, model, models, photos)
-        elif again and has_ocr(db):  # else a build of all has yet to choose
-            choose_for_text(db, model, models, [photo for photo, *_ in again])
+        elif may_embed and has_ocr(db):  # else a build of all has yet to choose
+            # Not only those embedded again just now: a run stopped after that left theirs undecided.
+            choose_for_text(db, model, models, named)
         done["text"] = read_text(db, ocr, photos, args, may_use_gpu, report)
         done["faces"] = read_faces(db, faces, models, photos, args, may_use_gpu, report)
         report({"event": "done", **done})

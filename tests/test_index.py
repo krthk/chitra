@@ -278,6 +278,19 @@ class IndexTest(WorkerTest):
         self.assertEqual([photo["state"] for photo in self.text("fetched", "other")], ["read", "skipped"])
         self.assertEqual(self.with_text("boarding"), ["fetched"])
 
+    def test_a_build_of_some_photos_stopped_before_their_text_decides_on_it_when_run_again(self):
+        self.library.add("fetched", b"1 0 0 0", tier="preview")
+        self.build()
+        self.library.cache_image("ck-fetched", "thumb", b"0 0 0 1\nBoarding pass")
+        with mock.patch.object(chitra_index, "choose_for_text", side_effect=chitra_index.Cancelled):
+            code, lines = self.run_worker("build", "--json-progress", "--photo", "fetched")
+        self.assertEqual((code, lines[-1]["error"]["code"]), (130, "cancelled"))
+        self.assertEqual(self.embedded_from()["fetched"][0], "thumb")  # that much was kept
+        self.assertEqual(self.text("fetched")[0]["state"], None)
+        done = self.build("--photo", "fetched")
+        self.assertEqual((done["sharpened"], done["text"]["read"]), (0, 1))
+        self.assertEqual(self.with_text("boarding"), ["fetched"])
+
     def test_a_build_of_some_photos_leaves_choosing_the_others_to_a_build_of_all(self):
         for name in ("fetched", "other"):
             self.library.add(name, b"0 0 0 1", tier="preview")
