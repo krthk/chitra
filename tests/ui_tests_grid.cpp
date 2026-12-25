@@ -3422,6 +3422,61 @@ private slots:
         settle(ui.window);
     }
 
+    // #604: Years and Months show cards, so the photo last focused in the grid isn't on screen:
+    // F and Del leave it alone. A selection made before switching is still acted on.
+    void writeKeysTakeNoUnseenPhotoInYearsAndMonths_data() {
+        QTest::addColumn<QString>("granularity");
+        QTest::newRow("years") << QString("years");
+        QTest::newRow("months") << QString("months");
+    }
+    void writeKeysTakeNoUnseenPhotoInYearsAndMonths() {
+        QFETCH(QString, granularity);
+        UiHarness ui;
+        openSelectable(ui, "unseen-write-target-" + granularity, "en", false, 30);
+        if (QTest::currentTestFailed())
+            return;
+        auto *dialog = ui.window->findChild<QObject *>("deleteDialog");
+        QVERIFY(dialog);
+        const auto enabled = [&](const QVariantMap &target) { return target.value("enabled").toBool(); };
+        const char cardsKey = granularity == "years" ? '1' : '2';
+
+        click(ui.window, ui.visibleTile("icloud|sel-002"));
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|sel-002"));
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        QVERIFY(enabled(ui.backend->favoriteTarget()) && enabled(ui.backend->deleteTarget()));
+
+        pressChar(ui.window, cardsKey);
+        QTRY_COMPARE(ui.backend->gridGranularity(), granularity);
+        settle(ui.window);
+        QVERIFY(!enabled(ui.backend->favoriteTarget()));
+        QVERIFY(!enabled(ui.backend->deleteTarget()));
+        QCOMPARE(ui.backend->favoriteTarget().value("count").toInt(), 0);
+        pressChar(ui.window, 'F');
+        pressKey(ui.window, Qt::Key_Delete);
+        settle(ui.window);
+        QVERIFY(!dialog->property("visible").toBool());
+
+        // Back in the grid the photo is on screen again, and so is the target.
+        pressChar(ui.window, '3');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
+        QTRY_VERIFY(enabled(ui.backend->favoriteTarget()));
+        QCOMPARE(ui.backend->favoriteTarget().value("compositeKey").toString(), QString("icloud|sel-002"));
+
+        // A selection made here still counts on the cards. The sidecar logs commands in order:
+        // this one is the first, so the F pressed with nothing selected sent none.
+        selectTiles(ui, {"sel-000", "sel-003"});
+        pressChar(ui.window, cardsKey);
+        QTRY_COMPARE(ui.backend->gridGranularity(), granularity);
+        QCOMPARE(ui.backend->selectedCount(), 2);
+        QVERIFY(enabled(ui.backend->favoriteTarget()));
+        pressChar(ui.window, 'F');
+        QTRY_COMPARE(sentWrites(ui).size(), 1);
+        QStringList sent = sentWrites(ui).first();
+        sent.sort();
+        QCOMPARE(sent, QStringList({"sel-000", "sel-003"}));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // #501: Favorite, Copy, Export and Delete act on the whole selection.
     void selectionActions_data() {
         QTest::addColumn<QString>("language");
