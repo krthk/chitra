@@ -170,7 +170,11 @@ constexpr Param kPeople[] = {
      "Needs the user's `chitra index`: without it there are no counts."},
 };
 constexpr Param kStats[] = {
-    {"by", Type::String, "What to group by. Default kind.", "camera|lens|year|month|day|kind|country", 0, 0, false, false, "kind"},
+    {"by", Type::String, "What to group by. Default kind.", "camera|lens|year|month|day|kind|country|state|place|person", 0, 0, false, false, "kind"},
+    {"person", Type::Strings,
+     "Only photos with this person's face: a name from the people tool, whole, any case. With several "
+     "names, only photos with all of them in.",
+     nullptr, 1, 20},
 };
 constexpr Param kExport[] = {
     {"ids", Type::Strings, "Ids from search.", nullptr, 1, kMaxExportIds, true, true},
@@ -477,8 +481,12 @@ const Tool kTools[] = {
     {"stats",
      "Count photos",
      "Count the photos and videos that match the filters, grouped by camera, lens, year, "
-     "kind or country, or by month or day, in date order: a trip's dates. With how many of "
-     "each are favorites. Hidden and deleted photos are not counted.",
+     "kind, country, state (\"Hawaii, United States\"), place (the nearest named one, as in search) or person "
+     "(who was on a trip), or by month or day, in date order: a trip's dates. With how many of "
+     "each are favorites. A null key holds the photos it isn't known of. By person, a photo counts for everyone "
+     "with a name that search finds in it, and under null when that is nobody; that and the person filter need "
+     "the user's `chitra index`. \"person_weak\": true means all matches of the person asked for are unsure. "
+     "Hidden and deleted photos are not counted.",
      kStats, kFilters},
     {"get",
      "Get photo files",
@@ -571,9 +579,11 @@ QJsonObject inputSchema(const Tool &tool) {
     return schema;
 }
 
-QJsonObject toolList() {
+QJsonObject toolList(bool readOnly) {
     QJsonArray list;
     for (const Tool &tool : kTools) {
+        if (readOnly && !tool.readOnly)
+            continue;
         list.append(QJsonObject{
             {QStringLiteral("name"), QLatin1String(tool.name)},
             {QStringLiteral("title"), QLatin1String(tool.title)},
@@ -743,7 +753,8 @@ QJsonObject resourceTemplates() {
 
 class Server {
 public:
-    explicit Server(int output) : m_output(output) {}
+    // readOnly: the tools that act don't exist.
+    Server(int output, bool readOnly) : m_output(output), m_readOnly(readOnly) {}
 
     bool failed() const { return m_failed; }
 
@@ -808,7 +819,9 @@ private:
                              {QStringLiteral("version"), chitra::buildVersion()}}},
                 {QStringLiteral("instructions"),
                  QStringLiteral("The user's iCloud Photos library as cached on this computer. Hidden and "
-                                "deleted photos are never returned.")},
+                                "deleted photos are never returned.")
+                     + QLatin1String(m_readOnly ? " This server is read-only: it has no tools to export photos to a "
+                                                  "folder, show one in Chitra or propose an album." : "")},
             });
         }
         const bool list = method == QLatin1String("tools/list") || method == QLatin1String("resources/list")
@@ -822,7 +835,7 @@ private:
             if (params.contains(QStringLiteral("cursor"))) // one page, so no cursor was ever given out
                 return fail(id, InvalidParams, QStringLiteral("unknown cursor"));
             if (method == QLatin1String("tools/list"))
-                return reply(id, toolList());
+                return reply(id, toolList(m_readOnly));
             if (method == QLatin1String("resources/list")) // the library is too large to list
                 return reply(id, {{QStringLiteral("resources"), QJsonArray()}});
             return reply(id, resourceTemplates());
@@ -834,7 +847,7 @@ private:
         if (!name.isString() || (!arguments.isUndefined() && !arguments.isObject()))
             return fail(id, InvalidParams, QStringLiteral("tools/call takes a name and an arguments object"));
         for (const Tool &tool : kTools) {
-            if (name.toString() == QLatin1String(tool.name))
+            if (name.toString() == QLatin1String(tool.name) && (tool.readOnly || !m_readOnly))
                 return reply(id, callTool(tool, arguments.toObject()));
         }
         fail(id, InvalidParams, QStringLiteral("Unknown tool: %1").arg(name.toString()));
@@ -920,6 +933,7 @@ private:
     }
 
     int m_output;
+    bool m_readOnly;
     bool m_initialized = false;
     bool m_announced = false;
     bool m_failed = false;
@@ -943,7 +957,7 @@ void adoptSessionEnvironment() {
         qputenv("WAYLAND_DISPLAY", displays.constFirst().toUtf8());
 }
 
-int serve() {
+int serve(bool readOnly) {
     // Only protocol messages may reach stdout: keep it to ourselves and send anything
     // else that prints there to stderr. Not inherited by the app `show` starts.
     const int output = ::fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 3);
@@ -954,7 +968,7 @@ int serve() {
     // The first search by description starts it, and it ends by itself. An agent often asks several times in a row.
     chitra::DescriptionHelper helper;
     keepDescriptionHelper(&helper);
-    Server server(output);
+    Server server(output, readOnly);
     char *line = nullptr;
     size_t capacity = 0;
     for (ssize_t length; !server.failed() && (length = ::getline(&line, &capacity, stdin)) >= 0;)
@@ -1119,7 +1133,7 @@ AgentSetup setupAgents() {
 int runMcp(const QStringList &args) {
     const QString command = QStringLiteral("mcp");
     QCommandLineParser parser;
-    for (const char *name : {"help", "setup", "remove", "print"})
+    for (const char *name : {"help", "setup", "remove", "print", "read-only"})
         parser.addOption(QCommandLineOption(QLatin1String(name)));
     parser.addOption(QCommandLineOption(QStringLiteral("max-read-mb"), QString(), QStringLiteral("N")));
     QStringList rest = args;
@@ -1128,13 +1142,16 @@ int runMcp(const QStringList &args) {
         return usageError(command, parser.errorText());
     if (parser.isSet(QStringLiteral("help"))) {
         out(QStringLiteral(
-            "Usage: chitra mcp [--max-read-mb N]\n"
+            "Usage: chitra mcp [--read-only] [--max-read-mb N]\n"
             "       chitra mcp --setup [claude|codex|all] [--print]\n"
             "       chitra mcp --remove [claude|codex|all] [--print]\n"
             "\n"
             "Without options, a Model Context Protocol server on standard input and output, for an\n"
             "AI agent to search and export your photos. --setup registers it with Claude Code and\n"
             "Codex (default: whichever are installed); --print only shows the commands.\n"
+            "\n"
+            "--read-only leaves out the tools that act (export, show, propose_album), for an agent that\n"
+            "should only answer questions.\n"
             "\n"
             "--max-read-mb (or CHITRA_MCP_MAX_READ_MB) lowers the largest file sent through the\n"
             "connection from 50 MiB to N (at least 1), for clients that accept less; larger originals\n"
@@ -1149,6 +1166,9 @@ int runMcp(const QStringList &args) {
     const bool capped = parser.isSet(QStringLiteral("max-read-mb"));
     if (capped && (setup || remove))
         return usageError(command, QStringLiteral("--max-read-mb is for the server, not --setup or --remove"));
+    const bool readOnly = parser.isSet(QStringLiteral("read-only"));
+    if (readOnly && (setup || remove))
+        return usageError(command, QStringLiteral("--read-only is for the server, not --setup or --remove"));
     if (!setup && !remove) {
         if (!targets.isEmpty() || print)
             return usageError(command, QStringLiteral("that goes with --setup or --remove"));
@@ -1157,7 +1177,7 @@ int runMcp(const QStringList &args) {
         const QString variable = capped ? QString() : qEnvironmentVariable("CHITRA_MCP_MAX_READ_MB");
         if (!variable.isEmpty() && !setMaxRead(variable))
             note(QStringLiteral("CHITRA_MCP_MAX_READ_MB takes a number of MiB from 1 to 50: keeping 50 MiB"));
-        return serve();
+        return serve(readOnly);
     }
     const QString target = targets.value(0, QStringLiteral("all"));
     if (targets.size() > 1

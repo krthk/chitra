@@ -422,11 +422,41 @@ private slots:
         QCOMPARE(cliGroups(catalog.stats(cliq::StatsBy::Country, {}, &error)),
                  (QStringList{"United States:6:0", "France:4:2", "?:2:0", "Fiji:2:0", "India:2:0", "Georgia:1:0",
                               "Germany:1:0", "Monaco:1:0", "Pakistan:1:0", "Switzerland:1:0", "United Kingdom:1:0"}));
+        // By state with the country's name, which is what tells the two Georgias and the two Punjabs apart.
+        const QJsonObject states = catalog.stats(cliq::StatsBy::State, {}, &error);
+        QCOMPARE(states.value("by").toString(), QString("state"));
+        QCOMPARE(states.value("total").toInt(), 22);
+        QCOMPARE(cliGroups(states),
+                 (QStringList{"?:2:0", "Northern, Fiji:2:0", "Alaska, United States:1:0", "Alpes-Maritimes, France:1:0",
+                              QString::fromUtf8("Baden-Württemberg, Germany:1:0"), "Bas-Rhin, France:1:0",
+                              "California, United States:1:0", "Geneva, Switzerland:1:0", "Georgia, United States:1:0",
+                              "Hawaii, United States:1:0", "Kansas, United States:1:0", "Missouri, United States:1:0",
+                              "Monaco, Monaco:1:0", "Paris, France:1:1", "Punjab, India:1:0", "Punjab, Pakistan:1:0",
+                              "Tbilisi, Georgia:1:0", "Uttar Pradesh, India:1:0", "Westminster, United Kingdom:1:0",
+                              "Yvelines, France:1:1"}));
+        // The nearest named place, across a border too, as search names it.
+        const QJsonObject places = catalog.stats(cliq::StatsBy::Place, {}, &error);
+        QCOMPARE(places.value("by").toString(), QString("place"));
+        QCOMPARE(places.value("total").toInt(), 22);
+        QCOMPARE(cliGroups(places),
+                 (QStringList{"?:4:0", "Kansas City:2:0", "Strasbourg:2:0", "Agra:1:0", "Amritsar:1:0", "Atlanta:1:0",
+                              "Geneva:1:0", "Honolulu:1:0", "Labasa:1:0", "Lahore:1:0", "London:1:0", "Monaco:1:0",
+                              "Nice:1:0", "Paris:1:1", "San Jose:1:0", "Tbilisi:1:0", "Versailles:1:1"}));
+        QHash<QString, int> named;
+        for (const QJsonValue &photo : catalog.search({}, {}, &error).value("assets").toArray())
+            ++named[photo.toObject().value("place").toString()];
+        for (const QJsonValue &value : places.value("groups").toArray()) {
+            const QJsonObject group = value.toObject();
+            QCOMPARE(named.take(group.value("key").toString()), group.value("count").toInt());
+        }
+        QVERIFY(named.isEmpty());
         cliq::Filters inFrance;
         inFrance.place = "France";
         const QJsonObject years = catalog.stats(cliq::StatsBy::Year, inFrance, &error);
         QCOMPARE(cliGroups(years), (QStringList{"2020:2:0", "2023:1:1", "2024:1:1"}));
         QCOMPARE(years.value("area").toObject().value("name").toString(), QStringLiteral("France"));
+        QCOMPARE(cliGroups(catalog.stats(cliq::StatsBy::State, inFrance, &error)),
+                 (QStringList{"Alpes-Maritimes, France:1:0", "Bas-Rhin, France:1:0", "Paris, France:1:1", "Yvelines, France:1:1"}));
         QVERIFY2(error.isEmpty(), qPrintable(error));
     }
 
@@ -762,6 +792,11 @@ private slots:
         QVERIFY2(err.contains("Georgia, United States"), err.constData());
         QCOMPARE(run({"stats", "--by=country"}), 0);
         QVERIFY2(out.contains("France") && err.isEmpty(), out.constData());
+        QCOMPARE(run({"stats", "--by=state", "--favorite"}), 0);
+        QCOMPARE(out, QByteArray("count  favorites  state\n    1          1  Paris, France\n"
+                                 "    1          1  Yvelines, France\n2 matching\n"));
+        QCOMPARE(run({"stats", "--by=place", "--favorite", "--json"}), 0);
+        QCOMPARE(cliGroups(json().object()), (QStringList{"Paris:1:1", "Versailles:1:1"}));
         // Catalog text reaches a terminal without its control characters.
         QCOMPARE(run({"info", "a1"}), 0);
         QVERIFY2(out.contains("IMG [31m.HEIC") && !out.contains('\x1b'), out.constData());
@@ -779,6 +814,8 @@ private slots:
                                          QStringList{"search", "--from", "2024-01-02", "--to", "2024-01-01"},
                                          QStringList{"stats", "--from=2024-01-02", "--to=2024-01-01"},
                                          QStringList{"stats", "--by=week"}, QStringList{"stats", "--by=year", "--oldest"},
+                                         QStringList{"stats", "--by=person", "--min-score=0.5"},
+                                         QStringList{"stats", "--by=year", "--person", " "},
                                          QStringList{"search", "--oldest", "--text", "dog"},
                                          QStringList{"search", "--oldest", "--like", "a1"}}) {
             QCOMPARE(run(usage), 2);
@@ -899,7 +936,8 @@ private slots:
                 QCOMPARE(properties.value("oldest").toObject().value("type").toString(), QString("boolean"));
             if (names.last() == "stats") {
                 QCOMPARE(properties.value("by").toObject().value("enum").toArray(),
-                         (QJsonArray{"camera", "lens", "year", "month", "day", "kind", "country"}));
+                         (QJsonArray{"camera", "lens", "year", "month", "day", "kind", "country", "state", "place", "person"}));
+                QCOMPARE(properties.value("person").toObject().value("type").toString(), QString("array"));
             }
             if (names.last() == "get") {
                 QCOMPARE(tool.value("annotations").toObject(),
@@ -953,6 +991,9 @@ private slots:
                  (QStringList{"2023-07:1:1", "2024-03:1:1"}));
         QCOMPARE(cliGroups(data(call("stats", {{"by", "day"}, {"favorite", true}}))),
                  (QStringList{"2023-07-01:1:1", "2024-03-10:1:1"}));
+        QCOMPARE(cliGroups(data(call("stats", {{"by", "state"}, {"favorite", true}}))),
+                 (QStringList{"Paris, France:1:1", "Yvelines, France:1:1"}));
+        QVERIFY(errorText(call("stats", {{"by", "person"}})).contains("no image index yet"));
         QCOMPARE(cliIds(data(call("search", {{"oldest", true}, {"limit", 2}, {"offset", 1}}))),
                  (QStringList{"east", "a4"}));
         QVERIFY(errorText(call("search", {{"oldest", true}, {"text", "dog"}})).contains("--oldest"));
@@ -1294,6 +1335,55 @@ private slots:
         QVERIFY(mcp.server.waitForFinished(30000));
         QCOMPARE(mcp.server.exitCode(), 0);
         QCOMPARE(mcp.server.readAllStandardOutput(), QByteArray());
+    }
+
+    // --read-only (#597): the tools that act don't exist, whatever the client makes of the hints.
+    void mcpReadOnlyHasNoToolThatActs() {
+        QTemporaryDir home;
+        const QString dataDir = home.filePath("data/chitra"), cacheDir = home.filePath("cache/chitra");
+        QVERIFY(QDir().mkpath(dataDir) && QDir().mkpath(cacheDir + "/thumbs") && QDir().mkpath(home.filePath("run")));
+        QVERIFY(writeCliCatalog(dataDir));
+        QVERIFY(write(cacheDir + "/thumbs/a1.jpg", "bytes of a1"));
+        McpClient mcp;
+        QVERIFY(mcp.start(home.path(), {"--read-only"}));
+        QVERIFY(mcp.initialize().value("instructions").toString().contains("read-only"));
+
+        QStringList names;
+        for (const QJsonValue &value : mcp.ask("tools/list").value("result").toObject().value("tools").toArray()) {
+            names << value.toObject().value("name").toString();
+            QVERIFY(value.toObject().value("annotations").toObject().value("readOnlyHint").toBool());
+        }
+        QCOMPARE(names, (QStringList{"search", "info", "albums", "people", "stats", "get"}));
+
+        // Refused as a tool that doesn't exist, before anything is done.
+        const QString to = home.filePath("out");
+        const QJsonArray a1{"a1"};
+        const auto refusal = [&](const QString &name, const QJsonObject &arguments) {
+            const QJsonObject error = mcp.ask("tools/call", {{"name", name}, {"arguments", arguments}}).value("error").toObject();
+            return QStringLiteral("%1 %2").arg(error.value("code").toInt()).arg(error.value("message").toString());
+        };
+        QCOMPARE(refusal("delete", {}), QString("-32602 Unknown tool: delete"));
+        QCOMPARE(refusal("export", {{"ids", a1}, {"to", to}}), QString("-32602 Unknown tool: export"));
+        QCOMPARE(refusal("show", {{"id", "a1"}}), QString("-32602 Unknown tool: show"));
+        QCOMPARE(refusal("propose_album", {{"title", "Trip"}, {"ids", a1}}), QString("-32602 Unknown tool: propose_album"));
+        QVERIFY(!QFileInfo::exists(to));
+
+        // The others work, resources too.
+        QCOMPARE(cliIds(McpClient::data(mcp.call("search", {{"favorite", true}}))), (QStringList{"a1", "a3"}));
+        const QJsonObject read = mcp.ask("resources/read", {{"uri", "chitra://asset/a1/thumb"}});
+        const QString blob = read.value("result").toObject().value("contents").toArray().at(0).toObject().value("blob").toString();
+        QCOMPARE(QByteArray::fromBase64(blob.toLatin1()), QByteArray("bytes of a1"));
+        mcp.server.closeWriteChannel();
+        QVERIFY(mcp.server.waitForFinished(30000));
+
+        for (const char *other : {"--setup", "--remove"}) {
+            McpClient registering;
+            QVERIFY(registering.start(home.path(), {"--read-only", other, "--print"}));
+            registering.server.closeWriteChannel();
+            QVERIFY(registering.server.waitForFinished(30000));
+            QCOMPARE(registering.server.exitCode(), 2);
+            QVERIFY(registering.server.readAllStandardError().contains("--read-only"));
+        }
     }
 
     // --max-read-mb (#504): for clients that accept less than 50 MiB in one message.

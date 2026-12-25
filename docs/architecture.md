@@ -497,6 +497,9 @@ looking each one's details up by primary key.
 `search` orders by capture day and time, newest first; `--oldest` (`oldest` in MCP) is the
 exact reverse, from the same index, and with `--person` replaces the surest-first order.
 `stats --by month|day` lists its groups in date order; the other groupings by count.
+`--by state` and `--by country` ask `Regions` (below), `--by place` asks `Basemap::nearestPlaceName`, as the `place` of
+`search` does; each is an SQL function called for every photo (`chitra_state()`, `chitra_country()`, `chitra_place()`).
+`--by person` and `--person` [read the index](#reading-the-index-559-560).
 
 `--place` with a country or state matches its outline: `Regions` (`src/regions.*`) reads
 the embedded `share/regions/world.crg` on first use (about 15 ms and 8 MB; the GUI never
@@ -573,6 +576,9 @@ clients find no `server/discover` and fall back to `initialize`. A tool is a com
 arguments are turned into a command line, `cli::capture` runs it, and its `--json` output
 is the result, so the rules above (hidden photos, limits of what is read or started) hold
 without a second implementation. A new tool is a line in `kTools` with its parameters.
+`chitra mcp --read-only` (#597) serves only the tools whose `readOnlyHint` is true: the others are left out of
+`tools/list`, and calling one gets the answer an unknown tool gets. Resources can only be read, so they stay. So does
+`get`, which can download into the cache but opens no window and writes nowhere else.
 Because calls run one at a time, a long `export` download or an unanswered proposal delays
 later requests. Codex
 passes servers a bare environment, so the server derives `XDG_RUNTIME_DIR` (for the
@@ -934,7 +940,7 @@ search field has one, and so has `chitra mcp`. `chitra search` is over after one
 #### Reading the index (#559, #560)
 
 `IndexReader` (`src/indexreader.*`) answers every search by content, for the search field, `chitra search` and the MCP
-`search` tool, and how many photos each person is in, for People and `chitra people --photos`. Nothing is started
+`search` tool, how many photos each person is in, for People and `chitra people --photos`, and `chitra stats` by or of a person. Nothing is started
 unless there is a description to turn into a vector. It reads these tables and never creates or changes one:
 
 - `meta`: the format version, model, revision, dimension and dtype must be those this build expects
@@ -955,6 +961,11 @@ A name is matched whole, ignoring case, or an id. With several names after one `
 do; repeated, all of them must be in the photo, whose score is that of the least sure one. A pet is refused
 (`pets_not_supported`), as is a name iCloud doesn't have (`unknown_person`) and someone without a reference picture that
 shows a face (`no_face_crops`), or whose pictures no build has looked at yet (`face_crops_unread`).
+
+`stats --by person` compares each face with everyone's pictures once (`countPeople`), however many people have a name, by the
+same rule and threshold as `--person`. A photo counts for each person in it, so groups can add up to more than
+`total`. One with nobody found, or not looked at yet, is in the unnamed group. Someone in no photo, or without a usable
+reference picture, has no group. `stats --person` first finds those photos, as `search` does, and counts only them.
 
 One question is one read transaction, so a build that writes meanwhile changes nothing in it.
 `Catalog::search` and `Catalog::match` apply all filters, and leave out hidden and deleted photos, **before** the

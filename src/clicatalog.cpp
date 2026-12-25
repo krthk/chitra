@@ -200,8 +200,16 @@ void printHelp(const QString &command) {
         return;
     }
     out(command == QLatin1String("stats")
-            ? QStringLiteral("Usage: chitra stats --by camera|lens|year|month|day|kind|country [filters] [--json]\n\n"
-                             "Groups come with the largest first; months and days in date order, oldest first.\n")
+            ? QStringLiteral("Usage: chitra stats --by camera|lens|year|month|day|kind|country|state|place|person\n"
+                             "                    [--person <name>] [filters] [--json]\n\n"
+                             "Groups come with the largest first; months and days in date order, oldest first.\n"
+                             "By place is by the nearest named place on the offline map.\n"
+                             "\n"
+                             "By who is in photos, found as `chitra search --person` does (run `chitra index` once before):\n"
+                             "  --by person                         Everyone with a name; a photo counts for each of them in it,\n"
+                             "                                      and as (unknown) with none found\n"
+                             "  --person <name>                     Only photos with this person. Give it again for photos\n"
+                             "                                      with all of them in\n")
             : QStringLiteral("Usage: chitra search [--text <description> | --like <id>] [--ocr <words>]\n"
                              "                     [--person <name>] [filters] [--oldest] [--limit N] [--offset N] [--with-gps]\n"
                              "                     [--json]\n\n"
@@ -290,10 +298,10 @@ int runCatalogCommand(const QStringList &args) {
         option("offset");
         flag("oldest");
     }
-    if (isSearch) {
+    if (isSearch)
         option("ocr");
+    if (isSearch || isStats)
         option("person");
-    }
     if (isInfo)
         flag("ocr");
     if (isSearch || isInfo)
@@ -324,7 +332,7 @@ int runCatalogCommand(const QStringList &args) {
     query::StatsBy by = query::StatsBy::Kind;
     const bool byContent = isSearch && (parser.isSet(QStringLiteral("text")) || parser.isSet(QStringLiteral("like")));
     const bool byText = isSearch && parser.isSet(QStringLiteral("ocr"));
-    const bool byPerson = isSearch && parser.isSet(QStringLiteral("person"));
+    const bool byPerson = (isSearch || isStats) && parser.isSet(QStringLiteral("person"));
     std::optional<double> minScore;
     page.withGps = (isSearch || isInfo) && parser.isSet(QStringLiteral("with-gps"));
 
@@ -382,9 +390,13 @@ int runCatalogCommand(const QStringList &args) {
             else if (library != QLatin1String("all"))
                 return usageError(command, QStringLiteral("--library is personal, shared or all"));
         }
+        for (const QString &person : parser.values(QStringLiteral("person"))) {
+            if (person.trimmed().isEmpty())
+                return usageError(command, QStringLiteral("--person needs a value"));
+        }
         if (isSearch) {
             bool ok = false;
-            for (const char *name : {"text", "like", "person"}) {
+            for (const char *name : {"text", "like"}) {
                 for (const QString &each : parser.values(QLatin1String(name))) {
                     if (each.trimmed().isEmpty())
                         return usageError(command, QStringLiteral("--%1 needs a value").arg(QLatin1String(name)));
@@ -432,8 +444,14 @@ int runCatalogCommand(const QStringList &args) {
                 by = query::StatsBy::Day;
             else if (name == QLatin1String("country"))
                 by = query::StatsBy::Country;
+            else if (name == QLatin1String("state"))
+                by = query::StatsBy::State;
+            else if (name == QLatin1String("place"))
+                by = query::StatsBy::Place;
+            else if (name == QLatin1String("person"))
+                by = query::StatsBy::Person;
             else if (name != QLatin1String("kind"))
-                return usageError(command, QStringLiteral("--by is camera, lens, year, month, day, kind or country"));
+                return usageError(command, QStringLiteral("--by is camera, lens, year, month, day, kind, country, state, place or person"));
         }
     }
 
@@ -447,7 +465,12 @@ int runCatalogCommand(const QStringList &args) {
     QJsonObject result;
     QStringList weakPeople;
     QJsonArray list;
-    if (byContent || byText || byPerson) {
+    QVector<QStringList> people; // all of them have to be in a photo
+    if (byPerson) {
+        for (const QString &name : parser.values(QStringLiteral("person")))
+            people << QStringList{name};
+    }
+    if (isSearch && (byContent || byText || byPerson)) {
         const QString text = parser.value(QStringLiteral("text")), words = parser.value(QStringLiteral("ocr"));
         const bool described = parser.isSet(QStringLiteral("text"));
         query::CachedFile like;
@@ -461,8 +484,7 @@ int runCatalogCommand(const QStringList &args) {
                 return runtimeError(QStringLiteral("no photo with id %1").arg(id));
         }
         query::IndexSearch wanted{words, {}, byContent ? minScore : std::nullopt, like.source.isEmpty() ? QString() : like.id};
-        for (const QString &name : parser.values(QStringLiteral("person")))
-            wanted.people << QStringList{name};
+        wanted.people = people;
         if (!byContent)
             wanted.minPerson = minScore;
         wanted.surestFirst = byPerson && !page.oldestFirst;
@@ -482,13 +504,15 @@ int runCatalogCommand(const QStringList &args) {
             result = catalog.search(filters, page, index, wanted, &error);
         if (!index.failure().code.isEmpty())
             return runtimeError(indexError(index.failure()));
-        if (result.contains(QStringLiteral("person_weak"))) {
-            weakPeople = result.value(QStringLiteral("person_weak")).toVariant().toStringList();
-            result.insert(QStringLiteral("person_weak"), true);
-        }
     } else if (isSearch)
         result = catalog.search(filters, page, &error);
-    else if (isStats)
+    else if (isStats && (byPerson || by == query::StatsBy::Person)) {
+        chitra::IndexReader index(paths.dataDir);
+        if (index.open(false))
+            result = catalog.stats(by, filters, &error, &index, people);
+        if (!index.failure().code.isEmpty())
+            return runtimeError(indexError(index.failure()));
+    } else if (isStats)
         result = catalog.stats(by, filters, &error);
     else if (isInfo) {
         result = catalog.info(ids, page.withGps, &error);
@@ -502,6 +526,10 @@ int runCatalogCommand(const QStringList &args) {
         list = catalog.albums(&error);
     if (!error.isEmpty())
         return runtimeError(error);
+    if (result.contains(QStringLiteral("person_weak"))) {
+        weakPeople = result.value(QStringLiteral("person_weak")).toVariant().toStringList();
+        result.insert(QStringLiteral("person_weak"), true);
+    }
 
     // What --place turned out to mean, when that may not be what was asked.
     const QJsonObject area = result.value(QStringLiteral("area")).toObject();
@@ -519,6 +547,11 @@ int runCatalogCommand(const QStringList &args) {
                       others.join(QStringLiteral(" or "))));
     }
 
+    const auto printWeak = [&] {
+        if (!weakPeople.isEmpty())
+            out(clean(QStringLiteral("These matches are unsure: iCloud has few or unclear reference pictures of %1.")
+                          .arg(weakPeople.join(QStringLiteral(" and ")))));
+    };
     if (json) {
         const QJsonDocument document(command == QLatin1String("albums") ? QJsonObject{{command, list}} : result);
         out(QString::fromUtf8(document.toJson(QJsonDocument::Compact)));
@@ -527,9 +560,7 @@ int runCatalogCommand(const QStringList &args) {
         for (const QJsonValue &asset : assets)
             out(assetLine(asset.toObject()));
         out(QStringLiteral("%1 of %2").arg(assets.size()).arg(result.value(QStringLiteral("total")).toInteger()));
-        if (result.contains(QStringLiteral("person_weak")))
-            out(clean(QStringLiteral("These matches are unsure: iCloud has few or unclear reference pictures of %1.")
-                          .arg(weakPeople.join(QStringLiteral(" and ")))));
+        printWeak();
     } else if (isStats) {
         out(QStringLiteral("count  favorites  %1").arg(result.value(QStringLiteral("by")).toString()));
         for (const QJsonValue &value : result.value(QStringLiteral("groups")).toArray()) {
@@ -540,6 +571,7 @@ int runCatalogCommand(const QStringList &args) {
                           .arg(group.value(QStringLiteral("key")).toString(QStringLiteral("(unknown)")))));
         }
         out(QStringLiteral("%1 matching").arg(result.value(QStringLiteral("total")).toInteger()));
+        printWeak();
     } else if (isInfo) {
         printInfo(result);
     } else if (isPeople) {

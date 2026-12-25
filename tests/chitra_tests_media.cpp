@@ -3264,6 +3264,18 @@ private slots:
         QVERIFY(sawCountry);
         QVERIFY(sawMarine);
         QCOMPARE(bm.nearestPlaceName(37.7749, -122.4194), QString("San Francisco"));
+        // Labels too far north or south are passed over before any distance is measured. Where the map is
+        // stretched most, that must still reach a city 88 km away and not one 95 km away, and a region
+        // label up to three times as far; and it must reach across the date line.
+        QCOMPARE(bm.nearestPlaceName(70.44, 18.9553), QString::fromUtf8("Troms\u00f8"));
+        QCOMPARE(bm.nearestPlaceName(70.50, 18.9553), QString("Troms"));
+        QCOMPARE(bm.nearestPlaceName(78.97, 15.6267), QString("Longyearbyen"));
+        QCOMPARE(bm.nearestPlaceName(82.5, -62.3), QString("Alert"));
+        QCOMPARE(bm.nearestPlaceName(-77.85, 166.67), QString("Scott Base"));
+        QCOMPARE(bm.nearestPlaceName(74.0, -40.0), QString("Greenland"));
+        QCOMPARE(bm.nearestPlaceName(64.5, -114.4), QString());
+        QCOMPARE(bm.nearestPlaceName(-16.5, -179.9), QString("Labasa"));
+        QCOMPARE(bm.nearestPlaceName(-0.2, -78.5), QString("Quito"));
         const QVariantList tokyoHits = bm.searchPlaces(QStringLiteral("Tokyo"), 5);
         QVERIFY(!tokyoHits.isEmpty());
         QCOMPARE(tokyoHits.first().toMap().value("name").toString(), QString("Tokyo"));

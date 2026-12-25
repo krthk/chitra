@@ -113,7 +113,7 @@ struct Matches {
     QStringList weakPeople; // the names of whom all matches are doubtful
 };
 
-enum class StatsBy { Camera, Lens, Year, Month, Day, Kind, Country };
+enum class StatsBy { Camera, Lens, Year, Month, Day, Kind, Country, State, Place, Person };
 
 // "photo", or a media kind by its singular name or its view key ("panorama"/"panoramas").
 bool isKnownKind(const QString &kind);
@@ -156,7 +156,10 @@ public:
     // All that the filters allow, newest first. Whoever no longer wants them gets some of them.
     Matches match(const Filters &filters, const std::function<bool()> &stopped, QString *error);
     Names names(QString *error);
-    QJsonObject stats(StatsBy by, const Filters &filters, QString *error);
+    // Only the photos with all of `people` (as in IndexSearch), if any. That and StatsBy::Person need the index,
+    // whose failure() says why when it is the one that can't answer. "person_weak" as in search().
+    QJsonObject stats(StatsBy by, const Filters &filters, QString *error, IndexReader *index = nullptr,
+                      const QVector<QStringList> &people = {});
     QJsonArray albums(QString *error);
     // {"people": [...]}: the people iCloud names, or with `unnamed` everyone, by name. One
     // merged into another isn't listed; their face crops count for the other.

@@ -75,16 +75,33 @@ void sqlInRegion(sqlite3_context *context, int, sqlite3_value **v) {
                                                   sqlite3_value_double(v[1])));
 }
 
+bool hasLocation(sqlite3_value **v) {
+    return sqlite3_value_type(v[0]) != SQLITE_NULL && sqlite3_value_type(v[1]) != SQLITE_NULL;
+}
+
+// NULL without a name.
+void resultName(sqlite3_context *context, const QString &name) {
+    const QByteArray utf8 = name.toUtf8();
+    if (!utf8.isEmpty())
+        sqlite3_result_text(context, utf8.constData(), int(utf8.size()), SQLITE_TRANSIENT);
+}
+
 // chitra_country(latitude, longitude): its name, NULL without a location or a country
 void sqlCountry(sqlite3_context *context, int, sqlite3_value **v) {
-    if (sqlite3_value_type(v[0]) == SQLITE_NULL || sqlite3_value_type(v[1]) == SQLITE_NULL)
+    if (!hasLocation(v))
         return;
     auto *regions = static_cast<Regions *>(sqlite3_user_data(context));
-    const int id = regions->at(sqlite3_value_double(v[0]), sqlite3_value_double(v[1])).country;
-    if (id < 0)
+    resultName(context, regions->region(regions->at(sqlite3_value_double(v[0]), sqlite3_value_double(v[1])).country).name);
+}
+
+// chitra_state(latitude, longitude): "Punjab, India", as --place takes it: other countries have one of that name.
+void sqlState(sqlite3_context *context, int, sqlite3_value **v) {
+    if (!hasLocation(v))
         return;
-    const QByteArray name = regions->region(id).name.toUtf8();
-    sqlite3_result_text(context, name.constData(), int(name.size()), SQLITE_TRANSIENT);
+    auto *regions = static_cast<Regions *>(sqlite3_user_data(context));
+    const Regions::Location at = regions->at(sqlite3_value_double(v[0]), sqlite3_value_double(v[1]));
+    if (at.state >= 0)
+        resultName(context, regions->region(at.state).name + QStringLiteral(", ") + regions->region(at.country).name);
 }
 
 // A prepared statement with its values bound in order to the '?' placeholders.
@@ -178,6 +195,10 @@ constexpr QLatin1String kVisibleById(
     "a.source_id IN (SELECT source_id FROM sources WHERE kind IN ('icloud', 'icloud_shared')) "
     "AND a.asset_id = ? AND a.is_deleted = 0 AND a.is_hidden = 0");
 
+// The photos the index found, for Among::Ranked: a JSON array of [source, id, place in the caller's list].
+constexpr QLatin1String kWithRanked("WITH ranked AS MATERIALIZED (SELECT value ->> 0 AS source_id, value ->> 1 AS asset_id, "
+                                    "value ->> 2 AS place FROM json_each(?)) ");
+
 // Zero (what sync stores for a photo without a date) or less is no time at all.
 QJsonValue isoTime(qint64 epochMs, int tzOffsetSec) {
     if (epochMs <= 0)
@@ -262,6 +283,15 @@ bool Catalog::open(QString *error) {
                             m_regions.get(), sqlInRegion, nullptr, nullptr);
     sqlite3_create_function(m_db->handle(), "chitra_country", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
                             m_regions.get(), sqlCountry, nullptr, nullptr);
+    sqlite3_create_function(m_db->handle(), "chitra_state", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
+                            m_regions.get(), sqlState, nullptr, nullptr);
+    // chitra_place(latitude, longitude): the "place" of search(). The map is loaded for the first one.
+    sqlite3_create_function(m_db->handle(), "chitra_place", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, this,
+                            [](sqlite3_context *context, int, sqlite3_value **v) {
+                                if (hasLocation(v))
+                                    resultName(context, static_cast<Catalog *>(sqlite3_user_data(context))->basemap()
+                                                            .nearestPlaceName(sqlite3_value_double(v[0]), sqlite3_value_double(v[1])));
+                            }, nullptr, nullptr);
     return true;
 }
 
@@ -701,8 +731,7 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
         }
         for (qsizetype at = 0; !byWords && at < faces.photos.size(); ++at)
             add(toString(faces.photos.source(at)), toString(faces.photos.id(at)), {0, faces.scores[size_t(at)]});
-        sql.prepend(QLatin1String("WITH ranked AS MATERIALIZED (SELECT value ->> 0 AS source_id, value ->> 1 AS asset_id, "
-                                  "value ->> 2 AS place FROM json_each(?)) "));
+        sql.prepend(kWithRanked);
         values.prepend(QString::fromUtf8(QJsonDocument(list).toJson(QJsonDocument::Compact)));
     }
     if (!wanted.withoutId.isEmpty()) {
@@ -809,11 +838,32 @@ QJsonObject Catalog::pageOf(const Matches &matches, const Page &page, bool byDat
     return out;
 }
 
-QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error) {
+QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error, IndexReader *index,
+                           const QVector<QStringList> &people) {
     const ReadTransaction transaction(*m_db);
+    const auto indexFailed = [&] {
+        *error = index->failure().message;
+        return QJsonObject();
+    };
     Scope scope;
-    if (!resolve(filters, &scope, error))
+    if (!resolve(filters, &scope, error, !people.isEmpty() ? Among::Ranked : by == StatsBy::Person ? Among::Indexed : Among::Library))
         return {};
+    QString with;
+    QStringList weakPeople;
+    if (!people.isEmpty()) {
+        IndexReader::People faces;
+        IndexReader::FoundPeople found;
+        if (!readFaces(people, *index, &faces, error))
+            return {};
+        if (!index->findPeople(faces, {}, &found))
+            return indexFailed();
+        weakPeople = found.weak;
+        QJsonArray list;
+        for (qsizetype at = 0; at < found.photos.size(); ++at)
+            list << QJsonArray{toString(found.photos.source(at)), toString(found.photos.id(at))};
+        with = kWithRanked;
+        scope.values.prepend(QString::fromUtf8(QJsonDocument(list).toJson(QJsonDocument::Compact)));
+    }
 
     QString key, byName;
     switch (by) {
@@ -845,13 +895,27 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error) {
         byName = QStringLiteral("country");
         key = QStringLiteral("'', chitra_country(a.latitude, a.longitude)");
         break;
+    case StatsBy::State:
+        byName = QStringLiteral("state");
+        key = QStringLiteral("'', chitra_state(a.latitude, a.longitude)");
+        break;
+    case StatsBy::Place:
+        byName = QStringLiteral("place");
+        key = QStringLiteral("'', chitra_place(a.latitude, a.longitude)");
+        break;
+    case StatsBy::Person: // no column: each photo, to be looked up in the index
+        byName = QStringLiteral("person");
+        break;
     }
     if ((by == StatsBy::Camera || by == StatsBy::Lens) && !scope.detailsJoined)
         scope.from += QStringLiteral(" LEFT JOIN asset_details d ON d.source_id = a.source_id AND d.asset_id = a.asset_id");
 
     Statement rows(m_db->handle(),
-                   QStringLiteral("SELECT %1, COUNT(*), SUM(a.is_favorite != 0) FROM %2 WHERE %3 GROUP BY 1, 2")
-                       .arg(key, scope.from, scope.where),
+                   with + (by == StatsBy::Person
+                               ? QStringLiteral("SELECT a.source_id, a.asset_id, a.is_favorite != 0 FROM %1 WHERE %2")
+                                     .arg(scope.from, scope.where)
+                               : QStringLiteral("SELECT %1, COUNT(*), SUM(a.is_favorite != 0) FROM %2 WHERE %3 GROUP BY 1, 2")
+                                     .arg(key, scope.from, scope.where)),
                    scope.values);
     struct Group {
         qint64 count = 0;
@@ -863,7 +927,46 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error) {
         groups[name].count += count;
         groups[name].favorites += favorites;
     };
-    while (rows.next()) {
+    if (by == StatsBy::Person) {
+        // Everyone in one pass over the faces. A photo of two people counts for both.
+        PhotoKeys photos;
+        std::vector<bool> favorite;
+        while (rows.next()) {
+            photos.add(rows.bytes(0), rows.bytes(1));
+            favorite.push_back(rows.integer(2) != 0);
+        }
+        if (!rows.check(error))
+            return {};
+        total = photos.size();
+        IndexReader::People everyone;
+        if (!readFaces({}, *index, &everyone, error))
+            return {};
+        std::vector<bool> named(favorite.size());
+        // People whose names --person takes for one ("Ana" and "ANA") are one group, under the first one's spelling.
+        struct Group {
+            QString name;
+            qsizetype last = -1; // the photo counted last: one of two of them counts once
+        };
+        QHash<QString, Group> groups;
+        for (const IndexReader::People::Person &person : std::as_const(everyone.all)) {
+            if (!groups.contains(person.plainName))
+                groups.insert(person.plainName, {person.name});
+        }
+        IndexReader::PeopleCounts counts;
+        if (!index->countPeople(everyone, photos, {}, &counts, [&](qsizetype at, int person) {
+                Group &group = groups[everyone.all[person].plainName];
+                if (std::exchange(group.last, at) == at)
+                    return;
+                named[size_t(at)] = true;
+                add(group.name, 1, favorite[size_t(at)]);
+            }))
+            return indexFailed();
+        for (size_t at = 0; at < named.size(); ++at) {
+            if (!named[at])
+                add(QString(), 1, favorite[at]);
+        }
+    }
+    while (by != StatsBy::Person && rows.next()) {
         const qint64 count = rows.integer(2), favorites = rows.integer(3);
         total += count;
         if (by == StatsBy::Kind) {
@@ -913,6 +1016,8 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error) {
         {QStringLiteral("by"), byName}, {QStringLiteral("total"), total}, {QStringLiteral("groups"), out}};
     if (!scope.area.isEmpty())
         result.insert(QStringLiteral("area"), scope.area);
+    if (!weakPeople.isEmpty() && total > 0)
+        result.insert(QStringLiteral("person_weak"), QJsonArray::fromStringList(weakPeople));
     return result;
 }
 

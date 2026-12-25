@@ -91,6 +91,8 @@ public:
     struct People {
         struct Person {
             QString id;
+            QString name;
+            QString plainName; // people are one to --person when these are the same
             bool known = false; // there is a reference picture to go by
         };
         QVector<Person> all;        // everyone given
@@ -118,7 +120,9 @@ public:
     // How many of `photos` each person is in, and lookedAt: those for which `current` says that what was read
     // is about the photo as it is now, by the key of its thumbnail and of the larger image it was read from ("": none).
     using IsCurrent = std::function<bool(qsizetype at, qint64 imageKey, std::string_view largerKey)>;
-    bool countPeople(const People &people, PhotoKeys &photos, const IsCurrent &current, PeopleCounts *counts);
+    // Without `current`, lookedAt isn't counted. `found`, if given, gets each photo a person is in.
+    bool countPeople(const People &people, PhotoKeys &photos, const IsCurrent &current, PeopleCounts *counts,
+                     const std::function<void(qsizetype at, int person)> &found = {});
 
     bool storedVector(const QString &source, const QString &id, QByteArray *vector);
 
