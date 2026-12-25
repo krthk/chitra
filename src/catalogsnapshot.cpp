@@ -69,8 +69,7 @@ GridAsset GridText::add(const GridAssetRow &row) {
         m_arenas.push_back(QByteArray());
         m_startArena = false;
     }
-    const std::string_view fields[FieldCount] = {row.assetId, row.filename, row.thumbChecksum, row.editedChecksum,
-                                                 row.originalChecksum};
+    const std::string_view fields[FieldCount] = {row.assetId, row.filename, row.thumbChecksum};
     qsizetype total = 0;
     for (const auto &f : fields)
         total += qsizetype(f.size()) + 1;
@@ -146,8 +145,7 @@ QString GridPhoto::compositeKey() const {
 }
 
 GridAssetRow GridPhoto::row() const {
-    return {*this, source(), field(GridText::AssetId), field(GridText::Filename), field(GridText::ThumbChecksum),
-            field(GridText::EditedChecksum), field(GridText::OriginalChecksum)};
+    return {*this, source(), field(GridText::AssetId), field(GridText::Filename), field(GridText::ThumbChecksum)};
 }
 
 LightAsset GridPhoto::toLightAsset() const {
@@ -156,8 +154,8 @@ LightAsset GridPhoto::toLightAsset() const {
     a.assetId = assetId();
     a.filename = string(GridText::Filename);
     a.thumbChecksum = string(GridText::ThumbChecksum);
-    a.editedChecksum = string(GridText::EditedChecksum);
-    a.originalChecksum = string(GridText::OriginalChecksum);
+    // editedChecksum and originalChecksum stay out of grid RAM (#537); actions read them via
+    // CatalogDb::getAsset on a worker thread.
     a.captureEpochMs = captureEpochMs;
     a.addedEpochMs = addedEpochMs;
     a.localDay = localDay;
@@ -185,10 +183,9 @@ bool gridOrderBefore(const GridPhoto &a, const GridPhoto &b) {
 
 void GridPhotos::add(const LightAsset &a) {
     const QByteArray sourceId = a.sourceId.toUtf8(), assetId = a.assetId.toUtf8(), filename = a.filename.toUtf8(),
-                     thumb = a.thumbChecksum.toUtf8(), edited = a.editedChecksum.toUtf8(),
-                     original = a.originalChecksum.toUtf8();
+                     thumb = a.thumbChecksum.toUtf8();
     const auto view = [](const QByteArray &utf8) { return std::string_view(utf8.constData(), size_t(utf8.size())); };
-    GridAssetRow r{{}, view(sourceId), view(assetId), view(filename), view(thumb), view(edited), view(original)};
+    GridAssetRow r{{}, view(sourceId), view(assetId), view(filename), view(thumb)};
     r.asset.captureEpochMs = a.captureEpochMs;
     r.asset.setAddedEpochMs(a.addedEpochMs);
     r.asset.localDay = a.localDay;

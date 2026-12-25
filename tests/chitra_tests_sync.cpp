@@ -424,7 +424,7 @@ private slots:
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
         backend.openViewer(0);
-        QVERIFY(backend.viewerMediaLoading());
+        QTRY_VERIFY(backend.viewerMediaLoading());
 
         backend.signOut();
         QVERIFY(!backend.viewerMediaLoading());
@@ -2293,21 +2293,21 @@ private slots:
 
         // 0: cached video opens cleanly even while signed out.
         backend.openViewer(0);
+        QTRY_VERIFY(backend.viewerMediaUrl().startsWith("file:"));
         QVERIFY(!backend.viewerMediaLoading());
         QVERIFY(backend.viewerMediaError().isEmpty());
-        QVERIFY(backend.viewerMediaUrl().startsWith("file:"));
 
         // 1: uncached video fails explicitly instead of loading forever.
         backend.stepViewer(1);
+        QTRY_VERIFY(!backend.viewerMediaError().isEmpty());
         QVERIFY(!backend.viewerMediaLoading());
-        QVERIFY(!backend.viewerMediaError().isEmpty());
         QVERIFY(backend.viewerMediaUrl().isEmpty());
 
         // 2: uncached Live Photo fails explicitly when playback is requested.
         backend.stepViewer(1);
         backend.startLivePhotoPlayback();
+        QTRY_VERIFY(!backend.viewerMediaError().isEmpty());
         QVERIFY(!backend.viewerMediaLoading());
-        QVERIFY(!backend.viewerMediaError().isEmpty());
 
         // 3: cached photo display and original stay usable while signed out.
         backend.stepViewer(1);
@@ -2364,8 +2364,8 @@ private slots:
         QTRY_VERIFY(backend.viewerOriginalFailed());
         QVERIFY(!backend.viewerOriginalLoading());
         backend.stepViewer(1);
+        QTRY_COMPARE(backend.viewerMediaError(), video);
         QVERIFY(!backend.viewerMediaLoading());
-        QCOMPARE(backend.viewerMediaError(), video);
         backend.closeViewer();
     }
 
@@ -2386,7 +2386,7 @@ private slots:
         backend.selectAll();
         QCOMPARE(backend.selectedCount(), 3);
         backend.copyAssetToClipboard();
-        QCOMPARE(backend.noticeMessage(), QString("Downloading 2 photos…"));
+        QTRY_COMPARE(backend.noticeMessage(), QString("Downloading 2 photos…"));
         QTRY_VERIFY(h.fetches().contains("original lib-photo") && h.fetches().contains("video lib-video"));
         // All together, once they are here: not after the first one.
         QSignalSpy thumb(&backend, &chitra::Backend::assetThumbReady);
@@ -2490,7 +2490,7 @@ private slots:
         QCOMPARE(backend.deletableIds(), QStringList());
         // Nor does a copy start hundreds of downloads.
         backend.copyAssetToClipboard();
-        QCOMPARE(backend.noticeMessage(), QString("Too many photos to download for copying. Use Export."));
+        QTRY_COMPARE(backend.noticeMessage(), QString("Too many photos to download for copying. Use Export."));
         backend.clearSelection();
 
         // Mixed: the ones that aren't favorites are sent, and shown at once.
@@ -2648,8 +2648,8 @@ private slots:
         QTRY_VERIFY(backend.viewerOriginalFailed());
         QVERIFY(!backend.viewerOriginalLoading());
         backend.stepViewer(1);
+        QTRY_COMPARE(backend.viewerMediaError(), gone);
         QVERIFY(!backend.viewerMediaLoading());
-        QCOMPARE(backend.viewerMediaError(), gone);
         backend.closeViewer();
 
         // So do a copy and a drag, from the library and from a Shared Album.
@@ -2698,7 +2698,7 @@ private slots:
         backend.endDragGesture();
 
         backend.openViewer(1);
-        QVERIFY(backend.viewerMediaLoading());
+        QTRY_VERIFY(backend.viewerMediaLoading());
         QTRY_VERIFY(h.fetches().contains("video sh-video")); // the stream failed; the download goes on
         QVERIFY(h.sidecar("ready icloud_shared sh-video video"));
         QTRY_VERIFY(backend.viewerMediaUrl().startsWith("file:"));
@@ -2718,14 +2718,14 @@ private slots:
         auto thumb = h.image("thumb", "icloud|lib-photo");
         QSignalSpy thumbDone(thumb.get(), &QQuickImageResponse::finished);
         backend.copyAssetToClipboard(1);
-        QCOMPARE(backend.noticeMessage(), QString("Downloading photo for clipboard…"));
+        QTRY_COMPARE(backend.noticeMessage(), QString("Downloading photo for clipboard…"));
         backend.openViewer(2);
-        QVERIFY(backend.viewerMediaLoading());
+        QTRY_VERIFY(backend.viewerMediaLoading());
         backend.beginDragOut(1);
         QTRY_VERIFY(h.fetches().contains("video lib-video"));
-        QVERIFY(h.fetches().contains("display lib-photo"));
-        QVERIFY(h.fetches().contains("original lib-photo"));
-        QVERIFY(h.fetches().contains("thumb lib-photo"));
+        QTRY_VERIFY(h.fetches().contains("display lib-photo"));
+        QTRY_VERIFY(h.fetches().contains("original lib-photo"));
+        QTRY_VERIFY(h.fetches().contains("thumb lib-photo"));
         QVERIFY(backend.dragOutPreparing());
         QVERIFY(backend.viewerMediaLoading());
 

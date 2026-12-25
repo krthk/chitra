@@ -133,9 +133,11 @@ int main(int argc, char *argv[]) {
     // Viewer decode: the newest photos' cached display images at the bench window's size.
     QStringList displayPaths;
     for (int i = 0; displayPaths.size() < 4 && i < 40; ++i) {
-        const chitra::LightAsset a = model->assetDetail(i);
-        if (a.isVideo())
+        const chitra::LightAsset row = model->assetDetail(i);
+        if (row.isVideo())
             continue;
+        const auto stored = backend.database()->getAsset(row.sourceId, row.assetId);
+        const chitra::LightAsset &a = stored ? *stored : row;
         const QString key = a.editedChecksum.isEmpty() ? a.compositeKey() : a.editedChecksum;
         const QString path = backend.cacheManager()->lookupPath(key, chitra::CacheTier::Display, false);
         if (!path.isEmpty())

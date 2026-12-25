@@ -172,6 +172,7 @@ public:
     // Binary search by the locator's grid position, then a linear scan if the photo moved.
     // moved = false leaves out that scan: for many photos that may be gone from a dated view.
     int findAsset(const AssetLocator &locator, bool moved = true) const;
+    static int findAssetInSnapshot(const CatalogSnapshot &snap, const AssetLocator &locator, bool moved = true);
     // True once every photo at or before the locator's date has loaded, so findAsset's
     // answer is final (a startup or view switch fills the snapshot in chunks).
     bool isLoadedThrough(const AssetLocator &locator) const;

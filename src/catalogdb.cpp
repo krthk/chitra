@@ -549,7 +549,6 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         "COALESCE(m.filename LIKE '%.png', 0)");
     QString sql = QStringLiteral(
         "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(m.thumb_checksum, ''), "
-        "       a.edited_checksum, COALESCE(m.original_checksum, ''), "
         "       a.capture_epoch_ms, a.added_epoch_ms, a.local_day, COALESCE(m.width, 0), COALESCE(m.height, 0), "
         "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, a.zone_name, "
         "       a.duration_ms, a.tz_offset_sec, %1 "
@@ -567,7 +566,6 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         // keeps SQLite from walking the whole library index instead (see listAlbums).
         sql = QStringLiteral(
             "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(m.thumb_checksum, ''), "
-            "       a.edited_checksum, COALESCE(m.original_checksum, ''), "
             "       a.capture_epoch_ms, a.added_epoch_ms, a.local_day, COALESCE(m.width, 0), COALESCE(m.height, 0), "
             "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, a.zone_name, "
             "       a.duration_ms, a.tz_offset_sec, %1 "
@@ -626,26 +624,26 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
     };
     int rc = SQLITE_ROW;
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-        GridAssetRow row{{}, text(0), text(1), text(2), text(3), text(4), text(5)};
+        GridAssetRow row{{}, text(0), text(1), text(2), text(3)};
         GridAsset &g = row.asset;
-        g.captureEpochMs = sqlite3_column_int64(stmt, 6);
-        g.setAddedEpochMs(sqlite3_column_int64(stmt, 7));
-        g.localDay = sqlite3_column_int(stmt, 8);
-        g.setSize(sqlite3_column_int(stmt, 9), sqlite3_column_int(stmt, 10));
+        g.captureEpochMs = sqlite3_column_int64(stmt, 4);
+        g.setAddedEpochMs(sqlite3_column_int64(stmt, 5));
+        g.localDay = sqlite3_column_int(stmt, 6);
+        g.setSize(sqlite3_column_int(stmt, 7), sqlite3_column_int(stmt, 8));
         // Same flag rules as rowToLightAsset.
         quint8 flags = FlagNone;
-        if (sqlite3_column_int(stmt, 11) != 0) flags |= FlagFavorite;
-        const std::string_view itemType = text(12);
+        if (sqlite3_column_int(stmt, 9) != 0) flags |= FlagFavorite;
+        const std::string_view itemType = text(10);
         if (itemType == "video") flags |= FlagVideo;
-        if (sqlite3_column_int(stmt, 13) != 0) flags |= FlagLivePhoto;
-        if (sqlite3_column_int(stmt, 14) != 0) flags |= FlagEdited;
-        if (text(15).substr(0, 10) == "SharedSync") flags |= FlagShared;
-        if (sqlite3_column_int(stmt, 18) != 0) flags |= FlagScreenshotName;
-        if (sqlite3_column_int(stmt, 19) != 0) flags |= FlagPngName;
+        if (sqlite3_column_int(stmt, 11) != 0) flags |= FlagLivePhoto;
+        if (sqlite3_column_int(stmt, 12) != 0) flags |= FlagEdited;
+        if (text(13).substr(0, 10) == "SharedSync") flags |= FlagShared;
+        if (sqlite3_column_int(stmt, 16) != 0) flags |= FlagScreenshotName;
+        if (sqlite3_column_int(stmt, 17) != 0) flags |= FlagPngName;
         g.flags = flags;
         if (flags & FlagVideo)
-            g.durationSec = durationSecFromMs(sqlite3_column_int64(stmt, 16));
-        g.setTzOffsetSec(sqlite3_column_int(stmt, 17));
+            g.durationSec = durationSecFromMs(sqlite3_column_int64(stmt, 14));
+        g.setTzOffsetSec(sqlite3_column_int(stmt, 15));
         if (!sink(row)) {
             rc = SQLITE_DONE;
             break;
@@ -1232,7 +1230,7 @@ CatalogDb::AssetExtras CatalogDb::loadAssetExtras(const QString &sourceId, const
 
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(m_db,
-                           "SELECT latitude, longitude FROM assets WHERE source_id = ?1 AND asset_id = ?2 LIMIT 1;",
+                           "SELECT latitude, longitude, edited_checksum FROM assets WHERE source_id = ?1 AND asset_id = ?2 LIMIT 1;",
                            -1, &stmt, nullptr) != SQLITE_OK)
         return out;
     sqlite3_bind_text(stmt, 1, s.constData(), s.size(), SQLITE_TRANSIENT);
@@ -1243,6 +1241,7 @@ CatalogDb::AssetExtras CatalogDb::loadAssetExtras(const QString &sourceId, const
             out.latitude = sqlite3_column_double(stmt, 0);
             out.longitude = sqlite3_column_double(stmt, 1);
         }
+        out.editedChecksum = columnText(stmt, 2);
     }
     sqlite3_finalize(stmt);
     if (!out.found || !withAlbums)

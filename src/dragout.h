@@ -17,6 +17,7 @@
 namespace chitra {
 
 class CacheManager;
+class CatalogDb;
 
 // A leaf filename safe to create in a directory; falls back to "<assetId>.jpg".
 // Shared with Export.
@@ -52,7 +53,8 @@ bool isWebFriendlyImage(const QString &suffix);
 //    renamed to <stem>.jpg;
 //  - Jpeg: every photo as the display JPEG;
 //  - Original: every photo as its original file under its own name.
-Source resolveSource(const LightAsset &asset, const CacheManager &cache, Format format = Format::Auto);
+Source resolveSource(const LightAsset &asset, const CacheManager &cache, Format format = Format::Auto,
+                     const CatalogDb *reader = nullptr);
 
 // File extension from the first bytes of a file ("jpg", "png", "heic", ...), or empty.
 QString sniffImageSuffix(const QString &path);

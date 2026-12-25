@@ -81,12 +81,12 @@ QString normalizedSuffix(const QString &suffix) {
     return s;
 }
 
-QString lookupOriginal(const LightAsset &asset, const CacheManager &cache) {
+QString lookupOriginal(const LightAsset &asset, const CacheManager &cache, const CatalogDb *reader) {
     if (!asset.originalChecksum.isEmpty()) {
-        if (QString p = cache.lookupPath(asset.originalChecksum, CacheTier::Original, false); !p.isEmpty())
+        if (QString p = cache.lookupPath(asset.originalChecksum, CacheTier::Original, false, reader); !p.isEmpty())
             return p;
     }
-    return cache.lookupPath(asset.compositeKey(), CacheTier::Original, false);
+    return cache.lookupPath(asset.compositeKey(), CacheTier::Original, false, reader);
 }
 
 } // namespace
@@ -105,15 +105,16 @@ bool isWebFriendlyImage(const QString &suffix) {
         || s == QLatin1String("webp");
 }
 
-Source resolveSource(const LightAsset &asset, const CacheManager &cache, Format format) {
+Source resolveSource(const LightAsset &asset, const CacheManager &cache, Format format,
+                     const CatalogDb *reader) {
     Source s;
     const QString name = sanitizeExportFilename(asset.filename, asset.assetId);
     if (asset.isVideo()) {
         s.fileName = name;
         s.fetchTier = CacheTier::Video;
-        s.path = lookupOriginal(asset, cache);
+        s.path = lookupOriginal(asset, cache, reader);
         if (s.path.isEmpty()) {
-            s.path = cache.lookupPath(asset.compositeKey(), CacheTier::Video, false);
+            s.path = cache.lookupPath(asset.compositeKey(), CacheTier::Video, false, reader);
             if (!s.path.isEmpty())
                 s.fileName = stemOf(name) + QLatin1Char('.') + QFileInfo(s.path).suffix();
         }
@@ -125,16 +126,16 @@ Source resolveSource(const LightAsset &asset, const CacheManager &cache, Format 
     if (original) {
         s.fileName = name;
         s.fetchTier = CacheTier::Original;
-        s.path = lookupOriginal(asset, cache);
+        s.path = lookupOriginal(asset, cache, reader);
         return s;
     }
 
     s.fileName = stemOf(name) + QStringLiteral(".jpg");
     s.fetchTier = CacheTier::Display;
     const QString displayKey = asset.editedChecksum.isEmpty() ? asset.compositeKey() : asset.editedChecksum;
-    s.path = cache.lookupPath(displayKey, CacheTier::Display, false);
+    s.path = cache.lookupPath(displayKey, CacheTier::Display, false, reader);
     if (s.path.isEmpty() && displayKey != asset.compositeKey())
-        s.path = cache.lookupPath(asset.compositeKey(), CacheTier::Display, false);
+        s.path = cache.lookupPath(asset.compositeKey(), CacheTier::Display, false, reader);
     return s;
 }
 

@@ -583,7 +583,7 @@ public:
                                   const QColor &accentText = QColor());
     Q_INVOKABLE void endDragGesture();
     bool dragOutPreparing() const { return m_dragOut.active; }
-    int dragOutCount() const { return m_dragOut.active ? int(m_dragOut.sources.size()) : 0; }
+    int dragOutCount() const { return m_dragOut.active ? m_dragOut.count : 0; }
     // Starts the platform drag. Tests replace it; the default runs QDrag with text/uri-list.
     using DragLauncher = std::function<void(const QList<QUrl> &urls, const QImage &preview)>;
     void setDragLauncher(DragLauncher launcher) { m_dragLauncher = std::move(launcher); }
@@ -773,9 +773,9 @@ private:
     static QVariantMap lightAssetToViewerMap(const LightAsset &a);
     void attachSource(ICloudSource *source);
     ICloudSource *sourceForId(const QString &sourceId) const;
-    QString resolveExportableFile(const LightAsset &asset) const;
-    QString resolveVideoFile(const LightAsset &asset);
     void prepareViewerMedia();
+    void startViewerMediaLookup(const LightAsset &asset, bool wantLivePlay);
+    void finishViewerMediaLookup(const LightAsset &asset, const QString &existing);
     void noteViewerPhoto(bool userStep = true);
     void readViewerNeighboursAhead();
     void dropViewerReadAhead();
@@ -835,15 +835,19 @@ private:
     // The photo a copy or Open with acts on: the one at flatIndex, or for -1 the viewer's or
     // the focused one.
     std::optional<LightAsset> actionTarget(int flatIndex) const;
-    void startAsyncClipboardCopy(const QString &localPath);
+    void startAsyncClipboardCopy(const QString &localPath, int id);
+    void finishClipboardImage(int id, const QImage &img);
     // Copies files (a video, or a selection) once every missing one has arrived or failed.
-    void copySelectionToClipboard(const QList<int> &indices);
-    bool addClipboardFile(const LightAsset &asset);
+    void copySelectionToClipboard(int id, SnapshotPtr snap, bool selectAll,
+                                  QHash<QString, AssetLocator> selectedKeys);
     void downloadClipboardFiles(const QVector<LightAsset> &missing);
     void onClipboardFile(const QString &key, CacheTier tier, const QString &localPath, const QString &reason);
     void failClipboardFiles(const QString &prefix, const QString &reason);
     void finishClipboardFiles(const QString &reason);
+    void finishClipboardFilesUi(int id, const QList<QUrl> &urls, const QString &err,
+                                bool isVideo, int leftOut, int failed);
     void stageOpenWith(const QString &srcPath);
+    void finishOpenWithStaging(int id, const QString &copy, const QString &err, const QDBusUnixFileDescriptor &fd);
     void chooseAppForCopy(const QDBusUnixFileDescriptor &fd);
     void failOpenWith(const QString &reason);
     void discardOpenWithCopy();
@@ -872,6 +876,8 @@ private:
     void onDragAssetReady(const QString &key, CacheTier tier, const QString &localPath);
     void onDragAssetFailed(const QString &key, CacheTier tier, const QString &reason);
     void stageDragOut();
+    void finishDragStaging(int id, const QString &batchDir, const QList<QUrl> &urls, const QImage &preview,
+                           const QString &firstErr, int skippedUploads = 0);
     void resetDragOut();
     void setDragBusyCursor(bool busy);
     void launchSystemDrag(const QList<QUrl> &urls, const QImage &preview);
@@ -999,8 +1005,11 @@ private:
     QString m_viewerOriginalKey;
     int m_viewerProbeGen = 0;
     int m_viewerOriginalGen = 0;
+    int m_viewerMediaGen = 0;
+    bool m_viewerMediaChecking = false;
     QString m_waitingVideoKey;
-    QString m_finishedStreamKey; // the loopback stream's download completed: the file is cached, the stream keeps serving it
+    QString m_finishedStreamKey;  // the loopback stream's download completed: the file is cached, the stream keeps serving it
+    QString m_finishedStreamPath; // cached file for m_finishedStreamKey, ready if the sidecar stops
     QString m_waitingVideoSourceId;
     QString m_waitingVideoAssetId;
     QSet<QString> m_activeViewportThumbIds;
@@ -1068,6 +1077,8 @@ private:
     QHash<int, WaitingLink> m_waitingLinks; // by asset_link request id
     QSet<QString> m_exportDests;                             // destinations of unfinished exports
     QStringList m_exportFailures;                            // results still shown as an error
+    QString m_clipboardLookupKey;       // in-flight lookup on m_ioPool, kept alive by transferWaitsFor
+    CacheTier m_clipboardLookupTier = CacheTier::Display;
     QString m_waitingClipboardKey;
     QVector<dragout::Source> m_clipboardFiles;
     bool m_clipboardIsVideo = false; // one video, not a selection: its messages say so
@@ -1079,6 +1090,7 @@ private:
     struct OpenWith {
         std::atomic<int> id = 0; // the newest request; the copying worker drops older ones
         QString name;       // the file name the other app sees
+        QString lookupKey;  // in-flight original lookup on m_ioPool
         QString waitingKey; // the original being downloaded
         QString copy;       // what the chooser was opened for
         std::unique_ptr<PortalRequest> request; // made on first use
@@ -1087,8 +1099,9 @@ private:
 
     struct DragOut {
         bool active = false;         // button held, files not handed to the system drag yet
-        int id = 0;                  // stale staging results are dropped by id
-        std::shared_ptr<std::atomic<bool>> released; // tells the staging worker to stop copying
+        int id = 0;                  // stale lookup and staging results are dropped by id
+        int count = 0;               // photos in this drag (known before worker resolution)
+        std::shared_ptr<std::atomic<bool>> released; // tells the lookup/staging worker to stop
         QVector<dragout::Source> sources;
         QHash<QString, int> pending; // compositeKey -> index in sources, awaiting download
         QString thumbPath;

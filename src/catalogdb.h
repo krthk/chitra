@@ -112,6 +112,7 @@ public:
         bool found = false;
         std::optional<double> latitude;
         std::optional<double> longitude;
+        QString editedChecksum;
         QStringList albumTitles; // user and shared albums (not folders), by title
     };
     AssetExtras loadAssetExtras(const QString &sourceId, const QString &assetId, bool withAlbums = true) const;

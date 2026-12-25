@@ -72,8 +72,6 @@ struct GridAssetRow {
     std::string_view assetId;
     std::string_view filename;
     std::string_view thumbChecksum;
-    std::string_view editedChecksum;
-    std::string_view originalChecksum;
 };
 
 // The text of many photos, in blocks (arenas) that hold each photo's fields one after the other,
@@ -81,7 +79,7 @@ struct GridAssetRow {
 // was: at most its last, partly filled arena is copied.
 class GridText {
 public:
-    enum Field { AssetId, Filename, ThumbChecksum, EditedChecksum, OriginalChecksum, FieldCount };
+    enum Field { AssetId, Filename, ThumbChecksum, FieldCount };
 
     // A photo's text goes to the last arena until that one is this big.
     static constexpr qsizetype kArenaBytes = 4 * 1024 * 1024;

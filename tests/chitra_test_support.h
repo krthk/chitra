@@ -484,6 +484,10 @@ struct ExportHarness {
             "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
             "    elif cmd == 'auth_resume':\n"
             "        act('auth', 'authenticated')\n"
+            "    elif cmd == 'fetch_assets':\n"
+            "        with Path(__file__).with_name('fetches').open('a') as f:\n"
+            "            for aid in msg.get('asset_ids', []):\n"
+            "                f.write(f\"{msg.get('tier')} {aid}\\n\")\n"
             "    elif cmd == 'shutdown':\n"
             "        break\n")))
             return false;
@@ -501,6 +505,14 @@ struct ExportHarness {
     }
 
     QString control() const { return dir.filePath("control"); }
+
+    QStringList fetches() const {
+        return QString::fromUtf8(readFile(dir.filePath("fetches"))).split('\n', Qt::SkipEmptyParts);
+    }
+
+    bool waitForFetch(const QString &entry, int minCount = 1) const {
+        return QTest::qWaitFor([&] { return fetches().count(entry) >= minCount; }, 5000);
+    }
 
     bool sidecar(const QByteArray &line) {
         QFile f(control());
