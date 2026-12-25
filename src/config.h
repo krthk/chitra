@@ -98,7 +98,8 @@ public:
     // False with error set when the file couldn't be read or saved, or an edit wouldn't
     // count as written (a syntax error, cache = { … }); the values wait.
     bool flush(QString *error = nullptr);
-    // Whether a value given to set() hasn't reached the file yet.
+    // Whether a value given to set() hasn't reached the file yet: waiting, or in a save that
+    // is still running.
     bool hasPending();
     // load(path, iniPath) after saving what is pending, serialised with saves. Values
     // still waiting to be saved count over what the file says.
@@ -115,6 +116,7 @@ private:
     const QString m_iniPath;
     QMutex m_pendingMutex;
     QHash<QString, QVariant> m_pending;
+    bool m_saving = false; // under m_pendingMutex: a save holds values taken from m_pending
     QMutex m_fileMutex;
 };
 

@@ -4,6 +4,11 @@
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+
 class SettingsTests : public ChitraTestBase {
     Q_OBJECT
 
@@ -422,6 +427,43 @@ private slots:
             QCOMPARE(config::withValue(refused, "cache.limit_gb", 5.0), QString(refused));
             QCOMPARE(config::withValue(refused, "cache.prepare_previews", true), QString(refused));
         }
+    }
+
+    // #311: Preferences asks the writer whether a setting is still unsaved, from the GUI thread
+    // while saves run on others. A save in progress holds the values it took: they count as
+    // unsaved until it has finished, or a failure reported meanwhile would be dropped.
+    void configWriterCountsASaveInProgressAsPending() {
+        namespace config = chitra::config;
+        QTemporaryDir dir;
+        // A named pipe as the file: the save's read waits until this thread opens the other
+        // end, which tells the test, without a clock, that the save holds the values.
+        const QByteArray path = QFile::encodeName(dir.filePath("config.toml"));
+        QCOMPARE(::mkfifo(path.constData(), 0600), 0);
+        config::Writer writer(QString::fromLocal8Bit(path), QString());
+        QVERIFY(!writer.hasPending());
+        writer.set("cache.limit_gb", 7.0);
+        QVERIFY(writer.hasPending());
+
+        bool saved = true;
+        std::thread save([&] { saved = writer.flush(); });
+        const int fd = ::open(path.constData(), O_WRONLY); // returns once the save is reading
+        const bool pendingWhileSaving = writer.hasPending();
+        // A file Chitra won't edit: the save fails, and the value waits again.
+        const QByteArray text = "cache = { prepare_previews = false }\n";
+        const bool wrote = fd >= 0 && ::write(fd, text.constData(), text.size()) == text.size();
+        if (fd >= 0)
+            ::close(fd);
+        save.join();
+        QVERIFY(wrote);
+        QVERIFY(pendingWhileSaving);
+        QVERIFY(!saved);
+        QVERIFY(writer.hasPending());
+
+        // Saved to a file that can be edited: nothing waits.
+        QVERIFY(QFile::remove(QString::fromLocal8Bit(path)));
+        QVERIFY(writer.flush());
+        QVERIFY(!writer.hasPending());
+        QVERIFY(config::readText(QString::fromLocal8Bit(path)).contains("limit_gb = 7"));
     }
 
     // The writer saves through a temporary file and rename: a save that fails leaves the
