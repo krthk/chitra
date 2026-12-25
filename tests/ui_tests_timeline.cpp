@@ -165,7 +165,8 @@ private slots:
             return seedMultiYearCatalog(dataDir, rootDir)
                 && execCatalog(dataDir, "DELETE FROM assets WHERE local_day < 20210101 "
                                         "AND asset_id NOT IN ('2020-01-0', '2019-03-0', '2018-01-0');");
-        }));
+        }, catalogBatchSidecar(ui.dir.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
         QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
         pressChar(ui.window, granularity == "days" ? '3' : '4');
         QTRY_COMPARE(ui.backend->gridGranularity(), granularity);
@@ -206,6 +207,19 @@ private slots:
         QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), key);
         refresh();
         QCOMPARE(rail->property("activeYear").toInt(), viewportYear);
+
+        // Selected again, and then gone from iCloud: focus lands on a neighbour nobody chose,
+        // and the rail goes back to the viewport's year, not to that neighbour's.
+        click(ui.window, ui.visibleTile(key));
+        QTRY_COMPARE(rail->property("activeYear").toInt(), 2019);
+        const int loaded = ui.backend->rowModel()->loadedCount();
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET is_deleted = 1 WHERE asset_id = '2019-03-0';"));
+        ui.backend->refreshNow();
+        QTRY_COMPARE(ui.backend->rowModel()->loadedCount(), loaded - 1);
+        settle(ui.window);
+        const QString neighbour = ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex());
+        QVERIFY2(neighbour == "icloud|2020-01-0" || neighbour == "icloud|2018-01-0", qPrintable(neighbour));
+        QVERIFY2(rail->property("activeYear").toInt() >= 2021, qPrintable(rail->property("activeYear").toString()));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

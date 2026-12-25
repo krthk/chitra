@@ -2259,9 +2259,9 @@ ApplicationWindow {
                             // The row a jump positions again once laid out; -1 once focus moves on.
                             property int jumpRow: -1
                             property int jumpGeneration: 0
-                            // The rail shows the selected photo's date, not the viewport top's, until
+                            // The photo whose date the rail shows in place of the viewport top's, until
                             // the view scrolls or navigates: a catalog refresh keeps it (#343).
-                            property bool dateFromFocus: false
+                            property string dateFocusKey: ""
                             property int restoreGeneration: -1 // jumpGeneration when a place was last returned to
 
                             function cancelTimelineJump() {
@@ -3071,20 +3071,24 @@ ApplicationWindow {
                                 activeYear = Math.floor(asset.localDay / 10000)
                                 activeMonth = Math.floor(asset.localDay / 100) % 100
                                 activeMonthLabel = backend.rowModel.fullMonthLabel(activeYear, activeMonth)
-                                dateFromFocus = true
+                                dateFocusKey = asset.compositeKey
                                 return true
                             }
 
                             // Catalog and layout refreshes re-read the viewport date without
                             // releasing a decade chosen on the rail: only navigation does that.
-                            function refreshActiveMonth() {
+                            function refreshActiveMonth(isRetry) {
                                 scrubberRail.passiveRefresh = true
-                                updateActiveMonth()
+                                updateActiveMonth(isRetry === true)
                                 scrubberRail.passiveRefresh = false
                             }
 
                             function retryActiveMonth() {
-                                if (!dateFromFocus) // a photo selected since then has the last word
+                                // A photo selected since then keeps the rail; the viewport's top
+                                // is still recorded.
+                                if (dateFocusKey !== "")
+                                    refreshActiveMonth(true)
+                                else
                                     updateActiveMonth(true)
                             }
                             function updateActiveMonth(isRetry) {
@@ -3096,9 +3100,9 @@ ApplicationWindow {
                                 // Scrolling and navigation hand the rail back to the viewport; a
                                 // refresh doesn't.
                                 if (!scrubberRail.passiveRefresh)
-                                    dateFromFocus = false
+                                    dateFocusKey = ""
                                 if (gridList.count <= 0) {
-                                    dateFromFocus = false
+                                    dateFocusKey = ""
                                     activeMonthLabel = ""
                                     activeYear = 0
                                     activeMonth = 0
@@ -3117,9 +3121,13 @@ ApplicationWindow {
                                 }
                                 const year = backend.rowModel.yearForRow(first)
                                 const month = backend.rowModel.monthForRow(first)
-                                // The selected photo may have gone or changed with the refresh: read it again.
-                                if (!dateFromFocus || !updateActiveMonthFromFocus()) {
-                                    dateFromFocus = false
+                                // The selected photo's date may have changed with the refresh: read it
+                                // again. If the photo has gone, focus is on a neighbour nobody chose.
+                                const kept = dateFocusKey !== ""
+                                    && backend.rowModel.assetAt(backend.focusedIndex).compositeKey === dateFocusKey
+                                    && updateActiveMonthFromFocus()
+                                if (!kept) {
+                                    dateFocusKey = ""
                                     activeMonthLabel = backend.rowModel.monthLabelForRow(first)
                                     activeYear = year
                                     activeMonth = month
