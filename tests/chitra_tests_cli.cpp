@@ -905,6 +905,13 @@ private slots:
                 QCOMPARE(tool.value("annotations").toObject(),
                          (QJsonObject{{"readOnlyHint", true}, {"destructiveHint", false}, {"openWorldHint", true}}));
                 QCOMPARE(schema.value("required").toArray(), (QJsonArray{"ids", "size"}));
+                // Which size is which, smallest first, and which of the small ones is for looking:
+                // without it agents ask for a preview, can't make it out, and ask again.
+                const QString about = tool.value("description").toString();
+                static const QRegularExpression sizes(
+                    "smallest first: preview \\(192 px: [^)]*tell photos apart[^)]*too small[^)]*\\), "
+                    "thumb \\([^)]*480 px: [^)]*look at[^)]*\\), medium \\([^)]*\\), original \\(");
+                QVERIFY2(about.contains(sizes), qPrintable(about));
             }
             if (names.last() == "propose_album") {
                 QCOMPARE(tool.value("annotations").toObject(),
