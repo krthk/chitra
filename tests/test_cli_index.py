@@ -260,6 +260,16 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual(self.ids("--ocr", "total", "--from", "2024-01-01", "--kind", "screenshot"), ["new"])
         self.assertEqual(self.ids("--ocr", "total", "--limit", "1", "--offset", "1"), ["old"])
         self.assertEqual(self.ids("--ocr", "nowhere"), [])
+        oldest = self.search("--ocr", "total", "--oldest")
+        self.assertEqual(([a["id"] for a in oldest["assets"]], oldest["order"]), (["old", "new"], "date"))
+        page = self.search("--ocr", "total", "--oldest", "--limit", "1", "--offset", "1")
+        self.assertEqual(([(a["id"], a["ocr"]) for a in page["assets"]], page["total"]),
+                         ([("new", "Total for the green harbour market")], 2))
+        self.assertEqual(self.ids("--ocr", "total", "--oldest", "--from", "2024-01-01"), ["new"])
+        for by in (("--text", "1 0 0 0"), ("--like", "weak")):
+            run = self.run_cli("search", "--ocr", "total", "--oldest", *by)
+            self.assertEqual((run.returncode, run.stdout), (2, ""))
+            self.assertIn("--oldest", run.stderr)
         self.assertNotIn("ocr", self.search("--favorite")["assets"][0])
 
     def test_ocr_with_a_description_or_a_likeness_ranks_the_matches(self):
@@ -304,6 +314,16 @@ class CliIndexTest(unittest.TestCase):
         # "maybe" is a little like Bo too, but more like Ana: no score makes it Bo's.
         self.assertEqual(self.ids("--person", "Bo", "--min-score", "0.1"), ["sure"])
         self.assertNotIn("person", self.search("--favorite")["assets"][0])
+        # By date instead of surest first: "maybe", the least sure, is taken before "likely" here.
+        self.library.sql("UPDATE assets SET local_day = 20230101 WHERE asset_id = 'maybe'")
+        ana = ("--person", "Ana D\u00edaz", "--min-score", "0.5")
+        self.assertEqual(self.ids(*ana), ["sure", "likely", "maybe"])
+        result = self.search(*ana, "--oldest")
+        self.assertEqual(([a["id"] for a in result["assets"]], result["order"], result["total"]),
+                         (["sure", "maybe", "likely"], "date", 3))
+        self.assertEqual(self.ids(*ana, "--oldest", "--limit", "1", "--offset", "2"), ["likely"])
+        self.assertAlmostEqual(result["assets"][0]["person"], 1, places=3)
+        self.library.sql("UPDATE assets SET local_day = 20240602 WHERE asset_id = 'maybe'")
         line = self.run_cli("search", "--person", "Bo").stdout.splitlines()[0]
         self.assertEqual(line.split("  ")[:2], ["sure", "1.0000"])
 

@@ -494,6 +494,9 @@ refuses any schema but this build's. (SQLite may leave an empty `-wal` and a `-s
 a WAL database that no one else has open.) Hidden and deleted photos are excluded in
 every query. Filters that no index covers (camera, lens) scan the visible assets once,
 looking each one's details up by primary key.
+`search` orders by capture day and time, newest first; `--oldest` (`oldest` in MCP) is the
+exact reverse, from the same index, and with `--person` replaces the surest-first order.
+`stats --by month|day` lists its groups in date order; the other groupings by count.
 
 `--place` with a country or state matches its outline: `Regions` (`src/regions.*`) reads
 the embedded `share/regions/world.crg` on first use (about 15 ms and 8 MB; the GUI never

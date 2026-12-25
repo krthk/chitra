@@ -80,6 +80,7 @@ struct Page {
     int limit = kDefaultLimit;
     int offset = 0;
     bool withGps = false;
+    bool oldestFirst = false; // the date order reversed, so photos without a date come first
 };
 
 // What to find in the image index (IndexReader) among the photos the filters allow (#435, #445, #446): those
@@ -112,7 +113,7 @@ struct Matches {
     QStringList weakPeople; // the names of whom all matches are doubtful
 };
 
-enum class StatsBy { Camera, Lens, Year, Kind, Country };
+enum class StatsBy { Camera, Lens, Year, Month, Day, Kind, Country };
 
 // "photo", or a media kind by its singular name or its view key ("panorama"/"panoramas").
 bool isKnownKind(const QString &kind);

@@ -151,6 +151,9 @@ constexpr Param kSearch[] = {
      "someone else with a name."},
     {"limit", Type::Integer, "Results per page, default 50.", nullptr, 1, kMaxSearch},
     {"offset", Type::Integer, "Results to skip, to page through total."},
+    {"oldest", Type::Boolean,
+     "First taken first instead of newest first (with person: instead of surest first). Photos without a date "
+     "come first. Not together with text or like."},
     kWithGps,
 };
 constexpr Param kInfo[] = {
@@ -166,7 +169,7 @@ constexpr Param kPeople[] = {
      "Needs the user's `chitra index`: without it there are no counts."},
 };
 constexpr Param kStats[] = {
-    {"by", Type::String, "What to group by. Default kind.", "camera|lens|year|kind|country", 0, 0, false, false, "kind"},
+    {"by", Type::String, "What to group by. Default kind.", "camera|lens|year|month|day|kind|country", 0, 0, false, false, "kind"},
 };
 constexpr Param kExport[] = {
     {"ids", Type::Strings, "Ids from search.", nullptr, 1, kMaxExportIds, true, true},
@@ -447,7 +450,7 @@ const Tool kTools[] = {
     {"search",
      "Search photos",
      "List photos and videos in the user's iCloud Photos library that match all the given "
-     "filters, newest first, or, with text or like, ranked by what the photos show (\"order\": "
+     "filters, newest first (oldest: first taken first), or, with text or like, ranked by what the photos show (\"order\": "
      "\"content\"). Person finds the photos "
      "someone named in iCloud Photos is in. Returns one page "
      "of \"assets\" and the \"total\" that match; use offset for the next page. Text and like "
@@ -473,8 +476,8 @@ const Tool kTools[] = {
     {"stats",
      "Count photos",
      "Count the photos and videos that match the filters, grouped by camera, lens, year, "
-     "kind or country, with how many of each are favorites. Hidden and deleted photos are "
-     "not counted.",
+     "kind or country, or by month or day, in date order: a trip's dates. With how many of "
+     "each are favorites. Hidden and deleted photos are not counted.",
      kStats, kFilters},
     {"get",
      "Get photo files",
