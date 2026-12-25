@@ -103,6 +103,7 @@ opens Chitra's sign-in.
   Slo-mo, Bursts, Screenshots and Animated GIFs, as iCloud classifies them, plus
   Recently Added (the last 30 days) and Edited.
 - **Places** (`P`): explore photo locations and search places on a bundled offline map.
+  Results say which state and country a city is in, to tell places that share a name apart.
 - **Recently Deleted**: see what is in iCloud's Recently Deleted, deleted here or on
   another device, with the days left where iCloud says. Restore them from an Apple
   device or iCloud.com.

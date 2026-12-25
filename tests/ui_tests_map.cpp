@@ -1,4 +1,5 @@
 // Click-through UI tests: map. Run with `chitra_ui_tests MapUiTests [testFunction...]`.
+#include "basemap.h"
 #include "ui_test_support.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
@@ -773,6 +774,58 @@ private slots:
             if (QTest::currentTestFailed())
                 return;
         }
+        // Cities that share a name can be told apart, on screen and by a screen reader.
+        map->jumpToPlace(0, 0, 3);
+        click(ui.window, input);
+        QTest::keyClick(ui.window, Qt::Key_A, Qt::ControlModifier);
+        for (const char ch : std::string_view("Las Vegas"))
+            pressChar(ui.window, ch);
+        const QStringList vegas{"Nevada, United States", "New Mexico, United States", "Cojedes, Venezuela"};
+        for (int i = 0; i < vegas.size(); ++i) {
+            const QString row = "mapSearchResult_" + QString::number(i);
+            QTRY_COMPARE(named(named(ui.root, row), "mapSearchResultDetail")->property("text").toString(), vegas.at(i));
+            QQuickItem *item = named(ui.root, row);
+            for (const char *label : {"mapSearchResultName", "mapSearchResultDetail"}) {
+                QVERIFY(named(item, label)->isVisible());
+                QVERIFY2(!named(item, label)->property("truncated").toBool(), label);
+            }
+            QAccessibleInterface *a11y = QAccessible::queryAccessibleInterface(item);
+            QVERIFY(a11y);
+            QCOMPARE(a11y->text(QAccessible::Description), vegas.at(i));
+        }
+        QVERIFY(ui.snapshot("map-search-same-name"));
+        click(ui.window, named(ui.root, "mapSearchResult_1"));
+        QVERIFY2(qAbs(map->centerLat() - 35.6) < 0.1 && qAbs(map->centerLon() + 105.2) < 0.1,
+                 qPrintable(QString("map at %1,%2").arg(map->centerLat()).arg(map->centerLon())));
+
+        // Listing again when the outlines arrive drops the repeated towns. The highlight stays on
+        // its place, or goes to the row that is left of the two; Enter opens that one.
+        QQuickItem *view = named(ui.root, "mapView");
+        for (const QString name : {"Denpasar", "Springfield"}) {
+            QVariantList before; // as listed while the outlines load
+            for (const QVariant &hit : map->basemap()->searchPlaces(name, 16)) {
+                QVariantMap place = hit.toMap();
+                place["detail"] = QString();
+                before << place;
+            }
+            QVERIFY(before.size() > map->searchPlaces(name).size());
+            for (int i = 0; i < std::min(8, int(before.size())); ++i) {
+                click(ui.window, input);
+                input->setProperty("text", name);
+                view->setProperty("searchResults", before);
+                view->setProperty("searchIndex", i);
+                view->setProperty("searchPopupOpen", true);
+                emit map->placeDetailsReady();
+                pressKey(ui.window, Qt::Key_Return);
+                const QVariantMap place = before.at(i).toMap();
+                QVERIFY2(qAbs(map->centerLat() - place["lat"].toDouble()) < 0.15
+                             && qAbs(map->centerLon() - place["lon"].toDouble()) < 0.15,
+                         qPrintable(QString("%1, row %2: map at %3,%4").arg(name).arg(i)
+                                        .arg(map->centerLat()).arg(map->centerLon())));
+                map->jumpToPlace(0, 0, 3);
+            }
+        }
+
         // The same list from the keyboard: arrows move the highlight, and stop at the ends.
         for (int i = 0; i < places.size(); ++i) {
             search();
@@ -915,10 +968,18 @@ private slots:
         // 4. Selecting the first result jumps, closes the popup, keeps placeholder hidden, and clears focus.
         auto *firstResult = named(ui.root, "mapSearchResult_0");
         QVERIFY(firstResult != nullptr && firstResult->isVisible());
+        // Names start at the row's leading edge, though most are in Latin letters.
+        QCOMPARE(named(firstResult, "mapSearchResultName")->property("effectiveHorizontalAlignment").toInt(),
+                 int(rtl ? Qt::AlignRight : Qt::AlignLeft));
         QQuickItem *results = named(ui.root, "mapSearchResults");
         const QRectF resultsRect = results->mapRectToScene(results->boundingRect());
         QVERIFY(qAbs(rtl ? resultsRect.left() - boxRect.left() : resultsRect.right() - boxRect.right()) <= 1.0);
         QVERIFY(qAbs(resultsRect.top() - boxRect.bottom() - 6.0) <= 1.0);
+        // The map has names of its own, which must not show through between the results.
+        QCOMPARE(results->property("color").value<QColor>().alpha(), 255);
+        QQuickItem *lastResult = named(ui.root, "mapSearchResult_7");
+        QVERIFY(lastResult);
+        QCOMPARE(resultsRect.bottom() - lastResult->mapRectToScene(lastResult->boundingRect()).bottom(), 4.0);
         auto *map = qobject_cast<chitra::MapController *>(ui.backend->mapController());
         QVERIFY(map);
         const QString pickedName = map->searchPlaces("san").value(0).toMap().value("name").toString();

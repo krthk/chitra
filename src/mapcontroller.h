@@ -16,6 +16,7 @@
 #include <QVector>
 
 #include <atomic>
+#include <memory>
 
 #include "types.h"
 
@@ -25,6 +26,7 @@ namespace chitra {
 
 class Basemap;
 class MapTileProvider;
+class Regions;
 
 struct MapTileEntry {
     int z = 0;
@@ -193,6 +195,12 @@ public:
     Q_INVOKABLE void closeDrawer();
     void pruneDrawerAsset(const QString &compositeKey);
     Q_INVOKABLE void openDrawerPhoto(int index);
+    // Loads the outlines that say where a search result is, off the GUI thread; emits
+    // placeDetailsReady() when searchPlaces() has them. They are dropped by clear().
+    Q_INVOKABLE void preparePlaceSearch();
+    // Basemap::searchPlaces() with a "detail" that tells places of one name apart
+    // ("Nevada, United States"), empty until the outlines are loaded. From then on, a town that
+    // the map data has twice is listed once.
     Q_INVOKABLE QVariantList searchPlaces(const QString &query) const;
     Q_INVOKABLE void jumpToPlace(double lat, double lon, double zoom);
 
@@ -202,6 +210,7 @@ signals:
     void dataChanged();
     void clustersChanged();
     void drawerChanged();
+    void placeDetailsReady();
     void openViewerRequested(const QStringList &compositeKeys, int startIndex);
     void mapThumbnailsNeeded(const QStringList &compositeKeys, bool drawer);
 
@@ -239,6 +248,7 @@ private:
     QString m_dbPath;
     QThreadPool *m_ioPool = nullptr;
     MapTileProvider *m_tileProvider = nullptr; // non-owning
+    std::shared_ptr<Regions> m_regions; // while Places is open and its search was used
 
     double m_centerLat = 20.0;
     double m_centerLon = 0.0;

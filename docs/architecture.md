@@ -504,15 +504,17 @@ exact reverse, from the same index, and with `--person` replaces the surest-firs
 `--by person` and `--person` [read the index](#reading-the-index-559-560).
 
 `--place` with a country or state matches its outline: `Regions` (`src/regions.*`) reads
-the embedded `share/regions/world.crg` on first use (about 15 ms and 8 MB; the GUI never
-does), and is called from SQL as `chitra_in_region()` after a bounding-box prefilter on
-`idx_assets_geo`, so totals and pages come from the same query. A country is the union of
+the embedded `share/regions/world.crg` on first use (about 15 ms and 8 MB; the GUI only
+for the search field in Places, off its main thread, until Places closes), and is called
+from SQL as `chitra_in_region()` after a bounding-box prefilter on `idx_assets_geo`, so totals and pages come from the same query. A country is the union of
 its states. A point outside every outline belongs to the nearest one within 15 km:
 simplified coastlines and GPS drift put beaches and piers in the sea.
 
 Names match whole, or else by their beginning (`matchesPlace` in `src/placedata.h`), unlike
 the map's own search field, which lists every place that contains the letters while you type
-(`Basemap::searchPlaces`). A name that is no country, state or city label is looked up in
+(`Basemap::searchPlaces`). `MapController::searchPlaces` adds the state and country each result
+is in, and lists a town that the map data has twice (Natural Earth and GeoNames, or GeoNames
+alone) once. A name that is no country, state or city label is looked up in
 `Places` (`src/places.*`), which reads the embedded `share/places/world.cpl` on first use
 (about 10 ms and 2.6 MB; the GUI never does): parks, islands, lakes and other features by
 outline, tested in SQL as `chitra_in_feature()`, and other names of cities, at the position
