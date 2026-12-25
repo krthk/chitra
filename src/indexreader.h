@@ -142,9 +142,11 @@ public:
         qsizetype total = 0; // of the photos given: in the index, and with at least the least score
     };
     // Those of `photos` most like `vector` (from storedVector() or describedVector()), best first, at most `most`.
-    // With the description it is of, photos with several of its rare words in them score higher (#594).
+    // With the description it is of, photos with several of its rare words in them score higher (#594). With when
+    // each photo was taken (0: unknown), one comes later for each better one of the same moment, by its unchanged
+    // score (#595): then the scores don't only go down.
     bool rank(const QByteArray &vector, PhotoKeys &photos, std::optional<double> least, qsizetype most, Ranked *ranked,
-              const QString &description = {});
+              const QString &description = {}, const std::vector<qint64> &captureMs = {});
 
     // The vector of a description, from what the worker's `embed` printed. Needs no index: open() may not have been called.
     bool describedVector(const QByteArray &json, QByteArray *vector);
@@ -160,6 +162,12 @@ private:
     // The photos whose text is strong evidence for the description, in no order, and what each scores more for it.
     // None when no text was read yet.
     bool findEvidence(const QString &description, PhotoKeys *photos, std::vector<double> *more);
+    struct Taken {
+        qint64 row = 0; // in embeddings
+        qint64 captureMs = 0;
+    };
+    // For each of the photos, best first: how many of those before it are of the same moment.
+    bool countBetterOfMoment(const std::vector<Taken> &photos, std::vector<int> *better);
 
     const QString m_path;
     sqlite3 *m_db = nullptr;

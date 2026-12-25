@@ -45,6 +45,16 @@ constexpr double kWeakPerson = 0.50; // whoever's best match is below this has p
 constexpr double kLeastWeight = 6, kLeastEvidence = 14, kScorePerEvidence = 0.01, kScoreOfEvidence = 0.0001;
 constexpr size_t kPrefixLetters = 4; // a shorter word must be a whole word in the text
 
+// When two photos are of the same moment (#595): taken at most this long apart, and this much alike. In a search by
+// description one ranks lower for each better one of its moment, so that a burst doesn't fill the first results. With
+// questions about real photos, the best 20 results then showed 1.41 more of the right moments on average, and one
+// question of 232 was worse off.
+constexpr qint64 kMomentMs = 120000;
+constexpr float kSameMoment = 0.90f, kLowerPerBetter = 0.01f;
+// Only so many of the best are compared, as all pairs of them may be of one moment (scans that share a date): that
+// takes under 4 ms, and 500 took 10. The others follow in the order of their scores. The window shows 200.
+constexpr qsizetype kCompareAtMost = 300;
+
 constexpr int kBusyTimeoutMs = 30000, kBusyWaitMs = 10;
 // Up to this many photos are looked up one by one; for more, reading every vector in order is faster.
 constexpr qsizetype kLookUpAtMost = 10000;
@@ -683,8 +693,39 @@ bool IndexReader::findEvidence(const QString &description, PhotoKeys *photos, st
     return true;
 }
 
+bool IndexReader::countBetterOfMoment(const std::vector<Taken> &photos, std::vector<int> *better) {
+    better->assign(photos.size(), 0);
+    std::vector<size_t> byTime;
+    for (size_t i = 0; i < photos.size(); ++i) {
+        if (photos[i].captureMs > 0) // else nobody knows when
+            byTime.push_back(i);
+    }
+    std::sort(byTime.begin(), byTime.end(), [&](size_t a, size_t b) { return photos[a].captureMs < photos[b].captureMs; });
+
+    const size_t dim = size_t(m_dim);
+    std::vector<qfloat16> halves(dim);
+    std::vector<float> stored(dim), vectors(byTime.size() * dim); // in the order of byTime, only of those with a neighbour
+    const auto areClose = [&](size_t a, size_t b) { return photos[byTime[b]].captureMs - photos[byTime[a]].captureMs <= kMomentMs; };
+    Statement row(m_db, "SELECT vector FROM embeddings WHERE rowid = ?");
+    for (size_t i = 0; i < byTime.size(); ++i) {
+        if (!(i > 0 && areClose(i - 1, i)) && !(i + 1 < byTime.size() && areClose(i, i + 1)))
+            continue;
+        row.again();
+        row.bind(1, photos[byTime[i]].row);
+        if (!row.next())
+            return failRead();
+        unpack(row.blob(0), &halves, &stored); // of the right size: rank() has read it
+        std::copy(stored.cbegin(), stored.cend(), vectors.begin() + std::ptrdiff_t(i * dim));
+        for (size_t j = i; j > 0 && areClose(j - 1, i); --j) {
+            if (dot(&vectors[i * dim], &vectors[(j - 1) * dim], m_dim) >= kSameMoment)
+                ++(*better)[std::max(byTime[i], byTime[j - 1])];
+        }
+    }
+    return true;
+}
+
 bool IndexReader::rank(const QByteArray &vector, PhotoKeys &photos, std::optional<double> least, qsizetype most, Ranked *ranked,
-                       const QString &description) {
+                       const QString &description, const std::vector<qint64> &captureMs) {
     const qsizetype bytes = vector.size();
     std::vector<qfloat16> halves(size_t(bytes) / sizeof(qfloat16));
     std::vector<float> wanted(halves.size()), stored(halves.size());
@@ -745,10 +786,25 @@ bool IndexReader::rank(const QByteArray &vector, PhotoKeys &photos, std::optiona
     if (least)
         found.erase(std::remove_if(found.begin(), found.end(), [&](const Scored &photo) { return rounded(photo.score) < *least; }), found.end());
     ranked->total = qsizetype(found.size());
-    const auto end = found.begin() + std::min(most, ranked->total);
-    std::partial_sort(found.begin(), end, found.end(), [](const Scored &a, const Scored &b) {
+    // Whatever the page, the same ones are compared, so that all pages are of one order.
+    const qsizetype compared = captureMs.empty() ? 0 : std::min(kCompareAtMost, ranked->total);
+    std::partial_sort(found.begin(), found.begin() + std::min(std::max(most, compared), ranked->total), found.end(), [](const Scored &a, const Scored &b) {
         return a.score != b.score ? a.score > b.score : a.row < b.row;
     });
+    if (compared > 0) {
+        std::vector<Taken> best;
+        for (qsizetype i = 0; i < compared; ++i)
+            best.push_back({found[size_t(i)].row, captureMs[size_t(found[size_t(i)].at)]});
+        std::vector<int> better;
+        if (!countBetterOfMoment(best, &better))
+            return false;
+        std::vector<std::pair<float, Scored>> lowered; // each keeps its own score, which says how well it matches
+        for (size_t i = 0; i < better.size(); ++i)
+            lowered.push_back({found[i].score - kLowerPerBetter * float(better[i]), found[i]});
+        std::stable_sort(lowered.begin(), lowered.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+        std::transform(lowered.cbegin(), lowered.cend(), found.begin(), [](const auto &photo) { return photo.second; });
+    }
+    const auto end = found.begin() + std::min(most, ranked->total);
     ranked->best.reserve(end - found.begin());
     for (auto photo = found.begin(); photo != end; ++photo)
         ranked->best.append({photo->at, rounded(photo->score)});

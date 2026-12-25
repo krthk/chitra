@@ -587,4 +587,8 @@ exceed the description model's own, and the window keeps the same floor. Quotes 
 ask for one word. Not chosen: photos with all the words first, and merging the two rankings; both made searches
 that aren't about text worse.
 
+**Q56. Do near-duplicates fill the first results of a search (#595)?** ✅ **Decided (2026-12-24):** No.
+In a search by description, a photo ranks a little lower for each better one of the same moment
+(taken within two minutes, and looking alike). None is left out. "Like this one" is unchanged.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

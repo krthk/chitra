@@ -2328,6 +2328,122 @@ private slots:
         QVERIFY(std::abs(ranked.best[0].score - 0.05) < 1e-4);
     }
 
+    // #595: of the photos of one moment, a description ranks each a little lower for every better one, by the rule in
+    // docs/architecture.md. Nothing else moves, nothing is left out, and each keeps its own score.
+    void descriptionRanksTheSameMomentLower() {
+        struct Photo {
+            QString id;
+            double score;   // for the description
+            double likeness; // to those with 1, in all but the score
+            qint64 captureMs;
+        };
+        constexpr qint64 kDay = 86400000, kNoon = 1700000000000;
+        // Best first, as they would rank without the rule.
+        const QVector<Photo> photos = {
+            {"burst1", 0.150, 1, kNoon},
+            {"burst2", 0.149, 1, kNoon + 119000},
+            {"burst3", 0.148, 1, kNoon + 10000},
+            {"burst4", 0.147, 1, kNoon + 60000},
+            {"sameTimeOtherSubject", 0.145, 0, kNoon + 5000},
+            {"dayLater1", 0.142, 1, kNoon + kDay},
+            {"dayLater2", 0.141, 1, kNoon + kDay + 120001},
+            {"twoMinutes1", 0.1365, 1, kNoon + 2 * kDay + 120000},
+            {"twoMinutes2", 0.1360, 1, kNoon + 2 * kDay},
+            {"lessAlike1", 0.1340, 1, kNoon + 3 * kDay},
+            {"lessAlike2", 0.1335, 0.88, kNoon + 3 * kDay},
+            {"alike1", 0.1325, 1, kNoon + 4 * kDay},
+            {"alike2", 0.1320, 0.92, kNoon + 4 * kDay},
+            {"undated1", 0.1310, 1, 0},
+            {"undated2", 0.1305, 1, 0},
+        };
+        QStringList byScore;
+        for (const Photo &photo : photos)
+            byScore << photo.id;
+        const QStringList lowered = {"burst1", "sameTimeOtherSubject", "dayLater1", "dayLater2", "burst2", "twoMinutes1", "lessAlike1", "lessAlike2",
+                                     "alike1", "undated1", "undated2", "burst3", "twoMinutes2", "alike2", "burst4"};
+
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString indexPath = QDir(opts.dataDir).filePath("index.db");
+        // 600 more, in moments of three: more than are compared, so the pages below go past those.
+        QVector<Photo> all = photos;
+        for (int i = 0; i < 600; ++i)
+            all.append({QStringLiteral("more%1").arg(i, 3, 10, QLatin1Char('0')), 0.08 - i * 0.0001, 1, kNoon + (10 + i / 3) * kDay});
+        QVector<SyncRow> rows;
+        QByteArray vectors = "BEGIN;";
+        for (const Photo &photo : std::as_const(all)) {
+            rows.append({photo.id, photo.captureMs ? dayNumber(QDateTime::fromMSecsSinceEpoch(photo.captureMs, QTimeZone::UTC).date()) : 0, photo.captureMs});
+            const double rest = std::sqrt(1 - photo.score * photo.score);
+            const qfloat16 vector[4] = {qfloat16(float(photo.score)), qfloat16(float(rest * photo.likeness)),
+                                        qfloat16(float(rest * std::sqrt(1 - photo.likeness * photo.likeness))), qfloat16(0.f)};
+            vectors += "INSERT INTO embeddings VALUES ('icloud', '" + photo.id.toUtf8() + "', 0, x'"
+                + QByteArray(reinterpret_cast<const char *>(vector), sizeof(vector)).toHex() + "');";
+        }
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        SearchWorker worker(opts.dataDir);
+        QVERIFY(execSql(indexPath, vectors + "COMMIT;"));
+
+        QString error;
+        chitra::query::Catalog catalog(opts.dataDir, opts.cacheDir);
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        const qfloat16 one[4] = {qfloat16(1.f), qfloat16(0.f), qfloat16(0.f), qfloat16(0.f)};
+        chitra::query::IndexSearch wanted;
+        wanted.vector = QByteArray(reinterpret_cast<const char *>(one), sizeof(one));
+        int total = 0;
+        QHash<QString, double> scores;
+        const auto find = [&](int limit, int offset = 0) {
+            chitra::IndexReader index(opts.dataDir);
+            chitra::query::Page page;
+            page.limit = limit;
+            page.offset = offset;
+            if (!index.open(false))
+                qFatal("%s", qPrintable(index.failure().message));
+            const QJsonObject found = catalog.search({}, page, index, wanted, &error);
+            if (!error.isEmpty())
+                qFatal("%s", qPrintable(error));
+            total = found["total"].toInt();
+            QStringList ids;
+            for (const QJsonValue &photo : found["assets"].toArray()) {
+                ids << photo["id"].toString();
+                scores[ids.last()] = photo["score"].toDouble();
+            }
+            return ids;
+        };
+        const int first = int(photos.size());
+        // Without a description, as for "like this one", the scores alone say the order.
+        QCOMPARE(find(first), byScore);
+        wanted.description = "anything";
+        QCOMPARE(find(first), lowered);
+        for (const Photo &photo : photos)
+            QVERIFY2(std::abs(scores[photo.id] - photo.score) < 1e-4, qPrintable(photo.id));
+
+        // The least score is about a photo's own: a better one of its moment doesn't hide it.
+        wanted.minScore = 0.1465;
+        QCOMPARE(find(first), QStringList({"burst1", "burst2", "burst3", "burst4"}));
+        QCOMPARE(total, 4);
+        wanted.minScore.reset();
+
+        // Pages of any size are of one order, with every photo once.
+        const QStringList whole = find(int(all.size()));
+        QCOMPARE(total, all.size());
+        QCOMPARE(whole.mid(0, first), lowered);
+        QCOMPARE(QSet<QString>(whole.cbegin(), whole.cend()).size(), all.size());
+        for (const int size : {1, 7, 299, 300, 301}) {
+            QStringList paged;
+            for (int offset = 0; offset < (size == 1 ? 2 * first : all.size()); offset += size)
+                paged += find(size, offset);
+            QCOMPARE(paged, whole.mid(0, paged.size()));
+        }
+
+        // What the text of a photo adds comes first: now the last of the burst is the best one of its moment.
+        QVERIFY(execSql(indexPath, "INSERT INTO ocr VALUES (1, 'icloud', 'burst4'); INSERT INTO ocr_text (rowid, text) VALUES (1, 'zephyrine quillon');"
+                                   "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000) "
+                                   "INSERT INTO embeddings SELECT 'icloud', 'gone' || i, 0, x'0000003c00000000' FROM n;"));
+        wanted.description = "zephyrine quillon";
+        QCOMPARE(find(5), QStringList({"burst4", "sameTimeOtherSubject", "dayLater1", "dayLater2", "burst1"}));
+    }
+
     // #559: the photos looked up one by one (few), and those found while reading the whole index (many),
     // against sums of doubles in the plainest loop.
     void indexReaderRanksAsAPlainLoopDoes() {

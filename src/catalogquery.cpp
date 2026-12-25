@@ -692,7 +692,7 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
     Scope scope;
     if (!resolve(filters, &scope, error, byWords || byPeople ? Among::Ranked : Among::Indexed))
         return {};
-    QString sql = QStringLiteral("SELECT a.rowid, a.source_id, a.asset_id, %1 FROM %2 WHERE %3")
+    QString sql = QStringLiteral("SELECT a.rowid, a.source_id, a.asset_id, %1, a.capture_epoch_ms FROM %2 WHERE %3")
                       .arg(byWords || byPeople ? QLatin1String("r.place") : QLatin1String("NULL"), scope.from, scope.where);
     QVariantList values = scope.values;
     Matches out;
@@ -746,11 +746,14 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
         Found found;
     };
     std::vector<Row> allowed;
+    std::vector<qint64> captureMs; // only for a description: "like this one" is there to find the others of a moment
     PhotoKeys keys;
     Statement rows(m_db->handle(), sql, values);
     while (rows.next()) {
         allowed.push_back({rows.integer(0), inIndex.empty() ? Found() : inIndex[size_t(rows.integer(3))]});
         keys.add(rows.bytes(1), rows.bytes(2));
+        if (!wanted.description.isEmpty())
+            captureMs.push_back(rows.integer(4));
     }
     if (!rows.check(error))
         return {};
@@ -763,7 +766,7 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
     const qsizetype end = qsizetype(page.offset) + page.limit;
     if (ranked) {
         IndexReader::Ranked best;
-        if (!index.rank(wanted.vector, keys, wanted.minScore, end, &best, wanted.description))
+        if (!index.rank(wanted.vector, keys, wanted.minScore, end, &best, wanted.description, captureMs))
             return indexFailed();
         out.total = best.total;
         for (const IndexReader::Ranked::Photo &photo : best.best.mid(page.offset))
