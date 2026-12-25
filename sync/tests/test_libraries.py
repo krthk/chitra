@@ -101,7 +101,9 @@ class CloudKitHosts:
         self.record_errors: dict[str, list[str]] = {}
         self.left_out_of_answers: set[str] = set()  # record names records/modify stores and doesn't answer for
         self.modify_answers: list[tuple[int, dict[str, Any]]] = []  # for the next modifies, instead of taking them
-        self.assets: dict[str, dict[str, Any]] = {}  # CPLAsset records, by name
+        # Each zone's CPLAsset records, by name. A Shared Library photo has one in PrimarySync too
+        # only if a test puts it there: iCloud has none for many of them (#684).
+        self.assets_in: dict[str, dict[str, dict[str, Any]]] = {}
         self.lookup_errors: list[str] = []  # serverErrorCodes for the records of the next lookups
         self.asset_reply_omits_fields = False  # an accepted asset change comes back without its fields
         self.after_asset_change = lambda: None
@@ -150,8 +152,9 @@ class CloudKitHosts:
             status, reply = answers.pop(0)
             return status, json.dumps(reply).encode(), {"Content-Type": "application/json"}
         elif endpoint == "records/lookup":
-            # By name, as stored: never behind, unlike the album listing's index.
-            stored = {**self.assets, **self.albums, **self.members}
+            # By name in the zone asked, as stored: never behind, unlike the album listing's index.
+            zone = body["zoneID"]["zoneName"]
+            stored = {**self.assets_in.get(zone, {}), **(self.albums | self.members if zone == "PrimarySync" else {})}
             error = self.lookup_errors.pop(0) if self.lookup_errors else None
             reply = {"records": [{"recordName": r["recordName"], "serverErrorCode": error} if error else
                                  stored.get(r["recordName"]) or {"recordName": r["recordName"],
@@ -186,9 +189,10 @@ class CloudKitHosts:
                 elif record["recordType"] == "CPLContainerRelation":
                     self.members[record["recordName"]] = record
                 elif record["recordType"] == "CPLAsset":
-                    stored = self.assets[record["recordName"]]
+                    assets = self.assets_in[body["zoneID"]["zoneName"]]
+                    stored = assets[record["recordName"]]
                     record = stored | {"recordChangeTag": "tag-1", "fields": stored["fields"] | record["fields"]}
-                    self.assets[record["recordName"]] = record
+                    assets[record["recordName"]] = record
                     self.after_asset_change()
                     if self.asset_reply_omits_fields:
                         record = {**record, "fields": {}}
@@ -257,9 +261,10 @@ class CloudKitHosts:
                               "fields": {"itemId": {"type": "STRING", "value": asset_id},
                                          "containerId": {"type": "STRING", "value": album_id}}}
 
-    def asset(self, name: str) -> None:
-        self.assets[name] = {"recordName": name, "recordType": "CPLAsset", "recordChangeTag": "tag-0", "fields": {
-            "isFavorite": {"type": "INT64", "value": 0}, "isDeleted": {"type": "INT64", "value": 0}}}
+    def asset(self, name: str, zone: str = "PrimarySync", *, deleted: bool = False) -> None:
+        self.assets_in.setdefault(zone, {})[name] = {
+            "recordName": name, "recordType": "CPLAsset", "recordChangeTag": "tag-0", "fields": {
+                "isFavorite": {"type": "INT64", "value": 0}, "isDeleted": {"type": "INT64", "value": int(deleted)}}}
 
     def sent(self, endpoint: str) -> list[tuple[str, dict[str, Any]]]:
         return [(db, body) for db, ep, body in self.requests if ep == endpoint]
@@ -670,8 +675,8 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
             cur.execute("UPDATE sync_zones SET media_kinds_backfilled = 0, details_backfilled = 0")
         for name in ("A1", "A2"):
             self.hosts.asset(name)
-        self.hosts.assets["A1"]["fields"]["someCount"] = {"type": "INT64", "value": "not a number"}
-        self.hosts.assets["A2"]["fields"]["assetSubtypeV2"] = {"type": "INT64", "value": 3}
+        self.hosts.assets_in["PrimarySync"]["A1"]["fields"]["someCount"] = {"type": "INT64", "value": "not a number"}
+        self.hosts.assets_in["PrimarySync"]["A2"]["fields"]["assetSubtypeV2"] = {"type": "INT64", "value": 3}
         client = server_mod._all_photos(self.srv._ensure_libraries()["root"])._client
         with self.assertRaises(PhotosApiError):
             client.lookup(record_names=["A1", "A2"], zone_id=server_mod._make_zone_id_req("PrimarySync"))
@@ -882,8 +887,10 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
     # album_add: photos already in iCloud join a user album (#436).
 
     def seed_photos(self, *names: str, zone: str = "PrimarySync", **fields: Any) -> None:
+        """Photos in the catalog, each with a record in its own zone and in no other."""
         rows = []
         for name in names:
+            self.hosts.asset(name, zone)
             row = records_mod._asset_to_row(_FakeAsset(name, f"{name}.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)),
                                            zone)
             for key, value in fields.items():
@@ -944,6 +951,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
     def test_only_live_photos_of_the_personal_and_the_shared_library_are_sent(self) -> None:
         self.seed_photos("mine")
         self.seed_photos("shared-library", zone="SharedSync-A")
+        self.hosts.asset("shared-library")
         self.seed_photos("hidden", is_hidden=True)
         self.seed_photos("hidden-shared", zone="SharedSync-A", is_hidden=True)
         self.seed_photos("deleted", is_deleted=True)
@@ -959,10 +967,11 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def test_a_shared_library_photo_joins_an_album_as_photos_puts_it_there(self) -> None:
         """Photos keeps the relation of a Shared Library photo in the Personal zone, under the
-        photo's own record name (#627). No listing shows such a member, so it awaits none: an
+        photo's own record name, if the photo has a record there (#627). No listing shows such a member, so it awaits none: an
         album sync keeps it without asking, and the relation feed takes it out."""
         self.seed_photos("mine")
         self.seed_photos("ours", zone="SharedSync-A")
+        self.hosts.asset("ours")
         album = self.new_album()
         reply = self.add(album, "ours", "mine")
         self.assertEqual((reply["ok"], reply["added"]), (True, ["ours", "mine"]))
@@ -985,6 +994,68 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.hosts.relations = [{"recordName": ours, "deleted": True}]  # taken out on another device
         self.album_sync()
         self.assertEqual(self.live_albums()[album], ["mine"])
+
+    def test_a_photo_without_a_live_personal_record_is_left_out_and_the_others_join(self) -> None:
+        """iCloud takes a relation to such a photo, and Apple's devices then delete it (#684)."""
+        self.seed_photos("mine", "deleted-elsewhere")
+        self.seed_photos("ours", "ours-only", zone="SharedSync-A")
+        self.hosts.asset("ours")
+        self.hosts.asset("deleted-elsewhere", deleted=True)  # no sync has told the catalog yet
+        album = self.new_album()
+        reply = self.add(album, "ours-only", "mine", "deleted-elsewhere", "ours")
+        self.assertEqual(self.added_requests(), [["mine", "ours"]])
+        self.assertEqual((reply["ok"], reply["code"], reply["added"]), (False, "album_add_failed", ["mine", "ours"]))
+        self.assertEqual(reply["failed"], [{"asset_id": "ours-only", "code": "not_addable"},
+                                           {"asset_id": "deleted-elsewhere", "code": "not_addable"}])
+        self.assertEqual(self.members(album), ["mine", "ours"])
+        ((database, body),) = self.hosts.sent("/records/lookup")  # in the zone the relation goes to
+        self.assertEqual((database, body["zoneID"]), ("private", PERSONAL))
+
+    def test_nothing_is_sent_when_no_photo_has_a_personal_record(self) -> None:
+        self.seed_photos("S1", "S2", zone="SharedSync-A")
+        album = self.new_album()
+        reply = self.add(album, "S1", "S2")
+        self.assertEqual(self.added_requests(), [])
+        self.assertEqual((reply["ok"], reply["added"]), (False, []))
+        self.assertEqual(reply["failed"], [{"asset_id": name, "code": "not_addable"} for name in ("S1", "S2")])
+        self.assertEqual(self.members(album), [])
+
+    def test_photos_left_out_in_one_batch_do_not_end_the_next(self) -> None:
+        names = [f"S{n:03}" for n in range(250)]
+        self.seed_photos(*names, zone="SharedSync-A")
+        missing = [*names[:100], names[150], names[249]]  # the whole first batch, and one in each other
+        there = [name for name in names if name not in missing]
+        for name in there:
+            self.hosts.asset(name)
+        album = self.new_album()
+        reply = self.add(album, *names)
+        self.assertEqual(self.added_requests(), [there[:99], there[99:]])
+        self.assertEqual(reply["added"], there)
+        self.assertEqual(reply["failed"], [{"asset_id": name, "code": "not_addable"} for name in missing])
+        self.assertEqual(self.members(album), there)
+
+    def test_writes_turned_off_before_the_lookup_send_nothing(self) -> None:
+        self.seed_photos("P1")
+        album = self.new_album()
+        real = self.srv.db.album_candidates
+
+        def candidates(ids: list[str]) -> set[str]:
+            self.srv._auth_ready.clear()
+            return real(ids)
+
+        with patch.object(self.srv.db, "album_candidates", candidates):
+            reply = self.add(album, "P1")
+        self.assertEqual(self.hosts.requests, [])
+        self.assertEqual((reply["added"], reply["failed"]), ([], [{"asset_id": "P1", "code": "not_confirmed"}]))
+
+    def test_a_failed_lookup_sends_no_photo(self) -> None:
+        self.seed_photos("P1")
+        album = self.new_album()
+        self.hosts.lookup_answers = [(400, {"serverErrorCode": "BAD_REQUEST"})]
+        reply = self.add(album, "P1")
+        self.assertEqual(self.added_requests(), [])
+        self.assertEqual((reply["added"], reply["failed"]), ([], [{"asset_id": "P1", "code": "not_confirmed"}]))
+        self.assertEqual(self.members(album), [])
 
     def test_a_refused_photo_leaves_the_others_in_and_only_busy_ones_are_sent_again(self) -> None:
         self.seed_photos("P1", "P2", "P3", "P4")

@@ -258,8 +258,12 @@ permanent removal).
 `album_add` writes, for each photo, the `CPLContainerRelation` record an upload into an album
 writes, up to 100 in one `records/modify` request that is not atomic: one photo iCloud turns
 down doesn't stop the others. Only live, unhidden photos of `PrimarySync` or a `SharedSync-*` zone whose deletion iCloud hasn't reported are sent; any other
-id is `not_addable`. The record goes to `PrimarySync` for both: a Shared Library photo has a `CPLAsset` of
-the same name there, which Photos' own relations name (#627). A record iCloud was too busy for is sent again as above, alone; one that
+id is `not_addable`. The record goes to `PrimarySync` for both, and names the photo's `CPLAsset` there. A
+Shared Library photo may have no such record, recent ones above all. iCloud takes a relation to it all the same,
+and Apple's devices then delete it (#684). So before each batch a `records/lookup` in `PrimarySync` asks
+for its photos: one without a live `CPLAsset` there is `not_addable` too, and nothing is sent for it. If
+the lookup fails, none of the batch is sent, and the command ends as after a failed request (below).
+A record iCloud was too busy for is sent again as above, alone; one that
 conflicts already is in the album, so it counts as added. A record iCloud refuses is
 `refused`. One that the answer leaves out is `not_confirmed`, whatever the other records say, and
 so are a request's photos when it fails without any answer per record. Either ends the command

@@ -1668,17 +1668,16 @@ private slots:
         QCOMPARE(backend->activeView(), QString("all"));
 
         // iCloud takes only some: the album exists, and the rest is reported.
-        QVERIFY(write(mode, "add_partly"));
-        proposal->propose("Part", {"P1", "P2"}, {}, answer);
+        QVERIFY(write(mode, "add_fails:not_addable,refused"));
+        proposal->propose("Part", {"P1", "SLIB", "P2"}, {}, answer);
         QTRY_VERIFY(proposal->asking());
         proposal->create();
         QTRY_COMPARE(answers.size(), 9);
         QCOMPARE(outcome(), QString("created"));
         QCOMPARE(answers.last().value("reason").toString(), QString("incomplete"));
         QCOMPARE(answers.last().value("added").toInt(), 1);
-        QCOMPARE(skipped(), QStringList{"P2: iCloud refused it"});
-        // No translator here, so no singular.
-        QCOMPARE(backend->errorMessage(), QString("Created “Part”, but 1 items couldn’t be added."));
+        QCOMPARE(skipped(), (QStringList{"SLIB: iCloud can't put it in an album", "P2: iCloud refused it"}));
+        QCOMPARE(backend->errorMessage(), QString("Created “Part”, but 2 items couldn’t be added."));
 
         // iCloud refuses the album: no photos are sent.
         QVERIFY(write(mode, "create_fails"));
@@ -1789,7 +1788,7 @@ private slots:
         chitra::AlbumPicker *picker = rig.picker();
 
         // Uploads are left out and counted, and so is one hidden since it was read. A photo of
-        // the Shared Library goes in like any other (#627).
+        // the Shared Library is offered and sent like any other (#627): only the sidecar can tell if iCloud takes it.
         rig.select({"P3", "SLIB", "HID", "upload|u1", "P1"});
         QCOMPARE(rig.backend->selectedCount(), 5);
         QVERIFY(execSql(rig.dbPath(), "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'HID';"));
@@ -1983,24 +1982,36 @@ private slots:
         QCOMPARE(rig.backend->activeView(), QString("all"));
     }
 
-    // Each way iCloud, or the sidecar, can leave photos out: one line, nothing sent again.
+    // Each way iCloud, or the sidecar, can leave photos out: one line, nothing sent again, and
+    // the album shows only the photos that were added.
     void pickedAlbumSaysWhatWasNotAdded_data() {
         QTest::addColumn<QByteArray>("mode");
         QTest::addColumn<QString>("message");
+        QTest::addColumn<QStringList>("inAlbum"); // P4 was there before
         const QString check = "iCloud didn’t confirm adding %1 photos to “Trip”. Check the album before trying again.";
-        QTest::newRow("not-addable") << QByteArray("add_fails:not_addable") << QString("1 photos couldn’t be added to “Trip”.");
-        QTest::newRow("refused") << QByteArray("add_fails:refused,refused") << QString("2 photos couldn’t be added to “Trip”.");
-        QTest::newRow("not-confirmed") << QByteArray("add_fails:not_confirmed") << check.arg(1);
-        QTest::newRow("unknown-code") << QByteArray("add_fails:whatever") << check.arg(1);
-        QTest::newRow("mixed") << QByteArray("add_fails:refused,not_confirmed,not_addable") << check.arg(3); // all three
-        QTest::newRow("busy") << QByteArray("add_turned_down:write_busy") << QString("3 photos couldn’t be added to “Trip”.");
-        QTest::newRow("album-gone") << QByteArray("add_turned_down:album_unavailable") << QString("3 photos couldn’t be added to “Trip”.");
-        QTest::newRow("no-word-on-any") << QByteArray("add_turned_down:album_add_failed") << check.arg(3);
-        QTest::newRow("sidecar-exits") << QByteArray("add_exits") << check.arg(3);
+        QTest::newRow("not-addable") << QByteArray("add_fails:not_addable") << QString("1 photos couldn’t be added to “Trip”.")
+            << QStringList{"P1", "P2", "P4"};
+        QTest::newRow("refused") << QByteArray("add_fails:refused,refused") << QString("2 photos couldn’t be added to “Trip”.")
+            << QStringList{"P1", "P4"};
+        QTest::newRow("not-confirmed") << QByteArray("add_fails:not_confirmed") << check.arg(1)
+            << QStringList{"P1", "P2", "P4"};
+        QTest::newRow("unknown-code") << QByteArray("add_fails:whatever") << check.arg(1)
+            << QStringList{"P1", "P2", "P4"};
+        QTest::newRow("mixed") << QByteArray("add_fails:refused,not_confirmed,not_addable") << check.arg(3)
+            << QStringList{"P4"}; // all three
+        QTest::newRow("busy") << QByteArray("add_turned_down:write_busy") << QString("3 photos couldn’t be added to “Trip”.")
+            << QStringList{"P4"};
+        QTest::newRow("album-gone") << QByteArray("add_turned_down:album_unavailable") << QString("3 photos couldn’t be added to “Trip”.")
+            << QStringList{"P4"};
+        QTest::newRow("no-word-on-any") << QByteArray("add_turned_down:album_add_failed") << check.arg(3)
+            << QStringList{"P4"};
+        QTest::newRow("sidecar-exits") << QByteArray("add_exits") << check.arg(3)
+            << QStringList{"P4"};
     }
     void pickedAlbumSaysWhatWasNotAdded() {
         QFETCH(QByteArray, mode);
         QFETCH(QString, message);
+        QFETCH(QStringList, inAlbum);
         AlbumRig rig;
         QVERIFY(rig.start(mode));
         QTRY_COMPARE(rig.backend->totalCount(), 7);
@@ -2015,6 +2026,8 @@ private slots:
         QTRY_VERIFY(rig.backend->canAlbums());
         QTest::qWait(100);
         QCOMPARE(rig.commands().size(), 1);
+        rig.backend->openAlbum("icloud", "TRIP");
+        QTRY_COMPARE(rig.shown(), inAlbum);
     }
 
     void pickedNewAlbumIsNotSentAgainWhenTheSidecarExits() {

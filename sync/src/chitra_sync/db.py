@@ -1886,10 +1886,10 @@ class SyncDatabase:
                             [(album_id, asset_id, now_ms) for asset_id in asset_ids])
 
     def album_candidates(self, asset_ids: Iterable[str]) -> set[str]:
-        """Those of these photos that a user album can take: live, not hidden, not reported
+        """Those of these photos that a user album may take: live, not hidden, not reported
         deleted (a deletion waits in pending_deletions first), in the Personal or the Shared
-        Library. A Shared Library photo has a record of the same name in the Personal zone, which
-        is what Photos' own album relations name (#627). Shared Albums' photos are in another source."""
+        Library. A Shared Library photo also needs a record in the Personal zone, which only iCloud
+        can tell (``add_batch_to_album``, #684). Shared Albums' photos are in another source."""
         with self._lock:
             return {asset_id for asset_id in asset_ids if self._conn.execute(
                 "SELECT 1 FROM assets WHERE source_id = 'icloud' AND asset_id = ?"

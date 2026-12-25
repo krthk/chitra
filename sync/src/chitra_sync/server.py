@@ -2583,7 +2583,8 @@ class SyncServer:
 
     def _write_album_add(self, reply: dict[str, Any], ids: list[str]) -> None:
         """Put photos of the Personal or the Shared Library in an album of the Personal library, a
-        batch at a time. The relation goes to the Personal zone for both, as Photos writes it.
+        batch at a time. The relation goes to the Personal zone for both, and only for photos that
+        have a record there: a Shared Library photo may have none (#684).
 
         Every photo ends in ``added`` (iCloud confirmed it, and it is in the catalog) or in
         ``failed``. The first request that fails as a whole, or whose answer leaves a photo out,
@@ -2615,8 +2616,8 @@ class SyncServer:
                     on_busy=lambda code: self._log(f"Album add: iCloud was busy ({code}); sending again shortly"))
                 if refused:
                     self._log(f"Album add: iCloud didn't take {len(refused)} photos: {', '.join(sorted(set(refused.values())))}")
-                failed.update({i: "not_confirmed" if code == NOT_ACKNOWLEDGED else "refused"
-                               for i, code in refused.items()})
+                codes = {NOT_ACKNOWLEDGED: "not_confirmed", UNAVAILABLE: "not_addable"}
+                failed.update({i: codes.get(code, "refused") for i, code in refused.items()})
                 if NOT_ACKNOWLEDGED in refused.values():
                     break
         except Exception as exc:

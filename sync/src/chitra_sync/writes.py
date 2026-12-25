@@ -357,7 +357,8 @@ def album_relation(library: Any, asset_id: str, album_id: str) -> CKModifyOperat
 
 def add_to_album(library: Any, asset_id: str, album_id: str, *, authorize: Callable[[], bool] = lambda: True,
                  on_busy: Callable[[str], None] = lambda code: None) -> bool:
-    """Make an asset a member of a user album (``album_relation``).
+    """Make an asset a member of a user album (``album_relation``). For a photo just read back
+    from the album's own zone: unlike ``add_batch_to_album``, this doesn't check that it is there.
 
     A relation that already exists (the photo was in the album) counts as done, and returns
     True. ``on_busy`` hears each time CloudKit was too busy to take it, before it is sent again.
@@ -386,8 +387,12 @@ def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_
                        authorize: Callable[[], bool] = lambda: True,
                        on_busy: Callable[[str], None] = lambda code: None) -> dict[str, str]:
     """``add_to_album`` for up to ``ALBUM_ADD_BATCH`` photos in one request; returns the error
-    code of each photo that isn't confirmed: ``NOT_ACKNOWLEDGED`` for one an answer left out,
-    which iCloud may have taken, else iCloud's refusal.
+    code of each photo that isn't confirmed: ``UNAVAILABLE`` for one the album's zone has no live
+    record of, ``NOT_ACKNOWLEDGED`` for one an answer left out, which iCloud may have taken, else
+    iCloud's refusal.
+
+    The photos are looked up first: iCloud takes a relation to a photo that has no record in the
+    zone, as many Shared Library photos don't, and Apple's devices then delete it (#684).
 
     The same record per photo, in a batch that isn't atomic, so one refused photo doesn't
     keep the others out. ``on_added`` hears the photos iCloud confirmed after every request:
@@ -396,8 +401,13 @@ def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_
     have taken it.
     """
     zone = CKZoneIDReq(**library.zone_id)
-    pending = {f"{asset_id}-IN-{album_id}": asset_id for asset_id in asset_ids}
-    refused: dict[str, str] = {}
+    if not authorize():
+        raise ValueError("iCloud writes unavailable")
+    found = _photos(library._client, asset_ids, zone)
+    refused = {asset_id: UNAVAILABLE for asset_id in asset_ids if asset_id not in found}
+    pending = {f"{asset_id}-IN-{album_id}": asset_id for asset_id in asset_ids if asset_id in found}
+    if not pending:
+        return refused
     for delay in (*BUSY_BACKOFF_S, None):
         if not authorize():
             raise ValueError("iCloud writes unavailable")
