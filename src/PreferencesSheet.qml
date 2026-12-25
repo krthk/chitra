@@ -62,6 +62,17 @@ Item {
                 title: qsTr("Keep working after closing"),
                 help: qsTr("Finish a running sync, uploads and getting search ready after the window closes.")
             },
+            "icloud.catch_up": {
+                section: "library",
+                title: qsTr("Catch up while closed"),
+                help: qsTr("Look for new photos in iCloud on a schedule. Nothing runs in between."),
+                choiceLabels: {
+                    "off": qsTr("Off"),
+                    "hourly": qsTr("Every hour"),
+                    "daily": qsTr("Every day")
+                },
+                unavailable: root.backendRef && !root.backendRef.canCatchUp ? qsTr("Scheduling needs systemd.") : ""
+            },
             "grid.default_view": {
                 section: "viewing",
                 title: qsTr("Open in"),
@@ -140,6 +151,8 @@ Item {
         for (const section of sectionIds)
             rows[section] = Object.keys(presentation).filter(id => presentation[id].section === section && known.includes(id))
         rowIds = rows
+        if (visible && backendRef)
+            backendRef.checkCatchUp()
     }
 
     // Whether a setting is at its default. Without a default (Auto), unset or not a positive
@@ -228,7 +241,12 @@ Item {
     // What went wrong with config.toml, shown in the footer until the sheet closes,
     // "Open config file" is tried again, or a setting that couldn't be saved has been.
     property string problem: ""
-    onVisibleChanged: if (!visible) problem = ""
+    onVisibleChanged: {
+        if (!visible)
+            problem = ""
+        else if (backendRef)
+            backendRef.checkCatchUp()
+    }
     Connections {
         target: root.backendRef
         // One that comes while the sheet is closed isn't kept for the next time it opens.
@@ -621,6 +639,11 @@ Item {
                                                 text: qsTr("Takes effect the next time Chitra starts.")
                                             }
                                             Hint {
+                                                objectName: "settingUnavailableNote_" + row.modelData
+                                                visible: text !== ""
+                                                text: row.shown.unavailable || ""
+                                            }
+                                            Hint {
                                                 objectName: "settingLockedNote_" + row.modelData
                                                 visible: row.locked
                                                 text: qsTr("Set by %1 in the environment, so it can't be changed here.").arg(row.setting.lockedBy || "")
@@ -749,7 +772,7 @@ Item {
                                                     objectName: "settingChoice_" + row.modelData + "_" + modelData
                                                     text: (row.shown.choiceLabels || {})[modelData] || modelData
                                                     chosen: row.setting.value === modelData
-                                                    enabled: !row.locked
+                                                    enabled: !row.locked && !row.shown.unavailable
                                                     onClicked: root.backendRef.setSetting(row.modelData, modelData)
                                                     Keys.onLeftPressed: choiceRow.step(index, root.rightToLeft ? 1 : -1)
                                                     Keys.onRightPressed: choiceRow.step(index, root.rightToLeft ? -1 : 1)

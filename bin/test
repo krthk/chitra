@@ -10,4 +10,4 @@ unset $(compgen -e | grep '^CHITRA_' || true)
 # The suites mostly wait, so they run side by side, as many as in CI (ctest_parallelism in
 # scripts/qa.py). One after another they take minutes.
 jobs=$(( $(nproc) < 8 ? $(nproc) : 8 ))
-CHITRA_OFFLINE=1 QT_QPA_PLATFORM=offscreen ctest --test-dir "$root/build" --output-on-failure --no-tests=error --timeout 180 --parallel "$jobs" "$@"
+CHITRA_OFFLINE=1 CHITRA_SYSTEMCTL=/usr/bin/true QT_QPA_PLATFORM=offscreen ctest --test-dir "$root/build" --output-on-failure --no-tests=error --timeout 180 --parallel "$jobs" "$@"

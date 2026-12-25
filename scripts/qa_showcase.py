@@ -756,6 +756,8 @@ def showcase_environment(session: Path, inherited: dict[str, str], *, auth: str 
     env["CHITRA_SEARCH_INDEX"] = "manual"
     # A preset that turns it on for a shot must leave nothing running in a session that is deleted.
     env["CHITRA_WORK_AFTER_CLOSE"] = "0"
+    # Never the user's own systemd, and the same Preferences on a computer without one.
+    env["CHITRA_SYSTEMCTL"] = "/usr/bin/true"
     if auth == "offline":
         env.update(CHITRA_OFFLINE="1", CHITRA_SYNC_BIN="/usr/bin/false",
                    CHITRA_ICLOUD_WRITES="0")

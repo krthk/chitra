@@ -43,6 +43,11 @@ const QVector<Setting> &schema() {
         // What goes on once the window has closed (#620).
         {QStringLiteral("icloud.work_after_close"), Type::Bool, true, 0, "CHITRA_WORK_AFTER_CLOSE", true,
          "Finish a running sync, uploads and getting search ready after the window closes; after that nothing is left running. `chitra status` shows what goes on, `chitra stop` ends it."},
+        // A systemd user timer (#622, Q62).
+        {QStringLiteral("icloud.catch_up"), Type::Choice, QStringLiteral("off"), 0, "CHITRA_CATCH_UP", true,
+         "Run `chitra sync` on a schedule, also while Chitra is closed: off, hourly or daily. It needs systemd, "
+         "whose timer starts it; nothing of Chitra runs in between.",
+         {QStringLiteral("off"), QStringLiteral("hourly"), QStringLiteral("daily")}},
         // Whether videos and Live Photos open without sound. The viewer's mute toggle still
         // wins for the rest of the session.
         {QStringLiteral("viewer.videos_start_muted"), Type::Bool, false, 0, "CHITRA_VIDEOS_START_MUTED", true,

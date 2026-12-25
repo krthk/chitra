@@ -13,6 +13,7 @@
 #include "autoindex.h"
 #include "backend.h"
 #include "catalogdb.h"
+#include "catchup.h"
 #include "config.h"
 #include "indexafterclose.h"
 #include "singleinstance.h"
@@ -107,6 +108,9 @@ void print(const QJsonObject &status) {
         out(QStringLiteral("  Library updates are paused. Shift+R in Chitra resumes them."));
     out(on("after_close") ? QStringLiteral("Work goes on after the window closes (icloud.work_after_close).")
                           : QStringLiteral("Work ends with the window (icloud.work_after_close is off)."));
+    if (const QString catchUp = status.value(QStringLiteral("catch_up")).toString(); catchUp != QLatin1String("off"))
+        out(QStringLiteral("Catches up every %1 while closed (icloud.catch_up).")
+                .arg(catchUp == QLatin1String("hourly") ? QStringLiteral("hour") : QStringLiteral("day")));
 }
 
 // What goes on without the window. While it is open, its own index is in its iCloud menu.
@@ -155,12 +159,15 @@ int status(bool json) {
         waiting << QStringLiteral("deletions");
     const bool window = server.value(QStringLiteral("app")).toBool() || chitra::SingleInstance::isRunning();
     const chitra::config::Values config = chitra::config::resolve(chitra::config::readText(paths.configPath));
+    const bool catchesUp = config.value(QStringLiteral("icloud.catch_up")).toString() != QLatin1String("off");
+    const QString timer = catchesUp ? chitra::catchup::scheduled(paths.unitDir) : QString();
     const QJsonObject index = indexStatus(paths, config, window, counted);
     const QJsonObject status{
         {QStringLiteral("window"), window},
         {QStringLiteral("working"), sync.value(QStringLiteral("running")).toBool() || uploading
                                         || index.value(QStringLiteral("running")).toBool()},
         {QStringLiteral("after_close"), config.value(QStringLiteral("icloud.work_after_close")).toBool()},
+        {QStringLiteral("catch_up"), timer.isEmpty() ? QStringLiteral("off") : timer},
         {QStringLiteral("sync"), sync},
         {QStringLiteral("uploads"), QJsonObject{{QStringLiteral("running"), uploading}, {QStringLiteral("left"), left},
                                                 {QStringLiteral("failed"), failed}}},

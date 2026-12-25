@@ -97,7 +97,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 - **Lazy everything optional.** Qt Multimedia and any future ML code load via `Loader` or plugins only when first used, and never at startup.
 - **Network and auth live only in the sidecar.** `chitra-sync` only runs while it has work and exits when idle.
 - **SQLite is the index; RAM holds only `GridAsset`.** New metadata goes into new tables or columns read on demand, never into the in-RAM struct unless it's needed for grid layout or filtering.
-- **No background polling.** Sync starts on window focus, `R`, and explicit actions; one that is running when the window closes may finish (Q58), and a command that reads an old catalog starts one (Q60). "Eventually reflected" means "on the next focus or refresh".
+- **No background polling.** Sync starts on window focus, `R`, and explicit actions; one that is running when the window closes may finish (Q58), and a command that reads an old catalog starts one (Q60). The one exception is a schedule the user turns on (Q62). "Eventually reflected" means "on the next focus or refresh".
 - **Every new dependency needs a written justification** in its PR, covering what it costs in size, startup and idle time and why no in-tree option works.
 
 ---
@@ -154,7 +154,7 @@ These are **out of scope**. Agents should push back if asked to build them witho
 - Being the system's default image viewer.
 - A photo editor of any kind, including a RAW development pipeline. Use Open with….
 - Social features, comments, likes, or a web UI or server mode.
-- A resident background daemon or periodic polling; sync starts on focus, on explicit action, when a command or an agent reads an old catalog (Q60), or through a user-scheduled CLI. A process may outlive the window only while it has work left (Q58).
+- A resident background daemon or periodic polling; sync starts on focus, on explicit action, when a command or an agent reads an old catalog (Q60), or on a schedule the user turned on, which systemd keeps (Q62). A process may outlive the window only while it has work left (Q58).
 - Generated movies, music slideshows, or generative AI edits.
 - Electron, WebView or a browser engine anywhere in the process.
 - Syncing anything between Chitra machines other than through iCloud.
@@ -622,5 +622,10 @@ without the window": still nothing periodic, and no process stays.
 (2026-12-25):** No. Any index work starts it, as the app would do if it stayed open. On a real library that
 was a run of 20 to 24 s whose worker peaked at about 2 GB after most sessions, which is accepted. No
 threshold or other heuristic: the rule stays "work waits, so it runs". `icloud.work_after_close` turns it off.
+
+**Q62. May Chitra sync on a schedule while it is closed (#622)?** ✅ **Decided (2026-12-24):** Yes, as an
+option that is off by default (`icloud.catch_up`: hourly or daily). A systemd user timer runs `chitra sync`;
+no Chitra process is resident, and a run is the same as one started by hand. This is the one exception to
+"nothing periodic" (Q58, Q60). Without systemd nothing is scheduled, and Preferences says so.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

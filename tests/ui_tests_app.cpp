@@ -869,7 +869,7 @@ private slots:
 
         // Every setting in the schema is on the one page, under its heading, in this order.
         const QList<std::pair<QString, QStringList>> page = {
-            {"library", {"cache.limit_gb", "cache.prepare_previews", "icloud.writes", "icloud.work_after_close"}},
+            {"library", {"cache.limit_gb", "cache.prepare_previews", "icloud.writes", "icloud.work_after_close", "icloud.catch_up"}},
             {"viewing", {"grid.default_view", "viewer.videos_start_muted", "slideshow.interval_s", "drag.format"}},
             {"search", {"search.index"}},
         };
@@ -1270,6 +1270,67 @@ private slots:
         }
         QVERIFY(dialog->property("opened").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #622: the schedule is chosen like any other choice, and can't be without systemd.
+    void preferencesCatchUp_data() {
+        preferencesSheet_data();
+    }
+
+    void preferencesCatchUp() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        const bool rtl = language == "ar";
+        for (const bool works : {true, false}) {
+            UiHarness ui;
+            const auto failureShot = qScopeGuard([&] {
+                if (QTest::currentTestFailed())
+                    ui.snapshot("failure");
+            });
+            ui.systemctl = works ? "/usr/bin/true" : "/usr/bin/false"; // no more is asked of it: nobody signed in
+            QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()), language, light, seedMultiYearCatalog));
+            useDefaultWindowSize(ui.window);
+            pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+            auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+            QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+            const auto option = [&](const char *id) { return named(ui.root, QString("settingChoice_icloud.catch_up_") + id); };
+            auto *note = named(ui.root, "settingUnavailableNote_icloud.catch_up");
+            QVERIFY(option("off") && option("hourly") && option("daily") && note);
+            QVERIFY(option("off")->property("chosen").toBool());
+            auto *before = named(ui.root, "settingToggle_icloud.work_after_close");
+            before->forceActiveFocus(Qt::TabFocusReason);
+            if (!works) {
+                QTRY_VERIFY(note->isVisible());
+                for (const char *id : {"off", "hourly", "daily"})
+                    QVERIFY(!option(id)->isEnabled());
+                pressKey(ui.window, Qt::Key_Tab);
+                QTRY_VERIFY(named(ui.root, "settingChoice_grid.default_view_years")->hasActiveFocus());
+                before->forceActiveFocus(Qt::TabFocusReason); // back in view
+                settle(ui.window);
+                QVERIFY(ui.snapshot("preferences-catch-up-unavailable"));
+            } else {
+                pressKey(ui.window, Qt::Key_Tab);
+                QTRY_VERIFY(option("off")->hasActiveFocus());
+                settle(ui.window);
+                QCOMPARE(option("daily")->mapToScene({}).x() < option("off")->mapToScene({}).x(), rtl);
+                const auto saved = [&] {
+                    QFile file(ui.dir.filePath("config/chitra/config.toml"));
+                    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+                };
+                for (const char *id : {"hourly", "daily"}) {
+                    pressKey(ui.window, rtl ? Qt::Key_Left : Qt::Key_Right);
+                    QTRY_VERIFY(option(id)->property("chosen").toBool());
+                    QVERIFY(option(id)->hasActiveFocus());
+                    QTRY_VERIFY(saved().contains(QByteArray("catch_up = \"") + id + '"'));
+                }
+                QVERIFY(ui.backend->canCatchUp());
+                QVERIFY(!note->isVisible());
+                QVERIFY(ui.snapshot("preferences-catch-up"));
+                click(ui.window, option("off"));
+                QTRY_VERIFY(!saved().contains("catch_up"));
+            }
+            QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+        }
     }
 
     // #283: a choice setting is a group of options: the one in force is marked, Left and Right

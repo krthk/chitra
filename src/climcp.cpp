@@ -35,6 +35,7 @@
 #include "backend.h"
 #include "buildinfo.h"
 #include "catalogquery.h"
+#include "cli.h"
 #include "clicatalog.h"
 #include "clifetch.h"
 #include "clisync.h"
@@ -1011,16 +1012,6 @@ struct Agent {
     const char *name;
 };
 constexpr Agent kAgents[] = {{"claude", "Claude Code"}, {"codex", "Codex"}};
-
-// The `chitra` on PATH if it is this binary: an update moves the file behind that link,
-// and the registration must keep working.
-QString ownPath() {
-    const QString self = QCoreApplication::applicationFilePath();
-    const QString onPath = QStandardPaths::findExecutable(QStringLiteral("chitra"));
-    if (!onPath.isEmpty() && QFileInfo(onPath).canonicalFilePath() == QFileInfo(self).canonicalFilePath())
-        return QFileInfo(onPath).absoluteFilePath();
-    return self;
-}
 
 QStringList addArguments(const Agent &agent, const QString &binary) {
     QStringList args{QStringLiteral("mcp"), QStringLiteral("add")};

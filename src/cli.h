@@ -13,6 +13,10 @@ bool isCliInvocation(int argc, char *argv[]);
 // Locates the chitra-sync sidecar executable near appDir or on PATH.
 QString findSyncExecutable(const QString &appDir);
 
+// How to start this program later: the `chitra` on PATH if it is this binary, since an update moves
+// the file behind that link; else the binary itself.
+QString ownPath();
+
 // Runs the CLI command and returns its process exit code.
 int run(int argc, char *argv[]);
 

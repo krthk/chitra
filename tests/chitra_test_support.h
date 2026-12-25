@@ -404,6 +404,57 @@ inline chitra::Backend::Options backendOptions(const QDir &dir) {
     opts.autoStartICloud = false;
     return opts;
 }
+// In place of systemd (#622): a systemctl that notes how it was called, and a folder for the units.
+// init() is false unless the app would use these and nothing of the user's.
+struct StandInSystemd {
+    QTemporaryDir dir;
+    QHash<QByteArray, QByteArray> before;
+    QString unitDir, systemctl;
+
+    void set(const QByteArray &name, const QByteArray &value) {
+        before.insert(name, qgetenv(name.constData()));
+        qputenv(name.constData(), value);
+    }
+    bool init() {
+        const QString program = dir.filePath("systemctl");
+        // A file named after a verb, or "every", has it fail.
+        if (!dir.isValid() || !write(program, "#!/bin/sh\necho \"$*\" >> \"$0.calls\"\n"
+                                              "if [ -e \"$0.$2\" ] || [ -e \"$0.every\" ]; then echo refused >&2; exit 1; fi\n")
+            || !QFile::setPermissions(program, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner))
+            return false;
+        set("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        set("CHITRA_SYSTEMCTL", program.toUtf8());
+        const chitra::Backend::Options app = chitra::Backend::defaultOptions();
+        unitDir = app.unitDir;
+        systemctl = app.systemctl;
+        return systemctl == program && unitDir == dir.filePath("config/systemd/user");
+    }
+    ~StandInSystemd() {
+        for (auto it = before.cbegin(); it != before.cend(); ++it)
+            it->isNull() ? qunsetenv(it.key().constData()) : qputenv(it.key().constData(), *it);
+    }
+    bool fail(const char *verb, bool on = true) const {
+        const QString file = systemctl + '.' + verb;
+        return on ? write(file, "") : QFile::remove(file);
+    }
+    // Since the last time, without the question whether there is a user manager.
+    QStringList calls() const {
+        QFile file(systemctl + ".calls");
+        if (!file.open(QIODevice::ReadOnly))
+            return {};
+        QStringList lines = QString::fromUtf8(file.readAll()).split('\n', Qt::SkipEmptyParts);
+        file.remove();
+        lines.removeAll("--user show --property=Version");
+        return lines;
+    }
+    bool asked() const { return QFile::exists(systemctl + ".calls"); }
+    QStringList files() const { return QDir(unitDir).entryList(QDir::Files | QDir::Hidden, QDir::Name); }
+    QByteArray unit(const char *kind) const {
+        QFile file(unitDir + "/chitra-catch-up." + kind);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    }
+};
+
 inline chitra::Backend::Options backendOptions(const QTemporaryDir &dir) { return backendOptions(QDir(dir.path())); }
 
 // Replaces the config.toml the next Backend made from opts reads, as a user would.

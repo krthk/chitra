@@ -23,7 +23,8 @@ def preview_environment(session: Path, inherited: dict[str, str]) -> dict[str, s
                            'XDG_CONFIG_HOME': 'config', 'XDG_STATE_HOME': 'state'}.items():
         env[key] = str(session / directory)
     env.update(CHITRA_OFFLINE='1', CHITRA_SYNC_BIN='/usr/bin/false',
-               CHITRA_ICLOUD_WRITES='0', CHITRA_SEARCH_INDEX='manual')
+               CHITRA_ICLOUD_WRITES='0', CHITRA_SEARCH_INDEX='manual',
+               CHITRA_SYSTEMCTL='/usr/bin/true')  # never the user's own systemd
     return env
 
 

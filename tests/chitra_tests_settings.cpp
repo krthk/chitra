@@ -1,5 +1,7 @@
 // Core tests: settings. Run with `chitra_tests SettingsTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "catchup.h"
+#include "cli.h"
 #include "infopanel.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
@@ -1921,6 +1923,200 @@ private slots:
         chitra::Backend missingBackend(missingOpts, &picker);
         QCOMPARE(missingBackend.authState(), QString("sidecar_missing"));
         QVERIFY(missingBackend.appVersion().contains(QStringLiteral(CHITRA_VERSION)));
+    }
+
+    // #622: the timer follows the setting, and nothing runs when it does already.
+    void catchUpTimerFollowsTheSetting() {
+        namespace catchup = chitra::catchup;
+        using catchup::Result;
+        StandInSystemd systemd;
+        QVERIFY(systemd.init());
+        const QString program = QCoreApplication::applicationDirPath() + "/chitra";
+        QString error;
+        const auto apply = [&](const char *wanted) { return catchup::apply(systemd.unitDir, systemd.systemctl, program, wanted, &error); };
+
+        QCOMPARE(chitra::config::resolve(QString()).value("icloud.catch_up"), QVariant("off"));
+        QCOMPARE(apply("off"), Result::Unchanged);
+        QVERIFY(!systemd.asked());
+        QVERIFY(!QFile::exists(systemd.unitDir));
+
+        const QStringList both{"chitra-catch-up.service", "chitra-catch-up.timer"};
+        const QStringList enabled{"--user daemon-reload", "--user enable --now chitra-catch-up.timer"};
+        for (const char *interval : {"hourly", "daily"}) {
+            QCOMPARE(apply(interval), Result::Changed);
+            QCOMPARE(systemd.calls(), enabled);
+            QCOMPARE(systemd.files(), both);
+            QCOMPARE(catchup::scheduled(systemd.unitDir), QString(interval));
+            QVERIFY(systemd.unit("timer").contains(QByteArray("\nOnCalendar=") + interval + "\nPersistent=true\n"));
+            QCOMPARE(apply(interval), Result::Unchanged);
+            QVERIFY(!systemd.asked());
+        }
+
+        // It starts a program that is there, and lets what that one leaves behind finish.
+        const QByteArray service = systemd.unit("service");
+        const QRegularExpressionMatch start = QRegularExpression("^ExecStart=\"(.+)\" sync$", QRegularExpression::MultilineOption)
+                                                  .match(QString::fromUtf8(service));
+        QVERIFY2(start.hasMatch(), service.constData());
+        QCOMPARE(start.captured(1), program);
+        QVERIFY(QFileInfo(program).isExecutable());
+        QVERIFY(service.contains("\nType=oneshot\n") && service.contains("\nKillMode=process\n"));
+
+        // The program was moved: the next start says so.
+        QCOMPARE(catchup::apply(systemd.unitDir, systemd.systemctl, "/opt/50% of it/chitra", "daily", &error), Result::Changed);
+        QVERIFY(systemd.unit("service").contains("\nExecStart=\"/opt/50%% of it/chitra\" sync\n"));
+        systemd.calls();
+
+        QCOMPARE(apply("off"), Result::Changed);
+        QCOMPARE(systemd.calls(), (QStringList{"--user disable --now chitra-catch-up.timer", "--user daemon-reload"}));
+        QCOMPARE(systemd.files(), QStringList());
+        QCOMPARE(catchup::scheduled(systemd.unitDir), QString());
+        QCOMPARE(apply("off"), Result::Unchanged);
+        QVERIFY(!systemd.asked());
+        QCOMPARE(error, QString());
+    }
+
+    void catchUpWithoutSystemdSchedulesNothing() {
+        namespace catchup = chitra::catchup;
+        using catchup::Result;
+        StandInSystemd systemd;
+        QVERIFY(systemd.init());
+        QString error;
+        const auto apply = [&](const char *wanted, const QString &systemctl) {
+            return catchup::apply(systemd.unitDir, systemctl, "/usr/bin/chitra", wanted, &error);
+        };
+        QVERIFY(systemd.fail("every"));
+        for (const QString &systemctl : {QString(), systemd.dir.filePath("none"), systemd.systemctl}) {
+            QVERIFY(!catchup::isAvailable(systemctl));
+            QCOMPARE(apply("hourly", systemctl), Result::NoSystemd);
+            QVERIFY(!QFile::exists(systemd.unitDir));
+        }
+        QVERIFY(systemd.fail("every", false));
+        QVERIFY(catchup::isAvailable(systemd.systemctl));
+
+        // One that refuses is asked again at the next start, to switch it on and to switch it off.
+        QVERIFY(systemd.fail("enable"));
+        QCOMPARE(apply("hourly", systemd.systemctl), Result::Failed);
+        QVERIFY2(error.contains("refused"), qPrintable(error));
+        QCOMPARE(catchup::scheduled(systemd.unitDir), QString());
+        QVERIFY(systemd.fail("enable", false));
+        QCOMPARE(apply("hourly", systemd.systemctl), Result::Changed);
+        QVERIFY(systemd.fail("disable"));
+        QCOMPARE(apply("off", systemd.systemctl), Result::Failed);
+        QCOMPARE(catchup::scheduled(systemd.unitDir), QString("hourly"));
+        QVERIFY(systemd.fail("disable", false));
+        QCOMPARE(apply("off", systemd.systemctl), Result::Changed);
+        QCOMPARE(systemd.files(), QStringList());
+    }
+
+    // An update replaces what the link on PATH leads to, so that is what is started later.
+    void programIsNamedByItsLinkOnPath() {
+        QTemporaryDir dir;
+        const QByteArray path = qgetenv("PATH");
+        const auto restore = qScopeGuard([&] { qputenv("PATH", path); });
+        qputenv("PATH", dir.path().toUtf8());
+        const QString self = QCoreApplication::applicationFilePath(), link = dir.filePath("chitra");
+        QCOMPARE(cli::ownPath(), self);
+        QVERIFY(QFile::link(self, link));
+        QCOMPARE(cli::ownPath(), link);
+        QVERIFY(QFile::remove(link) && QFile::link("/bin/sh", link)); // another program of that name
+        QCOMPARE(cli::ownPath(), self);
+    }
+
+    void catchUpNeedsASignInAndEndsWithIt_data() {
+        QTest::addColumn<bool>("removeLibrary");
+        QTest::newRow("keep the library") << false;
+        QTest::newRow("remove it") << true;
+    }
+
+    void catchUpNeedsASignInAndEndsWithIt() {
+        QFETCH(bool, removeLibrary);
+        StandInSystemd systemd;
+        QVERIFY(systemd.init());
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        opts.unitDir = systemd.unitDir;
+        opts.systemctl = systemd.systemctl;
+        opts.autoStartICloud = true;
+        opts.syncExecutable = dir.filePath("fake-sync");
+        // Signed in from the first auth_login to the next sign_out.
+        QVERIFY(write(opts.syncExecutable, "#!/usr/bin/env python3\n"
+                                           "import json, os, sys\n"
+                                           "session = sys.argv[0] + '.session'\n"
+                                           "for line in sys.stdin:\n"
+                                           "    cmd = json.loads(line)['cmd']\n"
+                                           "    if cmd == 'auth_login':\n"
+                                           "        open(session, 'w').close()\n"
+                                           "    if cmd == 'sign_out' and os.path.exists(session):\n"
+                                           "        os.remove(session)\n"
+                                           "    if cmd in ('auth_login', 'auth_resume', 'sign_out'):\n"
+                                           "        state = 'authenticated' if os.path.exists(session) else 'needs_login'\n"
+                                           "        print(json.dumps({'event': 'auth_state', 'state': state, 'apple_id': '', 'hint': ''}), flush=True)\n"
+                                           "    if cmd == 'shutdown':\n"
+                                           "        break\n"));
+        QVERIFY(QFile::setPermissions(opts.syncExecutable, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QThreadPool *pool = nullptr;
+        opts.onIoPool = [&](QThreadPool *p) { pool = p; };
+        const auto start = [&] { return std::make_unique<chitra::Backend>(opts, new FakeFilePicker); };
+        const auto scheduled = [&] {
+            pool->waitForDone();
+            return chitra::catchup::scheduled(systemd.unitDir);
+        };
+        const QStringList disabled{"--user disable --now chitra-catch-up.timer", "--user daemon-reload"};
+
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(writeConfig(opts, "[icloud]\ncatch_up = \"hourly\"\n"));
+        auto backend = start();
+        QTRY_COMPARE(backend->authState(), QString("needs_login"));
+        QCOMPARE(scheduled(), QString());
+        QVERIFY(!systemd.asked());
+        backend->signIn("test@example.com", "synthetic");
+        QTRY_COMPARE(backend->authState(), QString("authenticated"));
+        QCOMPARE(scheduled(), QString("hourly"));
+
+        // Changed in Preferences: at once, and the last of several changes counts.
+        for (const char *interval : {"daily", "off", "hourly", "daily"})
+            backend->setSetting("icloud.catch_up", interval);
+        QCOMPARE(scheduled(), QString("daily"));
+        backend.reset();
+        QVERIFY(readFile(opts.configPath).contains("catch_up = \"daily\""));
+        systemd.calls();
+
+        // The usual start runs nothing. A config.toml that can't be read says nothing about the timer.
+        for (const QByteArray &toml : {QByteArray("[icloud]\ncatch_up = \"daily\"\n"), QByteArray("[icloud\n")}) {
+            QVERIFY(writeConfig(opts, toml));
+            backend = start();
+            QTRY_COMPARE(backend->authState(), QString("authenticated"));
+            QCOMPARE(scheduled(), QString("daily"));
+            QVERIFY(!systemd.asked());
+            backend.reset();
+        }
+
+        QVERIFY(writeConfig(opts, "[icloud]\ncatch_up = \"daily\"\n"));
+        backend = start();
+        QTRY_COMPARE(backend->authState(), QString("authenticated"));
+        backend->signOut(removeLibrary);
+        QCOMPARE(scheduled(), QString());
+        QCOMPARE(systemd.calls(), disabled);
+        QCOMPARE(systemd.files(), QStringList());
+        QTRY_COMPARE(backend->authState(), QString("needs_login"));
+        backend.reset();
+        QVERIFY(readFile(opts.configPath).contains("catch_up = \"daily\"")); // still the user's choice
+        backend = start();
+        QTRY_COMPARE(backend->authState(), QString("needs_login"));
+        QCOMPARE(scheduled(), QString());
+        QVERIFY(!systemd.asked());
+        backend->signIn("test@example.com", "synthetic");
+        QTRY_COMPARE(backend->authState(), QString("authenticated"));
+        QCOMPARE(scheduled(), QString("daily"));
+
+        // Switched off by hand while Chitra was closed.
+        backend.reset();
+        systemd.calls();
+        QVERIFY(writeConfig(opts, ""));
+        backend = start();
+        QTRY_COMPARE(backend->authState(), QString("authenticated"));
+        QCOMPARE(scheduled(), QString());
+        QCOMPARE(systemd.calls(), disabled);
     }
 };
 

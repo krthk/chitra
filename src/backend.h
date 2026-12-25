@@ -32,6 +32,7 @@
 #include "cachemanager.h"
 #include "catalogloader.h"
 #include "catalogdb.h"
+#include "catchup.h"
 #include "config.h"
 #include "dragout.h"
 #include "navhistory.h"
@@ -189,6 +190,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     // "number"), value, defaultValue, min, live (applies at once, else at the next start)
     // and lockedBy (the environment variable overriding it, or empty).
     Q_PROPERTY(QVariantList settings READ settings NOTIFY settingsChanged)
+    Q_PROPERTY(bool canCatchUp READ canCatchUp NOTIFY canCatchUpChanged)
     Q_PROPERTY(bool videosStartMuted READ videosStartMuted NOTIFY settingsChanged)
     Q_PROPERTY(double cacheLimitInForceGb READ cacheLimitInForceGb NOTIFY cacheChanged)
     Q_PROPERTY(bool cacheLowDisk READ cacheLowDisk NOTIFY cacheChanged)
@@ -245,6 +247,10 @@ public:
         // and none is looked for at the start (tests).
         std::function<void()> startIndexAfterClose;
         QString powerSupplies = QStringLiteral("/sys/class/power_supply");
+        // Where the timer of icloud.catch_up goes, and what sets it up. Empty: nowhere (tests, the demo),
+        // and there is no systemd.
+        QString unitDir;
+        QString systemctl;
         qint64 indexDownloadsAgainMs = 3'600'000; // AutoIndex::Host::downloadsAgainMs
         // The desktop portal's bus name, asked to hold off idle during a slideshow and to
         // choose an app for Open with. Empty: never asked (tests, unless they give a fake
@@ -424,6 +430,10 @@ public:
     // Saves a setting changed in Preferences to config.toml. A null value, or the default,
     // removes it from the file. Ignored for a setting an environment variable overrides.
     Q_INVOKABLE void setSetting(const QString &id, const QVariant &value);
+    // Whether icloud.catch_up can do anything: false once systemd was found missing.
+    bool canCatchUp() const { return m_canCatchUp; }
+    // Asks systemd, off the GUI thread; Preferences does as it opens.
+    Q_INVOKABLE void checkCatchUp();
     // Opens config.toml in the user's editor, creating it from config::defaultsText() first
     // when there is none (Q34). Never replaces a file; the file work runs off the GUI thread.
     Q_INVOKABLE void openConfigFile();
@@ -658,6 +668,7 @@ signals:
     void debugLogChanged();
     void cacheChanged();
     void settingsChanged();
+    void canCatchUpChanged();
     // A problem with config.toml (couldn't open or save it, or can't use all of it), for
     // Preferences' footer while it is open; an empty message means a failed save has since been saved.
     void configProblem(const QString &message);
@@ -1168,6 +1179,12 @@ private:
     // sidecar combines it with session health into the capabilities the UI offers.
     bool m_icloudWrites = false;
     config::Values m_config;
+    // Has the timer be what `interval` says; the setting itself unless given.
+    void scheduleCatchUp();
+    void scheduleCatchUp(const QString &interval);
+    void setCanCatchUp(bool can);
+    std::unique_ptr<catchup::Schedule> m_catchUp;
+    bool m_canCatchUp = true;
     std::unique_ptr<config::Writer> m_configWriter; // null without a config path
     QFileSystemWatcher m_configWatcher;
     QTimer m_configDebounce;

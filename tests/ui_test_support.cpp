@@ -78,6 +78,8 @@ bool UiHarness::init(const QString &prefix,
     options.demo = demo;
     options.openSignIn = openSignIn;
     options.autoIndex = autoIndex;
+    options.unitDir = dir.filePath("config/systemd/user");
+    options.systemctl = systemctl;
     options.powerSupplies = dir.filePath("power");
     options.openUrl = [this](const QUrl &url) {
         openedUrls << url;

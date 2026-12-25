@@ -59,6 +59,7 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(env['DBUS_SESSION_BUS_ADDRESS'], 'unix:path=/run/user/test/bus')
             self.assertEqual(env['CHITRA_SYNC_BIN'], '/usr/bin/false')
             self.assertEqual(env['CHITRA_OFFLINE'], '1')
+            self.assertEqual(env['CHITRA_SYSTEMCTL'], '/usr/bin/true')
             self.assertEqual(env['CHITRA_ICLOUD_WRITES'], '0')
             self.assertNotIn('CHITRA_BASEMAP_PATH', env)
             self.assertNotIn('CHITRA_BENCH', env)

@@ -154,6 +154,13 @@ Backend::Options Backend::defaultOptions() {
     // A stand-in, for tests with real processes.
     if (const QString supplies = qEnvironmentVariable("CHITRA_POWER_SUPPLIES"); !supplies.isEmpty())
         opts.powerSupplies = supplies;
+    opts.unitDir = QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)).filePath(QStringLiteral("systemd/user"));
+    // Likewise: a test must never reach the user's own systemd.
+    opts.systemctl = qEnvironmentVariable("CHITRA_SYSTEMCTL");
+    if (qEnvironmentVariableIsSet("CHITRA_BENCH"))
+        opts.unitDir.clear();
+    else if (opts.systemctl.isEmpty())
+        opts.systemctl = QStandardPaths::findExecutable(QStringLiteral("systemctl"));
     return opts;
 }
 
@@ -232,6 +239,10 @@ void Backend::initialize(bool autoStartICloud) {
     m_config = m_opts.configPath.isEmpty() ? config::resolve(QString())
                                            : config::load(m_opts.configPath, iniPath);
     m_icloudWrites = m_config.value(QStringLiteral("icloud.writes")).toBool();
+    m_catchUp = std::make_unique<catchup::Schedule>(m_opts.unitDir, m_opts.systemctl);
+    m_canCatchUp = m_opts.demo || !m_opts.systemctl.isEmpty();
+    if (!m_config.readFailed) // which may say anything
+        QTimer::singleShot(0, this, [this] { scheduleCatchUp(); }); // once the window is up
     m_autoIndex = std::make_unique<AutoIndex>(AutoIndex::Host{
         IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo}, [this] { return indexJob(); },
         // Not while signing in again: that may fail, and it hears when it doesn't.
@@ -1081,6 +1092,8 @@ void Backend::attachSource(ICloudSource *source) {
         if (stateChanged && state == QLatin1String("authenticated")) {
             requestMissingAlbumCovers();
             m_autoIndex->consider(); // also when no sync follows
+            if (!m_config.readFailed)
+                scheduleCatchUp();
         }
     });
 
@@ -5762,6 +5775,9 @@ void Backend::startSignOut(bool removeLibrary) {
         m_authState = QStringLiteral("needs_login");
         emit authChanged();
     }
+    // No run could do anything until the next sign-in, which has the timer back. Unless it failed (no sidecar).
+    if (m_authState == QLatin1String("needs_login") || m_authState == QLatin1String("clearing_library"))
+        scheduleCatchUp(QStringLiteral("off"));
     // Unless it failed (no sidecar), or ended an export, whose result is the news then.
     if (!removeLibrary && !mismatch && m_wholeLibraryCount > 0 && m_errorMessage.isEmpty())
         setNotice(tr("Signed out. Your library is still here to browse offline."));
@@ -6001,6 +6017,53 @@ void Backend::setSetting(const QString &id, const QVariant &value) {
     if (id == QLatin1String("icloud.work_after_close") && m_icloudSource)
         m_icloudSource->setWorkAfterClose(wanted.toBool());
     saveSetting(id, wanted == setting->defaultValue ? QVariant() : wanted);
+    if (id == QLatin1String("icloud.catch_up"))
+        scheduleCatchUp();
+}
+
+void Backend::scheduleCatchUp() {
+    scheduleCatchUp(m_config.value(QStringLiteral("icloud.catch_up")).toString());
+}
+
+void Backend::scheduleCatchUp(const QString &interval) {
+    if (m_opts.unitDir.isEmpty())
+        return;
+    // Signed out, or not known yet: a timer that is there stays, and a new one waits for the sign-in.
+    m_catchUp->want(interval, m_authState == QLatin1String("authenticated"));
+    QPointer<Backend> self(this);
+    m_ioPool.start([self, schedule = m_catchUp.get()] { // ~Backend waits for m_ioPool
+        QString error;
+        const catchup::Result result = schedule->run(&error);
+        if (result == catchup::Result::Unchanged)
+            return;
+        QMetaObject::invokeMethod(qApp, [self, result, error] {
+            if (!self)
+                return;
+            self->setCanCatchUp(result != catchup::Result::NoSystemd);
+            if (result != catchup::Result::Failed)
+                return;
+            self->appendDebugLog(error);
+            self->reportConfigProblem(tr("Couldn't change the schedule. Diagnostics (D) has details."));
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::checkCatchUp() {
+    if (m_opts.demo || m_opts.systemctl.isEmpty())
+        return;
+    QPointer<Backend> self(this);
+    m_ioPool.start([self, systemctl = m_opts.systemctl] {
+        const bool can = catchup::isAvailable(systemctl);
+        QMetaObject::invokeMethod(qApp, [self, can] {
+            if (self)
+                self->setCanCatchUp(can);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::setCanCatchUp(bool can) {
+    if (std::exchange(m_canCatchUp, can) != can)
+        emit canCatchUpChanged();
 }
 
 void Backend::openConfigFile() {

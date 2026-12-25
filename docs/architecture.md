@@ -17,7 +17,7 @@ Chitra is a lightweight, native Apple Photos viewer for Linux. Its primary daily
 3. **Never block the GUI thread:** All network I/O, disk hashing, thumbnail decoding, and SQLite writes happen off the GUI thread (in `chitra-sync` or a bounded `QThreadPool`).
 4. **Offline first:** The UI renders directly from local SQLite + disk cache, so Chitra stays useful read-only with no network or if Apple temporarily breaks web auth.
 5. **Guarded iCloud writes:** Favorite/unfavorite updates `CPLAsset.isFavorite` and single-item delete moves a photo or video to iCloud Recently Deleted via `CPLAsset.isDeleted = 1` (never permanently expunged); files dropped, pasted or imported upload through a persistent sidecar queue and show at once as placeholders that the image provider draws from the files themselves (`UploadController`, [sync-protocol.md](sync-protocol.md#uploads-v8)), into the Library or a user album; hide and other album edits remain unavailable. Every write sits behind the `icloud.writes` switch and the sidecar's capability flags ([sync-protocol.md](sync-protocol.md#capabilities-v2)).
-6. **Event-driven, Omarchy-native:** Refresh on window focus and manual `R` (no background timer polling; what is running when the window closes is finished, then no process is left), live Omarchy theme/rounding/language following, `xdg-desktop-portal` file pickers and app chooser, keyboard-first navigation.
+6. **Event-driven, Omarchy-native:** Refresh on window focus and manual `R` (no background timer polling; an [optional schedule](#catching-up-on-a-schedule-622) is systemd's; what is running when the window closes is finished, then no process is left), live Omarchy theme/rounding/language following, `xdg-desktop-portal` file pickers and app chooser, keyboard-first navigation.
 
 ### Verified Live Probe Findings (M0)
 Running `chitra probe` and `chitra probe --recheck` against a real iCloud account confirmed end-to-end CloudKit access and surfaced four concrete protocol details baked into M1–M3:
@@ -567,7 +567,7 @@ times out instead.
 A command that answers from the catalog, and so each such tool of the MCP server, looks at when the last sync was
 (`freshness()` in `src/clisync.cpp`): one row of `sync_zones`. Within `kSyncEverySec` (5 minutes) that is all it costs. After
 that, it starts `chitra sync` detached and answers from what is there. That process is a guest of the sidecar, like the
-downloads above, and ends with its sync. Nothing is resident, and nothing starts it but a read.
+downloads above, and ends with its sync. Nothing is resident, and nothing starts it but a read, the user or [the schedule](#catching-up-on-a-schedule-622).
 
 - **At most one, and not again at once.** The process holds a record lock on `command-sync.lock` beside the catalog, so a read
   sees that one runs. Its text says why the last one came to nothing, if it did, and the file's time when, so a sync
@@ -587,6 +587,20 @@ downloads above, and ends with its sync. Nothing is resident, and nothing starts
   `meta` how many photos it lacks (`lacking`) and the catalog's highest rowid (`newest`), and only the photos above that are
   counted. It is an estimate between builds: a photo hidden or deleted meanwhile still counts, one unhidden or restored doesn't.
   It counts vectors, so `--ocr` and people leave it out: text and faces are looked at after those.
+
+### Catching up on a schedule (#622)
+
+`icloud.catch_up` is a systemd user timer that runs `chitra sync`, and nothing else (Q62). `src/catchup.*` writes
+`chitra-catch-up.service` and `.timer` into `$XDG_CONFIG_HOME/systemd/user` and calls `systemctl --user`, on the I/O pool: once the event loop
+runs, on signing in, and when the setting changes in Preferences. The files are the only record of what was set up. When they say
+what is wanted, which costs two small reads, nothing is run. When a step fails, they don't say it, so the next start tries again.
+
+- **Signing in**: a timer is first made while signed in, and signing out removes it. Offline or with an expired session it stays.
+- **`KillMode=process`**: systemd ends a oneshot service when its command does, by default with every process it left. That would
+  kill `index-after-close`, and a sidecar that an app opened meanwhile has joined.
+- **`ExecStart`** names the `chitra` on `PATH` if that leads to this binary (`cli::ownPath()`), so an update keeps it valid.
+- **Tests and QA** never reach the user's systemd: `CHITRA_SYSTEMCTL` names a stand-in for `systemctl`. The demo and the bench
+  have no unit folder, so they do nothing at all.
 
 **One sidecar per library (#617).** One server process serves the app and every command, over
 the socket `chitra-sync.sock` beside the catalog. Each `serve` is a relay between its own stdio

@@ -106,6 +106,15 @@ Chitra's sync only works with the Python minor version it was installed with, su
 
 ## Remove
 
+If you turned on **Catch up while closed**, set it to **Off** in Preferences first. When Chitra is gone already, remove
+its timer yourself:
+
+```bash
+systemctl --user disable --now chitra-catch-up.timer
+rm -f ~/.config/systemd/user/chitra-catch-up.service ~/.config/systemd/user/chitra-catch-up.timer
+systemctl --user daemon-reload
+```
+
 To remove the Arch package, run `sudo pacman -Rs chitra`. To remove an archive install:
 
 ```bash

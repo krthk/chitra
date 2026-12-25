@@ -484,6 +484,7 @@ def main():
                 env[variable] = str(path)
             env.update(
                 CHITRA_OFFLINE="1",
+                CHITRA_SYSTEMCTL="/usr/bin/true",  # never the user's own systemd
                 LANG="C.UTF-8",
                 LC_ALL="C.UTF-8",
                 TZ="UTC",

@@ -529,6 +529,7 @@ struct UiHarness {
     QByteArray configText; // written to config.toml before the backend starts
     bool demo = false;
     bool openSignIn = false;
+    QString systemctl; // a stand-in; empty: there is no systemd
     bool autoIndex = false; // as in the app, but on a computer that is plugged in
     // Hyprland's input:touchpad:scroll_factor, answered by a fake hyprctl; 0 runs
     // without Hyprland. Omarchy sets 0.4, and the touchpad recordings were made there.

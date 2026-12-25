@@ -133,7 +133,7 @@ opens Chitra's sign-in.
 ## Syncing with iCloud
 
 Chitra refreshes when its window gets focus or when you press `R`, never with
-background polling. The sidebar's iCloud menu offers **Check now** and
+background polling, unless you [put it on a schedule](#catch-up-on-a-schedule). The sidebar's iCloud menu offers **Check now** and
 **Pause/Resume library updates**. `Shift+R` also pauses library updates, including
 across restarts; photos you open can still download. Connection and sign-in problems
 show a prominent recovery action in the same menu.
@@ -146,8 +146,9 @@ computer runs on battery. Then nothing of it is left running. Opening Chitra mea
 restarts nothing. Whatever needs you waits until you open it: signing in, deletions held for you to confirm,
 files added within the last seconds, which you could still undo, and photos that couldn't be put in their album,
 which you can retry. While library updates are paused,
-nothing goes on. New photos in iCloud are only looked for while Chitra is open, or when
-[a command or an agent](#how-current-the-answers-are) asks about your library.
+nothing goes on. New photos in iCloud are only looked for while Chitra is open, when
+[a command or an agent](#how-current-the-answers-are) asks about your library, or
+[on a schedule](#catch-up-on-a-schedule) if you turn that on.
 
 ```console
 $ chitra status
@@ -159,7 +160,7 @@ Work goes on after the window closes (icloud.work_after_close).
 ```
 
 - `chitra status` shows what goes on and what waits for you. It starts nothing. `--json` prints
-  `{"window", "working", "after_close", "sync": {"running", "phase", "done", "total", "pass":
+  `{"window", "working", "after_close", "catch_up", "sync": {"running", "phase", "done", "total", "pass":
   {"phase", "done", "total"}, "paused"}, "uploads": {"running", "left", "failed"},
   "index": {"running", "phase", "done", "total", "waiting_for"},
   "held_deletions", "waiting_for": ["sign_in", "deletions"]}`. `index` is about getting search ready without the window;
@@ -173,6 +174,26 @@ Work goes on after the window closes (icloud.work_after_close).
 
 What went wrong meanwhile is in `~/.local/share/chitra/chitra-sync.log`, without your Apple ID or
 other private details. For getting search ready it is `index-after-close.log` beside it, of the last time.
+
+### Catch up on a schedule
+
+Where Chitra is rarely opened, but an agent or a script uses your library, **Catch up while closed** in Preferences
+keeps the library current: every hour or every day. It is off unless you turn it on. No part of Chitra stays running
+for it: a systemd user timer starts [`chitra sync`](#how-current-the-answers-are), which ends when it is done.
+
+- A run reads what is new in iCloud and then gets search ready like
+  [after you close the window](#after-you-close-the-window), so not on battery. It downloads no thumbnails:
+  the newest photos are found by date, place and album, and by what they show once you have opened Chitra.
+- A run does nothing while library updates are paused, without a connection, or when iCloud wants you to sign in.
+  systemd then lists it as failed, and the next one tries again.
+- The timer is set up once you are signed in. Signing out removes it, and signing in again brings it back.
+- `chitra status` says when a schedule is on. `systemctl --user list-timers chitra-catch-up.timer` shows the next run, and
+  `journalctl --user -u chitra-catch-up` what the last ones said.
+- It runs while you are logged in, and makes up for a missed run at your next login. `loginctl enable-linger` has it run
+  without a login too.
+
+Without systemd, have your own scheduler run `chitra sync`; in a crontab, for example, `0 * * * * chitra sync` with the
+full path to `chitra`.
 
 ### In the background
 
@@ -794,7 +815,7 @@ sidebar). The Chitra menu holds, in order: Preferences, Keyboard Shortcuts,
 version beside it) and Quit.
 
 Preferences is one page under three headings: **Library** (the cache limit, preview
-preparation and changes to iCloud), **Viewing** (the view Chitra opens in, muted videos,
+preparation, changes to iCloud and what goes on after closing), **Viewing** (the view Chitra opens in, muted videos,
 the slideshow and dragging photos out) and **Search** (how search gets ready). The list on
 the left jumps to a heading and follows as you scroll.
 
@@ -835,6 +856,7 @@ and uncomment only what you change: the rest keeps following Chitra's defaults.
 | `[slideshow]` `interval_s = 10` | | Seconds each photo stays on screen in a slideshow (`Shift+S`): 5 by default, from 1 to 600 |
 | `[icloud]` `writes = false` | `CHITRA_ICLOUD_WRITES=0` | Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos. On by default; `false` makes Chitra read-only |
 | `[icloud]` `work_after_close = false` | `CHITRA_WORK_AFTER_CLOSE=0` | [Finish a running sync, uploads and getting search ready](#after-you-close-the-window) after the window closes. On by default |
+| `[icloud]` `catch_up = "daily"` | `CHITRA_CATCH_UP=daily` | [Run `chitra sync` on a schedule](#catch-up-on-a-schedule): `off` (default), `hourly` or `daily`. Needs systemd. Applies at once from Preferences, and at the next start after an edit of the file |
 | `[viewer]` `videos_start_muted = true` | `CHITRA_VIDEOS_START_MUTED=1` | Start videos and Live Photos muted. If you mute or unmute in the viewer (`M`), that choice lasts until you quit |
 | `[grid]` `default_view = "months"` | `CHITRA_GRID_VIEW=months` | The grid view Chitra opens in: `years`, `months`, `days` (default) or `all`. Keys `1`-`4` switch views afterwards without changing it. Applies at the next start |
 | `[drag]` `format = "jpeg"` | `CHITRA_DRAG_FORMAT=jpeg` | The file other apps get when you drag a photo out: `auto` (default: the original when browsers and chat apps accept it, that is JPEG, PNG, GIF or WebP, else a JPEG), `jpeg` (always iCloud's JPEG rendition, with edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name) or `original` (always the original file, without edits). Videos always go out as they are |

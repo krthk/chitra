@@ -51,6 +51,14 @@ bool isCliInvocation(int argc, char *argv[]) {
     return cmd[0] == '-' && !isQtGuiFlag(cmd);
 }
 
+QString ownPath() {
+    const QString self = QCoreApplication::applicationFilePath();
+    const QString onPath = QStandardPaths::findExecutable(QStringLiteral("chitra"));
+    if (!onPath.isEmpty() && QFileInfo(onPath).canonicalFilePath() == QFileInfo(self).canonicalFilePath())
+        return QFileInfo(onPath).absoluteFilePath();
+    return self;
+}
+
 QString findSyncExecutable(const QString &appDir) {
     if (const QString envBin = qEnvironmentVariable("CHITRA_SYNC_BIN"); !envBin.isEmpty()) {
         const QFileInfo info(envBin);

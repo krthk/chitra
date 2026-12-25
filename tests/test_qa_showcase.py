@@ -316,6 +316,7 @@ class ShowcaseTests(unittest.TestCase):
             self.assertEqual(off["QT_SCALE_FACTOR"], "1")
             # No shot sets the index up by itself, or leaves it running after the app (#641).
             self.assertEqual((off["CHITRA_SEARCH_INDEX"], off["CHITRA_WORK_AFTER_CLOSE"]), ("manual", "0"))
+            self.assertEqual(off["CHITRA_SYSTEMCTL"], "/usr/bin/true")
             self.assertNotIn("QSG_RHI_BACKEND", off)
             self.assertNotIn("QML_IMPORT_TRACE", off)
 

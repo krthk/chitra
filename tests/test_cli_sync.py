@@ -318,6 +318,17 @@ class CliSyncTests(WorkCase):
         self.assertEqual(self.journal("server"), [])
         self.assertFalse(self.lock.exists())
 
+    def test_status_tells_the_schedule_without_asking_systemd(self) -> None:
+        units = self.root / "config/systemd/user"
+        units.mkdir(parents=True)
+        self.env["CHITRA_SYSTEMCTL"] = "/usr/bin/false"
+        line = "Catches up every day while closed (icloud.catch_up).\n"
+        for setting, timer, told in (("off", "", "off"), ("daily", "", "off"), ("off", "daily", "off"), ("daily", "daily", "daily")):
+            with self.subTest(setting=setting, timer=timer):
+                (units / "chitra-catch-up.timer").write_text(f"[Timer]\nOnCalendar={timer}\n")
+                self.assertEqual(self.read("status", CHITRA_CATCH_UP=setting)["catch_up"], told)
+                self.assertEqual(line in self.run_cli("status", CHITRA_CATCH_UP=setting).stdout, told != "off")
+
     # --- The index -----------------------------------------------------------------------------
 
     def cache_thumbnail(self, asset: str, image: bytes) -> None:
