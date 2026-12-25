@@ -326,7 +326,7 @@ void printStatus(const QJsonObject &s) {
                  number(faces, "no_image"), number(faces, "failed")));
     out(QStringLiteral("Model:     %1, %2").arg(clean(s.value(QStringLiteral("model")).toString()),
             s.value(QStringLiteral("model_downloaded")).toBool() ? QStringLiteral("downloaded")
-                                                                 : QStringLiteral("not downloaded (755 MB)")));
+                                                                 : QStringLiteral("not downloaded (756 MB)")));
     out(QStringLiteral("Runs on:   the %1 (%2)").arg(processor(s), clean(s.value(QStringLiteral("provider_reason")).toString())));
     if (index == QLatin1String("ok"))
         Progress().suggestFetch(s, true, true);
@@ -536,7 +536,7 @@ int runIndex(const QStringList &args) {
             "faces in photos, for `--person`. Run it again to add new photos; Ctrl+C stops it and keeps\n"
             "what is done. Photos, and what is found in them, never leave this computer.\n"
             "\n"
-            "The first run downloads the models (794 MB) and what runs them (380 MB, and 2.4 GB more\n"
+            "The first run downloads the models (795 MB) and what runs them (380 MB, and 2.4 GB more\n"
             "with an NVIDIA GPU). It needs uv.\n"
             "\n"
             "  --cpu      Don't use the GPU\n"

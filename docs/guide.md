@@ -418,7 +418,7 @@ $ chitra search --like AbC123 --kind photo
 ```
 
 It needs [uv](https://docs.astral.sh/uv/) (on Arch: `sudo pacman -S uv`). The first run
-downloads the models (794 MB) and the software that runs it: 380 MB, and with an NVIDIA GPU
+downloads the models (795 MB) and the software that runs it: 380 MB, and with an NVIDIA GPU
 (driver 580 or newer) another 2.4 GB. **Your photos and what you search for never leave
 this computer**. The app does [the same by itself](#getting-search-ready) while it is open, unless you turn that off.
 
@@ -439,8 +439,8 @@ Ctrl+C keeps what was downloaded and read. A photo iCloud has no image of is rep
 It works from the thumbnails Chitra has already downloaded, or else the previews. Small details are found better from a
 thumbnail, so a photo indexed from its preview is indexed again once its thumbnail is here, also when
 `--fetch-thumbnails` just downloaded it. A video counts as its still
-picture. A processor alone manages 13 to 19 photos a second, so 10,000 take 9 to 13
-minutes; an RTX 4060 Ti does about 400 a second. Ctrl+C stops it and keeps what is done. The index
+picture. A desktop processor alone manages 4 to 6 photos a second, so 10,000 take 30 to 40
+minutes, and an old laptop takes several times that; an RTX 4060 Ti does about 100 a second. Ctrl+C stops it and keeps what is done. The index
 takes about 1.7 kB per photo.
 
 - **Results are the best matches first**, each with a `score`, and all other filters work

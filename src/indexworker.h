@@ -12,7 +12,7 @@ namespace chitra::indexworker {
 
 // What a run downloads, as `chitra index --help` says: the models, what runs them, and what runs
 // them on an NVIDIA GPU. A thumbnail is about this large; screen-size images are a few MB each.
-inline constexpr qint64 kModelBytes = 794'000'000;
+inline constexpr qint64 kModelBytes = 795'000'000;
 inline constexpr qint64 kRuntimeBytes = 380'000'000;
 inline constexpr qint64 kGpuRuntimeBytes = 2'400'000'000;
 inline constexpr qint64 kThumbnailBytes = 100'000;

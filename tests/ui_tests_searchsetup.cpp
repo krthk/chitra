@@ -28,7 +28,7 @@ private slots:
         QTRY_COMPARE(ui.root->size().toSize(), window);
         SearchWorker worker(ui.dir.filePath("data"));
         worker.removeIndex();
-        worker.status({{"index", "missing"}, {"missing_bytes", QJsonObject{{"model", 755'000'000}, {"face_model", 39'000'000}}}, {"provider", "cuda"}});
+        worker.status({{"index", "missing"}, {"missing_bytes", QJsonObject{{"model", 756'000'000}, {"face_model", 39'000'000}}}, {"provider", "cuda"}});
         worker.build({QJsonObject{{"event", "progress"}, {"stage", "images"}, {"done", 300}, {"total", 648}, {"rate", 2.0}}});
         worker.holdBuild(true);
         worker.find({"2019-03-2"});
@@ -69,7 +69,7 @@ private slots:
         worker.hold(false);
         QTRY_VERIFY_WITH_TIMEOUT(!sheetText("Download").isEmpty(), kWorkerMs);
         if (english) {
-            QCOMPARE(sheetText("Download"), QString("First it downloads what it needs for that, about 794 MB."));
+            QCOMPARE(sheetText("Download"), QString("First it downloads what it needs for that, about 795 MB."));
             QCOMPARE(sheetText("Gpu"), QString("It uses your NVIDIA graphics card. What that needs is downloaded if it isn’t here yet, up to 2.4 GB."));
             QCOMPARE(sheetText("Private"), QString("This happens on this computer, and nothing leaves it."));
         }

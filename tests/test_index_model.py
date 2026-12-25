@@ -4,7 +4,7 @@ Not part of ctest:
 
     CHITRA_INDEX_MODELS=build/index-models python -m unittest discover -s tests -p test_index_model.py -v
 
-Downloads the models (794 MB) into that folder once, and through uv the runtime: 160 MB, plus
+Downloads the models (795 MB) into that folder once, and through uv the runtime: 160 MB, plus
 2.4 GB with an NVIDIA GPU. Needs uv. GPU tests skip themselves on a machine without one."""
 from base64 import b64decode
 import contextlib

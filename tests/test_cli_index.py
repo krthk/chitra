@@ -120,7 +120,7 @@ class CliIndexTest(unittest.TestCase):
         self.assertNotIn("\x1b", run.stdout)  # the updating line is for terminals
 
     def test_index_on_a_terminal_updates_one_line(self):
-        events = [{"event": "download", "done_bytes": 5_000_000, "total_bytes": 755_000_000},
+        events = [{"event": "download", "done_bytes": 5_000_000, "total_bytes": 756_000_000},
                   {"event": "start", "total": 9000, "provider": "cpu"},
                   {"event": "progress", "done": 1000, "total": 9000, "rate": 20.0, "provider": "cpu"}]
         primary, secondary = pty.openpty()
@@ -130,7 +130,7 @@ class CliIndexTest(unittest.TestCase):
         os.close(secondary)
         shown = os.read(primary, 65536).decode()
         os.close(primary)
-        self.assertIn("\r\x1b[KDownloading the model: 5 of 755 MB", shown)
+        self.assertIn("\r\x1b[KDownloading the model: 5 of 756 MB", shown)
         self.assertIn("Indexing 9,000 photos on the CPU", shown)
         self.assertIn("\r\x1b[K1,000 of 9,000 on the CPU, 20 a second, 6 min left", shown)
 

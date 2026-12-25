@@ -111,7 +111,7 @@ static void printUsage() {
         "  Add --json for machine-readable output. Hidden and deleted photos are never listed.\n"
         "\n"
         "Index what photos show and the text in them, for `search --text`, `--like` and `--ocr`:\n"
-        "  chitra index               Add new photos to the index (the first run downloads models, 794 MB)\n"
+        "  chitra index               Add new photos to the index (the first run downloads models, 795 MB)\n"
         "  chitra index --fetch       Then download larger images, to read their text\n"
         "  chitra index --fetch-thumbnails\n"
         "                             Then have it download thumbnails where only a preview is here, to find faces\n"

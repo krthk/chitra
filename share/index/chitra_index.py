@@ -170,22 +170,24 @@ class HubModel:
 
 
 class Siglip2(HubModel):
-    """SigLIP 2 base, 224 px (Apache 2.0): Google's weights as exported by onnx-community.
+    """SigLIP 2 base, 384 px (Apache 2.0): Google's weights as exported by onnx-community.
 
     The fp16 weights match the full-precision model; the int8 vision tower does not (it
     loses expected photos from the top results), so don't swap it in to save space."""
 
-    # Its scores are what the app's floor for descriptions was measured on: with another model,
-    # measure again (kMinDescriptionScore in src/searchcontroller.cpp, #475), and name it in src/indexreader.cpp.
+    # Its scores are what the app's floor for descriptions was measured on (#596): with another model,
+    # measure again (kMinDescriptionScore in src/searchcontroller.cpp, and kSameMoment in src/indexreader.cpp,
+    # which goes by its vectors too), name it in src/indexreader.cpp, and add this one to RETIRED_MODELS.
 
-    name = "siglip2-base-patch16-224"
-    repo = "onnx-community/siglip2-base-patch16-224-ONNX"
-    revision = "dedd1e35000301332db9d8d769b3c0f9d5af72ad"
+    name = "siglip2-base-patch16-384"
+    repo = "onnx-community/siglip2-base-patch16-384-ONNX"
+    revision = "99f5d40afb5331b81eecee4bb02c360fbb9cdf8a"
     dim = 768
-    vision = ModelFile("onnx/vision_model_fp16.onnx", 186039516,
-                       "a1959f7bd3993a607e48839f6d01e25b876fe76afda301b028b78eef68aabd95")
+    side = 384  # of the square images it takes, in pixels
+    vision = ModelFile("onnx/vision_model_fp16.onnx", 186623196,
+                       "8ee87a1e594525050f45b5c82a56ef7bdfe328d421dc696b8d28583171954d0c")
     text = ModelFile("onnx/text_model_fp16.onnx", 564862230,
-                     "711da56ada0a4aa11c7dd3320df741081a3cae4f0ae1b5e5c6d5b294738d0eb0")
+                     "70fc4406fb2972672aacfc9e32855ff676fda25c031b9c99429746d53a438cfa")
     tokenizer = ModelFile("tokenizer.model", 4241003,
                           "61a7b147390c64585d6c3543dd6fc636906c9af3865a5548f27f31aee1d4c8e2")
     files = (vision, text, tokenizer)
@@ -195,19 +197,24 @@ class Siglip2(HubModel):
     text_tokens = 64
     # Photos at least this similar to one of these are likely to hold text worth reading. Chosen
     # on 151 pictures of documents, signs, labels and screenshots (all found when they hold ten
-    # words or more) and 1,100 ordinary photos (13% chosen, a third of those with any text).
+    # words or more) and 1,100 ordinary photos (13% chosen, a third of those with any text), with the 224 px
+    # model and a threshold of 0.07. On a real library, 0.068 chooses the same share of photos with this one (#596).
     text_prompts = ("a screenshot", "a document", "a page of text", "a receipt", "a sign with text",
                     "a poster with text", "a whiteboard with writing", "a book page", "a menu",
                     "a product label with text", "a presentation slide", "a ticket",
                     "a photo with a lot of text", "a handwritten note")
-    text_threshold = 0.07
+    text_threshold = 0.068
     gpu_runtime = True  # wants GPU_DEPENDENCIES when there is a GPU; the tests' stand-in doesn't
 
     def image_embedder(self, models: Path, use_gpu: bool) -> SiglipImages:
-        return SiglipImages(self.path(models, self.vision), use_gpu)
+        return SiglipImages(self.path(models, self.vision), self.side, use_gpu)
 
     def text_embedder(self, models: Path) -> SiglipTexts:
         return SiglipTexts(self, models)
+
+
+# Folders in <data>/models of models used before: a build removes them once it has the current one.
+RETIRED_MODELS = ("siglip2-base-patch16-224",)
 
 
 class SiglipTexts:
@@ -284,20 +291,24 @@ def open_sessions(models: dict[Path, tuple[str, tuple[int, ...]]], use_gpu: bool
     return start("CPUExecutionProvider", {}), "cpu", warning
 
 
+def load_square(side: int, path: str):
+    """The model's own preprocessing: squash to a square, bilinear, scaled to -1..1."""
+    import numpy as np
+    from PIL import Image, ImageOps
+
+    with Image.open(path) as image:
+        image = ImageOps.exif_transpose(image).convert("RGB").resize((side, side), Image.Resampling.BILINEAR)
+    return (np.asarray(image, dtype=np.float32) / 127.5 - 1).transpose(2, 0, 1)
+
+
 class SiglipImages:
-    def __init__(self, model: Path, use_gpu: bool):
-        [self.session], self.provider, self.warning = open_sessions({model: ("pixel_values", (1, 3, 224, 224))}, use_gpu)
-        self.batch = 16 if self.provider == "cuda" else 8  # the fastest sizes measured; bigger ones only use more memory
-
-    @staticmethod
-    def load(path: str):
-        """The model's own preprocessing: squash to 224x224, bilinear, scaled to -1..1."""
-        import numpy as np
-        from PIL import Image, ImageOps
-
-        with Image.open(path) as image:
-            image = ImageOps.exif_transpose(image).convert("RGB").resize((224, 224), Image.Resampling.BILINEAR)
-        return (np.asarray(image, dtype=np.float32) / 127.5 - 1).transpose(2, 0, 1)
+    def __init__(self, model: Path, side: int, use_gpu: bool):
+        # Not a method: whoever decodes ahead holds it, and must not hold a GPU session that failed with it.
+        self.load = partial(load_square, side)
+        [self.session], self.provider, self.warning = open_sessions({model: ("pixel_values", (1, 3, side, side))}, use_gpu)
+        # On a GPU the fastest size measured. A processor is as fast from 1 to 8 at 384 px, and holds 0.8 GB with 2
+        # and 1.7 GB with 8.
+        self.batch = 16 if self.provider == "cuda" else 2
 
     def embed(self, images: list) -> list[bytes]:
         import numpy as np
@@ -815,22 +826,28 @@ class Index:
         """ok, missing, or mismatch (another model or version, or not an index at all)."""
         if not self.path.exists():
             return "missing"
+        return "ok" if self.meta.items() <= self.stored_meta().items() else "mismatch"
+
+    def stored_meta(self) -> dict[str, str]:
+        """What built the file; empty when it is not an index."""
         try:
             with closing(self.open()) as db:
-                return "ok" if self.meta.items() <= dict(db.execute("SELECT key, value FROM meta")).items() else "mismatch"
+                return dict(db.execute("SELECT key, value FROM meta"))
         except sqlite3.OperationalError as error:
             if "no such table" in str(error):  # killed before the first transaction, or not ours
-                return "mismatch"
+                return {}
             raise
         except sqlite3.DatabaseError:
-            return "mismatch"
+            return {}
 
     def open(self) -> sqlite3.Connection:
         return sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
 
     def open_for_build(self) -> sqlite3.Connection:
-        if self.state() == "mismatch":
-            self.remove()
+        if self.path.exists():
+            stored = self.stored_meta()
+            if any(stored.get(key) != self.meta[key] for key in ("format_version", "dtype")):
+                self.remove()
         db = sqlite3.connect(self.path, timeout=30)
         db.execute("PRAGMA page_size = 8192")  # five float16 vectors a page; 4096 wastes a quarter
         db.execute("PRAGMA journal_mode = WAL")  # queries keep working during a build
@@ -857,7 +874,11 @@ class Index:
                     for create in FACE_TABLES.values():
                         db.execute(create)
                     break
-            db.executemany("INSERT OR IGNORE INTO meta VALUES (?, ?)", self.meta.items())
+            if not self.meta.items() <= dict(db.execute("SELECT key, value FROM meta")).items():
+                # New, or another model's: its vectors are of no use. The text and faces don't depend on it, and
+                # took downloads and hours.
+                db.execute("DELETE FROM embeddings")
+                db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", self.meta.items())
         return db
 
     def remove(self) -> None:
@@ -913,8 +934,9 @@ def outdated(row: ReadRow, photo: Photo) -> bool:
 
 
 def undecided(row: ReadRow | None, photo: Photo, rule: str) -> bool:
-    """Whether to read it is still to be decided. iCloud's word that it is a screenshot can come later."""
-    return row is None or row.rule != rule or (row.state == "skipped" and photo.screenshot)
+    """Whether to read it is still to be decided. Text once read stays, whatever a new rule would say. iCloud's
+    word that it is a screenshot can come later."""
+    return row is None or (row.state != "read" and row.rule != rule) or (row.state == "skipped" and photo.screenshot)
 
 
 def improvable(row: ReadRow) -> bool:
@@ -994,6 +1016,9 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
 
         if not args.photo and not model.downloaded(models):
             model.download(models, report)
+        if not args.photo:
+            for name in RETIRED_MODELS:
+                shutil.rmtree(models / name, ignore_errors=True)
         use_gpu = not args.cpu and gpu_problem() is None
 
         def may_use_gpu() -> bool:
@@ -1030,7 +1055,9 @@ def embed_photos(db: sqlite3.Connection, model, models: Path, new: list[tuple[Ph
         started = time.monotonic()
         for items in batched(decoded(session.model.load, todo, 2 * batch), batch):
             readable = [(item, image) for item, image in items if image is not None]
-            vectors = session.run("embed", [image for _, image in readable]) if readable else []
+            # As many at once as the model that runs takes: fewer on the CPU, also after the GPU failed.
+            vectors = [vector for some in batched(readable, args.batch or session.model.batch)
+                       for vector in session.run("embed", [image for _, image in some])]
             with db:
                 # In place: a REPLACE moves the row to the end, and leaves half-empty pages where it was.
                 db.executemany("INSERT INTO embeddings (source_id, asset_id, image_key, vector, rendition) "
@@ -1203,13 +1230,13 @@ def first_readable(load: Callable, files: list[ImageFile]) -> tuple[ImageFile | 
 
 
 def text_rule(model) -> str:
-    """Changes with anything that decides which photos are read, so that they are all looked at again."""
-    rule = json.dumps([model.name, model.text_prompts, model.text_threshold])
+    """Changes with anything that decides which photos are read, so that all those not read are looked at again."""
+    rule = json.dumps([model.name, model.revision, model.text_prompts, model.text_threshold])
     return hashlib.sha256(rule.encode()).hexdigest()[:12]
 
 
 def choose_for_text(db: sqlite3.Connection, model, models: Path, photos: list[Photo]) -> None:
-    """Decide for each new photo whether to read it: skipped, or waiting."""
+    """Decide for each photo not decided on by this rule whether to read it: skipped, or waiting."""
     rule, rows, prompts = text_rule(model), ocr_rows(db), None
     new = [p for p in photos if undecided(rows.get(p.id), p, rule)]
     for chunk in batched(new, 1000):
@@ -1231,7 +1258,6 @@ def choose_for_text(db: sqlite3.Connection, model, models: Path, photos: list[Ph
                 elif photo.id in scores:
                     state = "skipped"
                     if old:
-                        db.execute("DELETE FROM ocr_text WHERE rowid = ?", (old.id,))
                         db.execute("DELETE FROM ocr WHERE id = ?", (old.id,))
                 else:
                     continue  # not indexed yet, so there is nothing to go by
@@ -1553,7 +1579,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     commands = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
     command = commands.add_parser("build", parents=[common], help="index photos that aren't yet")
     command.add_argument("--limit", type=positive, help="index at most this many, newest first")
-    command.add_argument("--batch", type=positive, help="photos per batch (default: 16 on a GPU, 8 on the CPU)")
+    command.add_argument("--batch", type=positive, help="photos per batch (default: 16 on a GPU, 2 on the CPU)")
     command.add_argument("--photo", action="append", metavar="ID",
                          help="only look at this photo again (can be repeated), if it has a larger image now: its text, its "
                               "faces and, if it is indexed, what it shows; index nothing new")
