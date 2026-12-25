@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
+#include <QQmlEngine>
 
 #include <algorithm>
 #include <limits>
@@ -13,6 +14,7 @@
 
 #include "indexreader.h"
 #include "indexworker.h"
+#include "searchsuggestions.h"
 
 namespace chitra {
 
@@ -121,6 +123,30 @@ SearchController::~SearchController() {
     m_namesPool.waitForDone();
 }
 
+SearchSuggestions *SearchController::suggestions() {
+    if (!m_suggestions) {
+        m_suggestions = std::make_unique<SearchSuggestions>(m_paths);
+        m_suggestions->setLibrary(m_library);
+        m_suggestions->setNamed(m_named);
+        m_suggestions->setNames(m_names);
+        m_suggestions->setChips(m_query.chips);
+        connect(m_suggestions.get(), &SearchSuggestions::logged, this, &SearchController::logged);
+        QQmlEngine::setObjectOwnership(m_suggestions.get(), QQmlEngine::CppOwnership);
+        prepare(); // the names of places
+    }
+    return m_suggestions.get();
+}
+
+QObject *SearchController::suggestionsObject() {
+    return suggestions();
+}
+
+void SearchController::setNamed(const QVector<NamedPerson> &named) {
+    m_named = named;
+    if (m_suggestions)
+        m_suggestions->setNamed(named);
+}
+
 QVariantList SearchController::chips() const {
     QVariantList list;
     for (const SearchChip &chip : m_query.chips)
@@ -153,12 +179,16 @@ QString SearchController::byFace() const {
 void SearchController::setLibrary(Library library) {
     const bool before = isOutdated();
     m_library = library;
+    if (m_suggestions)
+        m_suggestions->setLibrary(library);
     if (isOutdated() != before)
         emit resultChanged();
 }
 
 void SearchController::catalogChanged() {
     m_namesOutdated = true;
+    if (m_suggestions)
+        m_suggestions->catalogChanged();
     if (m_typed)
         prepare(); // what is on the line may be read another way now
 }
@@ -218,9 +248,11 @@ void SearchController::loadNames() {
 
 void SearchController::namesLoaded(std::shared_ptr<const SearchNames> names, const QString &error) {
     m_loadingNames = false;
-    if (names)
+    if (names) {
         m_names = std::move(names);
-    else
+        if (m_suggestions)
+            m_suggestions->setNames(m_names);
+    } else
         m_namesOutdated = true; // for the next keystroke or search
     if (m_typed && m_names)
         setReading(readNow(*m_typed, m_query.chips));
@@ -270,6 +302,44 @@ QString SearchController::takeLastChipAsText() {
     return chip.typed;
 }
 
+bool SearchController::pick(SearchQuery query) {
+    groupChips(&query.chips);
+    if (query.text == m_query.text && query.chips.size() == m_query.chips.size()
+        && std::equal(query.chips.cbegin(), query.chips.cend(), m_query.chips.cbegin(), [](const SearchChip &a, const SearchChip &b) { return a.sameAs(b); }))
+        return false;
+    start(query);
+    return true;
+}
+
+bool SearchController::pickPerson(const QString &name) {
+    SearchQuery query = m_query;
+    query.chips << SearchChip{SearchChip::Person, name, name, {name}};
+    return !people(m_query).contains(QStringList{name}) && pick(query);
+}
+
+bool SearchController::pickPlace(int id) {
+    const std::optional<SearchChip> place = m_names ? m_names->place(id) : std::nullopt;
+    if (!place || std::any_of(m_query.chips.cbegin(), m_query.chips.cend(), [&](const SearchChip &chip) { return chip.sameAs(*place); }))
+        return false;
+    SearchQuery query = m_query;
+    query.chips << *place;
+    return pick(query);
+}
+
+bool SearchController::pickDates(int firstDay, int lastDay) {
+    if (!dateOf(firstDay).isValid() || !dateOf(lastDay).isValid())
+        return false;
+    SearchQuery query = m_query;
+    query.chips.removeIf([](const SearchChip &chip) { return chip.kind == SearchChip::Date; });
+    query.chips << dateChip(firstDay, lastDay, QLocale());
+    return pick(query);
+}
+
+bool SearchController::pickRecent(int index) {
+    const SearchSuggestions::Recent *recent = m_suggestions ? m_suggestions->recent(index) : nullptr;
+    return recent && pick(recent->query);
+}
+
 void SearchController::openPerson(const QString &personId, const QString &name) {
     start(SearchQuery{{SearchChip{SearchChip::Person, name, name, {personId}}}, {}});
 }
@@ -303,6 +373,9 @@ void SearchController::cancel() {
 
 void SearchController::setQuery(const SearchQuery &query) {
     m_query = query;
+    groupChips(&m_query.chips);
+    if (m_suggestions)
+        m_suggestions->setChips(m_query.chips);
     emit queryChanged();
     if (m_typed)
         read(*m_typed); // after these chips
@@ -391,15 +464,14 @@ void SearchController::start(const SearchQuery &query) {
     });
 }
 
-query::Filters SearchController::filters() const {
+query::Filters SearchController::filtersFor(const QVector<SearchChip> &chips, Library library) {
     query::Filters filters;
-    filters.library = m_library;
-    if (const SearchChip *date = m_query.date()) {
-        filters.from = dateOf(date->firstDay);
-        filters.to = dateOf(date->lastDay);
-    }
-    for (const SearchChip &chip : m_query.chips) {
-        if (chip.kind == SearchChip::Place)
+    filters.library = library;
+    for (const SearchChip &chip : chips) {
+        if (chip.kind == SearchChip::Date) {
+            filters.from = dateOf(chip.firstDay);
+            filters.to = dateOf(chip.lastDay);
+        } else if (chip.kind == SearchChip::Place)
             filters.regions << chip.id;
         else if (chip.kind == SearchChip::Album)
             filters.albums << chip.names;
@@ -411,6 +483,13 @@ query::Filters SearchController::filters() const {
             filters.mediaKinds << chip.id;
     }
     return filters;
+}
+
+query::IndexSearch SearchController::lookedFor(const QVector<SearchChip> &chips) {
+    query::IndexSearch wanted;
+    wanted.words = quoted({chips, {}});
+    wanted.people = people({chips, {}});
+    return wanted;
 }
 
 void SearchController::findInIndex(const QByteArray &described) {
@@ -458,13 +537,14 @@ void SearchController::showHits(int generation, const query::Matches &matches, b
     for (const query::Matches::Match &photo : matches.photos)
         keys << QJsonArray{photo.source, photo.id};
     const auto hits = std::make_shared<const SearchHits>(SearchHits{QJsonDocument(keys).toJson(QJsonDocument::Compact), ranked});
-    QMetaObject::invokeMethod(this, [this, generation, hits, capped = ranked && matches.total > kMaxRanked, weak = !matches.weakPeople.isEmpty(), error] {
+    const QString cover = matches.photos.isEmpty() ? QString() : matches.photos.first().source + QLatin1Char('|') + matches.photos.first().id;
+    QMetaObject::invokeMethod(this, [this, generation, hits, capped = ranked && matches.total > kMaxRanked, weak = !matches.weakPeople.isEmpty(), error, cover] {
         if (generation != m_generation)
             return;
         if (!error.isEmpty())
             end(IndexProblem::Failed, error);
         else
-            endWith({m_query, hits, capped, IndexProblem::None, {}, weak});
+            endWith({m_query, hits, capped, IndexProblem::None, {}, weak, Library::Both, cover});
     }, Qt::QueuedConnection);
 }
 
@@ -490,6 +570,9 @@ void SearchController::endWith(SearchResult result) {
         return;
     }
     result.library = m_library;
+    // Something to search for again, from the shelf: with photos, or a filter for the view.
+    if (result.query.chips.size() >= 2 && result.problem == IndexProblem::None && (!result.hits || !result.cover.isEmpty()))
+        suggestions()->remember(result.query, result.cover);
     m_found = std::make_shared<const SearchResult>(std::move(result));
     emit found(SearchResultPtr(m_found)); // a copy: whoever gets it may stop this
 }

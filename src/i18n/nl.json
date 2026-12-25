@@ -5,12 +5,18 @@
   "Couldn’t update favorite in iCloud. Try again.": "Kan favoriet niet bijwerken in iCloud. Probeer het opnieuw.",
   "%1 thumbnails saved. Thumbnails for all %2 photos would take about %3 GB.": "%1 miniaturen bewaard. Miniaturen van alle %2 foto’s zouden ongeveer %3 GB innemen.",
   "%1%": "%1%",
-  "%Ln months with photos": { "one": "%Ln maand met foto’s", "other": "%Ln maanden met foto’s" },
+  "%Ln months with photos": {
+    "one": "%Ln maand met foto’s",
+    "other": "%Ln maanden met foto’s"
+  },
   "%Ln columns": {
     "one": "%Ln kolom",
     "other": "%Ln kolommen"
   },
-  "%Ln photos with a location": { "one": "%Ln foto met een locatie", "other": "%Ln foto’s met een locatie" },
+  "%Ln photos with a location": {
+    "one": "%Ln foto met een locatie",
+    "other": "%Ln foto’s met een locatie"
+  },
   "%Ln items": {
     "one": "%Ln onderdeel",
     "other": "%Ln onderdelen"
@@ -242,7 +248,7 @@
   "Yesterday": "Gisteren",
   "Larger, smaller or automatic thumbnails": "Grotere, kleinere of automatische miniaturen",
   "→ Days": "→ Dagen",
-  "\u2192 All Photos": "→ Alle foto's",
+  "→ All Photos": "→ Alle foto's",
   "→ Months": "→ Maanden",
   "→ Years": "→ Jaren",
   "Zoom in": "Zoom in",
@@ -272,7 +278,10 @@
   "Not Now": "Niet nu",
   "Deleted from iCloud": "Uit iCloud verwijderd",
   "No deletions to review": "Geen verwijderingen om te bekijken",
-  "%Ln photos were deleted from iCloud. Remove them here too?": { "one": "%Ln foto is uit iCloud verwijderd. Ook hier verwijderen?", "other": "%Ln foto’s zijn uit iCloud verwijderd. Ook hier verwijderen?" },
+  "%Ln photos were deleted from iCloud. Remove them here too?": {
+    "one": "%Ln foto is uit iCloud verwijderd. Ook hier verwijderen?",
+    "other": "%Ln foto’s zijn uit iCloud verwijderd. Ook hier verwijderen?"
+  },
   "iCloud is offline or signed out.": "iCloud is offline of uitgelogd.",
   "iCloud needs attention": "iCloud vereist aandacht",
   "Syncing with iCloud": "Synchroniseren met iCloud",
@@ -306,12 +315,18 @@
   "Library removed. %1 freed.": "Bibliotheek verwijderd. %1 vrijgemaakt.",
   "Library removed from this computer.": "Bibliotheek van deze computer verwijderd.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "De bibliotheek kon niet volledig van deze computer worden verwijderd. Chitra probeert het opnieuw bij de volgende start.",
-  "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": { "one": "Bekijk %Ln foto offline. Iedereen die dit computeraccount gebruikt, kan die nog zien.", "other": "Bekijk %Ln foto's offline. Iedereen die dit computeraccount gebruikt, kan ze nog zien." },
+  "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
+    "one": "Bekijk %Ln foto offline. Iedereen die dit computeraccount gebruikt, kan die nog zien.",
+    "other": "Bekijk %Ln foto's offline. Iedereen die dit computeraccount gebruikt, kan ze nog zien."
+  },
   "%Ln photos waiting to upload will continue when you sign in again.": {
     "one": "%Ln foto die op uploaden wacht, gaat verder als je weer inlogt.",
     "other": "%Ln foto's die op uploaden wachten, gaan verder als je weer inlogt."
   },
-  "%Ln photos waiting to upload will be canceled.": { "one": "De upload van %Ln wachtende foto wordt geannuleerd.", "other": "De upload van %Ln wachtende foto's wordt geannuleerd." },
+  "%Ln photos waiting to upload will be canceled.": {
+    "one": "De upload van %Ln wachtende foto wordt geannuleerd.",
+    "other": "De upload van %Ln wachtende foto's wordt geannuleerd."
+  },
   "%Ln were pasted into Chitra and may have no other copy.": {
     "one": "%Ln is in Chitra geplakt en heeft mogelijk geen andere kopie.",
     "other": "%Ln zijn in Chitra geplakt en hebben mogelijk geen andere kopie."
@@ -387,7 +402,10 @@
   "Recently Added": "Recent toegevoegd",
   "Utilities": "Hulpprogramma's",
   "Recently Deleted": "Recent verwijderd",
-  "%Ln days": { "one": "%Ln dag", "other": "%Ln dagen" },
+  "%Ln days": {
+    "one": "%Ln dag",
+    "other": "%Ln dagen"
+  },
   "No recently deleted photos": "Geen recent verwijderde foto's",
   "No photos added in the last 30 days": "Geen foto's toegevoegd in de afgelopen 30 dagen",
   "%1 is already in iCloud.": "%1 staat al in iCloud.",
@@ -428,19 +446,28 @@
     "one": "%Ln bestand kon niet worden geüpload",
     "other": "%Ln bestanden konden niet worden geüpload"
   },
-  "%Ln uploads waiting for iCloud": { "one": "%Ln upload wacht op iCloud", "other": "%Ln uploads wachten op iCloud" },
+  "%Ln uploads waiting for iCloud": {
+    "one": "%Ln upload wacht op iCloud",
+    "other": "%Ln uploads wachten op iCloud"
+  },
   "%Ln files waiting to upload": {
     "one": "%Ln bestand wacht om te uploaden",
     "other": "%Ln bestanden wachten om te uploaden"
   },
-  "%Ln uploads waiting: changes to iCloud are off": { "one": "%Ln upload wacht: wijzigingen in iCloud staan uit", "other": "%Ln uploads wachten: wijzigingen in iCloud staan uit" },
+  "%Ln uploads waiting: changes to iCloud are off": {
+    "one": "%Ln upload wacht: wijzigingen in iCloud staan uit",
+    "other": "%Ln uploads wachten: wijzigingen in iCloud staan uit"
+  },
   "No photos or videos to add.": "Geen foto's of video's om toe te voegen.",
   "Nothing to paste. Copy a photo or a photo file first.": "Niets om te plakken. Kopieer eerst een foto of fotobestand.",
   "Only files on this computer can be added. Save the image first, then add the file.": "Alleen bestanden op deze computer kunnen worden toegevoegd. Bewaar de afbeelding eerst en voeg daarna het bestand toe.",
   "Pasted image": "Geplakte afbeelding",
   "Retry Failed Uploads": "Mislukte uploads opnieuw proberen",
   "Retry Upload": "Upload opnieuw",
-  "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": { "one": "%1 en %Ln andere overgeslagen: iCloud ondersteunt dit bestandstype niet.", "other": "%1 en %Ln andere overgeslagen: iCloud ondersteunt deze bestandstypen niet." },
+  "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": {
+    "one": "%1 en %Ln andere overgeslagen: iCloud ondersteunt dit bestandstype niet.",
+    "other": "%1 en %Ln andere overgeslagen: iCloud ondersteunt deze bestandstypen niet."
+  },
   "Skipped %1: iCloud doesn’t take this kind of file.": "%1 overgeslagen: iCloud ondersteunt dit bestandstype niet.",
   "Still adding the last files. Try again in a moment.": "De vorige bestanden worden nog toegevoegd. Probeer het zo opnieuw.",
   "The file is no longer there.": "Het bestand bestaat niet meer.",
@@ -494,7 +521,10 @@
     "other": "Laat los om %Ln onderdelen aan “%1” toe te voegen"
   },
   "Answer the open question first, then add these files again.": "Beantwoord eerst de openstaande vraag en voeg deze bestanden daarna opnieuw toe.",
-  "Skipped %Ln files still uploading to iCloud.": { "one": "%Ln bestand weggelaten dat nog onderweg is naar iCloud.", "other": "%Ln bestanden weggelaten die nog onderweg zijn naar iCloud." },
+  "Skipped %Ln files still uploading to iCloud.": {
+    "one": "%Ln bestand weggelaten dat nog onderweg is naar iCloud.",
+    "other": "%Ln bestanden weggelaten die nog onderweg zijn naar iCloud."
+  },
   "iCloud can’t take new albums from Chitra right now.": "iCloud kan momenteel geen nieuwe albums vanuit Chitra aanmaken.",
   "Add %Ln files to a new album?": {
     "one": "%Ln bestand toevoegen aan een nieuw album?",
@@ -507,7 +537,10 @@
     "other": "Laat los om %Ln onderdelen aan een nieuw album toe te voegen"
   },
   "Album name": "Albumnaam",
-  "Another app wants to create this album in iCloud with %Ln items.": { "one": "Een ander programma vraagt om dit album met %Ln onderdeel in iCloud aan te maken.", "other": "Een ander programma vraagt om dit album met %Ln onderdelen in iCloud aan te maken." },
+  "Another app wants to create this album in iCloud with %Ln items.": {
+    "one": "Een ander programma vraagt om dit album met %Ln onderdeel in iCloud aan te maken.",
+    "other": "Een ander programma vraagt om dit album met %Ln onderdelen in iCloud aan te maken."
+  },
   "%Ln proposed items can’t be added and are left out.": {
     "one": "%Ln voorgesteld onderdeel kan niet worden toegevoegd en wordt weggelaten.",
     "other": "%Ln voorgestelde onderdelen kunnen niet worden toegevoegd en worden weggelaten."
@@ -649,7 +682,10 @@
   "Press Esc to go back to your photos.": "Druk op Esc om terug te gaan naar je foto’s.",
   "Search": "Zoeken",
   "Search photos, or places in Places": "Zoek foto’s, of plaatsen in Plaatsen",
-  "Best %Ln matches": { "one": "Beste resultaat", "other": "Beste %Ln resultaten" },
+  "Best %Ln matches": {
+    "one": "Beste resultaat",
+    "other": "Beste %Ln resultaten"
+  },
   "People": "Mensen",
   "Scanned %1 of %2 photos for faces so far": "Tot nu toe %1 van %2 foto’s op gezichten gescand",
   "Couldn’t count each person’s photos": "Kan de foto’s per persoon niet tellen",
@@ -673,7 +709,10 @@
   "Downloading graphics card support (%1)…": "Ondersteuning voor grafische kaart downloaden (%1)…",
   "Downloads about %1 first.": "Downloadt eerst ongeveer %1.",
   "Downloads up to %1 first.": "Downloadt eerst tot %1.",
-  "Done, but %Ln photos couldn’t be downloaded. You can try again later.": {"one": "Klaar, maar %Ln foto kon niet worden gedownload. Je kunt het later opnieuw proberen.", "other": "Klaar, maar %Ln foto’s konden niet worden gedownload. Je kunt het later opnieuw proberen."},
+  "Done, but %Ln photos couldn’t be downloaded. You can try again later.": {
+    "one": "Klaar, maar %Ln foto kon niet worden gedownload. Je kunt het later opnieuw proberen.",
+    "other": "Klaar, maar %Ln foto’s konden niet worden gedownload. Je kunt het later opnieuw proberen."
+  },
   "Preparing search…": "Zoeken voorbereiden…",
   "Search isn’t ready yet": "Zoeken is nog niet klaar",
   "Chitra is scanning your photos. You can keep using it meanwhile, and your photos stay on this computer.": "Chitra scant je foto’s. Je kunt de app intussen gewoon gebruiken en je foto’s blijven op deze computer.",
@@ -695,7 +734,10 @@
   "Manual": "Handmatig",
   "No photos here yet. They’ll be scanned as they arrive.": "Hier staan nog geen foto’s. Ze worden gescand zodra ze binnenkomen.",
   "Some photos aren’t downloaded, and automatic downloads for search are off.": "Sommige foto’s zijn niet gedownload en automatisch downloaden voor zoeken staat uit.",
-  "%Ln photos to download for search": { "one": "%Ln foto te downloaden voor zoeken", "other": "%Ln foto’s te downloaden voor zoeken" },
+  "%Ln photos to download for search": {
+    "one": "%Ln foto te downloaden voor zoeken",
+    "other": "%Ln foto’s te downloaden voor zoeken"
+  },
   "With a supported NVIDIA graphics card, it’s faster and downloads another %1.": "Met een ondersteunde grafische kaart van NVIDIA gaat het sneller en wordt nog eens %1 gedownload.",
   "Downloads up to %1 more to use your NVIDIA graphics card.": "Downloadt tot %1 extra om je grafische kaart van NVIDIA te gebruiken.",
   "Scan more photos?": "Meer foto’s scannen?",
@@ -716,28 +758,88 @@
   "This can take a while in a large library.": "Bij een grote bibliotheek kan dit even duren.",
   "Chitra scans your photos once, so you can search by what’s in them. Your photos stay on this computer.": "Chitra scant je foto’s één keer, zodat je kunt zoeken op wat erop staat. Je foto’s blijven op deze computer.",
   "Your photos stay on this computer. You can stop at any time and continue later.": "Je foto’s blijven op deze computer. Je kunt op elk moment stoppen en later verdergaan.",
-  "%Ln more are left for another time.": {"one": "Nog %Ln blijft over voor een andere keer.", "other": "Nog %Ln blijven over voor een andere keer."},
-  "About %Ln hours left in this step": {"one": "Nog ongeveer een uur in deze stap", "other": "Nog ongeveer %Ln uur in deze stap"},
-  "About %Ln minutes left in this step": {"one": "Nog ongeveer een minuut in deze stap", "other": "Nog ongeveer %Ln minuten in deze stap"},
-  "Done. %Ln photos are left for another time.": {"one": "Klaar. %Ln foto blijft over voor een andere keer.", "other": "Klaar. %Ln foto’s blijven over voor een andere keer."},
-  "Downloads larger versions of %Ln photos from iCloud, a few MB each, to read their text.": { "one": "Downloadt een grotere versie van %Ln foto uit iCloud, een paar MB, om de tekst erin te lezen.", "other": "Downloadt grotere versies van %Ln foto’s uit iCloud, een paar MB per stuk, om de tekst erin te lezen." },
-  "Downloads thumbnails of %Ln photos from iCloud, about %1, to find faces.": { "one": "Downloadt de miniatuur van %Ln foto uit iCloud, ongeveer %1, om gezichten te zoeken.", "other": "Downloadt miniaturen van %Ln foto’s uit iCloud, ongeveer %1, om gezichten te zoeken." },
-  "Add %Ln Photos to Favorites": { "one": "Voeg %Ln foto toe aan favorieten", "other": "Voeg %Ln foto's toe aan favorieten" },
-  "Remove %Ln Photos from Favorites": { "one": "Verwijder %Ln foto uit favorieten", "other": "Verwijder %Ln foto's uit favorieten" },
-  "Copy %Ln Photos": { "one": "Kopieer %Ln foto", "other": "Kopieer %Ln foto's" },
-  "Delete %Ln Photos": { "one": "Verwijder %Ln foto", "other": "Verwijder %Ln foto's" },
-  "Select up to %Ln photos at a time": { "one": "Selecteer maximaal %Ln foto tegelijk", "other": "Selecteer maximaal %Ln foto's tegelijk" },
-  "Move %Ln photos to Recently Deleted?": { "one": "%Ln foto verplaatsen naar Recent verwijderd?", "other": "%Ln foto's verplaatsen naar Recent verwijderd?" },
+  "%Ln more are left for another time.": {
+    "one": "Nog %Ln blijft over voor een andere keer.",
+    "other": "Nog %Ln blijven over voor een andere keer."
+  },
+  "About %Ln hours left in this step": {
+    "one": "Nog ongeveer een uur in deze stap",
+    "other": "Nog ongeveer %Ln uur in deze stap"
+  },
+  "About %Ln minutes left in this step": {
+    "one": "Nog ongeveer een minuut in deze stap",
+    "other": "Nog ongeveer %Ln minuten in deze stap"
+  },
+  "Done. %Ln photos are left for another time.": {
+    "one": "Klaar. %Ln foto blijft over voor een andere keer.",
+    "other": "Klaar. %Ln foto’s blijven over voor een andere keer."
+  },
+  "Downloads larger versions of %Ln photos from iCloud, a few MB each, to read their text.": {
+    "one": "Downloadt een grotere versie van %Ln foto uit iCloud, een paar MB, om de tekst erin te lezen.",
+    "other": "Downloadt grotere versies van %Ln foto’s uit iCloud, een paar MB per stuk, om de tekst erin te lezen."
+  },
+  "Downloads thumbnails of %Ln photos from iCloud, about %1, to find faces.": {
+    "one": "Downloadt de miniatuur van %Ln foto uit iCloud, ongeveer %1, om gezichten te zoeken.",
+    "other": "Downloadt miniaturen van %Ln foto’s uit iCloud, ongeveer %1, om gezichten te zoeken."
+  },
+  "Add %Ln Photos to Favorites": {
+    "one": "Voeg %Ln foto toe aan favorieten",
+    "other": "Voeg %Ln foto's toe aan favorieten"
+  },
+  "Remove %Ln Photos from Favorites": {
+    "one": "Verwijder %Ln foto uit favorieten",
+    "other": "Verwijder %Ln foto's uit favorieten"
+  },
+  "Copy %Ln Photos": {
+    "one": "Kopieer %Ln foto",
+    "other": "Kopieer %Ln foto's"
+  },
+  "Delete %Ln Photos": {
+    "one": "Verwijder %Ln foto",
+    "other": "Verwijder %Ln foto's"
+  },
+  "Select up to %Ln photos at a time": {
+    "one": "Selecteer maximaal %Ln foto tegelijk",
+    "other": "Selecteer maximaal %Ln foto's tegelijk"
+  },
+  "Move %Ln photos to Recently Deleted?": {
+    "one": "%Ln foto verplaatsen naar Recent verwijderd?",
+    "other": "%Ln foto's verplaatsen naar Recent verwijderd?"
+  },
   "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.": "Dit verwijdert ze uit je iCloud-foto's-bibliotheek op al je apparaten. Je kunt ze 30 dagen lang herstellen via Recent verwijderd op iCloud.com of een Apple apparaat.",
-  "Couldn’t favorite %Ln photos": { "one": "Kan %Ln foto niet toevoegen aan favorieten", "other": "Kan %Ln foto's niet toevoegen aan favorieten" },
-  "Couldn’t unfavorite %Ln photos": { "one": "Kan %Ln foto niet verwijderen uit favorieten", "other": "Kan %Ln foto's niet verwijderen uit favorieten" },
-  "Skipped %Ln photos that can’t be changed": { "one": "%Ln foto overgeslagen die niet kan worden gewijzigd", "other": "%Ln foto's overgeslagen die niet kunnen worden gewijzigd" },
-  "Couldn’t delete %Ln photos": { "one": "Kan %Ln foto niet verwijderen", "other": "Kan %Ln foto's niet verwijderen" },
-  "%Ln photos deleted": { "one": "%Ln foto verwijderd", "other": "%Ln foto's verwijderd" },
+  "Couldn’t favorite %Ln photos": {
+    "one": "Kan %Ln foto niet toevoegen aan favorieten",
+    "other": "Kan %Ln foto's niet toevoegen aan favorieten"
+  },
+  "Couldn’t unfavorite %Ln photos": {
+    "one": "Kan %Ln foto niet verwijderen uit favorieten",
+    "other": "Kan %Ln foto's niet verwijderen uit favorieten"
+  },
+  "Skipped %Ln photos that can’t be changed": {
+    "one": "%Ln foto overgeslagen die niet kan worden gewijzigd",
+    "other": "%Ln foto's overgeslagen die niet kunnen worden gewijzigd"
+  },
+  "Couldn’t delete %Ln photos": {
+    "one": "Kan %Ln foto niet verwijderen",
+    "other": "Kan %Ln foto's niet verwijderen"
+  },
+  "%Ln photos deleted": {
+    "one": "%Ln foto verwijderd",
+    "other": "%Ln foto's verwijderd"
+  },
   "Too many photos to copy at once. Export them instead.": "Te veel foto’s om in één keer te kopiëren. Exporteer ze in plaats daarvan.",
-  "Downloading %Ln photos…": { "one": "%Ln foto downloaden…", "other": "%Ln foto's downloaden…" },
-  "Couldn’t copy %Ln photos": { "one": "Kan %Ln foto niet kopiëren", "other": "Kan %Ln foto's niet kopiëren" },
-  "Copied %Ln photos": { "one": "%Ln foto gekopieerd", "other": "%Ln foto's gekopieerd" },
+  "Downloading %Ln photos…": {
+    "one": "%Ln foto downloaden…",
+    "other": "%Ln foto's downloaden…"
+  },
+  "Couldn’t copy %Ln photos": {
+    "one": "Kan %Ln foto niet kopiëren",
+    "other": "Kan %Ln foto's niet kopiëren"
+  },
+  "Copied %Ln photos": {
+    "one": "%Ln foto gekopieerd",
+    "other": "%Ln foto's gekopieerd"
+  },
   "Move around": "Navigeren",
   "Views": "Weergaven",
   "Photos": "Foto’s",
@@ -777,22 +879,58 @@
   "Still adding the last photos. Try again in a moment.": "De vorige foto’s worden nog toegevoegd. Probeer het zo opnieuw.",
   "Add photos to an album": "Voeg foto’s toe aan een album",
   "Select photos in the library and press A, or drop files here.": "Selecteer foto’s in de bibliotheek en druk op A, of zet hier bestanden neer.",
-  "Add %Ln Photos to an Album…": { "one": "Voeg %Ln foto toe aan een album…", "other": "Voeg %Ln foto’s toe aan een album…" },
-  "Add %Ln Photos to an Album": { "one": "Voeg %Ln foto toe aan een album", "other": "Voeg %Ln foto’s toe aan een album" },
-  "%Ln photos can’t be added to albums and are left out.": { "one": "%Ln foto kan niet aan albums worden toegevoegd en wordt weggelaten.", "other": "%Ln foto’s kunnen niet aan albums worden toegevoegd en worden weggelaten." },
-  "%Ln photos will be added to it.": { "one": "%Ln foto wordt eraan toegevoegd.", "other": "%Ln foto’s worden eraan toegevoegd." },
-  "Adding %Ln photos to “%1”…": { "one": "%Ln foto wordt toegevoegd aan “%1”…", "other": "%Ln foto’s worden toegevoegd aan “%1”…" },
-  "Added %Ln photos to “%1”.": { "one": "%Ln foto is toegevoegd aan “%1”.", "other": "%Ln foto’s zijn toegevoegd aan “%1”." },
+  "Add %Ln Photos to an Album…": {
+    "one": "Voeg %Ln foto toe aan een album…",
+    "other": "Voeg %Ln foto’s toe aan een album…"
+  },
+  "Add %Ln Photos to an Album": {
+    "one": "Voeg %Ln foto toe aan een album",
+    "other": "Voeg %Ln foto’s toe aan een album"
+  },
+  "%Ln photos can’t be added to albums and are left out.": {
+    "one": "%Ln foto kan niet aan albums worden toegevoegd en wordt weggelaten.",
+    "other": "%Ln foto’s kunnen niet aan albums worden toegevoegd en worden weggelaten."
+  },
+  "%Ln photos will be added to it.": {
+    "one": "%Ln foto wordt eraan toegevoegd.",
+    "other": "%Ln foto’s worden eraan toegevoegd."
+  },
+  "Adding %Ln photos to “%1”…": {
+    "one": "%Ln foto wordt toegevoegd aan “%1”…",
+    "other": "%Ln foto’s worden toegevoegd aan “%1”…"
+  },
+  "Added %Ln photos to “%1”.": {
+    "one": "%Ln foto is toegevoegd aan “%1”.",
+    "other": "%Ln foto’s zijn toegevoegd aan “%1”."
+  },
   "Already in “%1”.": "Staat al in “%1”.",
   "Still saving your last change. Try again in a moment.": "Je laatste wijziging wordt nog bewaard. Probeer het zo opnieuw.",
-  "Added to “%1”; %Ln photos were left out.": {"one": "Toegevoegd aan “%1”; %Ln foto is overgeslagen.", "other": "Toegevoegd aan “%1”; %Ln foto’s zijn overgeslagen."},
-  "%Ln photos couldn’t be added to “%1”.": { "one": "%Ln foto kon niet worden toegevoegd aan “%1”.", "other": "%Ln foto’s konden niet worden toegevoegd aan “%1”." },
-  "iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.": { "one": "iCloud heeft het toevoegen van %Ln foto aan “%1” niet bevestigd. Controleer het album voordat je het opnieuw probeert.", "other": "iCloud heeft het toevoegen van %Ln foto’s aan “%1” niet bevestigd. Controleer het album voordat je het opnieuw probeert." },
+  "Added to “%1”; %Ln photos were left out.": {
+    "one": "Toegevoegd aan “%1”; %Ln foto is overgeslagen.",
+    "other": "Toegevoegd aan “%1”; %Ln foto’s zijn overgeslagen."
+  },
+  "%Ln photos couldn’t be added to “%1”.": {
+    "one": "%Ln foto kon niet worden toegevoegd aan “%1”.",
+    "other": "%Ln foto’s konden niet worden toegevoegd aan “%1”."
+  },
+  "iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.": {
+    "one": "iCloud heeft het toevoegen van %Ln foto aan “%1” niet bevestigd. Controleer het album voordat je het opnieuw probeert.",
+    "other": "iCloud heeft het toevoegen van %Ln foto’s aan “%1” niet bevestigd. Controleer het album voordat je het opnieuw probeert."
+  },
   "Up to date": "Bijgewerkt",
   "Checked just now": "Zojuist gecontroleerd",
-  "Checked %Ln minutes ago": { "one": "%Ln minuut geleden gecontroleerd", "other": "%Ln minuten geleden gecontroleerd" },
-  "Checked %Ln hours ago": { "one": "%Ln uur geleden gecontroleerd", "other": "%Ln uur geleden gecontroleerd" },
-  "Checked %Ln days ago": { "one": "%Ln dag geleden gecontroleerd", "other": "%Ln dagen geleden gecontroleerd" },
+  "Checked %Ln minutes ago": {
+    "one": "%Ln minuut geleden gecontroleerd",
+    "other": "%Ln minuten geleden gecontroleerd"
+  },
+  "Checked %Ln hours ago": {
+    "one": "%Ln uur geleden gecontroleerd",
+    "other": "%Ln uur geleden gecontroleerd"
+  },
+  "Checked %Ln days ago": {
+    "one": "%Ln dag geleden gecontroleerd",
+    "other": "%Ln dagen geleden gecontroleerd"
+  },
   "Couldn’t finish syncing": "Synchroniseren niet voltooid",
   "Chitra will try again at the next sync.": "Chitra probeert het opnieuw bij de volgende synchronisatie.",
   "Can’t reach iCloud right now.": "iCloud is nu niet bereikbaar.",
@@ -816,11 +954,34 @@
   "Posting to “%1”…": "Plaatsen in “%1”…",
   "Stop Posting": "Stop met plaatsen",
   "“%1” doesn’t take posts any more.": "“%1” accepteert geen nieuwe foto’s meer.",
-  "Post %Ln Photos to “%1”?": { "one": "%Ln foto in “%1” plaatsen?", "other": "%Ln foto’s in “%1” plaatsen?" },
-  "Posting %Ln photos to “%1”…": { "one": "%Ln foto wordt in “%1” geplaatst…", "other": "%Ln foto’s worden in “%1” geplaatst…" },
-  "Posted %Ln photos to “%1”.": { "one": "%Ln foto is in “%1” geplaatst.", "other": "%Ln foto’s zijn in “%1” geplaatst." },
-  "Stopped: %Ln photos were posted to “%1”.": { "one": "Gestopt: %Ln foto is in “%1” geplaatst.", "other": "Gestopt: %Ln foto’s zijn in “%1” geplaatst." },
-  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": { "one": "iCloud heeft het plaatsen van %Ln foto in “%1” niet bevestigd. Controleer het album voordat je het opnieuw probeert.", "other": "iCloud heeft het plaatsen van %Ln foto’s in “%1” niet bevestigd. Controleer het album voordat je het opnieuw probeert." },
-  "“%1” is full: %Ln photos weren’t posted.": { "one": "“%1” is vol: %Ln foto is niet geplaatst.", "other": "“%1” is vol: %Ln foto’s zijn niet geplaatst." },
-  "%Ln photos couldn’t be posted to “%1”.": { "one": "%Ln foto kon niet in “%1” worden geplaatst.", "other": "%Ln foto’s konden niet in “%1” worden geplaatst." }
+  "Post %Ln Photos to “%1”?": {
+    "one": "%Ln foto in “%1” plaatsen?",
+    "other": "%Ln foto’s in “%1” plaatsen?"
+  },
+  "Posting %Ln photos to “%1”…": {
+    "one": "%Ln foto wordt in “%1” geplaatst…",
+    "other": "%Ln foto’s worden in “%1” geplaatst…"
+  },
+  "Posted %Ln photos to “%1”.": {
+    "one": "%Ln foto is in “%1” geplaatst.",
+    "other": "%Ln foto’s zijn in “%1” geplaatst."
+  },
+  "Stopped: %Ln photos were posted to “%1”.": {
+    "one": "Gestopt: %Ln foto is in “%1” geplaatst.",
+    "other": "Gestopt: %Ln foto’s zijn in “%1” geplaatst."
+  },
+  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": {
+    "one": "iCloud heeft het plaatsen van %Ln foto in “%1” niet bevestigd. Controleer het album voordat je het opnieuw probeert.",
+    "other": "iCloud heeft het plaatsen van %Ln foto’s in “%1” niet bevestigd. Controleer het album voordat je het opnieuw probeert."
+  },
+  "“%1” is full: %Ln photos weren’t posted.": {
+    "one": "“%1” is vol: %Ln foto is niet geplaatst.",
+    "other": "“%1” is vol: %Ln foto’s zijn niet geplaatst."
+  },
+  "%Ln photos couldn’t be posted to “%1”.": {
+    "one": "%Ln foto kon niet in “%1” worden geplaatst.",
+    "other": "%Ln foto’s konden niet in “%1” worden geplaatst."
+  },
+  "to": "tot",
+  "%1 – %2": "%1 – %2"
 }

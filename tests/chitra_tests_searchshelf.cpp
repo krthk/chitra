@@ -1,0 +1,375 @@
+// Core tests: the shelf under the search field (#697), the order of its chips, places typed together and
+// stretches of dates. Run with `chitra_tests SearchShelfTests [testFunction...]`.
+#include "chitra_test_support.h"
+#include "searchcontroller.h"
+#include "searchsuggestions.h"
+#include "translator.h"
+
+#include <QSignalSpy>
+#include <QUrl>
+
+namespace {
+
+QString thumb(const QString &id) {
+    return "image://chitra/thumb/" + QString::fromUtf8(QUrl::toPercentEncoding("icloud|" + id));
+}
+
+// A library of 40 days, one photo each, from 3 January 2026 back to 25 November 2025: row i is i days before.
+// Rows 0-4 are in Tokyo, 5-9 in Ottawa, 10-11 in Santiago; Anna is in 0 1 2 5 6, Ben in 1 2 3 10, Cy in 2 20,
+// and the dog Rex in 0 1.
+struct ShelfLibrary {
+    QTemporaryDir dir;
+    chitra::Backend::Options opts = backendOptions(dir);
+    QVector<SyncRow> rows = syncRows("s", QDate(2026, 1, 3), 40, 1);
+    std::unique_ptr<SearchWorker> worker;
+
+    bool make() {
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        if (!QDir().mkpath(opts.dataDir) || !seedICloudCatalog(dbPath, rows))
+            return false;
+        const auto at = [&](std::initializer_list<int> which, const char *latitude, const char *longitude) {
+            QByteArray sql;
+            for (const int row : which)
+                sql += QByteArray("UPDATE assets SET latitude = ") + latitude + ", longitude = " + longitude + " WHERE asset_id = '"
+                    + rows[row].id.toUtf8() + "';";
+            return sql;
+        };
+        if (!execSql(dbPath, at({0, 1, 2, 3, 4}, "35.68", "139.69") + at({5, 6, 7, 8, 9}, "45.42", "-75.7") + at({10, 11}, "-33.45", "-70.67")
+                                 + "INSERT INTO people (source_id, person_id, full_name, detection_type) VALUES ('icloud', 'p1', 'Anna', 1), "
+                                   "('icloud', 'p2', 'Ben', 1), ('icloud', 'p3', 'Cy', 1), ('icloud', 'p4', 'Rex', 3);"))
+            return false;
+        worker = std::make_unique<SearchWorker>(opts.dataDir);
+        const auto ids = [&](std::initializer_list<int> which) {
+            QStringList out;
+            for (const int row : which)
+                out << rows[row].id;
+            return out;
+        };
+        worker->faces("p1", ids({0, 1, 2, 5, 6}));
+        worker->faces("p2", ids({1, 2, 3, 10}));
+        worker->faces("p3", ids({2, 20}));
+        worker->faces("p4", ids({0, 1}));
+        return true;
+    }
+    // The rows the grid shows, by number.
+    QString shown(chitra::Backend &backend) const {
+        QStringList found;
+        for (int i = 0; i < backend.rowModel()->totalAssets(); ++i) {
+            const QString id = backend.rowModel()->compositeKeyAt(i).section('|', 1);
+            found << QString::number(std::find_if(rows.cbegin(), rows.cend(), [&](const SyncRow &row) { return row.id == id; }) - rows.cbegin());
+        }
+        return found.join(' ');
+    }
+    // How a list reads: "name photos" for each, or the fields given.
+    static QString listed(const QVariantList &list, const QStringList &fields) {
+        QStringList out;
+        for (const QVariant &entry : list) {
+            QStringList values;
+            for (const QString &field : fields)
+                values << entry.toMap().value(field).toString();
+            out << values.join(' ');
+        }
+        return out.join(", ");
+    }
+};
+
+bool searchEnds(chitra::SearchController *search) {
+    return QTest::qWaitFor([&] { return !search->isRunning(); }, kWorkerMs);
+}
+
+} // namespace
+
+class SearchShelfTests : public ChitraTestBase {
+    Q_OBJECT
+
+private slots:
+    void init() { QLocale::setDefault(QLocale("en_US")); } // for the labels of months
+    void cleanup() { QLocale::setDefault(QLocale::system()); }
+
+    void chipsKeepToGroups() {
+        using Chip = chitra::SearchChip;
+        QVector<Chip> chips;
+        for (const auto &[kind, label] : {std::pair{Chip::Words, "exit"}, {Chip::Camera, "X"}, {Chip::Date, "2025"}, {Chip::Place, "Japan"},
+                                          {Chip::Person, "Anna"}, {Chip::Album, "Trip"}, {Chip::Place, "Chile"}, {Chip::Person, "Ben"}}) {
+            Chip chip;
+            chip.kind = kind;
+            chip.label = label;
+            chips << chip;
+        }
+        chitra::groupChips(&chips);
+        QStringList labels;
+        for (const Chip &chip : chips)
+            labels << chip.label;
+        QCOMPARE(labels.join(' '), QString("Anna Ben Japan Chile 2025 X Trip exit"));
+
+        // Whatever order they are typed in.
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        search->run("\"exit\" 2025 japan anna");
+        QVERIFY(searchEnds(search));
+        QCOMPARE(ShelfLibrary::listed(search->chips(), {"kind", "label"}), QString("person Anna, place Japan, date 2025, words exit"));
+        // Backspace takes the last of them as it shows them.
+        QCOMPARE(search->takeLastChipAsText(), QString("\"exit\""));
+        search->run("chile");
+        QVERIFY(searchEnds(search));
+        QCOMPARE(ShelfLibrary::listed(search->chips(), {"label"}), QString("Anna, Japan, Chile, 2025"));
+        search->removeChip(0, {});
+        QVERIFY(searchEnds(search));
+        QCOMPARE(ShelfLibrary::listed(search->chips(), {"label"}), QString("Japan, Chile, 2025"));
+        QCOMPARE(library.shown(backend), QString("3 4 10 11")); // in either place, in 2025
+    }
+
+    void placesTypedTogetherMeanEither() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        QVERIFY(execSql(QDir(library.opts.dataDir).filePath("catalog.db"),
+                        "UPDATE assets SET is_favorite = 1 WHERE asset_id IN ('" + library.rows[1].id.toUtf8() + "', '"
+                            + library.rows[7].id.toUtf8() + "', '" + library.rows[30].id.toUtf8() + "');"));
+        chitra::query::Catalog catalog(library.opts.dataDir, library.opts.cacheDir);
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        QHash<QString, int> regions;
+        for (const auto &place : catalog.names(&error).places)
+            regions.insert(place.label, place.region);
+        QVERIFY2(regions.contains("Japan") && regions.contains("Canada") && regions.contains("Chile"), qPrintable(regions.keys().join('|')));
+        const auto find = [&](const chitra::query::Filters &filters) {
+            QStringList found;
+            for (const auto &photo : catalog.match(filters, [] { return false; }, &error).photos)
+                found << QString::number(std::find_if(library.rows.cbegin(), library.rows.cend(), [&](const SyncRow &row) { return row.id == photo.id; })
+                                         - library.rows.cbegin());
+            return found.join(' ') + error;
+        };
+        chitra::query::Filters filters;
+        filters.regions = {regions["Japan"], regions["Chile"]};
+        QCOMPARE(find(filters), QString("0 1 2 3 4 10 11"));
+        filters.regions << regions["Canada"];
+        QCOMPARE(find(filters), QString("0 1 2 3 4 5 6 7 8 9 10 11"));
+        filters.favorite = true; // the other filters still all hold
+        QCOMPARE(find(filters), QString("1 7"));
+        filters.regions = {regions["Chile"]};
+        QCOMPARE(find(filters), QString());
+
+        // Typed, with a person, who must be there too.
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        backend.search()->run("japan canada");
+        QVERIFY(searchEnds(backend.search()));
+        QCOMPARE(library.shown(backend), QString("0 1 2 3 4 5 6 7 8 9"));
+        backend.leaveSearch();
+        backend.search()->run("ben japan chile");
+        QVERIFY(searchEnds(backend.search()));
+        QCOMPARE(library.shown(backend), QString("1 2 3 10"));
+    }
+
+    void datesTypedAsAStretch_data() {
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<QString>("expected");
+        QTest::addColumn<QString>("locale");
+        const auto row = [](const char *name, const QString &typed, const QString &expected, const QString &locale = "en_US") {
+            QTest::newRow(name) << typed << expected << locale;
+        };
+        row("days", "sep 12 2025 to nov 8 2025", "date(20250912-20251108)");
+        row("months, one year", QStringLiteral("sep \u2013 nov 2025"), "date(20250901-20251130)");
+        row("days, one year", QStringLiteral("sep 12 \u2013 nov 8 2025"), "date(20250912-20251108)");
+        row("over new year", QStringLiteral("dec 2025 \u2013 jan 2026"), "date(20251201-20260131)");
+        row("december before", QStringLiteral("dec \u2013 jan 2026"), "date(20251201-20260131)");
+        row("numbers", "2023-11 to 2025-06", "date(20231101-20250630)");
+        row("years", QStringLiteral("2019 \u2013 2021"), "date(20190101-20211231)");
+        row("unspaced dash", QStringLiteral("2019\u20132021"), "date(20190101-20211231)");
+        row("spaced hyphen", "2019 - 2021", "date(20190101-20211231)");
+        row("two dots", "2019..2021 snow", "date(20190101-20211231) text(snow)");
+        row("reversed", "nov 2025 to sep 2025", "date(20250901-20251130)");
+        row("with a name", "Ben Ode 2019 to 2021 beach", "date(20190101-20211231) person(Ben Ode) text(beach)");
+        row("not dates", "back to school", "text(back to school)");
+        row("one end", "trip to 2019", "date(20190101-20191231) text(trip to)");
+        row("german months", QStringLiteral("September \u2013 November 2025"), "date(20250901-20251130)", "de_DE");
+        row("english word in german", QStringLiteral("M\u00e4rz to Mai 2020"), "date(20200301-20200531)", "de_DE");
+    }
+    void datesTypedAsAStretch() {
+        QFETCH(QString, typed);
+        QFETCH(QString, expected);
+        QFETCH(QString, locale);
+        QCOMPARE(described(parseSearch(typed, {}, {"Ben Ode"}, QLocale(locale), 2026)), expected);
+    }
+
+    // The word between two dates in the app's language, as well as the English one.
+    void datesTypedAsAStretchInTheLanguage() {
+        QTemporaryDir dir;
+        const QString language = dir.filePath("language");
+        for (const auto &[code, locale, typed] : {std::tuple{"de", "de_DE", "September bis November 2025"},
+                                                  std::tuple{"de", "de_DE", "September to November 2025"},
+                                                  std::tuple{"ja", "ja_JP", "2025\u5e749\u6708\u304b\u30892025\u5e7411\u6708"}}) {
+            QVERIFY(write(language, QByteArray(code) + "\n"));
+            Translator translator(language);
+            QCoreApplication::installTranslator(&translator);
+            const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+            QCOMPARE(described(parseSearch(QString::fromUtf8(typed), {}, {}, QLocale(locale), 2026)), QString("date(20250901-20251130)"));
+        }
+    }
+
+    void dateChipsSayWhatTheyCover() {
+        const QLocale en("en_US");
+        const auto chip = [&](int first, int last) {
+            const chitra::SearchChip date = chitra::dateChip(first, last, en);
+            return date.label + " | " + date.typed;
+        };
+        QCOMPARE(chip(20190101, 20211231), QStringLiteral("2019 \u2013 2021 | 2019 \u2013 2021"));
+        QCOMPARE(chip(20251201, 20260131), QStringLiteral("December 2025 \u2013 January 2026 | 2025-12 \u2013 2026-01"));
+        QCOMPARE(chip(20251101, 20251130), QStringLiteral("November 2025 | 2025-11"));
+        QCOMPARE(chip(20250101, 20251231), QStringLiteral("2025 | 2025"));
+        QCOMPARE(chip(20251108, 20250912), chip(20250912, 20251108)); // either way round
+        QVERIFY(chip(20250912, 20251108).endsWith(QStringLiteral(" | 2025-09-12 \u2013 2025-11-08")));
+        // What it says it covers reads back as the same days.
+        for (const auto &[first, last] : {std::pair{20190101, 20211231}, std::pair{20251201, 20260131}, std::pair{20250912, 20251108}}) {
+            const QString typed = chitra::dateChip(first, last, en).typed;
+            QCOMPARE(described(parseSearch(typed, {}, {}, en, 2026)), QStringLiteral("date(%1-%2)").arg(first).arg(last));
+        }
+    }
+
+    // The shelf: who and where, and when, among the photos of the chips, each with a photo of theirs.
+    void shelfOffersWhatNarrowsTheSearch() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::SearchSuggestions *shelf = search->suggestions();
+        QVERIFY(!shelf->isReady());
+        QTest::qWait(100);
+        QVERIFY(!shelf->isReady()); // nothing is counted while the shelf isn't open
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->places().isEmpty(), kWorkerMs);
+        const auto &rows = library.rows;
+
+        // Everyone named, by their photos; never the dog.
+        QCOMPARE(ShelfLibrary::listed(shelf->people(), {"name", "photos", "together"}), QString("Anna 5 false, Ben 4 false, Cy 2 false"));
+        // A state with all of its country's photos says no more than the country.
+        QCOMPARE(ShelfLibrary::listed(shelf->places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2"));
+        QCOMPARE(shelf->places().value(0).toMap().value("cover").toString(), thumb(rows[5].id));
+        QCOMPARE(shelf->places().value(1).toMap().value("cover").toString(), thumb(rows[0].id));
+        QCOMPARE(shelf->places().value(2).toMap().value("cover").toString(), thumb(rows[10].id));
+        QCOMPARE(ShelfLibrary::listed(shelf->years(), {"year", "firstDay", "lastDay", "photos"}),
+                 QString("2026 20260101 20261231 3, 2025 20250101 20251231 37"));
+        QCOMPARE(shelf->years().value(0).toMap().value("cover").toString(), thumb(rows[0].id));
+        QCOMPARE(shelf->years().value(1).toMap().value("cover").toString(), thumb(rows[3].id));
+        QCOMPARE(ShelfLibrary::listed(shelf->months(), {"firstDay", "lastDay", "label", "photos"}),
+                 QString("20251101 20251130 Nov 2025 6, 20251201 20251231 Dec 31, 20260101 20260131 Jan 2026 3"));
+        QCOMPARE(ShelfLibrary::listed(shelf->months(), {"cover"}), QStringList({thumb(rows[34].id), thumb(rows[3].id), thumb(rows[0].id)}).join(", "));
+        QCOMPARE(ShelfLibrary::listed(shelf->bars(), {"firstDay", "photos"}), QString("20251101 6, 20251201 31, 20260101 3"));
+        shelf->loadDays(20251229, 20260102);
+        QCOMPARE(ShelfLibrary::listed(shelf->days(), {"firstDay", "label", "photos"}),
+                 QString("20251229 29 1, 20251230 30 1, 20251231 31 1, 20260101 1 1, 20260102 2 1"));
+        QCOMPARE(shelf->days().value(0).toMap().value("cover").toString(), thumb(rows[5].id));
+
+        // After Anna: who is in photos with her, and where they are.
+        QSignalSpy readiness(shelf, &chitra::SearchSuggestions::readyChanged);
+        QVERIFY(search->pickPerson("Anna"));
+        QVERIFY(searchEnds(search));
+        QCOMPARE(library.shown(backend), QString("0 1 2 5 6"));
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady(), kWorkerMs);
+        QVERIFY(readiness.size() >= 2); // not ready while counting, with the lists of before
+        QCOMPARE(ShelfLibrary::listed(shelf->people(), {"name", "photos", "together"}), QString("Ben 2 true, Cy 1 true"));
+        QCOMPARE(ShelfLibrary::listed(shelf->places(), {"label", "photos"}), QString("Japan 3, Canada 2"));
+        QCOMPARE(ShelfLibrary::listed(shelf->years(), {"year", "photos"}), QString("2026 3, 2025 2"));
+        QVERIFY(!search->pickPerson("Anna")); // there already
+
+        // Both of them: only photos with both. A place, and the shelf offers no other.
+        QVERIFY(search->pickPerson("Ben"));
+        QVERIFY(searchEnds(search));
+        QCOMPARE(library.shown(backend), QString("1 2"));
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady(), kWorkerMs);
+        QCOMPARE(ShelfLibrary::listed(shelf->people(), {"name", "photos"}), QString("Cy 1"));
+        search->removeChip(1, {});
+        QVERIFY(searchEnds(search));
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady(), kWorkerMs);
+        const int japan = shelf->places().value(0).toMap().value("id").toInt();
+        QVERIFY(search->pickPlace(japan));
+        QVERIFY(searchEnds(search));
+        QCOMPARE(library.shown(backend), QString("0 1 2"));
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady(), kWorkerMs);
+        QCOMPARE(shelf->places(), QVariantList());
+        QCOMPARE(ShelfLibrary::listed(search->chips(), {"kind", "label"}), QString("person Anna, place Japan"));
+
+        // Dates over New Year, in place of those there are; the picker still offers every month.
+        backend.leaveSearch();
+        QVERIFY(search->pickDates(20251201, 20260131));
+        QVERIFY(searchEnds(search));
+        QStringList stretch;
+        for (int row = 0; row <= 33; ++row)
+            stretch << QString::number(row);
+        QCOMPARE(library.shown(backend), stretch.join(' '));
+        QCOMPARE(ShelfLibrary::listed(search->chips(), {"label"}), QStringLiteral("December 2025 \u2013 January 2026"));
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady(), kWorkerMs);
+        QCOMPARE(shelf->years(), QVariantList());
+        QCOMPARE(ShelfLibrary::listed(shelf->months(), {"firstDay", "photos"}), QString("20251101 6, 20251201 31, 20260101 3"));
+        QVERIFY(search->pickDates(20251130, 20251130));
+        QVERIFY(searchEnds(search));
+        QCOMPARE(library.shown(backend), QString("34"));
+        QCOMPARE(search->chips().size(), 1);
+    }
+
+    // A search of two chips or more can be picked again, from a list that outlives the app.
+    void recentSearchesAreKept() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        QString before;
+        {
+            chitra::Backend backend(library.opts, nullptr);
+            QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+            chitra::SearchController *search = backend.search();
+            chitra::SearchSuggestions *shelf = search->suggestions();
+            QSignalSpy loaded(shelf, &chitra::SearchSuggestions::recentsChanged);
+            QVERIFY(loaded.wait(kWorkerMs));
+            for (const char *typed : {"anna", "japan", "anna japan", "ben 2025", "anna japan"}) {
+                backend.leaveSearch();
+                search->run(typed);
+                QVERIFY(searchEnds(search));
+            }
+            const QLocale locale;
+            QCOMPARE(ShelfLibrary::listed(shelf->recents(), {"label", "chips"}),
+                     locale.createSeparatedList({"Anna", "Japan"}) + " 2, " + locale.createSeparatedList({"Ben", "2025"}) + " 2");
+            // A photo it found.
+            QCOMPARE(shelf->recents().value(0).toMap().value("cover").toString(), thumb(library.rows[0].id));
+            QCOMPARE(shelf->recents().value(1).toMap().value("cover").toString(), thumb(library.rows[3].id));
+            // Picked again: what it was, whatever there was before.
+            backend.leaveSearch();
+            search->run("cy");
+            QVERIFY(searchEnds(search));
+            QVERIFY(search->pickRecent(1));
+            QVERIFY(searchEnds(search));
+            QCOMPARE(library.shown(backend), QString("3 10"));
+            QCOMPARE(ShelfLibrary::listed(shelf->recents(), {"chips"}), QString("2, 2"));
+            QCOMPARE(shelf->recents().value(0).toMap().value("label").toString(), locale.createSeparatedList({"Ben", "2025"}));
+            QVERIFY(!search->pickRecent(2));
+            shelf->forgetRecent(1);
+            before = ShelfLibrary::listed(shelf->recents(), {"label"});
+            QCOMPARE(before, locale.createSeparatedList({"Ben", "2025"}));
+        }
+        // At most 8, newest first, and as they were after a restart.
+        QVariantList kept;
+        {
+            chitra::SearchSuggestions shelf({library.opts.dataDir, library.opts.cacheDir, false});
+            QSignalSpy loaded(&shelf, &chitra::SearchSuggestions::recentsChanged);
+            using Chip = chitra::SearchChip;
+            const Chip anna{Chip::Person, "Anna", "anna", {"Anna"}};
+            for (int year = 2010; year < 2020; ++year)
+                shelf.remember({{anna, chitra::dateChip(year * 10000 + 101, year * 10000 + 1231, QLocale())}, {}}, {});
+            shelf.remember({{anna}, {}}, {}); // one chip
+            QVERIFY(loaded.wait(kWorkerMs));
+            QCOMPARE(shelf.recents().size(), chitra::SearchSuggestions::kMaxRecents);
+            QCOMPARE(shelf.recents().value(0).toMap().value("label").toString(), QLocale().createSeparatedList({"Anna", "2019"}));
+            QCOMPARE(shelf.recents().last().toMap().value("label").toString(), QLocale().createSeparatedList({"Anna", "2012"}));
+            QVERIFY(!ShelfLibrary::listed(shelf.recents(), {"label"}).contains(before)); // the oldest went
+            kept = shelf.recents();
+        } // saved by now
+        chitra::SearchSuggestions again({library.opts.dataDir, library.opts.cacheDir, false});
+        QTRY_COMPARE_WITH_TIMEOUT(again.recents(), kept, kWorkerMs);
+    }
+};
+
+CHITRA_TEST_CLASS(SearchShelfTests)
+
+#include "chitra_tests_searchshelf.moc"

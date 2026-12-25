@@ -1,0 +1,141 @@
+// The shelf under the search field (#697): people, places, years and recent searches to pick from, and the
+// months and days of the date picker, for the chips in the field. Counted from the catalog and the image index
+// on a thread of its own while the shelf is open (`active`), again whenever the chips or the catalog change, and
+// otherwise once it opens again; until new lists are there the old ones stay. SearchController makes it when
+// the shelf first asks for it, and picking from it is SearchController's (pickPerson() and the like). Main thread.
+//
+// Every "cover" and "face" is an image URL for an Image's source, or "" when there is none. Days are local days
+// as numbers, yyyymmdd (20251231), as SearchController.pickDates() takes them.
+
+#pragma once
+
+#include <QObject>
+#include <QThreadPool>
+#include <QVariantList>
+#include <QVector>
+
+#include <atomic>
+#include <map>
+#include <memory>
+
+#include "catalogquery.h"
+#include "indexquestion.h"
+#include "searchquery.h"
+#include "types.h"
+
+namespace chitra {
+
+class SearchSuggestions : public QObject {
+    Q_OBJECT
+    // Set while the shelf or the date picker is on screen: only then do the lists follow the chips and the catalog.
+    Q_PROPERTY(bool active READ isActive WRITE setActive NOTIFY activeChanged)
+    // The lists are those of the chips in the field now. While false they are still those of before (empty at
+    // first), and new ones are on their way: show the old ones, or nothing at first, rather than half of either.
+    Q_PROPERTY(bool ready READ isReady NOTIFY readyChanged)
+    // [{"name", "face", "photos", "together"}]. Without a person chip: everyone named, those in most photos first
+    // (with other chips, only those in some of their photos). With person chips ("together" is true): those in
+    // photos with all of them, and the other chips, by how many such photos they share; the chosen are left out.
+    // "photos" counts the photos of the chips the person is in; -1 when the image index can't say, and then
+    // everyone named is listed, by name. Pets are never listed: their names are words.
+    Q_PROPERTY(QVariantList people READ people NOTIFY changed)
+    // [{"id", "label", "photos", "cover"}]: countries and states, those with most photos first, at most 40; "id"
+    // is for pickPlace(). A place that has every photo of the chips narrows nothing and is left out, and so is a
+    // state that has all of its country's. Empty when a place is chosen: the shelf offers one, though two can be typed.
+    Q_PROPERTY(QVariantList places READ places NOTIFY changed)
+    // [{"year", "firstDay", "lastDay", "photos", "cover"}], newest first. Empty when a date is chosen.
+    Q_PROPERTY(QVariantList years READ years NOTIFY changed)
+    // For the date picker, of the photos of every chip but the date, so that another can be chosen:
+    // [{"firstDay", "lastDay", "year", "month" (1-12), "label", "photos", "cover"}], each month with photos,
+    // oldest first. The label is the month's name, with its year on the first month of each year in the list.
+    Q_PROPERTY(QVariantList months READ months NOTIFY changed)
+    // [{"firstDay", "lastDay", "year", "month", "photos"}]: every month from the first of `months` to the last,
+    // also those without photos (0), for the timeline under the picker.
+    Q_PROPERTY(QVariantList bars READ bars NOTIFY changed)
+    // [{"firstDay", "lastDay", "label", "photos", "cover"}]: each day with photos in what loadDays() asked for,
+    // oldest first, of the same photos as `months`. "label" is the day of the month.
+    Q_PROPERTY(QVariantList days READ days NOTIFY daysChanged)
+    // [{"label", "cover", "chips"}]: searches of two chips or more, newest first, at most 8, kept between runs.
+    // "label" lists their chips (and the description, if there was one); "chips" is how many there were.
+    Q_PROPERTY(QVariantList recents READ recents NOTIFY recentsChanged)
+
+public:
+    static constexpr int kMaxPlaces = 40;
+    static constexpr int kMaxRecents = 8;
+
+    SearchSuggestions(const IndexQuestion::Paths &paths, QObject *parent = nullptr);
+    ~SearchSuggestions() override;
+
+    bool isActive() const { return m_active; }
+    void setActive(bool active);
+    bool isReady() const { return m_ready; }
+    QVariantList people() const { return m_people; }
+    QVariantList places() const { return m_places; }
+    QVariantList years() const { return m_years; }
+    QVariantList months() const { return m_months; }
+    QVariantList bars() const { return m_bars; }
+    QVariantList days() const { return m_days; }
+    QVariantList recents() const;
+
+    // The days of `days`, from one local day to another (a month: its first and last). They follow later counts.
+    Q_INVOKABLE void loadDays(int firstDay, int lastDay);
+    Q_INVOKABLE void forgetRecent(int index);
+
+    // From SearchController.
+    void setChips(const QVector<SearchChip> &chips);
+    void setLibrary(Library library);
+    void setNamed(const QVector<NamedPerson> &named);
+    void setNames(std::shared_ptr<const SearchNames> names); // for places by their region
+    void catalogChanged();
+    // A search that ended, which is kept if it has two chips or more. `cover`: a photo it found, as "source|id".
+    void remember(const SearchQuery &query, const QString &cover);
+    struct Recent {
+        SearchQuery query;
+        QString cover;
+    };
+    const Recent *recent(int index) const;
+
+signals:
+    void activeChanged();
+    void readyChanged();
+    void changed();
+    void daysChanged();
+    void recentsChanged();
+    void logged(const QString &line);
+
+private:
+    // What a count found, for the chips it was for.
+    struct Answer {
+        query::Shelf all;     // of every chip
+        query::Shelf undated; // of every chip but the date: the same as `all` without one
+        bool counted = false; // the people of `all` were counted
+    };
+    void refresh();
+    void take(std::shared_ptr<const Answer> answer);
+    void rebuild();
+    void rebuildDays();
+    void setReady(bool ready);
+    void loadRecents();
+    void addRecent(const Recent &recent);
+    void saveRecents();
+
+    const IndexQuestion::Paths m_paths;
+    Library m_library = Library::Both;
+    QVector<SearchChip> m_chips;
+    QVector<NamedPerson> m_named;
+    std::shared_ptr<const SearchNames> m_names;
+    bool m_active = false;
+    bool m_ready = false;
+    bool m_outdated = true; // the lists aren't those of the chips and the catalog now
+    std::shared_ptr<const Answer> m_answer;
+    std::shared_ptr<const Answer> m_unchosen; // the answer without chips, kept until the catalog changes
+    QVariantList m_people, m_places, m_years, m_months, m_bars, m_days;
+    int m_firstDay = 0, m_lastDay = -1; // of `days`
+    QVector<Recent> m_recents;
+    bool m_recentsLoaded = false;
+    QVector<Recent> m_early; // remembered before the others were read
+    std::atomic<int> m_generation = 0; // changed on the main thread only
+    QThreadPool m_pool;      // one thread, for counts
+    QThreadPool m_ioPool;    // one too, for settings.ini: in order, and never behind a count
+};
+
+} // namespace chitra

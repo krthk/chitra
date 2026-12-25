@@ -619,11 +619,11 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 2, kWorkerMs);
         QCOMPARE(model->compositeKeyAt(0), "icloud|" + rows[6].id);
         QCOMPARE(model->rowCount(), 4); // two days
-        QCOMPARE(labels(), QStringList({"2024", "Anna", "Ben", "happy new"}));
+        QCOMPARE(labels(), QStringList({"Anna", "Ben", "2024", "happy new"})); // people, then dates, then words (#697)
         QCOMPARE(worker.asked(), QStringList());
 
         // Without the date, the third photo; without anything, back to the library in years.
-        search->removeChip(0, QString());
+        search->removeChip(2, QString());
         QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 3, kWorkerMs);
         QCOMPARE(labels(), QStringList({"Anna", "Ben", "happy new"}));
         search->removeChip(2, QString());

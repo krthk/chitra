@@ -1546,6 +1546,8 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     m_deletedExpiry = counts.deletedExpiry;
     if (counts.people != m_namedPeople) {
         m_namedPeople = counts.people;
+        if (m_search)
+            m_search->setNamed(m_namedPeople);
         if (m_people) {
             m_people->setNamed(m_namedPeople);
             if (m_activeView == QLatin1String("people") || m_people->isOpening())
@@ -2676,6 +2678,7 @@ SearchController *Backend::search() {
     if (!m_search) {
         m_search = std::make_unique<SearchController>(IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo}, this);
         m_search->setLibrary(m_library);
+        m_search->setNamed(m_namedPeople);
         connect(m_search.get(), &SearchController::superseded, this, [this] {
             if (m_people)
                 m_people->cancelOpening(); // the last thing asked for counts

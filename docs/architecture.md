@@ -899,7 +899,7 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 ~/.local/share/chitra/
 ├── catalog.db                  # SQLite WAL metadata DB (never stores image blobs)
 ├── catalog.db-wal / -shm
-├── settings.ini                # The app's own state: view, info drawer, sync pause, cache bookkeeping
+├── settings.ini                # The app's own state: view, info drawer, sync pause, cache bookkeeping, recent searches
 ├── backups/                    # Newest 3 pre-migration copies of catalog.db (F0.3)
 ├── index.db, index.lock        # The image index, if the user built one; safe to delete
 ├── index-after-close.lock, .log  # The run that goes on without the window (#641): held while it runs; its last messages
@@ -1229,7 +1229,8 @@ selection, viewer, Info and export every view has. `SearchController` is created
    the thread that forked.
 3. `Catalog::match`, on the search's own thread, finds the photos in [the index](#reading-the-index-559-560), and `CatalogLoader` reads them
    (`CatalogFilter.hits`) as one complete first part. Places, albums, kinds and cameras are `query::Filters`, as on the
-   command line, but by id: the name was looked up while typing. Without a description, quoted text or a person they need no index.
+   command line, but by id: the name was looked up while typing. Every chip must match, but places: a photo in any of
+   them will do (#697). Without a description, quoted text or a person they need no index.
    Dates, favorites and one kind alone are a plain `CatalogFilter`, as a view's.
 
 **Nothing changes until that first part arrives**: view, layout and photos switch in one turn.
@@ -1241,6 +1242,14 @@ With a description the snapshot is `ranked`: the best 200 in rank order, as one 
 day, which the row model lays out dense and without the timeline. `gridGranularity` reads
 `all` for as long as it is shown; the user's own choice is untouched. Without one, the photos
 go by date like any view.
+
+**The shelf under the field** (#697, `SearchSuggestions`, made when the QML first reads `search.suggestions`) offers
+people, places, years, the months and days of the date picker, and recent searches. `Catalog::shelf` counts them for the
+chips in the field on a thread of its own, in one read of the photos (and one of the index for people), with the newest
+photo of each group for its picture; a newer question stops it. It counts only while the shelf is open, again when the
+chips or the catalog change, and keeps the answer without chips until the catalog changes. The main thread only builds
+the lists from the answer. Searches of two chips or more are kept in `settings.ini` (`search/recents`), read and written
+on a thread of their own.
 
 A search is one step of the history however often it changes. The grid it began from is parked
 (its snapshot, kept only while the search is open), so `Esc` puts it back at once on the same row

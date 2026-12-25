@@ -2,6 +2,8 @@
 
 #include "datequery.h"
 
+#include <QCoreApplication>
+#include <QDate>
 #include <QHash>
 #include <QMap>
 #include <QRegularExpression>
@@ -16,6 +18,11 @@ namespace chitra {
 namespace {
 
 constexpr int kFirstYear = 1900; // a smaller number is more likely part of a description
+constexpr qsizetype kLongestDate = 9; // words: "sep 12 2025 to nov 8 2025"
+
+struct Text {
+    Q_DECLARE_TR_FUNCTIONS(SearchQuery)
+};
 
 // Without regard to case, nor to accents: those on Latin, Greek and Cyrillic letters, as marks of other
 // scripts (Hindi's vowels, Japanese's voiced sounds) make another word.
@@ -95,6 +102,63 @@ DateQuery readDate(QString text, const QLocale &locale, int thisYear) {
     return query.isValid() && query.year >= kFirstYear && query.year <= thisYear + 1 ? query : DateQuery{};
 }
 
+// A day, month or year, or a stretch from one to another: "sep – nov 2025", "2019 to 2021".
+std::optional<SearchChip> readDates(const QString &text, const QLocale &locale, int thisYear) {
+    if (const DateQuery one = readDate(text, locale, thisYear); one.isValid())
+        return SearchChip{SearchChip::Date, describeDateQuery(one, locale), {}, {}, one.firstLocalDay(), one.lastLocalDay()};
+    // What joins the ends: one of these, once.
+    QStringList joints{QStringLiteral("\u2013"), QStringLiteral("\u2014"), QStringLiteral(".."), QStringLiteral(" - "), QStringLiteral(" to ")};
+    const QString to = Text::tr("to", "between two dates in a search");
+    const bool spaced = std::any_of(to.cbegin(), to.cend(), [](QChar c) { return c.isLetter(); }) && !isUnspaced(to);
+    if (to != QLatin1String("to"))
+        joints << (spaced ? QLatin1Char(' ') + to + QLatin1Char(' ') : to);
+    qsizetype at = -1, length = 0;
+    for (const QString &joint : std::as_const(joints)) {
+        const qsizetype found = text.indexOf(joint, 0, Qt::CaseInsensitive);
+        if (found < 0)
+            continue;
+        if (at >= 0 || text.indexOf(joint, found + 1, Qt::CaseInsensitive) >= 0)
+            return std::nullopt;
+        at = found;
+        length = joint.size();
+    }
+    if (at <= 0)
+        return std::nullopt;
+    const QString left = text.left(at).trimmed();
+    const DateQuery end = readDate(text.mid(at + length).trimmed(), locale, thisYear);
+    if (!end.isValid() || left.isEmpty())
+        return std::nullopt;
+    DateQuery start = readDate(left, locale, thisYear);
+    if (!start.isValid()) { // the first end has the year of the second: "sep – nov 2025", or "dec – jan 2026" the one before
+        start = readDate(left + QLatin1Char(' ') + QString::number(end.year), locale, thisYear);
+        if (start.isValid() && start.firstLocalDay() > end.lastLocalDay())
+            start = readDate(left + QLatin1Char(' ') + QString::number(end.year - 1), locale, thisYear);
+    }
+    if (!start.isValid())
+        return std::nullopt;
+    // Either way round.
+    return dateChip(std::min(start.firstLocalDay(), end.firstLocalDay()), std::max(start.lastLocalDay(), end.lastLocalDay()), locale);
+}
+
+// Which group of the bar a chip is in, in its order.
+int groupOf(SearchChip::Kind kind) {
+    switch (kind) {
+    case SearchChip::Person:
+        return 0;
+    case SearchChip::Place:
+        return 1;
+    case SearchChip::Date:
+        return 2;
+    case SearchChip::Album:
+    case SearchChip::MediaType:
+    case SearchChip::Camera:
+        return 3;
+    case SearchChip::Words:
+        break;
+    }
+    return 4;
+}
+
 struct Token {
     explicit Token(const QString &word)
         : text(word), key(nameWord(word)), digit(std::any_of(word.cbegin(), word.cend(), [](QChar c) { return c.isDigit(); })),
@@ -107,6 +171,40 @@ struct Token {
 };
 
 } // namespace
+
+void groupChips(QVector<SearchChip> *chips) {
+    std::stable_sort(chips->begin(), chips->end(), [](const SearchChip &a, const SearchChip &b) { return groupOf(a.kind) < groupOf(b.kind); });
+}
+
+SearchChip dateChip(int firstDay, int lastDay, const QLocale &locale) {
+    if (firstDay > lastDay)
+        std::swap(firstDay, lastDay);
+    const QDate first(firstDay / 10000, firstDay / 100 % 100, firstDay % 100), last(lastDay / 10000, lastDay / 100 % 100, lastDay % 100);
+    // The largest of a year, a month and a day that both ends fit.
+    const bool years = first.month() == 1 && first.day() == 1 && last.month() == 12 && last.day() == 31;
+    const bool months = first.day() == 1 && last.day() == last.daysInMonth();
+    const auto end = [&](QDate day) {
+        return years ? DateQuery{DateQuery::Year, day.year()} : months ? DateQuery{DateQuery::Month, day.year(), day.month()}
+                                                                       : DateQuery{DateQuery::Day, day.year(), day.month(), day.day()};
+    };
+    const auto typed = [](const DateQuery &date) {
+        return date.kind == DateQuery::Year ? QString::number(date.year)
+            : date.kind == DateQuery::Month ? QString::asprintf("%04d-%02d", date.year, date.month)
+                                            : QString::asprintf("%04d-%02d-%02d", date.year, date.month, date.day);
+    };
+    const DateQuery from = end(first), to = end(last);
+    SearchChip chip{SearchChip::Date, describeDateQuery(from, locale), typed(from), {}, firstDay, lastDay};
+    if (typed(from) != typed(to)) {
+        chip.label = Text::tr("%1 \u2013 %2").arg(chip.label, describeDateQuery(to, locale));
+        chip.typed = typed(from) + QStringLiteral(" \u2013 ") + typed(to);
+    }
+    return chip;
+}
+
+std::optional<SearchChip> SearchNames::place(int region) const {
+    const auto found = m_places.constFind(region);
+    return found == m_places.cend() ? std::nullopt : std::optional(*found);
+}
 
 const SearchChip *SearchQuery::date() const {
     for (const SearchChip &chip : chips) {
@@ -175,6 +273,8 @@ void SearchNames::add(const QStringList &names, const SearchChip &meaning) {
         m_longest = std::max(m_longest, parts.size());
         addUnspaced(name.simplified());
     }
+    if (meaning.kind == SearchChip::Place)
+        m_places.insert(meaning.id, meaning);
 }
 
 QVector<SearchTurn> SearchReading::turned(int index, QVector<SearchTurn> turns) const {
@@ -259,9 +359,9 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
             digit = digit || tokens[k].digit;
         }
         const QString words = wordsAt(from, count);
-        if (!dated && digit && count <= 5) {
-            if (const DateQuery query = readDate(words, locale, thisYear); query.isValid())
-                meanings << SearchChip{SearchChip::Date, describeDateQuery(query, locale), {}, {}, query.firstLocalDay(), query.lastLocalDay()};
+        if (!dated && digit && count <= kLongestDate) {
+            if (const std::optional<SearchChip> date = readDates(words, locale, thisYear))
+                meanings << *date;
         }
         meanings += names.meanings(keys.join(QLatin1Char(' ')));
         for (SearchChip &meaning : meanings)
@@ -298,7 +398,7 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
 
     // Longest first, and within a length from the left.
     QVector<SearchChip> read;
-    for (qsizetype count = std::min(std::max<qsizetype>(5, names.longest()), tokens.size()); count > 0; --count) {
+    for (qsizetype count = std::min(std::max(kLongestDate, names.longest()), tokens.size()); count > 0; --count) {
         for (qsizetype from = 0; from + count <= tokens.size(); ++from) {
             if (std::any_of(tokens.cbegin() + from, tokens.cbegin() + from + count, [](const Token &token) { return token.taken; }))
                 continue;
