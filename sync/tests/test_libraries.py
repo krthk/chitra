@@ -1048,6 +1048,26 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(self.hosts.requests, [])
         self.assertEqual((reply["added"], reply["failed"]), ([], [{"asset_id": "P1", "code": "not_confirmed"}]))
 
+    def test_a_photo_the_lookup_ruled_out_stays_not_addable_when_the_write_fails(self) -> None:
+        """Nothing was sent for it, so it can't be in the album; the other one may be."""
+        self.seed_photos("P1")
+        self.seed_photos("S1", zone="SharedSync-A")
+        album = self.new_album()
+        lib = self.srv._libraries["root"]
+        sent: list[list[str]] = []
+
+        def timeout(*, operations: list[Any], **kwargs: Any) -> Any:
+            sent.append([op.record.recordName for op in operations])
+            raise server_mod.requests.Timeout("read timed out")
+
+        with patch.object(lib._client, "modify", timeout):
+            reply = self.add(album, "P1", "S1")
+        self.assertEqual(sent, [[f"P1-IN-{album}"]])
+        self.assertEqual(reply["added"], [])
+        self.assertEqual({f["asset_id"]: f["code"] for f in reply["failed"]},
+                         {"P1": "not_confirmed", "S1": "not_addable"})
+        self.assertEqual(self.members(album), [])
+
     def test_a_failed_lookup_sends_no_photo(self) -> None:
         self.seed_photos("P1")
         album = self.new_album()

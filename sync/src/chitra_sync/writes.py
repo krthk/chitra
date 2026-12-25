@@ -384,15 +384,17 @@ def add_to_album(library: Any, asset_id: str, album_id: str, *, authorize: Calla
 
 
 def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_added: Callable[[list[str]], None],
+                       on_unavailable: Callable[[list[str]], None],
                        authorize: Callable[[], bool] = lambda: True,
                        on_busy: Callable[[str], None] = lambda code: None) -> dict[str, str]:
     """``add_to_album`` for up to ``ALBUM_ADD_BATCH`` photos in one request; returns the error
-    code of each photo that isn't confirmed: ``UNAVAILABLE`` for one the album's zone has no live
-    record of, ``NOT_ACKNOWLEDGED`` for one an answer left out, which iCloud may have taken, else
-    iCloud's refusal.
+    code of each photo sent that isn't confirmed: ``NOT_ACKNOWLEDGED`` for one an answer left out,
+    which iCloud may have taken, else iCloud's refusal.
 
     The photos are looked up first: iCloud takes a relation to a photo that has no record in the
     zone, as many Shared Library photos don't, and Apple's devices then delete it (#684).
+    ``on_unavailable`` hears those without a live record before anything is sent, so that is known
+    even if the write raises; nothing is sent for them.
 
     The same record per photo, in a batch that isn't atomic, so one refused photo doesn't
     keep the others out. ``on_added`` hears the photos iCloud confirmed after every request:
@@ -404,7 +406,9 @@ def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_
     if not authorize():
         raise ValueError("iCloud writes unavailable")
     found = _photos(library._client, asset_ids, zone)
-    refused = {asset_id: UNAVAILABLE for asset_id in asset_ids if asset_id not in found}
+    if gone := [asset_id for asset_id in asset_ids if asset_id not in found]:
+        on_unavailable(gone)
+    refused: dict[str, str] = {}
     pending = {f"{asset_id}-IN-{album_id}": asset_id for asset_id in asset_ids if asset_id in found}
     if not pending:
         return refused
