@@ -1571,7 +1571,13 @@ private slots:
         bool openerWorks = true;
         opts.openUrl = [&](const QUrl &url) { opened << url; return openerWorks; };
         chitra::Backend backend(opts, new FakeFilePicker);
-        QSignalSpy failed(&backend, &chitra::Backend::configProblem);
+        // What opening reported. A mistake in the file is reported on the same signal whenever
+        // its reload runs, which must not be counted here.
+        QStringList failed;
+        connect(&backend, &chitra::Backend::configProblem, &backend, [&](const QString &message) {
+            if (message.contains(opts.configPath))
+                failed << message;
+        });
         const QString defaults = chitra::config::defaultsText();
 
         QVERIFY(!QFile::exists(opts.configPath));
@@ -1579,7 +1585,7 @@ private slots:
         QTRY_COMPARE(opened.size(), 1);
         QCOMPARE(opened.first(), QUrl::fromLocalFile(opts.configPath));
         QCOMPARE(chitra::config::readText(opts.configPath), defaults);
-        QCOMPARE(failed.count(), 0);
+        QCOMPARE(failed.size(), 0);
         QVERIFY(backend.debugLogs().join('\n').contains("Created " + opts.configPath));
 
         // Settings changed and reset in that file: back to it exactly, defaults in force.
@@ -1605,8 +1611,8 @@ private slots:
         // No app takes it: the sheet is told.
         openerWorks = false;
         backend.openConfigFile();
-        QTRY_COMPARE(failed.count(), 1);
-        QVERIFY2(failed.last().first().toString().contains(opts.configPath), qPrintable(failed.last().first().toString()));
+        QTRY_COMPARE(failed.size(), 1);
+        QVERIFY2(failed.last().startsWith("Couldn't open"), qPrintable(failed.last()));
 
         // It can't be made: the sheet is told, and nothing is opened.
         QVERIFY(QFile::remove(opts.configPath));
@@ -1617,8 +1623,8 @@ private slots:
         });
         openerWorks = true;
         backend.openConfigFile();
-        QTRY_COMPARE(failed.count(), 2);
-        QVERIFY2(failed.last().first().toString().startsWith("Couldn't create"), qPrintable(failed.last().first().toString()));
+        QTRY_COMPARE(failed.size(), 2);
+        QVERIFY2(failed.last().startsWith("Couldn't create"), qPrintable(failed.last()));
         QCOMPARE(opened.size(), 3);
         QVERIFY(!QFile::exists(opts.configPath));
     }
@@ -1631,6 +1637,7 @@ private slots:
         QVERIFY(QDir().mkpath(opts.dataDir));
         // Valid, but the writer leaves an inline table alone: saving under it fails.
         QVERIFY(writeConfig(opts, "cache = { prepare_previews = false }\n"));
+        opts.openUrl = [](const QUrl &) { return false; }; // no app takes the file
         chitra::Backend backend(opts, new FakeFilePicker);
         QSignalSpy problems(&backend, &chitra::Backend::configProblem);
 
@@ -1650,8 +1657,23 @@ private slots:
         backend.setSetting("cache.limit_gb", 9);
         QTRY_VERIFY(chitra::config::readText(opts.configPath).contains("limit_gb = 9"));
 
-        QVERIFY(writeConfig(opts, "[cache]\nlimit_gb = \"lots\"\n"));
+        // A failed save, then "Open config file" that fails: the footer shows the latter, and a
+        // save that works afterwards leaves it there.
+        QVERIFY(writeConfig(opts, "cache = { prepare_previews = false }\n"));
+        backend.setSetting("cache.limit_gb", 10);
         QTRY_COMPARE(problems.count(), 3);
+        QCOMPARE(problems.last().first().toString(), saveError);
+        backend.openConfigFile();
+        QTRY_COMPARE(problems.count(), 4);
+        QVERIFY2(problems.last().first().toString().startsWith("Couldn't open"),
+                 qPrintable(problems.last().first().toString()));
+        QVERIFY(writeConfig(opts, "[cache]\nprepare_previews = false\n"));
+        backend.setSetting("cache.limit_gb", 11);
+        QTRY_VERIFY(chitra::config::readText(opts.configPath).contains("limit_gb = 11"));
+        QCOMPARE(problems.count(), 4);
+
+        QVERIFY(writeConfig(opts, "[cache]\nlimit_gb = \"lots\"\n"));
+        QTRY_COMPARE(problems.count(), 5);
         QCOMPARE(problems.last().first().toString(),
                  QCoreApplication::translate(
                      "chitra::Backend", "Check config.toml: Chitra can't use all of it. Diagnostics (D) has details."));

@@ -5400,9 +5400,8 @@ void Backend::setSetting(const QString &id, const QVariant &value) {
 }
 
 void Backend::openConfigFile() {
-    m_saveProblemShown = false; // what this reports mustn't be cleared by a later save
     if (!m_configWriter) {
-        emit configProblem(tr("This session has no config.toml."));
+        reportConfigProblem(tr("This session has no config.toml."));
         return;
     }
     QPointer<Backend> self(this);
@@ -5415,7 +5414,7 @@ void Backend::openConfigFile() {
                 return;
             if (created == config::Created::Failed) {
                 self->appendDebugLog(error);
-                emit self->configProblem(tr("Couldn't create %1. Diagnostics (D) has details.").arg(path));
+                self->reportConfigProblem(tr("Couldn't create %1. Diagnostics (D) has details.").arg(path));
                 return;
             }
             if (created == config::Created::New)
@@ -5428,7 +5427,7 @@ void Backend::openConfigFile() {
             const QUrl url = QUrl::fromLocalFile(path);
             if (!self->openInDefaultApp(url)) {
                 self->appendDebugLog(QStringLiteral("Couldn't open %1: no app took it").arg(path));
-                emit self->configProblem(tr("Couldn't open %1. Is there an app for text files?").arg(path));
+                self->reportConfigProblem(tr("Couldn't open %1. Is there an app for text files?").arg(path));
             }
         }, Qt::QueuedConnection);
     });
@@ -5454,12 +5453,12 @@ void Backend::saveSetting(const QString &id, const QVariant &value) {
                 self->appendDebugLog(error);
                 const QString problem = tr("Couldn't save the setting to config.toml. Diagnostics (D) has details.");
                 self->setError(problem);
-                self->m_saveProblemShown = true;
-                emit self->configProblem(problem);
+                self->reportConfigProblem(problem, true);
                 return;
             }
-            if (std::exchange(self->m_saveProblemShown, false))
-                emit self->configProblem({});
+            // The footer mustn't go on saying a setting couldn't be saved; other problems stay.
+            if (self->m_saveProblemShown)
+                self->reportConfigProblem({});
             // Read the file again once saved: a read this change discarded may have carried
             // an edit made on disk meanwhile, and an unchanged file sends no new event.
             self->m_configDebounce.start();
@@ -5531,8 +5530,14 @@ void Backend::reportConfigWarnings(const QStringList &warnings) {
     // Only logged while an error is up: a notice would replace it before it is read.
     if (m_errorMessage.isEmpty() && m_exportFailures.isEmpty())
         setNotice(problem);
-    m_saveProblemShown = false; // a later save mustn't clear this from Preferences
-    emit configProblem(problem);
+    reportConfigProblem(problem);
+}
+
+// Which problem Preferences shows is decided here, as each is sent: the callbacks of a save and
+// of opening the file can come back in either order.
+void Backend::reportConfigProblem(const QString &message, bool failedSave) {
+    m_saveProblemShown = failedSave;
+    emit configProblem(message);
 }
 
 void Backend::setNotice(const QString &msg) {

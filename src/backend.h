@@ -855,6 +855,7 @@ private:
     void reloadConfig();
     void applyConfig(const config::Values &values);
     void reportConfigWarnings(const QStringList &warnings);
+    void reportConfigProblem(const QString &message, bool failedSave = false);
     void updateActiveMonthForRow(int rowIndex);
     void rebuildSummariesIfActive();
     void setNotice(const QString &msg);
