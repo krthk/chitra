@@ -440,6 +440,8 @@ class WhatASyncReadTests(unittest.TestCase):
             answer = answers.pop(0) if answers else {}
             if isinstance(answer, Exception):
                 raise answer
+            if answer is None:
+                return {}
             return {"zones": [{"syncToken": "relations", "moreComing": False, "records": [], **answer}]}
 
         library = service.library("PrimarySync")
@@ -447,7 +449,8 @@ class WhatASyncReadTests(unittest.TestCase):
         self.zone.add_album("AL1", [1])
         self.app_syncs()
         refused = {"serverErrorCode": "TRY_AGAIN_LATER"}
-        for key, failure in enumerate(([Fault("network down")], [refused, refused])):  # it drops the token and asks again
+        # Refused, it drops the token and asks again. None: a reply that names no zone.
+        for key, failure in enumerate(([Fault("network down")], [refused, refused], [None])):
             with self.subTest(failure=failure):
                 name = shared.asset_name(key)
                 self.forget_last_sync()

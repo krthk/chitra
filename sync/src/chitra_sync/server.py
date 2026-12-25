@@ -3680,11 +3680,9 @@ class SyncServer:
                 )
                 payload = resp.json() if hasattr(resp, "json") else resp
                 zones = payload.get("zones") if isinstance(payload, dict) else None
-                if not isinstance(zones, list) or not zones:
-                    break
-                z = zones[0]
+                z = zones[0] if isinstance(zones, list) and zones else None
                 if not isinstance(z, dict):
-                    break
+                    raise ValueError("a reply without a zone")  # not read: the next sync asks again
                 if z.get("serverErrorCode"):
                     # Stale token on changes/zone -> restart cleanly from beginning once.
                     if last_token is not None:
