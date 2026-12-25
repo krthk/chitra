@@ -3000,8 +3000,8 @@ private slots:
     void ctrlClickTakesThePickedPhoto() {
         UiHarness ui;
         QVERIFY(ui.init("ctrl-click-current", "en", false, seedMultiYearCatalog));
-        const QString first = "icloud|2026-12-1", a = "icloud|2026-12-2", b = "icloud|2026-12-3";
-        QTRY_VERIFY(ui.visibleTile(first) && ui.visibleTile(a) && ui.visibleTile(b));
+        const QString newest = "icloud|2026-12-0", a = "icloud|2026-12-2", b = "icloud|2026-12-3";
+        QTRY_VERIFY(ui.visibleTile(newest) && ui.visibleTile(a) && ui.visibleTile(b));
         settle(ui.window);
         const auto ctrlClick = [&](const QString &key) { click(ui.window, ui.visibleTile(key), Qt::ControlModifier); };
         const auto focused = [&] { return ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()); };
@@ -3077,7 +3077,8 @@ private slots:
         pressKey(ui.window, Qt::Key_Escape);
 
         // So does the new-photos badge, also when the user had picked the newest photo.
-        click(ui.window, ui.visibleTile(first));
+        click(ui.window, ui.visibleTile(newest));
+        QCOMPARE(ui.backend->focusedIndex(), 0);
         QVERIFY(QMetaObject::invokeMethod(ui.window, "showNewestPhotos"));
         QCOMPARE(ui.backend->focusedIndex(), 0);
         QTRY_VERIFY(ui.visibleTile(b));
