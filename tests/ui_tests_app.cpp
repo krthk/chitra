@@ -1591,6 +1591,74 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #311: the sheet covers the toast, so its footer says when a setting couldn't be saved
+    // or config.toml gains a mistake while it is open, and drops the former once a save works.
+    void preferencesShowsSaveProblemsWhileOpen_data() {
+        preferencesSheet_data();
+    }
+
+    void preferencesShowsSaveProblemsWhileOpen() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()), language, light, seedMultiYearCatalog));
+        const QString configPath = ui.dir.filePath("config/chitra/config.toml");
+        const auto write = [&](const char *text) {
+            return writeFile(configPath, text);
+        };
+        // Valid, but the writer leaves an inline table alone: saving under it fails.
+        QVERIFY(write("cache = { limit_gb = 12 }\n"));
+        QTRY_COMPARE(ui.backend->cacheLimitGb(), 12);
+        ui.window->resize(720, 480); // the smallest window, where the message has least room
+        QTRY_COMPARE(ui.window->contentItem()->size(), QSizeF(720, 480));
+
+        pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+        auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+        QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+        QTRY_VERIFY(named(ui.root, "preferencesSections")->hasActiveFocus());
+        settle(ui.window);
+        auto *previews = named(ui.root, "settingToggle_cache.prepare_previews");
+        auto *footer = named(ui.root, "preferencesFooterNote");
+        auto *close = named(ui.root, "preferencesCloseButton");
+        QVERIFY(previews && footer && close);
+        const QString footerText = footer->property("text").toString();
+
+        previews->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Space);
+        const QString saveError = QCoreApplication::translate(
+            "chitra::Backend", "Couldn't save the setting to config.toml. Diagnostics (D) has details.");
+        QTRY_COMPARE(footer->property("text").toString(), saveError);
+        QVERIFY(footer->isVisible());
+        settle(ui.window);
+        // All of it, inside the sheet, and the buttons beside it too.
+        auto *content = dialog->property("contentItem").value<QQuickItem *>();
+        QVERIFY(content);
+        const auto inside = [&](QQuickItem *item) {
+            return content->mapRectToScene(content->boundingRect())
+                .adjusted(-0.5, -0.5, 0.5, 0.5)
+                .contains(item->mapRectToScene(item->boundingRect()));
+        };
+        QVERIFY(inside(footer));
+        QVERIFY(inside(close));
+        QVERIFY(!footer->property("truncated").toBool());
+        QVERIFY(footer->height() >= footer->property("contentHeight").toReal());
+        QVERIFY(ui.snapshot("preferences-save-failed"));
+
+        QVERIFY(write("[cache]\nlimit_gb = 12\n"));
+        pressKey(ui.window, Qt::Key_Space);
+        QTRY_COMPARE(footer->property("text").toString(), footerText);
+
+        QVERIFY(write("[cache]\nlimit_gb = \"lots\"\n"));
+        QTRY_COMPARE(footer->property("text").toString(),
+                     QCoreApplication::translate(
+                         "chitra::Backend", "Check config.toml: Chitra can't use all of it. Diagnostics (D) has details."));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // Dialogs stay inside the window whatever they hold. Diagnostics grew by a line for each
     // log entry, and the sign-in dialogs were as wide as their longest sentence.
     void dialogsFitTheWindow_data() {

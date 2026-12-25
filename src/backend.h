@@ -649,8 +649,9 @@ signals:
     void debugLogChanged();
     void cacheChanged();
     void settingsChanged();
-    // openConfigFile() couldn't create or open the file; message is for the user.
-    void configFileOpenFailed(const QString &message);
+    // A problem with config.toml (couldn't open or save it, or can't use all of it), for
+    // Preferences' footer while it is open; an empty message means a later save worked.
+    void configProblem(const QString &message);
     void activeMonthChanged();
     void gridGranularityChanged();
     void tileZoomChanged();
@@ -1159,6 +1160,7 @@ private:
     QTimer m_configDebounce;
     QStringList m_configWarnings; // shown once per distinct set
     quint64 m_configGeneration = 0; // the newest read or in-app change of config.toml
+    bool m_saveProblemShown = false; // the last configProblem was a failed save
     CacheLimit m_cacheLimit;                      // from the last pass; 0 until then
     std::atomic<bool> m_stopping{false};
     qint64 m_thumbBudgetBytes; // ThumbImageProvider's default until the grid reports its viewport

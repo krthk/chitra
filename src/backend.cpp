@@ -5400,8 +5400,9 @@ void Backend::setSetting(const QString &id, const QVariant &value) {
 }
 
 void Backend::openConfigFile() {
+    m_saveProblemShown = false; // what this reports mustn't be cleared by a later save
     if (!m_configWriter) {
-        emit configFileOpenFailed(tr("This session has no config.toml."));
+        emit configProblem(tr("This session has no config.toml."));
         return;
     }
     QPointer<Backend> self(this);
@@ -5414,7 +5415,7 @@ void Backend::openConfigFile() {
                 return;
             if (created == config::Created::Failed) {
                 self->appendDebugLog(error);
-                emit self->configFileOpenFailed(tr("Couldn't create %1. Diagnostics (D) has details.").arg(path));
+                emit self->configProblem(tr("Couldn't create %1. Diagnostics (D) has details.").arg(path));
                 return;
             }
             if (created == config::Created::New)
@@ -5427,7 +5428,7 @@ void Backend::openConfigFile() {
             const QUrl url = QUrl::fromLocalFile(path);
             if (!self->openInDefaultApp(url)) {
                 self->appendDebugLog(QStringLiteral("Couldn't open %1: no app took it").arg(path));
-                emit self->configFileOpenFailed(tr("Couldn't open %1. Is there an app for text files?").arg(path));
+                emit self->configProblem(tr("Couldn't open %1. Is there an app for text files?").arg(path));
             }
         }, Qt::QueuedConnection);
     });
@@ -5451,9 +5452,14 @@ void Backend::saveSetting(const QString &id, const QVariant &value) {
                 return;
             if (!saved) {
                 self->appendDebugLog(error);
-                self->setError(tr("Couldn't save the setting to config.toml. Diagnostics (D) has details."));
+                const QString problem = tr("Couldn't save the setting to config.toml. Diagnostics (D) has details.");
+                self->setError(problem);
+                self->m_saveProblemShown = true;
+                emit self->configProblem(problem);
                 return;
             }
+            if (std::exchange(self->m_saveProblemShown, false))
+                emit self->configProblem({});
             // Read the file again once saved: a read this change discarded may have carried
             // an edit made on disk meanwhile, and an unchanged file sends no new event.
             self->m_configDebounce.start();
@@ -5519,9 +5525,14 @@ void Backend::reportConfigWarnings(const QStringList &warnings) {
     m_configWarnings = warnings;
     for (const QString &line : warnings)
         appendDebugLog(line);
+    if (warnings.isEmpty())
+        return;
+    const QString problem = tr("Check config.toml: Chitra can't use all of it. Diagnostics (D) has details.");
     // Only logged while an error is up: a notice would replace it before it is read.
-    if (!warnings.isEmpty() && m_errorMessage.isEmpty() && m_exportFailures.isEmpty())
-        setNotice(tr("Check config.toml: Chitra can't use all of it. Diagnostics (D) has details."));
+    if (m_errorMessage.isEmpty() && m_exportFailures.isEmpty())
+        setNotice(problem);
+    m_saveProblemShown = false; // a later save mustn't clear this from Preferences
+    emit configProblem(problem);
 }
 
 void Backend::setNotice(const QString &msg) {

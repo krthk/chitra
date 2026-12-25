@@ -1571,7 +1571,7 @@ private slots:
         bool openerWorks = true;
         opts.openUrl = [&](const QUrl &url) { opened << url; return openerWorks; };
         chitra::Backend backend(opts, new FakeFilePicker);
-        QSignalSpy failed(&backend, &chitra::Backend::configFileOpenFailed);
+        QSignalSpy failed(&backend, &chitra::Backend::configProblem);
         const QString defaults = chitra::config::defaultsText();
 
         QVERIFY(!QFile::exists(opts.configPath));
@@ -1621,6 +1621,40 @@ private slots:
         QVERIFY2(failed.last().first().toString().startsWith("Couldn't create"), qPrintable(failed.last().first().toString()));
         QCOMPARE(opened.size(), 3);
         QVERIFY(!QFile::exists(opts.configPath));
+    }
+
+    // #311: Preferences covers the toast, so a failed save and a mistake made in the file
+    // while the app runs are also sent to it; a later save that works takes the former back.
+    void configProblemsAreReportedToPreferences() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        // Valid, but the writer leaves an inline table alone: saving under it fails.
+        QVERIFY(writeConfig(opts, "cache = { prepare_previews = false }\n"));
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QSignalSpy problems(&backend, &chitra::Backend::configProblem);
+
+        backend.setSetting("cache.limit_gb", 7);
+        QTRY_COMPARE(problems.count(), 1);
+        const QString saveError = QCoreApplication::translate(
+            "chitra::Backend", "Couldn't save the setting to config.toml. Diagnostics (D) has details.");
+        QCOMPARE(problems.last().first().toString(), saveError);
+        QCOMPARE(backend.errorMessage(), saveError);
+
+        QVERIFY(writeConfig(opts, "[cache]\nprepare_previews = false\n"));
+        backend.setSetting("cache.limit_gb", 8);
+        QTRY_COMPARE(problems.count(), 2);
+        QCOMPARE(problems.last().first().toString(), QString());
+
+        // Another save that works says nothing: it mustn't take back anything else.
+        backend.setSetting("cache.limit_gb", 9);
+        QTRY_VERIFY(chitra::config::readText(opts.configPath).contains("limit_gb = 9"));
+
+        QVERIFY(writeConfig(opts, "[cache]\nlimit_gb = \"lots\"\n"));
+        QTRY_COMPARE(problems.count(), 3);
+        QCOMPARE(problems.last().first().toString(),
+                 QCoreApplication::translate(
+                     "chitra::Backend", "Check config.toml: Chitra can't use all of it. Diagnostics (D) has details."));
     }
 
     // #279 review: a setting still waiting to be saved goes into the file the editor gets,

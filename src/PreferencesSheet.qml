@@ -220,13 +220,14 @@ Item {
             scrollPage(bottom - settingsScroll.height)
     }
 
-    // Why "Open config file" failed, until it is tried again or the sheet closes.
-    property string openError: ""
-    onVisibleChanged: if (!visible) openError = ""
+    // What went wrong with config.toml, shown in the footer until the sheet closes,
+    // "Open config file" is tried again, or a later save works.
+    property string problem: ""
+    onVisibleChanged: if (!visible) problem = ""
     Connections {
         target: root.backendRef
-        // One that comes back after the sheet closed belongs to no attempt shown any more.
-        function onConfigFileOpenFailed(message: string) { if (root.visible) root.openError = message }
+        // One that comes while the sheet is closed isn't kept for the next time it opens.
+        function onConfigProblem(message: string) { if (root.visible) root.problem = message }
     }
 
     function focusSections() {
@@ -764,8 +765,8 @@ Item {
 
             Hint {
                 objectName: "preferencesFooterNote"
-                text: root.openError !== "" ? root.openError : qsTr("Saved to config.toml as you change them.")
-                color: root.openError !== "" && root.themeObj ? (root.themeObj.colors.red || root.fg) : root.muted
+                text: root.problem !== "" ? root.problem : qsTr("Saved to config.toml as you change them.")
+                color: root.problem !== "" && root.themeObj ? (root.themeObj.colors.red || root.fg) : root.muted
             }
 
             // Creates the file with every setting commented out when there is none (Q34).
@@ -774,7 +775,7 @@ Item {
                 text: qsTr("Open config file")
                 Accessible.description: qsTr("Opens config.toml in your text editor")
                 onClicked: {
-                    root.openError = ""
+                    root.problem = ""
                     root.backendRef.openConfigFile()
                 }
             }
