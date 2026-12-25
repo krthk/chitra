@@ -6,9 +6,7 @@
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
-#include <utility>
 #include <fcntl.h>
-#include <poll.h>
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -18,6 +16,8 @@
 #include <chrono>
 #include <thread>
 
+#include "processfd.h"
+
 namespace chitra::syncserver {
 
 namespace {
@@ -25,30 +25,6 @@ namespace {
 constexpr int kAnswerMs = 5000;
 constexpr int kLockTries = 60, kLockTryMs = 50; // a server ends within 2.5 s of closing its socket
 constexpr int kStopMs = 10000; // it takes 2.5 s with a request to iCloud under way
-
-struct Fd {
-    int fd = -1;
-    Fd() = default;
-    explicit Fd(int f) : fd(f) {}
-    Fd(Fd &&other) noexcept : fd(std::exchange(other.fd, -1)) {}
-    Fd &operator=(Fd &&other) noexcept {
-        std::swap(fd, other.fd);
-        return *this;
-    }
-    ~Fd() {
-        if (fd >= 0)
-            ::close(fd);
-    }
-};
-
-bool ready(int fd, int timeoutMs) {
-    pollfd p{fd, POLLIN, 0};
-    int n;
-    do {
-        n = ::poll(&p, 1, timeoutMs);
-    } while (n < 0 && errno == EINTR);
-    return n > 0;
-}
 
 // Connected to the library's server, or -1. *process is a pidfd of it.
 Fd connectTo(const QString &dataDir, Fd *process) {

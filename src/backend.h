@@ -241,6 +241,9 @@ public:
         // Lets search.index = "auto" and "local" run it without being asked. Off for tests, unless
         // they are about that; the real app has it on.
         bool autoIndex = false;
+        // Called as this quits with photos left for the index: indexafterclose::start(). Empty: never,
+        // and none is looked for at the start (tests).
+        std::function<void()> startIndexAfterClose;
         QString powerSupplies = QStringLiteral("/sys/class/power_supply");
         qint64 indexDownloadsAgainMs = 3'600'000; // AutoIndex::Host::downloadsAgainMs
         // The desktop portal's bus name, asked to hold off idle during a slideshow and to

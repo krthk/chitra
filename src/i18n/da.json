@@ -450,7 +450,7 @@
   "%1 in %2": "%1 i %2",
   "Allow changes to iCloud": "Tillad ændringer i iCloud",
   "Keep working after closing": "Arbejd videre efter lukning",
-  "Finish a running sync and uploads after the window closes.": "Gør en igangværende synkronisering og uploads færdige, når vinduet er lukket.",
+  "Finish a running sync, uploads and getting search ready after the window closes.": "Gør en igangværende synkronisering, uploads og klargøring af søgningen færdige, når vinduet er lukket.",
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "Auto holder den på en tiendedel af disken, mindre når disken er næsten fuld.",
   "Cache limit": "Cachegrænse",
   "Photos kept here so they open fast. iCloud keeps every original.": "Fotos gemmes her, så de åbner hurtigt. iCloud beholder alle originaler.",

@@ -604,6 +604,6 @@ window; then no Chitra process is left. Nothing is resident and nothing periodic
 without the window, and nothing retries a sign-in there. What needs the user (signing in, a
 code, held deletions, an upload in its Undo window) waits for the app. On by default, with a setting to turn it
 off (`icloud.work_after_close`), and no desktop notification: `chitra status` shows it and
-`chitra stop` ends it. Getting search ready without the window is #641.
+`chitra stop` ends it. Getting search ready goes on in the same way (#641), on AC power only.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

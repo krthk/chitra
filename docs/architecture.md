@@ -789,6 +789,7 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 ├── settings.ini                # The app's own state: view, info drawer, sync pause, cache bookkeeping
 ├── backups/                    # Newest 3 pre-migration copies of catalog.db (F0.3)
 ├── index.db, index.lock        # The image index, if the user built one; safe to delete
+├── index-after-close.lock, .log  # The run that goes on without the window (#641): held while it runs; its last messages
 ├── models/                     # The model it was built with (755 MB); safe to delete
 └── icloud-session/             # 0700 permissions; pyicloud session & trust cookies
 
@@ -1128,6 +1129,23 @@ reached again, and once when the first thumbnail arrives on a computer without a
   fetched while the cache has 250 MB for large images that the user's don't use: a batch has to stay until it was read.
   Thumbnails are fetched as far as they don't take that room from the user's images; once they fill their own share
   (`cachelimit.h`), new ones only replace those of the oldest photos.
+- **After the window has closed (#641)** a process of its own goes on: `chitra index-after-close`, an internal command
+  (`src/indexafterclose.*`) that runs an `AutoIndex` with another host until that rests, and ends. `~Backend` starts it once the
+  app's own run is gone, when `leavesWork()` says that this run would go on now: not after Stop or a failure, on battery, during a
+  removal, or before the notice about the first download was shown. `allowed()` reads `icloud.work_after_close`, `search.index` and the pause from
+  disk at that moment, and again in the new process. What the app knows from its session the host has from elsewhere:
+  whether iCloud can be asked is the absence of `sign-in-needed` (and the first download that finds no session ends them all), and
+  the cache limit is measured once per step. `index/settled` in `settings.ini` is shared, so neither repeats what the other finished;
+  a step that starts removes it, as it may be interrupted.
+  - It holds a record lock (`fcntl`) on `index-after-close.lock` and writes there how far it is. The kernel names the holder (`F_GETLK`), so
+    `chitra stop` and a starting app send SIGTERM through a pidfd and wait on that until the process is gone, at most the 3 s
+    `IndexJob` gives its worker and what killing it takes. The app quits only when the new process holds the lock (it says so on a socket,
+    which takes about 0.1 s), so whoever comes next sees it.
+  - **The app takes over**: `AutoIndex` ends such a run on its own thread as it is made, and again before each look, then goes on
+    from what is done. The window doesn't wait for it, and there is no second run.
+    A removal of the library waits for the same (`whenAlone()`), and a migration ends the run first (`CatalogDb::open`).
+  - Nothing starts it but the app as it quits, and on battery or offline it ends instead of waiting. `CHITRA_POWER_SUPPLIES` names a stand-in for
+    `/sys/class/power_supply` in tests.
 - **Off** in tests (`Backend::Options::autoIndex`), with `CHITRA_OFFLINE=1`, in the bench and in the demo; the QA
   launchers set `CHITRA_SEARCH_INDEX=manual`.
 

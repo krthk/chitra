@@ -43,6 +43,7 @@
 #include "filepicker.h"
 #include "gridlayout.h"
 #include "idleinhibitor.h"
+#include "indexafterclose.h"
 #include "indexjob.h"
 #include "infopanel.h"
 #include "mapcontroller.h"
@@ -148,6 +149,11 @@ Backend::Options Backend::defaultOptions() {
         opts.autoStartICloud = false;
         opts.autoIndex = false;
     }
+    if (opts.autoIndex)
+        opts.startIndexAfterClose = [program = opts.program] { indexafterclose::start(program); };
+    // A stand-in, for tests with real processes.
+    if (const QString supplies = qEnvironmentVariable("CHITRA_POWER_SUPPLIES"); !supplies.isEmpty())
+        opts.powerSupplies = supplies;
     return opts;
 }
 
@@ -169,6 +175,12 @@ Backend::Backend(const Options &opts, FilePicker *filePicker, QObject *parent)
 Backend::~Backend() {
     QAccessible::removeActivationObserver(this);
     m_stopping.store(true);
+    // Asked while this still knows about iCloud, and started once nothing here is in its way.
+    // A run that is stopping was stopped by the user, or because the library goes.
+    const bool stopped = m_indexJob && m_indexJob->isStopping() && !m_autoIndex->isInterrupting();
+    const bool indexLeft = !stopped && m_opts.startIndexAfterClose && m_icloudSource && m_opts.autoIndex && !m_opts.demo
+        && m_config.value(QStringLiteral("icloud.work_after_close")).toBool()
+        && m_autoIndex->leavesWork(m_config.value(QStringLiteral("search.index")).toString());
     if (m_albumProposal) // none when the catalog couldn't be opened
         m_albumProposal->close(); // whoever waits for the user's answer gets one
     m_reloadCoalesceTimer.stop();
@@ -192,6 +204,8 @@ Backend::~Backend() {
     m_ioPool.waitForDone();
     m_viewportPool.waitForDone();
     m_settings.reset(); // saves what is still unsaved
+    if (indexLeft && indexafterclose::allowed(m_opts)) // read again: the last change may be the one that forbids it
+        m_opts.startIndexAfterClose();
 }
 
 void Backend::initialize(bool autoStartICloud) {
@@ -225,7 +239,8 @@ void Backend::initialize(bool autoStartICloud) {
         [this] { return m_authState != QLatin1String("clearing_library"); },
         [this] { // until the cache was measured, the least there can be
             return m_cacheLimit.limitBytes > 0 ? m_cacheLimit : cachelimit::least(m_cacheLimitFixedBytes);
-        }, m_opts.powerSupplies, m_opts.indexDownloadsAgainMs});
+        }, m_opts.powerSupplies, m_opts.indexDownloadsAgainMs,
+        m_opts.startIndexAfterClose ? [dir = m_opts.dataDir] { indexafterclose::stop(dir); } : std::function<void()>()});
     connect(m_autoIndex.get(), &AutoIndex::logged, this, &Backend::appendDebugLog);
     QQmlEngine::setObjectOwnership(m_autoIndex.get(), QQmlEngine::CppOwnership);
     // Open straight in the chosen view: set before the first catalog load, so there is no
@@ -2646,10 +2661,12 @@ void Backend::doubtIndex(const QString &problem) {
 
 void Backend::whenIndexStopped(std::function<void()> then) {
     m_autoIndex->cancel();
+    // Then the one without the window, should it not be gone yet. In ~Backend it is by the time that is null.
+    auto alone = [this, then = std::move(then)] { m_autoIndex ? m_autoIndex->whenAlone(then) : then(); };
     if (m_indexJob)
-        m_indexJob->stopThen(std::move(then));
+        m_indexJob->stopThen(std::move(alone));
     else
-        then();
+        alone();
 }
 
 bool Backend::isIndexRunning() const {

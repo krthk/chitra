@@ -68,10 +68,14 @@ AutoIndex::AutoIndex(Host host, QObject *parent) : QObject(parent), m_host(std::
     m_pool.setMaxThreadCount(1);
     m_pool.setExpiryTimeout(1000);
     m_pool.setThreadPriority(QThread::LowestPriority);
+    if (m_host.takeOver)
+        m_pool.start(m_host.takeOver); // whatever the setting is by now
 }
 
 AutoIndex::~AutoIndex() {
     m_pool.waitForDone();
+    if (const auto then = std::exchange(m_whenAlone, nullptr))
+        then();
 }
 
 bool AutoIndex::onBattery(const QString &powerSupplies) {
@@ -209,7 +213,8 @@ int AutoIndex::reach() const {
 }
 
 void AutoIndex::consider() {
-    if (m_mode == QLatin1String("manual") || m_state == QLatin1String("stopped") || m_state == QLatin1String("failed"))
+    if (m_mode == QLatin1String("manual") || m_state == QLatin1String("stopped") || m_state == QLatin1String("failed")
+        || m_whenAlone)
         return;
     if (m_busy) {
         m_again = true;
@@ -238,6 +243,42 @@ void AutoIndex::cancel() {
     m_localDone.clear();
     if (m_busy && !m_stepping)
         waitFor(QStringLiteral("checking"));
+}
+
+void AutoIndex::whenAlone(std::function<void()> then) {
+    if (!m_host.takeOver) {
+        then();
+        return;
+    }
+    m_whenAlone = std::move(then);
+    m_pool.start([this] {
+        m_host.takeOver();
+        QMetaObject::invokeMethod(this, [this] {
+            if (const auto then = std::exchange(m_whenAlone, nullptr))
+                then();
+        }, Qt::QueuedConnection);
+    });
+}
+
+QString AutoIndex::waitingFor(const Look &look, const QString &mode) {
+    if (!look.photos || mode == QLatin1String("manual") || (look.settled && look.waitingFor.isEmpty()))
+        return {};
+    // What was remembered comes after what is so now.
+    if (look.settled && mode == QLatin1String("local"))
+        return QStringLiteral("setting");
+    if (look.battery)
+        return QStringLiteral("battery");
+    return look.settled && look.waitingFor != QLatin1String("setting") ? look.waitingFor : QStringLiteral("app");
+}
+
+bool AutoIndex::leavesWork(const QString &mode) {
+    m_mode = mode; // also when this quits before it began
+    if (mode == QLatin1String("manual") || m_state == QLatin1String("stopped") || m_state == QLatin1String("failed") || !m_host.mayRun())
+        return false;
+    m_look = look(m_host.paths, m_host.powerSupplies);
+    // Never before the user was told what the first run downloads: the notice is the window's.
+    return m_look.photos && !m_look.battery && (m_introduced || m_look.introduced)
+        && !(m_look.settled && m_look.settledLevel >= reach());
 }
 
 void AutoIndex::resume() {
@@ -269,6 +310,8 @@ void AutoIndex::dismissIntroduction() {
 
 void AutoIndex::begin() {
     m_pool.start([this, generation = ++m_generation, paths = m_host.paths, supplies = m_host.powerSupplies] {
+        if (m_host.takeOver)
+            m_host.takeOver(); // one that was only starting before
         const Look seen = look(paths, supplies);
         QMetaObject::invokeMethod(this, [this, generation, seen] {
             if (m_busy && generation == m_generation)
@@ -380,12 +423,14 @@ void AutoIndex::step(const QString &kind, int fetch) {
         waitFor(QStringLiteral("checking"));
         return;
     }
-    if (!std::exchange(m_introduced, true)) {
-        m_introducing = true;
-        m_pool.start([path = settingsPath(m_host.paths.dataDir)] {
-            QSettings(path, QSettings::IniFormat).setValue(kIntroducedKey, true);
-        });
-    }
+    const bool introduce = !std::exchange(m_introduced, true);
+    m_introducing |= introduce;
+    m_pool.start([path = settingsPath(m_host.paths.dataDir), introduce] {
+        QSettings settings(path, QSettings::IniFormat);
+        if (introduce)
+            settings.setValue(kIntroducedKey, true);
+        settings.remove(kSettledKey); // it goes on after all, and may be interrupted
+    });
     setState(QStringLiteral("working"));
 }
 

@@ -1,5 +1,6 @@
 #include "catalogdb.h"
 
+#include "indexafterclose.h"
 #include "syncserver.h"
 
 #include <QDir>
@@ -214,7 +215,11 @@ bool CatalogDb::open(QString *errorOut) {
         m_migration = SchemaMigrations::migrate(
             m_db, m_dbPath, steps, SchemaMigrations::kMaxBackups, kBusyTimeoutMs, [this] {
                 // A chitra-sync that works on after an update, for an app closed before it, has the old schema.
-                return syncserver::stop(QFileInfo(m_dbPath).absolutePath(), /*insist=*/true) == syncserver::Stop::Failed
+                // The same of an index run (#641), which ends first: it has the server download.
+                const QString dataDir = QFileInfo(m_dbPath).absolutePath();
+                if (indexafterclose::stop(dataDir) == indexafterclose::Stop::Failed)
+                    return QStringLiteral("getting search ready is still at work from before the update; try again in a moment");
+                return syncserver::stop(dataDir, /*insist=*/true) == syncserver::Stop::Failed
                     ? QStringLiteral("chitra-sync is still at work from before the update; try again in a moment")
                     : QString();
             });

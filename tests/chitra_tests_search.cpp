@@ -2855,6 +2855,110 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("idle"), kWorkerMs);
     }
 
+    // #641: as the app quits with photos left, a run without the window is started, unless something forbids it.
+    void indexGoesOnAfterTheWindowOnlyWhenItMay_data() {
+        QTest::addColumn<QByteArray>("config");
+        QTest::addColumn<QString>("then");
+        QTest::addColumn<bool>("goesOn");
+        QTest::newRow("at work") << QByteArray() << "" << true;
+        QTest::newRow("quit before it began") << QByteArray() << "at once" << true;
+        QTest::newRow("nothing is left") << QByteArray() << "done" << false;
+        QTest::newRow("the setting") << QByteArray("[icloud]\nwork_after_close = false\n") << "" << false;
+        QTest::newRow("the setting, just now") << QByteArray() << "off" << false;
+        QTest::newRow("manual, just now") << QByteArray() << "manual" << false;
+        QTest::newRow("updates paused") << QByteArray() << "pause" << false;
+        QTest::newRow("stopped by the user") << QByteArray() << "stop" << false;
+        QTest::newRow("on battery") << QByteArray() << "unplug" << false;
+        QTest::newRow("the library is being removed") << QByteArray() << "remove" << false;
+        QTest::newRow("CHITRA_OFFLINE") << QByteArray() << "offline" << false;
+        QTest::newRow("the demo") << QByteArray() << "demo" << false;
+        QTest::newRow("the first run wasn't announced yet") << QByteArray() << "unannounced" << false;
+    }
+    void indexGoesOnAfterTheWindowOnlyWhenItMay() {
+        QFETCH(QByteArray, config);
+        QFETCH(QString, then);
+        QFETCH(bool, goesOn);
+        AutoIndexed lib;
+        QVERIFY(lib.init() && writeConfig(lib.opts, config));
+        int started = 0;
+        bool alone = false; // the app's own run has ended by then
+        lib.opts.startIndexAfterClose = [&] {
+            ++started;
+            alone = lib.worker->stopped() + (then == "at once") == 1;
+        };
+        if (then != "unannounced")
+            QSettings(QDir(lib.opts.dataDir).filePath("settings.ini"), QSettings::IniFormat).setValue("index/introduced", true);
+        lib.opts.autoIndex = then != "offline"; // as defaultOptions() has it
+        lib.opts.demo = then == "demo";
+        lib.worker->statuses({lib.status(0, 0, then == "done" ? 0 : 3)});
+        lib.worker->holdBuild(true);
+        lib.worker->hold(then == "unannounced"); // it is asked what there is to do
+        lib.start();
+        const bool runs = !QStringList{"at once", "done", "offline", "demo", "unannounced"}.contains(then);
+        if (then != "at once")
+            QTRY_COMPARE_WITH_TIMEOUT(lib.backend->authState(), QString("authenticated"), kWorkerMs);
+        if (runs)
+            QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 2, kWorkerMs);
+        else if (then == "unannounced" || then == "done")
+            QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 1, kWorkerMs);
+        if (then == "done")
+            QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        if (then == "off")
+            lib.backend->setSetting("icloud.work_after_close", false);
+        else if (then == "manual")
+            lib.backend->setSetting("search.index", "manual");
+        else if (then == "pause")
+            lib.backend->toggleSyncPaused();
+        else if (then == "stop")
+            lib.backend->autoIndex()->stop();
+        else if (then == "unplug")
+            QVERIFY(lib.plugIn(false));
+        else if (then == "remove")
+            lib.backend->signOut(true);
+        lib.backend.reset();
+        QCOMPARE(started, int(goesOn));
+        QCOMPARE(alone, goesOn);
+    }
+
+    // It rested because iCloud was offline, goes on and is interrupted: that reason isn't one any more.
+    void autoIndexForgetsWhyItRestedAsItGoesOn() {
+        AutoIndexed lib;
+        QVERIFY(lib.init(/*online=*/false));
+        const auto look = [&] { return chitra::AutoIndex::look({lib.opts.dataDir, lib.opts.cacheDir, false}, lib.opts.powerSupplies); };
+        lib.worker->status(lib.status(200, 0));
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.backend->autoIndex()->waitingFor(), QString("offline"), kWorkerMs);
+        lib.backend.reset();
+        QCOMPARE(chitra::AutoIndex::waitingFor(look(), "auto"), QString("offline"));
+        lib.opts.autoStartICloud = true;
+        lib.worker->holdBuild(true);
+        lib.start();
+        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().last().startsWith("index"), kWorkerMs);
+        lib.backend.reset();
+        QCOMPARE(chitra::AutoIndex::waitingFor(look(), "auto"), QString("app"));
+    }
+
+    // For `chitra status`: what is so now comes before what was remembered.
+    void indexSaysWhyItRestsWithoutTheApp() {
+        const auto why = [](bool settled, const char *remembered, bool battery, const char *mode) {
+            chitra::AutoIndex::Look look;
+            look.photos = true;
+            look.settled = settled;
+            look.waitingFor = remembered;
+            look.battery = battery;
+            return chitra::AutoIndex::waitingFor(look, mode);
+        };
+        QCOMPARE(why(true, "", true, "auto"), QString());
+        QCOMPARE(why(true, "offline", false, "manual"), QString());
+        QCOMPARE(why(true, "offline", false, "auto"), QString("offline"));
+        QCOMPARE(why(true, "offline", true, "auto"), QString("battery"));
+        QCOMPARE(why(true, "offline", false, "local"), QString("setting"));
+        QCOMPARE(why(true, "setting", false, "auto"), QString("app")); // changed since
+        QCOMPARE(why(false, "offline", false, "auto"), QString("app"));
+        QCOMPARE(why(false, "offline", true, "local"), QString("battery"));
+        QCOMPARE(chitra::AutoIndex::waitingFor({}, "auto"), QString());
+    }
+
     // Nothing waits, so iCloud has nothing to add: the worker isn't asked again once it is connected.
     void autoIndexAsksOnceWhenNothingWaits() {
         AutoIndexed lib;

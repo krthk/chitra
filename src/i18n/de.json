@@ -564,7 +564,7 @@
   "%1 in %2": "%1 in %2",
   "Allow changes to iCloud": "Änderungen in iCloud erlauben",
   "Keep working after closing": "Nach dem Schließen weiterarbeiten",
-  "Finish a running sync and uploads after the window closes.": "Eine laufende Synchronisierung und Uploads abschließen, nachdem das Fenster geschlossen wurde.",
+  "Finish a running sync, uploads and getting search ready after the window closes.": "Eine laufende Synchronisierung, Uploads und die Vorbereitung der Suche abschließen, nachdem das Fenster geschlossen wurde.",
   "Auto keeps it to a tenth of the disk, less when the disk is nearly full.": "Auto begrenzt auf ein Zehntel der Festplatte, weniger wenn sie fast voll ist.",
   "Cache limit": "Cache-Limit",
   "Photos kept here so they open fast. iCloud keeps every original.": "Fotos werden hier gespeichert, damit sie schnell öffnen. iCloud behält alle Originale.",

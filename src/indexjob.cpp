@@ -322,6 +322,9 @@ void IndexJob::show(const QJsonObject &event) {
         // Of the whole library: a run that goes on where another was stopped doesn't seem to start over.
         const qint64 before = m_looked.value(stage).toLongLong();
         const auto number = [&](const char *name) { return QLocale().toString(before + event.value(QLatin1String(name)).toInteger()); };
+        m_progress = {{QStringLiteral("phase"), stage},
+                      {QStringLiteral("done"), before + event.value(QStringLiteral("done")).toInteger()},
+                      {QStringLiteral("total"), before + event.value(QStringLiteral("total")).toInteger()}};
         const double rate = event.value(QStringLiteral("rate")).toDouble();
         setStatus(text.arg(number("done"), number("total")),
                   rate > 0 ? (event.value(QStringLiteral("total")).toDouble() - event.value(QStringLiteral("done")).toDouble()) / rate
@@ -350,6 +353,7 @@ void IndexJob::finished() {
     m_succeeded = ok;
     m_wasStopped = stopped; // also when it was done before it noticed
     m_statusText.clear();
+    m_progress = {};
     m_timeLeft.clear();
     emit statusChanged();
     emit runningChanged();
