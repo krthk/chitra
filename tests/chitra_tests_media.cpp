@@ -3205,6 +3205,8 @@ private slots:
             return out;
         };
         QCOMPARE(listed("Las Vegas", "city"), QStringList({"", "", ""}));
+        // Two cities in two states: neither may be taken for the other meanwhile.
+        QCOMPARE(listed("Kansas City", "city").size(), 2);
         QSignalSpy detailsReady(&map, &chitra::MapController::placeDetailsReady);
         map.preparePlaceSearch();
         QTRY_COMPARE(detailsReady.count(), 1);

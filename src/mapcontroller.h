@@ -199,8 +199,8 @@ public:
     // placeDetailsReady() when searchPlaces() has them. They are dropped by clear().
     Q_INVOKABLE void preparePlaceSearch();
     // Basemap::searchPlaces() with a "detail" that tells places of one name apart
-    // ("Nevada, United States"), empty until the outlines are loaded. A town that the map data
-    // has twice is listed once.
+    // ("Nevada, United States"), empty until the outlines are loaded. From then on, a town that
+    // the map data has twice is listed once.
     Q_INVOKABLE QVariantList searchPlaces(const QString &query) const;
     Q_INVOKABLE void jumpToPlace(double lat, double lon, double zoom);
 

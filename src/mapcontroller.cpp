@@ -1112,7 +1112,8 @@ QVariantList MapController::searchPlaces(const QString &query) const {
                 detail = stateName + QStringLiteral(", ") + detail;
         }
         if (city) {
-            const bool repeated = std::any_of(towns.cbegin(), towns.cend(), [&](const Town &town) {
+            // Not while the state is unknown: Kansas City is two cities, in two states.
+            const bool repeated = state >= 0 && std::any_of(towns.cbegin(), towns.cend(), [&](const Town &town) {
                 return town.state == state && town.name == name
                     && haversineKm(town.lat, town.lon, lat, lon) < kSameTownKm;
             });
