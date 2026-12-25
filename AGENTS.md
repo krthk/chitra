@@ -129,7 +129,7 @@ PR pass. Invariants:
 - **Nothing blocking on the GUI thread**: no file/network I/O, image decoding or
   SQLite writes. Use the bounded thread pools; debug builds run a GUI-thread watchdog.
 - **Network and auth live only in the sidecar.** The UI process never talks to Apple.
-- **No polling, zero idle CPU.** Sync starts on window focus, `R`, and explicit actions. A
+- **No polling, zero idle CPU.** Sync starts on window focus, `R`, explicit actions, and a command's read of an old catalog (Q60). A
   process may outlive the window only while it has work left, then it exits.
 - **Lazy-load optional subsystems** (video, map, future ML) via `Loader`/on first
   use: zero startup modules, zero RSS when unused. `bin/bench --startup-modules`

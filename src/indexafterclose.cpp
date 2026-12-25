@@ -21,6 +21,9 @@
 #include "cachepass.h"
 #include "indexjob.h"
 #include "processfd.h"
+#include "processlock.h"
+#include "singleinstance.h"
+#include "syncserver.h"
 #include "thumbnailcap.h"
 
 namespace chitra::indexafterclose {
@@ -36,19 +39,6 @@ QByteArray inData(const QString &dataDir, const char *name) {
 }
 
 QByteArray lockPath(const QString &dataDir) { return inData(dataDir, "index-after-close.lock"); }
-
-struct flock wholeFile() {
-    struct flock lock{};
-    lock.l_type = F_WRLCK;
-    lock.l_whence = SEEK_SET;
-    return lock;
-}
-
-// Who holds the lock; 0 for nobody.
-pid_t holder(int fd) {
-    struct flock lock = wholeFile();
-    return fd >= 0 && ::fcntl(fd, F_GETLK, &lock) == 0 && lock.l_type != F_UNLCK ? lock.l_pid : 0;
-}
 
 int g_stopPipe[2] = {-1, -1};
 
@@ -98,6 +88,19 @@ void start(const QStringList &program) {
     ready(here.fd, kStartMs); // or that it has ended
 }
 
+void startAfterSync(const Backend::Options &options) {
+    const std::optional<config::Values> config = allowed(options);
+    if (!config || !options.startIndexAfterClose)
+        return;
+    // The app looks for itself after a sync. Either may be missing: the session bus, or the app's connection.
+    if (SingleInstance::isRunning() || syncserver::report(options.dataDir).value_or(QJsonObject()).value(QStringLiteral("app")).toBool())
+        return;
+    const AutoIndex::Look look = AutoIndex::look({options.dataDir, options.cacheDir, false}, options.powerSupplies);
+    // Never before the user was told what the first run downloads: the notice is the window's.
+    if (look.photos && look.introduced && !look.battery && !(look.settled && look.waitingFor.isEmpty()))
+        options.startIndexAfterClose();
+}
+
 int run() {
     QCoreApplication *const app = QCoreApplication::instance(); // qApp says it is a QGuiApplication
     const Backend::Options options = Backend::defaultOptions();
@@ -109,8 +112,7 @@ int run() {
     std::signal(SIGINT, askedToStop);
     // Held until this process ends. Not opened again here: closing that would give the lock up.
     const int lock = ::open(lockPath(options.dataDir).constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    struct flock whole = wholeFile();
-    if (lock < 0 || ::fcntl(lock, F_SETLK, &whole) != 0 || ::ftruncate(lock, 0) != 0)
+    if (!takeLock(lock) || ::ftruncate(lock, 0) != 0)
         return 0;
     // Of this run only: a few lines.
     if (const Fd log(::open(inData(options.dataDir, "index-after-close.log").constData(),
@@ -174,7 +176,7 @@ int run() {
 
 std::optional<QJsonObject> report(const QString &dataDir) {
     const Fd file(::open(lockPath(dataDir).constData(), O_RDWR | O_CLOEXEC));
-    if (holder(file.fd) == 0)
+    if (lockHolder(file.fd) == 0)
         return std::nullopt;
     QByteArray line(kReportBytes, '\0');
     line.truncate(std::max<ssize_t>(0, ::pread(file.fd, line.data(), size_t(line.size()), 0)));
@@ -183,11 +185,11 @@ std::optional<QJsonObject> report(const QString &dataDir) {
 
 Stop stop(const QString &dataDir) {
     const Fd file(::open(lockPath(dataDir).constData(), O_RDWR | O_CLOEXEC));
-    const pid_t pid = holder(file.fd);
+    const pid_t pid = lockHolder(file.fd);
     if (pid == 0)
         return Stop::NotRunning;
     const Fd process(int(::syscall(SYS_pidfd_open, pid, 0)));
-    if (holder(file.fd) != pid)
+    if (lockHolder(file.fd) != pid)
         return Stop::Stopped; // just now; the id may be another's
     if (process.fd < 0)
         return Stop::Failed;

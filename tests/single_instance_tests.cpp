@@ -195,6 +195,9 @@ class SingleInstanceTests : public QObject {
             return false;
         chitra::CatalogDb db(m_dataHome.filePath("chitra/catalog.db"));
         if (!db.open() || sqlite3_exec(db.handle(), "DELETE FROM cache_entries WHERE cache_key != 'icloud|a/b+c=%|d';"
+                                                      // The last sync was just now, so that no command starts one of its own.
+                                                      "INSERT OR REPLACE INTO sync_zones (source_id, zone_name, last_sync_epoch_ms) "
+                                                      "VALUES ('icloud', 'LastSync', unixepoch() * 1000);"
                                                       "DELETE FROM pending_deletions; DELETE FROM upload_queue; UPDATE assets SET is_hidden = 0, is_deleted = 0;",
                                          nullptr, nullptr, nullptr))
             return false;
@@ -410,7 +413,10 @@ class SingleInstanceTests : public QObject {
                 a.width = a.height = 400;
                 assets.push_back(a);
             }
-            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}) || !fixtures::seedAssets(db, "icloud", assets))
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}) || !fixtures::seedAssets(db, "icloud", assets)
+                // So no command starts one.
+                || sqlite3_exec(db.handle(), "INSERT INTO sync_zones (source_id, zone_name, last_sync_epoch_ms) "
+                                             "VALUES ('icloud', 'LastSync', unixepoch() * 1000)", nullptr, nullptr, nullptr) != SQLITE_OK)
                 return false;
             for (const chitra::LightAsset &a : std::as_const(assets)) {
                 const QString rel = "thumb/" + a.assetId;
@@ -441,6 +447,7 @@ private slots:
         if (!qEnvironmentVariableIsSet("CHITRA_TEST_PRIVATE_BUS"))
             QSKIP("not on a private session bus (run it with ctest)");
         QVERIFY(m_dataHome.isValid());
+        qputenv("CHITRA_OFFLINE", "1"); // as bin/test does: else a command here may start the real chitra-sync
         qunsetenv("CHITRA_MCP_MAX_READ_MB"); // whoever runs the suite may have one: servers here don't
         // Children inherit this: all of them name the same catalog, apart from any real one.
         qputenv("XDG_DATA_HOME", m_dataHome.path().toUtf8());
@@ -792,7 +799,9 @@ private slots:
                                {"name", "20260710-000000_huge.MOV"}, {"url", "https://links.example/huge"},
                                {"expires", "2026-12-23T21:43:00Z"}};
         QJsonObject result = get({"huge"});
-        QCOMPARE(result.value("structuredContent").toObject(),
+        QJsonObject answer = result.value("structuredContent").toObject();
+        QCOMPARE(answer.take("catalog").toObject().value("sync").toString(), "current");
+        QCOMPARE(answer,
                  (QJsonObject{{"files", QJsonArray()}, {"missing", QJsonArray()}, {"not_found", QJsonArray()},
                               {"too_large", QJsonArray{huge}}}));
         QCOMPARE(result.value("content").toArray().size(), 1); // no resource_link

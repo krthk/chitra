@@ -724,6 +724,15 @@ def live_photos(catalog: Path) -> list[Photo]:
         raise IndexFailure("catalog_unavailable", f"Can't read {catalog}: {error}") from error
 
 
+def newest_photo(catalog: Path) -> int:
+    """The highest rowid of a photo. One that a sync adds gets a higher one, and keeps it."""
+    try:
+        with closing(sqlite3.connect(f"{catalog.resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as db:
+            return db.execute("SELECT COALESCE(MAX(rowid), 0) FROM assets WHERE source_id = ?", (SOURCE,)).fetchone()[0]
+    except sqlite3.Error as error:
+        raise IndexFailure("catalog_unavailable", f"Can't read {catalog}: {error}") from error
+
+
 def some(*paths: str | None) -> tuple[str, ...]:
     return tuple(dict.fromkeys(filter(None, paths)))
 
@@ -978,6 +987,7 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
     with take_lock(args.data_dir), closing(index.open_for_build()) as db:
         # Before anything that can fail or take long: hidden and deleted photos leave the index, and
         # so do the text and faces of edited ones.
+        newest = newest_photo(args.data_dir / "catalog.db")  # first: one that comes now counts as newer
         photos = live_photos(args.data_dir / "catalog.db")
         known = embedded_rows(db)
         texts, seen = ocr_rows(db), face_rows(db)
@@ -994,6 +1004,9 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
             db.executemany("DELETE FROM ocr WHERE id = ?", forget)
             db.executemany("DELETE FROM faces WHERE photo = ?", forget_faces)
             db.executemany("DELETE FROM face_photos WHERE id = ?", forget_faces)
+            # So that a search knows how many it lacks without counting: these, and those above newest.
+            db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [
+                ("newest", str(newest)), ("lacking", str(sum(not embedded(known.get(p.id), p) for p in photos)))])
 
         # With --photo the model isn't downloaded, and photos that aren't indexed yet wait for a build of all.
         may_embed = not args.photo or model.downloaded(models)
@@ -1068,6 +1081,8 @@ def embed_photos(db: sqlite3.Connection, model, models: Path, new: list[tuple[Ph
                 # Skipped because of what the preview showed: choose_for_text decides again, by the new vector.
                 db.executemany("DELETE FROM ocr WHERE source_id = ? AND asset_id = ? AND state = 'skipped'",
                                [photo.id for (kind, photo, *_), _ in readable if kind == "sharpened"])
+                db.execute("UPDATE meta SET value = value - ? WHERE key = 'lacking'",
+                           (sum(kind == "indexed" for (kind, *_), _ in readable),))
             for (kind, *_), _ in readable:
                 counts[kind] += 1
             counts["failed"] += len(items) - len(readable)

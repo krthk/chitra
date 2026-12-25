@@ -145,6 +145,7 @@ class IndexTest(WorkerTest):
         self.library.cache_image("ck-2", "thumb", b"0 0 1 0")
         self.assertEqual(self.status()["pending"], 1)
         self.assertEqual(self.build()["indexed"], 1)
+        self.assertEqual(self.index_sql("SELECT value FROM meta WHERE key = 'lacking'"), [("0",)])
         self.assertEqual(self.looks_like("edited"), vector("0 0 1 0"))
 
     def index_sql(self, statement: str, *values) -> list[tuple]:
@@ -357,6 +358,7 @@ class IndexTest(WorkerTest):
                     self.assertEqual(json.loads(run.stdout.splitlines()[-1])["error"]["code"], "cancelled")
                 self.assertEqual(len(self.library.indexed()), 2 * kept)
                 self.assertEqual(self.status()["pending"], 8 - 2 * kept)
+                self.assertEqual(self.index_sql("SELECT value FROM meta WHERE key = 'lacking'"), [(str(8 - 2 * kept),)])  # what a search says
         self.assertEqual(self.build()["indexed"], 2)
         self.assertEqual(self.library.indexed(), {f"p{i}" for i in range(8)})
 

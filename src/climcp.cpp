@@ -37,6 +37,7 @@
 #include "catalogquery.h"
 #include "clicatalog.h"
 #include "clifetch.h"
+#include "clisync.h"
 #include "descriptionhelper.h"
 #include "dragout.h"
 
@@ -201,6 +202,9 @@ constexpr Param kProposeAlbum[] = {
     {"timeout", Type::Integer, "How many seconds to wait for the outcome. Default 240.", nullptr, 1, 3600,
      false, false, "240"},
 };
+constexpr Param kSync[] = {
+    {"timeout", Type::Integer, "How many seconds to wait for the end. Default 240.", nullptr, 1, 3600, false, false, "240"},
+};
 constexpr Param kShow[] = {{"id", Type::String, "Id from search.", nullptr, 0, 0, true, true}};
 
 // Every digit that was given: rounded, 1.999999 would read "2 MiB", more than is sent.
@@ -315,6 +319,7 @@ QJsonObject getFiles(const QJsonObject &arguments) {
     if (!catalog.open(&error))
         return toolError(error);
 
+    const QJsonObject fresh = freshness(paths, catalog);
     const bool small = *tier == chitra::CacheTier::Thumb || *tier == chitra::CacheTier::Preview;
     const bool original = *tier == chitra::CacheTier::Original;
     QJsonArray files, missing, tooLarge, notFound, blocks;
@@ -444,7 +449,8 @@ QJsonObject getFiles(const QJsonObject &arguments) {
     const QJsonObject data{{QStringLiteral("files"), files},
                            {QStringLiteral("missing"), missing},
                            {QStringLiteral("too_large"), tooLarge},
-                           {QStringLiteral("not_found"), notFound}};
+                           {QStringLiteral("not_found"), notFound},
+                           {QStringLiteral("catalog"), fresh}};
     QJsonArray content{textContent(QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact)))};
     for (const QJsonValue &block : std::as_const(blocks))
         content.append(block);
@@ -513,6 +519,16 @@ const Tool kTools[] = {
      "not downloaded to this computer first. The result lists "
      "\"files\", \"missing\" (with the reason), \"too_large\" and \"not_found\".",
      kGet, {}, /*libraryData=*/true, /*json=*/false, /*readOnly=*/true, /*destructive=*/false, getFiles},
+    {"sync",
+     "Sync with iCloud",
+     "Read what is new in iCloud and wait until the library here is up to date: before a question about photos of the "
+     "last hours or days, when \"catalog\" in an answer says \"synced_at\" is too long ago. The other tools start such "
+     "a sync by themselves but don't wait for it. \"outcome\" is synced, recent (there was one in the last 5 minutes: "
+     "nothing to do), running (the time ran out; it goes on) or why there was none: paused (by the user, in Chitra), "
+     "sign_in (tell them to open Chitra and sign in), offline, removing, or failed. New photos are then found by "
+     "date, place and album; by what they show, their text and people only after they have been looked at for search, "
+     "which goes on by itself later.",
+     kSync, {}, /*libraryData=*/false},
     {"export",
      "Export photo files",
      "Copy photo files into a folder on this computer, where you (the agent) and anything "
@@ -598,8 +614,9 @@ QJsonObject toolList(bool readOnly) {
                          {QStringLiteral("destructiveHint"), tool.destructive},
                          // Those that act outside the catalog: get and export can make the app
                          // download from iCloud, show starts the app, which syncs, and
-                         // propose_album can end in an album in iCloud.
-                         {QStringLiteral("openWorldHint"), !tool.readOnly || tool.run != nullptr}}},
+                         // propose_album can end in an album in iCloud. The others start a sync at most.
+                         {QStringLiteral("openWorldHint"), !tool.readOnly || tool.run != nullptr
+                                                               || QLatin1String(tool.name) == QLatin1String("sync")}}},
         });
     }
     return {{QStringLiteral("tools"), list}};
@@ -822,7 +839,12 @@ private:
                              {QStringLiteral("version"), chitra::buildVersion()}}},
                 {QStringLiteral("instructions"),
                  QStringLiteral("The user's iCloud Photos library as cached on this computer. Hidden and "
-                                "deleted photos are never returned.")
+                                "deleted photos are never returned. \"catalog\" in an answer says how current it is: when "
+                                "the library last synced with iCloud (\"synced_at\", UTC), and \"sync\": current, "
+                                "started or running (this answer is from before it; ask again soon, or call sync), "
+                                "or why there is none: paused, sign_in, offline, removing, failed. "
+                                "\"not_indexed\" is how many photos a search by description, text or person "
+                                "can't find yet.")
                      + QLatin1String(m_readOnly ? " This server is read-only: it has no tools to export photos to a "
                                                   "folder, show one in Chitra or propose an album." : "")},
             });

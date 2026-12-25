@@ -143,6 +143,8 @@ class Server:
                                          make_way=bool(msg.get("make_way")))
         elif cmd == "cancel_fetches":
             self.downloads.cancel_fetches(tier=tier, asset_ids=ids, client=client)
+        elif cmd == "sync_start" and client is not None:  # nothing to sync with
+            self.hub.send({"event": "sync_ended", "id": msg["id"], "ok": False, "reason": "recent"}, (client,))
         elif cmd == "asset_link":
             asked = {"asset_id": msg["asset_id"], "request_id": msg["request_id"]}
             self.links.append((client, asked))

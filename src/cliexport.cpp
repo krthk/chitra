@@ -27,6 +27,7 @@
 #include "backend.h"
 #include "catalogquery.h"
 #include "clifetch.h"
+#include "clisync.h"
 #include "dragout.h"
 #include "singleinstance.h"
 
@@ -377,6 +378,7 @@ int runExport(const QStringList &args) {
             QDir().rmdir(path);
     });
 
+    const QJsonObject fresh = freshness(paths, catalog);
     Exporter exporter(dir, parser.isSet(QStringLiteral("force")));
     QJsonArray notFound;
     Fetcher fetcher(paths);
@@ -388,7 +390,8 @@ int runExport(const QStringList &args) {
         const QJsonObject result{{QStringLiteral("to"), dir.path()},
                                  {QStringLiteral("exported"), exporter.exported},
                                  {QStringLiteral("missing"), exporter.missing},
-                                 {QStringLiteral("not_found"), notFound}};
+                                 {QStringLiteral("not_found"), notFound},
+                                 {QStringLiteral("catalog"), fresh}};
         out(QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact)));
     } else {
         for (const QJsonValue &value : std::as_const(exporter.exported)) {
@@ -404,6 +407,7 @@ int runExport(const QStringList &args) {
         }
         for (const QJsonValue &id : std::as_const(notFound))
             note(QStringLiteral("no photo with id %1").arg(id.toString()));
+        noteAge(fresh);
     }
     return exporter.missing.isEmpty() && notFound.isEmpty() ? 0 : 3;
 }

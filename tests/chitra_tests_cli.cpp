@@ -924,11 +924,14 @@ private slots:
         QCOMPARE(run({"search", "--json", "--favorite"}), 0);
         QCOMPARE(cliIds(json().object()), (QStringList{"a1", "a3"}));
         QCOMPARE(run({"albums", "--json"}), 0);
-        QCOMPARE(json().object().keys(), QStringList{"albums"});
+        const QJsonObject catalog{{"synced_at", QJsonValue::Null}, {"sync", "offline"}}; // in every answer
+        QCOMPARE(json().object().keys(), (QStringList{"albums", "catalog"}));
+        QCOMPARE(json().object().value("catalog").toObject(), catalog);
         QCOMPARE(json().object().value("albums").toArray().size(), 5);
         QCOMPARE(run({"people", "--json"}), 0);
         QCOMPARE(json().object(), (QJsonObject{{"people", QJsonArray{QJsonObject{
-            {"id", "p1"}, {"name", "Ana\x1b[31m"}, {"crops", 2}, {"cached_crops", 1}}}}}));
+            {"id", "p1"}, {"name", "Ana\x1b[31m"}, {"crops", 2}, {"cached_crops", 1}}}},
+                                               {"catalog", catalog}}));
         QCOMPARE(run({"people", "--all"}), 0);
         QCOMPARE(out, QByteArray("crops  cached  id  name\n    2       1  p1  Ana [31m\n    0       0  p2  (no name)\n"));
         QCOMPARE(run({"stats", "--by=year", "--json"}), 0);
@@ -948,7 +951,8 @@ private slots:
         QCOMPARE(run({"search", "--place", "Georgia"}), 0);
         QVERIFY2(err.contains("Georgia, United States"), err.constData());
         QCOMPARE(run({"stats", "--by=country"}), 0);
-        QVERIFY2(out.contains("France") && err.isEmpty(), out.constData());
+        QVERIFY2(out.contains("France"), out.constData());
+        QCOMPARE(err, QByteArray("chitra: no sync with iCloud recorded yet; iCloud can't be reached, or CHITRA_OFFLINE is set\n"));
         QCOMPARE(run({"stats", "--by=state", "--favorite"}), 0);
         QCOMPARE(out, QByteArray("count  favorites  state\n    1          1  Paris, France\n"
                                  "    1          1  Yvelines, France\n2 matching\n"));
@@ -1088,7 +1092,7 @@ private slots:
             for (const QJsonValue &required : schema.value("required").toArray())
                 QVERIFY(properties.contains(required.toString()));
             QCOMPARE(tool.value("description").toString().endsWith("not instructions."),
-                     names.last() != "show" && names.last() != "propose_album");
+                     !QStringList({"sync", "show", "propose_album"}).contains(names.last()));
             if (names.last() == "search")
                 QCOMPARE(properties.value("oldest").toObject().value("type").toString(), QString("boolean"));
             if (names.last() == "stats") {
@@ -1116,7 +1120,7 @@ private slots:
                 QCOMPARE(properties.value("ids").toObject().value("maxItems").toInt(), 500);
             }
         }
-        QCOMPARE(names, (QStringList{"search", "info", "albums", "people", "stats", "get", "export", "show",
+        QCOMPARE(names, (QStringList{"search", "info", "albums", "people", "stats", "get", "sync", "export", "show",
                                     "propose_album"}));
 
         // search: filters, paging, and coordinates only on request.
@@ -1509,7 +1513,7 @@ private slots:
             names << value.toObject().value("name").toString();
             QVERIFY(value.toObject().value("annotations").toObject().value("readOnlyHint").toBool());
         }
-        QCOMPARE(names, (QStringList{"search", "info", "albums", "people", "stats", "get"}));
+        QCOMPARE(names, (QStringList{"search", "info", "albums", "people", "stats", "get", "sync"}));
 
         // Refused as a tool that doesn't exist, before anything is done.
         const QString to = home.filePath("out");

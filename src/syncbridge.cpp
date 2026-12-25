@@ -202,6 +202,10 @@ void ICloudSource::cancelVideoStream() {
         sendCommand(QStringLiteral("close_video"));
 }
 
+void ICloudSource::requestSync(int unlessWithinSec) {
+    sendCommand(QStringLiteral("sync_start"), {{QStringLiteral("unless_within"), unlessWithinSec}});
+}
+
 int ICloudSource::requestLink(const QString &assetId) {
     if (!m_assetLinks || !isRunning())
         return 0;
@@ -570,6 +574,11 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         // Paused, the sidecar opens the libraries after signing in by itself.
         if (m_authState == QLatin1String("authenticated") && !m_syncPaused)
             refresh();
+        return;
+    }
+
+    if (event == QLatin1String("sync_ended")) {
+        emit syncEnded(obj);
         return;
     }
 

@@ -21,7 +21,7 @@ from chitra_sync.server import LOOKUP_BATCH_ASSETS
 LOOKUPS = 120 // LOOKUP_BATCH_ASSETS + 1  # to go through the fake library's photos once
 
 
-class AfterCloseTests(SharedServerCase):
+class WorkCase(SharedServerCase):
     def setUp(self) -> None:
         super().setUp()
         self.hold_sync, self.hold_upload = self.root / "hold_sync", self.root / "hold_upload"
@@ -68,6 +68,8 @@ class AfterCloseTests(SharedServerCase):
     def count(self) -> int:
         return self.rows("SELECT COUNT(*) FROM assets WHERE is_deleted = 0 AND asset_id LIKE 'alice%'")[0][0]
 
+
+class AfterCloseTests(WorkCase):
     # --- Going on ----------------------------------------------------------------------------
 
     def test_a_sync_finishes_and_the_server_is_gone(self) -> None:

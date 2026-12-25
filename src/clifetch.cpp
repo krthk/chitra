@@ -35,8 +35,9 @@ constexpr QLatin1String kNotLockable("library_not_lockable");
 
 constexpr QLatin1String kOpenChitra("open Chitra on the computer that has this library");
 
-// Only the user can do something about most of these, in the app.
-QString whyNot(const QString &authState) {
+} // namespace
+
+QString whyNoSession(const QString &authState) {
     if (authState == QLatin1String("needs_login"))
         return QStringLiteral("not signed in to iCloud: %1 and sign in").arg(kOpenChitra);
     if (authState == QLatin1String("session_expired"))
@@ -57,8 +58,6 @@ QString whyNot(const QString &authState) {
         return QStringLiteral("iCloud could not be reached, or chitra-sync stopped");
     return QStringLiteral("iCloud can't be used now (%1): %2").arg(authState, kOpenChitra);
 }
-
-} // namespace
 
 Fetcher::Fetcher(const chitra::Backend::Options &paths, bool makeWay) : m_paths(paths), m_makeWay(makeWay) {
     // As the app does it: soon after a download, not for every one.
@@ -154,7 +153,7 @@ void Fetcher::authChanged(const QString &state) {
         return;
     if (state != QLatin1String("authenticated")) {
         m_notShareable = state == kNotLockable;
-        fail(whyNot(state));
+        fail(whyNoSession(state));
     } else if (m_state == State::Resuming) {
         m_state = State::Ready;
         sendWaiting();

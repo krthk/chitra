@@ -23,6 +23,10 @@ class ICloudSource;
 
 namespace cli {
 
+// Why the session is no use in this state (ICloudSource::authState()). Only the user can do something
+// about most of them, in the app.
+QString whyNoSession(const QString &authState);
+
 // Make one per request. Nothing starts before the first download or link, and what was started
 // is gone when this is.
 //

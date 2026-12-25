@@ -319,6 +319,12 @@ bool IndexReader::hasMeta(const char *key, bool *has) {
     return row.failed() ? failRead() : true;
 }
 
+std::optional<IndexReader::Lacking> IndexReader::lacking() {
+    Statement row(m_db, "SELECT CAST(l.value AS INTEGER), CAST(n.value AS INTEGER) FROM meta l, meta n "
+                        "WHERE l.key = 'lacking' AND n.key = 'newest'");
+    return row.next() ? std::optional(Lacking{row.integer(0), row.integer(1)}) : std::nullopt;
+}
+
 QByteArray IndexReader::cropVersion(const QString &cacheDir, const QString &crop) {
     struct stat info;
     if (::stat(QFile::encodeName(CacheManager::faceCropPath(cacheDir, crop)).constData(), &info) != 0)

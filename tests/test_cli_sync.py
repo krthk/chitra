@@ -1,0 +1,290 @@
+"""`chitra sync` and the sync that a read starts (#621): the real binary, `chitra-sync` and its server, with the fake
+iCloud of sync/tests/fake_icloud. How long ago the last sync was is written into the catalog, never waited for."""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+
+SYNC_TESTS = Path(__file__).resolve().parent.parent / "sync/tests"
+sys.path.insert(0, str(SYNC_TESTS))
+
+from index_worker import Library  # noqa: E402
+from test_after_close import WorkCase  # noqa: E402
+from test_shared_server import GUARD_SEC, Client  # noqa: E402
+
+from chitra_sync.db import LAST_SYNC_KEY  # noqa: E402
+
+BINARY = os.environ.get("CHITRA_BINARY", "")
+OLD, RECENT = 3600, 60  # on either side of the 5 minutes
+
+
+@unittest.skipUnless(BINARY, "set CHITRA_BINARY to the built chitra")
+class CliSyncTests(WorkCase):
+    def setUp(self) -> None:
+        super().setUp()
+        # Where the commands look for them.
+        self.data, self.cache = self.root / "share/chitra", self.root / "xdg-cache/chitra"
+        self.data.parent.mkdir()
+        self.db.parent.rename(self.data)
+        self.sessions = self.sessions.rename(self.data / "icloud-session")
+        self.cache.mkdir(parents=True)
+        self.db = self.data / "catalog.db"
+        sidecar = self.root / "chitra-sync"
+        sidecar.write_text(f'#!/bin/sh\nexec "{sys.executable}" -m chitra_sync.cli "$@"\n')
+        sidecar.chmod(0o755)
+        (self.root / "no-battery").mkdir()
+        self.env |= {"XDG_DATA_HOME": str(self.data.parent), "XDG_CACHE_HOME": str(self.cache.parent),
+                     "XDG_CONFIG_HOME": str(self.root / "config"), "CHITRA_SYNC_BIN": str(sidecar),
+                     "CHITRA_POWER_SUPPLIES": str(self.root / "no-battery"),
+                     "CHITRA_INDEX_WORKER": f'"{sys.executable}" "{Path(__file__).with_name("index_worker.py")}"',
+                     "CHITRA_INDEX_MODEL": "fake 1 4", "CHITRA_INDEX_FACE_MODEL": "fake-faces 4 0.9"}
+        for name in ("CHITRA_OFFLINE", "CHITRA_BENCH", "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
+            self.env.pop(name, None)
+        self.env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent"
+        self.synced(ago=OLD)
+
+    def app(self, **kwargs) -> Client:
+        return super().app(cache=self.cache, **kwargs)
+
+    def stop_everything(self) -> None:
+        self.hold_sync.unlink(missing_ok=True)
+        super().stop_everything()
+        self.helper_ends()
+
+    def synced(self, *, ago: float) -> None:
+        self.change("UPDATE sync_zones SET last_sync_epoch_ms = ? WHERE zone_name = ?",
+                    int((time.time() - ago) * 1000), LAST_SYNC_KEY)
+
+    def run_cli(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run([BINARY, *args], env=self.env | env, capture_output=True, text=True, timeout=GUARD_SEC)
+
+    def read(self, *args: str, **env: str) -> dict:
+        """What a command answers, as JSON."""
+        run = self.run_cli(*(args or ("search", "--from", "2000-01-01")), "--json", **env)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
+
+    def ids(self) -> set[str]:
+        return {asset["id"] for asset in self.read("search", "--limit", "500")["assets"]}
+
+    @property
+    def lock(self) -> Path:
+        return self.data / "command-sync.lock"
+
+    def helper_ends(self) -> None:
+        """Wait until no `chitra sync` holds its lock."""
+        if self.lock.exists():
+            with self.lock.open("r+") as lock:
+                fcntl.lockf(lock, fcntl.LOCK_EX)
+
+    def all_end(self) -> None:
+        self.helper_ends()
+        for server in self.servers():
+            self.assert_gone(server)
+
+    def forget_last_attempt(self) -> None:
+        os.utime(self.lock, (time.time() - OLD,) * 2)
+
+    def one_sync(self) -> None:
+        """Wait for the only sync there was, and for all it started to be gone."""
+        self.wait_journal("sync", "incremental")
+        self.all_end()
+        self.assertEqual(self.journal("sync"), ["incremental"])
+
+    # --- A read ------------------------------------------------------------------------------
+
+    def test_a_read_of_an_old_catalog_starts_one_sync_and_does_not_wait(self) -> None:
+        self.hold_sync.write_text("changes")
+        first = self.read()
+        self.assertEqual((first["total"], first["catalog"]["sync"]), (120, "started"))
+        self.wait_until(lambda: self.journal("request"), "the sync's request")
+        for command in (("search",), ("albums",), ("people",), ("stats", "--by", "kind"), ("info", self.a)):
+            self.assertEqual(self.read(*command)["catalog"], {**first["catalog"], "sync": "running"}, command)
+        self.hold_sync.unlink()
+        self.one_sync()
+        after = self.read()
+        self.assertEqual((after["total"], after["catalog"]["sync"]), (123, "current"))
+        self.assertGreater(after["catalog"]["synced_at"], first["catalog"]["synced_at"])
+        self.assertEqual(self.journal("sync"), ["incremental"])
+
+    def test_reads_at_the_same_time_make_one_sync(self) -> None:
+        self.hold_sync.write_text("changes")
+        runs = [subprocess.Popen([BINARY, "albums", "--json"], env=self.env, stdout=subprocess.PIPE) for _ in range(4)]
+        for run in runs:
+            self.assertIn(json.loads(run.communicate(timeout=GUARD_SEC)[0])["catalog"]["sync"], ("started", "running"))
+        self.wait_until(lambda: self.journal("request"), "the sync's request")
+        self.hold_sync.unlink()
+        self.one_sync()
+
+    def test_a_read_within_the_interval_starts_none(self) -> None:
+        self.synced(ago=RECENT)
+        self.assertEqual(self.read()["catalog"]["sync"], "current")
+        self.assertFalse(self.lock.exists())
+        self.assertEqual(self.run_cli("albums").stderr, "")
+
+    def test_an_mcp_tool_answers_with_it_too(self) -> None:
+        self.synced(ago=RECENT)
+        calls = [("initialize", {"protocolVersion": "2025-11-25"}),
+                 ("tools/call", {"name": "albums", "arguments": {}}),
+                 ("tools/call", {"name": "get", "arguments": {"ids": ["none"], "size": "thumb"}}),
+                 ("tools/call", {"name": "sync", "arguments": {}})]
+        lines = [json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params})
+                 for n, (method, params) in enumerate(calls)]
+        run = subprocess.run([BINARY, "mcp", "--read-only"], env=self.env, input="\n".join(lines) + "\n",
+                             capture_output=True, text=True, timeout=GUARD_SEC)
+        _, albums, got, synced = [json.loads(line)["result"] for line in run.stdout.splitlines()]
+        for answer in (albums, got):
+            self.assertEqual(answer["structuredContent"]["catalog"]["sync"], "current")
+        self.assertEqual(synced["structuredContent"]["outcome"], "recent")
+        self.assertEqual(self.journal("sync"), [])
+
+    # --- `chitra sync` -------------------------------------------------------------------------
+
+    def test_sync_waits_and_the_next_read_finds_the_new_photos(self) -> None:
+        before = self.ids_without_a_sync()
+        result = self.read("sync")
+        self.assertEqual((result["outcome"], result["changed"], result["deleted"]), ("synced", 3, 0))
+        self.assertEqual(self.read()["catalog"], {"synced_at": result["synced_at"], "sync": "current"})
+        new = self.ids() - before
+        self.assertEqual(len(new), 3)
+        self.assertEqual(self.read("info", *new)["catalog"]["sync"], "current")
+        self.assertEqual(self.read("sync")["outcome"], "recent")
+        self.assertEqual(self.journal("sync"), ["incremental"])
+
+    def ids_without_a_sync(self) -> set[str]:
+        self.synced(ago=RECENT)
+        ids = self.ids()
+        self.synced(ago=OLD)
+        return ids
+
+    def test_a_sync_that_finds_nothing_counts(self) -> None:
+        self.zone()
+        before = self.read("albums", CHITRA_OFFLINE="1")["catalog"]
+        run = self.run_cli("sync")
+        self.assertEqual((run.returncode, run.stdout), (0, "Up to date: nothing new in iCloud.\n"), run.stderr)
+        after = self.read()["catalog"]
+        self.assertEqual(after["sync"], "current")
+        self.assertGreater(after["synced_at"], before["synced_at"])
+
+    def test_one_that_takes_too_long_goes_on_without_whoever_asked(self) -> None:
+        self.hold_sync.write_text("changes")
+        result = self.read("sync", "--timeout", "1")
+        self.assertEqual((result["outcome"], result["changed"]), ("running", 0))
+        self.wait_until(self.lock_is_held, "the one in the background")
+        self.hold_sync.unlink()
+        self.all_end()
+        self.assertEqual(self.count(), 123)
+
+    def lock_is_held(self) -> bool:
+        try:
+            with self.lock.open("r+") as lock:
+                fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+        except BlockingIOError:
+            return True
+
+    # --- None ----------------------------------------------------------------------------------
+
+    def test_a_refused_session_is_asked_once(self) -> None:
+        (self.root / "refuse").touch()
+        self.assertEqual(self.read()["catalog"]["sync"], "started")
+        self.one_sync()
+        asked = {what: self.journal(what) for what in ("server", "session", "libraries", "request")}
+        self.forget_last_attempt()  # which alone would hold another one back
+        self.assertEqual(self.read()["catalog"]["sync"], "sign_in")
+        run = self.run_cli("sync", "--json")
+        self.assertEqual((run.returncode, json.loads(run.stdout)["outcome"]), (1, "sign_in"))
+        self.assertIn("open Chitra", self.run_cli("albums").stderr)
+        self.assertEqual({what: self.journal(what) for what in asked}, asked)
+
+        (self.root / "refuse").unlink()
+        self.app().sign_in().end()
+        self.assertEqual(self.read("sync")["outcome"], "synced")
+
+    def test_an_attempt_that_fails_is_not_repeated_at_once(self) -> None:
+        (self.root / "break_sync").touch()
+        self.assertEqual(self.read()["catalog"]["sync"], "started")
+        self.one_sync()
+        self.assertEqual(self.read()["catalog"]["sync"], "failed")
+        self.assertEqual(self.journal("sync"), ["incremental"])
+        run = self.run_cli("sync")  # the user, or an agent that insists
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("out of order", run.stderr)
+        (self.root / "break_sync").unlink()
+        self.forget_last_attempt()
+        self.assertEqual(self.read()["catalog"]["sync"], "started")
+        self.wait_until(lambda: self.count() == 123, "the sync")
+
+    def test_offline_paused_or_being_removed(self) -> None:
+        (self.data / "settings.ini").write_text("[icloud]\nsync_paused=true\n")
+        for reason, env, text in (("offline", {"CHITRA_OFFLINE": "1"}, "CHITRA_OFFLINE is set"),
+                                  ("paused", {}, "paused in Chitra"), ("removing", {}, "being removed")):
+            with self.subTest(reason):
+                if reason == "removing":
+                    (self.data / "library-removal").touch()
+                self.assertEqual(self.read(**env)["catalog"]["sync"], reason)
+                self.assertRegex(self.run_cli("albums", **env).stderr,
+                                 rf"^chitra: last synced with iCloud 60 minutes ago; .*{text}.*\n$")
+                run = self.run_cli("sync", "--json", **env)
+                self.assertEqual((run.returncode, json.loads(run.stdout)["outcome"]), (1, reason))
+        self.assertEqual(self.journal("server"), [])
+        self.assertFalse(self.lock.exists())
+
+    # --- The index -----------------------------------------------------------------------------
+
+    def cache_thumbnail(self, asset: str, image: bytes) -> None:
+        library = Library.__new__(Library)  # of the catalog and cache that are here
+        library.catalog, library.cache = self.db, self.cache
+        (checksum,), = self.rows("SELECT m.thumb_checksum FROM assets a JOIN masters m USING (source_id, master_id) "
+                                 f"WHERE a.asset_id = '{asset}'")
+        library.cache_image(checksum or f"icloud|{asset}", "thumb", image)
+
+    def index_with_one_photo(self) -> None:
+        """What the user has: an index of the only photo with an image here."""
+        self.cache_thumbnail(self.a, b"1 0 0 0")
+        run = self.run_cli("index", CHITRA_OFFLINE="1")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_a_search_of_the_index_says_how_many_photos_it_lacks(self) -> None:
+        self.index_with_one_photo()
+        self.synced(ago=RECENT)
+        for search in (["--like", self.a], ["--text", "1 0 0 0"]):
+            with self.subTest(search):
+                run = self.run_cli("search", *search, "--json")
+                self.assertEqual(json.loads(run.stdout)["catalog"]["not_indexed"], 119, run.stderr)
+                self.assertIn("119 photos are not looked at for search yet", run.stderr)
+        self.assertNotIn("not_indexed", self.read()["catalog"])
+        # One that a sync adds counts at once; one that has an image, once it was looked at.
+        self.change("INSERT INTO assets (source_id, asset_id, zone_name) VALUES ('icloud', 'new', 'PrimarySync')")
+        self.assertEqual(self.read("search", "--like", self.a)["catalog"]["not_indexed"], 120)
+        self.cache_thumbnail(self.b, b"0 1 0 0")
+        self.assertEqual(self.run_cli("index", CHITRA_OFFLINE="1").returncode, 0)
+        self.assertEqual(self.read("search", "--like", self.a)["catalog"]["not_indexed"], 119)
+        self.change("DELETE FROM assets WHERE asset_id NOT IN (?, ?)", self.a, self.b)
+        self.assertEqual(self.run_cli("index", CHITRA_OFFLINE="1").returncode, 0)
+        self.assertEqual(self.run_cli("search", "--like", self.a).stderr, "")
+
+    def test_the_index_catches_up_after_a_sync(self) -> None:
+        self.index_with_one_photo()
+        self.cache_thumbnail(self.b, b"0 1 0 0")
+        done = self.data / "index-after-close.log"
+        self.read("sync")
+        self.assertFalse(done.exists())  # not before the window told what that downloads
+        (self.data / "settings.ini").write_text("[index]\nintroduced=true\n")
+        self.synced(ago=OLD)
+        self.read("sync")
+        self.assertTrue(done.exists())
+        with (self.data / "index-after-close.lock").open("r+") as lock:
+            fcntl.lockf(lock, fcntl.LOCK_EX)
+        self.synced(ago=RECENT)
+        self.assertEqual({a["id"] for a in self.read("search", "--text", "1 0 0 0")["assets"]}, {self.a, self.b})
+
+
+if __name__ == "__main__":
+    unittest.main()

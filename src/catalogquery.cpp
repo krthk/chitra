@@ -305,6 +305,23 @@ bool Catalog::open(QString *error) {
     return true;
 }
 
+std::optional<qint64> Catalog::lastSyncMs() {
+    // chitra-sync's LAST_SYNC_KEY
+    Statement row(m_db->handle(), QStringLiteral("SELECT last_sync_epoch_ms FROM sync_zones "
+                                                 "WHERE source_id = 'icloud' AND zone_name = 'LastSync'"));
+    return row.next() ? std::optional(row.integer(0)) : std::nullopt;
+}
+
+qint64 Catalog::notIndexed(IndexReader &index) {
+    const std::optional<IndexReader::Lacking> known = index.failure().code.isEmpty() ? index.lacking() : std::nullopt;
+    if (!known)
+        return -1;
+    // By rowid, not through an index of all photos.
+    Statement row(m_db->handle(), QStringLiteral("SELECT COUNT(*) FROM assets NOT INDEXED WHERE rowid > ? AND source_id = 'icloud' "
+                                                 "AND is_deleted = 0 AND is_hidden = 0"), {known->newest});
+    return row.next() ? known->photos + row.integer(0) : -1;
+}
+
 Basemap &Catalog::basemap() {
     if (!m_basemap)
         m_basemap = std::make_unique<Basemap>();
