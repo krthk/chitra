@@ -3911,26 +3911,55 @@ private slots:
             chitra::CatalogDb db(dbPath);
             QVERIFY(db.open());
             QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
-            chitra::LightAsset first = lightAsset("first", 20261209, 1765000002000LL);
+            chitra::LightAsset first = lightAsset("first", 20261209, 1765000003000LL);
             first.sourceId = "icloud";
             first.filename = "IMG_1.JPG";
-            chitra::LightAsset edited = lightAsset("edited", 20261209, 1765000001000LL);
+            chitra::LightAsset edited = lightAsset("edited", 20261209, 1765000002000LL);
             edited.sourceId = "icloud";
             edited.filename = "IMG_2.JPG";
             edited.flags = chitra::FlagEdited;
             edited.thumbChecksum = "th_edited";
             edited.originalChecksum = "orig_edited";
-            QVERIFY(fixtures::seedAssets(db, "icloud", {first, edited}));
+            // Unedited photo with a medium/display checksum (records.py populates edited_checksum
+            // even when has_adjustments = 0): read-ahead must decode it without re-fetching.
+            chitra::LightAsset uneditedWithCs = lightAsset("unedited_cs", 20261209, 1765000001000LL);
+            uneditedWithCs.sourceId = "icloud";
+            uneditedWithCs.filename = "IMG_3.JPG";
+            uneditedWithCs.originalChecksum = "orig_unedited";
+            chitra::LightAsset fb = lightAsset("fallback", 20261208, 1764900000000LL);
+            fb.sourceId = "icloud";
+            fb.filename = "IMG_FB.JPG";
+            fb.originalChecksum = "missing_orig_cs";
+            QVERIFY(fixtures::seedAssets(db, "icloud", {first, edited, uneditedWithCs, fb}));
             QVERIFY(execSql(dbPath, "UPDATE assets SET has_adjustments = 1, edited_checksum = 'edit_cs' WHERE asset_id = 'edited';"));
+            QVERIFY(execSql(dbPath, "UPDATE assets SET has_adjustments = 0, edited_checksum = 'unedited_disp_cs' WHERE asset_id = 'unedited_cs';"));
+            QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'missing_disp_cs' WHERE asset_id = 'fallback';"));
             chitra::CacheManager cache(&db, dir.filePath("cache"));
             QVERIFY(!cache.storeBytes("icloud|first", CacheTier::Display, "jpg", plainThumb).isEmpty());
             QVERIFY(!cache.storeBytes("th_edited", CacheTier::Thumb, "jpg", plainThumb).isEmpty());
             QVERIFY(!cache.storeBytes("edit_cs", CacheTier::Display, "jpg", exifDisplay).isEmpty());
+            QVERIFY(!cache.storeBytes("unedited_disp_cs", CacheTier::Display, "jpg", plainThumb).isEmpty());
+
+            // Also verify lookupViewerPaths falls back to composite-key rows when a checksum-keyed
+            // file is missing on disk.
+            const QString missingDisp = cache.storeBytes("missing_disp_cs", CacheTier::Display, "jpg", plainThumb);
+            const QString fallbackDisp = cache.storeBytes("icloud|fallback", CacheTier::Display, "jpg", plainThumb);
+            const QString missingOrig = cache.storeBytes("missing_orig_cs", CacheTier::Original, "jpg", plainThumb);
+            const QString fallbackOrig = cache.storeBytes("icloud|fallback", CacheTier::Original, "jpg", plainThumb);
+            QVERIFY(!missingDisp.isEmpty() && !fallbackDisp.isEmpty() && !missingOrig.isEmpty() && !fallbackOrig.isEmpty());
+            QVERIFY(QFile::remove(missingDisp));
+            QVERIFY(QFile::remove(missingOrig));
+            const auto fbPaths = cache.lookupViewerPaths("icloud", "fallback");
+            QCOMPARE(fbPaths.displayPath, fallbackDisp);
+            QCOMPARE(fbPaths.displayKey, QString("icloud|fallback"));
+            QCOMPARE(fbPaths.originalPath, fallbackOrig);
+            QCOMPARE(fbPaths.originalKey, QString("icloud|fallback"));
+            QVERIFY(execSql(dbPath, "DELETE FROM assets WHERE asset_id = 'fallback';"));
         }
 
         FakeFilePicker picker;
         chitra::Backend backend(backendOptions(dir), &picker);
-        QTRY_COMPARE(backend.totalCount(), 2);
+        QTRY_COMPARE(backend.totalCount(), 3);
         std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
         const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
 
@@ -3941,11 +3970,15 @@ private slots:
         const auto firstResp = requestImage(provider.get(), firstId, QSize(16, 12));
         QVERIFY(firstResp && firstResp->errorString().isEmpty());
         QTRY_VERIFY(!backend.viewerReadAheadPending());
-        QVERIFY(provider->displayCacheBytes() > firstResp->textureFactory()->image().sizeInBytes());
+        const qint64 bytesAfterFirstReadAhead = provider->displayCacheBytes();
+        QVERIFY(bytesAfterFirstReadAhead > firstResp->textureFactory()->image().sizeInBytes());
 
-        // Step onto photo 1: InfoPanel falls back from the EXIF-less thumb to edit_cs display JPEG.
+        // Step onto photo 1: InfoPanel falls back from the EXIF-less thumb to edit_cs display JPEG,
+        // and read-ahead decodes unedited photo 2 from its checksum-keyed Display JPEG.
         backend.stepViewer(1);
         QTRY_COMPARE(backend.info()->details().value("camera").toString(), QString("Apple iPhone 16 Pro"));
+        QTRY_VERIFY(!backend.viewerReadAheadPending());
+        QVERIFY(provider->displayCacheBytes() > bytesAfterFirstReadAhead);
         backend.closeViewer();
     }
 };

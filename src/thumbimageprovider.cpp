@@ -517,20 +517,20 @@ void ThumbImageProvider::readAhead(const DisplayPrefetch &item, const QSize &req
     const LightAsset &asset = item.asset;
     const bool upload = asset.sourceId == QLatin1String("upload");
     // Marks the file used in the disk cache's LRU, as showing it would: a step onto it
-    // finds it in memory and never looks. Unedited photos try the composite key first (1 SQL
-    // statement); only edited photos or a display cache miss read the catalog row for checksums.
+    // finds it in memory and never looks. One SQL statement resolves both checksum-keyed and
+    // composite-keyed Display (for edited and unedited photos alike) plus unedited Original.
     QString path;
     if (upload) {
         path = m_db ? reader()->uploadPath(asset.assetId) : QString();
-    } else if (!asset.isEdited() && m_cache) {
-        path = m_cache->lookupPath(asset.compositeKey(), CacheTier::Display, true, reader());
-        if (path.isEmpty()) {
-            const std::optional<LightAsset> stored = m_db ? reader()->getAsset(asset.sourceId, asset.assetId) : std::nullopt;
-            path = resolveDiskPath(stored ? *stored : asset, CacheTier::Original);
+    } else if (m_cache) {
+        const CacheManager::ViewerPaths paths = m_cache->lookupViewerPaths(asset.sourceId, asset.assetId, reader());
+        if (!paths.displayPath.isEmpty()) {
+            path = paths.displayPath;
+            m_cache->noteUse(path, paths.displayKey, CacheTier::Display);
+        } else if (!asset.isVideo() && !paths.originalPath.isEmpty()) {
+            path = paths.originalPath;
+            m_cache->noteUse(path, paths.originalKey, CacheTier::Original);
         }
-    } else {
-        const std::optional<LightAsset> stored = m_db ? reader()->getAsset(asset.sourceId, asset.assetId) : std::nullopt;
-        path = resolveDiskPath(stored ? *stored : asset, CacheTier::Display);
     }
     if (path.isEmpty() || !QFileInfo::exists(path)) {
         // Downloaded behind everything the user waits for, and never cancelled: a step

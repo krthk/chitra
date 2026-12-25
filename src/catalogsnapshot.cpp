@@ -197,10 +197,14 @@ bool gridOrderBefore(const GridPhoto &a, const GridPhoto &b) {
     return a.field(GridText::AssetId) > b.field(GridText::AssetId);
 }
 
-void GridPhotos::add(const GridAssetRow &row) {
-    items.push_back(text.add(row));
+void GridPhotos::noteEditedChecksum(const GridAssetRow &row) {
     if (!row.editedChecksum.empty())
         editedHash ^= editedChecksumHash(row.sourceId, row.assetId, row.editedChecksum);
+}
+
+void GridPhotos::add(const GridAssetRow &row) {
+    items.push_back(text.add(row));
+    noteEditedChecksum(row);
 }
 
 void GridPhotos::add(const LightAsset &a) {
@@ -264,26 +268,48 @@ bool CatalogSnapshot::daysMonotonic() const {
     return true;
 }
 
-QSet<int> changedDays(const CatalogSnapshot &oldSnap, const CatalogSnapshot &newSnap) {
+QSet<int> changedDays(const CatalogSnapshot &oldSnap, const CatalogSnapshot &newSnap,
+                      bool *membershipChanged) {
     QSet<int> touched;
+    bool membership = oldSnap.size() != newSnap.size();
     const auto &od = oldSnap.days;
     const auto &nd = newSnap.days;
     int i = 0, j = 0;
     while (i < od.size() || j < nd.size()) {
         if (j >= nd.size() || (i < od.size() && od[i].localDay > nd[j].localDay)) {
             touched.insert(od[i++].localDay);
+            membership = true;
         } else if (i >= od.size() || nd[j].localDay > od[i].localDay) {
             touched.insert(nd[j++].localDay);
+            membership = true;
         } else {
             const DayGroup &a = od[i++];
             const DayGroup &b = nd[j++];
             bool same = a.count == b.count;
-            for (int k = 0; same && k < a.count; ++k)
-                same = oldSnap.photo(a.first + k) == newSnap.photo(b.first + k);
+            if (!same)
+                membership = true;
+            for (int k = 0; same && k < a.count; ++k) {
+                if (oldSnap.photo(a.first + k) != newSnap.photo(b.first + k)) {
+                    same = false;
+                    if (!membership) {
+                        for (int m = k; m < a.count; ++m) {
+                            const GridPhoto om = oldSnap.photo(a.first + m);
+                            const GridPhoto nm = newSnap.photo(b.first + m);
+                            if (om.field(GridText::AssetId) != nm.field(GridText::AssetId)
+                                || om.sourceId() != nm.sourceId()) {
+                                membership = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             if (!same)
                 touched.insert(a.localDay);
         }
     }
+    if (membershipChanged)
+        *membershipChanged = membership;
     return touched;
 }
 
@@ -335,6 +361,7 @@ SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet
     SnapshotPtr next = makeSnapshot();
     next->text = base.text;
     next->editedHash = base.editedHash;
+    next->editedHashValid = base.editedHashValid;
     next->items.reserve(base.items.size() + inserted.items.size());
     int i = 0, j = 0;
     while (i < base.size() || j < inserted.size()) {
@@ -378,6 +405,13 @@ SnapshotPtr sliceDays(const CatalogSnapshot &source, int firstDay, int lastDay) 
     for (auto it = begin; it != end; ++it)
         out->days.push_back({it->localDay, it->first - firstAsset, it->count});
     out->loaded = out->size();
+    if (out->size() == source.size()) {
+        out->editedHash = source.editedHash;
+        out->editedHashValid = source.editedHashValid;
+    } else {
+        out->editedHash = 0;
+        out->editedHashValid = false;
+    }
     return out;
 }
 

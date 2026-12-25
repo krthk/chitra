@@ -966,7 +966,7 @@ void Backend::attachSource(ICloudSource *source) {
                 }
                 if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key && !m_slideshowRunning
                     && !playingFromStream) {
-                    ++m_viewerMediaGen; // invalidate any cache-miss lookup still returning
+                    m_viewerMediaGen->fetch_add(1, std::memory_order_relaxed); // invalidate any cache-miss lookup still returning
                     m_viewerMediaChecking = false;
                     if (m_icloudSource)
                         m_icloudSource->cancelVideoStream();
@@ -3561,7 +3561,7 @@ void Backend::cancelViewerVideoRequest() {
 }
 
 void Backend::clearViewerMedia(bool cancelPending) {
-    ++m_viewerMediaGen;
+    m_viewerMediaGen->fetch_add(1, std::memory_order_relaxed);
     m_viewerMediaChecking = false;
     if (cancelPending)
         cancelViewerVideoRequest();
@@ -3623,7 +3623,8 @@ void Backend::startViewerMediaLookup(const LightAsset &a, bool wantLivePlay) {
         finishViewerMediaLookup(a, m_uploads->pathForAsset(a.assetId), sessionGen);
         return;
     }
-    const int gen = ++m_viewerMediaGen;
+    const std::shared_ptr<std::atomic<int>> genToken = m_viewerMediaGen;
+    const int gen = genToken->fetch_add(1, std::memory_order_relaxed) + 1;
     m_viewerMediaChecking = true;
     if (wantLivePlay) {
         m_pendingLivePlay = true;
@@ -3634,14 +3635,17 @@ void Backend::startViewerMediaLookup(const LightAsset &a, bool wantLivePlay) {
     // ~Backend waits for m_viewportPool before m_db and m_cache go away.
     const CatalogDb *db = &m_db;
     const CacheManager *cache = &m_cache;
-    m_viewportPool.start([self, db, cache, gen, sessionGen, a] {
-        if (!self)
+    m_viewportPool.start([self, db, cache, genToken, gen, sessionGen, a] {
+        if (!self || genToken->load(std::memory_order_relaxed) != gen)
             return;
         const QString existing = resolveVideoFileOnWorker(*db, *cache, a.sourceId, a.assetId, a.isVideo());
+        if (genToken->load(std::memory_order_relaxed) != gen)
+            return;
         QMetaObject::invokeMethod(
             self.data(),
-            [self, gen, sessionGen, a, existing] {
-                if (!self || gen != self->m_viewerMediaGen || !self->m_viewerOpen || self->m_slideshowRunning)
+            [self, genToken, gen, sessionGen, a, existing] {
+                if (!self || gen != genToken->load(std::memory_order_relaxed) || !self->m_viewerOpen
+                    || self->m_slideshowRunning)
                     return;
                 self->m_viewerMediaChecking = false;
                 if (existing.isEmpty() && !self->m_viewerMediaUrl.isEmpty())

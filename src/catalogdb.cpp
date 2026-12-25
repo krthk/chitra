@@ -1434,21 +1434,18 @@ CatalogDb::ViewerCacheRelPaths CatalogDb::lookupViewerCacheRelPaths(const QStrin
         return out;
     const char *sql =
         "SELECT "
-        "  COALESCE("
-        "    (SELECT rel_path FROM cache_entries WHERE tier = 'display' "
-        "       AND cache_key = CASE WHEN a.edited_checksum != '' THEN a.edited_checksum "
-        "                            ELSE a.source_id || '|' || a.asset_id END LIMIT 1),"
-        "    (SELECT rel_path FROM cache_entries WHERE tier = 'display' "
-        "       AND a.edited_checksum != '' AND cache_key = a.source_id || '|' || a.asset_id LIMIT 1),"
-        "    ''"
-        "  ),"
+        "  COALESCE(a.edited_checksum, ''),"
+        "  COALESCE((SELECT rel_path FROM cache_entries WHERE tier = 'display' "
+        "              AND a.edited_checksum != '' AND cache_key = a.edited_checksum LIMIT 1), ''),"
+        "  COALESCE((SELECT rel_path FROM cache_entries WHERE tier = 'display' "
+        "              AND cache_key = a.source_id || '|' || a.asset_id LIMIT 1), ''),"
+        "  CASE WHEN a.has_adjustments != 0 THEN '' ELSE COALESCE(m.original_checksum, '') END,"
         "  CASE WHEN a.has_adjustments != 0 THEN '' ELSE COALESCE("
         "    (SELECT rel_path FROM cache_entries WHERE tier = 'original' "
-        "       AND COALESCE(m.original_checksum, '') != '' AND cache_key = m.original_checksum LIMIT 1),"
+        "       AND COALESCE(m.original_checksum, '') != '' AND cache_key = m.original_checksum LIMIT 1), '') END,"
+        "  CASE WHEN a.has_adjustments != 0 THEN '' ELSE COALESCE("
         "    (SELECT rel_path FROM cache_entries WHERE tier = 'original' "
-        "       AND cache_key = a.source_id || '|' || a.asset_id LIMIT 1),"
-        "    ''"
-        "  ) END "
+        "       AND cache_key = a.source_id || '|' || a.asset_id LIMIT 1), '') END "
         "FROM assets a "
         "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
         "WHERE a.source_id = ?1 AND a.asset_id = ?2 LIMIT 1;";
@@ -1461,8 +1458,12 @@ CatalogDb::ViewerCacheRelPaths CatalogDb::lookupViewerCacheRelPaths(const QStrin
     sqlite3_bind_text(stmt, 1, s.constData(), s.size(), SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 2, a.constData(), a.size(), SQLITE_TRANSIENT);
     if (sqlite3_step(stmt) == SQLITE_ROW) {
-        out.displayRelPath = columnText(stmt, 0);
-        out.originalRelPath = columnText(stmt, 1);
+        out.displayChecksumKey = columnText(stmt, 0);
+        out.displayChecksumRelPath = columnText(stmt, 1);
+        out.displayCompositeRelPath = columnText(stmt, 2);
+        out.originalChecksumKey = columnText(stmt, 3);
+        out.originalChecksumRelPath = columnText(stmt, 4);
+        out.originalCompositeRelPath = columnText(stmt, 5);
     }
     return out;
 }

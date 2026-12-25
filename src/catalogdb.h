@@ -144,10 +144,14 @@ public:
     // Empty when there is no entry, and on a database error, which sets *error (if given).
     QString lookupCacheRelPath(const QString &cacheKey, CacheTier tier, QString *error = nullptr) const;
     // Resolves the viewer's cached display and (for unedited photos) original relative paths
-    // in one indexed SQL statement so viewer stepping avoids per-tier round trips (#537).
+    // (both checksum-keyed primary and composite-key fallback) in one indexed SQL statement (#537).
     struct ViewerCacheRelPaths {
-        QString displayRelPath;
-        QString originalRelPath;
+        QString displayChecksumKey;
+        QString displayChecksumRelPath;
+        QString displayCompositeRelPath;
+        QString originalChecksumKey;
+        QString originalChecksumRelPath;
+        QString originalCompositeRelPath;
     };
     ViewerCacheRelPaths lookupViewerCacheRelPaths(const QString &sourceId, const QString &assetId) const;
     bool hasCacheEntry(const QString &cacheKey, CacheTier tier) const;

@@ -414,6 +414,7 @@ void PhotoRowModel::fillLoaded(int from, const GridPhotos &chunk) {
     std::copy(chunk.items.cbegin(), chunk.items.cend(), m_snap->items.begin() + from);
     m_snap->text = chunk.text;
     m_snap->editedHash ^= chunk.editedHash;
+    m_snap->editedHashValid = m_snap->editedHashValid && chunk.editedHashValid;
     m_snap->loaded = qMax(m_snap->loaded, end);
     const int firstRow = qMax(0, rowForAssetIndex(from) - 1);
     const int lastRow = rowForAssetIndex(end - 1);

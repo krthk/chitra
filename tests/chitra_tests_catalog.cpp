@@ -389,6 +389,10 @@ private slots:
         const QString dbPath = dir.filePath("catalog.db");
         const QVector<SyncRow> seed = syncRows("a", QDate(2026, 11, 30), 100, 50); // 5,000 photos
         QVERIFY(seedICloudCatalog(dbPath, seed));
+        // Seed nonempty edited_checksum in the first-part window (< 2,000 rows) before full load
+        // so an unchanged verify and a first-part checksum clear both exercise editedHash.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'first-part-e1' WHERE asset_id = '"
+                                    + seed.at(5).id.toUtf8() + "';"));
 
         chitra::CatalogLoader loader(dbPath);
         QVector<chitra::CatalogLoader::Message> messages;
@@ -466,12 +470,27 @@ private slots:
             return m;
         };
 
-        // Inserts (a crawl page and photos from today) come through the rowid delta.
+        // Unchanged verify right after chunked full load must match the first-part editedHash too
+        // (without adopting its single-arena snapshot so the delta test below still checks arena sharing).
+        {
+            messages.clear();
+            loader.startUpdate(1, all, 0, 0, model.snapshot(), true);
+            QVERIFY(loader.waitAndDeliver(10000));
+            QVERIFY(!messages.isEmpty());
+            QVERIFY(!messages.first().changed);
+            QVERIFY(!messages.first().editedChanged);
+        }
+
+        // Inserts (a crawl page and photos from today) come through the rowid delta; adding
+        // photos with nonempty edited_checksum must not claim existing renditions changed.
         QVector<SyncRow> fresh = syncRows("b", QDate(2026, 12, 8), 2, 3);
         fresh += syncRows("c", QDate(2026, 6, 1), 1, 4);
         QVERIFY(execSql(dbPath, syncUpsertSql(fresh)));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'fresh-e1' WHERE asset_id = '"
+                                    + fresh.first().id.toUtf8() + "';"));
         auto m = update(false);
         QVERIFY(m.changed);
+        QVERIFY(!m.editedChanged);
         QVERIFY(!m.reset);
         QCOMPARE(m.counts.all, 5010);
         QCOMPARE(modelRows(model), referenceRows(db.loadLightAssets(), 6));
@@ -519,12 +538,43 @@ private slots:
         QCOMPARE(model.assetDetail(model.indexForKey("icloud|" + seed.at(4000).id)).thumbChecksum, QString("th-2"));
         QCOMPARE(wrongRecord(), QString());
 
-        // A tombstone changes the count, so even a delta falls back to reading everything.
+        // Clearing the first-part photo's edited_checksum is also detected without a flag change.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = '' WHERE asset_id = '"
+                                    + seed.at(5).id.toUtf8() + "';"));
+        m = update(true);
+        QVERIFY(!m.changed);
+        QVERIFY(m.editedChanged);
+
+        // A RAM-only day slice has no per-row edited_checksums: an unchanged verify must not
+        // spuriously report editedChanged, and adopts a valid hash for subsequent verifies.
+        {
+            chitra::CatalogFilter novFilter;
+            novFilter.firstDay = 20261101;
+            novFilter.lastDay = 20261130;
+            const chitra::SnapshotPtr sliced = chitra::sliceDays(*model.snapshot(), novFilter.firstDay, novFilter.lastDay);
+            QVERIFY(!sliced->isEmpty());
+            QVERIFY(!sliced->editedHashValid);
+            messages.clear();
+            loader.startUpdate(1, novFilter, 0, 0, sliced, true);
+            QVERIFY(loader.waitAndDeliver(10000));
+            QVERIFY(!messages.isEmpty());
+            QVERIFY(!messages.first().changed);
+            QVERIFY(!messages.first().editedChanged);
+            QVERIFY(messages.first().snapshot->editedHashValid);
+        }
+
+        // A tombstone changes the count, so even a delta falls back to reading everything;
+        // removing a photo with a nonempty edited_checksum is a membership change, not an edit.
         SyncRow gone = seed.at(20);
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'gone-e1' WHERE asset_id = '"
+                                    + gone.id.toUtf8() + "';"));
+        m = update(true);
+        QVERIFY(m.editedChanged);
         gone.deleted = true;
         QVERIFY(execSql(dbPath, syncUpsertSql({gone})));
         m = update(false);
         QVERIFY(m.changed);
+        QVERIFY(!m.editedChanged);
         QCOMPARE(model.totalAssets(), 5009);
         QCOMPARE(modelRows(model), referenceRows(db.loadLightAssets(), 6));
         QCOMPARE(wrongRecord(), QString());

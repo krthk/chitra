@@ -1004,7 +1004,7 @@ private:
     QString m_viewerOriginalKey;
     int m_viewerProbeGen = 0;
     int m_viewerOriginalGen = 0;
-    int m_viewerMediaGen = 0;
+    std::shared_ptr<std::atomic<int>> m_viewerMediaGen = std::make_shared<std::atomic<int>>(0);
     bool m_viewerMediaChecking = false;
     QString m_waitingVideoKey;
     QString m_finishedStreamKey;  // the loopback stream's download completed: the file is cached, the stream keeps serving it
