@@ -103,7 +103,7 @@ Popup {
             if (img.status === Image.Ready) // already decoded
                 Qt.callLater(() => root.dispatch({ type: "ready", key: action.key, url: action.url }))
         } else if (action.show) {
-            backendRef.stepViewer(action.index - backendRef.viewerIndex)
+            backendRef.stepViewer(action.index - backendRef.viewerIndex, false)
             fade.target = back
             fade.duration = fadeMs
             fade.restart()

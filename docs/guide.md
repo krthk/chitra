@@ -48,6 +48,7 @@ opens Chitra's sign-in.
   click on another one adds it, or takes it out; a double-click still opens it. In Days, point
   at a day's heading for **Select Day**, which becomes **Deselect Day** once the whole day is
   selected. `Esc` ends selecting.
+- `Ctrl+Click` a photo to select it together with the one you clicked, opened or moved to before.
 - Photos carry a badge only when there is something to say: a video's length, **LIVE** on a
   Live Photo, a heart on a favorite.
 - The new-photos badge jumps to newly added photos. Seen markers clear when you leave

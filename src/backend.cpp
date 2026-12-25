@@ -285,6 +285,10 @@ void Backend::initialize(bool autoStartICloud) {
 
     connect(this, &Backend::selectionChanged, this, &Backend::favoriteChanged);
     connect(this, &Backend::selectionChanged, this, &Backend::deleteChanged);
+    connect(this, &Backend::selectionChanged, this, [this] {
+        if (selectedCount() == 0)
+            m_focusPicked = false;
+    });
     connect(this, &Backend::focusChanged, this, &Backend::favoriteChanged);
     connect(this, &Backend::viewerChanged, this, &Backend::favoriteChanged);
     connect(this, &Backend::capabilitiesChanged, this, &Backend::favoriteChanged);
@@ -1582,6 +1586,7 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
     if (n == 0) {
         m_focusedIndex = -1;
         m_focused = {};
+        m_focusPicked = false;
         if (!m_selectedKeys.isEmpty() || m_selectAll) {
             m_selectedKeys.clear();
             m_selectAll = false;
@@ -1610,6 +1615,8 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
         m_focusedIndex = focusedIdx;
     else
         m_focusedIndex = (m_focusedIndex < 0) ? 0 : qBound(0, m_focusedIndex, n - 1);
+    if (focusedIdx < 0 && m_focused.isValid())
+        m_focusPicked = false; // its photo is gone: this is the next one
     m_focused = m_rowModel.locatorAt(m_focusedIndex);
     res.focusChanged = (m_focusedIndex != oldFocusedIndex || m_focused.key != oldFocusedKey);
 
@@ -2592,6 +2599,7 @@ void Backend::switchGridView(const QString &view, const QString &sourceId, const
     closeViewer();
     m_focusedIndex = -1;
     m_focused = {};
+    m_focusPicked = false;
 }
 
 SearchController *Backend::search() {
@@ -3014,6 +3022,7 @@ void Backend::openViewerAt(int flatIndex) {
     const GridPhoto a = m_rowModel.assetRef(flatIndex);
     m_viewer = m_rowModel.locatorAt(flatIndex);
     m_focused = m_viewer;
+    m_focusPicked = true;
 
     if (canDownload())
         requestAssetFromSource(a.sourceId(), a.assetId(), CacheTier::Display, true);
@@ -3327,7 +3336,7 @@ void Backend::requestViewerOriginal() {
     });
 }
 
-void Backend::stepViewer(int delta) {
+void Backend::stepViewer(int delta, bool picked) {
     if (!m_viewerOpen)
         return;
     m_viewerStepDirection = delta < 0 ? -1 : 1;
@@ -3356,6 +3365,7 @@ void Backend::stepViewer(int delta) {
     const GridPhoto a = m_rowModel.assetRef(next);
     m_viewer = m_rowModel.locatorAt(next);
     m_focused = m_viewer;
+    m_focusPicked = picked;
     if (canDownload())
         requestAssetFromSource(a.sourceId(), a.assetId(), CacheTier::Display, true);
 
@@ -3898,17 +3908,23 @@ void Backend::setFocusedIndex(int flatIndex) {
         return;
     m_focusedIndex = clamped;
     m_focused = locator;
+    m_focusPicked = false;
     const int row = m_rowModel.rowForAssetIndex(clamped);
     if (row >= 0)
         updateActiveMonthForRow(row);
     emit focusChanged();
 }
 
+void Backend::pickIndex(int flatIndex) {
+    setFocusedIndex(flatIndex);
+    m_focusPicked = true;
+}
+
 void Backend::moveFocus(int delta) {
     if (m_rowModel.totalAssets() == 0)
         return;
     const int next = qBound(0, (m_focusedIndex < 0 ? 0 : m_focusedIndex) + delta, m_rowModel.totalAssets() - 1);
-    setFocusedIndex(next);
+    pickIndex(next);
     const int row = m_rowModel.rowForAssetIndex(next);
     if (row >= 0)
         emit scrollToRowRequested(row);
@@ -3920,7 +3936,7 @@ void Backend::moveFocusRow(int deltaRows) {
     const int next = m_rowModel.moveRowPreservingColumn(m_focusedIndex, deltaRows);
     if (next < 0)
         return;
-    setFocusedIndex(next);
+    pickIndex(next);
     const int row = m_rowModel.rowForAssetIndex(next);
     if (row >= 0)
         emit scrollToRowRequested(row);
@@ -3930,10 +3946,11 @@ void Backend::moveFocusPage(int deltaPages) {
     moveFocusRow(deltaPages * 5);
 }
 
-void Backend::moveFocusHome() {
+void Backend::moveFocusHome(bool picked) {
     if (m_rowModel.totalAssets() == 0)
         return;
-    setFocusedIndex(0);
+    pickIndex(0);
+    m_focusPicked = picked;
     updateActiveMonthForRow(0);
     emit scrollToRowRequested(0);
 }
@@ -3942,7 +3959,7 @@ void Backend::moveFocusEnd() {
     const int total = m_rowModel.totalAssets();
     if (total == 0)
         return;
-    setFocusedIndex(total - 1);
+    pickIndex(total - 1);
     const int lastRow = m_rowModel.rowCount() - 1;
     if (lastRow >= 0) {
         updateActiveMonthForRow(lastRow);
@@ -3961,6 +3978,7 @@ int Backend::jumpToYearMonth(int year, int month) {
     const int first = m_rowModel.firstIndexForYearMonth(year, month);
     if (first >= 0)
         setFocusedIndex(first);
+    m_focusPicked = false;
     return row;
 }
 
@@ -3975,6 +3993,7 @@ int Backend::jumpToYear(int year) {
     const int first = m_rowModel.firstIndexForYear(year);
     if (first >= 0)
         setFocusedIndex(first);
+    m_focusPicked = false;
     return row;
 }
 
@@ -4014,6 +4033,7 @@ bool Backend::goToDate(const QString &text) {
     if (gridGranularity() == QLatin1String("years") || gridGranularity() == QLatin1String("months"))
         setGridGranularity(QStringLiteral("days"));
     setFocusedIndex(index);
+    m_focusPicked = false;
     int row = m_rowModel.rowForAssetIndex(index);
     if (row > 0 && m_rowModel.rowAt(row - 1).isHeader)
         --row; // the day's heading at the top
@@ -4180,6 +4200,13 @@ void Backend::toggleSelected(int flatIndex) {
     dropEmptySelectAll();
     ++m_selectionRevision;
     emit selectionChanged();
+}
+
+void Backend::toggleSelectedWithCurrent(int flatIndex) {
+    if (selectedCount() == 0 && m_focusPicked && m_focused.isValid()
+        && flatIndex != m_focusedIndex && m_rowModel.isLoaded(flatIndex))
+        m_selectedKeys.insert(m_focused.key, m_focused);
+    toggleSelected(flatIndex);
 }
 
 void Backend::selectRangeTo(int flatIndex) {
@@ -6509,6 +6536,7 @@ void Backend::resolveNavPending(bool loadDone) {
                 m_viewer = m_rowModel.locatorAt(i);
                 m_focusedIndex = i;
                 m_focused = m_viewer;
+                m_focusPicked = true;
                 emit viewerChanged();
                 emit focusChanged();
             } else if (exact && !m_viewerOpen) {

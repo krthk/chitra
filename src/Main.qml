@@ -214,7 +214,7 @@ ApplicationWindow {
         gridWheelHandler.stop()
         gridList.cancelFlick()
         if (backend.activeView === "all" && backend.activeSourceId === "")
-            backend.moveFocusHome()
+            backend.moveFocusHome(false)
         else
             backend.showSource("") // a new view opens at its newest photos
         gridList.positionViewAtBeginning()
@@ -3890,10 +3890,12 @@ ApplicationWindow {
                                                         if (mouse.modifiers & Qt.ShiftModifier) {
                                                             backend.selectRangeTo(tile.flatIdx)
                                                         } else if (mouse.modifiers & Qt.ControlModifier) {
-                                                            backend.toggleSelected(tile.flatIdx)
+                                                            backend.toggleSelectedWithCurrent(tile.flatIdx)
                                                         } else if (backend.selectedCount > 0) {
                                                             backend.toggleSelected(tile.flatIdx)
                                                             gridArea.clickToggledKey = tile.compositeKey
+                                                        } else {
+                                                            backend.pickIndex(tile.flatIdx)
                                                         }
                                                         backend.setFocusedIndex(tile.flatIdx)
                                                         // Clicking an already-focused tile after scrolling

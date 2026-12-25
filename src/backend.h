@@ -508,7 +508,8 @@ public:
     // The photos the map's markers show now, or those of its drawer.
     Q_INVOKABLE void requestMapThumbnails(const QStringList &compositeKeys, bool drawer = false);
     Q_INVOKABLE void closeViewer();
-    Q_INVOKABLE void stepViewer(int delta);
+    // picked: by the user, not by a slideshow (m_focusPicked).
+    Q_INVOKABLE void stepViewer(int delta, bool picked = true);
     // Whether the photos either side are still to be read ahead. The bench steps once they are.
     bool viewerReadAheadPending() const;
     // The photo at index in the order the viewer steps through (grid, album, filter or
@@ -529,10 +530,12 @@ public:
     Q_INVOKABLE void stopLivePhotoPlayback();
     Q_INVOKABLE void toggleLivePhotoPlayback();
     Q_INVOKABLE void setFocusedIndex(int flatIndex);
+    // setFocusedIndex for a photo the user chose with a plain click or the keys (m_focusPicked).
+    Q_INVOKABLE void pickIndex(int flatIndex);
     Q_INVOKABLE void moveFocus(int delta);
     Q_INVOKABLE void moveFocusRow(int deltaRows);
     Q_INVOKABLE void moveFocusPage(int deltaPages);
-    Q_INVOKABLE void moveFocusHome();
+    Q_INVOKABLE void moveFocusHome(bool picked = true); // not picked: the new-photos badge
     Q_INVOKABLE void moveFocusEnd();
     Q_INVOKABLE int jumpToYearMonth(int year, int month);
     Q_INVOKABLE int jumpToYear(int year);
@@ -548,6 +551,9 @@ public:
 
     // Multi-select (keyed by compositeKey so reloads never shift selection!)
     Q_INVOKABLE void toggleSelected(int flatIndex);
+    // Ctrl+click (#671): as toggleSelected, but a selection it starts also takes the current photo
+    // if the user picked that one, as in a file manager.
+    Q_INVOKABLE void toggleSelectedWithCurrent(int flatIndex);
     Q_INVOKABLE void selectRangeTo(int flatIndex);
     // A day heading's Select Day: selects all of the day (yyyymmdd), or deselects it when all
     // of it is selected. Nothing for undated photos, or a day not in the view or still loading.
@@ -1021,6 +1027,9 @@ private:
     std::optional<QList<ViewportThumbCandidate>> m_viewportPending; // the newest viewport, waiting
     int m_focusedIndex = -1;
     AssetLocator m_focused;                     // empty while the focused photo is still loading
+    // Whether the user put the focus where it is: clicked the photo, opened it or moved to it. Not
+    // at launch, after a jump or a slideshow, or once a selection has ended (toggleSelectedWithCurrent).
+    bool m_focusPicked = false;
     // compositeKey -> where it was: the selected photos, or after Select All (m_selectAll) the
     // ones deselected since. Select All stores no key per photo, so it costs the same at 300k.
     QHash<QString, AssetLocator> m_selectedKeys;

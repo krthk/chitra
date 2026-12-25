@@ -1316,6 +1316,53 @@ private slots:
             QCOMPARE(positions.last().at(5).toBool(), true);
     }
 
+    // #671: Ctrl+click takes the current photo along if the user put the focus there, also on one
+    // that hadn't loaded yet, but not where a date jump left it, even if they had picked it before.
+    void ctrlClickKnowsWhoMovedTheFocus() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), syncRows("far", QDate(2026, 11, 30), 100, 30)));
+        QSemaphore rest;
+        opts.afterLoaderFirstPart = [&] { rest.acquire(); };
+        chitra::Backend backend(opts, new FakeFilePicker);
+        const auto release = qScopeGuard([&] { rest.release(100); });
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_VERIFY(model->loadedCount() > 0);
+        const int last = 2999;
+        QVERIFY(!model->isLoaded(last));
+        backend.moveFocusEnd();
+        QCOMPARE(backend.focusedIndex(), last);
+        rest.release(100);
+        QTRY_COMPARE(model->loadedCount(), last + 1);
+        QCoreApplication::processEvents();
+        backend.toggleSelectedWithCurrent(0);
+        QCOMPARE(backend.selectedCount(), 2);
+        QVERIFY(backend.isSelected(0) && backend.isSelected(last));
+        backend.clearSelection();
+
+        const auto jumps = {std::function<void()>([&] { backend.jumpToYearMonth(2026, 10); }),
+                            std::function<void()>([&] { QVERIFY(backend.goToDate("2026-10-31")); })};
+        for (const auto &jump : jumps) {
+            jump();
+            const int first = backend.focusedIndex();
+            backend.pickIndex(first);
+            jump(); // to where the focus already is
+            QCOMPARE(backend.focusedIndex(), first);
+            backend.toggleSelectedWithCurrent(first + 1);
+            QCOMPARE(backend.selectedCount(), 1);
+            backend.clearSelection();
+            backend.pickIndex(first);
+            backend.jumpToYearMonth(2026, 9);
+            QVERIFY(backend.focusedIndex() != first);
+            jump(); // and back
+            QCOMPARE(backend.focusedIndex(), first);
+            backend.toggleSelectedWithCurrent(first + 1);
+            QCOMPARE(backend.selectedCount(), 1);
+            backend.clearSelection();
+        }
+    }
+
     void backendHistoryReturnsToPhotosPlacesAndGridPositions() {
         QTemporaryDir dir;
         const auto opts = backendOptions(dir);
