@@ -2819,7 +2819,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
     def test_hello_announces_its_version_and_a_baseline_with_everything_off(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         events = _parse_events(self.out)
-        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 20, "ok": True,
+        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 21, "ok": True,
                                      "video_streaming": True, "asset_links": True})
         # Not signed in yet: nothing may be offered, whatever the switch says.
         self.assertEqual(events[1], self._all(False))
@@ -2857,7 +2857,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
                 self.assertEqual(caps["canFavorite"], state == "authenticated")
 
     def _paused_after_a_failed_discovery(self) -> None:
-        """#269: library updates paused, and the libraries failed to open after sign-in."""
+        """#269: syncing paused, and the libraries failed to open after sign-in."""
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 9, "icloud_writes": True})
         self.srv.handle_command({"id": 2, "cmd": "sync_stop"})
         with patch("chitra_sync.server._discover_libraries", side_effect=requests.ConnectionError("offline")):

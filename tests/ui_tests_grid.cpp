@@ -1450,7 +1450,7 @@ private slots:
         QCOMPARE(failures(), settled); // no retry loop
         QCOMPARE(ui.warnings.size(), warningsAfter);
         for (const QString &warning : std::as_const(ui.warnings))
-            QVERIFY2(warning.contains("Photo not cached while offline."), qPrintable(warning));
+            QVERIFY2(warning.contains("This photo isn’t downloaded, and iCloud can’t be reached."), qPrintable(warning));
     }
 
     // 7. Large-library scale fixture (release / CHITRA_QA_SCALE=1):
@@ -1618,7 +1618,7 @@ private slots:
 
         // The photos have no cached thumbnails and sync is off: those image errors are expected.
         for (const QString &warning : std::as_const(ui.warnings))
-            QVERIFY2(warning.contains("Photo not cached while offline."), qPrintable(warning));
+            QVERIFY2(warning.contains("This photo isn’t downloaded, and iCloud can’t be reached."), qPrintable(warning));
     }
 
     // The viewport request covers the rows on screen even when the top or bottom probe of the
@@ -3707,9 +3707,9 @@ private slots:
         auto *trash = named(ui.root, "selectionDeleteButton");
         if (language == "en") {
             for (const auto &[name, tip] : QList<QPair<const char *, QString>>{
-                     {"selectionFavoriteButton", "Add 3 photos to favorites (F)"},
-                     {"selectionAlbumButton", "Add 3 photos to an album… (A)"}, {"selectionCopyButton", "Copy 3 photos (Ctrl+C)"},
-                     {"exportButton", "Export 3 Originals… (Ctrl+S)"}, {"selectionDeleteButton", "Delete 3 photos (Del)"}}) {
+                     {"selectionFavoriteButton", "Add 3 Photos to Favorites (F)"},
+                     {"selectionAlbumButton", "Add 3 Photos to an Album… (A)"}, {"selectionCopyButton", "Copy 3 Photos (Ctrl+C)"},
+                     {"exportButton", "Export 3 Originals… (Ctrl+S)"}, {"selectionDeleteButton", "Delete 3 Photos (Del)"}}) {
                 auto *button = named(ui.root, name);
                 QCOMPARE(QQmlProperty(button, "ToolTip.text", qmlContext(button)).read().toString(), tip);
                 QVERIFY(tip.startsWith(QAccessible::queryAccessibleInterface(button)->text(QAccessible::Name)));
@@ -3749,7 +3749,7 @@ private slots:
         QCOMPARE(hearts(), QString("101"));
         QCOMPARE(stored(), QString("101"));
         if (language == "en")
-            QCOMPARE(ui.backend->errorMessage(), QString("Couldn't favorite 1 photo"));
+            QCOMPARE(ui.backend->errorMessage(), QString("Couldn’t favorite 1 photo"));
         ui.backend->clearNotice();
         QVERIFY(mode("success"));
 
@@ -3864,7 +3864,7 @@ private slots:
         QTRY_VERIFY(ui.window->findChild<QObject *>("deleteDialog")->property("opened").toBool());
         click(ui.window, named(ui.root, "deleteConfirmButton"));
         QTRY_COMPARE(ui.backend->totalCount(), 509);
-        QCOMPARE(ui.backend->errorMessage(), QString("Couldn't delete 1 photo"));
+        QCOMPARE(ui.backend->errorMessage(), QString("Couldn’t delete 1 photo"));
         QCOMPARE(ui.backend->rowModel()->indexForKey("icloud|sel-000"), -1);
         QCOMPARE(ui.backend->selectedCount(), 1);
         QVERIFY(ui.backend->isSelected(ui.backend->rowModel()->indexForKey("icloud|sel-001")));

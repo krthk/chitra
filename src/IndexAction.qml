@@ -30,16 +30,16 @@ RowLayout {
     readonly property string why: {
         const _lang = root.languageKey
         switch (!automatic ? "" : waitingFor !== "" ? waitingFor : auto.state) {
-        case "stopped": return auto.downloadsPhotos ? qsTr("Getting search ready was stopped. It goes on the next time you start Chitra.")
-                                                   : qsTr("Getting search ready was stopped.") // nothing is downloaded at the next start
-        case "battery": return qsTr("Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then.")
-        case "failed": return auto.failure || qsTr("Search needs uv")
-        case "photos": return qsTr("No photos are on this computer yet. Chitra looks at them as they arrive.")
-        case "offline": return qsTr("The rest of your photos waits until iCloud can be reached.")
-        case "setting": return qsTr("This needs photos that aren’t on this computer, and Chitra is set not to download them by itself.")
-        case "room": return qsTr("This needs more photos from iCloud, and the cache has no room for them next to those you opened. You can raise the cache limit in Preferences.")
-        case "downloads": return qsTr("The photos this needs couldn’t be downloaded from iCloud. Chitra tries again later.")
-        case "terminal": return qsTr("Chitra is looking at your photos in a terminal already.")
+        case "stopped": return auto.downloadsPhotos ? qsTr("Search setup is paused until you next open Chitra.")
+                                                   : qsTr("Search setup is paused.") // nothing is downloaded at the next start
+        case "battery": return qsTr("Search setup is paused on battery. It continues at the next sync after you plug in.")
+        case "failed": return auto.failure || qsTr("Search needs a free tool called uv. Install it with your package manager.")
+        case "photos": return qsTr("No photos here yet. They’ll be scanned as they arrive.")
+        case "offline": return qsTr("The remaining photos will be scanned when iCloud is back.")
+        case "setting": return qsTr("Some photos aren’t downloaded, and automatic downloads for search are off.")
+        case "room": return qsTr("Not enough cache space to finish preparing search. Raise the cache limit in Preferences.")
+        case "downloads": return qsTr("Some photos for search couldn’t be downloaded. Chitra will try again later.")
+        case "terminal": return qsTr("Search is already being prepared from a terminal.")
         default: return ""
         }
     }
@@ -58,7 +58,7 @@ RowLayout {
         textFormat: Text.PlainText
         text: {
             const _lang = root.languageKey
-            return !root.running ? "" : root.backendRef.indexRunning ? root.backendRef.indexJob.statusText : qsTr("Getting search ready…")
+            return !root.running ? "" : root.backendRef.indexRunning ? root.backendRef.indexJob.statusText : qsTr("Preparing search…")
         }
         font.pixelSize: 13
         color: root.themeObj ? root.themeObj.foreground : "white"
@@ -73,8 +73,8 @@ RowLayout {
         text: {
             const _lang = root.languageKey
             if (!root.running && root.resumes)
-                return root.goesOn ? qsTr("Continue") : qsTr("Try again")
-            return root.running ? qsTr("Stop") : root.setup ? qsTr("Set up search…") : qsTr("Look at more photos…")
+                return root.goesOn ? qsTr("Continue") : qsTr("Retry")
+            return root.running ? qsTr("Stop") : root.setup ? qsTr("Set Up Search…") : qsTr("Scan More Photos…")
         }
         Accessible.role: Accessible.Button
         Accessible.name: text

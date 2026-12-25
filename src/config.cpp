@@ -35,14 +35,14 @@ const QVector<Setting> &schema() {
          "A fixed cache limit in GB instead of Auto. 0 is Auto. If the disk runs low, Chitra still uses less."},
         // Background preparation of small previews for uncached photos (Q22).
         {QStringLiteral("cache.prepare_previews"), Type::Bool, true, 0, nullptr, false,
-         "Prepare small previews of photos that aren't cached yet, in the background."},
+         "Download small previews ahead of time, so photos appear faster as you scroll."},
         // The switch every iCloud write sits behind (F0.6). On by default: turning it off
         // makes Chitra read-only.
         {QStringLiteral("icloud.writes"), Type::Bool, true, 0, "CHITRA_ICLOUD_WRITES", false,
-         "Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos."},
+         "Allow changes to iCloud: favoriting, moving photos to Recently Deleted, uploading photos and editing albums. Off, Chitra is read-only."},
         // What goes on once the window has closed (#620).
         {QStringLiteral("icloud.work_after_close"), Type::Bool, true, 0, "CHITRA_WORK_AFTER_CLOSE", true,
-         "Finish a running sync, uploads and getting search ready after the window closes; after that nothing is left running. `chitra status` shows what goes on, `chitra stop` ends it."},
+         "Finish syncing, uploads and search setup after the window closes, then quit. `chitra status` shows the progress, `chitra stop` stops it."},
         // Whether videos and Live Photos open without sound. The viewer's mute toggle still
         // wins for the rest of the session.
         {QStringLiteral("viewer.videos_start_muted"), Type::Bool, false, 0, "CHITRA_VIDEOS_START_MUTED", true,
@@ -60,7 +60,7 @@ const QVector<Setting> &schema() {
          {QStringLiteral("years"), QStringLiteral("months"), QStringLiteral("days"), QStringLiteral("all")}},
         // Whether the index search and People need is kept up to date without being asked (#481).
         {QStringLiteral("search.index"), Type::Choice, QStringLiteral("auto"), 0, "CHITRA_SEARCH_INDEX", true,
-         "How search gets ready, on this computer: auto (by itself, while Chitra is open; it downloads the software and models "
+         "How Chitra prepares search, on this computer: auto (by itself, while Chitra is open; it downloads the software and models "
          "for it, and photos from iCloud that aren't here), local (the same, but no photos are downloaded for it) or manual "
          "(only when you start it, in Search, in People or with `chitra index`).",
          {QStringLiteral("auto"), QStringLiteral("local"), QStringLiteral("manual")}},

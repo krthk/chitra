@@ -498,7 +498,7 @@ def run_probe(
             code = input_fn("6-digit verification code: ").strip()
             try:
                 if not api.validate_2fa_code(code):
-                    result.error = "Invalid 2FA verification code."
+                    result.error = "That code isn’t right. Try again."
                     return result
             except (
                 PyiCloudTrustedDeviceVerificationException,

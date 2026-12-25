@@ -171,7 +171,7 @@ Item {
         const _lang = root.languageKey
         const lines = []
         if (cancelled > 0)
-            lines.push(qsTr("%Ln photos waiting to upload will be cancelled.", "", cancelled))
+            lines.push(qsTr("%Ln photos waiting to upload will be canceled.", "", cancelled))
         if (pasted > 0)
             lines.push(qsTr("%Ln were pasted into Chitra and may have no other copy.", "", pasted))
         return lines
@@ -199,7 +199,7 @@ Item {
             Line {
                 objectName: "signOutIntro"
                 visible: !root.removeOnly
-                text: qsTr("Chitra will stop updating on this computer. Your photos stay in iCloud and on your other devices.")
+                text: qsTr("Chitra will stop syncing on this computer. Your photos stay in iCloud and on your other devices.")
             }
             Line {
                 objectName: "removeLibraryIntro"
@@ -235,7 +235,7 @@ Item {
                     objectName: "keepLibraryChoice"
                     chosen: !root.removeChosen
                     text: qsTr("Keep it")
-                    detail: qsTr("Browse %Ln photos offline. Anyone using this computer account can still see them.", "", root.photos)
+                    detail: qsTr("Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.", "", root.photos)
                     warnings: root.waiting > 0
                               ? [qsTr("%Ln photos waiting to upload will continue when you sign in again.", "", root.waiting)] : []
                     onClicked: root.removeChosen = false

@@ -15,7 +15,7 @@ Item {
     implicitHeight: body.implicitHeight
 
     readonly property bool needsAttention: ["needs_login", "session_expired", "needs_2fa", "adp_blocked", "account_mismatch", "sidecar_missing"].includes(backend.authState)
-    // Library updates only: uploads run beside them and never hold up Check now or a pause.
+    // Syncing only: uploads run beside them and never hold up Sync Now or a pause.
     // The other work goes on without them, in the background and maybe for hours (#483).
     readonly property bool working: backend.syncBusy && backend.syncPhase !== "scanning"
     readonly property string coreState: needsAttention ? "attention"
@@ -30,7 +30,7 @@ Item {
     readonly property string statusText: {
         const _lang = translator.language
         if (needsAttention) {
-            if (backend.authState === "session_expired") return qsTr("iCloud session expired")
+            if (backend.authState === "session_expired") return qsTr("iCloud sign-in expired")
             if (backend.authState === "needs_2fa") return qsTr("Verification required")
             if (backend.authState === "adp_blocked") return qsTr("iCloud access blocked")
             if (backend.authState === "account_mismatch") return qsTr("Different Apple Account")
@@ -42,20 +42,37 @@ Item {
         if (backend.authState === "signing_in") return qsTr("Signing in to iCloud…")
         if (backend.authState === "verifying_2fa") return qsTr("Verifying code…")
         if (backend.authState === "clearing_library") return qsTr("Removing the library from this computer…")
-        if (backend.syncPaused) return working ? qsTr("Pausing library updates…") : qsTr("Library updates paused")
+        if (backend.syncPaused) return working ? qsTr("Pausing sync…") : qsTr("Sync paused")
         if (backend.syncPhase === "crawl")
             return backend.syncTotal > 0
-                ? qsTr("Syncing %1 / %2").arg(backend.syncSynced.toLocaleString(Qt.locale(), 'f', 0)).arg(backend.syncTotal.toLocaleString(Qt.locale(), 'f', 0))
+                ? qsTr("Syncing %1 of %2").arg(backend.syncSynced.toLocaleString(Qt.locale(), 'f', 0)).arg(backend.syncTotal.toLocaleString(Qt.locale(), 'f', 0))
                 : qsTr("Syncing library…")
         if (backend.syncPhase === "changes") return qsTr("Checking for new photos…")
         if (backend.syncPhase === "albums") return qsTr("Syncing albums…")
         if (backend.uploads.uploading) return backend.uploads.statusText
-        return indexText || backgroundText || qsTr("iCloud connected")
+        if (syncFailed) return qsTr("Couldn’t finish syncing")
+        return indexText || backgroundText || connectedText
+    }
+    // The last sync couldn't read everything, and the next one tries again: said here, and nowhere else (#335).
+    readonly property bool syncFailed: backend.syncOutcome === "failed" && backend.authState === "authenticated"
+    readonly property string connectedText: {
+        const _lang = translator.language
+        return backend.syncOutcome === "ok" ? qsTr("Up to date") : qsTr("iCloud connected")
+    }
+    // As the menu opens: nothing keeps it current, and it is only a glance.
+    function checkedAgo(): string {
+        if (isNaN(backend.syncedAt.getTime()))
+            return ""
+        const minutes = Math.floor((Date.now() - backend.syncedAt.getTime()) / 60000)
+        return minutes < 1 ? qsTr("Checked just now")
+            : minutes < 60 ? qsTr("Checked %Ln minutes ago", "", minutes)
+            : minutes < 48 * 60 ? qsTr("Checked %Ln hours ago", "", Math.floor(minutes / 60))
+            : qsTr("Checked %Ln days ago", "", Math.floor(minutes / 1440))
     }
     readonly property string indexText: {
         const _lang = translator.language
         return backend.indexRunning ? backend.indexJob.statusText
-            : backend.autoIndex.state === "working" ? qsTr("Getting search ready…") : "" // between two steps
+            : backend.autoIndex.state === "working" ? qsTr("Preparing search…") : "" // between two steps
     }
     readonly property string indexLeft: {
         const _lang = translator.language
@@ -66,16 +83,16 @@ Item {
     readonly property string indexHeld: {
         const _lang = translator.language
         switch (backend.autoIndex.state) {
-        case "stopped": return backend.autoIndex.downloadsPhotos ? qsTr("Getting search ready was stopped. It goes on the next time you start Chitra.")
-                                                                  : qsTr("Getting search ready was stopped.") // nothing is downloaded at the next start
-        case "battery": return qsTr("Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then.")
-        case "failed": return backend.autoIndex.failure || qsTr("Search needs uv")
+        case "stopped": return backend.autoIndex.downloadsPhotos ? qsTr("Search setup is paused until you next open Chitra.")
+                                                                  : qsTr("Search setup is paused.") // nothing is downloaded at the next start
+        case "battery": return qsTr("Search setup is paused on battery. It continues at the next sync after you plug in.")
+        case "failed": return backend.autoIndex.failure || qsTr("Search needs a free tool called uv. Install it with your package manager.")
         case "working": return ""
         }
         switch (backend.autoIndex.waitingFor) { // as in IndexAction; the setting is the user's own choice
-        case "offline": return qsTr("Search: the rest of your photos waits until iCloud can be reached.")
-        case "room": return qsTr("Search needs more photos from iCloud, and the cache has no room for them next to those you opened. You can raise the cache limit in Preferences.")
-        case "downloads": return qsTr("The photos search needs couldn’t be downloaded from iCloud. Chitra tries again later.")
+        case "offline": return qsTr("Search setup continues when iCloud is back.")
+        case "room": return qsTr("Not enough cache space to finish preparing search. Raise the cache limit in Preferences.")
+        case "downloads": return qsTr("Some photos for search couldn’t be downloaded. Chitra will try again later.")
         default: return ""
         }
     }
@@ -84,8 +101,8 @@ Item {
         const _lang = translator.language
         const count = n => n.toLocaleString(Qt.locale(), 'f', 0)
         switch (backend.backgroundPhase) {
-        case "media_types": return qsTr("Getting media types: %1 of %2").arg(count(backend.backgroundDone)).arg(count(backend.backgroundTotal))
-        case "details": return qsTr("Getting photo details: %1 of %2").arg(count(backend.backgroundDone)).arg(count(backend.backgroundTotal))
+        case "media_types": return qsTr("Updating photo details: %1 of %2").arg(count(backend.backgroundDone)).arg(count(backend.backgroundTotal))
+        case "details": return qsTr("Updating photo details: %1 of %2").arg(count(backend.backgroundDone)).arg(count(backend.backgroundTotal))
         case "people": return qsTr("Syncing people…")
         default: return ""
         }
@@ -95,9 +112,10 @@ Item {
                                        indexText, statusText !== indexText ? indexTime : "", indexLeft, indexHeld, backgroundText]
         .filter(line => line !== "" && line !== statusText)
     readonly property string detailText: needsAttention ? authMessage
-        : coreState === "unreachable" ? qsTr("Photos already on this computer remain available.")
+        : coreState === "unreachable" ? qsTr("Photos on this computer are still available.")
         : backend.authState === "clearing_library" ? ""
         : backend.syncPaused ? qsTr("New photos and changes won’t appear until you resume.")
+        : syncFailed && !working ? qsTr("Chitra will try again at the next sync.")
         : ""
     // Only a full crawl lasts long enough to be worth pausing from the header. Quick checks on
     // every focus would make the button flash, so they leave pausing to the details popup.
@@ -116,10 +134,10 @@ Item {
         switch (state) {
         case "attention": return qsTr("iCloud needs attention")
         case "unreachable": return qsTr("Can’t reach iCloud")
-        case "paused": return qsTr("Library updates paused")
-        case "syncing": return qsTr("iCloud activity")
+        case "paused": return qsTr("Sync paused")
+        case "syncing": return qsTr("Syncing with iCloud")
         case "background": return qsTr("Working in the background")
-        default: return qsTr("iCloud connected")
+        default: return syncFailed ? qsTr("Couldn’t finish syncing") : connectedText
         }
     }
     property bool ready: false
@@ -227,8 +245,8 @@ Item {
                 Layout.maximumWidth: Layout.preferredWidth
                 Layout.preferredWidth: status.offersPause ? 32 : implicitWidth
                 text: status.coreState === "unreachable" ? qsTr("Retry") : backend.syncPaused ? qsTr("Resume") : ""
-                Accessible.name: status.coreState === "unreachable" ? qsTr("Retry iCloud connection") : backend.syncPaused ? qsTr("Resume library updates") : qsTr("Pause library updates")
-                Accessible.description: status.coreState === "unreachable" ? qsTr("Photos already on this computer remain available.") : qsTr("Photos you open can still download.")
+                Accessible.name: status.coreState === "unreachable" ? qsTr("Retry iCloud connection") : backend.syncPaused ? qsTr("Resume Sync") : qsTr("Pause Sync")
+                Accessible.description: status.coreState === "unreachable" ? qsTr("Photos on this computer are still available.") : qsTr("Photos you open can still download.")
                 ToolTip.visible: hovered
                 ToolTip.delay: 400
                 ToolTip.text: Accessible.name + (status.coreState === "unreachable" ? "" : " (Shift+R)") + "\n" + Accessible.description
@@ -256,8 +274,7 @@ Item {
                     .filter(line => line !== status.coreLabel(status.coreState)).join("\n")
                 ToolTip.visible: hovered && !details.opened // the menu says it, and the tooltip would cover it
                 ToolTip.delay: 400
-                ToolTip.text: [status.statusText, ...status.otherLines, status.canSignOut ? backend.appleId : "", qsTr("Show account and sync details")]
-                    .filter(line => line !== "").join("\n")
+                ToolTip.text: status.statusText // the rest is in the menu
                 onClicked: details.opened ? details.close() : details.open()
                 contentItem: Item {
                     SyncIcon {
@@ -425,6 +442,19 @@ Item {
                 wrapMode: Text.Wrap
             }
             Label {
+                objectName: "syncCheckedLabel"
+                visible: text !== "" && backend.syncOutcome === "ok" && status.statusText === status.connectedText
+                textFormat: Text.PlainText
+                text: {
+                    const _lang = translator.language
+                    return details.opened || details.visible ? status.checkedAgo() : ""
+                }
+                Layout.fillWidth: true
+                color: theme.colors.muted || theme.foreground
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            Label {
                 objectName: "syncAccountLabel"
                 visible: status.canSignOut && text !== ""
                 textFormat: Text.PlainText
@@ -435,6 +465,7 @@ Item {
                 wrapMode: Text.WrapAnywhere
             }
             Label {
+                objectName: "syncDetailLabel"
                 textFormat: Text.PlainText
                 visible: text !== ""
                 text: status.detailText
@@ -483,7 +514,7 @@ Item {
                 objectName: "uploadRetryAction"
                 visible: backend.uploads.failedCount > 0
                 enabled: backend.canUpload
-                text: qsTr("Retry failed uploads")
+                text: qsTr("Retry Failed Uploads")
                 onClicked: {
                     details.close()
                     backend.uploads.retry([])
@@ -493,7 +524,7 @@ Item {
                 id: uploadDiscardAction
                 objectName: "uploadDiscardAction"
                 visible: backend.uploads.failedCount > 0
-                text: qsTr("Discard failed uploads")
+                text: qsTr("Discard Failed Uploads")
                 onClicked: {
                     details.close()
                     backend.uploads.discard([])
@@ -534,7 +565,7 @@ Item {
                 objectName: "indexStopAction"
                 visible: status.indexText !== ""
                 enabled: status.indexText !== "" && !(backend.indexRunning && backend.indexJob.stopping)
-                text: qsTr("Stop")
+                text: qsTr("Stop Preparing Search")
                 onClicked: {
                     details.close()
                     if (backend.autoIndex.state === "working")
@@ -558,7 +589,7 @@ Item {
                 objectName: "indexResumeAction"
                 readonly property bool goesOn: ["stopped", "battery"].includes(backend.autoIndex.state)
                 visible: status.indexHeld !== "" && (backend.autoIndex.state !== "idle" || backend.autoIndex.waitingFor === "downloads")
-                text: goesOn ? qsTr("Continue") : qsTr("Try again")
+                text: goesOn ? qsTr("Continue") : qsTr("Retry")
                 onClicked: {
                     details.close()
                     backend.autoIndex.resume()
@@ -594,7 +625,7 @@ Item {
                 objectName: "syncRefreshAction"
                 visible: !status.needsAttention && status.coreState !== "unreachable" && !backend.syncPaused
                 enabled: backend.authState === "authenticated" && !status.working
-                text: qsTr("Check now")
+                text: qsTr("Sync Now")
                 shortcut: "R"
                 onClicked: {
                     details.close()
@@ -606,7 +637,7 @@ Item {
                 objectName: "syncUpdatesAction"
                 visible: !status.needsAttention && status.coreState !== "unreachable"
                 enabled: backend.authState !== "clearing_library"
-                text: backend.syncPaused ? qsTr("Resume library updates") : qsTr("Pause library updates")
+                text: backend.syncPaused ? qsTr("Resume Sync") : qsTr("Pause Sync")
                 shortcut: "Shift+R"
                 onClicked: {
                     details.close()

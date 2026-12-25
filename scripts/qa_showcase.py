@@ -374,6 +374,8 @@ for line in sys.stdin:
         if auth_state == "authenticated":
             activity = Path(__file__).with_name("activity").exists()
             emit({{"event": "sync_progress", "zone": "PrimarySync", "synced": 0, "total": 0, "phase": "albums" if activity else "idle"}})
+            if not activity:
+                emit({{"event": "sync_outcome", "ok": True}})
             if activity:
                 emit({{"event": "background_progress", "phase": "details", "done": 21400, "total": 67000}})
     elif cmd == "fetch_assets":

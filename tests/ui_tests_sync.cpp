@@ -556,8 +556,8 @@ private slots:
             QVERIFY(finishSignOutRemoval(script, "fail"));
             QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
             QCOMPARE(ui.backend->errorMessage(),
-                     QCoreApplication::translate("chitra::ICloudSource", "Could not remove the whole library from this computer."
-                                                 " Chitra tries again the next time it starts."));
+                     QCoreApplication::translate("chitra::ICloudSource", "Couldn’t remove the whole library from this computer."
+                                                 " Chitra will try again the next time it starts."));
             QVERIFY(ui.backend->noticeMessage().isEmpty()); // never "Library removed"
             QVERIFY(!progress->isVisible());
             QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
@@ -1399,7 +1399,7 @@ private slots:
         QTRY_VERIFY(appleId->hasActiveFocus());
         settle(ui.window);
 
-        const QString incomplete = QStringLiteral("Enter both your Apple Account email and password.");
+        const QString incomplete = QStringLiteral("Enter your Apple Account email and password.");
         submit("passwordField", "signInSubmitButton"); // nothing typed
         QCOMPARE(sheet->property("validationError").toString(), incomplete);
         QVERIFY(signIn->property("opened").toBool());
@@ -1763,7 +1763,7 @@ private slots:
         QVERIFY(ui.backend->syncPaused());
         QTRY_COMPARE(sidecarCommands("sync_stop"), 1);
         QTRY_VERIFY(!syncBar->isVisible());
-        QTRY_COMPARE(syncLabel->property("statusText").toString(), QCoreApplication::translate("SyncStatus", "Library updates paused"));
+        QTRY_COMPARE(syncLabel->property("statusText").toString(), QCoreApplication::translate("SyncStatus", "Sync paused"));
         QVERIFY(pauseBtn->isVisible());
         // Neither focus nor R starts a sync while paused.
         pressChar(ui.window, 'R');
@@ -1799,6 +1799,62 @@ private slots:
         QVERIFY2(cmds.contains("\"auth_2fa\""), qPrintable(cmds));
         QVERIFY2(cmds.contains("\"auth_resume\""), qPrintable(cmds));
         QVERIFY2(cmds.contains("\"sign_out\""), qPrintable(cmds));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #335: a sync that couldn't read everything runs again by itself, so only the cloud's menu says so.
+    // One that could, says when that was.
+    void menuSaysHowTheLastSyncWent() {
+        QTemporaryDir script;
+        const auto state = [&](const QJsonArray &events) {
+            return syncStatusState(script.path(), "authenticated", "idle", false, 0, {{"events", events}});
+        };
+        QVERIFY(state({}));
+        UiHarness ui;
+        QVERIFY(ui.init("sync-outcome", "en", false, seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        click(ui.window, named(ui.root, "syncStatusButton"));
+        QTRY_VERIFY(popup->property("opened").toBool());
+        auto *menu = popup->property("contentItem").value<QQuickItem *>();
+        const auto shown = [&] {
+            QStringList out{named(ui.root, "syncHeader")->property("coreState").toString()};
+            for (const char *name : {"syncStatusLabel", "syncCheckedLabel", "syncDetailLabel"}) {
+                if (auto *label = named(menu, name); label && label->isVisible())
+                    out << label->property("text").toString();
+            }
+            return out;
+        };
+        QTRY_COMPARE(shown(), QStringList({"connected", "iCloud connected"})); // it doesn't know yet
+
+        QVERIFY(state({QJsonObject{{"event", "error"}, {"code", "network"}, {"reason", "sync_failed"}, {"message", "HTTP 503 from ckdatabasews"}},
+                       QJsonObject{{"event", "sync_outcome"}, {"ok", false}}}));
+        ui.backend->refreshNow();
+        QTRY_COMPARE(shown(), QStringList({"connected", "Couldn’t finish syncing", "Chitra will try again at the next sync."}));
+        QCOMPARE(ui.backend->errorMessage(), QString());
+        QVERIFY(ui.backend->debugLogs().join('\n').contains("HTTP 503"));
+        settle(ui.window);
+        ui.snapshot("failed");
+
+        QVERIFY(state({QJsonObject{{"event", "sync_outcome"}, {"ok", true}}}));
+        ui.backend->refreshNow();
+        QTRY_COMPARE(shown(), QStringList({"connected", "Up to date", "Checked just now"}));
+        settle(ui.window);
+        ui.snapshot("current");
+
+        // Another account's library takes its place, without a sign-out in between: nothing is known of that one.
+        for (const char *other : {"account_mismatch", "clearing_library"}) {
+            ui.backend->refreshNow();
+            QTRY_COMPARE(ui.backend->syncOutcome(), QString("ok"));
+            QVERIFY(syncStatusState(script.path(), "authenticated", "idle", false, 0,
+                                    {{"events", QJsonArray{QJsonObject{{"event", "auth_state"}, {"state", other}}}}}));
+            ui.backend->refreshNow();
+            QTRY_COMPARE(ui.backend->syncOutcome(), QString());
+            QVERIFY(!ui.backend->syncedAt().isValid());
+            QVERIFY(state({QJsonObject{{"event", "auth_state"}, {"state", "authenticated"}},
+                           QJsonObject{{"event", "sync_outcome"}, {"ok", true}}}));
+            ui.backend->retryAuth();
+        }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

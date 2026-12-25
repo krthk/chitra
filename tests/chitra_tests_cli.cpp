@@ -1708,10 +1708,10 @@ private slots:
         };
         QVERIFY(breakAgent("claude"));
         QVERIFY(connectAgents());
-        QCOMPARE(backend.errorMessage(), "Couldn't connect Chitra to Claude Code.");
+        QCOMPARE(backend.errorMessage(), "Couldn’t connect Chitra to Claude Code.");
         QVERIFY(breakAgent("codex"));
         QVERIFY(connectAgents());
-        QCOMPARE(backend.errorMessage(), "Couldn't connect Chitra to Claude Code or Codex.");
+        QCOMPARE(backend.errorMessage(), "Couldn’t connect Chitra to Claude Code or Codex.");
     }
 
     void mcpSetupRegistersWithAgents() {

@@ -29,22 +29,22 @@ Item {
         if (root.needsIndex && action.why !== "")
             return action.why
         if (root.needsIndex && root.autoState !== "" && (root.autoState !== "idle" || action.waitingFor !== ""))
-            return qsTr("Faces are being looked for")
+            return qsTr("Finding faces…")
         switch (root.problem) {
         case "": break
         case "no-index":
-        case "no-faces": return qsTr("Your photos haven’t been checked for faces yet")
-        case "other-version": return qsTr("The search index is from another version of Chitra")
-        case "no-uv": return qsTr("Search needs uv")
+        case "no-faces": return qsTr("Your photos haven’t been scanned for faces yet")
+        case "other-version": return qsTr("Search needs to rescan your photos after an update")
+        case "no-uv": return qsTr("Search needs a free tool called uv. Install it with your package manager.")
         case "no-runtime": return qsTr("Search needs to be set up again")
         case "sample-library": return ""
-        default: return qsTr("Couldn’t count the photos")
+        default: return qsTr("Couldn’t count each person’s photos")
         }
         if (!root.people || root.people.lookedAt >= root.people.lookedAtOf)
             return ""
         if (action.why !== "") // it doesn't go on
-            return qsTr("Faces checked in %1 of %2 photos.").arg(root.number(root.people.lookedAt)).arg(root.number(root.people.lookedAtOf)) + " " + action.why
-        return qsTr("Faces checked in %1 of %2 photos so far").arg(root.number(root.people.lookedAt))
+            return qsTr("Scanned %1 of %2 photos for faces.").arg(root.number(root.people.lookedAt)).arg(root.number(root.people.lookedAtOf)) + " " + action.why
+        return qsTr("Scanned %1 of %2 photos for faces so far").arg(root.number(root.people.lookedAt))
                                                              .arg(root.number(root.people.lookedAtOf))
     }
 
@@ -305,7 +305,7 @@ Item {
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            text: qsTr("Nobody is named yet")
+            text: qsTr("No named people yet")
             font.pixelSize: 20
             font.bold: true
             color: root.fg
@@ -314,7 +314,7 @@ Item {
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            text: qsTr("Name people in Photos on your iPhone or Mac, and they appear here.")
+            text: qsTr("Name people in Photos on your iPhone or Mac, and they’ll appear here.")
             color: root.muted
         }
     }

@@ -55,13 +55,11 @@ void PortalFilePicker::start(const QString &method, const QString &title, QVaria
 
 void PortalFilePicker::onFailed(const QDBusError &error) {
     if (error.type() == QDBusError::Disconnected)
-        emit failed(tr("Desktop portal D-Bus session is unavailable."));
+        emit failed(tr("The file picker isn’t available."));
     else if (PortalRequest::isMissing(error))
-        emit failed(tr("No file chooser is available. Install xdg-desktop-portal and a backend for "
-                       "your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, "
-                       "then try again."));
+        emit failed(tr("No file picker is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again."));
     else
-        emit failed(tr("Could not open file chooser: %1").arg(error.message()));
+        emit failed(tr("Couldn’t open the file picker: %1").arg(error.message()));
 }
 
 void PortalFilePicker::onAnswered(uint response, const QVariantMap &results) {
@@ -75,7 +73,7 @@ void PortalFilePicker::onAnswered(uint response, const QVariantMap &results) {
     for (const QString &uri : uris) {
         const QString path = QUrl(uri).toLocalFile();
         if (path.isEmpty()) {
-            emit failed(tr("Selected location is not a local file path."));
+            emit failed(tr("Choose a location on this computer."));
             return;
         }
         localPaths << path;

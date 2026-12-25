@@ -147,7 +147,7 @@ private slots:
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 20);
+            QCOMPARE(sent.first().value("protocol").toInt(), 21);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -169,7 +169,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 20);
+            QCOMPARE(sent.first().value("protocol").toInt(), 21);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -269,7 +269,7 @@ private slots:
         QTRY_COMPARE(backend.wholeLibraryCount(), 1);
         backend.signOut(removeLibrary);
         QCOMPARE(backend.authState(), QString("sidecar_missing"));
-        QVERIFY2(backend.errorMessage().contains("chitra-sync"), qPrintable(backend.errorMessage()));
+        QVERIFY2(backend.errorMessage().contains("Reinstall Chitra"), qPrintable(backend.errorMessage()));
         QCOMPARE(backend.noticeMessage(), QString());
     }
 
@@ -428,7 +428,7 @@ private slots:
 
         backend.signOut();
         QVERIFY(!backend.viewerMediaLoading());
-        QVERIFY(backend.viewerMediaError().contains("Sync stopped"));
+        QVERIFY(backend.viewerMediaError().contains("interrupted"));
         QCOMPARE(backend.totalCount(), 1);
     }
 
@@ -552,7 +552,7 @@ private slots:
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(backend.totalCount(), 30);
-            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 20);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 21);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
             QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library
@@ -1681,7 +1681,7 @@ private slots:
         rig.picker()->open();
         QTRY_VERIFY(rig.picker()->asking());
         rig.picker()->addTo("TRIP");
-        QTRY_COMPARE(rig.backend->errorMessage(), message); // also after "iCloud sync stopped unexpectedly"
+        QTRY_COMPARE(rig.backend->errorMessage(), message); // also after "Sync stopped unexpectedly"
         QVERIFY(rig.picker()->idle());
         rig.backend->refreshNow(); // starts the sidecar again if it is gone
         QTRY_VERIFY(rig.backend->canAlbums());
@@ -2156,7 +2156,7 @@ private slots:
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
         QVERIFY(!backend.canUpload());
         backend.uploads()->addPaths({dir.filePath("a.jpg")});
-        QVERIFY2(backend.errorMessage().contains("writes = true"), qPrintable(backend.errorMessage()));
+        QVERIFY2(backend.errorMessage().contains("Allow changes to iCloud"), qPrintable(backend.errorMessage()));
         backend.uploads()->addUrls({QUrl("https://example.com/cat.jpg")});
         backend.uploads()->importFiles();
         QTest::qWait(50);
@@ -2417,7 +2417,7 @@ private slots:
     // #161: with no sidecar, a Shared Album photo's downloads fail under its own source, as a
     // library photo's do, instead of leaving the tile, the drag or the copy waiting.
     void downloadsWithoutSidecarEndForSharedAlbumPhotos() {
-        const QString photo = "Photo not cached while offline.", video = "Video not cached while offline.";
+        const QString photo = "This photo isn’t downloaded, and iCloud can’t be reached.", video = "This video isn’t downloaded, and iCloud can’t be reached.";
         DownloadHarness h;
         QVERIFY(h.init({}));
         chitra::Backend &backend = *h.backend;
@@ -2505,7 +2505,7 @@ private slots:
         offline.backend->copyAssetToClipboard();
         QTRY_COMPARE(copied().size(), 1);
         QCOMPARE(QFileInfo(copied().first()).completeBaseName(), QString("CACHED"));
-        QCOMPARE(offline.backend->errorMessage(), QString("Couldn't copy 2 photos"));
+        QCOMPARE(offline.backend->errorMessage(), QString("Couldn’t copy 2 photos"));
     }
 
     // #501: Favorite and Delete of a selection change what iCloud confirmed for each photo, leave out
@@ -2575,7 +2575,7 @@ private slots:
         QCOMPARE(backend.deletableIds(), QStringList());
         // Nor does a copy start hundreds of downloads.
         backend.copyAssetToClipboard();
-        QTRY_COMPARE(backend.noticeMessage(), QString("Too many photos to download for copying. Use Export."));
+        QTRY_COMPARE(backend.noticeMessage(), QString("Too many photos to copy at once. Export them instead."));
         backend.clearSelection();
 
         // Mixed: the ones that aren't favorites are sent, and shown at once.
@@ -2588,7 +2588,7 @@ private slots:
         QCOMPARE(hearts(), QStringList({"p0", "p1", "p2", "p3"}));
         QVERIFY(backend.favoriteTarget().value("isFavorite").toBool());
         QTRY_VERIFY(!sent().isEmpty() && sent().first() == QStringList({"p0", "p2", "p3"}));
-        QTRY_COMPARE(backend.errorMessage(), QString("Couldn't favorite 1 photos"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Couldn’t favorite 1 photos"));
         QCOMPARE(hearts(), QStringList({"p0", "p1", "p3"}));
         QTRY_VERIFY(backend.favoriteTarget().value("enabled").toBool());
         QCOMPARE(hearts(), QStringList({"p0", "p1", "p3"})); // from the catalog now
@@ -2609,7 +2609,7 @@ private slots:
         QVERIFY(mode("partial:p3"));
         backend.setFocusedIndex(index("p1"));
         backend.deleteAssets(backend.deletableIds());
-        QTRY_COMPARE(backend.errorMessage(), QString("Couldn't delete 1 photos"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Couldn’t delete 1 photos"));
         QTRY_COMPARE(backend.totalCount(), 502);
         QCOMPARE(index("p0"), -1);
         QCOMPARE(index("p1"), -1);
@@ -2631,7 +2631,7 @@ private slots:
         QCOMPARE(backend.deletableIds(), QStringList({"p501", "p502"}));
         backend.deleteAssets(backend.deletableIds());
         QTRY_COMPARE(backend.totalCount(), 500);
-        QCOMPARE(backend.noticeMessage(), QString("Skipped 1 photos that can't be changed"));
+        QCOMPARE(backend.noticeMessage(), QString("Skipped 1 photos that can’t be changed"));
         QCOMPARE(backend.selectedCount(), 0);
         QCOMPARE(model->compositeKeyAt(backend.focusedIndex()), QString("icloud|p500"));
 
@@ -2645,7 +2645,7 @@ private slots:
         QTRY_VERIFY(settled() && favorite("p4") && favorite("p5") && favorite("p6"));
         QVERIFY(mode("partial:p5"));
         backend.toggleFavorite();
-        QTRY_COMPARE(backend.errorMessage(), QString("Couldn't unfavorite 1 photos"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Couldn’t unfavorite 1 photos"));
         QTRY_VERIFY(settled());
         QVERIFY(!favorite("p4") && favorite("p5") && !favorite("p6"));
         QCOMPARE(backend.selectedCount(), 1);
@@ -2675,7 +2675,7 @@ private slots:
         QVERIFY(mode("partial:p5"));
         backend.clearNotice();
         backend.deleteAssets(backend.deletableIds());
-        QTRY_COMPARE(backend.errorMessage(), QString("Couldn't delete 1 photos"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Couldn’t delete 1 photos"));
         QTRY_COMPARE(backend.totalCount(), 1);
         QCOMPARE(backend.selectedCount(), 1);
         QVERIFY(backend.isSelected(index("p5")));
@@ -2695,12 +2695,14 @@ private slots:
     // the viewer says why at once instead of waiting that long; cached media still opens, and
     // thumbnails wait for the sign-in and arrive with it.
     void downloadsWithoutSessionSayWhyAndRecoverAfterSignIn() {
-        const QString gone = "iCloud is offline or signed out.";
-        for (const QString state : {"needs_login", "offline", "account_mismatch"}) {
+        const QString gone = "Sign in to iCloud to download this.";
+        const QString menu = "iCloud needs attention. Open the iCloud menu to continue.";
+        for (const auto &[state, why] : QList<QPair<QString, QString>>{{"needs_login", gone}, {"offline", "This photo isn’t downloaded, and iCloud can’t be reached."},
+                                                                       {"account_mismatch", menu}, {"adp_blocked", menu}}) {
             DownloadHarness h;
             QVERIFY2(h.init(state), qPrintable(state));
             h.backend->copyAssetToClipboard(1);
-            QTRY_VERIFY2(!h.backend->errorMessage().isEmpty(), qPrintable(state));
+            QTRY_COMPARE(h.backend->errorMessage(), why);
             h.backend->clearNotice();
             h.backend->beginDragOut(2);
             QTRY_VERIFY2(!h.backend->errorMessage().isEmpty(), qPrintable(state));
@@ -2795,7 +2797,7 @@ private slots:
     // to be gone, the copy, the drag and the viewer's video end with a message; navigating and
     // letting go stay safe, and the thumbnail still arrives with the next sign-in.
     void downloadsWaitingForResumeEndWhenTheSessionIsGone() {
-        const QString gone = "iCloud is offline or signed out.";
+        const QString gone = "Sign in to iCloud to download this.";
         DownloadHarness h;
         QVERIFY(h.init("resuming"));
         chitra::Backend &backend = *h.backend;
@@ -2851,7 +2853,7 @@ private slots:
         QCOMPARE(backend.errorMessage(), QString()); // still waiting, for the sign-in under way
         QVERIFY(h.sidecar("auth needs_login"));
         QVERIFY(h.waitForAuth("needs_login"));
-        QCOMPARE(backend.errorMessage(), QString("iCloud is offline or signed out."));
+        QCOMPARE(backend.errorMessage(), QString("Sign in to iCloud to download this."));
 
         // ...and one that opens a session delivers it.
         backend.copyAssetToClipboard(1);

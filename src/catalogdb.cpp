@@ -231,7 +231,7 @@ bool CatalogDb::open(QString *errorOut) {
                         .arg(m_migration.fromVersion)
                         .arg(m_migration.toVersion);
     } else if (m_migration.status == MigrationOutcome::Status::Failed) {
-        schemaErr = tr("Could not upgrade the photo library: %1. Nothing was changed.").arg(m_migration.error);
+        schemaErr = tr("Couldn’t upgrade the photo library: %1. Nothing was changed.").arg(m_migration.error);
         if (!m_migration.backupPath.isEmpty())
             schemaErr += QLatin1Char(' ') + tr("A backup is at %1.").arg(m_migration.backupPath);
     }

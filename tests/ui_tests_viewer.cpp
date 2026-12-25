@@ -2578,7 +2578,7 @@ private slots:
             waitForPlaced(ui.window, pill);
             QVERIFY(!spinner->property("running").toBool());
             QTRY_VERIFY(retryBtn->isVisible() && inViewport(retryBtn, ui.root));
-            QCOMPARE(label->property("text").toString(), QString("Could not load photo."));
+            QCOMPARE(label->property("text").toString(), QString("Couldn’t load this photo."));
             // Cached blue thumbnail stays visible underneath the error instead of a gray placeholder.
             QTRY_VERIFY(isBluePixel(pixelAtCenter()));
 
@@ -2920,8 +2920,8 @@ private slots:
             const char *expectedError;
         };
         const Case cases[] = {
-            {"dark-da-ltr", "da", false, false, "Video er ikke cachet i offlinetilstand."},
-            {"light-ar-rtl", "ar", true, true, "الفيديو غير مخزن مؤقتًا أثناء عدم الاتصال."},
+            {"dark-da-ltr", "da", false, false, "Videoen er ikke hentet, og iCloud kan ikke nås."},
+            {"light-ar-rtl", "ar", true, true, "هذا الفيديو غير منزّل، ولا يمكن الوصول إلى iCloud."},
         };
 
         for (const Case &c : cases) {

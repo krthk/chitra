@@ -256,7 +256,7 @@ FocusScope {
             Accessible.description: {
                 // Read out with the field: the chips before it are part of what is searched for.
                 const _lang = root.languageKey
-                return (root.search ? root.search.chips : []).map(chip => root.chipName(chip)).join(", ") || root.placeholder
+                return (root.search ? root.search.chips : []).map(chip => root.chipName(chip)).join(", ")
             }
 
             maximumLength: 500 // read anew on every keystroke

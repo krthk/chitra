@@ -69,9 +69,9 @@ private slots:
         worker.hold(false);
         QTRY_VERIFY_WITH_TIMEOUT(!sheetText("Download").isEmpty(), kWorkerMs);
         if (english) {
-            QCOMPARE(sheetText("Download"), QString("First it downloads what it needs for that, about 795 MB."));
-            QCOMPARE(sheetText("Gpu"), QString("It uses your NVIDIA graphics card. What that needs is downloaded if it isn’t here yet, up to 2.4 GB."));
-            QCOMPARE(sheetText("Private"), QString("This happens on this computer, and nothing leaves it."));
+            QCOMPARE(sheetText("Download"), QString("Downloads about 795 MB first."));
+            QCOMPARE(sheetText("Gpu"), QString("Downloads up to 2.4 GB more to use your NVIDIA graphics card."));
+            QCOMPARE(sheetText("Private"), QString("Your photos stay on this computer. You can stop at any time and continue later."));
         }
         settle(ui.window);
         ui.snapshot("sheet");
@@ -96,9 +96,11 @@ private slots:
         QVERIFY(ui.backend->isIndexRunning());
         auto *state = named(ui.root, "searchStateIndexStatus");
         if (english)
-            QTRY_COMPARE_WITH_TIMEOUT(state->property("text").toString(), QString("Getting search ready: 300 of 648"), kWorkerMs);
+            QTRY_COMPARE_WITH_TIMEOUT(state->property("text").toString(), QString("Preparing search: 300 of 648"), kWorkerMs);
         else
             QTRY_VERIFY_WITH_TIMEOUT(state->property("text").toString().contains("648") || state->property("text").toString().contains(QStringLiteral("٦٤٨")), kWorkerMs);
+        if (english)
+            QCOMPARE(named(ui.root, "searchStateTitle")->property("text").toString(), QString("Preparing search…")); // not "isn't set up yet"
         QCOMPARE(worker.asked().last(), QString("index --json"));
         QVERIFY(!named(ui.root, "searchStateCopy")->isVisible()); // it would only say that this one runs
         auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
@@ -120,6 +122,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(ui.visibleTile("icloud|2019-03-2"), kWorkerMs);
         QCOMPARE(ui.backend->totalCount(), 1);
         QCOMPARE(popup->findChild<QQuickItem *>("indexStatusLabel")->property("text").toString(), QString()); // it is over
+        QVERIFY(!named(ui.root, "searchStateTitle") || !named(ui.root, "searchStateTitle")->isVisible());
         if (english)
             QCOMPARE(ui.backend->noticeMessage(), QString("Search is ready"));
         pressKey(ui.window, Qt::Key_Escape);
@@ -175,7 +178,7 @@ private slots:
         }
         if (english) {
             QCOMPARE(textOf("indexNoticeText"),
-                     QString("Getting search ready on this computer. Downloads up to 1.1 GB to start."));
+                     QString("Preparing search on this computer. Downloads up to 1.1 GB to start."));
         }
         ui.snapshot("notice");
         const auto focusOn = [&](const char *name) {
@@ -210,8 +213,8 @@ private slots:
         pressKey(ui.window, Qt::Key_Return);
         QTRY_VERIFY_WITH_TIMEOUT(!textOf("searchStateIndexStatus").isEmpty(), kWorkerMs);
         if (english) {
-            QCOMPARE(textOf("searchStateTitle"), QString("Search is being prepared"));
-            QTRY_COMPARE_WITH_TIMEOUT(textOf("searchStateIndexStatus"), QString("Getting search ready: 300 of 648"), kWorkerMs);
+            QCOMPARE(textOf("searchStateTitle"), QString("Preparing search…"));
+            QTRY_COMPARE_WITH_TIMEOUT(textOf("searchStateIndexStatus"), QString("Preparing search: 300 of 648"), kWorkerMs);
         }
         QVERIFY(textOf("searchStateCopy").isEmpty()); // nothing to do for the user
         if (english)
@@ -234,13 +237,13 @@ private slots:
         click(ui.window, named(menu, "indexStopAction"));
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->autoIndex()->property("state").toString(), QString("stopped"), kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(!popup->property("visible").toBool(), kWorkerMs);
-        const QString held = "Getting search ready was stopped. It goes on the next time you start Chitra.";
+        const QString held = "Search setup is paused until you next open Chitra.";
         if (english) {
             QCOMPARE(textOf("searchStateTitle"), QString("Search isn’t ready yet"));
             QCOMPARE(textOf("searchStateText"), held);
             QCOMPARE(textOf("searchStateIndexButton"), QString("Continue"));
             // #535: with search.index = local, the next start downloads nothing: nothing is promised.
-            const QString local = "Getting search ready was stopped.";
+            const QString local = "Search setup is paused.";
             ui.backend->setSetting("search.index", "local");
             QTRY_COMPARE_WITH_TIMEOUT(textOf("searchStateText"), local, kWorkerMs);
             QVERIFY(openMenu());
@@ -279,9 +282,9 @@ private slots:
         QTest::addColumn<QString>("says");
         const QJsonObject missing{{"index", "missing"}, {"provider", "cpu"}}, ready{{"index", "ok"}, {"provider", "cpu"}, {"pending", 0},
             {"faces", QJsonObject{{"waiting", 12'000}, {"needs_larger", 12'000}}}, {"text", QJsonObject{{"waiting", 400}, {"needs_larger", 400}}}};
-        QTest::newRow("known") << QJsonArray{missing, ready} << "Getting search ready on this computer. Downloads about 2.4 GB, once.";
-        QTest::newRow("known at once") << QJsonArray{ready} << "Getting search ready on this computer. Downloads about 2.4 GB, once.";
-        QTest::newRow("not yet") << QJsonArray{missing} << "Getting search ready on this computer.";
+        QTest::newRow("known") << QJsonArray{missing, ready} << "Preparing search on this computer. Downloads about 2.4 GB.";
+        QTest::newRow("known at once") << QJsonArray{ready} << "Preparing search on this computer. Downloads about 2.4 GB.";
+        QTest::newRow("not yet") << QJsonArray{missing} << "Preparing search on this computer.";
     }
     void searchNoticeAddsUpTheDownloads() {
         QFETCH(QJsonArray, statuses);
@@ -378,7 +381,7 @@ private slots:
 
         QTRY_VERIFY_WITH_TIMEOUT(shown("indexNoticeText"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(item("indexNoticeText")->property("text").toString(),
-                                  QString("Getting search ready on this computer. Downloads up to 1.1 GB to start."), kWorkerMs);
+                                  QString("Preparing search on this computer. Downloads up to 1.1 GB to start."), kWorkerMs);
         for (const bool info : {false, true}) {
             if (info) {
                 click(ui.window, ui.visibleTile("icloud|2026-12-0"));
@@ -445,7 +448,7 @@ private slots:
     }
 
     // Most of a library can wait for iCloud: People, a search that finds nothing and the cloud's menu say
-    // so, and promise nothing. The cloud also says it to a pointer that rests on it.
+    // so, and promise nothing.
     void whatWaitsForICloudIsSaid() {
         std::unique_ptr<SearchWorker> worker;
         UiHarness ui;
@@ -460,7 +463,7 @@ private slots:
             return execCatalog(dataDir, "INSERT OR IGNORE INTO cache_entries (cache_key, tier, rel_path) VALUES ('t', 'thumb', 'thumbs/t');");
         }));
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->autoIndex()->property("waitingFor").toString(), QString("offline"), kWorkerMs);
-        const QString menuSays = "Search: the rest of your photos waits until iCloud can be reached.";
+        const QString menuSays = "Search setup continues when iCloud is back.";
         auto *cloud = named(ui.root, "syncStatusButton");
         settle(ui.window);
         QTest::mouseMove(ui.window, cloud->mapToScene(QPointF(cloud->width() / 2, cloud->height() / 2)).toPoint());
@@ -469,7 +472,7 @@ private slots:
             return tip && tip->property("visible").toBool() ? tip : nullptr;
         };
         QTRY_VERIFY_WITH_TIMEOUT(tooltip(), kWorkerMs);
-        QVERIFY2(tooltip()->property("text").toString().contains(menuSays), qPrintable(tooltip()->property("text").toString()));
+        QCOMPARE(tooltip()->property("text").toString(), QString("Can’t reach iCloud")); // why, and for what, is in the menu
 
         click(ui.window, cloud);
         auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
@@ -494,10 +497,10 @@ private slots:
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY_WITH_TIMEOUT(!popup->property("visible").toBool(), kWorkerMs);
 
-        const QString rest = "The rest of your photos waits until iCloud can be reached.";
+        const QString rest = "The remaining photos will be scanned when iCloud is back.";
         click(ui.window, named(ui.root, "navPeople"));
         QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "peopleNote") && named(ui.root, "peopleNote")->isVisible(), kWorkerMs);
-        QCOMPARE(named(ui.root, "peopleNote")->property("text").toString(), "Faces checked in 600 of 648 photos. " + rest);
+        QCOMPARE(named(ui.root, "peopleNote")->property("text").toString(), "Scanned 600 of 648 photos for faces. " + rest);
         settle(ui.window);
         ui.snapshot("people");
 
@@ -519,11 +522,11 @@ private slots:
         QTest::addColumn<QString>("button");
         const QByteArray image = "INSERT OR IGNORE INTO cache_entries (cache_key, tier, rel_path) VALUES ('t', 'thumb', 'thumbs/t');";
         QTest::newRow("no photo is here") << QByteArray("auto") << QByteArray("DELETE FROM cache_entries;")
-            << "No photos are on this computer yet. Chitra looks at them as they arrive." << "";
+            << "No photos here yet. They’ll be scanned as they arrive." << "";
         QTest::newRow("offline") << QByteArray("auto") << image
-            << "The rest of your photos waits until iCloud can be reached." << "";
+            << "The remaining photos will be scanned when iCloud is back." << "";
         QTest::newRow("not allowed") << QByteArray("local") << image
-            << "This needs photos that aren’t on this computer, and Chitra is set not to download them by itself." << "Look at more photos…";
+            << "Some photos aren’t downloaded, and automatic downloads for search are off." << "Scan More Photos…";
     }
 
     void searchSaysWhatItWaitsFor() {
@@ -556,7 +559,7 @@ private slots:
             click(ui.window, named(ui.root, "searchStateIndexButton"));
             QTRY_COMPARE_WITH_TIMEOUT(ui.backend->indexJob()->plan().value("ready").toBool(), true, kWorkerMs);
         }
-        ui.warnings.removeIf([](const QString &line) { return line.contains("Photo not cached while offline."); });
+        ui.warnings.removeIf([](const QString &line) { return line.contains("This photo isn’t downloaded, and iCloud can’t be reached."); });
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -566,9 +569,9 @@ private slots:
         QTest::addColumn<QString>("title");
         QTest::addColumn<QString>("detail");
         QTest::addColumn<QString>("button");
-        QTest::newRow("on battery") << true << "" << "Search isn’t ready yet" << "Getting search ready waits until this computer is plugged in. It goes on the next time Chitra starts or syncs then." << "Continue";
+        QTest::newRow("on battery") << true << "" << "Search isn’t ready yet" << "Search setup is paused on battery. It continues at the next sync after you plug in." << "Continue";
         QTest::newRow("no network") << false << "download_failed" << "Search isn’t ready yet"
-                                    << "Couldn’t download what search needs. Check your connection and try again." << "Try again";
+                                    << "Couldn’t download search files. Check your connection and try again." << "Retry";
     }
 
     void searchSaysWhyItIsNotReady() {
@@ -606,7 +609,7 @@ private slots:
         // The user can have it all the same.
         worker->holdBuild(true);
         click(ui.window, named(ui.root, "searchStateIndexButton"));
-        QTRY_COMPARE_WITH_TIMEOUT(textOf("searchStateTitle"), QString("Search is being prepared"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(textOf("searchStateTitle"), QString("Preparing search…"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(worker->asked().filter("index --json").size(), battery ? 1 : 2, kWorkerMs);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
@@ -642,7 +645,7 @@ private slots:
         };
         const QJsonObject people{{"phase", "people"}, {"done", 0}, {"total", 0}}, none{{"phase", ""}, {"done", 0}, {"total", 0}};
         const auto details = [](int done) { return QJsonObject{{"phase", "details"}, {"done", done}, {"total", 60'000}}; };
-        const QString index = "Getting search ready: 12,000 of 67,000", time = "About 46 minutes left in this step";
+        const QString index = "Preparing search: 12,000 of 67,000", time = "About 46 minutes left in this step";
         using Lines = QStringList;
         QCOMPARE(shown(), (Lines{"connected", "still", "iCloud connected"}));
 
@@ -654,11 +657,11 @@ private slots:
         QVERIFY(named(menu, "syncRefreshAction")->isEnabled());
         QVERIFY(goOn("authenticated", "idle", {{"phase", "media_types"}, {"done", 25}, {"total", 60'000}}));
         ui.backend->refreshNow();
-        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", "Getting media types: 25 of 60,000"}), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", "Updating photo details: 25 of 60,000"}), kWorkerMs);
         for (const int done : {3'000, 3'025}) {
             QVERIFY(goOn("authenticated", "idle", details(done)));
             ui.backend->refreshNow();
-            QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", "Getting photo details: " + QLocale(QLocale::English).toString(done) + " of 60,000"}), kWorkerMs);
+            QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", "Updating photo details: " + QLocale(QLocale::English).toString(done) + " of 60,000"}), kWorkerMs);
         }
 
         // Search being prepared comes before it, and a sync before both.
@@ -670,15 +673,16 @@ private slots:
         job->check("");
         QTRY_VERIFY_WITH_TIMEOUT(job->plan().value("ready").toBool(), kWorkerMs);
         QVERIFY(job->start());
-        const QString photos = "Getting photo details: 3,025 of 60,000";
+        const QString photos = "Updating photo details: 3,025 of 60,000";
         QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", index, time, photos}), kWorkerMs);
         QVERIFY(named(menu, "indexStopAction")->isVisible());
         settle(ui.window);
         ui.snapshot("index");
-        // The same to a screen reader and in the tooltip.
+        // The same to a screen reader; the tooltip has the headline only.
         QAccessibleInterface *spoken = QAccessible::queryAccessibleInterface(button);
         QCOMPARE(spoken->text(QAccessible::Name), QString("iCloud status: Working in the background"));
         QCOMPARE(spoken->text(QAccessible::Description), (Lines{index, time, photos, "Show account and sync details"}).join('\n'));
+        QCOMPARE(QQmlProperty(button, "ToolTip.text", qmlContext(button)).read().toString(), index); // one line: the menu has the rest
         // Files that wait don't take the headline, nor come between the index and its time.
         const auto upload = [&](const QString &state) {
             return syncStatusState(script.path(), "authenticated", "idle", false, 0, {{"background", details(3'025)},
@@ -686,7 +690,7 @@ private slots:
         };
         QVERIFY(upload("queued"));
         ui.backend->refreshNow();
-        const QString waiting = "1 file waits until iCloud is connected"; // this sidecar offers no uploads
+        const QString waiting = "1 upload waiting for iCloud"; // this sidecar offers no uploads
         QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", index, time, waiting, photos}), kWorkerMs);
         QCOMPARE(spoken->text(QAccessible::Description), (Lines{index, time, waiting, photos, "Show account and sync details"}).join('\n'));
         QVERIFY(upload("discarded"));
@@ -701,7 +705,7 @@ private slots:
         // Paused or without iCloud, that is what matters; search goes on by itself.
         QVERIFY(goOn("authenticated", "idle", none));
         ui.backend->toggleSyncPaused();
-        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"paused", "still", "Library updates paused", index, time}), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"paused", "still", "Sync paused", index, time}), kWorkerMs);
         ui.backend->toggleSyncPaused();
         QTRY_COMPARE_WITH_TIMEOUT(shown(), (Lines{"background", "still", index, time}), kWorkerMs);
         QVERIFY(goOn("authenticated", "idle", people));

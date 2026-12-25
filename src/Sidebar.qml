@@ -1040,7 +1040,7 @@ Rectangle {
             objectName: "sidebarSignInButton"
             Layout.fillWidth: true
             visible: root.signInAvailable
-            text: backend.authState === "needs_2fa" ? qsTr("Enter 2FA Code") : qsTr("Sign in to iCloud")
+            text: backend.authState === "needs_2fa" ? qsTr("Enter Code") : qsTr("Sign in to iCloud")
             onClicked: root.authenticationRequested()
         }
     }

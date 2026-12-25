@@ -126,7 +126,7 @@ opens Chitra's sign-in.
 - Copy photos (`Ctrl+C`), drag them into other apps, or export originals (`Ctrl+S`).
   With several photos selected, all of them go: a copy puts them on the clipboard as files. The
   bar above them has the same actions.
-- **Open with…** (`Ctrl+O`) opens a photo or video in another app, downloading it first
+- **Open With…** (`Ctrl+O`) opens a photo or video in another app, downloading it first
   if needed. The app gets its own temporary copy of the original (as Export saves it,
   without edits made in Photos), so nothing it does changes your library. Chitra removes
   the copy a day after it was last changed: save edits you want to keep somewhere else.
@@ -134,10 +134,11 @@ opens Chitra's sign-in.
 ## Syncing with iCloud
 
 Chitra refreshes when its window gets focus or when you press `R`, never with
-background polling ([your own timer](#keeping-up-on-a-schedule) can). The sidebar's iCloud menu offers **Check now** and
-**Pause/Resume library updates**. `Shift+R` also pauses library updates, including
-across restarts; photos you open can still download. Connection and sign-in problems
-show a prominent recovery action in the same menu.
+background polling ([your own timer](#keeping-up-on-a-schedule) can). The sidebar's iCloud menu offers **Sync Now** and
+**Pause Sync**. `Shift+R` also pauses syncing, including
+across restarts; photos you open can still download. The menu says when Chitra last checked
+iCloud, and if a sync couldn’t finish: the next one tries again, so nothing pops up over your
+photos. Connection and sign-in problems show a prominent recovery action in the same menu.
 
 ### After you close the window
 
@@ -146,17 +147,17 @@ Chitra. So is [getting search ready](#getting-search-ready), for the photos that
 computer runs on battery. Then nothing of it is left running. Opening Chitra meanwhile shows the progress and
 restarts nothing. Whatever needs you waits until you open it: signing in, deletions held for you to confirm,
 files added within the last seconds, which you could still undo, and photos that couldn't be put in their album,
-which you can retry. While library updates are paused,
+which you can retry. While syncing is paused,
 nothing goes on. New photos in iCloud are only looked for while Chitra is open, or when
 [a command or an agent](#how-current-the-answers-are) asks about your library.
 
 ```console
 $ chitra status
-The Chitra window is closed. Work goes on; `chitra stop` ends it.
+The Chitra window is closed. Work continues; `chitra stop` stops it.
   Syncing with iCloud (12000 of 48000)
   Uploading: 3 files left
-  Getting search ready: looking for faces (52000 of 61000)
-Work goes on after the window closes (icloud.work_after_close).
+  Preparing search: finding faces (52000 of 61000)
+Work continues after the window closes (icloud.work_after_close).
 ```
 
 - `chitra status` shows what goes on and what waits for you. It starts nothing. `--json` prints
@@ -170,7 +171,7 @@ Work goes on after the window closes (icloud.work_after_close).
 - `chitra stop` ends the work, within a few seconds. The next start of Chitra goes on from there.
   It leaves alone a sidecar that an open Chitra window is connected to: it then changes nothing, says so,
   and exits with 1.
-- To have the work end with the window, turn off **Keep working after closing** in Preferences.
+- To have the work end with the window, turn off **Finish work after closing** in Preferences.
 
 What went wrong meanwhile is in `~/.local/share/chitra/chitra-sync.log`, without your Apple ID or
 other private details. For getting search ready it is `index-after-close.log` beside it, of the last time.
@@ -178,9 +179,9 @@ other private details. For getting search ready it is `index-after-close.log` be
 ### In the background
 
 The cloud also shows when Chitra works in the background, and its menu says at what: syncing, adding photos,
-[getting search ready](#getting-search-ready), or, after a sync, getting media types, photo details and people. The
+[getting search ready](#getting-search-ready), or, after a sync, updating photo details and people. The
 arrows turn while Chitra syncs or adds photos. They stand still for the rest, which can take hours: you can go on using
-Chitra, and **Check now** doesn't wait for it.
+Chitra, and **Sync Now** doesn't wait for it.
 
 **Sign Out…** is in that menu too. Chitra asks what to do with the library on this
 computer:
@@ -192,7 +193,7 @@ computer:
   files you picked for upload and your settings are not touched. Signing in again downloads
   the library.
 
-Copies you made with **Open with…** stay until a day after they were last changed, since
+Copies you made with **Open With…** stay until a day after they were last changed, since
 the other app may still be editing them.
 
 If you kept the library, the menu offers **Remove Library from This Computer…** while you
@@ -206,7 +207,7 @@ stay available offline.
 
 Photos you delete in iCloud go from Chitra too. If one sync reports an unusually large
 number (more than 500 photos and more than 5% of the library), Chitra keeps them and
-asks you first: review them, apply the deletions, or ignore them for now.
+asks you first: review them, remove them, or choose **Not Now** to decide later.
 
 ## Making changes in iCloud
 
@@ -222,7 +223,7 @@ effect at the next start. With writes on, you can:
   favorites yet, Favorite adds those; if all are, it removes them. Delete asks first, with the
   number of photos. Chitra can't restore them yet: use Recently Deleted on iCloud.com or an Apple
   device, within 30 days.
-- **Put photos in an album**: press `A`, or choose **Add to album…** in a photo's menu. It works
+- **Put photos in an album**: press `A`, or choose **Add to Album…** in a photo's menu. It works
   on the photo you're on or the selected ones, up to 500 at a time, also in search results.
   Type to narrow the albums down or press `↓`, then press `Enter`, or click an album. Photos of the
   Shared Library go in like your own. Photos that can't go into an album, such as those of a
@@ -289,21 +290,21 @@ between fit and full detail.
 | `Shift+X` | Select the whole day of the focused photo, or deselect it when all of it is selected |
 | `Ctrl+A` | Select every photo in the view; `X` or `Ctrl+Click` takes one out again |
 | `Ctrl+C` | Copy photo to clipboard (a video, or several selected photos, are copied as files) |
-| `Ctrl+S` | Export original photo(s) |
+| `Ctrl+S` | Export originals |
 | `Ctrl+O` | Open the current photo or video with another app |
 | `F` | Favorite/unfavorite the current photo or video, or the selected ones (iCloud writes enabled) |
 | `A` | Add the current photo or video to an album, or the selected ones (iCloud writes enabled) |
 | `Del` / `Backspace` | Move the current photo or video to iCloud Recently Deleted after confirmation, or the selected ones (iCloud writes enabled) |
 | `Ctrl+Shift+I` / drop files on the window | Add photos and videos to iCloud (iCloud writes enabled) |
 | `Ctrl+V` | Add the copied photo or files to iCloud (iCloud writes enabled) |
-| `Ctrl+Z` | Take back the files just added, before they upload |
+| `Ctrl+Z` | Undo adding files, before they upload |
 | `Right-click` / `Menu` / `Shift+F10` | Open context menu on a photo in the gallery or viewer |
-| `R` | Refresh library (incremental sync) |
-| `Shift+R` | Pause or resume library updates (also in the sidebar's iCloud menu) |
-| `P` | Open or close Places map |
+| `R` | Sync now |
+| `Shift+R` | Pause or resume syncing (also in the sidebar's iCloud menu) |
+| `P` | Open or close Places |
 | `Alt+←` / `Alt+→`, mouse back/forward buttons | Go back or forward, as in a browser: to the photo you opened Places from, the grid position you jumped away from, the album you left |
 | `I` | Show or hide photo info (hold to peek) |
-| `S` | Toggle sidebar |
+| `S` | Show or hide the sidebar |
 | `Shift+L` | Switch between both libraries, the Personal Library and the Shared Library (with an iCloud Shared Library) |
 | `Shift+S` | Slideshow from the current photo, in the view's order (`Esc` ends, `←` `→` step, `Space` pauses) |
 | `D` | Diagnostics and cache usage |
@@ -390,7 +391,7 @@ Every answer says how current it is. In the JSON (also of `export`, and of the a
 | Field | Meaning |
 |---|---|
 | `synced_at` | When what changed in your photos was last read from iCloud (UTC), also if that was nothing. Albums, also the shared ones, may follow a little later. `null`: not since Chitra keeps this time |
-| `sync` | `current`: less than 5 minutes ago. `started`: by this command. `running`: started by one before. Or why there is none: `paused` (you paused library updates), `sign_in` (open Chitra and sign in), `offline` (`CHITRA_OFFLINE` is set, or iCloud couldn't be reached), `failed` (one a few minutes ago couldn't read the photos' changes; it is tried again after 5), `removing` (the library is being removed) |
+| `sync` | `current`: less than 5 minutes ago. `started`: by this command. `running`: started by one before. Or why there is none: `paused` (you paused syncing), `sign_in` (open Chitra and sign in), `offline` (`CHITRA_OFFLINE` is set, or iCloud couldn't be reached), `failed` (one a few minutes ago couldn't read the photos' changes; it is tried again after 5), `removing` (the library is being removed) |
 | `not_indexed` | About how many photos `--text` and `--like` can't find yet, because Chitra hasn't [looked at them](#getting-search-ready): an estimate, which is put right whenever it looks at photos. Only with these two, and not together with `--ocr` or `--person`: reading text and finding faces come later, and nothing says here how far they are. Missing until Chitra has next added photos to an index from before it kept this number |
 
 Without `--json` there is a line about it on standard error, only when the answer may be old or lack photos.
@@ -451,7 +452,7 @@ remove Chitra.
 - A run is what `chitra sync` is at any other time. The command ends when the library is up to date; getting
   search ready may go on after it, like [after you close the window](#after-you-close-the-window) and so not on
   battery, and ends by itself.
-- It does nothing while library updates are paused, without a connection, or when iCloud wants you to sign in.
+- It does nothing while syncing is paused, without a connection, or when iCloud wants you to sign in.
   systemd lists such a run as failed, and the next one tries again.
 - As said above, the photos it brings are found by date, place and album, and by what they show only once you
   have opened Chitra.
@@ -473,21 +474,21 @@ much, once; the details are in **Preferences → Search**. It needs
   goes on when you start Chitra the next time, or when you choose **Continue** there, in Search or in People.
 - **It keeps out of the way.** It runs at the lowest priority, and not on battery: it stops soon after you unplug the
   computer, and the next sync or start with it plugged in goes on. If something goes wrong, the iCloud menu, Search and People say what, and it
-  isn't tried again before the next start unless you choose **Try again**.
+  isn't tried again before the next start unless you choose **Retry**.
 - **It keeps to the [cache limit](#settings).** Larger images downloaded for this are the first to go when the cache is
   full, before any photo you opened, and nothing is downloaded that would take the place of those. Search then says so.
-- **Decide how much it may do** in **Preferences → Search**: *Automatic*, *Automatic, without downloading photos* (only
-  photos already on this computer; the models and software are still downloaded) or *Only when I start it*.
+- **Decide how much it may do** in **Preferences → Search**: *Automatic*, *Downloaded photos only* (the models and
+  software are still downloaded) or *Manual* (only when you start it).
 
-With *Only when I start it*, a search that needs it and People offer **Set up search…** instead. A sheet says what is
+With *Manual*, a search that needs it and People offer **Set Up Search…** instead. A sheet says what is
 downloaded and how much, and whether your graphics card is used; nothing starts before you choose **Start**.
 
-- **Look at more photos…** appears where only a part of your library was looked at: in People, and in a search
+- **Scan More Photos…** appears where only a part of your library was scanned: in People, and in a search
   for a person or `"quoted words"` that found nothing. It looks at new photos, then downloads what
   is missing from iCloud: at most 5,000 thumbnails to find faces in (about 100 kB each), or 500 larger images to
   read text in (a few MB each). The sheet says how many this time and how many are left. While
   iCloud is offline, it only looks at the new photos on this computer.
-- Photos that arrive later can't be found by what is in them until you run `chitra index`, or look at more photos.
+- Photos that arrive later can't be found by what is in them until you run `chitra index`, or scan more photos.
 
 ### Search by what a photo shows
 
@@ -840,11 +841,11 @@ The agent needs a program that supports MCP resources.
 
 Change settings in **Preferences** (`Ctrl+,`, or **Chitra ▾ → Preferences** in the
 sidebar). The Chitra menu holds, in order: Preferences, Keyboard Shortcuts,
-[Connect AI agents](#use-chitra-from-your-agent), Diagnostics, About Chitra (with the
+[Connect AI Agents](#use-chitra-from-your-agent), Diagnostics, About Chitra (with the
 version beside it) and Quit.
 
-Preferences is one page under three headings: **Library** (the cache limit, preview
-preparation and changes to iCloud), **Viewing** (the view Chitra opens in, muted videos,
+Preferences is one page under three headings: **Library** (the cache limit, downloading
+previews ahead of time and changes to iCloud), **Viewing** (the view Chitra opens in, muted videos,
 the slideshow and dragging photos out) and **Search** (how search gets ready). The list on
 the left jumps to a heading and follows as you scroll.
 
@@ -866,8 +867,8 @@ limit_gb = 20
   its `writes` line, it reads writes as off.
 - **Editing in Preferences** saves to the same file, changing only the line of the
   setting you changed and keeping your comments. The arrow beside a setting you have
-  changed (**Reset**) removes its line from the file so the default applies again.
-  **Open config file** opens the file in your text editor, first creating it from
+  changed (**Reset to default**) removes its line from the file so the default applies again.
+  **Open Config File** opens the file in your text editor, first creating it from
   `chitra config --print-defaults` if you don't have one yet; an existing file is never
   replaced.
 - **Older versions:** settings from `settings.ini` move to `config.toml` on the first
@@ -881,9 +882,9 @@ and uncomment only what you change: the rest keeps following Chitra's defaults.
 | Setting | Environment variable | What it does |
 |---|---|---|
 | `[cache]` `limit_gb = 20` | | A fixed cache limit in GB instead of Auto. If the disk runs low, Chitra still uses less |
-| `[cache]` `prepare_previews = false` | | Disable background low-res preview preparation for uncached photos |
+| `[cache]` `prepare_previews = false` | | Don't download small previews ahead of time. They make photos appear faster as you scroll |
 | `[slideshow]` `interval_s = 10` | | Seconds each photo stays on screen in a slideshow (`Shift+S`): 5 by default, from 1 to 600 |
-| `[icloud]` `writes = false` | `CHITRA_ICLOUD_WRITES=0` | Allow changes to iCloud: favoriting, moving a photo to Recently Deleted, and adding photos. On by default; `false` makes Chitra read-only |
+| `[icloud]` `writes = false` | `CHITRA_ICLOUD_WRITES=0` | Allow changes to iCloud: favoriting, moving photos to Recently Deleted, uploading photos and editing albums. On by default; `false` makes Chitra read-only |
 | `[icloud]` `work_after_close = false` | `CHITRA_WORK_AFTER_CLOSE=0` | [Finish a running sync, uploads and getting search ready](#after-you-close-the-window) after the window closes. On by default |
 | `[viewer]` `videos_start_muted = true` | `CHITRA_VIDEOS_START_MUTED=1` | Start videos and Live Photos muted. If you mute or unmute in the viewer (`M`), that choice lasts until you quit |
 | `[grid]` `default_view = "months"` | `CHITRA_GRID_VIEW=months` | The grid view Chitra opens in: `years`, `months`, `days` (default) or `all`. Keys `1`-`4` switch views afterwards without changing it. Applies at the next start |
@@ -902,7 +903,7 @@ without notice, so keep an independent backup of your photos.
 
 The exception is [getting search ready](#getting-search-ready), which downloads the models from Hugging Face and
 the software that runs them from PyPI. Nothing about you or your photos is sent to either.
-**Preferences → Search → Only when I start it** turns that off.
+**Preferences → Search → Manual** turns that off.
 
 - Your password is sent only to Apple and is not saved to disk. The sync process can
   retain it in memory until it exits.

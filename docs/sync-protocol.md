@@ -1,4 +1,4 @@
-# Sync Protocol v20 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v21 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
@@ -112,6 +112,7 @@ process. It holds `chitra-sync.lock` if the file system has locks, so a command 
 | 18 | `fetch_assets.make_way`; the app gets `asset_ready` for a guest's downloads |
 | 19 | `hello.work_after_close`, `work_after_close`; the socket's `status` and `stop` |
 | 20 | `sync_start` for a guest, with `unless_within`; `sync_accepted`, `sync_ended` |
+| 21 | `sync_outcome`; the `error` reasons `sync_failed`, `sign_in_failed` and `clear_library` |
 
 Except for v16, which changed two commands in place (the UI and the sidecar ship together, and
 an older sidecar refuses the new form as `invalid_request` without writing anything), versions
@@ -180,7 +181,7 @@ file-based paths. There is no adaptive quality.
 
 | Command | Fields | Effect |
 |---|---|---|
-| `hello` | `protocol` (int, the UI's version), `icloud_writes` (bool, v2), `sync_paused` (bool, v17: library updates are paused, until a `sync_start`; a guest's is ignored), `work_after_close` (bool, v19: a running sync and uploads go on once the app has left; a guest's is ignored) | Handshake; always the first command, after the first line on the socket, which `serve` sends. Replies with `hello`, then `capabilities` |
+| `hello` | `protocol` (int, the UI's version), `icloud_writes` (bool, v2), `sync_paused` (bool, v17: syncing is paused, until a `sync_start`; a guest's is ignored), `work_after_close` (bool, v19: a running sync and uploads go on once the app has left; a guest's is ignored) | Handshake; always the first command, after the first line on the socket, which `serve` sends. Replies with `hello`, then `capabilities` |
 | `auth_resume` | `apple_id` (optional; else the one saved by the last sign-in) | Reuse the cached trusted session. Never prompts or sends a password. `offline` when iCloud can't be reached, `session_expired` when it refuses the session. While `offline`, window focus and `R` send it again; nothing retries on its own |
 | `auth_login` | `apple_id`, `password` | SRP login. The password lives in memory only and is never logged |
 | `auth_2fa` | `code` | Submit the 6-digit code and trust the session |
@@ -320,8 +321,9 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `asset_link` | `source_id`, `asset_id`, `request_id`, and either `url`, `size` (bytes) and, when known, `expires` (Unix seconds), or `error` (a short English reason) | v15. The one answer to an `asset_link` command |
 | `sync_accepted` | `id` | v20. A guest's `sync_start` is one that the sync now waits for: another client's leaving no longer ends it |
 | `sync_ended` | `id`, `ok`, `reason`; `changed` and `deleted`, or `message` | v20. The one answer to a guest's `sync_start`; see [A guest's sync](#a-guests-sync-v20) |
+| `sync_outcome` | `ok` | v21. How a sync went, once for each: `true` once it has read every photo library's changes, `false` when it couldn't and the next one tries again. Before the albums and the passes that follow. None for a sync that was stopped, or that lost the session (`auth_state` says that). The iCloud menu shows it |
 | `shutdown` | `id`, `ok` | Reply to `shutdown` |
-| `error` | `id` (optional), `code`, `message`, `reason` (optional) | `code` is one of `auth`, `network`, `protocol` (unparseable line), `unknown_cmd`, `schema_error`, `schema_too_new`, `schema_migration_failed`, `clear_library` (v6), `downloads_only`, `app_connected`, `other_folders`, `command_failed`. Schema errors are sent before the sidecar exits with status 3. `message` is redacted. When `reason` is one of `account_locked`, `security_keys_unsupported`, `photos_not_enabled`, `icloud_unreachable`, `invalid_credentials`, `legacy_2sa_unsupported`, `invalid_2fa_code` or `remove_library` (v11), the UI translates it locally and falls back to `message` otherwise |
+| `error` | `id` (optional), `code`, `message`, `reason` (optional) | `code` is one of `auth`, `network`, `protocol` (unparseable line), `unknown_cmd`, `schema_error`, `schema_too_new`, `schema_migration_failed`, `clear_library` (v6), `downloads_only`, `app_connected`, `other_folders`, `command_failed`. Schema errors are sent before the sidecar exits with status 3. `message` is redacted. When `reason` is one of `account_locked`, `security_keys_unsupported`, `photos_not_enabled`, `icloud_unreachable`, `invalid_credentials`, `legacy_2sa_unsupported`, `invalid_2fa_code`, `remove_library` (v11), `sign_in_failed` or `clear_library` (both v21), the UI translates it locally and falls back to `message` otherwise. `sync_failed` (v21) only goes to Diagnostics: `sync_outcome` tells the user |
 
 ## One account per library (v6)
 
@@ -386,7 +388,7 @@ A capability is true only when all of these hold:
 4. **For `canAlbums` only: the Personal library can take a new album.** pyicloud answers
    this for the opened `PrimarySync` library (`correlated_album_creation_available`), with
    no request. The sidecar opens its libraries right after signing in, whether or not
-   library updates are paused; until then `canAlbums` stays false. If that fails (offline,
+   syncing is paused; until then `canAlbums` stays false. If that fails (offline,
    a timeout), the next sync opens them, or while paused the next `libraries_open`.
 
 When it is sent: after every `hello`, right after every `auth_state` event, and whenever
@@ -426,7 +428,7 @@ permanent, the sidecar applies none of them and everything else as usual.
   takes them all.
 - **Apply** (`deletions_apply`) follows exactly the held set its `revision` names.
   Cut short, also by a sign-out, the rest stays held and is asked about again.
-- **Ignore for now** is the UI's alone: it hides the banner until `notify`, so until the set
+- **Not Now** is the UI's alone: it hides the banner until `notify`, so until the set
   grows or Chitra starts again.
 
 `_mark_deleted()` is the only code that turns a live photo into a deleted one: from
@@ -489,7 +491,7 @@ pending work survives restarts, crashes and lost sessions.
   meanwhile), and keeps the uploaded bytes as the cached `original`, videos included,
   with an `asset_ready` like any download, so nothing downloads again. A file changed
   since it was sent isn't kept. If the read-back fails, `done` comes without the records
-  and the sidecar starts an incremental sync to bring the photo in, unless library updates
+  and the sidecar starts an incremental sync to bring the photo in, unless syncing
   are paused.
 - **Albums**: with `album_id`, each placeholder is also a member of that album (an
   `album_assets` row of the `upload` source), and after upload the photo joins the album in

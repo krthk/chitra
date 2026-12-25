@@ -606,11 +606,11 @@ void Backend::initialize(bool autoStartICloud) {
             // Those iCloud didn't confirm go back at once.
             m_favoriteAssets = stored;
             favoriteWriteChanged();
-            setError(asked == 1 ? tr("Could not update favorite in iCloud. Try again.")
-                     : m_favoriteValue ? tr("Couldn't favorite %Ln photos", "", failed)
-                                       : tr("Couldn't unfavorite %Ln photos", "", failed));
+            setError(asked == 1 ? tr("Couldn’t update favorite in iCloud. Try again.")
+                     : m_favoriteValue ? tr("Couldn’t favorite %Ln photos", "", failed)
+                                       : tr("Couldn’t unfavorite %Ln photos", "", failed));
         } else if (m_writeSkipped > 0) {
-            setNotice(tr("Skipped %Ln photos that can't be changed", "", m_writeSkipped));
+            setNotice(tr("Skipped %Ln photos that can’t be changed", "", m_writeSkipped));
         }
         m_favoriteAcknowledged = !stored.isEmpty();
         // Favorite updates keep their SQLite rowid: a delta read cannot see them.
@@ -702,11 +702,11 @@ void Backend::initialize(bool autoStartICloud) {
                 m_loader->startAlbumsRead(m_library);
         }
         if (failed > 0)
-            setError(asked > 1  ? tr("Couldn't delete %Ln photos", "", failed)
-                     : wasVideo ? tr("Could not delete video from iCloud. Try again.")
-                                : tr("Could not delete photo from iCloud. Try again."));
+            setError(asked > 1  ? tr("Couldn’t delete %Ln photos", "", failed)
+                     : wasVideo ? tr("Couldn’t delete video from iCloud. Try again.")
+                                : tr("Couldn’t delete photo from iCloud. Try again."));
         else if (m_writeSkipped > 0)
-            setNotice(tr("Skipped %Ln photos that can't be changed", "", m_writeSkipped));
+            setNotice(tr("Skipped %Ln photos that can’t be changed", "", m_writeSkipped));
         else
             setNotice(asked > 1  ? tr("%Ln photos deleted", "", asked)
                       : wasVideo ? tr("Moved video to Recently Deleted")
@@ -1043,6 +1043,13 @@ void Backend::attachSource(ICloudSource *source) {
                 }
             });
 
+    connect(source, &ICloudSource::syncOutcome, this, [this](bool ok) {
+        m_syncOutcome = ok ? QStringLiteral("ok") : QStringLiteral("failed");
+        if (ok)
+            m_syncedAt = QDateTime::currentDateTimeUtc();
+        emit syncOutcomeChanged();
+    });
+
     connect(source, &ICloudSource::backgroundProgress, this, [this](const QString &phase, int done, int total) {
         const QString before = std::exchange(m_backgroundPhase, phase);
         m_backgroundDone = done;
@@ -1075,6 +1082,13 @@ void Backend::attachSource(ICloudSource *source) {
             m_appleId = m_icloudSource->appleId();
         if (stateChanged)
             appendDebugLog(QStringLiteral("Auth state -> %1").arg(state));
+        const bool otherLibrary = state == QLatin1String("needs_login") || state == QLatin1String("account_mismatch")
+            || state == QLatin1String("clearing_library");
+        if (otherLibrary && !m_syncOutcome.isEmpty()) { // the next sync may be of another account
+            m_syncOutcome.clear();
+            m_syncedAt = {};
+            emit syncOutcomeChanged();
+        }
         emit authChanged();
         if (!canDownload())
             failUnavailableDownloads();
@@ -1109,7 +1123,7 @@ void Backend::onAssetFailed(const QString &sourceId, const QString &assetId, Cac
 
     if (tier == CacheTier::Display && m_waitingClipboardKey == key) {
         m_waitingClipboardKey.clear();
-        setError(!reason.isEmpty() ? reason : tr("Could not decode image for clipboard."));
+        setError(!reason.isEmpty() ? reason : tr("Couldn’t copy this photo."));
     }
     onClipboardFile(key, tier, {}, reason.isEmpty() ? tr("Download failed.") : reason);
     if (tier == CacheTier::Original) {
@@ -1120,7 +1134,7 @@ void Backend::onAssetFailed(const QString &sourceId, const QString &assetId, Cac
         failOpenWith(reason.isEmpty() ? tr("Download failed.") : reason);
     onDragAssetFailed(key, tier, reason);
     if (tier == CacheTier::Display && m_viewerOpen && key == m_viewer.key)
-        setViewerImageError(reason.isEmpty() ? tr("Could not load photo.") : reason);
+        setViewerImageError(reason.isEmpty() ? tr("Couldn’t load this photo.") : reason);
     if (tier == CacheTier::Original && m_viewerOriginalLoading && key == m_viewerOriginalKey) {
         // Keep the display image. No error dialog: offline and a failed original
         // must not loop or block zoom (#10).
@@ -1145,7 +1159,7 @@ void Backend::onAssetFailed(const QString &sourceId, const QString &assetId, Cac
         m_pendingLivePlay = false;
         m_viewerLivePlaying = false;
         if (showErr)
-            m_viewerMediaError = reason.isEmpty() ? tr("Could not load video.") : reason;
+            m_viewerMediaError = reason.isEmpty() ? tr("Couldn’t load this video.") : reason;
         emit viewerMediaChanged();
     }
 }
@@ -1168,15 +1182,15 @@ void Backend::failPendingTransfersForSource(const QString &sourceId) {
 
     if (m_waitingClipboardKey.startsWith(prefix)) {
         m_waitingClipboardKey.clear();
-        setError(tr("Sync stopped before clipboard copy completed."));
+        setError(tr("The copy was interrupted. Try again."));
     }
-    failClipboardFiles(prefix, tr("Sync stopped before clipboard copy completed."));
+    failClipboardFiles(prefix, tr("The copy was interrupted. Try again."));
 
     if (m_dragOut.active) {
         for (auto it = m_dragOut.pending.cbegin(); it != m_dragOut.pending.cend(); ++it) {
             if (it.key().startsWith(prefix)) {
                 resetDragOut();
-                setError(tr("Sync stopped before the photos were ready to drag."));
+                setError(tr("The drag was interrupted. Try again."));
                 break;
             }
         }
@@ -1209,7 +1223,7 @@ void Backend::failPendingTransfersForSource(const QString &sourceId) {
         m_pendingLivePlay = false;
         m_viewerLivePlaying = false;
         if (showErr)
-            m_viewerMediaError = tr("Sync stopped before video finished downloading.");
+            m_viewerMediaError = tr("The video download was interrupted. Try again.");
         emit viewerMediaChanged();
     }
 }
@@ -2316,7 +2330,7 @@ void Backend::clearOriginalsCache() {
                     return;
                 self->applyCacheStats(usage, limit);
                 self->appendDebugLog(QStringLiteral("Cleared originals cache (%1 files removed).").arg(removed));
-                self->setNotice(tr("Cleared cached originals"));
+                self->setNotice(tr("Downloaded photos cleared. Thumbnails were kept."));
             },
             Qt::QueuedConnection);
     });
@@ -3661,7 +3675,7 @@ void Backend::finishViewerMediaLookup(const LightAsset &a, const QString &existi
             if (!m_icloudSource->requestVideoStream(a.assetId))
                 requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Video, true);
         } else {
-            m_viewerMediaError = retired ? tr("Sync stopped before video finished downloading.")
+            m_viewerMediaError = retired ? tr("The video download was interrupted. Try again.")
                                          : unavailableDownloadReason(CacheTier::Video);
         }
         emit viewerMediaChanged();
@@ -3682,7 +3696,7 @@ void Backend::finishViewerMediaLookup(const LightAsset &a, const QString &existi
         } else {
             m_pendingLivePlay = false;
             m_viewerMediaLoading = false;
-            m_viewerMediaError = retired ? tr("Sync stopped before video finished downloading.")
+            m_viewerMediaError = retired ? tr("The video download was interrupted. Try again.")
                                          : unavailableDownloadReason(CacheTier::Video);
         }
         emit viewerMediaChanged();
@@ -3716,12 +3730,26 @@ QString Backend::unavailableDownloadReason(CacheTier tier) const {
         if (tier == CacheTier::Video) {
             const auto a = currentViewerLightAsset();
             if (a && a->isLivePhoto() && !a->isVideo())
-                return tr("Live Photo clip is not cached while offline.");
-            return tr("Video not cached while offline.");
+                return tr("This Live Photo isn’t downloaded, and iCloud can’t be reached.");
+            return tr("This video isn’t downloaded, and iCloud can’t be reached.");
         }
-        return tr("Photo not cached while offline.");
+        return tr("This photo isn’t downloaded, and iCloud can’t be reached.");
     }
-    return tr("iCloud is offline or signed out.");
+    return noDownloadReason();
+}
+
+// Why something can't be downloaded now, for what needs a file that isn't here.
+QString Backend::noDownloadReason() const {
+    if (canDownload()) // under a session that has ended since
+        return tr("The download was interrupted. Try again.");
+    const bool signIn = m_authState == QLatin1String("needs_login") || m_authState == QLatin1String("session_expired")
+        || m_authState == QLatin1String("needs_2fa");
+    if (signIn)
+        return tr("Sign in to iCloud to download this.");
+    // iCloud answers, but the user has to do something there first: the menu says what.
+    if (m_authState == QLatin1String("account_mismatch") || m_authState == QLatin1String("adp_blocked"))
+        return tr("iCloud needs attention. Open the iCloud menu to continue.");
+    return tr("Can’t reach iCloud right now.");
 }
 
 // What someone is waiting on while the session resumes waits with it; when it turns out to be
@@ -3736,7 +3764,7 @@ void Backend::failUnavailableDownloads() {
     }
     failClipboardFiles({}, unavailableDownloadReason(CacheTier::Video));
     if (!m_openWith.waitingKey.isEmpty())
-        failOpenWith(tr("iCloud is offline or signed out."));
+        failOpenWith(noDownloadReason());
     if (m_dragOut.active && !m_dragOut.pending.isEmpty()) {
         resetDragOut();
         setError(unavailableDownloadReason(CacheTier::Original));
@@ -3763,7 +3791,7 @@ void Backend::failUnavailableDownloads() {
         m_pendingLivePlay = false;
         m_viewerLivePlaying = false;
         if (showErr)
-            m_viewerMediaError = tr("Sync stopped before video finished downloading.");
+            m_viewerMediaError = tr("The video download was interrupted. Try again.");
         emit viewerMediaChanged();
     }
     if (m_imageProvider) {
@@ -4425,9 +4453,9 @@ bool Backend::dropUploadPlaceholders(QVector<LightAsset> &assets) {
     const auto before = assets.size();
     assets.removeIf([](const LightAsset &a) { return a.sourceId == QLatin1String("upload"); });
     if (assets.isEmpty() && before > 0)
-        setNotice(tr("This file is still on its way to iCloud."));
+        setNotice(tr("This file is still uploading to iCloud."));
     else if (assets.size() < before)
-        setNotice(tr("Left out %Ln files still on their way to iCloud.", "", int(before - assets.size())));
+        setNotice(tr("Skipped %Ln files still uploading to iCloud.", "", int(before - assets.size())));
     return assets.isEmpty();
 }
 
@@ -4512,7 +4540,7 @@ void Backend::copyAssetToClipboard(int flatIndex) {
                         return;
                     self->m_clipboardLookupKey.clear();
                     if (sessionGen != self->m_transferSessionGen) {
-                        self->setError(tr("iCloud is offline or signed out."));
+                        self->setError(self->noDownloadReason());
                         return;
                     }
                     self->m_clipboardFiles = {src};
@@ -4556,7 +4584,7 @@ void Backend::copyAssetToClipboard(int flatIndex) {
                     return;
                 self->m_clipboardLookupKey.clear();
                 if (sessionGen != self->m_transferSessionGen) {
-                    self->setError(tr("iCloud is offline or signed out."));
+                    self->setError(self->noDownloadReason());
                     return;
                 }
                 self->m_waitingClipboardKey = full.compositeKey();
@@ -4572,7 +4600,7 @@ void Backend::finishClipboardImage(int id, const QImage &img) {
         return;
     m_clipboardLookupKey.clear();
     if (img.isNull()) {
-        setError(tr("Could not decode image for clipboard."));
+        setError(tr("Couldn’t copy this photo."));
         return;
     }
     if (QGuiApplication::clipboard()) {
@@ -4672,7 +4700,7 @@ void Backend::copySelectionToClipboard(int id, SnapshotPtr snap, bool selectAll,
                 self.data(),
                 [self, id, locker] {
                     if (self && id == self->m_clipboardCopy.load())
-                        self->setNotice(tr("Too many photos to download for copying. Use Export."));
+                        self->setNotice(tr("Too many photos to copy at once. Export them instead."));
                 },
                 Qt::QueuedConnection);
             return;
@@ -4682,7 +4710,7 @@ void Backend::copySelectionToClipboard(int id, SnapshotPtr snap, bool selectAll,
                 self.data(),
                 [self, id, leftOut, locker] {
                     if (self && id == self->m_clipboardCopy.load() && leftOut > 0)
-                        self->setNotice(tr("Left out %Ln files still on their way to iCloud.", "", leftOut));
+                        self->setNotice(tr("Skipped %Ln files still uploading to iCloud.", "", leftOut));
                 },
                 Qt::QueuedConnection);
             return;
@@ -4713,7 +4741,7 @@ void Backend::copySelectionToClipboard(int id, SnapshotPtr snap, bool selectAll,
                 self->m_clipboardIsVideo = false;
                 self->m_clipboardLeftOut = leftOut;
                 if (sessionGen != self->m_transferSessionGen) {
-                    self->finishClipboardFiles(tr("iCloud is offline or signed out."));
+                    self->finishClipboardFiles(self->noDownloadReason());
                     return;
                 }
                 self->m_clipboardPending = pending;
@@ -4761,7 +4789,7 @@ void Backend::finishClipboardFiles(const QString &reason) {
     const QVector<dragout::Source> sources = std::exchange(m_clipboardFiles, {});
     const bool isVideo = m_clipboardIsVideo;
     if (std::all_of(sources.cbegin(), sources.cend(), [](const dragout::Source &s) { return s.path.isEmpty(); })) {
-        setError(isVideo ? reason : tr("Couldn't copy %Ln photos", "", int(sources.size())));
+        setError(isVideo ? reason : tr("Couldn’t copy %Ln photos", "", int(sources.size())));
         return;
     }
     // Kept apart from drag staging, which is swept by age and at startup: a paste can come much
@@ -4800,9 +4828,9 @@ void Backend::finishClipboardFilesUi(int id, const QList<QUrl> &urls, const QStr
         QGuiApplication::clipboard()->setMimeData(mime);
     }
     if (failed > 0)
-        setError(isVideo ? err : tr("Couldn't copy %Ln photos", "", failed));
+        setError(isVideo ? err : tr("Couldn’t copy %Ln photos", "", failed));
     else if (leftOut > 0)
-        setNotice(tr("Left out %Ln files still on their way to iCloud.", "", leftOut));
+        setNotice(tr("Skipped %Ln files still uploading to iCloud.", "", leftOut));
     else
         setNotice(isVideo ? tr("Copied video to clipboard")
                           : tr("Copied %Ln photos", "", int(urls.size())));
@@ -4861,7 +4889,7 @@ void Backend::openWith(int flatIndex) {
                 self->m_openWith.lookupKey.clear();
                 // Signed out or retired session: do not start a download in a later session.
                 if (sessionGen != self->m_transferSessionGen || !self->canDownload()) {
-                    self->failOpenWith(tr("iCloud is offline or signed out."));
+                    self->failOpenWith(self->noDownloadReason());
                     return;
                 }
                 self->m_openWith.waitingKey = asset.compositeKey();
@@ -4934,10 +4962,10 @@ void Backend::chooseAppForCopy(const QDBusUnixFileDescriptor &fd) {
                 return; // the other app has the copy now; handout::prune removes it later
             discardOpenWithCopy();
             if (response != 1) // 1: the user closed the chooser
-                failOpenWith(tr("The desktop's app chooser failed."));
+                failOpenWith(tr("The app chooser couldn’t be opened."));
         });
         connect(m_openWith.request.get(), &PortalRequest::lost, this, [this] { // its copy goes by age, too
-            failOpenWith(tr("The desktop's app chooser failed."));
+            failOpenWith(tr("The app chooser couldn’t be opened."));
         });
         connect(m_openWith.request.get(), &PortalRequest::failed, this, [this, withoutChooser](const QDBusError &error) {
             if (error.type() == QDBusError::Disconnected || PortalRequest::isMissing(error)) {
@@ -4955,7 +4983,7 @@ void Backend::chooseAppForCopy(const QDBusUnixFileDescriptor &fd) {
 
 void Backend::failOpenWith(const QString &reason) {
     m_openWith.waitingKey.clear();
-    setError(tr("Could not open %1. %2").arg(m_openWith.name, reason));
+    setError(tr("Couldn’t open %1. %2").arg(m_openWith.name, reason));
 }
 
 void Backend::discardOpenWithCopy() {
@@ -5023,7 +5051,7 @@ void Backend::startExport(const QVector<QPair<LightAsset, QString>> &items) {
                     dests.reserve(toDownload.size());
                     for (const auto &[asset, destPath] : toDownload)
                         dests << destPath;
-                    self->finishExportFiles(run, dests, int(dests.size()), tr("iCloud is offline or signed out."));
+                    self->finishExportFiles(run, dests, int(dests.size()), self->noDownloadReason());
                     return;
                 }
                 for (const auto &[asset, destPath] : toDownload)
@@ -5106,7 +5134,7 @@ void Backend::finishExportFiles(const std::shared_ptr<ExportRun> &run, const QSt
         return;
     }
     m_exportFailures << (run->total == 1
-                             ? tr("Could not export %1. %2").arg(fileName, run->firstError)
+                             ? tr("Couldn’t export %1. %2").arg(fileName, run->firstError)
                              : tr("Exported %1 of %Ln photos. %2", "", run->total)
                                    .arg(QLocale().toString(run->total - run->failed), run->firstError));
     setError({});
@@ -5121,7 +5149,7 @@ QVector<Backend::WaitingExport> Backend::takeWaitingExports(const QString &key) 
 void Backend::failWaitingExports() {
     const auto waiting = std::exchange(m_waitingExportFiles, {});
     for (const WaitingExport &item : waiting)
-        finishExportFiles(item.run, {item.destPath}, 1, tr("iCloud is offline or signed out."));
+        finishExportFiles(item.run, {item.destPath}, 1, noDownloadReason());
 }
 
 bool Backend::canDownload() const {
@@ -5208,7 +5236,7 @@ void Backend::performBatchExport(const QVector<LightAsset> &assets, const QStrin
             ++counter;
         }
         if (QDir::cleanPath(QFileInfo(destPath).absolutePath()) != expectedDir) {
-            setError(tr("Selected location is not a local file path."));
+            setError(tr("Choose a location on this computer."));
             return;
         }
         claimedPaths.insert(destPath);
@@ -5302,7 +5330,7 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
         if (!pressed)
             return;
         if (pressed->sourceId == QLatin1String("upload")) {
-            setNotice(tr("This file is still on its way to iCloud."));
+            setNotice(tr("This file is still uploading to iCloud."));
             return;
         }
         singleAsset = *pressed;
@@ -5319,7 +5347,7 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
             selectedKeys = m_selectedKeys;
         } else {
             if (pressed->sourceId == QLatin1String("upload")) {
-                setNotice(tr("This file is still on its way to iCloud."));
+                setNotice(tr("This file is still uploading to iCloud."));
                 return;
             }
             singleAsset = *pressed;
@@ -5404,7 +5432,7 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
                             return;
                         self->resetDragOut();
                         if (skippedUploads > 0)
-                            self->setNotice(tr("This file is still on its way to iCloud."));
+                            self->setNotice(tr("This file is still uploading to iCloud."));
                     },
                     Qt::QueuedConnection);
                 return;
@@ -5486,11 +5514,11 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
                 self->m_dragOut.lookupKey.clear();
                 if (sessionGen != self->m_transferSessionGen) {
                     self->resetDragOut();
-                    self->setError(tr("iCloud is offline or signed out."));
+                    self->setError(self->noDownloadReason());
                     return;
                 }
                 if (skippedUploads > 0)
-                    self->setNotice(tr("Left out %Ln files still on their way to iCloud.", "", skippedUploads));
+                    self->setNotice(tr("Skipped %Ln files still uploading to iCloud.", "", skippedUploads));
                 self->m_dragOut.sources = sources;
                 self->m_dragOut.pending = pending;
                 self->m_dragOut.count = int(self->m_dragOut.sources.size());
@@ -5612,11 +5640,11 @@ void Backend::finishDragStaging(int id, const QString &batchDir, const QList<QUr
     }
     resetDragOut();
     if (skippedUploads > 0)
-        setNotice(tr("Left out %Ln files still on their way to iCloud.", "", skippedUploads));
+        setNotice(tr("Skipped %Ln files still uploading to iCloud.", "", skippedUploads));
     if (!firstErr.isEmpty())
         appendDebugLog(QStringLiteral("Drag staging: %1").arg(firstErr));
     if (urls.isEmpty()) {
-        setError(tr("Could not prepare the photos for dragging."));
+        setError(tr("Couldn’t prepare the photos for dragging."));
         return;
     }
     if (m_dragLauncher)
@@ -5649,7 +5677,7 @@ void Backend::refreshNow() {
         if (m_icloudSource->isRunning() || m_opts.autoStartICloud)
             m_icloudSource->refresh();
         if (m_syncPaused && m_authState == QLatin1String("authenticated"))
-            setNotice(tr("Library updates are paused. Press Shift+R to resume."));
+            setNotice(tr("Sync is paused. Press Shift+R to resume."));
     }
 }
 
@@ -5929,15 +5957,15 @@ void Backend::copyDiagnostics() {
     }
     if (QClipboard *cb = QGuiApplication::clipboard())
         cb->setText(lines.join(QLatin1Char('\n')));
-    setNotice(tr("Diagnostics copied to clipboard. Review before sharing."));
+    setNotice(tr("Diagnostics copied. Check for private details before sharing."));
 }
 
 void Backend::reportPlaybackError(const QString &message) {
     const QString cleaned = message.trimmed();
     if (cleaned.isEmpty())
-        setError(tr("Video playback unavailable. Check that Qt Multimedia and FFmpeg codecs are installed."));
+        setError(tr("Can’t play videos. Check that Qt Multimedia and FFmpeg codecs are installed."));
     else
-        setError(tr("Playback error: %1").arg(cleaned));
+        setError(tr("Couldn’t play this video. %1").arg(cleaned));
 }
 
 void Backend::appendDebugLog(const QString &line) {
@@ -6005,7 +6033,7 @@ void Backend::setSetting(const QString &id, const QVariant &value) {
 
 void Backend::openConfigFile() {
     if (!m_configWriter) {
-        reportConfigProblem(tr("This session has no config.toml."));
+        reportConfigProblem(tr("There’s no config.toml in this session."));
         return;
     }
     QPointer<Backend> self(this);
@@ -6018,7 +6046,7 @@ void Backend::openConfigFile() {
                 return;
             if (created == config::Created::Failed) {
                 self->appendDebugLog(error);
-                self->reportConfigProblem(tr("Couldn't create %1. Diagnostics (D) has details.").arg(path));
+                self->reportConfigProblem(tr("Couldn’t create %1. See Diagnostics for details.").arg(path));
                 return;
             }
             if (created == config::Created::New)
@@ -6031,7 +6059,7 @@ void Backend::openConfigFile() {
             const QUrl url = QUrl::fromLocalFile(path);
             if (!self->openInDefaultApp(url)) {
                 self->appendDebugLog(QStringLiteral("Couldn't open %1: no app took it").arg(path));
-                self->reportConfigProblem(tr("Couldn't open %1. Is there an app for text files?").arg(path));
+                self->reportConfigProblem(tr("Couldn’t open %1. Is there an app for text files?").arg(path));
             }
         }, Qt::QueuedConnection);
     });
@@ -6059,7 +6087,7 @@ void Backend::saveSetting(const QString &id, const QVariant &value) {
                 // reload, may have written this one's values already.
                 if (!self->m_configWriter->hasPending())
                     return;
-                const QString problem = tr("Couldn't save the setting to config.toml. Diagnostics (D) has details.");
+                const QString problem = tr("Couldn’t save the setting to config.toml. See Diagnostics for details.");
                 self->setError(problem);
                 self->reportConfigProblem(problem, true);
                 return;
@@ -6137,7 +6165,7 @@ void Backend::reportConfigWarnings(const QStringList &warnings) {
         appendDebugLog(line);
     if (warnings.isEmpty())
         return;
-    const QString problem = tr("Check config.toml: Chitra can't use all of it. Diagnostics (D) has details.");
+    const QString problem = tr("Some settings in config.toml aren’t valid. See Diagnostics for details.");
     // Only logged while an error is up: a notice would replace it before it is read.
     if (m_errorMessage.isEmpty() && m_exportFailures.isEmpty())
         setNotice(problem);
@@ -6180,9 +6208,9 @@ void Backend::connectAgents() {
             appendDebugLog(QStringLiteral("Connecting AI agents failed: ") + error);
         const QStringList &failed = result.failed, &connected = result.connected;
         if (failed.size() == 1)
-            setError(tr("Couldn't connect Chitra to %1.").arg(failed.at(0)));
+            setError(tr("Couldn’t connect Chitra to %1.").arg(failed.at(0)));
         else if (failed.size() > 1)
-            setError(tr("Couldn't connect Chitra to %1 or %2.").arg(failed.at(0), failed.at(1)));
+            setError(tr("Couldn’t connect Chitra to %1 or %2.").arg(failed.at(0), failed.at(1)));
         else if (connected.size() == 1)
             setNotice(tr("Chitra is connected to %1. Start a new agent session to use it.").arg(connected.at(0)));
         else if (connected.size() > 1)
