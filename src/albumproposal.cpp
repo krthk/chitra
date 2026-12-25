@@ -193,7 +193,7 @@ void AlbumProposal::written(const AlbumWrite::Result &result) {
     m_added = result.added;
     for (const auto &[id, code] : result.left) {
         if (code == QLatin1String("not_addable"))
-            skip(id, QStringLiteral("no longer in the Personal Library"));
+            skip(id, QStringLiteral("no longer in the library"));
         else if (code == QLatin1String("refused"))
             skip(id, QStringLiteral("iCloud refused it"));
         else if (code == QLatin1String("not_sent"))

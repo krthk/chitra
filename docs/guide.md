@@ -182,8 +182,9 @@ effect at the next start. With writes on, you can:
   device, within 30 days.
 - **Put photos in an album**: press `A`, or choose **Add to album…** in a photo's menu. It works
   on the photo you're on or the selected ones, up to 500 at a time, also in search results.
-  Type to narrow the albums down or press `↓`, then press `Enter`, or click an album. Photos that can't go into
-  an album, such as those in a Shared Library, are left out, and the sheet says how many.
+  Type to narrow the albums down or press `↓`, then press `Enter`, or click an album. Photos of the
+  Shared Library go in like your own. Photos that can't go into an album, such as those of a
+  Shared Album or one still uploading, are left out, and the sheet says how many.
 - **Create an album**: choose **New Album…** in that sheet, or the **+** beside **My Albums**
   for an empty one, which opens once iCloud has made it.
 - **Add photos and videos**: drop files or folders anywhere on the window, paste with
@@ -548,7 +549,7 @@ reaches the buttons. A new album is the only thing that can be proposed; there i
 that adds to an existing album, or that favorites, hides or deletes photos.
 
 - At most 500 photos and a one-line title of at most 255 characters. `-` reads ids from standard input.
-- Only photos of your Personal Library can be added. Photos in the Shared Library or a Shared
+- Photos of your Personal Library and of the Shared Library can be added. Photos in a Shared
   Album and unknown, hidden or deleted ids are left out and reported.
   If none is left, nothing is shown.
 - It needs iCloud writes turned on and a signed-in, online Chitra. If the connection fails

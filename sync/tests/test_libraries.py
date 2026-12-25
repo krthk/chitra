@@ -924,18 +924,50 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual([len(sent) for sent in self.added_requests()], [100, 100, 50])
         self.assertEqual(self.members(album), names)
 
-    def test_only_live_photos_of_the_personal_library_are_sent(self) -> None:
+    def test_only_live_photos_of_the_personal_and_the_shared_library_are_sent(self) -> None:
         self.seed_photos("mine")
         self.seed_photos("shared-library", zone="SharedSync-A")
         self.seed_photos("hidden", is_hidden=True)
+        self.seed_photos("hidden-shared", zone="SharedSync-A", is_hidden=True)
         self.seed_photos("deleted", is_deleted=True)
+        self.seed_photos("another-zone", zone="SharedCollection-A")
         self.seed_photos("shared-album", source_id="icloud_shared")
         album = self.new_album()
-        rest = ["shared-library", "hidden", "deleted", "shared-album", "unknown"]
-        reply = self.add(album, "mine", *rest)
-        self.assertEqual((reply["ok"], reply["code"], reply["added"]), (False, "album_add_failed", ["mine"]))
+        rest = ["hidden", "hidden-shared", "deleted", "another-zone", "shared-album", "unknown"]
+        reply = self.add(album, "mine", "shared-library", *rest)
+        self.assertEqual((reply["ok"], reply["code"], reply["added"]),
+                         (False, "album_add_failed", ["mine", "shared-library"]))
         self.assertEqual(reply["failed"], [{"asset_id": name, "code": "not_addable"} for name in rest])
-        self.assertEqual(self.added_requests(), [["mine"]])
+        self.assertEqual(self.added_requests(), [["mine", "shared-library"]])
+
+    def test_a_shared_library_photo_joins_an_album_as_photos_puts_it_there(self) -> None:
+        """Photos keeps the relation of a Shared Library photo in the Personal zone, under the
+        photo's own record name (#627). No listing shows such a member, so it awaits none: an
+        album sync keeps it without asking, and the relation feed takes it out."""
+        self.seed_photos("mine")
+        self.seed_photos("ours", zone="SharedSync-A")
+        album = self.new_album()
+        reply = self.add(album, "ours", "mine")
+        self.assertEqual((reply["ok"], reply["added"]), (True, ["ours", "mine"]))
+        ((database, body),) = self.hosts.sent("/records/modify")
+        self.assertEqual((database, body["zoneID"]), ("private", PERSONAL))
+        lib = self.srv._libraries["root"]
+        self.assertEqual(body["operations"][0],
+                         writes_mod.album_relation(lib, "ours", album).model_dump(mode="json", exclude_none=True))
+        self.assertEqual(self.srv.db.members_awaiting_listing(), [(album, "mine")])
+
+        ours = f"ours-IN-{album}"
+        self.hosts.unlisted_members.add(ours)  # as iCloud's listing leaves Shared Library members out
+        for _ in range(2):
+            self.album_sync()
+            self.assertEqual(self.live_albums()[album], ["mine", "ours"])
+        self.assertEqual(self.album_lookups(ours), [])
+        self.assertEqual(self.srv.db.members_awaiting_listing(), [])
+        self.assertEqual(self.srv.db.albums_with_members_pending(), set())
+
+        self.hosts.relations = [{"recordName": ours, "deleted": True}]  # taken out on another device
+        self.album_sync()
+        self.assertEqual(self.live_albums()[album], ["mine"])
 
     def test_a_refused_photo_leaves_the_others_in_and_only_busy_ones_are_sent_again(self) -> None:
         self.seed_photos("P1", "P2", "P3", "P4")
