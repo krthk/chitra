@@ -935,8 +935,12 @@ class SyncServer:
     def report(self) -> dict[str, Any]:
         """What goes on, for `chitra status`. Reads no file, and waits for nothing that takes long."""
         _zone, done, total, phase = self._progress
-        return {"sync": {"running": self._sync_running or self._sync_owed, "phase": "" if phase == "idle" else phase,
-                         "done": done, "total": total},
+        # reading: the photos' changes are being read, or will be: by the sync that follows this one, or once the
+        # session is open. A read that sees it needs to ask for nothing (hub.py, src/syncserver.cpp).
+        reading = ((self._sync_reading and not self._sync_cancel.is_set()) or self._sync_next_mode is not None
+                   or (self._sync_owed and not self._sync_running))
+        return {"sync": {"running": self._sync_running or self._sync_owed, "reading": reading,
+                         "phase": "" if phase == "idle" else phase, "done": done, "total": total},
                 "background": dict(zip(("phase", "done", "total"), self._background)),
                 "uploading": self._uploader.busy(), "auth": (self._auth_state or {}).get("state", "")}
 
@@ -1937,6 +1941,8 @@ class SyncServer:
         ``asker`` gets one answer, sync_ended: when the photos' changes are read, or why they aren't.
         None is a read that waits for nothing (hub.py): the saved session is resumed for it.
         """
+        if asker is None and self._came_to_nothing_within(unless_within):
+            return  # a read that looked before the note was written: the server has the last word on that too
         with self._session_lock, self._auth_lock, self._state_lock:  # or the sync could read everything in between, and leave this one out
             reason = self._refuse_sync(unless_within)
             resume = (asker is None and reason == "offline" and not self._sign_in_marker.exists()
@@ -1972,6 +1978,13 @@ class SyncServer:
                 self._sync_owed = False
             if not self._app_here and not self._working_on:
                 self._sync_cancel.set()
+
+    def _came_to_nothing_within(self, seconds: float) -> bool:
+        try:
+            age = time.time() - self.db.db_path.with_name("sync-attempt").stat().st_mtime
+        except OSError:
+            return False
+        return 0 <= age < seconds
 
     def _note_attempt(self, came_to: str) -> None:
         """Leave word for reads, which start no other sync for a while after one that came to nothing.

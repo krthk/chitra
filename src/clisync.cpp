@@ -76,10 +76,10 @@ QString startIfDue(const Backend::Options &paths, std::optional<qint64> syncedMs
         return QStringLiteral("current");
     if (const QString why = whyNoSync(paths); !why.isEmpty())
         return why;
-    if (const QString why = failedLately(paths.dataDir); !why.isEmpty())
-        return why;
     if (chitra::syncserver::isSyncing(paths.dataDir)) // chitra-sync would make one of both: this saves a process
         return QStringLiteral("running");
+    if (const QString why = failedLately(paths.dataDir); !why.isEmpty()) // after that: `chitra sync` may be trying again
+        return why;
     return startSync(paths) ? QStringLiteral("started") : QStringLiteral("failed");
 }
 

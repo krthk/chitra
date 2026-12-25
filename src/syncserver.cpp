@@ -75,7 +75,7 @@ bool isRunning(const QString &dataDir) { return isHeld(dataDir, "chitra-sync.loc
 bool isSyncing(const QString &dataDir) {
     Fd process;
     if (const Fd sock = connectTo(dataDir, &process); sock.fd >= 0)
-        return ask(sock.fd, "status", kGlanceMs).value(QStringLiteral("sync")).toObject().value(QStringLiteral("running")).toBool();
+        return ask(sock.fd, "status", kGlanceMs).value(QStringLiteral("sync")).toObject().value(QStringLiteral("reading")).toBool();
     return isHeld(dataDir, "chitra-sync.start.lock");
 }
 

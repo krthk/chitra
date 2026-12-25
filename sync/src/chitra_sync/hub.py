@@ -337,6 +337,8 @@ class Hub:
         with self._lock:
             if self._sync_requests or any(conn.known and conn.reading for conn in self._conns):
                 return True
+        if any(conn.reading for conn, _ in self._next_apps):  # an app that waits for the last one's end
+            return True
         return self._server.works_alone()
 
     def _attend(self, conn: _Conn, events: int) -> None:
@@ -448,7 +450,7 @@ class Hub:
             early, self._early_log = self._early_log or (), None
         for line in early:
             self.write(line)
-        running = self._server.report()["sync"]["running"]
+        running = self._server.report()["sync"]["reading"]
         self._queue(conn, msg)
         with self._lock:
             self._write_locked(conn, b'{"sync":"%s"}\n' % (b"running" if running else b"started"))
@@ -458,8 +460,8 @@ class Hub:
         """Say what goes on, and first stop if asked to. With the app here that is for the app."""
         app = self._app is not None and self._app.reading
         if stop and not app and self._listener is not None:
+            self._stop()  # first: from here on this process ends, whatever the next line waits for
             self._server.stop_syncing()
-            self._stop()
         report = {**self._server.report(), "app": app, "stopping": self._listener is None}
         with self._lock:
             self._write_locked(conn, json.dumps(report, separators=(",", ":")).encode() + b"\n")

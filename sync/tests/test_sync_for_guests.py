@@ -596,6 +596,8 @@ class WhatASyncReadTests(unittest.TestCase):
         self.ask()
         self.assert_synced()
         self.assertEqual(self.members(), set())
+        state = self.srv.report()["sync"]
+        self.assertEqual((state["running"], state["reading"]), (True, False))  # so a later read asks again
         release.set()
         self.srv._sync_thread.join(GUARD_SEC)
         self.assertEqual(self.members(), self.names(1, 2))
@@ -757,8 +759,16 @@ class WhatASyncReadTests(unittest.TestCase):
                 self.assertEqual(self.passes_done(), work_after_close)
                 self.assertFalse(self.srv.works_alone() or self.srv._working_on)
 
+    def test_a_read_that_looked_before_the_last_one_failed_starts_none(self) -> None:
+        self.srv.db.db_path.with_name("sync-attempt").write_text("failed")
+        self.srv._sync_for_guest(None, INTERVAL)
+        self.assertFalse(self.srv._sync_running or self.srv._sync_owed)
+        self.ask()  # `chitra sync` does
+        self.assert_synced()
+
     def test_an_app_that_leaves_nothing_to_do_leaves_no_mark(self) -> None:
         self.srv._work_after_close = True
+        self.srv._uploader.join(GUARD_SEC)  # the session's start has it look for files to send
         self.srv.client_left(None)
         self.assertFalse(self.srv._working_on or self.srv.works_alone())
 
@@ -827,3 +837,16 @@ class NoServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(relay, "_start_server", no_server):
             code = relay.ask_for_sync(Path(folder), [], {}, 300)
             self.assertEqual((code, Path(folder, "sync-attempt").read_text()), (3, "failed"))
+
+    def test_so_does_one_that_a_server_turns_away(self) -> None:
+        """As it does a client that names other folders: welcome, the error, and the end."""
+        from chitra_sync import relay
+
+        ours, theirs = socket.socketpair()
+        self.addCleanup(theirs.close)
+        for answer, code in ((b'{"event":"error","code":"other_folders"}\n=1\n', 1), (b'{"sync":"started"}\n', 0)):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(relay, "_find_or_start", lambda *_: (ours.dup(), answer)):
+                self.assertEqual(relay.ask_for_sync(Path(folder), [], {}, 300), code)
+                self.assertEqual(Path(folder, "sync-attempt").exists(), bool(code))
+        ours.close()

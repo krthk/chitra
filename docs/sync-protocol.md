@@ -83,13 +83,13 @@ of its own build. Work under way resumes there as after any restart, from the ca
 `{"sync": {"running", "phase", "done", "total"}, "background": {"phase", "done", "total"},
 "uploading", "auth", "app", "stopping"}`, where `app` says whether the app is connected. `stop` ends the server,
 except while `app` is true. `chitra status`, `chitra stop` and the app, before it migrates the
-catalog, use them. A `sync` that is owed to a command counts as running, also while its session is still being resumed.
+catalog, use them. A `sync` that is owed to a command counts as running, also while its session is still being resumed. `sync.reading` (v21) says that the photos' changes are being read or will be, by this sync or the one queued after it: a read that sees it asks for nothing, and one that sees a sync in its later passes asks.
 
 **Asking for a sync and leaving (v21).** `{"role": "sync", "unless_within": N, "version", "db", "cache_dir",
 "session_dir"}` is checked like a client's first line, so a server of another build ends, and gets one line,
-`{"sync": "running"}` or `{"sync": "started"}`, and the end of the connection. It is no client. The server does what it does for
+`{"sync": "running"}` (one is reading the photos' changes or about to) or `{"sync": "started"}`, and the end of the connection. It is no client. The server does what it does for
 [a guest's `sync_start`](#a-guests-sync-v20), and tells nobody how it ended. If no session is open, it resumes the saved one by itself, or joins the
-resume under way, unless a sync was recent or `sign-in-needed` is there. `chitra-sync sync`, with the arguments of `serve` and
+resume under way, unless a sync was recent or `sign-in-needed` is there. It does nothing while `sync-attempt` is younger than `unless_within`: the request may have left before that note was written. `chitra-sync sync`, with the arguments of `serve` and
 `--unless-within`, sends it, starts the server first if there is none, and ends. A read of an old catalog starts that.
 
 **Where the catalog can't be shared**, because its file system has no locks or no sockets,

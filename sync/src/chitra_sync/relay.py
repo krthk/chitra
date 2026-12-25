@@ -39,10 +39,11 @@ def ask_for_sync(data_dir: Path, server_args: list[str], paths: dict[str, str], 
     link = _find_or_start(data_dir, server_args, {"role": "sync", "unless_within": unless_within, **paths})
     if isinstance(link, tuple):
         link[0].close()
-        return 0
-    code = EXIT_NOT_SHAREABLE if link is None else link
+        code = 0 if link[1].startswith(b'{"sync"') else 1  # else the server turned it away, as it does a client
+    else:
+        code = EXIT_NOT_SHAREABLE if link is None else link
     if code:
-        # No server to leave word of it, and the next read would start this process again at once.
+        # No server leaves word of it, and the next read would start this process again at once.
         with contextlib.suppress(OSError):
             (data_dir / "sync-attempt").write_text("failed")
     return code
@@ -83,7 +84,7 @@ def _find_or_start(data_dir: Path, server_args: list[str], intro: dict[str, Any]
 
 def _attach(data_dir: Path, intro: bytes) -> tuple[socket.socket, bytes] | None:
     """Connect to the server, if one takes this client (`welcome`) or answers this request: the
-    socket, and what it sent after that line.
+    socket, and what it sent after the welcome, or its answer.
 
     Ends this process if another user listens there: it would be sent the Apple password.
     """
@@ -108,9 +109,9 @@ def _attach(data_dir: Path, intro: bytes) -> tuple[socket.socket, bytes] | None:
         received = b""
     finally:
         os.close(dir_fd)
-    _answer, newline, rest = received.partition(b"\n")
+    answer, newline, rest = received.partition(b"\n")
     if newline:
-        return sock, rest
+        return sock, rest if answer == b"welcome" else received
     sock.close()
     return None
 
