@@ -1,13 +1,16 @@
 import QtQuick
 
 // Only slow loads fade. Disk/memory hits retain their immediate first paint.
-// When sourceSize upgrades for the same photo (e.g. after tile zoom settles),
-// retainWhileLoading (Qt 6.8+) keeps the existing texture visible so tiles never
-// flash blank; switching to a different photo (recycled delegate) clears it at once.
-// The exception is holdOnKeyChange: a grid reflow hands every tile another photo in one
-// go, nearly all of them already decoded, so each tile keeps its pixels for the moment
-// the replacement takes instead of blanking and running its placeholder (#361, #367).
-// The grace timer below ends the hold if the replacement is slow.
+// On Qt 6.8+, retainWhileLoading is enabled once (while idle in Ready) and left on so
+// QQuickImageBase never clears an in-flight pendingPix load (#546); opacity controls
+// whether the retained texture stays visible. When sourceSize upgrades for the same photo
+// (e.g. after tile zoom settles), opacity stays 1 so tiles never flash blank; switching
+// to a different photo (recycled delegate) drops opacity to 0 at once so the old texture
+// is hidden while the new photo loads, unless holdOnKeyChange is active.
+// With holdOnKeyChange, a grid reflow hands every tile another photo in one go, nearly all
+// of them already decoded, so each tile keeps opacity 1 for the moment the replacement
+// takes instead of blanking and running its placeholder (#361, #367). The grace timer
+// below ends the hold (via opacity, without toggling retainWhileLoading) if slow.
 Image {
     id: root
     property bool animationAllowed: true
