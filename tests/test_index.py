@@ -795,7 +795,7 @@ class IndexTest(WorkerTest):
         # A SIGTERM doesn't wait for Python, which can't run while the model's code hangs. Nor does the end of who reads.
         for end, code in ((lambda helper: helper.terminate(), -signal.SIGTERM), (lambda helper: helper.stdout.close(), 0)):
             with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as helper:
-                helper.stdin.write(lines)
+                helper.stdin.write(lines.splitlines(keepends=True)[0])  # no more, or it may be printing when nobody reads
                 helper.stdin.flush()
                 self.assertEqual(json.loads(helper.stdout.readline()), one_by_one[0])
                 end(helper)

@@ -1542,6 +1542,23 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(helpers.first()), kWorkerMs); // it went with the app
     }
 
+    // An agent may send any amount of text: that isn't kept.
+    void descriptionHelperRemembersNoLongText() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        chitra::DescriptionHelper helper;
+        QSignalSpy answered(&helper, &chitra::DescriptionHelper::answered);
+        int asked = 0;
+        for (const auto &[length, times] : {std::pair(1000, 1), std::pair(1001, 2)}) {
+            for (int i = 0; i < 2; ++i) {
+                const qsizetype before = answered.count();
+                helper.ask(QString(length, QLatin1Char('x')), helperCommand(dir));
+                QTRY_COMPARE_WITH_TIMEOUT(answered.count(), before + 1, kWorkerMs);
+            }
+            QCOMPARE(worker.asked().size(), asked += times);
+        }
+    }
+
     void descriptionHelperEndsWhenIdle() {
         QTemporaryDir dir;
         SearchWorker worker(dir.path());

@@ -12,7 +12,8 @@
 namespace chitra {
 
 namespace {
-constexpr qsizetype kRemembered = 32; // 2 KB each
+constexpr qsizetype kRemembered = 32; // 2 KB each, and
+constexpr qsizetype kLongest = 1000; // characters: an agent may send any number of them, of which the model reads 64 tokens
 }
 
 QStringList DescriptionHelper::arguments() {
@@ -79,8 +80,10 @@ void DescriptionHelper::read() {
             m_deadline.stop();
             m_proven = true;
             const QString description = *std::exchange(m_sent, std::nullopt);
-            m_recent.prepend({description, line});
-            m_recent.resize(std::min(m_recent.size(), kRemembered));
+            if (description.size() <= kLongest) {
+                m_recent.prepend({description, line});
+                m_recent.resize(std::min(m_recent.size(), kRemembered));
+            }
             if (m_wanted == description) {
                 m_wanted.reset();
                 emit answered(line);
