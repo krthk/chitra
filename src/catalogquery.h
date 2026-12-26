@@ -55,7 +55,9 @@ struct Filters {
     bool favorite = false;
     QString camera; // case-insensitive substring of "make model"
     QString lens;
-    QString place;  // a country or state (all of it), else a city (within radiusKm); excludes `near`
+    // A photo in any of these (#788): a country or state (all of it), a town photos are named after (those
+    // photos), a park, island, lake or coast (all of it), else a city (within radiusKm); excludes `near`
+    QStringList places;
     std::optional<LatLon> near;
     double radiusKm = kDefaultRadiusKm; // for a city and near
     bool noLocation = false; // only photos without one, which `place` and `near` never find
@@ -130,7 +132,7 @@ struct Matches {
     };
     QVector<Match> photos; // all of them, or the page that was asked for
     qsizetype total = 0;   // how many matched
-    QJsonObject area;    // what place or near turned out to mean
+    QJsonArray area;     // what each place, or near, turned out to mean
     QStringList weakPeople; // the names of whom all matches are doubtful
 };
 
@@ -252,6 +254,8 @@ private:
         int feature = -1; // in Places
     };
     bool resolvePlace(const QString &name, ResolvedPlace *place, QJsonObject *area);
+    // The towns of the library's photos of that name, as asset_towns has them (#744); none when it names none.
+    bool townsCalled(const QString &name, QStringList *towns, QString *error);
     Basemap &basemap();
     // What the app itself would find in its cache; empty when there is nothing.
     QString cachedPath(const LightAsset &asset, CacheTier tier, QString *error) const;

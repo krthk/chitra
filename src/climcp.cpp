@@ -118,12 +118,15 @@ constexpr Param kFilters[] = {
     {"favorite", Type::Boolean, "Only favorites."},
     {"camera", Type::String, "Part of the camera's make and model, for example \"iPhone 15\"."},
     {"lens", Type::String, "Part of the lens name."},
-    {"place", Type::String,
+    {"place", Type::Strings,
      "A country, state or province (English name, all of it; for example \"Japan\" or "
      "\"Punjab, India\"), a park, island, lake or coast (for example \"Yosemite\"), or a city "
-     "(within radius km). A photo without a location is in no place: see no_location. Not together with near."},
+     "(within radius km). A town the photos are named after finds exactly those photos, as the app's search does. "
+     "With several places, a photo in any of them. A photo without a location is in no place: see no_location. "
+     "Not together with near.",
+     nullptr, 1, 20},
     {"near", Type::String, "\"latitude,longitude\" in degrees; matches within radius km."},
-    {"radius", Type::Number, "Kilometres around a city or near. Default 25."},
+    {"radius", Type::Number, "Kilometres around a city or near. Default 25. Not for a town the photos are named after."},
     {"no_location", Type::Boolean,
      "Only photos without a location, which place and near never find. Not together with them."},
     {"library", Type::String, "Personal library, iCloud Shared Library, or both (default).", "personal|shared|all"},

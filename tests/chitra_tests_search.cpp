@@ -2744,7 +2744,10 @@ private slots:
         QVERIFY(seedICloudCatalog(dbPath, rows));
         QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 48.857, longitude = 2.352 WHERE asset_id IN ('paris', 'parisWeak');"
                                 "UPDATE assets SET latitude = 51.507, longitude = -0.128 WHERE asset_id = 'london';"
-                                "UPDATE assets SET latitude = 48.857 WHERE asset_id = 'half';")); // no location either
+                                "UPDATE assets SET latitude = 48.857 WHERE asset_id = 'half';" // no location either
+                                // A town no map knows, which only these photos are named after (#788).
+                                "INSERT INTO asset_towns (asset_row, latitude, longitude, town) SELECT rowid, latitude, longitude, "
+                                "'Lutetia' FROM assets WHERE asset_id IN ('paris', 'parisWeak');"));
         SearchWorker worker(opts.dataDir);
         worker.find(ids, scores);
         namespace query = chitra::query;
@@ -2771,10 +2774,12 @@ private slots:
         const QString unlocated = "no_location", elsewhere = "without_place_and_dates";
         const QJsonValue absent(QJsonValue::Undefined);
 
-        query::Filters paris, near;
-        paris.place = "Paris";
+        query::Filters paris, near, town, places;
+        paris.places = {"Paris"};
         near.near = query::LatLon{48.857, 2.352};
-        for (query::Filters filters : {paris, near}) {
+        town.places = {"Lutetia"};
+        places.places = {"Lutetia", "Paris"};
+        for (query::Filters filters : {paris, near, town, places}) {
             QJsonObject found = search(filters);
             QCOMPARE(cliIds(found), (QStringList{"paris", "parisWeak"}));
             QCOMPARE(found.value(unlocated), left(4, "saved"));
