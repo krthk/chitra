@@ -3,6 +3,7 @@ photo is posted to the album once iCloud holds it, through the same posts as `sh
 real upload queue and posting code run against fake hosts; only pyicloud's upload call is stood in for."""
 
 import datetime as dt
+import sqlite3
 import threading
 import time
 import unittest
@@ -11,8 +12,10 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
+import requests
 from pyicloud.services.photos.exceptions import PhotosApiError
 
+from chitra_sync import server as server_mod
 from test_server import _FakeAsset
 from test_shared_album_add import JPEG, SharedAlbumRig
 
@@ -27,17 +30,22 @@ class Uploads:
         self.calls: list[str] = []
         self.failures: list[Exception] = []
         self.duplicates: set[str] = set()  # file stems iCloud already holds
+        self.copies: dict[str, str] = {}  # file stem: the stem of the file it is a copy of
+        self.before: dict[str, Any] = {}  # file name: called before its upload
         self.read_back_fails = False
 
     def upload_file(self, path: str, *, zone_name: str, import_group: Any = None) -> Any:
         name = Path(path).name
         self.calls.append(name)
+        if name in self.before:
+            self.before[name]()
         if self.failures:
             raise self.failures.pop(0)
-        asset_id = f"A_{Path(path).stem}"
-        self.rig.photo(asset_id, name, catalog=False, cached=False)
+        stem = self.copies.get(Path(path).stem, Path(path).stem)
+        asset_id = f"A_{stem}"
+        self.rig.photo(asset_id, f"{stem}.JPG", catalog=False, cached=False)
         return SimpleNamespace(cplAsset=asset_id, cplMaster=f"M_{asset_id}", filename=name,
-                               is_duplicate=Path(path).stem in self.duplicates)
+                               is_duplicate=stem in self.duplicates or Path(path).stem in self.copies)
 
     def _hydrate_uploaded_asset(self, result: Any) -> Any:
         if self.read_back_fails:
@@ -208,21 +216,52 @@ class UploadPostTests(SharedAlbumRig):
         self.again()
         self.assertEqual(self.sent_names(), ["IMG1.jpg", "IMG2.jpg"])
 
-    def test_a_photo_taken_for_a_post_that_never_left_waits_again(self) -> None:
-        take = self.srv.db.take_waiting_posts
-
-        def leaving(album_id: str, ids: Any) -> dict[str, int]:
-            got = take(album_id, ids)
-            self.srv._app_here = False  # the app leaves, with nothing to go on, before the post is asked for
-            return got
-        with patch.object(self.srv.db, "take_waiting_posts", side_effect=leaving):
-            self.upload("IMG1.JPG", "IMG2.JPG")
-        self.assertEqual(self.hosts.endpoints("webgetuploadurl", "webputasset"), [])
+    def test_a_post_stopped_before_its_request_waits_again(self) -> None:
+        def leaving(_: Any) -> None:
+            self.srv._app_here = False  # the app leaves, with nothing to go on, while the upload URL is asked for
+        self.hosts.on["webgetuploadurl"] = leaving
+        self.upload("IMG1.JPG", "IMG2.JPG")
+        self.assertEqual(self.hosts.endpoints("webgetuploadurl", "webputasset"), ["webgetuploadurl"])
         self.assertEqual(self.waiting(), [("MINE", "A_IMG1"), ("MINE", "A_IMG2")])
         self.assertEqual(self.answers()[0]["failed"], [])  # nothing to tell: they are posted later
+        del self.hosts.on["webgetuploadurl"]
         self.srv._app_here = True
         self.again()
         self.assertEqual(self.sent_names(), ["IMG1.jpg", "IMG2.jpg"])
+
+    def test_a_failure_before_the_post_request_leaves_the_photo_waiting(self) -> None:
+        """Asking for the upload URL or sending the bytes makes no post: the photo is posted by the next pass."""
+        for endpoint, failure in (("webgetuploadurl", requests.ConnectionError("down")),
+                                  ("webgetuploadurl", (503, {})),
+                                  ("upload", (500, {})),
+                                  ("upload", requests.ReadTimeout("no answer"))):
+            with self.subTest(endpoint, failure=failure):
+                self.doCleanups()
+                self.setUp()
+                self.hosts.on[endpoint] = self.nth(1, failure)
+                self.upload("IMG1.JPG", "IMG2.JPG")
+                self.assertEqual(self.hosts.posts(), [])
+                self.assertEqual(self.waiting(), [("MINE", "A_IMG1"), ("MINE", "A_IMG2")])
+                self.assertEqual(self.answers()[0]["failed"], [])
+                self.forget()
+                self.again()
+                self.again()
+                self.assertEqual(self.sent_names(), ["IMG1.jpg", "IMG2.jpg"])  # each once
+                self.assertEqual(self.waiting(), [])
+
+    def test_a_failure_of_the_post_request_drops_the_photo_for_good(self) -> None:
+        for failure in (requests.ConnectionError("down"), requests.ReadTimeout("no answer"), (500, {})):
+            with self.subTest(failure=failure):
+                self.doCleanups()
+                self.setUp()
+                self.hosts.on["webputasset"] = self.nth(1, failure)
+                self.upload("IMG1.JPG", "IMG2.JPG")
+                (answer,) = self.answers()
+                self.assertEqual(self.codes(answer), {"A_IMG1": "not_confirmed"})
+                self.assertEqual(self.waiting(), [("MINE", "A_IMG2")])
+                self.again()
+                self.again()
+                self.assertEqual(self.sent_names(), ["IMG1.jpg", "IMG2.jpg"])  # IMG1 never again
 
     def test_a_photo_not_sent_waits_and_is_posted_later(self) -> None:
         self.hosts.on["webputasset"] = self.nth(1, (503, {}))  # busy: may be in the album
@@ -332,6 +371,150 @@ class UploadPostTests(SharedAlbumRig):
         self.settle()
         self.assertEqual(self.sent_names(), ["IMG1.jpg"])
 
+
+    # --- Copies of one photo, and rows that came back --------------------------------------------
+
+    def test_two_copies_of_a_photo_in_one_drop_post_it_once(self) -> None:
+        """A sync's pass while the drop still uploads waits for it: the copies are then one post."""
+        self.uploads.copies = {"IMG1copy": "IMG1"}
+        uploading, go_on = threading.Event(), threading.Event()
+        self.uploads.before["IMG1copy.JPG"] = lambda: uploading.set() or go_on.wait(20)
+        self.send_upload("IMG1.JPG", "IMG1copy.JPG")
+        self.assertTrue(uploading.wait(20))
+        self.srv._start_post_waiting(read_since_ms=1)  # as at the end of a sync
+        deadline = time.monotonic() + 20
+        while any(t.name == "chitra-post-waiting" for t in threading.enumerate()):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.005)
+        self.assertEqual((self.hosts.posts(), self.waiting()), ([], [("MINE", "A_IMG1")]))
+        go_on.set()
+        self.settle()
+        self.again()
+        (answer,) = self.answers()
+        self.assertEqual((answer["added"], len(self.hosts.posts())), (["A_IMG1"], 1))
+        self.assertEqual(self.waiting(), [])
+
+    def test_a_held_drop_keeps_its_album_waiting(self) -> None:
+        with patch.object(self.srv, "_start_post_waiting"):
+            self.upload("IMG1.JPG")
+        self.upload("IMG2.JPG", hold=True)  # another drop, in its Undo window
+        self.again()
+        self.assertEqual(self.hosts.posts(), [])
+        self.srv.handle_command({"cmd": "upload_release", "upload_ids": [r[0] for r in self.sql(
+            "SELECT upload_id FROM upload_queue")]})
+        self.settle()
+        self.assertEqual(self.sent_names(), ["IMG1.jpg", "IMG2.jpg"])
+
+    def test_a_copy_uploaded_while_its_photo_is_posted_keeps_its_own_post(self) -> None:
+        """A later drop's row, made while the pass posts the same photo, is neither lost nor taken for it."""
+        def later_drop(_: Any) -> None:  # as finish_upload records a later drop of the same file
+            with self.srv.db._write() as cur:
+                cur.execute("INSERT INTO shared_posts_waiting VALUES ('MINE', 'A_IMG1', ?)", (int(time.time() * 1000),))
+        self.hosts.on["webputasset"] = later_drop
+        self.upload("IMG1.JPG")
+        self.assertEqual(self.sent_names(), ["IMG1.jpg"])
+        self.assertEqual(self.waiting(), [("MINE", "A_IMG1")])
+        del self.hosts.on["webputasset"]
+        self.again()
+        self.again()
+        self.assertEqual(self.sent_names(), ["IMG1.jpg", "IMG1.jpg"])  # once for each drop
+        self.assertEqual(self.waiting(), [])
+
+    # --- Albums that take no more -------------------------------------------------------------
+
+    def test_photos_dropped_for_an_album_that_takes_no_posts_are_reported(self) -> None:
+        with patch.object(self.srv, "_start_post_waiting"):
+            self.upload("IMG1.JPG", "IMG2.JPG")
+        self.srv.db.stop_posts("MINE")  # a listing said that it takes none any more
+        self.again()
+        self.assertEqual(self.answers(), [{
+            "event": "shared_album_added", "id": None, "album_id": "MINE", "from_upload": True, "ok": False,
+            "code": "album_unavailable", "added": [],
+            "failed": [{"asset_id": "A_IMG1", "code": "not_sent"}, {"asset_id": "A_IMG2", "code": "not_sent"}]}])
+        self.assertEqual((self.hosts.posts(), self.waiting()), ([], []))
+
+    def test_a_closed_album_reports_the_photos_beyond_the_batch_too(self) -> None:
+        with patch.object(self.srv, "_start_post_waiting"):
+            self.upload("IMG1.JPG", "IMG2.JPG", "IMG3.JPG")
+        self.hosts.stream("MINE", "subscribed", "0")
+        with patch.object(server_mod, "SHARED_ALBUM_ADD_MAX", 2):
+            self.again()
+        (answer,) = self.answers()
+        self.assertEqual((answer["code"], self.codes(answer)), (
+            "album_unavailable", {"A_IMG1": "not_sent", "A_IMG2": "not_sent", "A_IMG3": "not_sent"}))
+        self.assertEqual((self.hosts.posts(), self.waiting()), ([], []))
+
+    def test_a_full_album_ends_the_posts_of_every_batch(self) -> None:
+        with patch.object(self.srv, "_start_post_waiting"):
+            self.upload("IMG1.JPG", "IMG2.JPG", "IMG3.JPG", "IMG4.JPG")
+        self.hosts.on["webputasset"] = self.nth(2, (403, {"code": 4036}))
+        with patch.object(server_mod, "SHARED_ALBUM_ADD_MAX", 2):
+            self.again()
+        self.assertEqual(self.sent_names(), ["IMG1.jpg", "IMG2.jpg"])
+        (answer,) = self.answers()
+        self.assertEqual(answer["added"], ["A_IMG1"])
+        self.assertEqual(self.codes(answer), {"A_IMG2": "album_full", "A_IMG3": "album_full", "A_IMG4": "album_full"})
+        self.assertEqual(self.waiting(), [])
+        self.again()
+        self.assertEqual(len(self.hosts.posts()), 2)
+
+    def test_an_unclear_answer_ends_the_pass_before_the_next_batch(self) -> None:
+        with patch.object(self.srv, "_start_post_waiting"):
+            self.upload("IMG1.JPG", "IMG2.JPG")
+        self.hosts.on["webputasset"] = self.nth(1, (503, {}))  # busy: may be in the album
+        with patch.object(server_mod, "SHARED_ALBUM_ADD_MAX", 1):
+            self.again()
+            self.assertEqual(self.sent_names(), ["IMG1.jpg"])
+            self.assertEqual(self.codes(self.answers()[0]), {"A_IMG1": "not_confirmed"})
+            self.assertEqual(self.waiting(), [("MINE", "A_IMG2")])
+            self.again()
+        self.assertEqual(self.sent_names(), ["IMG1.jpg", "IMG2.jpg"])
+
+    # --- What ends a pass ---------------------------------------------------------------------------
+
+    def test_a_pass_that_fails_after_its_posts_still_ends_the_apps_posting(self) -> None:
+        self.hosts.on["webputasset"] = self.nth(2, requests.ConnectionError("down"))
+        with patch.object(self.srv.db, "in_catalog", side_effect=sqlite3.OperationalError("disk I/O error")):
+            self.upload("IMG1.JPG", "IMG2.JPG", "IMG3.JPG")
+        self.assertEqual(self.answers(), [{
+            "event": "shared_album_added", "id": None, "album_id": "MINE", "from_upload": True, "ok": False,
+            "code": "shared_album_add_failed", "added": ["A_IMG1"],
+            "failed": [{"asset_id": "A_IMG2", "code": "not_confirmed"}]}])  # IMG3 waits: it was never taken
+        self.assertEqual(self.waiting(), [("MINE", "A_IMG3")])
+
+    def test_a_sync_that_could_not_list_every_library_drops_no_photo_the_catalog_lacks(self) -> None:
+        self.uploads.read_back_fails = True
+        with patch.object(self.srv, "_start_post_waiting"):
+            self.upload("IMG1.JPG")
+        del self.hosts.assets_in["PrimarySync"]["A_IMG1"]  # not listed yet
+        asked: list[int] = []
+        self.hosts.zones_list_failing = {"shared"}
+        with patch.object(self.srv, "_start_post_waiting", side_effect=lambda read_since_ms=0: asked.append(
+                read_since_ms)):
+            self.srv._run_sync("incremental")
+            self.hosts.zones_list_failing = set()
+            self.srv._run_sync("incremental")
+        self.assertEqual(asked[0], 0)
+        self.assertGreater(asked[-1], 0)  # the one that listed every library
+
+    def test_waiting_posts_after_a_restart_with_sync_paused_go_out_on_sign_in(self) -> None:
+        with patch.object(self.srv, "_start_post_waiting"):
+            self.upload("IMG1.JPG")
+        self.srv.shutdown()
+        self.srv = srv = server_mod.SyncServer(
+            db_path=self.root / "catalog.db", cache_dir=self.root / "cache", session_dir=self.root / "session",
+            out_stream=self.out, err_stream=self.err)
+        self.addCleanup(srv.shutdown)
+        srv.handle_command({"cmd": "hello", "id": 1, "icloud_writes": True, "sync_paused": True})
+        srv._api = SimpleNamespace(photos=self.hosts.photos)
+        srv._auth_ready.set()
+        srv._uploader.kick()  # as a sign-in does, before the libraries open
+        self.settle()
+        self.assertEqual(self.hosts.posts(), [])
+        srv._ensure_libraries()  # the discovery after the sign-in; no sync
+        self.settle()
+        self.assertEqual(self.sent_names(), ["IMG1.jpg"])
+        self.assertEqual(self.waiting(), [])
 
 if __name__ == "__main__":
     unittest.main()

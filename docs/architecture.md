@@ -853,8 +853,10 @@ or Cancel, which sends nothing; no Undo window), then sends one `upload` with `p
 iCloud holds a photo, the sidecar keeps its post in `shared_posts_waiting` (migration 025), in the same
 transaction that removes its queue row. When the queue has nothing left to send, and after each sync,
 `_post_waiting` posts what waits through the same run as `shared_album_add` (`_post_run`), holding its
-slot. Each photo leaves the list right before its post is sent, so none is posted twice, even after a
-crash; one the run never got to, or that the catalog doesn't have yet, waits for the next pass. Its
+slot, and passes over an album while files dropped on it still upload. Each photo leaves the list right
+before the request that makes its post, so none is posted twice, even after a crash; one the run never
+got to, whose post failed before that request, or that the catalog doesn't have yet, waits for the next
+pass. Its
 `shared_album_progress` and `shared_album_added` carry `from_upload`: `AlbumPicker` shows them in the
 iCloud menu (with no Stop Posting) and says how they went as for the sheet's posts.
 

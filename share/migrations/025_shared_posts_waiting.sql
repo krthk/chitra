@@ -8,4 +8,4 @@ CREATE TABLE shared_posts_waiting (
     asset_id TEXT NOT NULL,
     queued_epoch_ms INTEGER NOT NULL,
     PRIMARY KEY (album_id, asset_id)
-);  -- with a rowid: the order the photos were uploaded in
+);  -- posted in the order they were queued (queued_epoch_ms, then rowid)
