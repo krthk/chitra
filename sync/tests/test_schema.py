@@ -381,7 +381,7 @@ class MigrateTests(unittest.TestCase):
                 conn.close()
                 self.assertIn(18, schema.migrate(db).applied)
                 self.assertEqual(query(db, "SELECT album_id, title, sync_tag, members_pending FROM albums ORDER BY 1"),
-                                 [("friends", "Friends", "", 1), ("trip", "Trip", "t1", 1)])  # 023 clears a tag
+                                 [("friends", "Friends", "", 1), ("trip", "Trip", "t1", 1)])  # 024 clears a tag
                 self.assertEqual(query(db, "SELECT album_id, asset_id FROM album_assets"), [("trip", "A1")])
                 self.assertEqual(query(db, "SELECT zone_name, initial_crawl_done FROM sync_zones"),
                                  [("PrimarySync:AlbumMembers", 1)])
@@ -398,7 +398,7 @@ class MigrateTests(unittest.TestCase):
                 conn.close()
                 self.assertIn(21, schema.migrate(db).applied)
                 self.assertEqual(query(db, "SELECT album_id, title, sync_tag, can_post FROM albums ORDER BY 1"),
-                                 [("friends", "Friends", "", 0), ("trip", "Trip", "t1", 0)])  # 023 clears a tag
+                                 [("friends", "Friends", "", 0), ("trip", "Trip", "t1", 0)])  # 024 clears a tag
 
     def test_album_adds_waiting_step_starts_with_nothing_waiting(self) -> None:
         for start in (V01, 21):
@@ -421,7 +421,7 @@ class MigrateTests(unittest.TestCase):
                     waiting.close()
 
     def test_can_remove_step_has_every_shared_album_read_again_and_keeps_its_posts(self) -> None:
-        for start in (V01, 22):
+        for start in (V01, 23):
             with self.subTest(start):
                 db = self.tmp / f"can-remove-from-{start}.db"
                 schema.migrate(db, migrations=migration_set(self.tmp, start))
@@ -433,7 +433,7 @@ class MigrateTests(unittest.TestCase):
                         ('icloud', 'trip', 'A', 3), ('icloud_shared', 'friends', 'S', 4);""")
                 conn.commit()
                 conn.close()
-                self.assertIn(23, schema.migrate(db).applied)
+                self.assertIn(24, schema.migrate(db).applied)
                 self.assertEqual(query(db, "SELECT album_id, sync_tag FROM albums ORDER BY 1"),
                                  [("friends", ""), ("trip", "t1")])
                 self.assertEqual(query(db, "SELECT album_id, asset_id, position, can_remove FROM album_assets"

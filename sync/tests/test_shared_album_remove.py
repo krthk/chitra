@@ -383,7 +383,7 @@ class SharedAlbumRemoveTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as db, db:
             db.execute("ALTER TABLE album_assets DROP COLUMN can_remove")
             db.execute("DROP TABLE album_removals")
-            db.execute("PRAGMA user_version = 22")
+            db.execute("PRAGMA user_version = 23")
         self.start_sidecar()
         self.assertEqual(self.catalog(), {"MINE": {"a": 0, "b": 0, "c": 0}, "THEIRS": {"m": 0, "n": 0, "x": 0, "y": 0}})
         for reads in (2, 0):
