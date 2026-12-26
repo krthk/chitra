@@ -4278,10 +4278,17 @@ private slots:
         QVERIFY(raceSourceSpy.isValid());
         bool sawArrivalWhileLoading = false;
         connect(ui.backend.get(), &chitra::Backend::assetThumbReady, raceImg, [&](const QString &key) {
-            if (key == QLatin1String("icloud|arr-race")) {
+            if (key != QLatin1String("icloud|arr-race"))
+                return;
+            // PreviewPreparation emits a second assetThumbReady asynchronously once it writes
+            // the preview (#749); assert the Loading-to-Error invariant on the first arrival
+            // and verify any subsequent preview arrival never triggers a second reload.
+            if (!sawArrivalWhileLoading) {
                 QCOMPARE(raceImg->property("status").toInt(), 2); // still Loading when arrival fires
                 QCOMPARE(raceSourceSpy.count(), 0);               // in-flight request not cancelled
                 sawArrivalWhileLoading = true;
+            } else {
+                QVERIFY(raceSourceSpy.count() <= 1);
             }
         });
 
@@ -4390,10 +4397,17 @@ private slots:
         QVERIFY(heroSourceSpy.isValid());
         bool sawArrivalWhileLoading = false;
         connect(ui.backend.get(), &chitra::Backend::assetThumbReady, heroImg, [&](const QString &key) {
-            if (key == QLatin1String("icloud|hero-0")) {
+            if (key != QLatin1String("icloud|hero-0"))
+                return;
+            // PreviewPreparation emits a second assetThumbReady asynchronously once it writes
+            // the preview (#749); assert the Loading-to-Error invariant on the first arrival
+            // and verify any subsequent preview arrival never triggers a second reload.
+            if (!sawArrivalWhileLoading) {
                 QCOMPARE(heroImg->property("status").toInt(), 2);
                 QCOMPARE(heroSourceSpy.count(), 0);
                 sawArrivalWhileLoading = true;
+            } else {
+                QVERIFY(heroSourceSpy.count() <= 1);
             }
         });
 
