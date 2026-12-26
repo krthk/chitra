@@ -1159,6 +1159,43 @@ private slots:
         QVERIFY(shelf->isReady());
     }
 
+    // Names that come while the shelf is closed, read before a sync, are kept from it: it doesn't change its lists by
+    // them, and when it opens it waits for new ones and its count, and changes once with both (#738).
+    void outdatedNamesWaitForTheShelfToOpen() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        const QString dbPath = QDir(library.opts.dataDir).filePath("catalog.db");
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::SearchSuggestions *shelf = search->suggestions();
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting() && !shelf->places().isEmpty(), kWorkerMs);
+        QCOMPARE(ShelfLibrary::listed(shelf->places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2"));
+        shelf->setActive(false);
+        // Both photos in Chile are hidden, and names are read, without Chile; on their way, a sync brings a photo in Lima.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 1 WHERE asset_id IN ('" + library.rows[10].id.toUtf8() + "', '"
+                                    + library.rows[11].id.toUtf8() + "');"));
+        search->catalogChanged();
+        search->prepare();
+        QDeadlineTimer deadline(kWorkerMs);
+        while (search->isLoadingNames() && !deadline.hasExpired())
+            QTest::qSleep(5); // no events: what they bring waits
+        QVERIFY(!search->isLoadingNames());
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = -12.05, longitude = -77.04 WHERE asset_id = '"
+                                    + library.rows[30].id.toUtf8() + "';"));
+        search->catalogChanged();
+        QSignalSpy changed(shelf, &chitra::SearchSuggestions::changed);
+        QCoreApplication::processEvents(); // they come, to a closed shelf
+        QCOMPARE(ShelfLibrary::listed(shelf->places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2"));
+        QCOMPARE(changed.size(), 0);
+        shelf->setActive(true);
+        QCOMPARE(ShelfLibrary::listed(shelf->places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2"));
+        QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(shelf->places(), {"label", "photos"}), QString("Canada 5, Japan 5, Peru 1"), kWorkerMs);
+        QCOMPARE(changed.size(), 1); // all at once
+        QVERIFY(shelf->isReady());
+    }
+
     // A date chosen in the picker wins over one typed and not searched for yet (#710).
     void aPickedDateWinsOverATypedOne() {
         ShelfLibrary library;

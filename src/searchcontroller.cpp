@@ -292,8 +292,11 @@ void SearchController::namesLoaded(std::shared_ptr<const SearchNames> names, con
     const bool again = m_waiting && m_namesOutdated && error.isEmpty() && !std::exchange(m_waiting->again, true);
     const bool shelfAgain = m_suggestions && m_suggestions->isActive() && m_namesOutdated && error.isEmpty()
         && !std::exchange(m_shelfReadAgain, true);
+    // A closed shelf doesn't take names already old: it waits for new ones when it opens, rather than take its count
+    // first and a new place after it.
+    const bool stale = m_suggestions && !m_suggestions->isActive() && m_namesOutdated && error.isEmpty();
     // The shelf waits for them to show its lists; without any, it names no place.
-    if (m_suggestions && !shelfAgain)
+    if (m_suggestions && !shelfAgain && !stale)
         m_suggestions->setNames(m_names ? m_names : std::make_shared<const SearchNames>());
     if (m_typed && m_names)
         setReading(readNow(*m_typed, m_query.chips));
