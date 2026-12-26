@@ -2402,12 +2402,16 @@ ApplicationWindow {
                             id: shelfSlide
                             readonly property real shelfHeight: searchShelfLoader.visible ? searchShelfLoader.Layout.preferredHeight : 0
                             property real shelfWas: 0
+                            // While the photos slide down they keep the height they had, so that they reach the bottom of
+                            // the window all the way; they get the shorter one at the end.
+                            property real photosHeight: 0
                             onShelfHeightChanged: {
                                 // In a narrow window the shelf takes the sub-bar's place.
                                 const subBar = gridPage.wideToolbar || !gridPage.showsGranularity ? 0 : 38
                                 const by = (shelfWas || subBar) - (shelfHeight || subBar)
                                 shelfWas = shelfHeight
                                 if (win.shelfSlideMs > 0) {
+                                    photosHeight = by < 0 ? gridViewportClip.height : 0
                                     shelfSlideAnimation.from = y + by
                                     shelfSlideAnimation.restart()
                                 }
@@ -2419,6 +2423,7 @@ ApplicationWindow {
                             property: "y"
                             to: 0
                             duration: win.shelfSlideMs
+                            onFinished: shelfSlide.photosHeight = 0
                             easing.type: Easing.OutCubic
                         }
 
@@ -3943,7 +3948,7 @@ ApplicationWindow {
                                 id: gridViewportClip
                                 objectName: "gridViewportClip"
                                 anchors.top: parent.top
-                                anchors.bottom: parent.bottom
+                                height: Math.max(parent.height, shelfSlide.photosHeight)
                                 anchors.left: parent.left
                                 anchors.right: scrubberRail.visible ? scrubberRail.left : parent.right
                                 clip: true

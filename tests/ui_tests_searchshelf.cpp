@@ -1730,23 +1730,33 @@ private slots:
         QVERIFY(ui.init("shelf-slide", "en", false, seedShelfCatalog));
         QTRY_COMPARE(ui.backend->totalCount(), 648);
         ui.window->setProperty("shelfSlideMs", 400);
-        auto *area = named(ui.root, "gridArea");
+        auto *area = named(ui.root, "gridArea"), *photos = named(ui.root, "gridViewportClip");
         settle(ui.window);
-        const qreal top = sceneRect(area).top();
+        const qreal top = sceneRect(area).top(), bottom = sceneRect(photos).bottom();
         QList<qreal> seen;
-        const auto watch = connect(ui.window, &QQuickWindow::afterAnimating, ui.window, [&] { seen << sceneRect(area).top(); });
+        qreal gap = 0; // below the photos
+        const auto watch = connect(ui.window, &QQuickWindow::beforeRendering, ui.window, [&] {
+            seen << sceneRect(area).top();
+            gap = std::max(gap, bottom - sceneRect(photos).bottom());
+        }, Qt::DirectConnection);
+        QSignalSpy resized(photos, &QQuickItem::heightChanged);
         const auto stop = qScopeGuard([&] { disconnect(watch); });
         QVERIFY(openShelf(ui));
         QTRY_COMPARE(sceneRect(area).top(), top + 128);
         const auto between = [&] { return std::count_if(seen.cbegin(), seen.cend(), [&](qreal y) { return y > top + 1 && y < top + 127; }); };
         QVERIFY(between() > 0);
         QVERIFY(std::is_sorted(seen.cbegin(), seen.cend())); // down, never back
+        QTRY_COMPARE(photos->height(), area->height());
+        QCOMPARE(resized.size(), 1); // laid out once, not with every frame
+        QVERIFY2(gap <= 0.5, qPrintable(QString::number(gap)));
         seen.clear();
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_COMPARE(sceneRect(area).top(), top);
         QTRY_VERIFY(!named(ui.root, "searchShelfLoader")->isVisible());
         QVERIFY(between() > 0);
         QVERIFY(std::is_sorted(seen.crbegin(), seen.crend()));
+        QVERIFY2(gap <= 0.5, qPrintable(QString::number(gap)));
+        QCOMPARE(photos->height(), area->height());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
