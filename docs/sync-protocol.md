@@ -280,7 +280,7 @@ next album sync shows it. An answer that doesn't say `isDeleted = 1` is settled 
 
 The catalog keeps the albums deleted this way as `is_deleted = 2`, so that an album listing that began
 before the deletion, or lags it (#272), doesn't bring one back, also after a restart. An upload on its
-way into the album still uploads its photo.
+way into the album, or queued for it, still uploads its photo, but no longer adds it to the album.
 
 Other iCloud writes (hide, renaming albums, removing from albums)
 arrive in P2 as new commands, each gated by its capability below.

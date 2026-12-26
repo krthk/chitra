@@ -742,6 +742,8 @@ void Backend::initialize(bool autoStartICloud) {
             reloadCatalog(ReloadKind::Verify); // Review shows what Apply would take
     });
     connect(m_icloudSource.get(), &ICloudSource::albumsChanged, this, [this] {
+        if (m_info)
+            m_info->albumsChanged();
         if (m_loader)
             m_loader->startAlbumsRead(m_library);
         if (m_activeView == QLatin1String("album"))

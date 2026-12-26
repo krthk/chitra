@@ -2573,8 +2573,13 @@ class SyncServer:
         if code:
             self._emit({**reply, "ok": False, "code": code, "added": [], "failed": []})
             return
-        threading.Thread(target=self._write_album_add, args=(reply, list(dict.fromkeys(ids))), daemon=True,
-                         name="chitra-album-add").start()
+        try:
+            threading.Thread(target=self._write_album_add, args=(reply, list(dict.fromkeys(ids))), daemon=True,
+                             name="chitra-album-add").start()
+        except BaseException:
+            with self._favorite_lock:
+                self._album_add_busy = False  # nothing was sent; the error goes back as command_failed
+            raise
 
     def _write_album_add(self, reply: dict[str, Any], ids: list[str]) -> None:
         """Put photos of the Personal or the Shared Library in an album of the Personal library, a
@@ -2649,9 +2654,14 @@ class SyncServer:
                     code = "album_unavailable"
                 else:
                     self._album_delete_busy = True
-                    self._album_delete_thread = threading.Thread(
+                    worker = threading.Thread(
                         target=self._write_album_delete, args=(reply,), daemon=True, name="chitra-album-delete")
-                    self._album_delete_thread.start()
+                    try:
+                        worker.start()
+                        self._album_delete_thread = worker  # shutdown() waits for it
+                    except BaseException:
+                        self._album_delete_busy = False  # nothing was sent; the error goes back as command_failed
+                        raise
         if code:
             self._emit({**reply, "ok": False, "code": code})
 

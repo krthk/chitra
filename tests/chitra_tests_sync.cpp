@@ -2,6 +2,7 @@
 #include "chitra_test_support.h"
 #include "albumpicker.h"
 #include "albumproposal.h"
+#include "infopanel.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
 #include "uploadcontroller.h"
@@ -2261,6 +2262,9 @@ private slots:
         QTRY_COMPARE(rig.shown(), QStringList{"P4"});
         rig.backend->openViewer(0);
         QVERIFY(rig.backend->viewerOpen());
+        chitra::InfoPanel *info = rig.backend->info();
+        info->setOpen(true);
+        QTRY_COMPARE(info->details().value("albums").toString(), QString("Trip"));
 
         QSignalSpy pending(rig.backend.get(), &chitra::Backend::deletingAlbumChanged);
         rig.backend->deleteAlbum("TRIP");
@@ -2283,6 +2287,10 @@ private slots:
         QCOMPARE(rig.backend->activeView(), QString("all"));
         QTest::qWait(100);
         QCOMPARE(listed(), (QStringList{"FOLD", "INNER"})); // the catalog says the same
+        rig.backend->openViewer(rig.index("P4")); // Info no longer names the album it read before
+        QTRY_VERIFY(info->details().value("ready").toBool());
+        QCOMPARE(info->details().value("albums").toString(), QString());
+        rig.backend->closeViewer();
 
         // Nor does a list that was read before the deletion bring it back.
         QVERIFY(execSql(rig.dbPath(), "UPDATE albums SET is_deleted = 0 WHERE album_id = 'TRIP';"

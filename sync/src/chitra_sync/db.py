@@ -286,8 +286,11 @@ class SyncDatabase:
             self._conn.execute("PRAGMA foreign_keys = ON;")
 
     @contextlib.contextmanager
-    def _write(self) -> Iterator[sqlite3.Cursor]:
-        """One write transaction; commits on success, rolls back on any error."""
+    def _write(self, on_rollback: Callable[[], None] | None = None) -> Iterator[sqlite3.Cursor]:
+        """One write transaction; commits on success, rolls back on any error.
+
+        ``on_rollback`` undoes what the transaction set beside the catalog, still under the lock.
+        """
         with self._lock:
             cur = self._conn.cursor()
             cur.execute("BEGIN IMMEDIATE;")
@@ -296,7 +299,11 @@ class SyncDatabase:
                 yield cur
                 self._conn.commit()
             except BaseException:
-                self._conn.rollback()
+                try:
+                    self._conn.rollback()
+                finally:
+                    if on_rollback:
+                        on_rollback()
                 raise
             finally:
                 held_ms = (time.perf_counter() - started) * 1000.0
@@ -1262,15 +1269,17 @@ class SyncDatabase:
         Its ``is_deleted`` is 2, not the 1 of an album that a listing lacked, so that this also
         holds after a restart.
         """
-        try:
-            with self._write() as cur:
-                self._deleted_albums.add(album_id)
-                self._mark_albums_deleted_locked(cur, "icloud", [album_id])
-                cur.execute("UPDATE albums SET is_deleted = 2 WHERE source_id = 'icloud' AND album_id = ?",
-                            (album_id,))
-        except BaseException:
-            self._deleted_albums.discard(album_id)  # the catalog still has it: a listing may settle it
-            raise
+        # If the catalog can't keep it, it still has the album, and a listing may settle it.
+        with self._write(on_rollback=lambda: self._deleted_albums.discard(album_id)) as cur:
+            self._deleted_albums.add(album_id)
+            self._mark_albums_deleted_locked(cur, "icloud", [album_id])
+            cur.execute("UPDATE albums SET is_deleted = 2 WHERE source_id = 'icloud' AND album_id = ?",
+                        (album_id,))
+
+    def deleted_here(self, album_id: str) -> bool:
+        """Whether Chitra deleted this album (see delete_album())."""
+        with self._lock:
+            return album_id in self._deleted_albums
 
     @staticmethod
     def _refresh_one_album_summary_locked(

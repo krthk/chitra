@@ -264,6 +264,8 @@ class Uploader:
         album_id = row.get("album_id")
         if not album_id:
             return ""
+        if self._s.db.deleted_here(album_id):  # deleted after the file was queued: the photo is uploaded
+            return ""
         if not asset_id:  # not read back: the photo is in iCloud, but not known well enough to add
             return "album_failed"
         try:

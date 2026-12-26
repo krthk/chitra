@@ -1492,14 +1492,46 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def test_a_delete_the_catalog_could_not_keep_leaves_the_album_to_the_listing(self) -> None:
         album = self.album_with_photos()
-        with patch.object(self.srv.db, "_mark_albums_deleted_locked", side_effect=OSError("disk full")):
-            with self.assertRaises(OSError):
-                self.srv.db.delete_album(album)
-        self.assertEqual(self.srv.db._deleted_albums, set())
+        db = self.srv.db
+
+        class Marks(set[str]):
+            def discard(self, item: str) -> None:  # before the lock is let go, or a listing may skip it
+                assert db._lock.locked()
+                super().discard(item)
+
+        class CommitFails:
+            def __init__(self, conn: Any) -> None:
+                self._conn = conn
+
+            def commit(self) -> None:
+                raise OSError("disk full")
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._conn, name)
+
+        for fails in ("write", "commit"):
+            with self.subTest(fails), patch.object(db, "_deleted_albums", Marks()):
+                with (patch.object(db, "_mark_albums_deleted_locked", side_effect=OSError("disk full"))
+                      if fails == "write" else patch.object(db, "_conn", CommitFails(db._conn))):
+                    with self.assertRaises(OSError):
+                        db.delete_album(album)
+                self.assertEqual(db._deleted_albums, set())
+                self.assertFalse(db.deleted_here(album))
         self.assertEqual(self.live_albums(), {album: ["P1", "P2"]})
         del self.hosts.albums[album]  # iCloud has deleted it
         self.album_sync()
         self.assertEqual(self.live_albums(), {})
+
+    def test_a_write_whose_worker_cannot_start_leaves_the_next_one_free(self) -> None:
+        album = self.album_with_photos()
+        self.seed_photos("P3")
+        for cmd in ("album_add", "album_delete"):
+            with self.subTest(cmd), patch.object(server_mod.threading.Thread, "start",
+                                                 side_effect=RuntimeError("can't start new thread")):
+                with self.assertRaises(RuntimeError):  # the hub answers it as command_failed
+                    self.srv.handle_command({"cmd": cmd, "id": 9, "album_id": album, "asset_ids": ["P3"]})
+        self.assertEqual(self.add(album, "P3")["added"], ["P3"])
+        self.assertTrue(self.delete(album)["ok"])
 
     def test_a_file_on_its_way_into_a_deleted_album_still_uploads(self) -> None:
         album = self.album_with_photos()
@@ -1515,11 +1547,29 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(self.members(album), [])
         self.assertEqual(self.srv.db.pending_uploads(), [])
 
-    def upload_into(self, album_id: str, asset_id: str) -> dict[str, Any]:
-        """Drop one file on the album; the queue's answer. Only the upload itself is stood in for."""
+    def test_a_file_queued_for_an_album_deleted_meanwhile_uploads_without_it(self) -> None:
+        album = self.album_with_photos()
+        self.assertTrue(self.upload_into(album, "N1", sent=lambda: self.assertTrue(self.delete(album)["ok"]))["ok"])
+        self.assertEqual(self.events("upload_state")[-1]["state"], "done")
+        self.assertEqual(self.relation_writes(), [])
+        self.assertEqual(self.rows("SELECT is_deleted FROM assets WHERE asset_id = 'N1'"), [(0,)])
+        self.assertEqual((self.live_albums(), self.members(album)), ({}, []))
+        self.assertEqual(self.srv.db.pending_uploads(), [])
+
+    def relation_writes(self) -> list[dict[str, Any]]:
+        """The album memberships written to iCloud."""
+        return [op["record"] for _, ep, body in self.hosts.requests if ep.endswith("/records/modify")
+                for op in (body or {}).get("operations", []) if op["record"]["recordType"] == "CPLContainerRelation"]
+
+    def upload_into(self, album_id: str, asset_id: str, sent: Callable[[], None] = lambda: None) -> dict[str, Any]:
+        """Drop one file on the album; the queue's answer. Only the upload itself is stood in for,
+        and ``sent`` runs once it is done."""
         lib = self.srv._libraries["root"]
-        lib._client.upload_file = lambda path, *, zone_name, **kw: SimpleNamespace(
-            cplAsset=asset_id, cplMaster=f"M_{asset_id}", is_duplicate=False)
+
+        def upload(path: Any, *, zone_name: str, **kw: Any) -> SimpleNamespace:
+            sent()
+            return SimpleNamespace(cplAsset=asset_id, cplMaster=f"M_{asset_id}", is_duplicate=False)
+        lib._client.upload_file = upload
         lib._hydrate_uploaded_asset = lambda result: _FakeAsset(
             asset_id, f"{asset_id}.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
         photo = self.root / f"{asset_id}.jpg"
