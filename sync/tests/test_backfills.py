@@ -171,7 +171,8 @@ class BackfillTests(unittest.TestCase):
                 expected = ["", "sync"]
                 for name in owed:
                     expected += [SHOWN[name], "sync", SHOWN[name]]
-                self.assertEqual(self.shown(run), expected + (["people", ""] if label == "full" else [""]))
+                # Then the people after a crawl, and the faces confirmed in photos (020), as a photo changed.
+                self.assertEqual(self.shown(run), expected + (["people"] if label == "full" else []) + ["faces", ""])
                 run.srv.shutdown()
                 self.assert_complete(zone)  # the new photos included
 

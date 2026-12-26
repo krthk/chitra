@@ -345,6 +345,25 @@ class MigrateTests(unittest.TestCase):
                 self.assertEqual(query(db, "SELECT sync_token, initial_crawl_done, people_backfilled, people_sync_token"
                                            " FROM sync_zones"), [("tok", 1, 0, None)])
 
+    def test_faces_step_leaves_every_synced_zone_its_faces_to_read(self) -> None:
+        for start in (V01, 19):
+            with self.subTest(start):
+                db = self.tmp / f"faces-from-{start}.db"
+                schema.migrate(db, migrations=migration_set(self.tmp, start))
+                conn = sqlite3.connect(str(db))
+                conn.executescript(SAMPLE_ROWS + """
+                    INSERT INTO sync_zones (source_id, zone_name, sync_token, initial_crawl_done)
+                        VALUES ('icloud', 'PrimarySync', 'tok', 1);
+                """)
+                conn.commit()
+                conn.close()
+                before = data_dump(db)
+                self.assertIn(20, schema.migrate(db).applied)
+                self.assertEqual(data_dump(db), before)
+                self.assertEqual(query(db, "SELECT COUNT(*) FROM asset_faces"), [(0,)])
+                self.assertEqual(query(db, "SELECT sync_token, initial_crawl_done, faces_backfilled, faces_sync_token"
+                                           " FROM sync_zones"), [("tok", 1, 0, None)])
+
     def test_album_members_step_leaves_every_album_to_read_and_keeps_its_members(self) -> None:
         for start in (V01, 17):
             with self.subTest(start):

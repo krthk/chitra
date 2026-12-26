@@ -103,7 +103,8 @@ Item {
         switch (backend.backgroundPhase) {
         case "media_types": return qsTr("Updating photo details: %1 of %2").arg(count(backend.backgroundDone)).arg(count(backend.backgroundTotal))
         case "details": return qsTr("Updating photo details: %1 of %2").arg(count(backend.backgroundDone)).arg(count(backend.backgroundTotal))
-        case "people": return qsTr("Syncing people…")
+        case "people":
+        case "faces": return qsTr("Syncing people…") // the faces somebody confirmed in photos
         default: return ""
         }
     }

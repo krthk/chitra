@@ -174,7 +174,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(int syncTotal READ syncTotal NOTIFY syncChanged)
     Q_PROPERTY(bool syncBusy READ syncBusy NOTIFY syncChanged)
     Q_PROPERTY(bool syncPaused READ syncPaused NOTIFY syncChanged)
-    // What the sidecar still does once the library is up to date (#483): "media_types", "details", "people"
+    // What the sidecar still does once the library is up to date (#483): "media_types", "details", "people", "faces"
     // or "". Not part of syncBusy: a sync can start meanwhile. backgroundTotal is 0 without a count.
     Q_PROPERTY(QString backgroundPhase READ backgroundPhase NOTIFY backgroundChanged)
     Q_PROPERTY(int backgroundDone READ backgroundDone NOTIFY backgroundChanged)
