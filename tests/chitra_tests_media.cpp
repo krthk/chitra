@@ -2779,6 +2779,8 @@ private slots:
                               "         ('icloud|a1', 'display', 'display/d1.jpg', 1, 1);",
                               nullptr, nullptr, nullptr), SQLITE_OK);
 
+        QThreadPool *pool = nullptr;
+        opts.onIoPool = [&](QThreadPool *p) { pool = p; };
         chitra::Backend backend(opts, new FakeFilePicker);
         QTRY_COMPARE(backend.totalCount(), 1);
         QTRY_COMPARE(backend.thumbnailFiles(), 1); // the startup cache-limit pass has set its budget
@@ -2817,6 +2819,10 @@ private slots:
         QTRY_COMPARE(thumbDone.count(), 1);
         QVERIFY(display->errorString().isEmpty());
         QVERIFY(thumb->errorString().isEmpty());
+
+        // The viewer's use is written on the backend's pool once sync lets go (#742). Still waiting
+        // when sync takes the lock again, it would race the last eviction for the use writer.
+        QVERIFY(pool->waitForDone(10000));
 
         // The eviction pass gives up quickly while sync writes, and evicts once it can.
         QCOMPARE(sqlite3_exec(sync, "BEGIN IMMEDIATE; UPDATE assets SET added_epoch_ms = 2;", nullptr, nullptr, nullptr),
