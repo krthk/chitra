@@ -441,6 +441,27 @@ class NamesInBuildTest(WorkerTest):
                 self.assertEqual(self.status()["faces"]["names_due"], False)
         self.assertEqual(set(self.names()), {("p", 0)})
 
+    def test_a_photo_hidden_while_a_build_runs_gives_no_names(self):
+        # Hidden after the build took the hidden photos out of the index, before it names: its faces neither start a
+        # name nor take one, as the fingerprint stored with the names says.
+        for asset in ("p", "q", "r"):
+            self.photo(asset, f"{A} @ 10 10")
+        read_faces = chitra_index.read_faces
+
+        def then_hide(*args, **kwargs):
+            done = read_faces(*args, **kwargs)
+            self.library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'q'")
+            return done
+
+        with mock.patch.object(chitra_index, "read_faces", side_effect=then_hide), \
+                mock.patch.object(chitra_index, "name_faces", wraps=chitra_index.name_faces) as name_faces:
+            self.assertEqual(self.build()["names"]["named"], 2)
+        self.assertEqual(len(name_faces.call_args.args[0]), 2)  # q's face isn't there to start a name either
+        self.assertEqual(set(self.names()), {("p", 0), ("r", 0)})
+        self.assertEqual(self.status()["faces"]["names_due"], False)  # what was named from is what is stored
+        self.build()  # which takes q's faces out of the index
+        self.assertEqual(set(self.names()), {("p", 0), ("r", 0)})
+
     def test_naming_says_how_far_it_is(self):
         for i in range(3):
             self.photo(f"p{i}", f"{A} @ 10 10")

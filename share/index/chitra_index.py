@@ -1728,6 +1728,12 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
     return owner, np.minimum(score, 1)  # two copies of a photo: stored in float16, a hair over 1
 
 
+# The photos of the index that a build keeps (live_photos: neither hidden nor deleted), `p` of face_photos: the faces
+# named and the fingerprint of what they are named from both go by these, in one read.
+LIVE_FACE_PHOTOS = ("face_photos p JOIN catalog.assets a ON a.source_id = p.source_id AND a.asset_id = p.asset_id "
+                    "AND a.is_deleted = 0 AND a.is_hidden = 0")
+
+
 def naming_inputs(db: sqlite3.Connection, faces, known_crops: set[str]) -> tuple[str, dict]:
     """The fingerprint of what the faces are named from, but the faces themselves (whose writes remove the stored
     one), and those inputs. `db`: the index, with the catalog attached as `catalog`, in one read transaction."""
@@ -1743,13 +1749,11 @@ def naming_inputs(db: sqlite3.Connection, faces, known_crops: set[str]) -> tuple
             "SELECT asset_id, n, person_id, not_person_id, center_x, center_y FROM catalog.asset_faces "
             "WHERE source_id = ? ORDER BY asset_id, n", (SOURCE,))]
         labels = [label for label in labels if label[2] or label[3]]
-    # The photos with faces that a build keeps (live_photos: neither hidden nor deleted), when they were taken, and
-    # their size, by which the confirmed faces are placed.
+    # The photos with faces that a build keeps, when they were taken, and their size, by which the confirmed faces
+    # are placed.
     photos = db.execute(
-        "SELECT p.id, COALESCE(a.capture_epoch_ms, 0), COALESCE(p.width, 0), COALESCE(p.height, 0) FROM face_photos p "
-        "JOIN catalog.assets a ON a.source_id = p.source_id AND a.asset_id = p.asset_id "
-        "WHERE p.model = ? AND a.is_deleted = 0 AND a.is_hidden = 0 "
-        "AND EXISTS (SELECT 1 FROM faces f WHERE f.photo = p.id) ORDER BY p.id", (faces.name,)).fetchall()
+        f"SELECT p.id, COALESCE(a.capture_epoch_ms, 0), COALESCE(p.width, 0), COALESCE(p.height, 0) FROM {LIVE_FACE_PHOTOS} "
+        "WHERE p.model = ? AND EXISTS (SELECT 1 FROM faces f WHERE f.photo = p.id) ORDER BY p.id", (faces.name,)).fetchall()
     digest = hashlib.sha256(repr((NAMING, faces.name, people, [ref[:2] for ref in refs], labels)).encode())
     for _, _, vector in refs:
         digest.update(vector)
@@ -1793,7 +1797,7 @@ def name_all_faces(db: sqlite3.Connection, faces, args: argparse.Namespace,
         if not names_due(db, faces, digest):
             return None
         count, size = read.execute(
-            "SELECT COUNT(*), MAX(LENGTH(f.vector)) FROM faces f JOIN face_photos p ON p.id = f.photo WHERE p.model = ?",
+            f"SELECT COUNT(*), MAX(LENGTH(f.vector)) FROM {LIVE_FACE_PHOTOS} JOIN faces f ON f.photo = p.id WHERE p.model = ?",
             (faces.name,)).fetchone()
         dim = (size or 0) // 2
         # Without a reference picture or a confirmed face, no name has anywhere to start: not even the faces are read.
@@ -1805,7 +1809,7 @@ def name_all_faces(db: sqlite3.Connection, faces, args: argparse.Namespace,
         vec = np.zeros((count, dim), np.float32)
         photo = np.zeros(count, np.int64)
         number = np.zeros(count, np.int64)
-        rows = read.execute("SELECT f.photo, f.n, f.vector FROM faces f JOIN face_photos p ON p.id = f.photo "
+        rows = read.execute(f"SELECT f.photo, f.n, f.vector FROM {LIVE_FACE_PHOTOS} JOIN faces f ON f.photo = p.id "
                             "WHERE p.model = ? ORDER BY f.photo, f.n", (faces.name,))
         at = 0
         while batch := rows.fetchmany(8192):
@@ -1816,7 +1820,7 @@ def name_all_faces(db: sqlite3.Connection, faces, args: argparse.Namespace,
         boxes = {}  # of the photos with a confirmed face: photo: [(face, centre x, centre y)]
         for asset in {label[0] for label in inputs["labels"]}:
             for photo_id, width, height, n, x, y, w, h in read.execute(
-                    "SELECT p.id, p.width, p.height, f.n, f.x, f.y, f.width, f.height FROM face_photos p "
+                    f"SELECT p.id, p.width, p.height, f.n, f.x, f.y, f.width, f.height FROM {LIVE_FACE_PHOTOS} "
                     "JOIN faces f ON f.photo = p.id WHERE p.source_id = ? AND p.asset_id = ? AND p.model = ?",
                     (SOURCE, asset, faces.name)):
                 face = int(np.searchsorted(photo, photo_id)) + n

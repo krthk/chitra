@@ -1051,7 +1051,7 @@ otherwise contact Microsoft. The worker is the only one that writes
     Faces under 0.46 have no name, so a lower `--min-person` finds no more. `meta` holds `names` (the face model they are of) and `names_inputs`, a fingerprint of the named
     people and their merges, the reference pictures with their vectors, the confirmed faces, and the dates and sizes
     (by which confirmed faces are placed) of the photos with faces that a build keeps: hiding or deleting one changes
-    it. Faces that change when a photo is looked at again (found, gone or moved) remove its names and
+    it. The step names only the faces of those photos, read in the same transaction as the fingerprint. Faces that change when a photo is looked at again (found, gone or moved) remove its names and
     that fingerprint; the same faces, or none again, change nothing. A build names again only when
     the fingerprint differs, and `status` says `faces.names_due` then, which the app counts as work for a build of its
     own (as it does `faces.crops`), after its steps that fetch: those run with `--no-names`, as each can find more
