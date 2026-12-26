@@ -540,6 +540,7 @@ public:
     // where the user was before People.
     Q_INVOKABLE void leaveSearch();
     Q_INVOKABLE void endSearch(); // the field was emptied; stays in any other view
+    Q_INVOKABLE void revertSearch() { cancelSearch(); } // the field says again what the photos are of; what runs stops
     // The photos someone in People is in: a search for that person.
     Q_INVOKABLE void openPerson(const QString &personId, const QString &name);
     Q_INVOKABLE void toggleAlbumFolder(const QString &albumId);

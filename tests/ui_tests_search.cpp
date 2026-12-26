@@ -299,9 +299,11 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 2, kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(chips(), 1, kWorkerMs);
 
-        // Backspace: back to its words, to edit; then to nothing, which ends the search. The × left the keyboard in
-        // the field.
-        QVERIFY(named(ui.root, "searchInput")->hasActiveFocus());
+        // The × left the keyboard where it was, with the photos, and opened no shelf.
+        QVERIFY(ui.hasVisibleLibraryFocus());
+        QVERIFY(!ui.root->property("searchShelfOpen").toBool() && !ui.window->property("searchShelfOpen").toBool());
+        // Backspace: back to its words, to edit; then to nothing, which ends the search.
+        pressChar(ui.window, '/');
         pressKey(ui.window, Qt::Key_Backspace);
         QTRY_COMPARE_WITH_TIMEOUT(chips(), 0, kWorkerMs);
         QCOMPARE(text(), QString("\"exit\""));
@@ -321,11 +323,8 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchChipRemove0")->hasActiveFocus(), kWorkerMs);
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
-        // The only chip gone, the keyboard is still in the field, as after a click on its × (#710). Esc closes the
-        // shelf under it, and then leaves the field.
+        // The only chip gone, the keyboard is still in the field, as it was in the search (#710).
         QTRY_VERIFY(named(ui.root, "searchInput")->hasActiveFocus());
-        pressKey(ui.window, Qt::Key_Escape);
-        QTRY_VERIFY(!ui.root->property("searchShelfOpen").toBool());
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!named(ui.root, "searchInput")->hasActiveFocus());
 
@@ -619,20 +618,32 @@ private slots:
             return item && item->hasActiveFocus();
         };
 
-        // Down: the last part that has other readings, round to the first again.
+        // Shift+Tab: the last part that has other readings; Enter turns it, round to the first again.
         start("rose japan", "Person: Rose Carter | Place: Japan");
-        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QVERIFY(focused("searchReadingPiece1"));
+        pressKey(ui.window, Qt::Key_Return);
         QCOMPARE(readingShown(ui), QString("Person: Rose Carter | Album: Japan"));
-        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Return);
         QCOMPARE(readingShown(ui), QString("Person: Rose Carter | photos of “japan”"));
-        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Return);
         QCOMPARE(readingShown(ui), QString("Person: Rose Carter | Place: Japan"));
+        QVERIFY(focused("searchReadingPiece1"));
+
+        // Down from the text is always the shelf, whatever is typed.
+        pressKey(ui.window, Qt::Key_Tab);
         QVERIFY(focused("searchInput"));
+        waitForSearchShelf(ui.window, ui.root);
+        pressKey(ui.window, Qt::Key_Down);
+        QVERIFY(focused("searchShelfTiles"));
+        QCOMPARE(readingShown(ui), QString("Person: Rose Carter | Place: Japan"));
 
         // Enter runs the reading on the line.
         start("japan", "Place: Japan");
-        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        pressKey(ui.window, Qt::Key_Return);
         QCOMPARE(readingShown(ui), QString("Album: Japan"));
+        pressKey(ui.window, Qt::Key_Tab);
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(shown(), QStringList({"2018-01-4", "2018-01-5"}), kWorkerMs);
         QTRY_VERIFY(ui.visibleTile("icloud|2018-01-4"));
@@ -650,15 +661,18 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(shown(), QStringList({"2022-02-2", "2019-03-2"}), kWorkerMs);
         QCOMPARE(worker.asked().last(), QString("describe japan dogs"));
 
-        // Tab: from the field to the parts in order, past the one without a choice, then the clear button.
+        // The parts stand before the text: Shift+Tab goes back over them, past the one without a choice, and Tab on
+        // to the text.
         start("rose garden japan", "Person: Rose Carter | photos of “garden” | Place: Japan");
-        pressKey(ui.window, Qt::Key_Tab);
-        QVERIFY(focused("searchReadingPiece0"));
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QVERIFY(focused("searchReadingPiece2"));
         QVERIFY(!named(ui.root, "granularitySwitcher")->isVisible()); // still in the search
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QVERIFY(focused("searchReadingPiece0"));
         pressKey(ui.window, Qt::Key_Tab);
         QVERIFY(focused("searchReadingPiece2"));
         pressKey(ui.window, Qt::Key_Tab);
-        QVERIFY(focused("searchClearButton"));
+        QVERIFY(focused("searchInput"));
         pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
         QVERIFY(focused("searchReadingPiece2"));
         // Enter and Space turn it, and the keyboard stays on it, also as a word in the description.
@@ -675,7 +689,7 @@ private slots:
         QVERIFY(focused("searchReadingPiece0"));
         pressKey(ui.window, Qt::Key_Return);
         QCOMPARE(readingShown(ui), QString("photos of “rose garden japan”"));
-        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        pressKey(ui.window, Qt::Key_Tab);
         QVERIFY(focused("searchInput"));
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(worker.asked().value(worker.asked().size() - 1), QString("describe rose garden japan"), kWorkerMs);
@@ -683,8 +697,7 @@ private slots:
 
         // The line follows the catalog, and the keyboard stays on the part it was on.
         start("rose garden japan", "Person: Rose Carter | photos of “garden” | Place: Japan");
-        pressKey(ui.window, Qt::Key_Tab);
-        pressKey(ui.window, Qt::Key_Tab);
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
         QVERIFY(focused("searchReadingPiece2"));
         QVERIFY(execCatalog(ui.dir.filePath("data"), "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'a3', 'album', 'Garden');"));
         ui.backend->search()->catalogChanged();
@@ -700,7 +713,8 @@ private slots:
         pressChar(ui.window, '/');
         pressKey(ui.window, Qt::Key_Backspace);
         QCOMPARE(readingShown(ui), QString("photos of “japan”"));
-        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        pressKey(ui.window, Qt::Key_Return);
         QCOMPARE(readingShown(ui), QString("Place: Japan"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
@@ -754,7 +768,8 @@ private slots:
         QVERIFY(ui.snapshot("long"));
         // All of it is there to be read out, and the keyboard brings back what is out of sight.
         QVERIFY(QAccessible::queryAccessibleInterface(named(ui.root, "searchReading"))->text(QAccessible::Name).contains("Rose Carter"));
-        pressKey(ui.window, Qt::Key_Tab);
+        for (int i = 0; i < 40 && !readingPieces(ui).first()->hasActiveFocus(); ++i)
+            pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
         settle(ui.window);
         const QRectF line = sceneRect(named(ui.root, "searchReading")), first = sceneRect(readingPieces(ui).first());
         QVERIFY(readingPieces(ui).first()->hasActiveFocus());
@@ -1015,11 +1030,10 @@ private slots:
             pressKey(ui.window, Qt::Key_Return);
             QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
         }
-        QVERIFY(input->hasActiveFocus());
+        QCOMPARE(input->hasActiveFocus(), !running); // Enter handed it over already
         if (to == "show") {
             ui.backend->openViewerForKeys({"icloud|2026-12-3"});
-            QTRY_VERIFY_WITH_TIMEOUT(!input->hasActiveFocus(), kWorkerMs);
-            QVERIFY(ui.backend->viewerOpen());
+            QTRY_VERIFY_WITH_TIMEOUT(!input->hasActiveFocus() && ui.backend->viewerOpen(), kWorkerMs);
             pressKey(ui.window, Qt::Key_Escape);
             QVERIFY(!ui.backend->viewerOpen());
         } else if (to == "rail") {
@@ -1227,8 +1241,10 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), kWorkerMs);
             pressChar(ui.window, '/');
         }
-        // The field keeps the keyboard, to change the search or leave it (after closing the shelf "/" opened).
-        QVERIFY(named(ui.root, "searchInput")->hasActiveFocus());
+        // Enter left the field also when nothing was found; "/" is back in it, to change the search.
+        if (!named(ui.root, "searchInput")->hasActiveFocus())
+            pressChar(ui.window, '/');
+        QTRY_VERIFY(named(ui.root, "searchInput")->hasActiveFocus());
         clearSearch(ui.window, ui.root);
         QCOMPARE(ui.backend->activeView(), QString("all"));
         QCOMPARE(ui.backend->totalCount(), 648);
@@ -1485,11 +1501,10 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
         QTest::qWait(50);
         QCOMPARE(ui.backend->activeView(), QString("people"));
-        pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY_WITH_TIMEOUT(back(), kWorkerMs);
         pressChar(ui.window, '/');
         QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchInput")->hasActiveFocus(), kWorkerMs);
-        clearSearch(ui.window, ui.root); // the shelf's Esc, then the field's
+        pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY_WITH_TIMEOUT(back(), kWorkerMs);
         pressKey(ui.window, Qt::Key_Escape);
         QCOMPARE(ui.backend->activeView(), QString("all"));
@@ -1845,8 +1860,8 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // #494: the search field has the bar's room from the title to the icons while it is used, but for
-    // what stands before it while it is typed in: how that is read (#566).
+    // #494: the search field takes more of the bar while it is used, and leaves what is before it to the title and how
+    // what is typed is read (#566).
     void searchFieldFillsTheBarWhileInUse_data() {
         QTest::addColumn<QString>("language");
         QTest::addColumn<int>("width");
@@ -1891,7 +1906,8 @@ private slots:
             QVERIFY(switcher->isVisible());
             QCOMPARE(sceneRect(heading), title);
         };
-        // From the last thing of the title to the first icon, but for the bar's own spacing.
+        // As wide whether it is typed in or over what was found, up to the first icon but for the bar's own spacing.
+        qreal inUse = 0;
         const auto fills = [&](bool typing) {
             // The shelf under the bar while the field is in use (#697) moves the photos down by itself, and only by that.
             const qreal shelf = typing ? waitForSearchShelf(ui.window, ui.root) : 0;
@@ -1904,9 +1920,12 @@ private slots:
             const QRectF icon = sceneRect(named(ui.root, "gridInfoButton"));
             const qreal lead = rtl ? before.left() - field.right() : field.left() - before.right();
             const qreal trail = rtl ? field.left() - icon.right() : icon.left() - field.right();
-            QVERIFY2(typing ? lead >= 100 : lead >= 0 && lead <= 12, qPrintable(QString::number(lead)));
+            QVERIFY2(lead >= (typing ? 100 : 0), qPrintable(QString::number(lead)));
             QVERIFY2(trail >= 0 && trail <= 12, qPrintable(QString::number(trail)));
-            QVERIFY2(typing ? field.width() >= 200 : field.width() > resting, qPrintable(QString::number(field.width())));
+            QVERIFY2(field.width() >= 200, qPrintable(QString::number(field.width())));
+            if (inUse == 0)
+                inUse = field.width();
+            QCOMPARE(field.width(), inUse);
             // The field never moves the photos; the shelf takes the place of the views' buttons, which searching hides.
             QCOMPARE(area->mapToScene(QPointF()).y(), photosAt + (typing ? shelf - subBarHeight : 0));
         };

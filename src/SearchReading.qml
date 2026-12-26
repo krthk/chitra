@@ -77,7 +77,7 @@ FocusScope { // the window asks it whether the keyboard is here
         return null
     }
 
-    // By Tab and Shift+Tab from the field. False when nothing here can be turned.
+    // By Shift+Tab from the field. False when nothing here can be turned.
     function focusEnd(first) {
         const piece = first ? buttonAt(0, 1) : buttonAt(repeater.count - 1, -1)
         if (piece)
@@ -102,6 +102,10 @@ FocusScope { // the window asks it whether the keyboard is here
         if (byKeyboard)
             focusPart(part)
     }
+
+    // Typing goes on in the field from here too.
+    Keys.onShortcutOverride: event => field.overrideShortcut(event)
+    Keys.onPressed: event => event.accepted = field.takeKey(event)
 
     clip: true
     Accessible.role: Accessible.Grouping
@@ -192,14 +196,13 @@ FocusScope { // the window asks it whether the keyboard is here
                         if (next)
                             next.forceActiveFocus(Qt.TabFocusReason)
                         else
-                            root.field.focusClear()
+                            root.field.focusStart()
                     }
-                    Keys.onBacktabPressed: {
+                    Keys.onBacktabPressed: event => {
                         const before = root.buttonAt(index - 1, -1)
                         if (before)
                             before.forceActiveFocus(Qt.BacktabFocusReason)
-                        else
-                            root.field.focusInput()
+                        event.accepted = Boolean(before)
                     }
                     background: Rectangle {
                         visible: piece.turns

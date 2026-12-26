@@ -126,6 +126,7 @@ bool UiHarness::init(const QString &prefix,
     window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     if (!window)
         return false;
+    window->setProperty("shelfSlideMs", 0); // positions are read right after the search shelf opens or closes
     if (!QTest::qWaitForWindowExposed(window))
         return false;
     window->requestActivate();

@@ -48,7 +48,7 @@ Item {
             ] },
             { id: "search", title: qsTr("Search and add"), rows: [
                 { combos: [["/"], ["Ctrl", "F"]], action: qsTr("Search photos, or places in Places") },
-                { combos: [["↓"]], action: qsTr("Go to suggestions, or read a word another way") },
+                { combos: [["↓"]], action: qsTr("Go to suggestions, then to the photos") },
                 { combos: [["←"], ["→"], ["Enter"]], action: qsTr("Choose a suggestion") },
                 { combos: [["Del"]], action: qsTr("Remove a recent search") },
                 { combos: [["Shift", "←"], ["Shift", "→"]], action: qsTr("Stretch the chosen dates") },

@@ -145,16 +145,22 @@ ApplicationWindow {
     property bool searchShelfUsed: false
     onSearchFocusedChanged: if (searchFocused) searchShelfUsed = true
     readonly property var searchShelf: searchShelfLoader.item
-    readonly property bool searchShelfWanted: searchFocused && Boolean(searchField) && !searchField.shelfDismissed
-                                              && !backend.viewerOpen && !win.inMap
-    // As it was while the window is in the background: the keyboard comes back to where it was, and the photos
-    // would move down and up again for nothing.
+    readonly property bool searchShelfWanted: searchFocused && !backend.viewerOpen && !win.inMap
+    // Whether it is open says where typed keys go: with it open to the search, without it to the photos and their
+    // shortcuts. As it was while the window is in the background: the keyboard comes back to where it was, and the
+    // photos would move down and up again for nothing. A moment later than wanted: between two of its parts the
+    // keyboard is in neither.
     property bool searchShelfOpen: false
-    onSearchShelfWantedChanged: if (win.active) searchShelfOpen = searchShelfWanted // `active` as it is now, not as last told
-    onActiveChanged: if (active) Qt.callLater(() => { if (win.active) win.searchShelfOpen = win.searchShelfWanted }) // after the keyboard is back
+    onSearchShelfWantedChanged: Qt.callLater(win.placeSearchShelf)
+    onActiveChanged: if (active) Qt.callLater(win.placeSearchShelf) // after the keyboard is back
+    function placeSearchShelf() {
+        if (win.active)
+            searchShelfOpen = searchShelfWanted
+    }
     // A click into the photos took the keyboard and closes the shelf: until a second click of a double-click could
     // come, the photos stay where the first one found them.
     property bool photosPressing: false
+    property int shelfSlideMs: 130 // how long the photos take to move for it; 0 in tests, where they are there at once
     onSearchShelfOpenChanged: {
         if (!searchShelfOpen && searchShelf && photosPressing)
             searchShelf.linger()
@@ -164,25 +170,25 @@ ApplicationWindow {
             searchField.shelfClosedBy = ""
         }
     }
-    // A press that isn't on the field, how it is read or the shelf closes the shelf (#745). The press still does what
-    // it does there, so this is noted before that and done after: by then the keyboard may have gone elsewhere, which
-    // closes the shelf by itself.
+    // A press that isn't on the field, how it is read or the shelf ends the use of the search (#745). The press still
+    // does what it does there, so this is noted before that and done after: nothing moves under it.
     function pressedForShelf(at) {
         const inside = item => Boolean(item) && item.visible && item.contains(item.mapFromItem(null, at.x, at.y))
         if (!searchField || inside(searchBox) || inside(searchShelfLoader) || (searchField.reading && inside(searchReadingRoom)))
             return
         searchField.shelfClosedBy = "outside"
-        Qt.callLater(win.dismissShelf)
+        Qt.callLater(win.leaveSearchByPress)
     }
-    function dismissShelf() {
-        if (!searchField)
-            return
-        if (searchShelfWanted) {
-            if (searchShelf && searchShelf.holdsKeyboard)
-                searchField.focusInput() // not left on a shelf that isn't there
-            searchField.shelfDismissed = true
-        }
-        searchField.shelfClosedBy = ""
+    function leaveSearchByPress() {
+        takeKeyboardFromSearch()
+        placeSearchShelf()
+        searchField.shelfClosedBy = "" // also when it closed nothing
+    }
+    // Esc, wherever the keyboard is in the search: to the photos at once, and what was typed and not searched for goes.
+    function escapeSearch() {
+        searchField.shelfClosedBy = "escape"
+        searchField.revert()
+        takeKeyboardFromSearch()
     }
     // Typed in, and not searched for yet: the bar says how it is read (#566).
     readonly property bool searchReading: Boolean(searchField && searchField.showsReading)
@@ -211,6 +217,15 @@ ApplicationWindow {
     function takeKeyboardFromSearch() {
         if (win.searchFocused)
             win.focusVisibleContent()
+    }
+
+    // Tab past the shelf: to what comes after it on the page. That is the photos, or the button of a line above them.
+    function focusPastSearch() {
+        const next = searchShelfLoader.nextItemInFocusChain(true)
+        if (next)
+            next.forceActiveFocus(Qt.TabFocusReason)
+        else
+            takeKeyboardFromSearch()
     }
 
     property bool applicationDialogFromMenu: false
@@ -828,12 +843,9 @@ ApplicationWindow {
                 help.close()
             else if (win.inMap && win.activeMapView && win.activeMapView.searchInputFocused)
                 win.activeMapView.dismissSearch()
-            else if (win.searchShelfOpen && win.searchShelf && win.searchShelf.escapable)
-                win.searchShelf.stepBack() // a level back, and then the shelf closes
-            else if (win.searchFocused) {
-                win.searchField.clear()
-                win.focusVisibleContent()
-            } else if (backend.viewerOpen && viewerZoom.userZoomed)
+            else if (win.searchFocused)
+                win.escapeSearch()
+            else if (backend.viewerOpen && viewerZoom.userZoomed)
                 viewerZoom.zoomToFit()
             else if (backend.viewerOpen)
                 win.leaveViewer()
@@ -1951,9 +1963,21 @@ ApplicationWindow {
                                 // Where there is little room, what is typed needs it more than the count.
                                 readonly property bool typing: !win.selecting && (win.searchFocused || win.searchReading)
                                 readonly property bool typingInNarrow: typing && !gridPage.wideToolbar
+                                readonly property bool searching: !win.selecting && win.searchInUse
                                 // With both side panels open in a small window: what is searched for needs the room.
-                                readonly property bool searchInTiny: !win.selecting && (typing || win.inSearch) && gridPage.width < 480
+                                readonly property bool searchInTiny: searching && gridPage.width < 480
                                 readonly property bool searchInTiniest: searchInTiny && gridPage.width < 360
+                                // How wide the field is while it is in use: the same typed in, searching and over what was
+                                // found, so that it stays put between them, with its end at the buttons. Wide enough for its
+                                // chips and some room to type, as far as the bar has room; the rest is for how it is read.
+                                readonly property real searchWidth: Math.max(200, Math.min(240, Math.round(width * 0.45)), Math.round(width * 0.42),
+                                    Math.min(Math.round(width * 0.75),
+                                             Math.ceil((win.searchField ? win.searchField.chipsWidth + win.searchField.typingRoom : 0) + 70)))
+                                // What the title and the buttons leave of a narrow bar beside it, for the count.
+                                readonly property real countRoom: width - searchWidth - viewHeadingLabel.Layout.minimumWidth
+                                    - (viewLibraryLabel.visible ? viewLibraryLabel.implicitWidth + spacing : 0)
+                                    - (importButton.visible ? importButton.implicitWidth + spacing : 0)
+                                    - gridInfoButton.implicitWidth - 4 * spacing
                                 anchors.fill: parent
                                 anchors.leftMargin: 16 + win.sidebarButtonInset
                                 anchors.rightMargin: 16
@@ -1983,6 +2007,7 @@ ApplicationWindow {
 
                                 // A long album title gives way in a narrow window and to typing, and any title to a search in a tiny one.
                                 Label {
+                                    id: viewHeadingLabel
                                     objectName: "viewHeading"
                                     visible: !win.selecting && !barRow.searchInTiny
                                     Layout.fillWidth: true
@@ -2001,7 +2026,8 @@ ApplicationWindow {
                                     id: photoCountLabel
                                     objectName: "photoCountLabel"
                                     visible: !win.selecting && !barRow.typingInNarrow && !win.inPeople && !win.searchReading
-                                             && !barRow.searchInTiniest && (!win.inSearch || (backend.search.problem === "" && !backend.search.outdated))
+                                             && !barRow.searchInTiniest && (!barRow.searching || implicitWidth <= barRow.countRoom)
+                                             && (!win.inSearch || (backend.search.problem === "" && !backend.search.outdated))
                                     text: {
                                         const _lang = translator.language
                                         // More photos scored as matches than are shown: say that these are the best.
@@ -2017,6 +2043,7 @@ ApplicationWindow {
 
                                 // Never let one library pass for all the photos there are.
                                 Label {
+                                    id: viewLibraryLabel
                                     objectName: "viewLibraryLabel"
                                     // The sidebar, always open where a search has so little room, says it too.
                                     visible: !win.selecting && !barRow.typingInNarrow && !barRow.searchInTiny && win.viewLibrary !== "both"
@@ -2026,11 +2053,11 @@ ApplicationWindow {
                                 }
 
                                 // How what is typed is read, in the count's place (#566). The room for it is there as long as
-                                // the field is typed in, so that neither the field nor the photos move with a keystroke.
+                                // the field is in use, so that neither the field nor the photos move with a keystroke.
                                 Item {
                                     id: searchReadingRoom
                                     objectName: "searchReadingRoom"
-                                    visible: barRow.typing
+                                    visible: barRow.searching
                                     Layout.fillWidth: true
                                     Layout.preferredWidth: 0
                                     Layout.preferredHeight: 24
@@ -2105,20 +2132,16 @@ ApplicationWindow {
                                 }
 
                                 // The search field (#465). At rest its place in the bar shrinks with the window,
-                                // down to the icon; in use it takes all the room between the title and the buttons.
+                                // down to the icon; in use it is barRow.searchWidth.
                                 Rectangle {
                                     id: searchBox
                                     objectName: "searchBox"
                                     readonly property bool compact: width < 90
                                     visible: !win.selecting
-                                    Layout.fillWidth: !barRow.typing
-                                    Layout.minimumWidth: barRow.searchInTiny && win.inSearch ? 120 : 34
-                                    // Typed in, wide enough for its chips and some room to type, as far as the bar has room.
-                                    Layout.preferredWidth: barRow.typing ? Math.max(200, Math.min(240, barRow.width * 0.45), Math.round(barRow.width * 0.42),
-                                                                                    Math.min(Math.round(barRow.width * 0.75),
-                                                                                             Math.ceil((win.searchField ? win.searchField.chipsWidth + win.searchField.typingRoom : 0) + 70)))
-                                                                         : 240
-                                    Layout.maximumWidth: win.searchInUse ? Number.POSITIVE_INFINITY : 240
+                                    Layout.fillWidth: true // up to the width below
+                                    Layout.minimumWidth: barRow.searchInTiny ? 120 : 34
+                                    Layout.preferredWidth: barRow.searching ? barRow.searchWidth : 240
+                                    Layout.maximumWidth: Layout.preferredWidth
                                     Layout.preferredHeight: 34
                                     radius: Math.min(6, theme.radius)
                                     color: theme.background
@@ -2209,14 +2232,11 @@ ApplicationWindow {
                                             themeObj: theme
                                             languageKey: translator.language
                                             placeholder: win.searchPlaceholder
-                                            // The photos take the keyboard, unless there are none or
-                                            // the user is typing the next search already.
+                                            inUse: win.searchFocused
                                             onDeparted: Qt.callLater(win.takeKeyboardFromSearch)
+                                            onFinished: win.takeKeyboardFromSearch()
+                                            onPassed: win.focusPastSearch()
                                             onAnswered: {
-                                                // Not for a pick from the shelf, or a chip's ×: what comes next is the user's.
-                                                if (backend.totalCount > 0 && activeFocus && !edited && !keepsKeyboard)
-                                                    win.focusVisibleContent()
-                                                keepsKeyboard = false
                                                 const state = searchStateLoader.item as SearchState
                                                 searchBox.Accessible.announce(state ? state.heading : photoCountLabel.text,
                                                                               Accessible.Polite)
@@ -2304,6 +2324,7 @@ ApplicationWindow {
                                 }
 
                                 IconButton {
+                                    id: gridInfoButton
                                     objectName: "gridInfoButton"
                                     visible: backend.totalCount > 0 || win.inSearch || win.inPeople
                                     enabled: backend.totalCount > 0
@@ -2314,6 +2335,7 @@ ApplicationWindow {
                                 }
 
                                 IconButton {
+                                    id: importButton
                                     objectName: "importButton"
                                     visible: backend.canUpload && !win.selecting && !barRow.searchInTiniest // Ctrl+Shift+I still works
                                     glyph: win.glyphPlus
@@ -2353,6 +2375,7 @@ ApplicationWindow {
                             objectName: "searchShelfLoader"
                             active: win.searchShelfUsed && Boolean(win.searchField)
                             visible: Boolean(item) && (item as SearchShelf).shown
+                            opacity: 1 - Math.min(1, Math.abs(shelfSlide.y) / Math.max(1, Layout.preferredHeight)) // the photos slide off it
                             Layout.fillWidth: true
                             Layout.preferredHeight: visible ? (item as SearchShelf).implicitHeight : 0
                             sourceComponent: SearchShelf {
@@ -2364,6 +2387,32 @@ ApplicationWindow {
                                 glyphBack: win.rightToLeft ? win.glyphChevronRight : win.glyphChevronLeft
                                 open: win.searchShelfOpen
                             }
+                        }
+
+                        // What is under the shelf slides to its new place as the shelf comes and goes, instead of jumping there.
+                        // It is only drawn elsewhere for a moment: the layout, and with it the grid, changes once.
+                        Translate {
+                            id: shelfSlide
+                            readonly property real shelfHeight: searchShelfLoader.visible ? searchShelfLoader.Layout.preferredHeight : 0
+                            property real shelfWas: 0
+                            onShelfHeightChanged: {
+                                // In a narrow window the shelf takes the sub-bar's place.
+                                const subBar = gridPage.wideToolbar || !gridPage.showsGranularity ? 0 : 38
+                                const by = (shelfWas || subBar) - (shelfHeight || subBar)
+                                shelfWas = shelfHeight
+                                if (win.shelfSlideMs > 0) {
+                                    shelfSlideAnimation.from = y + by
+                                    shelfSlideAnimation.restart()
+                                }
+                            }
+                        }
+                        NumberAnimation {
+                            id: shelfSlideAnimation
+                            target: shelfSlide
+                            property: "y"
+                            to: 0
+                            duration: win.shelfSlideMs
+                            easing.type: Easing.OutCubic
                         }
 
                         // Compact sub-bar for narrow windows so granularity buttons never overlap or clip. The shelf takes its
@@ -2386,6 +2435,7 @@ ApplicationWindow {
                         // Auth status banner (stays cleanly at the top of Grid)
                         Rectangle {
                             objectName: "banner"
+                            transform: shelfSlide
                             visible: !win.sidebarOpen && win.authBannerText() !== ""
                             Layout.fillWidth: true
                             Layout.preferredHeight: bannerRow.implicitHeight + 16
@@ -2428,6 +2478,7 @@ ApplicationWindow {
                         // Search gets ready by itself (#481): said once, while it does for the first time.
                         Loader {
                             id: indexNotice
+                            transform: shelfSlide
                             objectName: "indexNotice"
                             active: backend.autoIndex.introducing
                             visible: active
@@ -2446,6 +2497,7 @@ ApplicationWindow {
                         // The mass-delete guard (F2.14): nothing is removed until the user decides.
                         Rectangle {
                             id: deletionsBanner
+                            transform: shelfSlide
                             objectName: "deletionsBanner"
                             readonly property bool controlFocused: reviewDeletionsBtn.activeFocus
                                 || applyDeletionsBtn.activeFocus || ignoreDeletionsBtn.activeFocus
@@ -2527,6 +2579,7 @@ ApplicationWindow {
                         // Nobody told Chitra who is in a photo: it goes by likeness.
                         Label {
                             objectName: "byFaceNote"
+                            transform: shelfSlide
                             visible: win.inSearch && backend.search.byFace !== "" && !backend.search.outdated && backend.totalCount > 0 && !win.removingLibrary
                             Layout.fillWidth: true
                             Layout.leftMargin: 16
@@ -2546,6 +2599,7 @@ ApplicationWindow {
                         // A place leaves out the photos without a location: how many of them match too, and a way to them (#664).
                         RowLayout {
                             id: unlocatedNote
+                            transform: shelfSlide
                             objectName: "unlocatedNote"
                             readonly property int count: win.inSearch ? backend.search.unlocated : 0 // reading it creates it
                             visible: count > 0 && !win.removingLibrary
@@ -2604,7 +2658,9 @@ ApplicationWindow {
                         // Main Grid + Compressed Views + All-In-One-Page Timeline Rail
                         Item {
                             id: gridArea
+                            transform: shelfSlide
                             objectName: "gridArea"
+                            activeFocusOnTab: backend.totalCount > 0 && !win.inPeople // the photos are a stop, before the rail
                             Layout.fillWidth: true
                             Layout.fillHeight: true
 
