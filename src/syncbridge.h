@@ -25,7 +25,7 @@ class QSocketNotifier;
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 23;
+inline constexpr int kSyncProtocolVersion = 24;
 // Photos one setFavorite() or deleteAssets() takes (the sidecar refuses more).
 inline constexpr int kMaxAssetWrite = 500;
 
@@ -128,7 +128,7 @@ public:
     // Adds photos already in iCloud to a user album (v13, needs canAlbums). Returns the request
     // id its albumAdded answer carries, or 0 when nothing was sent.
     int addToAlbum(const QString &albumId, const QStringList &assetIds);
-    // Deletes a user album, not its photos (v23, needs canAlbums). Returns the request id its
+    // Deletes a user album, not its photos (v24, needs canAlbums). Returns the request id its
     // albumDeleted answer carries, or 0 when nothing was sent.
     int deleteAlbum(const QString &albumId);
     void releaseUploads(const QList<qint64> &uploadIds);

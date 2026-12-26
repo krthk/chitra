@@ -817,7 +817,7 @@ goes, the sheet stays but can't send while the app is still connecting, and clos
 The album stays in the sidebar until iCloud confirms, then leaves it, and the Library takes its
 place if it was open; Back and Forward skip an album that isn't in the list. If the sidecar stops or
 the user signs out before the answer, the message says to check. The sidecar keeps a stale listing from
-[bringing it back](sync-protocol.md#deleting-an-album-v23).
+[bringing it back](sync-protocol.md#deleting-an-album-v24).
 
 ### First-sync discovery order
 
@@ -1340,7 +1340,7 @@ Each client (`ICloudSource` in `src/syncbridge.cpp`) connects to the library's s
 
 In `sync/src/chitra_sync/`, `starter.py` is `start` and `sync`, `hub.py` the server's side of the socket with its clients and roles, and `onlyone.py` the locks; `server.py` runs the protocol, sign-in, sync and the resolver that looks assets up for downloads; `downloader.py` owns the download queue, its workers and cancellation, under its own lock; and `records.py` turns CloudKit records into catalog rows and URLs without making a request.
 
-The full contract, **Sync Protocol v23**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
+The full contract, **Sync Protocol v24**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
 - Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `work_after_close`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `album_delete`, `asset_link`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
 - **Favorite (v5) & Delete (v7).** Both take 1 to 500 photos and answer for each one (v16); the sidecar writes them 100 at a time. Favorite overlays the pending hearts without mutating the shared snapshot or writing SQLite; a photo iCloud refuses, auth loss, sidecar exit or timeout rolls back what wasn't confirmed. Delete updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.

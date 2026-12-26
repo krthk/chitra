@@ -457,7 +457,7 @@ private slots:
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 23);
+            QCOMPARE(sent.first().value("protocol").toInt(), 24);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -479,7 +479,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 23);
+            QCOMPARE(sent.first().value("protocol").toInt(), 24);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -862,7 +862,7 @@ private slots:
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(backend.totalCount(), 30);
-            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 23);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 24);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
             QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library
@@ -2201,7 +2201,7 @@ private slots:
         QCOMPARE(sent, (QStringList{"album_add P1", "album_create ", "album_add P2"}));
     }
 
-    // album_delete (v23): one command that names the album, and its answer, told apart by its id.
+    // album_delete (v24): one command that names the album, and its answer, told apart by its id.
     void deleteAlbumSpeaksTheProtocol() {
         AlbumRig rig; // for its catalog and sidecar
         QVERIFY(rig.start());
