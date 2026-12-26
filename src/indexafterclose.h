@@ -25,8 +25,8 @@ void start(const QStringList &program);
 // The same after a command's sync, unless the window is open or nothing waits that it may do something about.
 void startAfterSync(const Backend::Options &options);
 // The same for a sync that a command leaves running (#759): it waits for that to end (cli::waitForSync()), then looks
-// as startAfterSync() does. Started only when the settings allow a run and the window isn't open, and not waited
-// for: a second one finds the lock taken and ends. starter: the `chitra-sync sync` that asks for the sync, or 0.
+// as startAfterSync() does, the window too. Started only when the settings allow a run, which blocks on nothing, and
+// not waited for: a second one finds the lock taken and ends. starter: the `chitra-sync sync` that asks for the sync, or 0.
 void startWhenSynced(const Backend::Options &options, qint64 starter);
 // Is it: returns the exit code once nothing is left that it may do. args: its command line, with
 // `--after-sync <starter>` as startWhenSynced() starts it.

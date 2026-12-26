@@ -51,15 +51,11 @@ void askedToStop(int) {
     errno = savedErrno;
 }
 
-// The app looks for itself after a sync. Either may be missing: the session bus, or the app's connection.
-bool appOpen(const Backend::Options &options) {
-    return SingleInstance::isRunning()
-        || syncserver::report(options.dataDir).value_or(QJsonObject()).value(QStringLiteral("app")).toBool();
-}
-
 // Whether a run after a sync has something to do now, that it may.
 bool due(const Backend::Options &options) {
-    if (appOpen(options))
+    // The app looks for itself after a sync. Either may be missing: the session bus, or the app's connection.
+    if (SingleInstance::isRunning()
+        || syncserver::report(options.dataDir).value_or(QJsonObject()).value(QStringLiteral("app")).toBool())
         return false;
     const AutoIndex::Look look = AutoIndex::look({options.dataDir, options.cacheDir, false}, options.powerSupplies);
     // Never before the user was told what the first run downloads: the notice is the window's.
@@ -92,7 +88,8 @@ void startAfterSync(const Backend::Options &options) {
 }
 
 void startWhenSynced(const Backend::Options &options, qint64 starter) {
-    if (options.startIndexAfterClose && allowed(options) && !appOpen(options)) // the rest once it has ended
+    // The rest once it has ended: not here, where the server may take seconds to answer whether the app is open.
+    if (options.startIndexAfterClose && allowed(options))
         startDetached(QStringList(options.program) << QStringLiteral("index-after-close") << QStringLiteral("--after-sync")
                                                    << QString::number(starter),
                       0);
