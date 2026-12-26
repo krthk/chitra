@@ -322,7 +322,7 @@ before it sends the command, and no post is ever sent twice.
 | `refused` | iCloud turned this file down, or couldn't process it | goes on |
 | `not_confirmed` | It may be in the album or not: iCloud was busy or didn't answer clearly, or hadn't processed it in time | ends, unless iCloud was still processing it when the wait was over |
 | `album_full` | The album is at its limit; so is every photo after it | ends |
-| `not_sent` | Not posted, because the run ended before it: after a `not_confirmed`, when the album refuses posts, or when the session, the writes switch or the sidecar ended | — |
+| `not_sent` | Not posted, because the run ended before it: after a `not_confirmed`, when the album refuses posts, when iCloud couldn't be asked for a photo twice in a row, or when the session, the writes switch or the sidecar ended | — |
 | `cancelled` | Not posted, because the user stopped the run | — |
 
 - **Stopping** (`shared_album_cancel`): no further request that leads to a post leaves. A file
