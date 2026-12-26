@@ -797,6 +797,10 @@ the sheet closes, so a sync or another selection changes neither. `AlbumPickerSh
 loaded while it is open. Only a row in it (`album_add`) or its Create button (`album_create`,
 then `album_add` if there are photos) leads to a write; the menus, `A` and the buttons only open it.
 
+Dragging photos onto a sidebar album (#574) is the other way in: `Backend::dropDragOnAlbum` adds
+what was fixed when the drag began (the selection if the pressed photo is in it, else that photo,
+or the viewer's) through `AlbumPicker::addDropped`, with the same checks and no sheet.
+
 Photos of the Shared Library are taken like Personal ones (#627). Albums belong to the Personal
 library alone, and iCloud keeps a `CPLAsset` of the same record name in `PrimarySync` for every
 Shared Library photo (it has `linkedShareZoneName` and no media). Photos' relation for such a
@@ -1562,6 +1566,13 @@ costs no disk space; file systems without reflinks (ext4) get a full copy, never
 link, so an app that edits a dropped file cannot change the cached original. Releasing
 while files are being staged stops before the next file and removes the batch. A drag
 needing more than 50 downloads is refused in favour of Export.
+
+The same drag can end on a sidebar album (#574). Until the system drag starts it is the
+window's own and needs no files: releasing over an album adds the photos and cancels the
+downloads only this drag asked for, and if the files can't be handed out (too many, a failed
+download) while there is an album to drop on, the reason waits for a release elsewhere. Once it
+has started, the window's drop area knows it by its source (`Backend`), takes it over the
+sidebar's rows alone and uploads nothing of it.
 
 Open with… (#17) takes one photo or video and hands out its original, as Export does. The
 I/O pool copies it (`handout::create`, reflink or full copy) to

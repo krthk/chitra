@@ -16,7 +16,7 @@ Rectangle {
     required property var mediaTypes // [{ view, glyph, label }] in MediaKind bit order
     required property var libraryName // function(key): the name of a library to show
     required property bool filesDragged // over the window, to be uploaded
-    required property var dropTarget // what albumAt() found under them, or null
+    required property var dropTarget // what albumAt() found under them or dragged photos, or null
     required property string glyphFamily
     required property string glyphChevronDown
     required property string glyphChevronRight
@@ -58,6 +58,9 @@ Rectangle {
 
     // The album at a point of `source`, if any: {albumId, title, kind, expanded}.
     function albumAt(source, x, y) {
+        const seen = sidebarScroll.mapFromItem(source, x, y)
+        if (seen.x < 0 || seen.y < 0 || seen.x >= sidebarScroll.width || seen.y >= sidebarScroll.height)
+            return null // a row there is scrolled out of sight
         if (newAlbumDropRow.visible) {
             const p = newAlbumDropRow.mapFromItem(source, x, y)
             if (p.x >= 0 && p.y >= 0 && p.x < newAlbumDropRow.width && p.y < newAlbumDropRow.height)
@@ -714,7 +717,7 @@ Rectangle {
                         readonly property bool isFolder: modelData.kind === "folder"
                         readonly property bool isActiveAlbum: backend.activeView === "album"
                                                               && backend.activeAlbumId === modelData.albumId
-                        readonly property bool isDropTarget: !isFolder && root.filesDragged && root.dropTarget !== null
+                        readonly property bool isDropTarget: !isFolder && root.dropTarget !== null
                                                              && root.dropTarget.albumId === modelData.albumId
                         readonly property string coverKey: modelData.coverKey || ""
                         property int thumbRetryRev: 0
