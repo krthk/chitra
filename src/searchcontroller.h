@@ -7,6 +7,11 @@
 //
 // One search runs at a time. A newer one, or anything that makes its answer unwanted, stops it,
 // and what still arrives from it is dropped.
+//
+// The chips are in groups, as the bar shows them (groupChips()): people, places, dates, the rest, quoted
+// words. People must all be in a photo, and so must every other chip, but places: a photo in any of them
+// will do. The shelf under the field (`suggestions`) offers chips to pick, which pick*() add, and searches
+// that ended with two chips or more, which pickRecent() runs again.
 
 #pragma once
 
@@ -28,9 +33,12 @@
 
 namespace chitra {
 
+class SearchSuggestions;
+
 class SearchController : public QObject {
     Q_OBJECT
     // What is searched for: [{"kind": "person"|"date"|"words"|"place"|"album"|"kind"|"camera", "label"}], and the description.
+    // A date also has its "firstDay" and "lastDay" (yyyymmdd).
     Q_PROPERTY(QVariantList chips READ chips NOTIFY queryChanged)
     Q_PROPERTY(QString text READ text NOTIFY queryChanged)
     // How what is typed is read, as Enter would search for it: [{"kind", "label", "part"}], in the order
@@ -46,6 +54,8 @@ class SearchController : public QObject {
     Q_PROPERTY(QString problemPerson READ problemPerson NOTIFY resultChanged)
     // Whether they were found by someone's face: "" (no), "likely", or "unsure" when no match is good.
     Q_PROPERTY(QString byFace READ byFace NOTIFY resultChanged)
+    // The shelf's lists (SearchSuggestions), made when first read.
+    Q_PROPERTY(QObject *suggestions READ suggestionsObject CONSTANT)
 
 public:
     // How many ranked photos are shown at most: every indexed photo has a score, and further down
@@ -84,12 +94,45 @@ public:
     // Backspace before the text: the last chip as the words it came from. They stay words, not
     // a chip again, for as long as they stand in the text.
     Q_INVOKABLE QString takeLastChipAsText();
+    // How many chips those three start from: the field's, or a pick's that is not in the field yet.
+    Q_INVOKABLE int pickedChips() const { return int(picked().chips.size()); }
+    // Their date: {"firstDay", "lastDay"}, or {} without one. Shift and the picker go on from a pick's.
+    Q_INVOKABLE QVariantMap pickedDates() const;
+
+    // From the shelf: the chips there are, and the description searched for, with one more, searched for at once
+    // as Enter would. `typed`, when the field was typed in since its search: what it has, without the words the pick
+    // took; read after the chips, it takes the description's place (the field then shows what is searched for, and
+    // calls stopReading()). Left out, the description stays. False when there was nothing to add.
+    Q_INVOKABLE bool pickPerson(const QString &name, const QVariant &typed = {}); // a name of suggestions.people
+    Q_INVOKABLE bool pickPlace(int id, const QVariant &typed = {});               // an id of suggestions.places
+    // These days, from one local day (yyyymmdd) to another, in place of the date there is.
+    Q_INVOKABLE bool pickDates(int firstDay, int lastDay, const QVariant &typed = {});
+    // A recent search of suggestions.recents, again: its chips and description in place of those there are.
+    Q_INVOKABLE bool pickRecent(int index);
 
     // The photos of one person in People, whose name others may share.
     void openPerson(const QString &personId, const QString &name);
 
+    SearchSuggestions *suggestions();
+    QObject *suggestionsObject();
+    void setNamed(const QVector<NamedPerson> &named); // the people of the catalog, for the shelf's faces
+    // The library was removed: the shelf keeps nothing of it, nor its recent searches. False if no shelf
+    // was made in this run (its recent searches in settings.ini are then for the caller to forget).
+    bool forgetLibrary();
+
+    // What the catalog and the index are asked for these chips: the filters, and the people and quoted words.
+    static query::Filters filtersFor(const QVector<SearchChip> &chips, Library library);
+    static query::IndexSearch lookedFor(const QVector<SearchChip> &chips);
+
+    // For tests: whether names are being read on their thread now.
+    bool isLoadingNames() const { return m_namesPool.activeThreadCount() > 0; }
     // Names may have come or gone, or (kinds) be in another language.
     void catalogChanged();
+    // A build of the image index ended: the shelf's people may be counted otherwise.
+    void indexChanged();
+    // The grid has the photos of a filter for the view (a result without hits), and this one of them first, as
+    // "source|id": there is something to search for again.
+    void viewFiltered(const SearchResultPtr &result, const QString &cover);
 
     // The same search again: the library it is held to changed.
     void rerun();
@@ -112,9 +155,10 @@ signals:
     void logged(const QString &line);
 
 private:
-    void start(const QString &text, const QVector<SearchChip> &chips);
-    void start(const SearchQuery &query);
+    void start(const QString &text, QVector<SearchChip> chips);
+    void start(SearchQuery query);
     void loadNames();
+    bool wantsNames() const; // something is typed, or the shelf is open
     void namesLoaded(std::shared_ptr<const SearchNames> names, const QString &error);
     SearchReading readNow(const QString &text, const QVector<SearchChip> &chips) const;
     void setReading(const SearchReading &reading);
@@ -125,19 +169,24 @@ private:
     // On m_pool's thread.
     void findInCatalog();
     void showHits(int generation, const query::Matches &matches, bool ranked, const QString &error);
-    query::Filters filters() const;
+    query::Filters filters() const { return filtersFor(m_query.chips, m_library); }
+    bool pick(SearchQuery query); // searches for it, if it is another
+    bool pick(const SearchChip &chip, const QVariant &typed); // what was picked, with this
+    const SearchQuery &picked() const; // what the shelf's picks add to
     void end(IndexProblem problem, const QString &detail = {});
     void endWith(SearchResult result);
 
     const IndexQuestion::Paths m_paths;
     Library m_library = Library::Both;
     SearchQuery m_query;   // in the field
+    std::optional<SearchQuery> m_picked; // the last pick, searched for and not in the field yet
     QVector<SearchTurn> m_turns; // words read as the user says
     std::optional<QString> m_typed; // while the user types
     SearchReading m_reading;        // of it
     std::shared_ptr<const SearchNames> m_names; // null: not here yet
     bool m_namesOutdated = true;
     bool m_loadingNames = false;
+    int m_namesEpoch = 0; // one more each time the library is removed
     struct Waiting {
         QString text;
         QVector<SearchChip> chips;
@@ -150,6 +199,8 @@ private:
     SearchResultPtr m_found; // told with found(), and not shown yet
     std::atomic<int> m_generation = 0; // changed on the GUI thread only
     DescriptionHelper m_helper; // starts nothing before the first description
+    QVector<NamedPerson> m_named;
+    std::unique_ptr<SearchSuggestions> m_suggestions; // null until the shelf asks for it, or there is a search to remember; a child
     QThreadPool m_pool; // one thread
     QThreadPool m_namesPool; // one too, so that no search waits for names it has no use for
 };

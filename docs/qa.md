@@ -105,6 +105,7 @@ verified CC0 1.0 with stripped upstream EXIF and checked by
 ./bin/qa shot --view app-menu                           # the Chitra menu
 ./bin/qa shot --view preferences                        # the Preferences sheet
 ./bin/qa shot --view search --view search-person --view search-typing --view search-no-index  # results by description and by person, how typed words are read, and no index yet
+./bin/qa shot --view search-shelf --view search-dates --theme both  # the shelf under the search field, and its date picker
 ./bin/qa shot --view index-setup --view index-more --view index-progress  # setting up search, looking at more photos, and how far it is
 ./bin/qa shot --view index-notice --view index-notice-total               # the notice when search gets ready by itself, before and after the total is known
 ./bin/qa shot --view people --view person               # People (painted portraits), and the photos of one of them
@@ -341,6 +342,7 @@ each, holding one test class per domain. A new test goes in the class for what i
 | `tests/chitra_tests_export.cpp` | `ExportTests` | export, drag out, Open with, portals |
 | `tests/chitra_tests_media.cpp` | `MediaTests` | images, caches, video, slideshow, map |
 | `tests/chitra_tests_search.cpp` | `SearchTests` | search, people, the image index |
+| `tests/chitra_tests_searchshelf.cpp` | `SearchShelfTests` | the shelf under the search field, the order of chips, places and stretches of dates |
 | `tests/chitra_tests_settings.cpp` | `SettingsTests` | config, theme, translations, app startup |
 | `tests/chitra_tests_sync.cpp` | `SyncTests` | sidecar protocol, sign-in and out, uploads, downloads, demo |
 | `tests/ui_tests_app.cpp` | `AppUiTests` | menus, Preferences, dialogs, Go to Date |
@@ -349,6 +351,7 @@ each, holding one test class per domain. A new test goes in the class for what i
 | `tests/ui_tests_library.cpp` | `LibraryUiTests` | sidebar, albums, uploads, actions on photos |
 | `tests/ui_tests_map.cpp` | `MapUiTests` | Places |
 | `tests/ui_tests_search.cpp` | `SearchUiTests` | search, people |
+| `tests/ui_tests_searchshelf.cpp` | `SearchShelfUiTests` | the shelf under the search field and the date picker |
 | `tests/ui_tests_searchsetup.cpp` | `SearchSetupUiTests` | getting search ready |
 | `tests/ui_tests_sync.cpp` | `SyncUiTests` | sign-in and out, sync status, held deletions |
 | `tests/ui_tests_timeline.cpp` | `TimelineUiTests` | the timeline rail |

@@ -3621,7 +3621,7 @@ private slots:
         if (QTest::currentTestFailed())
             return;
         QCOMPARE(barColor(), quiet);
-        pressKey(ui.window, Qt::Key_Escape);
+        clearSearch(ui.window, ui.root); // Esc closes the shelf under the bar (#697), and another leaves the field
         QCOMPARE(ui.backend->selectedCount(), 3);
         verifyBar(ui, selection);
         if (QTest::currentTestFailed())

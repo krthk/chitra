@@ -310,7 +310,7 @@ private slots:
         // What the line calls a place can be typed.
         chitra::SearchNames names;
         for (const auto &place : found.places)
-            names.add(place.names, {chitra::SearchChip::Place, place.label, {}, {}, 0, 0, place.region});
+            names.add(place.names, {chitra::SearchChip::Place, place.label, {}, {place.key}, 0, 0, place.region});
         const auto reading = chitra::readSearch("Georgia, United States", {}, names, QLocale("en"), 2025, {});
         QCOMPARE(reading.query.chips.size(), 1);
         QCOMPARE(reading.query.chips.first().label, QString("Georgia, United States"));
@@ -619,11 +619,11 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 2, kWorkerMs);
         QCOMPARE(model->compositeKeyAt(0), "icloud|" + rows[6].id);
         QCOMPARE(model->rowCount(), 4); // two days
-        QCOMPARE(labels(), QStringList({"2024", "Anna", "Ben", "happy new"}));
+        QCOMPARE(labels(), QStringList({"Anna", "Ben", "2024", "happy new"})); // people, then dates, then words (#697)
         QCOMPARE(worker.asked(), QStringList());
 
         // Without the date, the third photo; without anything, back to the library in years.
-        search->removeChip(0, QString());
+        search->removeChip(2, QString());
         QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 3, kWorkerMs);
         QCOMPARE(labels(), QStringList({"Anna", "Ben", "happy new"}));
         search->removeChip(2, QString());

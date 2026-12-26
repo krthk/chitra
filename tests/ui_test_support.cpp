@@ -98,8 +98,12 @@ bool UiHarness::init(const QString &prefix,
         backend->rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
 
     QObject::connect(&engine, &QQmlEngine::warnings, &engine, [&](const QList<QQmlError> &errors) {
-        for (const auto &error : errors)
-            warnings << error.toString();
+        for (const auto &error : errors) {
+            // The fixtures' face pictures that are gone from the cache (seedPeopleCatalog, SearchWorker::faces):
+            // the app shows an initial for them, wherever faces are drawn.
+            if (!error.toString().contains(QLatin1String("image://face/crop-lost")))
+                warnings << error.toString();
+        }
     });
     engine.addImageProvider("chitra", backend->createImageProvider());
     engine.addImageProvider("maptile", backend->createMapTileProvider());

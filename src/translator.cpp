@@ -107,8 +107,33 @@ QString Translator::formatYearMonthRange(const QLocale &locale, const QDate &sta
     return QStringLiteral("%1–%2").arg(start.year()).arg(end.year());
 }
 
+QString Translator::formatShortDay(const QLocale &locale, const QDate &date, bool withYear) {
+    if (!date.isValid())
+        return {};
+    // The language's long form of a day, without the weekday and with the month's short name: "Sep 12, 2025",
+    // "12. Sep. 2025", "2025年9月12日"; without the year: "Sep 12", "12. Sep.", "9月12日".
+    QString format = locale.dateFormat(QLocale::LongFormat);
+    static const QRegularExpression weekday(QStringLiteral("[\\s,\u060c]*d{4}[\\s,\u060c]*"));
+    static const QRegularExpression leading(QStringLiteral("^'[^']*'\\s*")); // Danish "'den' d. MMMM"
+    format.replace(weekday, QStringLiteral(" "));
+    format = format.trimmed().remove(leading).replace(QStringLiteral("MMMM"), QStringLiteral("MMM"));
+    if (!withYear) {
+        // The year, with what joins it: ", yyyy", " 'de' yyyy", "yyyy年", " yyyy 'г'.".
+        // (Russian's " 'г'." follows the year after a narrow no-break space: a space too.)
+        static const QRegularExpression year(QStringLiteral("(\\s*'[^']*')?[\\s,\u060c]*y+[\u5e74\ub144]?(\\s*'[^']*'\\.?)?\\s*"),
+                                             QRegularExpression::UseUnicodePropertiesOption);
+        format.replace(year, QStringLiteral(" "));
+        format = format.trimmed();
+    }
+    return locale.toString(date, format);
+}
+
 QString Translator::formatYearMonth(const QDateTime &dateTime, bool full) const {
     return dateTime.isValid() ? formatYearMonth(QLocale(), dateTime.date(), full) : QString();
+}
+
+QString Translator::formatList(const QStringList &items) const {
+    return QLocale().createSeparatedList(items);
 }
 
 Translator::Translator(const QString &languageFile, const QString &catalogDirectory, QObject *parent)

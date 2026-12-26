@@ -133,8 +133,28 @@ ApplicationWindow {
     // Its photos are in order of how well they match a description, so nothing goes by date.
     readonly property bool rankedSearch: inSearch && backend.search.ranked
     readonly property var searchField: searchFieldLoader.item
+    // The field, how what is typed is read, or the shelf under the bar has the keyboard.
     readonly property bool searchFocused: Boolean(searchField && (searchField.activeFocus
-                                                                  || (searchField.reading && searchField.reading.activeFocus)))
+                                                                  || (searchField.reading && searchField.reading.activeFocus)
+                                                                  || (searchShelf && searchShelf.holdsKeyboard)))
+    // The shelf under the bar (#697): loaded when the field is first used, open while it is in use.
+    property bool searchShelfUsed: false
+    onSearchFocusedChanged: if (searchFocused) searchShelfUsed = true
+    readonly property var searchShelf: searchShelfLoader.item
+    readonly property bool searchShelfWanted: searchFocused && Boolean(searchField) && !searchField.shelfDismissed
+                                              && !backend.viewerOpen && !win.inMap
+    // As it was while the window is in the background: the keyboard comes back to where it was, and the photos
+    // would move down and up again for nothing.
+    property bool searchShelfOpen: false
+    onSearchShelfWantedChanged: if (win.active) searchShelfOpen = searchShelfWanted // `active` as it is now, not as last told
+    onActiveChanged: if (active) Qt.callLater(() => { if (win.active) win.searchShelfOpen = win.searchShelfWanted }) // after the keyboard is back
+    // A click into the photos took the keyboard and closes the shelf: until a second click of a double-click could
+    // come, the photos stay where the first one found them.
+    property bool photosPressing: false
+    onSearchShelfOpenChanged: {
+        if (!searchShelfOpen && searchShelf && photosPressing)
+            searchShelf.linger()
+    }
     // Typed in, and not searched for yet: the bar says how it is read (#566).
     readonly property bool searchReading: Boolean(searchField && searchField.showsReading)
 
@@ -765,6 +785,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         enabled: !win.dialogTyping && !sidebar.syncDetailsOpen && !photoContextMenu.opened && !applicationMenu.opened
+                 && !(win.searchShelf && win.searchShelf.menuOpen)
         onActivated: {
             if (backend.dragOutPreparing)
                 uploadDrop.release(true)
@@ -772,6 +793,8 @@ ApplicationWindow {
                 help.close()
             else if (win.inMap && win.activeMapView && win.activeMapView.searchInputFocused)
                 win.activeMapView.dismissSearch()
+            else if (win.searchShelfOpen && win.searchShelf && win.searchShelf.escapable)
+                win.searchShelf.stepBack() // a level back, and then the shelf closes
             else if (win.searchFocused) {
                 win.searchField.clear()
                 win.focusVisibleContent()
@@ -2000,7 +2023,11 @@ ApplicationWindow {
                                     visible: !win.selecting
                                     Layout.fillWidth: !barRow.typing
                                     Layout.minimumWidth: barRow.searchInTiny && win.inSearch ? 120 : 34
-                                    Layout.preferredWidth: barRow.typing ? Math.max(200, Math.min(240, barRow.width * 0.45), Math.round(barRow.width * 0.42)) : 240
+                                    // Typed in, wide enough for its chips and some room to type, as far as the bar has room.
+                                    Layout.preferredWidth: barRow.typing ? Math.max(200, Math.min(240, barRow.width * 0.45), Math.round(barRow.width * 0.42),
+                                                                                    Math.min(Math.round(barRow.width * 0.75),
+                                                                                             Math.ceil((win.searchField ? win.searchField.chipsWidth + win.searchField.typingRoom : 0) + 70)))
+                                                                         : 240
                                     Layout.maximumWidth: win.searchInUse ? Number.POSITIVE_INFINITY : 240
                                     Layout.preferredHeight: 34
                                     radius: Math.min(6, theme.radius)
@@ -2096,8 +2123,10 @@ ApplicationWindow {
                                             // the user is typing the next search already.
                                             onDeparted: Qt.callLater(win.takeKeyboardFromSearch)
                                             onAnswered: {
-                                                if (backend.totalCount > 0 && activeFocus && !edited)
+                                                // Not for a pick from the shelf, or a chip's ×: what comes next is the user's.
+                                                if (backend.totalCount > 0 && activeFocus && !edited && !keepsKeyboard)
                                                     win.focusVisibleContent()
+                                                keepsKeyboard = false
                                                 const state = searchStateLoader.item as SearchState
                                                 searchBox.Accessible.announce(state ? state.heading : photoCountLabel.text,
                                                                               Accessible.Polite)
@@ -2227,9 +2256,31 @@ ApplicationWindow {
                             }
                         }
 
-                        // Compact sub-bar for narrow windows so granularity buttons never overlap or clip
+                        // The shelf under the search field (#697): what to search for, in pictures. It moves the photos
+                        // down and covers none of them; nothing of it is loaded until the field is first used.
+                        Loader {
+                            id: searchShelfLoader
+                            objectName: "searchShelfLoader"
+                            active: win.searchShelfUsed && Boolean(win.searchField)
+                            visible: Boolean(item) && (item as SearchShelf).shown
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: visible ? (item as SearchShelf).implicitHeight : 0
+                            sourceComponent: SearchShelf {
+                                field: win.searchField
+                                themeObj: theme
+                                translatorRef: translator
+                                languageKey: translator.language
+                                glyphFamily: mediaGlyphFont.name
+                                glyphBack: win.rightToLeft ? win.glyphChevronRight : win.glyphChevronLeft
+                                open: win.searchShelfOpen
+                            }
+                        }
+
+                        // Compact sub-bar for narrow windows so granularity buttons never overlap or clip. The shelf takes its
+                        // place, so that there is no empty band between it and the photos.
                         Rectangle {
-                            visible: !gridPage.wideToolbar && gridPage.showsGranularity
+                            objectName: "granularitySubBar"
+                            visible: !gridPage.wideToolbar && gridPage.showsGranularity && !searchShelfLoader.visible
                             Layout.fillWidth: true
                             Layout.preferredHeight: 38
                             color: theme.background
@@ -2419,6 +2470,22 @@ ApplicationWindow {
                                     const g = backend.gridGranularity
                                     if (g === "days" || g === "all")
                                         gridArea.lastGridMode = g
+                                }
+                            }
+                            // A press into the photos, noticed over them without taking it from them (win.photosPressing):
+                            // until what the press and its release do is done.
+                            Item {
+                                anchors.fill: parent
+                                z: 1000
+                                PointHandler {
+                                    target: null
+                                    grabPermissions: PointerHandler.ApprovesTakeOverByAnything
+                                    onActiveChanged: {
+                                        if (active)
+                                            win.photosPressing = true
+                                        else
+                                            Qt.callLater(() => { win.photosPressing = false })
+                                    }
                                 }
                             }
                             readonly property bool showTimeline: backend.rowModel.monthBucketCount > 1 && backend.rowModel.yearBucketCount > 0

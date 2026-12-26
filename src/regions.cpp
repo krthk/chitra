@@ -177,6 +177,25 @@ Regions::Region Regions::region(int id) {
     return id >= 0 && id < count() ? m_regions[size_t(id)] : Region();
 }
 
+QString Regions::key(int id) {
+    const Region place = region(id);
+    if (place.name.isEmpty() || place.isCountry())
+        return place.name;
+    return place.name + QLatin1Char('\n') + m_regions[size_t(place.country)].name;
+}
+
+int Regions::byKey(const QString &key) {
+    const QString name = key.section(QLatin1Char('\n'), 0, 0), country = key.section(QLatin1Char('\n'), 1);
+    if (name.isEmpty() || !ensureLoaded())
+        return -1;
+    for (int id = 0; id < int(m_regions.size()); ++id) {
+        const Region &region = m_regions[size_t(id)];
+        if (region.name == name && (region.isCountry() ? country.isEmpty() : m_regions[size_t(region.country)].name == country))
+            return id;
+    }
+    return -1;
+}
+
 Regions::Location Regions::at(double lat, double lon) {
     // Written so that NaN fails too.
     if (!(std::abs(lat) <= 90.0) || !(std::abs(lon) <= 180.0) || !ensureLoaded())

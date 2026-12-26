@@ -5,12 +5,18 @@
   "Couldn’t update favorite in iCloud. Try again.": "iCloud में पसंदीदा अपडेट नहीं हो सका। पुनः प्रयास करें।",
   "%1 thumbnails saved. Thumbnails for all %2 photos would take about %3 GB.": "%1 थंबनेल सहेजे गए। सभी %2 फ़ोटो के थंबनेल में लगभग %3 GB लगेंगे।",
   "%1%": "%1%",
-  "%Ln months with photos": { "one": "फ़ोटो वाला %Ln महीना", "other": "फ़ोटो वाले %Ln महीने" },
+  "%Ln months with photos": {
+    "one": "फ़ोटो वाला %Ln महीना",
+    "other": "फ़ोटो वाले %Ln महीने"
+  },
   "%Ln columns": {
     "one": "%Ln कॉलम",
     "other": "%Ln कॉलम"
   },
-  "%Ln photos with a location": { "one": "लोकेशन वाली %Ln फ़ोटो", "other": "लोकेशन वाली %Ln फ़ोटो" },
+  "%Ln photos with a location": {
+    "one": "लोकेशन वाली %Ln फ़ोटो",
+    "other": "लोकेशन वाली %Ln फ़ोटो"
+  },
   "%Ln items": {
     "one": "%Ln आइटम",
     "other": "%Ln आइटम"
@@ -242,7 +248,7 @@
   "Yesterday": "कल",
   "Larger, smaller or automatic thumbnails": "थंबनेल बड़े, छोटे या अपने-आप करें",
   "→ Days": "→ दिन",
-  "\u2192 All Photos": "→ सभी फ़ोटो",
+  "→ All Photos": "→ सभी फ़ोटो",
   "→ Months": "→ महीने",
   "→ Years": "→ वर्ष",
   "Zoom in": "ज़ूम इन",
@@ -272,7 +278,10 @@
   "Not Now": "अभी नहीं",
   "Deleted from iCloud": "iCloud से डिलीट की गईं",
   "No deletions to review": "समीक्षा के लिए कोई डिलीशन नहीं",
-  "%Ln photos were deleted from iCloud. Remove them here too?": { "one": "%Ln फ़ोटो iCloud से डिलीट हो गई। इसे यहाँ से भी हटाएँ?", "other": "%Ln फ़ोटो iCloud से डिलीट हो गईं। इन्हें यहाँ से भी हटाएँ?" },
+  "%Ln photos were deleted from iCloud. Remove them here too?": {
+    "one": "%Ln फ़ोटो iCloud से डिलीट हो गई। इसे यहाँ से भी हटाएँ?",
+    "other": "%Ln फ़ोटो iCloud से डिलीट हो गईं। इन्हें यहाँ से भी हटाएँ?"
+  },
   "iCloud is offline or signed out.": "iCloud ऑफ़लाइन है या साइन आउट है।",
   "iCloud needs attention": "iCloud पर ध्यान देने की आवश्यकता है",
   "Syncing with iCloud": "iCloud के साथ सिंक हो रहा है",
@@ -306,12 +315,18 @@
   "Library removed. %1 freed.": "लाइब्रेरी हटा दी गई। %1 जगह ख़ाली हुई।",
   "Library removed from this computer.": "इस कंप्यूटर से लाइब्रेरी हटा दी गई।",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "इस कंप्यूटर से पूरी लाइब्रेरी नहीं हटाई जा सकी। Chitra अगली बार शुरू होने पर फिर कोशिश करेगा।",
-  "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": { "one": "%Ln फ़ोटो ऑफ़लाइन देखें। इस कंप्यूटर खाते का इस्तेमाल करने वाला कोई भी व्यक्ति उसे अब भी देख सकता है।", "other": "%Ln फ़ोटो ऑफ़लाइन देखें। इस कंप्यूटर खाते का इस्तेमाल करने वाला कोई भी व्यक्ति उन्हें अब भी देख सकता है।" },
+  "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
+    "one": "%Ln फ़ोटो ऑफ़लाइन देखें। इस कंप्यूटर खाते का इस्तेमाल करने वाला कोई भी व्यक्ति उसे अब भी देख सकता है।",
+    "other": "%Ln फ़ोटो ऑफ़लाइन देखें। इस कंप्यूटर खाते का इस्तेमाल करने वाला कोई भी व्यक्ति उन्हें अब भी देख सकता है।"
+  },
   "%Ln photos waiting to upload will continue when you sign in again.": {
     "one": "अपलोड की प्रतीक्षा कर रहा %Ln फ़ोटो फिर से साइन इन करने पर जारी रहेगा।",
     "other": "अपलोड की प्रतीक्षा कर रहे %Ln फ़ोटो फिर से साइन इन करने पर जारी रहेंगे।"
   },
-  "%Ln photos waiting to upload will be canceled.": { "one": "अपलोड की प्रतीक्षा कर रहा %Ln फ़ोटो रद्द कर दिया जाएगा।", "other": "अपलोड की प्रतीक्षा कर रहे %Ln फ़ोटो रद्द कर दिए जाएँगे।" },
+  "%Ln photos waiting to upload will be canceled.": {
+    "one": "अपलोड की प्रतीक्षा कर रहा %Ln फ़ोटो रद्द कर दिया जाएगा।",
+    "other": "अपलोड की प्रतीक्षा कर रहे %Ln फ़ोटो रद्द कर दिए जाएँगे।"
+  },
   "%Ln were pasted into Chitra and may have no other copy.": {
     "one": "%Ln को Chitra में पेस्ट किया गया था और शायद उसकी कोई दूसरी कॉपी नहीं है।",
     "other": "%Ln को Chitra में पेस्ट किया गया था और शायद उनकी कोई दूसरी कॉपी नहीं है।"
@@ -387,7 +402,10 @@
   "Recently Added": "हाल ही में जोड़े गए",
   "Utilities": "यूटिलिटी",
   "Recently Deleted": "हाल ही में डिलीट किए गए",
-  "%Ln days": { "one": "%Ln दिन", "other": "%Ln दिन" },
+  "%Ln days": {
+    "one": "%Ln दिन",
+    "other": "%Ln दिन"
+  },
   "No recently deleted photos": "हाल ही में डिलीट किया गया कोई फ़ोटो नहीं",
   "No photos added in the last 30 days": "पिछले 30 दिनों में कोई फ़ोटो नहीं जोड़ा गया",
   "%1 is already in iCloud.": "%1 पहले से iCloud में है।",
@@ -428,19 +446,28 @@
     "one": "%Ln फ़ाइल अपलोड नहीं हो सकी",
     "other": "%Ln फ़ाइलें अपलोड नहीं हो सकीं"
   },
-  "%Ln uploads waiting for iCloud": { "one": "%Ln अपलोड iCloud की प्रतीक्षा में है", "other": "%Ln अपलोड iCloud की प्रतीक्षा में हैं" },
+  "%Ln uploads waiting for iCloud": {
+    "one": "%Ln अपलोड iCloud की प्रतीक्षा में है",
+    "other": "%Ln अपलोड iCloud की प्रतीक्षा में हैं"
+  },
   "%Ln files waiting to upload": {
     "one": "%Ln फ़ाइल अपलोड की प्रतीक्षा में है",
     "other": "%Ln फ़ाइलें अपलोड की प्रतीक्षा में हैं"
   },
-  "%Ln uploads waiting: changes to iCloud are off": { "one": "%Ln अपलोड रुका है: iCloud में बदलाव बंद हैं", "other": "%Ln अपलोड रुके हैं: iCloud में बदलाव बंद हैं" },
+  "%Ln uploads waiting: changes to iCloud are off": {
+    "one": "%Ln अपलोड रुका है: iCloud में बदलाव बंद हैं",
+    "other": "%Ln अपलोड रुके हैं: iCloud में बदलाव बंद हैं"
+  },
   "No photos or videos to add.": "जोड़ने के लिए कोई फ़ोटो या वीडियो नहीं है।",
   "Nothing to paste. Copy a photo or a photo file first.": "पेस्ट करने के लिए कुछ नहीं है। पहले कोई फ़ोटो या फ़ोटो फ़ाइल कॉपी करें।",
   "Only files on this computer can be added. Save the image first, then add the file.": "केवल इस कंप्यूटर की फ़ाइलें जोड़ी जा सकती हैं। पहले छवि सहेजें, फिर फ़ाइल जोड़ें।",
   "Pasted image": "पेस्ट की गई छवि",
   "Retry Failed Uploads": "विफल अपलोड पुनः प्रयास करें",
   "Retry Upload": "अपलोड पुनः प्रयास करें",
-  "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": { "one": "%1 और %Ln अन्य को छोड़ा गया: iCloud इस प्रकार की फ़ाइलें स्वीकार नहीं करता।", "other": "%1 और %Ln अन्य को छोड़ा गया: iCloud इस प्रकार की फ़ाइलें स्वीकार नहीं करता।" },
+  "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": {
+    "one": "%1 और %Ln अन्य को छोड़ा गया: iCloud इस प्रकार की फ़ाइलें स्वीकार नहीं करता।",
+    "other": "%1 और %Ln अन्य को छोड़ा गया: iCloud इस प्रकार की फ़ाइलें स्वीकार नहीं करता।"
+  },
   "Skipped %1: iCloud doesn’t take this kind of file.": "%1 को छोड़ा गया: iCloud इस प्रकार की फ़ाइल स्वीकार नहीं करता।",
   "Still adding the last files. Try again in a moment.": "पिछली फ़ाइलें अभी जोड़ी जा रही हैं। थोड़ी देर में पुनः प्रयास करें।",
   "The file is no longer there.": "फ़ाइल अब वहाँ मौजूद नहीं है।",
@@ -494,7 +521,10 @@
     "other": "“%1” में %Ln आइटम जोड़ने के लिए छोड़ें"
   },
   "Answer the open question first, then add these files again.": "पहले खुले प्रश्न का उत्तर दें, फिर ये फ़ाइलें दोबारा जोड़ें।",
-  "Skipped %Ln files still uploading to iCloud.": { "one": "%Ln फ़ाइल छोड़ दी गई जो अभी iCloud पर भेजी जा रही है।", "other": "%Ln फ़ाइलें छोड़ दी गईं जो अभी iCloud पर भेजी जा रही हैं।" },
+  "Skipped %Ln files still uploading to iCloud.": {
+    "one": "%Ln फ़ाइल छोड़ दी गई जो अभी iCloud पर भेजी जा रही है।",
+    "other": "%Ln फ़ाइलें छोड़ दी गईं जो अभी iCloud पर भेजी जा रही हैं।"
+  },
   "iCloud can’t take new albums from Chitra right now.": "iCloud अभी Chitra से नए ऐल्बम नहीं बना सकता।",
   "Add %Ln files to a new album?": {
     "one": "नए ऐल्बम में %Ln फ़ाइल जोड़ें?",
@@ -507,7 +537,10 @@
     "other": "नए ऐल्बम में %Ln आइटम जोड़ने के लिए छोड़ें"
   },
   "Album name": "ऐल्बम का नाम",
-  "Another app wants to create this album in iCloud with %Ln items.": { "one": "कोई दूसरा प्रोग्राम iCloud में %Ln आइटम के साथ यह ऐल्बम बनाना चाहता है।", "other": "कोई दूसरा प्रोग्राम iCloud में %Ln आइटम के साथ यह ऐल्बम बनाना चाहता है।" },
+  "Another app wants to create this album in iCloud with %Ln items.": {
+    "one": "कोई दूसरा प्रोग्राम iCloud में %Ln आइटम के साथ यह ऐल्बम बनाना चाहता है।",
+    "other": "कोई दूसरा प्रोग्राम iCloud में %Ln आइटम के साथ यह ऐल्बम बनाना चाहता है।"
+  },
   "%Ln proposed items can’t be added and are left out.": {
     "one": "सुझाया गया %Ln आइटम जोड़ा नहीं जा सकता और छोड़ दिया गया है।",
     "other": "सुझाए गए %Ln आइटम जोड़े नहीं जा सकते और छोड़ दिए गए हैं।"
@@ -622,7 +655,6 @@
   "Kind: %1": "प्रकार: %1",
   "Camera: %1": "कैमरा: %1",
   "Change how this is understood": "इसे समझने का तरीका बदलें",
-  "Change how a word is understood": "खोज के किसी शब्द को समझने का तरीका बदलें",
   "Searching…": "खोजा जा रहा है…",
   "Remove %1": "%1 हटाएँ",
   "Search photos": "फ़ोटो खोजें",
@@ -649,7 +681,10 @@
   "Press Esc to go back to your photos.": "अपनी फ़ोटो पर वापस जाने के लिए Esc दबाएँ।",
   "Search": "खोज",
   "Search photos, or places in Places": "फ़ोटो खोजें, या स्थान में जगहें",
-  "Best %Ln matches": { "one": "सबसे अच्छा %Ln परिणाम", "other": "सबसे अच्छे %Ln परिणाम" },
+  "Best %Ln matches": {
+    "one": "सबसे अच्छा %Ln परिणाम",
+    "other": "सबसे अच्छे %Ln परिणाम"
+  },
   "People": "लोग",
   "Scanned %1 of %2 photos for faces so far": "अब तक %2 में से %1 फ़ोटो चेहरों के लिए स्कैन हुई हैं",
   "Couldn’t count each person’s photos": "हर व्यक्ति की फ़ोटो गिनी नहीं जा सकीं",
@@ -673,7 +708,10 @@
   "Downloading graphics card support (%1)…": "ग्राफ़िक्स कार्ड सपोर्ट डाउनलोड हो रहा है (%1)…",
   "Downloads about %1 first.": "पहले लगभग %1 डाउनलोड होता है।",
   "Downloads up to %1 first.": "पहले %1 तक डाउनलोड होता है।",
-  "Done, but %Ln photos couldn’t be downloaded. You can try again later.": {"one": "हो गया, लेकिन %Ln फ़ोटो डाउनलोड नहीं हो सकी। आप बाद में फिर से कोशिश कर सकते हैं।", "other": "हो गया, लेकिन %Ln फ़ोटो डाउनलोड नहीं हो सकीं। आप बाद में फिर से कोशिश कर सकते हैं।"},
+  "Done, but %Ln photos couldn’t be downloaded. You can try again later.": {
+    "one": "हो गया, लेकिन %Ln फ़ोटो डाउनलोड नहीं हो सकी। आप बाद में फिर से कोशिश कर सकते हैं।",
+    "other": "हो गया, लेकिन %Ln फ़ोटो डाउनलोड नहीं हो सकीं। आप बाद में फिर से कोशिश कर सकते हैं।"
+  },
   "Preparing search…": "खोज तैयार हो रही है…",
   "Search isn’t ready yet": "खोज अभी तैयार नहीं है",
   "Chitra is scanning your photos. You can keep using it meanwhile, and your photos stay on this computer.": "Chitra आपकी फ़ोटो स्कैन कर रहा है। इस बीच आप इसे इस्तेमाल करते रह सकते हैं, और आपकी फ़ोटो इसी कंप्यूटर पर रहती हैं।",
@@ -695,7 +733,10 @@
   "Manual": "मैन्युअल",
   "No photos here yet. They’ll be scanned as they arrive.": "यहाँ अभी कोई फ़ोटो नहीं है। आते ही उन्हें स्कैन किया जाएगा।",
   "Some photos aren’t downloaded, and automatic downloads for search are off.": "कुछ फ़ोटो डाउनलोड नहीं हैं, और खोज के लिए अपने-आप डाउनलोड बंद है।",
-  "%Ln photos to download for search": { "one": "खोज के लिए %Ln फ़ोटो डाउनलोड होनी है", "other": "खोज के लिए %Ln फ़ोटो डाउनलोड होनी हैं" },
+  "%Ln photos to download for search": {
+    "one": "खोज के लिए %Ln फ़ोटो डाउनलोड होनी है",
+    "other": "खोज के लिए %Ln फ़ोटो डाउनलोड होनी हैं"
+  },
   "With a supported NVIDIA graphics card, it’s faster and downloads another %1.": "समर्थित NVIDIA ग्राफ़िक्स कार्ड हो तो यह तेज़ होता है और %1 और डाउनलोड करता है।",
   "Downloads up to %1 more to use your NVIDIA graphics card.": "आपके NVIDIA ग्राफ़िक्स कार्ड का इस्तेमाल करने के लिए %1 तक और डाउनलोड होता है।",
   "Scan more photos?": "और फ़ोटो स्कैन करें?",
@@ -716,28 +757,88 @@
   "This can take a while in a large library.": "बड़ी लाइब्रेरी में इसमें कुछ समय लग सकता है।",
   "Chitra scans your photos once, so you can search by what’s in them. Your photos stay on this computer.": "Chitra आपकी फ़ोटो एक बार स्कैन करता है, ताकि आप उनमें क्या है, उससे खोज सकें। आपकी फ़ोटो इसी कंप्यूटर पर रहती हैं।",
   "Your photos stay on this computer. You can stop at any time and continue later.": "आपकी फ़ोटो इसी कंप्यूटर पर रहती हैं। आप कभी भी रोक सकते हैं और बाद में जारी रख सकते हैं।",
-  "%Ln more are left for another time.": {"one": "%Ln और किसी और समय के लिए बची है।", "other": "%Ln और किसी और समय के लिए बची हैं।"},
-  "About %Ln hours left in this step": {"one": "इस चरण में लगभग %Ln घंटा बाकी है", "other": "इस चरण में लगभग %Ln घंटे बाकी हैं"},
-  "About %Ln minutes left in this step": {"one": "इस चरण में लगभग %Ln मिनट बाकी है", "other": "इस चरण में लगभग %Ln मिनट बाकी हैं"},
-  "Done. %Ln photos are left for another time.": {"one": "हो गया। %Ln फ़ोटो किसी और समय के लिए बची है।", "other": "हो गया। %Ln फ़ोटो किसी और समय के लिए बची हैं।"},
-  "Downloads larger versions of %Ln photos from iCloud, a few MB each, to read their text.": { "one": "टेक्स्ट पढ़ने के लिए iCloud से %Ln फ़ोटो का बड़ा वर्शन डाउनलोड होता है, कुछ MB का।", "other": "टेक्स्ट पढ़ने के लिए iCloud से %Ln फ़ोटो के बड़े वर्शन डाउनलोड होते हैं, हर एक कुछ MB का।" },
-  "Downloads thumbnails of %Ln photos from iCloud, about %1, to find faces.": { "one": "चेहरे खोजने के लिए iCloud से %Ln फ़ोटो का थंबनेल डाउनलोड होता है, लगभग %1।", "other": "चेहरे खोजने के लिए iCloud से %Ln फ़ोटो के थंबनेल डाउनलोड होते हैं, लगभग %1।" },
-  "Add %Ln Photos to Favorites": { "one": "%Ln फ़ोटो पसंदीदा में जोड़ें", "other": "%Ln फ़ोटो पसंदीदा में जोड़ें" },
-  "Remove %Ln Photos from Favorites": { "one": "%Ln फ़ोटो पसंदीदा से हटाएँ", "other": "%Ln फ़ोटो पसंदीदा से हटाएँ" },
-  "Copy %Ln Photos": { "one": "%Ln फ़ोटो कॉपी करें", "other": "%Ln फ़ोटो कॉपी करें" },
-  "Delete %Ln Photos": { "one": "%Ln फ़ोटो डिलीट करें", "other": "%Ln फ़ोटो डिलीट करें" },
-  "Select up to %Ln photos at a time": { "one": "एक बार में अधिकतम %Ln फ़ोटो चुनें", "other": "एक बार में अधिकतम %Ln फ़ोटो चुनें" },
-  "Move %Ln photos to Recently Deleted?": { "one": "%Ln फ़ोटो को हाल ही में डिलीट किए गए में भेजें?", "other": "%Ln फ़ोटो को हाल ही में डिलीट किए गए में भेजें?" },
+  "%Ln more are left for another time.": {
+    "one": "%Ln और किसी और समय के लिए बची है।",
+    "other": "%Ln और किसी और समय के लिए बची हैं।"
+  },
+  "About %Ln hours left in this step": {
+    "one": "इस चरण में लगभग %Ln घंटा बाकी है",
+    "other": "इस चरण में लगभग %Ln घंटे बाकी हैं"
+  },
+  "About %Ln minutes left in this step": {
+    "one": "इस चरण में लगभग %Ln मिनट बाकी है",
+    "other": "इस चरण में लगभग %Ln मिनट बाकी हैं"
+  },
+  "Done. %Ln photos are left for another time.": {
+    "one": "हो गया। %Ln फ़ोटो किसी और समय के लिए बची है।",
+    "other": "हो गया। %Ln फ़ोटो किसी और समय के लिए बची हैं।"
+  },
+  "Downloads larger versions of %Ln photos from iCloud, a few MB each, to read their text.": {
+    "one": "टेक्स्ट पढ़ने के लिए iCloud से %Ln फ़ोटो का बड़ा वर्शन डाउनलोड होता है, कुछ MB का।",
+    "other": "टेक्स्ट पढ़ने के लिए iCloud से %Ln फ़ोटो के बड़े वर्शन डाउनलोड होते हैं, हर एक कुछ MB का।"
+  },
+  "Downloads thumbnails of %Ln photos from iCloud, about %1, to find faces.": {
+    "one": "चेहरे खोजने के लिए iCloud से %Ln फ़ोटो का थंबनेल डाउनलोड होता है, लगभग %1।",
+    "other": "चेहरे खोजने के लिए iCloud से %Ln फ़ोटो के थंबनेल डाउनलोड होते हैं, लगभग %1।"
+  },
+  "Add %Ln Photos to Favorites": {
+    "one": "%Ln फ़ोटो पसंदीदा में जोड़ें",
+    "other": "%Ln फ़ोटो पसंदीदा में जोड़ें"
+  },
+  "Remove %Ln Photos from Favorites": {
+    "one": "%Ln फ़ोटो पसंदीदा से हटाएँ",
+    "other": "%Ln फ़ोटो पसंदीदा से हटाएँ"
+  },
+  "Copy %Ln Photos": {
+    "one": "%Ln फ़ोटो कॉपी करें",
+    "other": "%Ln फ़ोटो कॉपी करें"
+  },
+  "Delete %Ln Photos": {
+    "one": "%Ln फ़ोटो डिलीट करें",
+    "other": "%Ln फ़ोटो डिलीट करें"
+  },
+  "Select up to %Ln photos at a time": {
+    "one": "एक बार में अधिकतम %Ln फ़ोटो चुनें",
+    "other": "एक बार में अधिकतम %Ln फ़ोटो चुनें"
+  },
+  "Move %Ln photos to Recently Deleted?": {
+    "one": "%Ln फ़ोटो को हाल ही में डिलीट किए गए में भेजें?",
+    "other": "%Ln फ़ोटो को हाल ही में डिलीट किए गए में भेजें?"
+  },
   "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.": "यह इन्हें आपके सभी डिवाइस पर आपकी iCloud फ़ोटो लाइब्रेरी से हटा देता है। आप इन्हें 30 दिनों तक iCloud.com या किसी Apple डिवाइस पर हाल ही में डिलीट किए गए से पुनर्प्राप्त कर सकते हैं।",
-  "Couldn’t favorite %Ln photos": { "one": "%Ln फ़ोटो पसंदीदा में नहीं जोड़ा जा सका", "other": "%Ln फ़ोटो पसंदीदा में नहीं जोड़े जा सके" },
-  "Couldn’t unfavorite %Ln photos": { "one": "%Ln फ़ोटो पसंदीदा से नहीं हटाया जा सका", "other": "%Ln फ़ोटो पसंदीदा से नहीं हटाए जा सके" },
-  "Skipped %Ln photos that can’t be changed": { "one": "%Ln फ़ोटो छोड़ा गया जिसे बदला नहीं जा सकता", "other": "%Ln फ़ोटो छोड़े गए जिन्हें बदला नहीं जा सकता" },
-  "Couldn’t delete %Ln photos": { "one": "%Ln फ़ोटो डिलीट नहीं हो सका", "other": "%Ln फ़ोटो डिलीट नहीं हो सके" },
-  "%Ln photos deleted": { "one": "%Ln फ़ोटो डिलीट किया गया", "other": "%Ln फ़ोटो डिलीट किए गए" },
+  "Couldn’t favorite %Ln photos": {
+    "one": "%Ln फ़ोटो पसंदीदा में नहीं जोड़ा जा सका",
+    "other": "%Ln फ़ोटो पसंदीदा में नहीं जोड़े जा सके"
+  },
+  "Couldn’t unfavorite %Ln photos": {
+    "one": "%Ln फ़ोटो पसंदीदा से नहीं हटाया जा सका",
+    "other": "%Ln फ़ोटो पसंदीदा से नहीं हटाए जा सके"
+  },
+  "Skipped %Ln photos that can’t be changed": {
+    "one": "%Ln फ़ोटो छोड़ा गया जिसे बदला नहीं जा सकता",
+    "other": "%Ln फ़ोटो छोड़े गए जिन्हें बदला नहीं जा सकता"
+  },
+  "Couldn’t delete %Ln photos": {
+    "one": "%Ln फ़ोटो डिलीट नहीं हो सका",
+    "other": "%Ln फ़ोटो डिलीट नहीं हो सके"
+  },
+  "%Ln photos deleted": {
+    "one": "%Ln फ़ोटो डिलीट किया गया",
+    "other": "%Ln फ़ोटो डिलीट किए गए"
+  },
   "Too many photos to copy at once. Export them instead.": "एक बार में कॉपी करने के लिए फ़ोटो बहुत ज़्यादा हैं। इसके बजाय उन्हें एक्सपोर्ट करें।",
-  "Downloading %Ln photos…": { "one": "%Ln फ़ोटो डाउनलोड हो रहा है…", "other": "%Ln फ़ोटो डाउनलोड हो रहे हैं…" },
-  "Couldn’t copy %Ln photos": { "one": "%Ln फ़ोटो कॉपी नहीं हो सका", "other": "%Ln फ़ोटो कॉपी नहीं हो सके" },
-  "Copied %Ln photos": { "one": "%Ln फ़ोटो कॉपी किया गया", "other": "%Ln फ़ोटो कॉपी किए गए" },
+  "Downloading %Ln photos…": {
+    "one": "%Ln फ़ोटो डाउनलोड हो रहा है…",
+    "other": "%Ln फ़ोटो डाउनलोड हो रहे हैं…"
+  },
+  "Couldn’t copy %Ln photos": {
+    "one": "%Ln फ़ोटो कॉपी नहीं हो सका",
+    "other": "%Ln फ़ोटो कॉपी नहीं हो सके"
+  },
+  "Copied %Ln photos": {
+    "one": "%Ln फ़ोटो कॉपी किया गया",
+    "other": "%Ln फ़ोटो कॉपी किए गए"
+  },
   "Move around": "आगे-पीछे जाएँ",
   "Views": "दृश्य",
   "Photos": "फ़ोटो",
@@ -759,7 +860,6 @@
   "Seek in a playing video": "चल रहे वीडियो को आगे-पीछे करें",
   "One frame back or forward": "एक फ़्रेम पीछे या आगे",
   "Zoom to fit, then close": "स्क्रीन में फ़िट करें, फिर बंद करें",
-  "Clear the search": "खोज समाप्त करें",
   "Add photos to iCloud": "iCloud में फ़ोटो जोड़ें",
   "Add copied photos or files": "कॉपी की गई फ़ोटो या फ़ाइलें जोड़ें",
   "Filter shortcuts": "शॉर्टकट फ़िल्टर करें",
@@ -777,22 +877,58 @@
   "Still adding the last photos. Try again in a moment.": "पिछले फ़ोटो अभी जोड़े जा रहे हैं। थोड़ी देर में फिर कोशिश करें।",
   "Add photos to an album": "फ़ोटो किसी ऐल्बम में जोड़ें",
   "Select photos in the library and press A, or drop files here.": "लाइब्रेरी में फ़ोटो चुनें और A दबाएँ, या फ़ाइलें यहाँ छोड़ें।",
-  "Add %Ln Photos to an Album…": { "one": "%Ln फ़ोटो किसी ऐल्बम में जोड़ें…", "other": "%Ln फ़ोटो किसी ऐल्बम में जोड़ें…" },
-  "Add %Ln Photos to an Album": { "one": "%Ln फ़ोटो किसी ऐल्बम में जोड़ें", "other": "%Ln फ़ोटो किसी ऐल्बम में जोड़ें" },
-  "%Ln photos can’t be added to albums and are left out.": { "one": "%Ln फ़ोटो ऐल्बम में नहीं जोड़ा जा सकता और छोड़ दिया गया है।", "other": "%Ln फ़ोटो ऐल्बम में नहीं जोड़े जा सकते और छोड़ दिए गए हैं।" },
-  "%Ln photos will be added to it.": { "one": "इसमें %Ln फ़ोटो जोड़ा जाएगा।", "other": "इसमें %Ln फ़ोटो जोड़े जाएँगे।" },
-  "Adding %Ln photos to “%1”…": { "one": "“%1” में %Ln फ़ोटो जोड़ा जा रहा है…", "other": "“%1” में %Ln फ़ोटो जोड़े जा रहे हैं…" },
-  "Added %Ln photos to “%1”.": { "one": "“%1” में %Ln फ़ोटो जोड़ा गया।", "other": "“%1” में %Ln फ़ोटो जोड़े गए।" },
+  "Add %Ln Photos to an Album…": {
+    "one": "%Ln फ़ोटो किसी ऐल्बम में जोड़ें…",
+    "other": "%Ln फ़ोटो किसी ऐल्बम में जोड़ें…"
+  },
+  "Add %Ln Photos to an Album": {
+    "one": "%Ln फ़ोटो किसी ऐल्बम में जोड़ें",
+    "other": "%Ln फ़ोटो किसी ऐल्बम में जोड़ें"
+  },
+  "%Ln photos can’t be added to albums and are left out.": {
+    "one": "%Ln फ़ोटो ऐल्बम में नहीं जोड़ा जा सकता और छोड़ दिया गया है।",
+    "other": "%Ln फ़ोटो ऐल्बम में नहीं जोड़े जा सकते और छोड़ दिए गए हैं।"
+  },
+  "%Ln photos will be added to it.": {
+    "one": "इसमें %Ln फ़ोटो जोड़ा जाएगा।",
+    "other": "इसमें %Ln फ़ोटो जोड़े जाएँगे।"
+  },
+  "Adding %Ln photos to “%1”…": {
+    "one": "“%1” में %Ln फ़ोटो जोड़ा जा रहा है…",
+    "other": "“%1” में %Ln फ़ोटो जोड़े जा रहे हैं…"
+  },
+  "Added %Ln photos to “%1”.": {
+    "one": "“%1” में %Ln फ़ोटो जोड़ा गया।",
+    "other": "“%1” में %Ln फ़ोटो जोड़े गए।"
+  },
   "Already in “%1”.": "पहले से “%1” में है।",
   "Still saving your last change. Try again in a moment.": "आपका पिछला बदलाव अभी सेव हो रहा है। थोड़ी देर में फिर कोशिश करें।",
-  "Added to “%1”; %Ln photos were left out.": {"one": "“%1” में जोड़ा गया; %Ln फ़ोटो छोड़ी गई।", "other": "“%1” में जोड़ा गया; %Ln फ़ोटो छोड़ी गईं।"},
-  "%Ln photos couldn’t be added to “%1”.": { "one": "“%1” में %Ln फ़ोटो नहीं जोड़ा जा सका।", "other": "“%1” में %Ln फ़ोटो नहीं जोड़े जा सके।" },
-  "iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.": { "one": "iCloud ने “%1” में %Ln फ़ोटो जोड़ने की पुष्टि नहीं की। फिर से कोशिश करने से पहले ऐल्बम देखें।", "other": "iCloud ने “%1” में %Ln फ़ोटो जोड़ने की पुष्टि नहीं की। फिर से कोशिश करने से पहले ऐल्बम देखें।" },
+  "Added to “%1”; %Ln photos were left out.": {
+    "one": "“%1” में जोड़ा गया; %Ln फ़ोटो छोड़ी गई।",
+    "other": "“%1” में जोड़ा गया; %Ln फ़ोटो छोड़ी गईं।"
+  },
+  "%Ln photos couldn’t be added to “%1”.": {
+    "one": "“%1” में %Ln फ़ोटो नहीं जोड़ा जा सका।",
+    "other": "“%1” में %Ln फ़ोटो नहीं जोड़े जा सके।"
+  },
+  "iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.": {
+    "one": "iCloud ने “%1” में %Ln फ़ोटो जोड़ने की पुष्टि नहीं की। फिर से कोशिश करने से पहले ऐल्बम देखें।",
+    "other": "iCloud ने “%1” में %Ln फ़ोटो जोड़ने की पुष्टि नहीं की। फिर से कोशिश करने से पहले ऐल्बम देखें।"
+  },
   "Up to date": "अप-टू-डेट",
   "Checked just now": "अभी-अभी जाँचा गया",
-  "Checked %Ln minutes ago": { "one": "%Ln मिनट पहले जाँचा गया", "other": "%Ln मिनट पहले जाँचा गया" },
-  "Checked %Ln hours ago": { "one": "%Ln घंटे पहले जाँचा गया", "other": "%Ln घंटे पहले जाँचा गया" },
-  "Checked %Ln days ago": { "one": "%Ln दिन पहले जाँचा गया", "other": "%Ln दिन पहले जाँचा गया" },
+  "Checked %Ln minutes ago": {
+    "one": "%Ln मिनट पहले जाँचा गया",
+    "other": "%Ln मिनट पहले जाँचा गया"
+  },
+  "Checked %Ln hours ago": {
+    "one": "%Ln घंटे पहले जाँचा गया",
+    "other": "%Ln घंटे पहले जाँचा गया"
+  },
+  "Checked %Ln days ago": {
+    "one": "%Ln दिन पहले जाँचा गया",
+    "other": "%Ln दिन पहले जाँचा गया"
+  },
   "Couldn’t finish syncing": "सिंक पूरा नहीं हो सका",
   "Chitra will try again at the next sync.": "Chitra अगले सिंक पर फिर कोशिश करेगा।",
   "Can’t reach iCloud right now.": "अभी iCloud तक पहुँच नहीं हो पा रही।",
@@ -816,11 +952,51 @@
   "Posting to “%1”…": "“%1” में पोस्ट हो रहा है…",
   "Stop Posting": "पोस्ट करना रोकें",
   "“%1” doesn’t take posts any more.": "“%1” में अब पोस्ट नहीं किया जा सकता।",
-  "Post %Ln Photos to “%1”?": { "one": "“%1” में %Ln फ़ोटो पोस्ट करें?", "other": "“%1” में %Ln फ़ोटो पोस्ट करें?" },
-  "Posting %Ln photos to “%1”…": { "one": "“%1” में %Ln फ़ोटो पोस्ट किया जा रहा है…", "other": "“%1” में %Ln फ़ोटो पोस्ट किए जा रहे हैं…" },
-  "Posted %Ln photos to “%1”.": { "one": "“%1” में %Ln फ़ोटो पोस्ट किया गया।", "other": "“%1” में %Ln फ़ोटो पोस्ट किए गए।" },
-  "Stopped: %Ln photos were posted to “%1”.": { "one": "रोका गया: “%1” में %Ln फ़ोटो पोस्ट किया गया।", "other": "रोका गया: “%1” में %Ln फ़ोटो पोस्ट किए गए।" },
-  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": { "one": "iCloud ने “%1” में %Ln फ़ोटो पोस्ट करने की पुष्टि नहीं की। फिर से कोशिश करने से पहले ऐल्बम देखें।", "other": "iCloud ने “%1” में %Ln फ़ोटो पोस्ट करने की पुष्टि नहीं की। फिर से कोशिश करने से पहले ऐल्बम देखें।" },
-  "“%1” is full: %Ln photos weren’t posted.": { "one": "“%1” भर गया है: %Ln फ़ोटो पोस्ट नहीं किया गया।", "other": "“%1” भर गया है: %Ln फ़ोटो पोस्ट नहीं किए गए।" },
-  "%Ln photos couldn’t be posted to “%1”.": { "one": "“%1” में %Ln फ़ोटो पोस्ट नहीं किया जा सका।", "other": "“%1” में %Ln फ़ोटो पोस्ट नहीं किए जा सके।" }
+  "Post %Ln Photos to “%1”?": {
+    "one": "“%1” में %Ln फ़ोटो पोस्ट करें?",
+    "other": "“%1” में %Ln फ़ोटो पोस्ट करें?"
+  },
+  "Posting %Ln photos to “%1”…": {
+    "one": "“%1” में %Ln फ़ोटो पोस्ट किया जा रहा है…",
+    "other": "“%1” में %Ln फ़ोटो पोस्ट किए जा रहे हैं…"
+  },
+  "Posted %Ln photos to “%1”.": {
+    "one": "“%1” में %Ln फ़ोटो पोस्ट किया गया।",
+    "other": "“%1” में %Ln फ़ोटो पोस्ट किए गए।"
+  },
+  "Stopped: %Ln photos were posted to “%1”.": {
+    "one": "रोका गया: “%1” में %Ln फ़ोटो पोस्ट किया गया।",
+    "other": "रोका गया: “%1” में %Ln फ़ोटो पोस्ट किए गए।"
+  },
+  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": {
+    "one": "iCloud ने “%1” में %Ln फ़ोटो पोस्ट करने की पुष्टि नहीं की। फिर से कोशिश करने से पहले ऐल्बम देखें।",
+    "other": "iCloud ने “%1” में %Ln फ़ोटो पोस्ट करने की पुष्टि नहीं की। फिर से कोशिश करने से पहले ऐल्बम देखें।"
+  },
+  "“%1” is full: %Ln photos weren’t posted.": {
+    "one": "“%1” भर गया है: %Ln फ़ोटो पोस्ट नहीं किया गया।",
+    "other": "“%1” भर गया है: %Ln फ़ोटो पोस्ट नहीं किए गए।"
+  },
+  "%Ln photos couldn’t be posted to “%1”.": {
+    "one": "“%1” में %Ln फ़ोटो पोस्ट नहीं किया जा सका।",
+    "other": "“%1” में %Ln फ़ोटो पोस्ट नहीं किए जा सके।"
+  },
+  "to": "से",
+  "%1 – %2": "%1 – %2",
+  "Recent search: %1": "हाल की खोज: %1",
+  "%1, in %Ln photos with %2": { "one": "%1, %2 के साथ %Ln फ़ोटो में", "other": "%1, %2 के साथ %Ln फ़ोटो में" },
+  "%1, %Ln photos": { "one": "%1, %Ln फ़ोटो", "other": "%1, %Ln फ़ोटो" },
+  "Dates…": "तिथियाँ…",
+  "Suggestions": "सुझाव",
+  "Remove from Recent Searches": "हाल की खोजों से हटाएँ",
+  "and %1": "और %1",
+  "or %1": "या %1",
+  "and": "और",
+  "or": "या",
+  "%1 or %2": "%1 या %2",
+  "Photos by month": "महीने के अनुसार फ़ोटो",
+  "Go to suggestions, or read a word another way": "सुझावों पर जाएँ, या किसी शब्द को दूसरे तरीके से पढ़ें",
+  "Choose a suggestion": "कोई सुझाव चुनें",
+  "Remove a recent search": "हाल की कोई खोज हटाएँ",
+  "Stretch the chosen dates": "चुनी गई तारीखें बढ़ाएँ",
+  "Go back, close suggestions, or clear the search": "वापस जाएँ, सुझाव बंद करें, या खोज समाप्त करें"
 }

@@ -54,6 +54,7 @@
 #include "previewpreparation.h"
 #include "recorder.h"
 #include "searchcontroller.h"
+#include "searchsuggestions.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
 #include "thumbnailcap.h"
@@ -898,8 +899,10 @@ void Backend::releaseMemory() {
 void Backend::attachSource(ICloudSource *source) {
     connect(source, &ICloudSource::catalogChanged, this, [this](bool rowsDeleted) {
         m_batchSinceIdle = true;
-        if (m_search)
+        if (m_search) {
             m_search->catalogChanged(); // people, places, cameras
+            m_searchToldOfBatch = true;
+        }
         // A delta read finds new rows by rowid. Once a row is gone, SQLite can give its rowid
         // to the next insert (an upload placeholder replaced by its photo, then another), so
         // the new row hides below the last rowid read: read the whole view instead.
@@ -1413,9 +1416,17 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
             return;
         }
         m_albumsRead = true;
+        // The names of albums a search can find; their photos came with the catalog batches that told of them.
+        const auto names = [](const QVector<AlbumInfo> &albums) {
+            QStringList out;
+            for (const AlbumInfo &album : albums)
+                out << album.albumId + QLatin1Char('\n') + album.title;
+            return out;
+        };
+        const QStringList before = names(m_albums);
         m_albums = std::move(msg.albums);
         dropDeletedAlbums(); // this read may have begun before the deletion
-        if (m_search)
+        if (m_search && names(m_albums) != before)
             m_search->catalogChanged();
         ++m_coverLookup; // what is still being looked up is for the list before
         rebuildAlbumsLists();
@@ -1428,6 +1439,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         return;
     switch (msg.kind) {
     case CatalogLoader::Message::Kind::FirstPart: {
+        const SearchResultPtr committed = m_pendingSearch;
         if (m_pendingSearch)
             commitSearch();
         if (std::exchange(m_keepPlace, false) && !m_navPending.active) {
@@ -1443,6 +1455,9 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         }
         m_snapshotComplete = msg.snapshot && msg.snapshot->fullyLoaded();
         replaceSnapshot(std::move(msg.snapshot));
+        // A filter for the view finds its photos here: the first is the picture of its recent search.
+        if (committed && !committed->hits && m_search && m_rowModel.loadedCount() > 0)
+            m_search->viewFiltered(committed, m_rowModel.compositeKeyAt(0));
         applyCounts(msg.counts, true);
         reconcileFavoriteWrite();
         rebuildSummariesIfActive();
@@ -1531,8 +1546,10 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
         || (counts.recent != m_recentCount) || (counts.edited != m_editedCount)
         || (counts.people != m_namedPeople)
         || (counts.deleted != m_deletedCount) || (counts.deletedExpiry != m_deletedExpiry);
-    if (countsChanged && m_search)
+    // Changed by another program than sync, or by sync if Search wasn't told yet: once for each batch.
+    if (countsChanged && m_search && !m_searchToldOfBatch)
         m_search->catalogChanged();
+    m_searchToldOfBatch = false;
     m_allCount = counts.all;
     m_wholeLibraryCount = counts.wholeLibrary;
     if (std::exchange(m_hasSharedLibrary, counts.hasSharedLibrary) != counts.hasSharedLibrary)
@@ -1546,6 +1563,8 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     m_deletedExpiry = counts.deletedExpiry;
     if (counts.people != m_namedPeople) {
         m_namedPeople = counts.people;
+        if (m_search)
+            m_search->setNamed(m_namedPeople);
         if (m_people) {
             m_people->setNamed(m_namedPeople);
             if (m_activeView == QLatin1String("people") || m_people->isOpening())
@@ -2676,6 +2695,7 @@ SearchController *Backend::search() {
     if (!m_search) {
         m_search = std::make_unique<SearchController>(IndexQuestion::Paths{m_opts.dataDir, m_opts.cacheDir, m_opts.demo}, this);
         m_search->setLibrary(m_library);
+        m_search->setNamed(m_namedPeople);
         connect(m_search.get(), &SearchController::superseded, this, [this] {
             if (m_people)
                 m_people->cancelOpening(); // the last thing asked for counts
@@ -2728,6 +2748,8 @@ IndexJob *Backend::indexJob() {
                 m_search->rerun();
             if (m_people)
                 m_people->refresh(); // also for Esc from one of them
+            if (m_search)
+                m_search->indexChanged(); // the shelf's people
         });
         m_autoIndex->watch(m_indexJob.get());
         QQmlEngine::setObjectOwnership(m_indexJob.get(), QQmlEngine::CppOwnership);
@@ -6051,6 +6073,9 @@ void Backend::onLibraryCleared() {
     m_namedPeople.clear();
     if (m_people)
         m_people->clear();
+    // What the shelf under the search field offers, and recent searches, without making either now.
+    if (!(m_search && m_search->forgetLibrary()))
+        SearchSuggestions::forgetRecents(m_opts.dataDir);
     if (!m_favoriteAssets.isEmpty())
         clearFavoriteWrite();
     if (!m_deleteKeys.isEmpty()) {

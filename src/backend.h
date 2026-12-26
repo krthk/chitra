@@ -378,6 +378,10 @@ public:
     bool hasUnseenNewPhotos() const { return m_newPhotoCount > 0 && m_newestAddedMs > m_seenAddedMs; }
     bool viewerOpen() const { return m_viewerOpen; }
     bool viewLoading() const { return m_awaitingFirstPart; }
+    // Tests: the grid's photos are being read again, or will be soon, after a change to the catalog.
+    bool isReadingCatalog() const {
+        return m_loadInFlight || m_pendingReload != ReloadKind::None || m_reloadCoalesceTimer.isActive();
+    }
     bool slideshowRunning() const { return m_slideshowRunning; }
     int slideshowIntervalMs() const;
     // The portal holds idle off for the running slideshow.
@@ -1191,6 +1195,8 @@ private:
     bool m_snapshotComplete = false; // the current snapshot has every row
     ReloadKind m_pendingReload = ReloadKind::None;
     bool m_batchSinceIdle = false; // a catalog_batch came after the last idle: the next one verifies
+    // Search was told of a catalog_batch since the counts were last read: counts that changed with it say nothing new.
+    bool m_searchToldOfBatch = false;
     bool m_hasLoadedFirstBatch = false;
     bool m_budgetEnforceRunning = false;
     bool m_budgetEnforcePending = false;
