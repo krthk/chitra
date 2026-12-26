@@ -25,7 +25,7 @@ struct SearchChip {
     QString label;     // as shown: "Anna", "June 2021", "green market"
     QString typed;     // what the user wrote for it, to turn it back into text
     // Person: any of these people, by their full names, or one by id (openPerson). Album: any of these
-    // ids, which share the title. Camera: its "make model".
+    // ids, which share the title. Camera: its "make model". Place: its Regions::key(), which outlasts its id.
     QStringList names;
     int firstDay = 0;  // Date: the days it covers, as local_day (yyyymmdd)
     int lastDay = 0;

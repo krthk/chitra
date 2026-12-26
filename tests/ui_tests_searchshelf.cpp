@@ -468,6 +468,120 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // An edge of the chosen stretch, clicked without a move, changes nothing; where months are so narrow that both edges
+    // are in reach, the one nearer the pointer moves (#710).
+    void timelineEdgesGoByThePointer() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-timeline-edges", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(openShelf(ui));
+        click(ui.window, named(ui.root, "searchShelfTile_dates_0"));
+        auto *timeline = named(ui.root, "searchDatesTimeline");
+        QTRY_VERIFY(timeline->isVisible());
+        chitra::SearchController *search = ui.backend->search();
+        const auto stretch = [&](int first, int last, const QString &chip) {
+            QVERIFY(chipsOf(ui) == "date:" + chip || search->pickDates(first, last));
+            QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), "date:" + chip, kWorkerMs);
+            QTRY_VERIFY_WITH_TIMEOUT(!search->isRunning(), kWorkerMs);
+            QTRY_VERIFY(timeline->isVisible());
+            settle(ui.window);
+        };
+        const auto point = [&](qreal x) { return timeline->mapToScene(QPointF(x, 8)).toPoint(); };
+        const auto drag = [&](QPoint from, QPoint to) {
+            QTest::mouseMove(ui.window, from);
+            QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, from);
+            for (int i = 1; i <= 6; ++i) {
+                QTest::mouseMove(ui.window, from + (to - from) * i / 6);
+                QTest::qWait(10);
+            }
+            QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, to);
+        };
+        // A click just outside either edge of March 16 to April 8, 2019 (bars 14 and 15 of 108), in the month beside it.
+        qreal step = timeline->width() / 108;
+        for (const qreal x : {16 * step + 2, 14 * step - 2}) {
+            stretch(20190316, 20190408, QString("Mar 16 \u2013 Apr 8, 2019"));
+            QTest::mouseMove(ui.window, point(x));
+            QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, point(x));
+            QVERIFY2(!search->isRunning(), qPrintable(QString::number(x / step)));
+            QCOMPARE(chipsOf(ui), QString("date:Mar 16 \u2013 Apr 8, 2019"));
+        }
+
+        // Months under 6 pixels: January 2019's end, dragged to March, moves the end.
+        ui.window->resize(600, 740);
+        QTRY_COMPARE(ui.window->contentItem()->width(), qreal(600));
+        settle(ui.window);
+        step = timeline->width() / 108;
+        QVERIFY2(step < 6, qPrintable(QString::number(step)));
+        stretch(20190101, 20190131, QString("January 2019"));
+        drag(point(13 * step), point(14.5 * step));
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:Jan \u2013 Mar 2019"), kWorkerMs);
+        // And its start, dragged back to November, moves the start.
+        stretch(20190101, 20190131, QString("January 2019"));
+        drag(point(12 * step), point(10.5 * step));
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:Nov 2018 \u2013 Jan 2019"), kWorkerMs);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A sync that brings other pictures or bars during a drag ends the drag: what it went over isn't where it was, and
+    // letting go chooses nothing (#710).
+    void aSyncDuringADragEndsIt() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-drag-sync", "en", false, [](const QString &data, const QString &root) {
+            return seedShelfCatalog(data, root) && execCatalog(data, "UPDATE assets SET is_deleted = 1 WHERE asset_id LIKE '2019-02-%';");
+        }));
+        QTRY_COMPARE(ui.backend->totalCount(), 642);
+        QQuickItem *shelf = openShelf(ui);
+        QVERIFY(shelf);
+        chitra::SearchController *search = ui.backend->search();
+        click(ui.window, named(ui.root, "searchShelfTile_dates_0"));
+        auto *pictures = named(ui.root, "searchDatesPictures");
+        QTRY_VERIFY(pictures->isVisible());
+        QMetaObject::invokeMethod(shelf, "showMonths", Q_ARG(QVariant, 20190101));
+        QQuickItem *january = nullptr, *march = nullptr;
+        QTRY_VERIFY((january = named(pictures, "searchDatesPicture_20190101")) && (march = named(pictures, "searchDatesPicture_20190301"))
+                    && inViewport(january, pictures) && inViewport(march, pictures));
+        QVERIFY(!named(pictures, "searchDatesPicture_20190201"));
+        settle(ui.window);
+        const QPoint from = january->mapToScene(QPointF(january->width() / 2, 20)).toPoint();
+        const QPoint to = march->mapToScene(QPointF(march->width() / 2, 20)).toPoint();
+        QTest::mouseMove(ui.window, from);
+        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, from);
+        QTest::mouseMove(ui.window, (from + to) / 2);
+        QTest::mouseMove(ui.window, to);
+        QCOMPARE(shelf->property("chosenFirst").toInt(), 20190101);
+        QCOMPARE(shelf->property("chosenLast").toInt(), 20190331);
+        // February comes back.
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET is_deleted = 0 WHERE asset_id LIKE '2019-02-%';"));
+        search->catalogChanged();
+        QTRY_VERIFY_WITH_TIMEOUT(named(pictures, "searchDatesPicture_20190201"), kWorkerMs);
+        QCOMPARE(shelf->property("chosenFirst").toInt(), 0);
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, to);
+        QVERIFY(!search->isRunning());
+        QCOMPARE(chipsOf(ui), QString());
+
+        // Along the timeline: a photo of December 2017 comes first, and a bar with it.
+        auto *timeline = named(ui.root, "searchDatesTimeline");
+        settle(ui.window);
+        const qreal step = timeline->width() / 108;
+        const QPoint start = timeline->mapToScene(QPointF(12.5 * step, 8)).toPoint(); // January 2019
+        QTest::mouseMove(ui.window, start);
+        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseMove(ui.window, timeline->mapToScene(QPointF(14.5 * step, 8)).toPoint());
+        QCOMPARE(shelf->property("chosenFirst").toInt(), 20190101);
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET local_day = 20171215 WHERE asset_id = '2018-01-0';"));
+        search->catalogChanged();
+        QTRY_COMPARE_WITH_TIMEOUT(suggestions(ui)->bars().size(), 109, kWorkerMs);
+        QTRY_COMPARE(shelf->property("chosenFirst").toInt(), 0);
+        settle(ui.window);
+        const QPoint end = timeline->mapToScene(QPointF(15.5 * timeline->width() / 109, 8)).toPoint(); // March 2019
+        QTest::mouseMove(ui.window, end);
+        QCOMPARE(shelf->property("chosenFirst").toInt(), 0);
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, end);
+        QVERIFY(!search->isRunning());
+        QCOMPARE(chipsOf(ui), QString());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // Down from the field into the shelf, Right, Enter picks, Up goes back; Dates… and its levels by keyboard.
     void shelfByKeyboard() {
         UiHarness ui;
@@ -826,6 +940,112 @@ private slots:
         pressKey(ui.window, Qt::Key_Backspace);
         settle(ui.window);
         QVERIFY(!ui.window->findChild<QObject *>("deleteDialog")->property("opened").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Enter with nothing typed right after a pick, and the × of the only chip shown while another pick is on its way,
+    // keep what was picked: the field goes by the pick, not by the chips it shows yet (#710). The events come one after
+    // the other with no event loop between them, so that the search a pick starts can't answer before the next one.
+    void aPickOnItsWayIsNotEnded() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-pick-on-its-way", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QVERIFY(openShelf(ui));
+        const auto sendClick = [&](QQuickItem *item) {
+            QVERIFY(item && item->isVisible());
+            const QPointF at = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
+            for (const QEvent::Type type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                QMouseEvent event(type, at, at, ui.window->mapToGlobal(at), Qt::LeftButton,
+                                  type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(ui.window, &event);
+            }
+        };
+        auto *adams = named(ui.root, "searchShelfTile_person_0");
+        QVERIFY(adams);
+        QTest::mouseMove(ui.window, adams->mapToScene(QPointF(adams->width() / 2, adams->height() / 2)).toPoint());
+        sendClick(adams);
+        QVERIFY(ui.backend->search()->isRunning());
+        QCOMPARE(chipsOf(ui), QString()); // none in the field yet
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, "\r"), release(QEvent::KeyRelease, Qt::Key_Return, Qt::NoModifier, "\r");
+        QCoreApplication::sendEvent(ui.window, &press);
+        QCoreApplication::sendEvent(ui.window, &release);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+        QCOMPARE(chipsOf(ui), QString("person:John Adams"));
+        QCOMPARE(ui.backend->activeView(), QString("search"));
+        QTRY_COMPARE_WITH_TIMEOUT(shownIds(ui), (QStringList{"2019-03-0", "2019-03-1", "2020-05-0", "2025-12-0", "2026-01-0"}), kWorkerMs);
+
+        // Jefferson picked, and Adams's × before Jefferson is in the field: Jefferson is searched for.
+        pressChar(ui.window, '/');
+        QTRY_VERIFY(named(ui.root, "searchShelfLoader")->isVisible());
+        waitForLists(ui);
+        waitForClicks(ui);
+        auto *jefferson = named(ui.root, "searchShelfTile_person_0");
+        QVERIFY(jefferson);
+        QCOMPARE(accessibleName(jefferson).section(',', 0, 0), QString("Thomas Jefferson"));
+        QTest::mouseMove(ui.window, jefferson->mapToScene(QPointF(jefferson->width() / 2, jefferson->height() / 2)).toPoint());
+        auto *remove = named(ui.root, "searchChipRemove0");
+        sendClick(jefferson);
+        QVERIFY(ui.backend->search()->isRunning());
+        QCOMPARE(chipsOf(ui), QString("person:John Adams"));
+        sendClick(remove);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+        QCOMPARE(chipsOf(ui), QString("person:Thomas Jefferson"));
+        QCOMPARE(ui.backend->activeView(), QString("search"));
+        QTRY_COMPARE_WITH_TIMEOUT(shownIds(ui), (QStringList{"2019-03-0", "2019-03-1", "2021-07-0"}), kWorkerMs);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // After the library is removed, the shelf waits again for whole lists: not years first and then places that move
+    // the tiles under the pointer (#710).
+    void aRemovedLibraryWaitsForWholeLists() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-forgotten", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QQuickItem *shelf = openShelf(ui);
+        QVERIFY(shelf);
+        chitra::SearchSuggestions *lists = suggestions(ui);
+        ui.backend->search()->forgetLibrary(); // the places are named again only when the catalog says so
+        QTRY_VERIFY_WITH_TIMEOUT(!lists->years().isEmpty() && !lists->isCounting(), kWorkerMs); // counted
+        settle(ui.window);
+        QVERIFY(!lists->isReady());
+        QVERIFY(!shelf->property("shown").toBool());
+        ui.backend->search()->catalogChanged();
+        QTRY_VERIFY_WITH_TIMEOUT(lists->isReady(), kWorkerMs);
+        QVERIFY(!lists->places().isEmpty());
+        QTRY_VERIFY(shelf->property("shown").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A photo dated 1970 and one dated 9999 leave the timeline as few bars as the months between the others, and the
+    // picker opens on the newest month (#710).
+    void farApartDatesKeepTheTimelineSmall() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-far-apart", "en", false, [](const QString &data, const QString &root) {
+            return seedShelfCatalog(data, root)
+                && execCatalog(data, "UPDATE assets SET local_day = 19700101, capture_epoch_ms = 43200000 WHERE asset_id = '2018-01-0';"
+                                     "UPDATE assets SET local_day = 99991231, capture_epoch_ms = 253402257600000 WHERE asset_id = '2026-12-0';");
+        }));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(openShelf(ui));
+        click(ui.window, named(ui.root, "searchShelfTile_dates_0"));
+        auto *pictures = named(ui.root, "searchDatesPictures");
+        QTRY_VERIFY(pictures->isVisible());
+        QTRY_VERIFY(named(pictures, "searchDatesPicture_99991201") && inViewport(named(pictures, "searchDatesPicture_99991201"), pictures));
+        settle(ui.window);
+        // January 1970, the years between, January 2018 to December 2026, the years after, December 9999.
+        QCOMPARE(suggestions(ui)->bars().size(), 112);
+        auto *timeline = named(ui.root, "searchDatesTimeline");
+        QVERIFY2(timeline->childItems().size() < 200, qPrintable(QString::number(timeline->childItems().size())));
+        QStringList years;
+        const QList<QQuickItem *> labels = timelineYears(ui);
+        for (QQuickItem *year : labels)
+            years << year->property("text").toString();
+        QVERIFY2(years.contains("9999") && years.contains("2020"), qPrintable(years.join(' ')));
+        for (int i = 0; i < labels.size(); ++i)
+            for (int j = i + 1; j < labels.size(); ++j)
+                QVERIFY2(!sceneRect(labels[i]).adjusted(-2, 0, 2, 0).intersects(sceneRect(labels[j])), qPrintable(years.join(' ')));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

@@ -1250,8 +1250,12 @@ photo of each group for its picture; other chips, or the shelf closing, stop it.
 again when the chips, the catalog or the image index change, and keeps the answer without chips until they do. A change
 while it counts lets that count finish and brings one more for all changes meanwhile, so a sync's batches can't keep
 the shelf from an answer; Backend tells it once for each batch. People and places keep the order of the last answer
-without chips (Q63); the first count with chips counts that too. The main thread only builds the lists from the answer. Searches of two chips or more are kept in `settings.ini` (`search/recents`), read and written
-on a thread of their own.
+without chips (Q63); the first count with chips counts that too. The count also makes the date picker's timeline: months,
+but a year or more without photos is one bar, and never more than `kMaxBars`, however far apart the dates are. The main
+thread only builds the lists from the answer. Once the catalog changes, no picture of the lists shows until a count since
+has checked it, so that a photo hidden or deleted meanwhile is never offered. Searches of two chips or more are kept in
+`settings.ini` (`search/recents`), read and written on a thread of their own; a place in one is kept by its name
+(`Regions::key`), as its id in the regions file may change when the file is built again.
 
 A search is one step of the history however often it changes. The grid it began from is parked
 (its snapshot, kept only while the search is open), so `Esc` puts it back at once on the same row

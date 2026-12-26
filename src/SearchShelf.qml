@@ -146,6 +146,7 @@ FocusScope {
         }
         function onChanged() { root.syncMonths() }
         function onDaysChanged() { root.syncDays() }
+        function onForgotten() { root.everReady = false } // the next library's lists wait to be whole too
     }
     Connections {
         target: root.field
@@ -374,20 +375,22 @@ FocusScope {
     property var daysModel: []
     property var barsModel: []
     property string monthsJson: ""
+    property string barsJson: ""
     property string daysJson: ""
-    // Only another list is a new model: the row would jump back to its start for the same one.
+    // Only another list is a new model: the row would jump back to its start for the same one, and a drag along it end.
     function syncMonths() {
         if (!suggestions)
             return
-        const json = JSON.stringify([suggestions.months, suggestions.bars])
-        if (json === monthsJson)
+        const months = JSON.stringify(suggestions.months), bars = JSON.stringify(suggestions.bars)
+        if (bars !== barsJson) {
+            barsJson = bars
+            barsModel = suggestions.bars
+        }
+        if (months === monthsJson)
             return
-        monthsJson = json
+        monthsJson = months
         const first = monthsModel.length === 0
-        keepPlace("months", () => {
-            root.monthsModel = root.suggestions.months
-            root.barsModel = root.suggestions.bars
-        })
+        keepPlace("months", () => { root.monthsModel = root.suggestions.months })
         if (first && mode === "months") // opened before the months were counted
             Qt.callLater(() => root.scrollTo(root.chosenFirst > 0 ? root.chosenFirst : root.newest))
     }
@@ -417,7 +420,11 @@ FocusScope {
 
     readonly property var pictureModel: mode === "days" ? daysModel : monthsModel
     // Shift and the arrows begin again in another row, or one opened again.
-    onPictureModelChanged: pictureKeys.anchorIndex = -1
+    onPictureModelChanged: {
+        pictureKeys.anchorIndex = -1
+        picturesMouse.cancel() // a sync brought other pictures: those a drag went over aren't where they were
+    }
+    onBarsModelChanged: timelineMouse.cancel()
     onModeChanged: pictureKeys.anchorIndex = -1
     // The days shown, of the months from one to another.
     property int daysFirst: 0
@@ -540,14 +547,21 @@ FocusScope {
         pictures.contentX = Math.max(pictures.originX, Math.min(max, pictures.contentX + by))
     }
 
-    // Where in the timeline the row is: the bars of the first and last pictures in sight.
+    // Where in the timeline the row is: the bars of the first and last pictures in sight. A bar is a month, or more
+    // (suggestions.bars).
     function barOf(day) {
         const bars = barsModel
         if (bars.length === 0 || day <= 0)
             return -1
-        const first = bars[0]
-        const index = (Math.floor(day / 10000) - first.year) * 12 + Math.floor(day / 100) % 100 - first.month
-        return Math.max(0, Math.min(bars.length - 1, index))
+        let low = 0, high = bars.length - 1
+        while (low < high) {
+            const middle = (low + high) >> 1
+            if (bars[middle].lastDay < day)
+                low = middle + 1
+            else
+                high = middle
+        }
+        return low
     }
 
     // The tiles.
@@ -1095,7 +1109,10 @@ FocusScope {
                 } else
                     root.pickStretch(a.firstDay, b.lastDay)
             }
-            onCanceled: {
+            onCanceled: cancel()
+            function cancel() {
+                if (from < 0)
+                    return
                 from = to = -1
                 root.pendingFirst = root.pendingLast = 0
             }
@@ -1158,6 +1175,29 @@ FocusScope {
             // A year label every so many years, so that they don't run into each other.
             readonly property int labelRoom: 30
             readonly property int yearsApart: Math.max(1, Math.ceil(labelRoom / Math.max(1, step * 12)))
+            // Where each year begins: [{"bar", "year", "label"}], "label" if its number is drawn. A bar of years without
+            // photos (suggestions.bars) has none, the year after it has, with room since the last.
+            readonly property var ticks: {
+                const gap = bar => bar.photos === 0 && Math.floor(bar.lastDay / 100) !== Math.floor(bar.firstDay / 100)
+                const out = []
+                for (let i = 0; i < bars.length; ++i) {
+                    const year = Math.floor(bars[i].firstDay / 10000)
+                    if (i > 0 && Math.floor(bars[i - 1].firstDay / 10000) === year)
+                        continue
+                    const after = i > 0 && gap(bars[i - 1])
+                    out.push({ bar: i, year: year, label: !gap(bars[i]) && (after || year % yearsApart === 0 || yearsApart === 1) })
+                }
+                // The first year, when it began late in the year, has no room before the next one's.
+                if (out.length > 1 && (out[1].bar - out[0].bar) * step < labelRoom)
+                    out[0].label = false
+                let last = -Infinity // the bar of the last label
+                for (const tick of out) {
+                    tick.label = tick.label && (tick.bar - last) * step >= labelRoom
+                    if (tick.label)
+                        last = tick.bar
+                }
+                return out
+            }
 
             Rectangle {
                 objectName: "searchDatesInSight"
@@ -1195,13 +1235,12 @@ FocusScope {
             }
             // Years: a tick where each begins, and its number now and then.
             Repeater {
-                model: timeline.bars.length > 0 ? timeline.bars[timeline.bars.length - 1].year - timeline.bars[0].year + 1 : 0
+                model: timeline.ticks
                 delegate: Item {
                     id: yearMark
-                    required property int index
-                    readonly property int year: timeline.bars[0].year + index
-                    readonly property int bar: Math.max(0, index * 12 - timeline.bars[0].month + 1)
-                    x: root.mirrored ? timeline.xOf(bar) + timeline.step : timeline.xOf(bar)
+                    required property var modelData
+                    readonly property int year: modelData.year
+                    x: root.mirrored ? timeline.xOf(modelData.bar) + timeline.step : timeline.xOf(modelData.bar)
                     y: timeline.barHeight + 2
                     Rectangle {
                         width: 1
@@ -1209,10 +1248,7 @@ FocusScope {
                         color: root.muted
                     }
                     Text {
-                        // The first year, when it began late in the year, has no room before the next one's.
-                        visible: (yearMark.year % timeline.yearsApart === 0 || timeline.yearsApart === 1)
-                                 && (yearMark.index > 0 || timeline.bars.length <= 12
-                                     || (13 - timeline.bars[0].month) * timeline.step >= Math.max(timeline.labelRoom, implicitWidth + 4))
+                        visible: yearMark.modelData.label
                         x: root.mirrored ? -implicitWidth - 2 : 2
                         y: 1
                         text: {
@@ -1265,12 +1301,15 @@ FocusScope {
                         const first = root.barOf(chip.firstDay), last = root.barOf(chip.lastDay)
                         const startX = root.mirrored ? timeline.xOf(first) + timeline.step : timeline.xOf(first)
                         const endX = root.mirrored ? timeline.xOf(last) : timeline.xOf(last) + timeline.step
-                        const edge = Math.abs(mouse.x - startX) <= 6 ? -1 : Math.abs(mouse.x - endX) <= 6 ? 1 : 0
+                        // The nearer, where months are so narrow that both are in reach.
+                        const toStart = Math.abs(mouse.x - startX), toEnd = Math.abs(mouse.x - endX)
+                        const edge = Math.min(toStart, toEnd) > 6 ? 0 : toStart < toEnd ? -1 : 1
                         if (edge !== 0) {
                             anchorBar = edge < 0 ? last : first
                             keptDay = edge < 0 ? chip.lastDay : chip.firstDay
                             edgeBar = edge < 0 ? first : last
                             edgeDay = edge < 0 ? chip.firstDay : chip.lastDay
+                            endBar = edgeBar // nothing moves before the pointer does
                         }
                     }
                     pend()
@@ -1291,7 +1330,10 @@ FocusScope {
                     root.pickStretch(first, last)
                     root.showStretch(first, last)
                 }
-                onCanceled: {
+                onCanceled: cancel()
+                function cancel() {
+                    if (anchorBar < 0)
+                        return
                     anchorBar = endBar = edgeBar = -1
                     keptDay = 0
                     root.pendingFirst = root.pendingLast = 0

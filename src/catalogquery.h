@@ -64,6 +64,7 @@ struct Filters {
 struct Names {
     struct Place {
         int region = -1;
+        QString key;       // Regions::key(), which a later build of the regions file keeps
         QString label;     // with its country where another place here has that name
         QStringList names;
     };

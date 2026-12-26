@@ -192,9 +192,9 @@ FocusScope {
         typed()
     }
 
-    // Nothing left to search for but `going` chips: back to the photos.
+    // Nothing left to search for but `going` chips: back to the photos. A pick not in the field yet counts.
     function ended(going) {
-        if (input.text.trim() !== "" || chipList.count > going)
+        if (input.text.trim() !== "" || search.pickedChips() > going)
             return false
         clear()
         answered()

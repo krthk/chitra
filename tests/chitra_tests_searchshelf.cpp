@@ -94,7 +94,7 @@ std::shared_ptr<const chitra::SearchNames> placeNames(const chitra::Backend::Opt
         found = catalog.names(&error);
     auto names = std::make_shared<chitra::SearchNames>();
     for (const chitra::query::Names::Place &place : found.places)
-        names->add(place.names, {chitra::SearchChip::Place, place.label, {}, {}, 0, 0, place.region});
+        names->add(place.names, {chitra::SearchChip::Place, place.label, {}, {place.key}, 0, 0, place.region});
     return names;
 }
 
@@ -223,6 +223,9 @@ private slots:
         row("year on the first end", QStringLiteral("sep 2025 \u2013 nov"), "date(20250901-20251130)");
         row("year before the month", "2025 sep to nov", "date(20250901-20251130)");
         row("russian year", QStringLiteral("2 \u044f\u043d\u0432. 2025 \u0433."), "date(20250102-20250102)", "ru_RU");
+        // A leap day takes the year beside the one carried over, as any other day would (#710).
+        row("leap day, the year before", QStringLiteral("feb 29 \u2013 jan 2025"), "date(20240229-20250131)");
+        row("leap day, the year after", QStringLiteral("dec 2023 \u2013 feb 29"), "date(20231201-20240229)");
         row("german months", QStringLiteral("September \u2013 November 2025"), "date(20250901-20251130)", "de_DE");
         row("english word in german", QStringLiteral("M\u00e4rz to Mai 2020"), "date(20200301-20200531)", "de_DE");
     }
@@ -794,6 +797,9 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(library.shown(backend), QString("1"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(shelf->recents().size(), 1, kWorkerMs);
         QCOMPARE(shelf->recents().value(0).toMap().value("chips").toInt(), 2);
+        // Its picture once the shelf has checked it: the catalog changed since the shelf last counted.
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
         QCOMPARE(shelf->recents().value(0).toMap().value("cover").toString(), thumb(library.rows[1].id));
     }
 
@@ -1084,6 +1090,28 @@ private slots:
         QCOMPARE(ShelfLibrary::listed(search->chips(), {"label"}), QString("Anna, Cy, Japan"));
     }
 
+    // Enter with words right after a pick, while the names are read again, waits for them with the pick: the chips it
+    // waits with are its own, not those of the pick it stops (#710; a use after free under ASan).
+    void enterWhileNamesAreReadKeepsThePick() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::SearchSuggestions *shelf = search->suggestions();
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady(), kWorkerMs);
+        library.worker->holdIndex(true); // Anna's photos wait for the index
+        QVERIFY(search->pickPerson("Anna"));
+        // Searched for: the pick is the only one to hold its chips now.
+        QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(search->chips(), {"label"}), QString("Anna"), kWorkerMs);
+        search->catalogChanged(); // the names are read again, for the open shelf; they come with the next events
+        search->run("\"sunset\"");
+        library.worker->holdIndex(false);
+        QVERIFY(searchEnds(search));
+        QCOMPARE(ShelfLibrary::listed(search->chips(), {"kind", "label"}), QString("person Anna, words sunset"));
+    }
+
     // A count that failed is tried again when the shelf opens again, rather than its empty lists kept (#710).
     void aFailedCountIsTriedAgain() {
         ShelfLibrary library;
@@ -1157,6 +1185,144 @@ private slots:
         QCOMPARE(shelf->recents().size(), 2); // the searches stay
         QTRY_VERIFY_WITH_TIMEOUT(!QSettings(QDir(library.opts.dataDir).filePath("settings.ini"), QSettings::IniFormat)
                                       .value("search/recents").toString().contains(library.rows[1].id), kWorkerMs);
+    }
+
+    // Once the catalog changes, no list shows a cover until a count since has checked it: a photo hidden meanwhile is
+    // never offered, while the shelf is open or when it opens again; the tiles keep their places (#710).
+    void coversWaitForACountAfterAChange() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        const QString dbPath = QDir(library.opts.dataDir).filePath("catalog.db");
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::SearchSuggestions *shelf = search->suggestions();
+        QSignalSpy loaded(shelf, &chitra::SearchSuggestions::recentsChanged);
+        QVERIFY(loaded.wait(kWorkerMs));
+        using Chip = chitra::SearchChip;
+        shelf->remember({{Chip{Chip::Person, "Anna", "anna", {"Anna"}}, Chip{Chip::Person, "Ben", "ben", {"Ben"}}}, {}}, "icloud|" + library.rows[0].id);
+        shelf->endSearch();
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting() && !shelf->places().isEmpty(), kWorkerMs);
+        shelf->loadDays(20251201, 20260131);
+        const auto covers = [&] {
+            QStringList out;
+            for (const QVariantList &list : {shelf->recents(), shelf->places(), shelf->years(), shelf->months(), shelf->days()}) {
+                for (const QVariant &entry : list)
+                    out << entry.toMap().value("cover").toString();
+            }
+            return out;
+        };
+        const auto places = [&] { return ShelfLibrary::listed(shelf->places(), {"label"}); };
+        // The newest photo is the cover of the recent search, Japan, 2026, January and its 3rd.
+        QCOMPARE(covers().count(thumb(library.rows[0].id)), 5);
+        const QString placesBefore = places();
+        QStringList seen; // every cover the lists had
+        QObject context;
+        for (const auto signal : {&chitra::SearchSuggestions::changed, &chitra::SearchSuggestions::recentsChanged, &chitra::SearchSuggestions::daysChanged})
+            connect(shelf, signal, &context, [&] { seen << covers(); });
+
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + library.rows[0].id.toUtf8() + "';"));
+        search->catalogChanged();
+        QCOMPARE(covers().join("").size(), 0); // none until they are checked
+        QCOMPARE(places(), placesBefore);
+        QCOMPARE(shelf->recents().size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
+        QCOMPARE(covers().count(thumb(library.rows[1].id)), 4); // the next newest, but for the recent search: none
+        QVERIFY(!seen.contains(thumb(library.rows[0].id)));
+
+        // Closed while another is hidden: none when it opens again, until they are checked.
+        shelf->setActive(false);
+        seen.clear();
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + library.rows[1].id.toUtf8() + "';"));
+        search->catalogChanged();
+        QCOMPARE(covers().join("").size(), 0);
+        shelf->setActive(true);
+        QCOMPARE(covers().join("").size(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
+        QCOMPARE(covers().count(thumb(library.rows[2].id)), 4);
+        QVERIFY(!seen.contains(thumb(library.rows[1].id)));
+    }
+
+    // A recent search keeps its place by name, not by its position in the regions file, which another build of it may
+    // change: it searches that place again, and one whose place is no longer known, or kept without its name, goes (#710).
+    void recentPlacesKeepTheirPlace() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        const auto place = [](const QString &label, const QStringList &key, int id) {
+            return QJsonObject{{"kind", int(chitra::SearchChip::Place)}, {"label", label}, {"typed", label}, {"names", QJsonArray::fromStringList(key)},
+                               {"firstDay", 0}, {"lastDay", 0}, {"id", id}};
+        };
+        const QJsonObject anna{{"kind", int(chitra::SearchChip::Person)}, {"label", "Anna"}, {"typed", "anna"}, {"names", QJsonArray{"Anna"}},
+                               {"firstDay", 0}, {"lastDay", 0}, {"id", 0}};
+        QJsonArray recents;
+        for (const QJsonObject &where : {place("Japan", {"Japan"}, 99999), place("Atlantis", {"Atlantis"}, 5), place("Peru", {}, 7),
+                                         place("Ontario", {"Ontario\nCanada"}, 99998)})
+            recents << QJsonObject{{"chips", QJsonArray{anna, where}}, {"text", ""}, {"cover", ""}};
+        {
+            QSettings settings(QDir(library.opts.dataDir).filePath("settings.ini"), QSettings::IniFormat);
+            settings.setValue("search/recents", QString::fromUtf8(QJsonDocument(recents).toJson(QJsonDocument::Compact)));
+        }
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::SearchSuggestions *shelf = search->suggestions();
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->places().isEmpty(), kWorkerMs);
+        QCOMPARE(ShelfLibrary::listed(shelf->recents(), {"label"}), QString("Anna and Japan, Anna and Ontario"));
+        QVERIFY(search->pickRecent(0));
+        QVERIFY(searchEnds(search));
+        QCOMPARE(library.shown(backend), QString("0 1 2"));
+        QVERIFY(!search->pickPlace(placeId(shelf, "Japan"))); // the same chip as the shelf's
+        backend.leaveSearch();
+        QVERIFY(search->pickRecent(1));
+        QVERIFY(searchEnds(search));
+        QCOMPARE(library.shown(backend), QString("5 6"));
+    }
+
+    // A photo dated 1970 and one dated 9999 (a camera's clock) make a few bars of the timeline, not one for each of the
+    // months between; and however many months have photos, the bars are no more than the timeline can show (#710).
+    void farApartDatesMakeFewBars() {
+        const auto shelfOf = [](const QVector<SyncRow> &rows, const std::function<void(chitra::SearchSuggestions &)> &check) {
+            QTemporaryDir dir;
+            chitra::Backend::Options opts = backendOptions(dir);
+            QVERIFY(QDir().mkpath(opts.dataDir) && seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+            chitra::SearchSuggestions shelf({opts.dataDir, opts.cacheDir, false});
+            shelf.setNames(std::make_shared<const chitra::SearchNames>());
+            shelf.setActive(true);
+            QTRY_VERIFY_WITH_TIMEOUT(shelf.isReady() && !shelf.isCounting(), kWorkerMs);
+            check(shelf);
+        };
+        const auto row = [](const QString &id, const QDate &day) {
+            return SyncRow{id, dayNumber(day), QDateTime(day, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch()};
+        };
+        shelfOf({row("a", QDate(9999, 12, 31)), row("b", QDate(2026, 2, 3)), row("c", QDate(2026, 1, 3)), row("d", QDate(1970, 1, 1))},
+                [](chitra::SearchSuggestions &shelf) {
+            QCOMPARE(ShelfLibrary::listed(shelf.bars(), {"firstDay", "lastDay", "photos"}),
+                     QString("19700101 19700131 1, 19700201 20251231 0, 20260101 20260131 1, 20260201 20260228 1, "
+                             "20260301 99991130 0, 99991201 99991231 1"));
+            // The pictures are the months with photos, the newest last.
+            QCOMPARE(ShelfLibrary::listed(shelf.months(), {"firstDay"}), QString("19700101, 20260101, 20260201, 99991201"));
+        });
+        // A photo every other month for a hundred years: 1,200 months.
+        QVector<SyncRow> rows;
+        for (int i = 0; i < 600; ++i)
+            rows << row(QString::number(i), QDate(1926, 1, 15).addMonths(2 * i));
+        shelfOf(rows, [](chitra::SearchSuggestions &shelf) {
+            const QVariantList bars = shelf.bars();
+            QVERIFY2(bars.size() <= chitra::SearchSuggestions::kMaxBars && bars.size() > chitra::SearchSuggestions::kMaxBars / 2,
+                     qPrintable(QString::number(bars.size())));
+            QCOMPARE(bars.first().toMap().value("firstDay").toInt(), 19260101);
+            QCOMPARE(bars.last().toMap().value("lastDay").toInt(), 20251130);
+            qint64 photos = 0;
+            for (int i = 0; i < bars.size(); ++i) {
+                photos += bars[i].toMap().value("photos").toLongLong();
+                if (i > 0) // one after the other, nothing left out
+                    QCOMPARE(QDate::fromString(QString::number(bars[i].toMap().value("firstDay").toInt()), "yyyyMMdd"),
+                             QDate::fromString(QString::number(bars[i - 1].toMap().value("lastDay").toInt()), "yyyyMMdd").addDays(1));
+            }
+            QCOMPARE(photos, 600);
+        });
     }
 
     // Every place with photos is offered, however many there are: one with few photos can be typed and found (#710).

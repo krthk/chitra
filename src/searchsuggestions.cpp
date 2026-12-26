@@ -15,6 +15,7 @@
 
 #include "indexreader.h"
 #include "peoplecontroller.h"
+#include "regions.h"
 #include "searchcontroller.h"
 #include "translator.h"
 
@@ -148,10 +149,21 @@ void SearchSuggestions::setNames(std::shared_ptr<const SearchNames> names) {
 
 void SearchSuggestions::indexChanged() {
     ++m_indexEpoch;
-    catalogChanged();
+    countAgain();
 }
 
 void SearchSuggestions::catalogChanged() {
+    ++m_catalogEpoch;
+    // A photo may have been hidden or deleted: no cover shows until a count has checked them, the lists in their places.
+    if (!std::exchange(m_coversHeld, true)) {
+        rebuild();
+        if (std::any_of(m_recents.cbegin(), m_recents.cend(), [](const Recent &recent) { return !recent.cover.isEmpty(); }))
+            emit recentsChanged();
+    }
+    countAgain();
+}
+
+void SearchSuggestions::countAgain() {
     m_unchosen.reset();
     m_outdated = true;
     if (m_counting) { // it finishes, for an answer at last during a sync that brings batch after batch
@@ -178,6 +190,48 @@ void SearchSuggestions::stopCount() {
     ++m_generation; // what still comes of it is for nothing, and what reads stops
     m_counting = false;
     m_again = false;
+}
+
+// The timeline's bars for these days: months, but a run of more than a year without photos in one bar, and no more
+// than kMaxBars of them, however far apart the first and last photo are (a camera's clock in 1970, or 9999).
+QVector<SearchSuggestions::Bar> SearchSuggestions::barsOf(const std::map<int, query::Shelf::Group> &days) {
+    constexpr int kLongestGap = 12; // months without photos, each a bar of its own
+    std::map<int, qint64> months; // by yyyymm
+    for (const auto &[day, group] : days) {
+        if (day != 0)
+            months[day / 100] += group.photos;
+    }
+    const auto monthBar = [](const QDate &first, qint64 photos) {
+        return Bar{localDay(first), localDay(first.addDays(first.daysInMonth() - 1)), photos};
+    };
+    QVector<Bar> bars;
+    for (const auto &[yyyymm, photos] : months) {
+        const QDate month = dateOf(yyyymm * 100 + 1);
+        if (!bars.isEmpty()) {
+            QDate next = dateOf(bars.last().lastDay).addDays(1);
+            const int empty = (month.year() - next.year()) * 12 + month.month() - next.month();
+            if (empty > kLongestGap)
+                bars << Bar{localDay(next), localDay(month.addDays(-1)), 0};
+            else
+                for (; next < month; next = next.addMonths(1))
+                    bars << monthBar(next, 0);
+        }
+        bars << monthBar(month, photos);
+    }
+    if (bars.size() <= kMaxBars)
+        return bars;
+    // Too many to tell apart: so many neighbours in each.
+    const qsizetype each = (bars.size() + kMaxBars - 1) / kMaxBars;
+    QVector<Bar> joined;
+    for (qsizetype i = 0; i < bars.size(); i += each) {
+        Bar bar{bars[i].firstDay, 0, 0};
+        for (qsizetype j = i; j < std::min(bars.size(), i + each); ++j) {
+            bar.lastDay = bars[j].lastDay;
+            bar.photos += bars[j].photos;
+        }
+        joined << bar;
+    }
+    return joined;
 }
 
 std::shared_ptr<SearchSuggestions::Answer> SearchSuggestions::count(const QVector<SearchChip> &chips, Library library,
@@ -227,6 +281,7 @@ std::shared_ptr<SearchSuggestions::Answer> SearchSuggestions::count(const QVecto
         if (error->isEmpty())
             *error = index.failure().message;
     }
+    answer->bars = barsOf(answer->undated.days);
     return answer;
 }
 
@@ -248,7 +303,7 @@ void SearchSuggestions::startCount() {
             covers << recent.cover;
     }
     m_pool.start([this, generation = m_generation.load(), chips = m_chips, library = m_library, paths = m_paths, ordered,
-                  epoch = m_indexEpoch, covers] {
+                  epoch = m_indexEpoch, catalogEpoch = m_catalogEpoch, covers] {
         const auto stop = [this, generation] { return generation != m_generation; };
         if (stop())
             return;
@@ -271,7 +326,7 @@ void SearchSuggestions::startCount() {
         }
         if (stop())
             return;
-        QMetaObject::invokeMethod(this, [this, generation, answer, unchosen, error, epoch] {
+        QMetaObject::invokeMethod(this, [this, generation, answer, unchosen, error, epoch, catalogEpoch] {
             if (generation != m_generation)
                 return;
             m_counting = false;
@@ -283,7 +338,7 @@ void SearchSuggestions::startCount() {
                 if (!m_again) // else of an older catalog
                     m_unchosen = unchosen;
             }
-            take(answer);
+            take(answer, catalogEpoch == m_catalogEpoch && error.isEmpty());
             if (!error.isEmpty())
                 m_outdated = true; // counted again when it opens again
             if (std::exchange(m_again, false)) {
@@ -295,7 +350,7 @@ void SearchSuggestions::startCount() {
     });
 }
 
-void SearchSuggestions::take(std::shared_ptr<const Answer> answer) {
+void SearchSuggestions::take(std::shared_ptr<const Answer> answer, bool current) {
     m_answer = std::move(answer);
     m_outdated = false;
     // A recent search's picture that is hidden or deleted now goes; what was remembered since wasn't checked.
@@ -306,10 +361,12 @@ void SearchSuggestions::take(std::shared_ptr<const Answer> answer) {
             covered = true;
         }
     }
-    if (covered) {
+    if (covered)
         saveRecents();
+    // Checked since the catalog changed: the covers show again.
+    const bool released = current && std::exchange(m_coversHeld, false);
+    if (covered || released)
         emit recentsChanged();
-    }
     rebuild();
     setReady(m_names != nullptr); // the places are named, or not at all: not one after the other under the pointer
 }
@@ -391,7 +448,7 @@ void SearchSuggestions::rebuild() {
     for (const Place &place : std::as_const(places)) {
         placeList << QVariantMap{{QStringLiteral("id"), place.id}, {QStringLiteral("label"), place.label},
                                  {QStringLiteral("photos"), answer.guessed ? -1 : place.group->photos},
-                                 {QStringLiteral("cover"), thumbUrl(place.group->cover)}};
+                                 {QStringLiteral("cover"), cover(place.group->cover)}};
     }
 
     // Years, newest first. The newest day of a year or month has its newest photo.
@@ -408,26 +465,22 @@ void SearchSuggestions::rebuild() {
             yearList << QVariantMap{{QStringLiteral("year"), year}, {QStringLiteral("label"), locale.toString(QDate(year, 1, 1), QStringLiteral("yyyy"))},
                                     {QStringLiteral("firstDay"), year * 10000 + 101},
                                     {QStringLiteral("lastDay"), year * 10000 + 1231}, {QStringLiteral("photos"), answer.guessed ? -1 : photos},
-                                    {QStringLiteral("cover"), thumbUrl(cover)}};
+                                    {QStringLiteral("cover"), this->cover(cover)}};
         }
         if (yearList.size() == 1 && answer.all.days.cbegin()->first != 0)
             yearList.clear(); // every photo is in it: it narrows nothing
     }
 
-    // Months, oldest first, and every month of the whole library's span for the timeline, whatever the chips.
+    // Months, oldest first, and the whole library's span for the timeline, whatever the chips.
     QVariantList monthList, barList;
-    const auto byMonth = [](const std::map<int, query::Shelf::Group> &days) {
-        std::map<int, query::Shelf::Group> months; // by yyyymm
-        for (const auto &[day, group] : days) {
-            if (day == 0)
-                continue;
-            query::Shelf::Group &month = months[day / 100];
-            month.photos += group.photos;
-            month.cover = group.cover;
-        }
-        return months;
-    };
-    const std::map<int, query::Shelf::Group> months = byMonth(answer.undated.days);
+    std::map<int, query::Shelf::Group> months; // by yyyymm
+    for (const auto &[day, group] : answer.undated.days) {
+        if (day == 0)
+            continue;
+        query::Shelf::Group &month = months[day / 100];
+        month.photos += group.photos;
+        month.cover = group.cover;
+    }
     int year = 0;
     for (const auto &[month, group] : months) {
         const QDate first = dateOf(month * 100 + 1);
@@ -437,18 +490,11 @@ void SearchSuggestions::rebuild() {
                                  {QStringLiteral("year"), first.year()}, {QStringLiteral("month"), first.month()},
                                  {QStringLiteral("label"), firstOfYear ? Translator::formatYearMonth(locale, first)
                                                                        : locale.standaloneMonthName(first.month(), QLocale::ShortFormat)},
-                                 {QStringLiteral("photos"), answer.guessed ? -1 : group.photos}, {QStringLiteral("cover"), thumbUrl(group.cover)}};
+                                 {QStringLiteral("photos"), answer.guessed ? -1 : group.photos}, {QStringLiteral("cover"), cover(group.cover)}};
     }
-    const std::map<int, query::Shelf::Group> library = &whole == &answer ? months : byMonth(whole.all.days);
-    if (!library.empty()) {
-        for (QDate month = dateOf(library.begin()->first * 100 + 1), last = dateOf(library.rbegin()->first * 100 + 1); month <= last;
-             month = month.addMonths(1)) {
-            const auto found = library.find(month.year() * 100 + month.month());
-            barList << QVariantMap{{QStringLiteral("firstDay"), localDay(month)},
-                                   {QStringLiteral("lastDay"), localDay(month.addDays(month.daysInMonth() - 1))},
-                                   {QStringLiteral("year"), month.year()}, {QStringLiteral("month"), month.month()},
-                                   {QStringLiteral("photos"), found == library.end() ? 0 : found->second.photos}};
-        }
+    for (const Bar &bar : whole.bars) {
+        barList << QVariantMap{{QStringLiteral("firstDay"), bar.firstDay}, {QStringLiteral("lastDay"), bar.lastDay},
+                               {QStringLiteral("photos"), bar.photos}};
     }
 
     const bool changes = peopleList != m_people || placeList != m_places || yearList != m_years || monthList != m_months
@@ -458,9 +504,9 @@ void SearchSuggestions::rebuild() {
     m_years = std::move(yearList);
     m_months = std::move(monthList);
     m_bars = std::move(barList);
+    rebuildDays(); // first: whoever hears of the lists finds them all of a piece
     if (changes)
         emit changed();
-    rebuildDays();
 }
 
 void SearchSuggestions::loadDays(int firstDay, int lastDay) {
@@ -482,7 +528,7 @@ void SearchSuggestions::rebuildDays() {
                                 {QStringLiteral("label"), locale.toString(it->first % 100)},
                                 {QStringLiteral("name"), Translator::formatShortDay(locale, day, firstOfYear)},
                                 {QStringLiteral("photos"), m_answer->guessed ? -1 : it->second.photos},
-                                {QStringLiteral("cover"), thumbUrl(it->second.cover)}};
+                                {QStringLiteral("cover"), cover(it->second.cover)}};
         }
     }
     if (list == m_days)
@@ -520,9 +566,13 @@ QVariantList SearchSuggestions::recents() const {
         if (!recent.query.text.isEmpty())
             parts << recent.query.text;
         list << QVariantMap{{QStringLiteral("label"), locale.createSeparatedList(parts)},
-                            {QStringLiteral("cover"), thumbUrl(recent.cover)}, {QStringLiteral("chips"), recent.query.chips.size()}};
+                            {QStringLiteral("cover"), cover(recent.cover)}, {QStringLiteral("chips"), recent.query.chips.size()}};
     }
     return list;
+}
+
+QString SearchSuggestions::cover(const QString &key) const {
+    return m_coversHeld ? QString() : thumbUrl(key);
 }
 
 const SearchSuggestions::Recent *SearchSuggestions::recent(int index) const {
@@ -602,11 +652,23 @@ void SearchSuggestions::loadRecents() {
     settingsPool().start([this, epoch = m_recentsEpoch, path = QDir(m_paths.dataDir).filePath(QStringLiteral("settings.ini"))] {
         const QSettings settings(path, QSettings::IniFormat);
         QVector<Recent> recents;
+        std::optional<Regions> regions; // read for the first place
         for (const QJsonValue &value : QJsonDocument::fromJson(settings.value(kRecentsKey).toString().toUtf8()).array()) {
             Recent recent{{{}, value[QLatin1String("text")].toString()}, value[QLatin1String("cover")].toString()};
-            for (const QJsonValue &chip : value[QLatin1String("chips")].toArray())
-                recent.query.chips << chipOf(chip.toObject());
-            if (recent.query.chips.size() >= 2)
+            bool known = true;
+            for (const QJsonValue &json : value[QLatin1String("chips")].toArray()) {
+                SearchChip chip = chipOf(json.toObject());
+                if (chip.kind == SearchChip::Place) {
+                    // Its id now, by its name: another build of the regions file may have others. One that is gone takes
+                    // its search with it.
+                    if (!regions)
+                        regions.emplace();
+                    chip.id = regions->byKey(chip.names.value(0));
+                    known = known && chip.id >= 0;
+                }
+                recent.query.chips << chip;
+            }
+            if (known && recent.query.chips.size() >= 2)
                 recents << recent;
         }
         QMetaObject::invokeMethod(this, [this, recents, epoch] {

@@ -95,7 +95,7 @@ SearchNames searchNames(const query::Names &found) {
     for (const QString &person : found.people)
         names.addPerson(person);
     for (const query::Names::Place &place : found.places)
-        names.add(place.names, {SearchChip::Place, place.label, {}, {}, 0, 0, place.region});
+        names.add(place.names, {SearchChip::Place, place.label, {}, {place.key}, 0, 0, place.region});
     for (const query::Names::Album &album : found.albums)
         names.add({album.title}, {SearchChip::Album, album.title.simplified(), {}, {album.id}});
     addKinds(&names);
@@ -460,7 +460,8 @@ void SearchController::stop() {
     setRunning(false);
 }
 
-void SearchController::start(const QString &text, const QVector<SearchChip> &chips) {
+// Both take their own copies: what they are given may be the pick, which stop() forgets.
+void SearchController::start(const QString &text, QVector<SearchChip> chips) {
     const QString words = text.simplified();
     m_turns.removeIf([&](const SearchTurn &turn) { return !words.contains(turn.words); });
     prepare();
@@ -475,15 +476,15 @@ void SearchController::start(const QString &text, const QVector<SearchChip> &chi
     stop();
     emit superseded();
     setRunning(true);
-    m_waiting = Waiting{text, chips};
+    m_waiting = Waiting{text, std::move(chips)};
 }
 
-void SearchController::start(const SearchQuery &query) {
+void SearchController::start(SearchQuery query) {
     stop();
     emit superseded();
     const int generation = m_generation;
     setRunning(true);
-    m_pool.start([this, generation, query, paths = m_paths] {
+    m_pool.start([this, generation, query = std::move(query), paths = m_paths] {
         QString error;
         // Only a description needs the worker, for its vector.
         const bool asks = !query.text.isEmpty(), byWords = has(query, SearchChip::Words);

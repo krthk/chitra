@@ -94,6 +94,8 @@ public:
     // Backspace before the text: the last chip as the words it came from. They stay words, not
     // a chip again, for as long as they stand in the text.
     Q_INVOKABLE QString takeLastChipAsText();
+    // How many chips those three start from: the field's, or a pick's that is not in the field yet.
+    Q_INVOKABLE int pickedChips() const { return int(picked().chips.size()); }
 
     // From the shelf: the chips there are, and the description searched for, with one more, searched for at once
     // as Enter would. `typed`, when the field was typed in since its search: what it has, without the words the pick
@@ -151,8 +153,8 @@ signals:
     void logged(const QString &line);
 
 private:
-    void start(const QString &text, const QVector<SearchChip> &chips);
-    void start(const SearchQuery &query);
+    void start(const QString &text, QVector<SearchChip> chips);
+    void start(SearchQuery query);
     void loadNames();
     bool wantsNames() const; // something is typed, or the shelf is open
     void namesLoaded(std::shared_ptr<const SearchNames> names, const QString &error);

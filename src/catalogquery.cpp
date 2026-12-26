@@ -735,7 +735,7 @@ Names Catalog::names(QString *error) {
             continue;
         const bool alone = region.isCountry() || sharing[region.name] == 1;
         const QString label = alone ? region.name : region.name + QStringLiteral(", ") + m_regions->region(region.country).name;
-        out.places.append({id, label, QStringList{region.name, label} + region.searchNames});
+        out.places.append({id, m_regions->key(id), label, QStringList{region.name, label} + region.searchNames});
     }
     return out;
 }

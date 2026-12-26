@@ -61,8 +61,9 @@ class SearchSuggestions : public QObject {
     // [{"firstDay", "lastDay", "year", "month" (1-12), "label", "photos", "cover"}], each month with photos,
     // oldest first. The label is the month's name, with its year on the first month of each year in the list.
     Q_PROPERTY(QVariantList months READ months NOTIFY changed)
-    // [{"firstDay", "lastDay", "year", "month", "photos"}]: every month of the whole library, whatever the chips, from
-    // its first month with photos to its last, also those without (0), for the timeline under the picker. Of the last
+    // [{"firstDay", "lastDay", "photos"}]: the whole library's time, whatever the chips, from its first month with
+    // photos to its last, oldest first, for the timeline under the picker: each month, also those without photos (0);
+    // but more than a year without any is one bar, and of more than kMaxBars bars, neighbours are one. Of the last
     // count without chips, which may be of the catalog before a sync.
     Q_PROPERTY(QVariantList bars READ bars NOTIFY changed)
     // [{"firstDay", "lastDay", "label", "name", "photos", "cover"}]: each day with photos in what loadDays() asked
@@ -72,10 +73,13 @@ class SearchSuggestions : public QObject {
     // [{"label", "cover", "chips"}]: searches of two chips or more, newest first, at most 8, kept between runs.
     // "label" lists their chips (and the description, if there was one); "chips" is how many there were. Each count
     // checks the pictures: one hidden or deleted since goes ("").
+    // Once the catalog changes, every "cover" of these lists is "" until a count since has checked them: a photo hidden
+    // or deleted in the meantime is never shown, while the lists keep their places.
     Q_PROPERTY(QVariantList recents READ recents NOTIFY recentsChanged)
 
 public:
     static constexpr int kMaxRecents = 8;
+    static constexpr int kMaxBars = 480; // forty years of months: the timeline is a few hundred pixels wide
 
     SearchSuggestions(const IndexQuestion::Paths &paths, QObject *parent = nullptr);
     ~SearchSuggestions() override;
@@ -138,22 +142,31 @@ signals:
     void logged(const QString &line);
 
 private:
+    // A bar of the timeline.
+    struct Bar {
+        int firstDay = 0, lastDay = 0;
+        qint64 photos = 0;
+    };
     // What a count found, for the chips it was for.
     struct Answer {
         query::Shelf all;     // of every chip
         query::Shelf undated; // of every chip but the date: the same as `all` without one
+        QVector<Bar> bars;    // of `undated`, made with it on the counting thread
         bool counted = false; // the people of `all` were counted
         bool guessed = false; // without the index: of the chips but the people, so their numbers aren't those of the search
         QStringList checkedCovers;   // of the recent searches, as "source|id"
         QSet<QString> visibleCovers; // those of them neither hidden nor deleted
     };
+    static QVector<Bar> barsOf(const std::map<int, query::Shelf::Group> &days); // `bars`
     // On the counting thread: what the chips find, or nothing and *error.
     static std::shared_ptr<Answer> count(const QVector<SearchChip> &chips, Library library, const IndexQuestion::Paths &paths,
                                          const std::function<bool()> &stop, QString *error);
     void refresh(); // the chips or the library changed: what is counted now is for nothing
+    void countAgain(); // the catalog or the index changed: what is counted now finishes first
     void stopCount();
     void startCount();
-    void take(std::shared_ptr<const Answer> answer);
+    // current: counted, and its covers checked, since the catalog last changed.
+    void take(std::shared_ptr<const Answer> answer, bool current = true);
     void rebuild();
     void findChosenFace();
     void rebuildDays();
@@ -161,6 +174,7 @@ private:
     void loadRecents();
     void addRecent(const Recent &recent);
     void saveRecents();
+    QString cover(const QString &key) const; // its URL, or "" while they are held
 
     const IndexQuestion::Paths m_paths;
     Library m_library = Library::Both;
@@ -185,6 +199,8 @@ private:
     QVector<Recent> m_early; // remembered before the others were read
     std::optional<SearchQuery> m_saved; // remembered by the search under way
     int m_recentsEpoch = 0; // a read of settings.ini begun before forgetLibrary() is for nothing
+    int m_catalogEpoch = 0; // one more for each change to the catalog
+    bool m_coversHeld = false; // it changed, and no count since has checked the covers
     std::atomic<int> m_generation = 0; // changed on the main thread only
     int m_countsBegun = 0;
     QThreadPool m_pool; // one thread, for counts; settings.ini has another, never behind a count

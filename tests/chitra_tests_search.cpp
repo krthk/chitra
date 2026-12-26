@@ -310,7 +310,7 @@ private slots:
         // What the line calls a place can be typed.
         chitra::SearchNames names;
         for (const auto &place : found.places)
-            names.add(place.names, {chitra::SearchChip::Place, place.label, {}, {}, 0, 0, place.region});
+            names.add(place.names, {chitra::SearchChip::Place, place.label, {}, {place.key}, 0, 0, place.region});
         const auto reading = chitra::readSearch("Georgia, United States", {}, names, QLocale("en"), 2025, {});
         QCOMPARE(reading.query.chips.size(), 1);
         QCOMPARE(reading.query.chips.first().label, QString("Georgia, United States"));

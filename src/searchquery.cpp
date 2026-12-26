@@ -156,7 +156,7 @@ std::optional<SearchChip> readDates(const QString &text, const QLocale &locale, 
                             locale, thisYear);
         };
         start = inYear(end.year);
-        if (start.isValid() && start.firstLocalDay() > end.lastLocalDay())
+        if (!start.isValid() || start.firstLocalDay() > end.lastLocalDay()) // or a leap day: "feb 29 – jan 2025"
             start = inYear(end.year - 1);
     } else if (start.isValid() && !end.isValid()) {
         // The second has the year of the first, where the year comes first: "2025年9月 – 11月", "2025 sep – nov"; or else
@@ -167,7 +167,7 @@ std::optional<SearchChip> readDates(const QString &text, const QLocale &locale, 
                             locale, thisYear);
         };
         end = inYear(start.year);
-        if (end.isValid() && end.lastLocalDay() < start.firstLocalDay())
+        if (!end.isValid() || end.lastLocalDay() < start.firstLocalDay()) // or a leap day: "dec 2023 – feb 29"
             end = inYear(start.year + 1);
     }
     if (!start.isValid() || !end.isValid())
