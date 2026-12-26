@@ -90,7 +90,7 @@ inline int64_t now() {
 // First thing in main(): the main milestone's time.
 void markMainEntry();
 
-// $CHITRA_RECORD_DIR, else ~/.local/state/chitra/recording.
+// $CHITRA_RECORD_DIR, else $XDG_STATE_HOME/chitra/recording (~/.local/state/chitra/recording).
 QString defaultDirectory();
 
 // Maps <dir>/ring, writes out what an earlier session left in it, and starts the writer.

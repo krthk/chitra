@@ -963,9 +963,10 @@ synthetic photos when possible.
 To help find slow spots and bugs, Chitra can keep a record of how you use it and how fast it responds: what
 you click and type, each wait for a photo, stutters while scrolling, messages it showed and its memory use. Turn on
 **Record how Chitra performs** under **Diagnostics** in Preferences, or set `record = true` under `[diagnostics]`
-in [Configuration](#configuration), and restart Chitra. The record stays in `~/.local/state/chitra/recording`;
+in [Configuration](#configuration), and restart Chitra. The record stays in `~/.local/state/chitra/recording`
+(`$XDG_STATE_HOME/chitra/recording` if you set `XDG_STATE_HOME`, or `$CHITRA_RECORD_DIR` if you set that);
 nothing is sent anywhere. While recording is on, files older than 90 days are deleted each time Chitra starts.
-Turning it off keeps what was recorded until you delete it: `rm -rf ~/.local/state/chitra/recording`.
+Turning it off keeps what was recorded until you delete that folder, for example `rm -rf ~/.local/state/chitra/recording`.
 
 When something feels wrong, press `!`: the moment is marked, so whoever reads the record looks there first.
 `python3 scripts/recording_report.py`, from a copy of Chitra's source, prints a summary of the record.

@@ -695,8 +695,11 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
             QImage pixels = path.isEmpty() ? QImage() : CacheManager::decodeImage(path, state->requestedSize);
             if (decodeStart)
                 state->recDecode = rec::now() - decodeStart;
-            // A preview on disk that doesn't decode is a failure; one not made yet isn't.
+            // A preview on disk that doesn't decode is a failure; one not made yet isn't, and
+            // isn't an image load either: the recording leaves it out.
             const bool broken = !path.isEmpty() && pixels.isNull();
+            if (path.isEmpty())
+                state->recAsked = 0; // read where the response delivers, after this post
             if (pixels.isNull()) {
                 // A stale row must not exclude this photo from later preparation.
                 // Only invalidate metadata here; never remove another worker's file.

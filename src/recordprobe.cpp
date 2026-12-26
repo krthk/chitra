@@ -224,7 +224,8 @@ public:
             recordNotice();
             for (const QString &line : backend->debugLogs())
                 log(line);
-            m_lastPhase = backend->syncPhase();
+            m_lastPhase.clear();
+            recordSync(); // a sync already under way
             recordView();
             recordCatalog();
         }

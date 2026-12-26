@@ -220,7 +220,7 @@ private slots:
             QCOMPARE(images.value("icloud|photo").value("placeholder").toBool(), true);
             QCOMPARE(images.value("icloud|photo").value("ok").toBool(), false);
         }
-        QVERIFY(!images.value("icloud|plain").value("placeholder").toBool());
+        QVERIFY(!images.contains("icloud|plain")); // nothing to show yet is no image load
         QCOMPARE(networkRequests, 0); // the preview layer never downloads
         QVERIFY(!db.hasCacheEntry("thumb-photo", chitra::CacheTier::Preview));
         chitra::PreviewPreparation prep(dbPath, root);
