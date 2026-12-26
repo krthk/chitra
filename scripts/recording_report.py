@@ -574,13 +574,14 @@ def section_qt(sessions: list[Session]) -> str:
 
 
 def sync_times(group: list[Session]) -> dict[str, list[float]]:
-    """How long the sync server's runs and each zone's steps took (ms), by mode and by step and zone."""
+    """How long the sync server's runs and each zone's steps took (ms), by mode and by step and zone.
+    Not a partial run's: recording began while it went on, so it isn't timed whole."""
     d: dict[str, list[float]] = defaultdict(list)
     for s in group:
         for e in s.events:
             if not isinstance(e.get("ms"), (int, float)):
                 continue
-            if e.get("ev") == "run" and e.get("phase") == "end":
+            if e.get("ev") == "run" and e.get("phase") == "end" and not e.get("partial"):
                 d[f"run {e.get('mode', '?')}"].append(float(e["ms"]))
             elif e.get("ev") == "zone":
                 d[f"{e.get('how', '?')} {e.get('zone', '?')}"].append(float(e["ms"]))
@@ -598,6 +599,22 @@ def download_failures(group: list[Session]) -> dict[str, tuple[int, int]]:
     return {k: (v[0], v[1]) for k, v in d.items()}
 
 
+def sync_builds(sessions: list[Session]) -> list[tuple[str, list[Session]]]:
+    """The builds whose sync server recorded, newest (by its latest server session) last. A build a
+    command started has no app session, so builds() can't order these. One whose servers didn't
+    know their commit (grouped by version) never comes after one that did."""
+    groups: dict[str, list[Session]] = defaultdict(list)
+    for s in sessions:
+        groups[s.commit].append(s)
+
+    def newest(group: list[Session]) -> tuple[bool, float]:
+        servers = [s for s in group if s.proc == "sync"]
+        return (any(s.info.get("commit") for s in servers),
+                max((s.wall.timestamp() if s.wall else 0) for s in servers))
+
+    return sorted(((c, g) for c, g in groups.items() if any(s.proc == "sync" for s in g)), key=lambda kv: newest(kv[1]))
+
+
 def section_sync(sessions: list[Session]) -> str:
     """What the sync server did: runs, zones, requests, skipped records, downloads, stalls,
     exceptions, and what went on while no window was open."""
@@ -605,7 +622,7 @@ def section_sync(sessions: list[Session]) -> str:
     servers = [s for s in sessions if s.proc != "app"]
     if not servers:
         return out + "_The sync server recorded nothing._\n"
-    groups = [(commit, group) for commit, group in builds(sessions) if any(s.proc == "sync" for s in group)]
+    groups = sync_builds(sessions)
 
     # Runs and zones, the newest build against the earlier ones.
     newest, new = groups[-1] if groups else ("", [])
@@ -705,7 +722,7 @@ def section_sync(sessions: list[Session]) -> str:
     outcomes: dict[str, int] = defaultdict(int)
     for e in alone_runs:
         outcomes[str(e.get("outcome", "?"))] += 1
-    times = [float(e["ms"]) for e in alone_runs if isinstance(e.get("ms"), (int, float))]
+    times = [float(e["ms"]) for e in alone_runs if isinstance(e.get("ms"), (int, float)) and not e.get("partial")]
     went_on = [e for s in servers for e in s.of("server") if e.get("what") == "alone"]
     exits: dict[str, int] = defaultdict(int)
     for s in servers:

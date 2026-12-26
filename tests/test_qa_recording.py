@@ -408,6 +408,41 @@ class RecordingReportTests(unittest.TestCase):
         self.assertIn("| the server ended | 1 | done 1 |", alone)
         self.assertIn("asked_to_stop 1; p50 10.0 min", alone)
 
+    def sync_server(self, sid, commit, wall, run_ms, partial=None):
+        runs = [{"ev": "run", "s": sid, "t": 1000 * i, "phase": "end", "mode": "incremental", "why": "app",
+                 "window": True, "outcome": "done", "ms": ms} for i, ms in enumerate(run_ms)]
+        if partial is not None:
+            runs.append({"ev": "run", "s": sid, "t": 99000, "phase": "end", "mode": "incremental", "why": "queued",
+                         "window": False, "outcome": "done", "ms": partial, "partial": True})
+        return [dict(session(sid, commit, wall), proc="sync")] + runs + [{"ev": "quit", "s": sid, "t": 99999}]
+
+    def run_row(self, text):
+        runs = self.section(self.section(text, "## Sync"), "### Runs and zones")
+        return [c.strip() for c in next(line for line in runs.splitlines() if "run incremental" in line).split("|")[1:-1]]
+
+    def test_a_partial_run_is_counted_but_not_timed(self):
+        # Recording began during the newest build's last run: its time is only what came after.
+        self.write("2026-12-01", [session("aaaa0030", "1111111", "2026-12-01T10:00:00+05:30")]
+                   + self.sync_server("5aaa0030", "1111111", "2026-12-01T10:00:01+05:30", [100.0] * 6))
+        self.write("2026-12-10", [session("bbbb0030", "2222222", "2026-12-10T10:00:00+05:30")]
+                   + self.sync_server("5bbb0030", "2222222", "2026-12-10T10:00:01+05:30", [100.0] * 6,
+                                      partial=900000.0))
+        text = self.run_report()
+        row = self.run_row(text)
+        self.assertEqual(row[0], "")  # not worse
+        self.assertEqual(row[2], "6/6")
+        self.assertNotIn("900000", text)
+        alone = self.section(self.section(text, "## Sync"), "### While no window was open")
+        self.assertIn("| sync runs with no window open | 1 | done 1;", alone)
+
+    def test_a_newer_build_only_a_command_started_is_the_newest_sync(self):
+        # The older build ran the app and its server; the newer one only a server `chitra sync` started.
+        self.write("2026-12-01", [session("aaaa0031", "1111111", "2026-12-01T10:00:00+05:30")]
+                   + self.sync_server("5aaa0031", "1111111", "2026-12-01T10:00:01+05:30", [100.0] * 6))
+        self.write("2026-12-10", self.sync_server("5bbb0031", "2222222", "2026-12-10T10:00:00+05:30", [400.0] * 6))
+        row = self.run_row(self.run_report())
+        self.assertEqual((row[0], row[3]), ("**worse**", "100 → 400"))
+
     def test_sync_section_without_a_sync_server(self):
         self.seed()
         self.assertIn("_The sync server recorded nothing._", self.section(self.run_report(), "## Sync"))

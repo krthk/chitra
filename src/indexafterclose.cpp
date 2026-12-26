@@ -168,10 +168,11 @@ int run() {
             QCoreApplication::quit();
     });
     QCoreApplication::exec();
-    if (!index->failure().isEmpty()) {
-        say(index->failure());
-        rec::error(index->failure());
+    if (index->state() == QLatin1String("failed")) { // not its text: there is none when uv is missing
         why = "failed";
+        if (!index->failure().isEmpty())
+            say(index->failure());
+        rec::error(index->failure().isEmpty() ? QStringLiteral("no-uv") : index->failure());
     }
     index.reset();
     job.reset(); // stops what still runs

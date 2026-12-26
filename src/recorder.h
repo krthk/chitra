@@ -63,7 +63,7 @@
 //   ended      clean: false; the session's events were recovered after it didn't quit
 //   index      `chitra index-after-close` (its session has proc "index"): state start, then
 //              state end with why (done | nothing_to_do | asked_to_stop | failed) and ms, at
-//              the start's t; a failure is also an error line
+//              the start's t; a failure is also an error line ("no-uv" when uv is missing)
 //
 // The sync server (chitra-sync, sync/src/chitra_sync/recording.py) writes to the same files
 // once a client's hello carries record: true, until it exits. Its session line has proc

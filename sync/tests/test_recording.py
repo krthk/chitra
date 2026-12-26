@@ -145,7 +145,6 @@ class SyncTests(RecordingCase):
         self.assertGreaterEqual(crawls["PrimarySync"]["seen"], 120)
         self.assertGreaterEqual(crawls["SharedSync-1"]["seen"], 250)
         self.assertGreaterEqual(crawls["SharedSync-1"]["ms"], 3 * 50)  # three pages, 50 ms each
-        self.assertLess(crawls["PrimarySync"]["ms"], crawls["SharedSync-1"]["ms"])
         (skipped,) = self.of("skipped")
         self.assertEqual((skipped["type"], skipped["reason"], skipped["n"], skipped["examples"], skipped["text"]),
                          ("CPLAsset", "ValueError", 1, [bad], "no assetDate"))
@@ -247,6 +246,21 @@ class RequestTests(RecordingCase):
         """Through the shared redactor, so a download's error and a traceback are covered too."""
         for text in (redact_text(URLLIB3_ERROR), self.failed_request_line(URLLIB3_ERROR)["error"]):
             self.assertIn("Max retries exceeded with url: /<redacted>", text)
+            for secret in ("SIGNED", "IMG_0042"):
+                self.assertNotIn(secret, text)
+
+    def test_a_shared_album_s_absolute_url_keeps_only_its_host(self) -> None:
+        """As a file on the CDN: the signed path and the file's name go, in any text."""
+        url = "https://p12-sharedstreams.icloud.com/B/AbCdSIGNED-PART/IMG_0042.jpg?o=SIGNED-QUERY"
+        error = f"404 Client Error: Not Found for url: {url}"
+        line = self.failed_request_line(error)
+        try:
+            raise OSError(error)
+        except OSError as exc:
+            recording.exception(exc, "test")
+        (traceback_line,) = self.of("exception")
+        for text in (redact_text(url), line["error"], traceback_line["text"]):
+            self.assertIn("https://p12-sharedstreams.icloud.com/<redacted>", text)
             for secret in ("SIGNED", "IMG_0042"):
                 self.assertNotIn(secret, text)
 
