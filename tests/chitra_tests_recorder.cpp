@@ -145,10 +145,33 @@ private slots:
         QCOMPARE(withEv(lines, "notice").size(), 0); // the probe isn't installed: no window
         QCOMPARE(lines.last().value("ev").toString(), QString("quit"));
 
-        // The environment wins over config.toml.
+        // The environment wins over config.toml. The commands read the same (they have no Backend).
+        QVERIFY(rec::configured(opts.configPath));
         qputenv("CHITRA_RECORD", "0");
         chitra::Backend off(opts);
         QVERIFY(!off.recordSetting());
+        QVERIFY(!rec::configured(opts.configPath));
+    }
+
+    // `chitra index-after-close`: its start, and its end with why and how long, from when it began.
+    void indexRunIsRecorded() {
+        QTemporaryDir dir;
+        const QString recDir = QDir(dir.path()).filePath("rec");
+        QVERIFY(rec::start(recDir, QJsonObject{{"proc", "index"}, {"version", "9.9"}}));
+        const int64_t began = rec::now() - int64_t(90) * 60 * 1000000000; // longer than us() holds
+        rec::indexRun(0, nullptr);
+        rec::indexRun(began, "asked_to_stop");
+        rec::stop();
+        const auto lines = recordedLines(recDir);
+        QCOMPARE(lines.first().value("proc").toString(), QString("index"));
+        const auto runs = withEv(lines, "index");
+        QCOMPARE(runs.size(), 2);
+        QCOMPARE(runs[0].value("state").toString(), QString("start"));
+        QVERIFY(!runs[0].contains("why"));
+        QCOMPARE(runs[1].value("state").toString(), QString("end"));
+        QCOMPARE(runs[1].value("why").toString(), QString("asked_to_stop"));
+        QVERIFY(runs[1].value("ms").toDouble() >= 90 * 60 * 1000);
+        QVERIFY(runs[1].value("t").toDouble() < 0); // when it began: before this session's start
     }
 
     // Each kind of event comes out as its line, with its fields.

@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Hashable, Iterable
 
+from . import recording
 from .db import PARTIAL_PREFIX, SyncDatabase, sharded_rel_path
 from .records import _cache_plan_for_info
 from .redact import redact_text
@@ -138,6 +139,7 @@ class Downloader:
         self._dl_stale = 0
         self._display_wanted: set[str] = set()  # asset ids anyone asked for without make_way, ever
         self.workers: list[threading.Thread] = []
+        self.ended = 0  # downloads that have ended, however: the recording's sign that the queue moves
 
     def start(self) -> None:
         thumb_workers = max(1, min(THUMB_DOWNLOAD_WORKERS, DOWNLOAD_WORKERS))
@@ -246,6 +248,8 @@ class Downloader:
                         self._move_locked(key, st)
             self._compact_heap_locked()
             self._cond.notify_all()
+            depth = len(self._fetch_state)
+        recording.event("download_queue", tier=tier, n=len(ids), depth=depth, priority=priority)
         if tier in ("thumb", "preview_source"):
             self._on_queue_moved()
 
@@ -457,10 +461,15 @@ class Downloader:
         def answer(event: str, clients: tuple[Hashable, ...] | None, **fields: Any) -> None:
             self._emit({"event": event, "source_id": source_id, "asset_id": asset_id, "tier": tier, **fields}, clients)
 
+        began = recording.clock()
+        outcome: dict[str, Any] = {"outcome": "cancelled"}
+
         def failed(reason: str) -> None:
+            outcome.update(outcome="failed", error=reason)
             answer("asset_failed", self._waiting(key, gen, answered=True), reason=reason)
 
         def ready(size: int) -> None:
+            outcome.update(outcome="ok", bytes=size)
             makes_way = self._makes_way(key)
             self._db.record_cache_entry(cache_key, tier, rel_path, size, make_way=makes_way)
             clients = self._waiting(key, gen, answered=True)
@@ -484,6 +493,7 @@ class Downloader:
             abs_path = self._cache_dir / rel_path
             if abs_path.is_file() and abs_path.stat().st_size > 0:
                 ready(abs_path.stat().st_size)
+                outcome["outcome"] = "on_disk"
                 return
 
             written_bytes = self._download(
@@ -506,10 +516,15 @@ class Downloader:
         except Exception as exc:
             self._log(f"Download failed ({tier} {asset_id}): {exc}")
             if self._is_refusal(exc) and not self._report_refused(session, exc) and self.requeue_fetch(key, gen):
+                outcome["outcome"] = "requeued"
                 return  # a replaced session's refusal: download it again under the newer one
             failed(redact_text(self._error_text(exc)))
         finally:
+            if began:
+                attempt = recording.take_download_attempt()
+                recording.timed("download", began, tier=tier, attempt=attempt, refetched=attempt > 1, **outcome)
             with self._cond:
+                self.ended += 1
                 st = self._fetch_state.get(key)
                 if st is not None and st.active and st.gen == gen:
                     if st.wanted and not st.cancelled and st.requeue_prio is None:

@@ -276,6 +276,7 @@ class SyncDatabase:
         self._txn_total_ms = 0.0
         self._txn_max_ms = 0.0
         self._last_hold_sec = 0.0
+        self.last_wait_ms = 0.0  # how long the last write transaction waited to begin
         self._conn = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
@@ -292,10 +293,12 @@ class SyncDatabase:
 
         ``on_rollback`` undoes what the transaction set beside the catalog, still under the lock.
         """
+        asked = time.perf_counter()
         with self._lock:
             cur = self._conn.cursor()
             cur.execute("BEGIN IMMEDIATE;")
             started = time.perf_counter()
+            self.last_wait_ms = round((started - asked) * 1000.0, 3)  # for this process's lock and SQLite's
             try:
                 yield cur
                 self._conn.commit()

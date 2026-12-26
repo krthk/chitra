@@ -417,6 +417,7 @@ void Backend::initialize(bool autoStartICloud) {
                                                     m_icloudWrites);
     m_icloudSource->setSyncPaused(m_syncPaused);
     m_icloudSource->setWorkAfterClose(m_config.value(QStringLiteral("icloud.work_after_close")).toBool());
+    m_icloudSource->setRecord(recordSetting());
     m_uploads = std::make_unique<UploadController>(
         &m_ioPool, QDir(m_opts.dataDir).filePath(QStringLiteral("pasted")),
         UploadController::Hooks{

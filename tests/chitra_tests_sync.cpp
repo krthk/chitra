@@ -459,6 +459,7 @@ private slots:
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
             QCOMPARE(sent.first().value("protocol").toInt(), 26);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
+            QCOMPARE(sent.first().value("record"), QJsonValue(false)); // diagnostics.record is off
 
             backend.signOut();
             QTRY_COMPARE(backend.authState(), QString("needs_login"));
@@ -471,9 +472,9 @@ private slots:
             QCOMPARE(capsOf(backend), QStringList());
         }
 
-        // With the switch off the hello says so.
+        // With the switch off the hello says so; and that the server is to record what it does.
         QVERIFY(QFile::remove(fakeSync + ".commands"));
-        QVERIFY(writeConfig(opts, "[icloud]\nwrites = false\n"));
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = false\n[diagnostics]\nrecord = true\n"));
         {
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
@@ -481,6 +482,7 @@ private slots:
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("protocol").toInt(), 26);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
+            QCOMPARE(sent.first().value("record"), QJsonValue(true));
         }
 
         // A v1 sidecar answers hello without a version and never sends capabilities.

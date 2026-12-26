@@ -112,6 +112,7 @@ def build_parser() -> argparse.ArgumentParser:
     sync_cmd.add_argument("--unless-within", type=float, default=0, help="Not if the last sync was less than this many seconds ago")
     sync_cmd.add_argument("--work-after-close", action="store_true",
                           help="Without Chitra's window, the passes after the sync go on too (icloud.work_after_close)")
+    sync_cmd.add_argument("--record", action="store_true", help="Have the server record what it does (diagnostics.record)")
     for cmd in (start_cmd, server_cmd, sync_cmd):
         cmd.add_argument("--db", type=Path, required=True, help="Path to SQLite WAL catalog.db")
         cmd.add_argument("--cache-dir", type=Path, required=True, help="Path to two-tier disk cache root")
@@ -154,7 +155,7 @@ def _connect(args: argparse.Namespace) -> int:
     server_args = ["--db", str(args.db), "--cache-dir", str(args.cache_dir), "--session-dir", str(args.session_dir)]
     if args.command == "sync":
         return starter.ask_for_sync(args.db.parent, server_args, _paths(args), args.unless_within,
-                                    args.work_after_close)
+                                    args.work_after_close, args.record)
     return starter.start(args.db.parent, server_args)
 
 
@@ -165,6 +166,7 @@ def _paths(args: argparse.Namespace) -> dict[str, str]:
 def _run_server(args: argparse.Namespace) -> int:
     """The library's server. Its stdout and stderr lead to the `start` that started it until it
     says "ready"; from then on it logs to its clients."""
+    from . import recording
     from .hub import Hub
     from .redact import RedactingTextIO
     from .starter import EXIT_NOT_SHAREABLE
@@ -196,10 +198,12 @@ def _run_server(args: argparse.Namespace) -> int:
         code = 0
         try:
             hub.run(server)
-        except Exception:
+        except Exception as exc:
             traceback.print_exc()
+            recording.exception(exc, "hub")
             code = 1
         hub.say_goodbye(code)
+        recording.stop()  # os._exit() runs no atexit
         os._exit(code)  # not waiting for threads that still wait for iCloud
     finally:
         hub.close()

@@ -61,6 +61,44 @@
 //   strings_full  the session's texts no longer fit: later ones read "(full)"
 //   quit       the session ended normally
 //   ended      clean: false; the session's events were recovered after it didn't quit
+//   index      `chitra index-after-close` (its session has proc "index"): state start, then
+//              state end with why (done | nothing_to_do | asked_to_stop | failed) and ms, at
+//              the start's t; a failure is also an error line
+//
+// The sync server (chitra-sync, sync/src/chitra_sync/recording.py) writes to the same files
+// once a client's hello carries record: true, until it exits. Its session line has proc
+// "sync", pid, host, version, installed (its code under ~/.local/lib/chitra/ or /usr/),
+// python, commit (from the app or command that started it, else none) and
+// process_start_ms. Its lines go out 5 s after the first one waiting, at 256 waiting, at the
+// end of a run and at exit, never per photo; an uncaught exception goes out at once:
+//   server     what: start | client (kind: app | guest | sync | status | stop | read;
+//              clients) | left (kind, clients) | alone (the window left while sync or
+//              uploads went on: sync, uploads) | work_ended | exit (why: signal |
+//              no_client | done | updated | stop)
+//   run        phase start: mode, why (app | guest | read | upload | queued (asked for while
+//              one ran) | owed (a guest's or read's, once the session was resumed)), window (an
+//              app was connected); phase end, at the start's t: also outcome (done | failed |
+//              stopped | error | read_only: the photos and albums were read and the app's later
+//              passes left, as no window was open), ms, seen, changed, deleted, skipped
+//   zone       one step of a run in one zone, at its start: zone, how (changes | crawl |
+//              albums_listed | albums | recently_deleted | a backfill phase), ms, seen
+//   request    one HTTP request to Apple: endpoint (the last two parts of the path, "asset"
+//              for a file on iCloud's servers), zone, ms, status, bytes, attempt and
+//              backoff_ms (sent again after waiting), error
+//   write      a batch of catalog rows: rows, ms, wait_ms (waiting for the write lock)
+//   skipped    at a run's end, per type and reason (the exception's type, or not_found):
+//              n, examples (up to 3 record names), text (the first one's message), mode
+//   download   tier, ms, outcome (ok | on_disk | failed | requeued | cancelled), bytes,
+//              error, attempt, refetched (asked for a new link)
+//   download_queue  tier, n, depth (fetches pending), priority
+//   stall      what: sync | downloads; waited_s: work pending 60 s without progress (said
+//              once per stall)
+//   icloud_write  kind: favorite | delete | album_create | album_add | album_delete |
+//              upload; n, done, failed, outcome, error, ms
+//   exception  type, where (the thread), text (the traceback)
+//   dropped    n: lines lost because the queue (20000) filled; quit: the server exited
+// The server's free text (errors, tracebacks) goes through redact.py, as the Diagnostics log
+// does, and no line carries a token, cookie, password or Apple ID.
 
 #pragma once
 
@@ -95,6 +133,9 @@ void markMainEntry();
 
 // $CHITRA_RECORD_DIR, else $XDG_STATE_HOME/chitra/recording (~/.local/state/chitra/recording).
 QString defaultDirectory();
+// Whether config.toml at configPath (or CHITRA_RECORD) turns the recording on: for the commands,
+// which have no Backend. The sync server they talk to records too then (hello's record).
+bool configured(const QString &configPath);
 
 // Where the ring for dir is kept: $XDG_RUNTIME_DIR/chitra/recording-<hash of dir's path>, so
 // each recording directory has a ring of its own. Empty without a usable XDG_RUNTIME_DIR.
@@ -136,6 +177,9 @@ void qtMessage(QtMsgType type, const char *category, const QString &text);
 void sync(const QString &phase);
 void focus(Focus state);
 void mark();
+// The image index after the window closed (`chitra index-after-close`): its start (began 0), and
+// its end, with why it stopped, timed from began.
+void indexRun(int64_t began, const char *why);
 
 // The frames of a window as bursts (the frames event). Plain state: one thread's own.
 struct FrameBursts {

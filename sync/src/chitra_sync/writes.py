@@ -12,6 +12,8 @@ from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError,
 from pyicloud.services.photos.mappers import decode_encrypted_text, record_field_value
 from pyicloud.services.photos.service import _new_album_position
 
+from . import recording
+
 
 def _new_album_id() -> str:
     """A new album's record name, chosen as pyicloud chooses it."""
@@ -56,9 +58,15 @@ def _ignore(code: str) -> None:
     del code
 
 
+def _back_off(delay: float, tries: int) -> None:
+    """Wait before sending again what CloudKit was too busy to take, the try after ``tries``."""
+    recording.retrying(tries + 1, delay * 1000)
+    time.sleep(delay)
+
+
 def _while_busy(write: Callable[[], _T], on_busy: Callable[[str], None]) -> _T:
     """Run a write, and again after a short wait each time CloudKit was too busy to take it."""
-    for delay in BUSY_BACKOFF_S:
+    for tries, delay in enumerate(BUSY_BACKOFF_S, 1):
         try:
             return write()
         except PhotosApiError as exc:
@@ -66,7 +74,7 @@ def _while_busy(write: Callable[[], _T], on_busy: Callable[[str], None]) -> _T:
             if code is None:
                 raise
             on_busy(code)
-        time.sleep(delay)
+        _back_off(delay, tries)
     return write()
 
 
@@ -158,6 +166,7 @@ def update_assets(library: Any, asset_ids: list[str], field_name: str, value: in
     look_up = list(asset_ids)
     conflicted: set[str] = set()
     delays = iter(BUSY_BACKOFF_S)
+    tries = 0
     while True:
         if look_up:
             found = _photos(client, look_up, zone)
@@ -170,6 +179,7 @@ def update_assets(library: Any, asset_ids: list[str], field_name: str, value: in
         if not authorize():
             raise ValueError("iCloud writes unavailable")
         answers = _send_updates(library, tags, field_name, value)
+        tries += 1
         busy = [i for i, (code, _) in answers.items() if code in RETRYABLE_RECORD_ERRORS or code == ATOMIC_ERROR]
         delay = next(delays, None) if busy else None
         look_up = [i for i, (code, _) in answers.items() if code in CONFLICTS and i not in conflicted]
@@ -193,7 +203,7 @@ def update_assets(library: Any, asset_ids: list[str], field_name: str, value: in
             failed.update(dict.fromkeys(tags, NOT_ACKNOWLEDGED))
             return failed
         if delay is not None:
-            time.sleep(delay)
+            _back_off(delay, tries)
 
 
 def album_title_ok(title: Any) -> bool:
@@ -412,7 +422,7 @@ def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_
     pending = {f"{asset_id}-IN-{album_id}": asset_id for asset_id in asset_ids if asset_id in found}
     if not pending:
         return refused
-    for delay in (*BUSY_BACKOFF_S, None):
+    for tries, delay in enumerate((*BUSY_BACKOFF_S, None), 1):
         if not authorize():
             raise ValueError("iCloud writes unavailable")
         operations = [album_relation(library, asset_id, album_id) for asset_id in pending.values()]
@@ -446,5 +456,5 @@ def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_
         if not pending or delay is None:
             break
         on_busy(busy)
-        time.sleep(delay)
+        _back_off(delay, tries)
     return refused

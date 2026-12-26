@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 import requests
 
+from . import recording
 from .db import PARTIAL_PREFIX, sharded_rel_path
 
 if TYPE_CHECKING:
@@ -45,6 +46,7 @@ class Uploader:
         self._thread: threading.Thread | None = None
         self._again = False
         self.current: int | None = None
+        self._began = 0  # when the file uploading began, for the recording
 
     # --- Commands ------------------------------------------------------------------------
 
@@ -382,6 +384,12 @@ class Uploader:
             event["code"] = code
         if asset_id:
             event["asset_id"] = asset_id
+        if state == "uploading":
+            self._began = recording.clock()
+        elif self._began and (state != "queued" or code):  # ended, or waits for the network or a sign-in
+            recording.timed("icloud_write", self._began, kind="upload", n=1, done=int(state in ("done", "duplicate")),
+                            failed=int(state not in ("done", "duplicate")), outcome=state, error=code or None)
+            self._began = 0
         self._s._emit(event)
 
 

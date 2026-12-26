@@ -1016,5 +1016,9 @@ Turning it off keeps what was recorded until you delete it. Quit Chitra first, t
 set, if you changed it) and what a crash may have left unsaved:
 `rm -rf ~/.local/state/chitra/recording "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/chitra"`.
 
+The record covers sync too: how long each sync took, what iCloud was slow to answer or refused, photos it couldn't
+read, and downloads that failed, also while sync and uploads go on after you close the window, and while search is
+prepared after it closes. What sync records never includes your password, Apple ID or sign-in.
+
 When something feels wrong, press `!`: the moment is marked, so whoever reads the record looks there first.
 `python3 scripts/recording_report.py`, from a copy of Chitra's source, prints a summary of the record.

@@ -182,10 +182,10 @@ class GuestSyncTests(WorkCase):
 
     # --- For a read, which waits for nothing ---------------------------------------------------
 
-    def read_asks(self, **env: str) -> subprocess.Popen:
+    def read_asks(self, *more: str, **env: str) -> subprocess.Popen:
         return subprocess.Popen(
             [sys.executable, "-m", "chitra_sync.cli", "sync", "--db", str(self.db), "--cache-dir", str(self.root / "cache"),
-             "--session-dir", str(self.sessions), "--unless-within", str(INTERVAL)],
+             "--session-dir", str(self.sessions), "--unless-within", str(INTERVAL), *more],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**self.env, **env})
 
     def left(self, *asked: subprocess.Popen) -> None:
@@ -207,6 +207,22 @@ class GuestSyncTests(WorkCase):
         self.left(self.read_asks())  # one that comes late
         self.all_end()
         self.assertEqual((len(self.journal("sync")), len(self.journal("session"))), (1, 1))
+
+    def test_a_read_that_records_has_the_server_record_its_sync(self) -> None:
+        """diagnostics.record reaches a server that a command started, with no window: `sync --record`."""
+        recorded = self.root / "recording"
+        self.left(self.read_asks("--record", CHITRA_RECORD_DIR=str(recorded)))
+        self.all_end()
+        lines = [json.loads(line) for f in sorted(recorded.glob("*.jsonl")) for line in f.read_text().splitlines()]
+        self.assertEqual([e["proc"] for e in lines if e["ev"] == "session"], ["sync"])
+        servers = [(e["what"], e.get("kind") or e.get("why")) for e in lines if e["ev"] == "server"]
+        self.assertEqual((servers[0], servers[-1]), (("start", None), ("exit", "done")))
+        self.assertIn(("client", "read"), servers)
+        (run,) = [e for e in lines if e["ev"] == "run" and e["phase"] == "end"]
+        # Owed to the read until the saved session was resumed; the app's passes were left, as nobody is there.
+        self.assertEqual((run["why"], run["window"], run["outcome"]), ("owed", False, "read_only"))
+        self.assertGreater(run["seen"], 0)
+        self.assertEqual(lines[-1]["ev"], "quit")
 
     def test_reads_at_the_same_time_make_one(self) -> None:
         self.hang.touch()

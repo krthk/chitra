@@ -309,6 +309,105 @@ class RecordingReportTests(unittest.TestCase):
                   if line.startswith("- `")]
         self.assertEqual(listed, [f"cafe{i:04d}" for i in range(19, 4, -1)])
 
+    def seed_sync(self):
+        """Two builds of the app, each with its sync server; the newer one's crawls took longer and its
+        thumbnails failed more. Also a checkout's sync server, and another computer's."""
+        def server(sid, commit, wall, crawl_ms, thumbs_failed, installed=True, host=HOST):
+            events = [dict(session(sid, commit, wall, installed=installed, host=host), proc="sync"),
+                      {"ev": "server", "s": sid, "t": -900, "what": "start"}]
+            for i, ms in enumerate(crawl_ms):
+                events += [{"ev": "run", "s": sid, "t": 1000 * i, "phase": "end", "mode": "incremental",
+                            "why": "app", "window": True, "outcome": "done", "ms": ms + 50},
+                           {"ev": "zone", "s": sid, "t": 1000 * i, "zone": "PrimarySync", "how": "changes", "ms": ms}]
+            events += [{"ev": "download", "s": sid, "t": 9000 + i, "tier": "thumb", "ms": 30.0, "attempt": 1,
+                        "outcome": "failed" if i < thumbs_failed else "ok"} for i in range(10)]
+            return events + [{"ev": "quit", "s": sid, "t": 99999}]
+
+        self.write("2026-12-01", [session("aaaa0020", "1111111", "2026-12-01T10:00:00+05:30")]
+                   + server("5aaa0020", "1111111", "2026-12-01T10:00:01+05:30", [100.0] * 6, 0))
+        newer = server("5bbb0020", "2222222", "2026-12-10T10:00:01+05:30", [400.0] * 6, 5)
+        newer += [
+            # A request iCloud was too busy for, sent again after a wait; one that never got there.
+            {"ev": "request", "s": "5bbb0020", "t": 20000, "endpoint": "records/modify", "zone": "PrimarySync",
+             "status": 409, "ms": 80.0},
+            {"ev": "request", "s": "5bbb0020", "t": 20600, "endpoint": "records/modify", "zone": "PrimarySync",
+             "status": 200, "attempt": 2, "backoff_ms": 500.0, "ms": 90.0},
+            {"ev": "request", "s": "5bbb0020", "t": 21000, "endpoint": "changes/zone",
+             "error": "ConnectionError: network is down", "ms": 3.0},
+            {"ev": "request", "s": "5bbb0020", "t": 21500, "endpoint": "records/query", "status": 200, "ms": 40.0},
+            {"ev": "skipped", "s": "5bbb0020", "t": 22000, "type": "CPLAsset", "reason": "ValueError", "n": 3,
+             "examples": ["AaA", "AbB"], "text": "no assetDate"},
+            {"ev": "stall", "s": "5bbb0020", "t": 30000, "what": "downloads", "waited_s": 60},
+            {"ev": "exception", "s": "5bbb0020", "t": 31000, "type": "KeyError", "where": "chitra-dl-0",
+             "text": "Traceback (most recent call last):\n  File \"downloader.py\", line 1, in run\nKeyError: 'x'\n"},
+            # The window closed: a run went on alone, then the server left.
+            {"ev": "server", "s": "5bbb0020", "t": 40000, "what": "alone", "sync": True, "uploads": False},
+            {"ev": "run", "s": "5bbb0020", "t": 40100, "phase": "end", "mode": "incremental", "why": "queued",
+             "window": False, "outcome": "done", "ms": 7000.0},
+            {"ev": "server", "s": "5bbb0020", "t": 48000, "what": "exit", "why": "done"},
+        ]
+        self.write("2026-12-10", [session("bbbb0020", "2222222", "2026-12-10T10:00:00+05:30")] + newer)
+        # The image index ran after the window closed, and was stopped when the app opened.
+        self.write("2026-12-10", [dict(session("1bbb0020", "2222222", "2026-12-10T20:00:00+05:30"), proc="index"),
+                                  {"ev": "index", "s": "1bbb0020", "t": 1, "state": "start"},
+                                  {"ev": "index", "s": "1bbb0020", "t": 1, "state": "end", "why": "asked_to_stop",
+                                   "ms": 600000},
+                                  {"ev": "quit", "s": "1bbb0020", "t": 600001}])
+        # A sync server that didn't know its commit (no CHITRA_COMMIT), the newest of all: grouped by its
+        # version, it mustn't pass for the newest build of the app.
+        self.write("2026-12-12", [dict(session("5eee0020", None, "2026-12-12T10:00:00+05:30"), proc="sync"),
+                                  {"ev": "quit", "s": "5eee0020", "t": 1000}])
+        self.write("2026-12-11", server("5ccc0020", "3333333", "2026-12-11T10:00:00+05:30", [900.0] * 6, 9,
+                                        installed=False)
+                   + server("5ddd0020", "4444444", "2026-12-11T10:00:00+05:30", [900.0] * 6, 9, host="elsewhere"))
+
+    def test_sync_section_flags_slower_runs_and_failing_downloads(self):
+        self.seed_sync()
+        text = self.run_report()
+        sync = self.section(text, "## Sync")
+        runs = self.section(sync, "### Runs and zones")
+        row = next(line for line in runs.splitlines() if "changes PrimarySync" in line)
+        self.assertIn("**worse**", row)
+        self.assertIn("100 → 400", row)
+        self.assertIn("2222222", runs)
+        downloads = next(line for line in self.section(sync, "### Downloads by tier").splitlines() if "thumb" in line)
+        self.assertIn("**worse**", downloads)
+        self.assertIn("0% → 50%", downloads)
+        # Only installed builds of this computer: the checkout's and the other computer's servers are left out.
+        self.assertNotIn("3333333", text)
+        self.assertNotIn("4444444", text)
+        # The app's newest build stays the newest, with its sync server in its summary.
+        health = self.section(text, "## How the newest build does")
+        self.assertIn("2222222: 1 sessions", health)
+        self.assertIn("sync: changes PrimarySync (ms)", health)
+        sessions = self.section(text, "## Sessions")
+        row = next(line for line in sessions.splitlines() if "2222222" in line)
+        self.assertEqual([c.strip() for c in row.split("|")[3:7]], ["1", "0.0", "1", "1"])
+
+    def test_sync_section_lists_errors_skipped_records_stalls_and_what_went_on_alone(self):
+        self.seed_sync()
+        sync = self.section(self.run_report(), "## Sync")
+        requests = self.section(sync, "### Errors and retries")
+        modify = next(line for line in requests.splitlines() if "records/modify" in line)
+        self.assertEqual([c.strip() for c in modify.split("|")[1:7]], ["records/modify", "2", "1", "409×1", "1", "500"])
+        changes = next(line for line in requests.splitlines() if "changes/zone" in line)
+        self.assertIn("ConnectionError: network is down", changes)
+        self.assertNotIn("records/query", requests)  # nothing went wrong with it
+        skipped = self.section(sync, "### Records left out")
+        self.assertIn("| CPLAsset | ValueError | 3 | 1 | AaA, AbB | no assetDate |", skipped)
+        stalls = self.section(sync, "### Stalls and exceptions")
+        self.assertIn("downloads waited 60 s without moving", stalls)
+        self.assertIn("KeyError in chitra-dl-0: Traceback (most recent call last): / File", stalls)
+        alone = self.section(sync, "### While no window was open")
+        self.assertIn("| the server went on after the window closed | 1 | sync 1 |", alone)
+        self.assertIn("| sync runs with no window open | 1 | done 1; p50 7000 ms", alone)
+        self.assertIn("| the server ended | 1 | done 1 |", alone)
+        self.assertIn("asked_to_stop 1; p50 10.0 min", alone)
+
+    def test_sync_section_without_a_sync_server(self):
+        self.seed()
+        self.assertIn("_The sync server recorded nothing._", self.section(self.run_report(), "## Sync"))
+
     def test_nothing_recorded(self):
         self.assertIn("No sessions", self.run_report())
 

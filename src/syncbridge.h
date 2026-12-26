@@ -104,6 +104,8 @@ public:
     void setSyncPaused(bool paused);
     // Whether a running sync and uploads go on once this app has closed (icloud.work_after_close).
     void setWorkAfterClose(bool on);
+    // diagnostics.record: hello asks the server to record what it does too. Before start().
+    void setRecord(bool on) { m_record = on; }
     bool syncPaused() const { return m_syncPaused; }
     void requestAsset(const QString &assetId, CacheTier tier, bool highPriority);
     void requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority);
@@ -248,6 +250,7 @@ private:
     bool m_icloudWrites = false;
     bool m_syncPaused = false;
     bool m_workAfterClose = false;
+    bool m_record = false;
     bool m_downloadsOnly = false;
     SyncCapabilities m_capabilities;
     bool m_librariesOpening = false;
