@@ -2227,21 +2227,25 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertFalse(self.albums_synced())
 
     def test_an_album_listing_refused_after_the_photos_ends_the_sync(self) -> None:
-        shared_album_syncs: list[int] = []  # the Shared Albums pass, which runs after the user albums
+        shared_listings: list[int] = []  # sent as the sync starts (#640); stored after the user albums
+        shared = SimpleNamespace(id="S1", name="Shared", _album_ctag="c1", sharing_type="owned")
         self.hosts.photos._shared_library = SimpleNamespace(
-            albums=[], refresh_albums=lambda: shared_album_syncs.append(1) or [])
+            albums=[], refresh_albums=lambda: shared_listings.append(1) or [])
         self.hosts.album("ALBUM-1", "Trip")
         self.srv._run_sync("incremental")
         self.assertTrue(self.albums_synced())
-        self.assertTrue(shared_album_syncs)
-        shared_album_syncs.clear()
+        self.assertTrue(shared_listings)
+        shared_listings.clear()
+        self.hosts.photos._shared_library.refresh_albums = lambda: shared_listings.append(1) or [shared]
         # The delta says an album changed: the album pass lists them, after the photo zones.
         self.hosts.zone_changes = [{"recordName": "ALBUM-1", "recordType": "CPLAlbum", "recordChangeTag": "2",
                                     "fields": {}}]
         self.hosts.album_listing_error = (401, {"serverErrorCode": "AUTHENTICATION_FAILED"})
         self.srv._run_sync("incremental")
         self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
-        self.assertEqual(shared_album_syncs, [])  # nothing more is asked of a refused session
+        self.assertEqual(shared_listings, [1])  # sent before the refusal, and its answer goes unused
+        _, endpoint, body = self.hosts.requests[-1]  # nothing more is asked of a refused session
+        self.assertEqual((endpoint, body["query"]["recordType"]), ("/records/query", "CPLAlbumByPositionLive"))
         self.assertEqual(self.album_titles(), [("ALBUM-1", "Trip")])
 
     def test_an_album_listing_refused_for_the_session_ends_it(self) -> None:

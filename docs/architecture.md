@@ -859,15 +859,23 @@ the All Photos album (or take the client) directly, never through pyicloud's
 that fails costs only the albums: it is logged and reported as a `network` error,
 the membership checkpoint stays pending for the next sync, and every zone's photos
 still sync. A refused session still ends the sync.
-Discovery emits the existing `albums` busy phase before network requests. A zone
+Discovery emits the existing `albums` busy phase before network requests, but for
+the Shared Albums listing (`webgetalbumslist`): every sync sends it on a thread of
+its own as soon as the libraries are open, because iCloud can take half a minute
+to answer it even when nothing changed (#640), and the photos are read meanwhile.
+Only that one request runs there: the sync thread takes its answer, or its error,
+at its Shared Albums step and does all the rest (storing titles, comparing change
+tags, reading members). A sync that stops doesn't wait for the answer, and the next
+sync sends a listing of its own. A zone
 delta that changes albums invalidates an early listing and triggers rediscovery
 before completing membership. Discovering a new or restored user album atomically
 invalidates the cross-zone relation cursor, so relations skipped before that album
 was known can be replayed even after interruption/restart. Unchanged albums and
 renames retain the cursor. This recovery may require a full relation scan for the
 newly discovered album set; ordinary incremental refreshes keep their cursor.
-Steady incremental sync still lists user albums only when dirty or unfinished and
-processes photo-zone deltas before listing Shared Albums. Shared Albums retain
+Steady incremental sync lists user albums only when dirty or unfinished, and on a
+crawled catalog only after the photo-zone deltas, also when album members are
+still owed. It stores the Shared Albums after the deltas too. Shared Albums retain
 their change-tag skip, but a reactivated album clears its stored tag atomically so
 its deleted memberships are fetched again even if the remote tag is unchanged.
 

@@ -103,26 +103,32 @@ class AlbumDiscoveryTests(unittest.TestCase):
         self.assertEqual(self.rows("SELECT album_id, asset_id FROM album_assets ORDER BY album_id"),
                          [("new", "photo"), ("old", "photo")])
 
-    def test_ordinary_refresh_applies_photo_delta_before_shared_listing(self):
+    def test_ordinary_refresh_applies_photo_delta_before_shared_albums(self):
+        # The listing is sent as the sync starts (#640), but what it says is stored after the photos.
         calls = []
 
         class PhotoStreamLibrary:
             def refresh_albums(self):
-                calls.append("shared-list")
                 return []
 
         self.api.photos._shared_library = PhotoStreamLibrary()
         self.srv._run_sync("incremental")
         calls.clear()
         original = self.primary.iter_changes
+        store = self.srv.db.sync_albums_metadata
 
         def changes(*, since=None):
             calls.append("photo-delta")
             yield from original(since=since)
 
-        with patch.object(self.primary, "iter_changes", changes):
+        def stored(source, *args, **kwargs):
+            calls.append(f"albums {source}")
+            return store(source, *args, **kwargs)
+
+        with patch.object(self.primary, "iter_changes", changes), \
+                patch.object(self.srv.db, "sync_albums_metadata", stored):
             self.srv._run_sync("incremental")
-        self.assertEqual(calls, ["photo-delta", "shared-list"])
+        self.assertEqual(calls, ["photo-delta", "albums icloud_shared"])
 
     def test_reappearing_shared_album_retries_same_tag_after_restart(self):
         album = SimpleNamespace(id="stream", name="Friends", photos=[self.photo], _album_ctag="same-tag",
