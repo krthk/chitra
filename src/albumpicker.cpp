@@ -27,20 +27,16 @@ AlbumPicker::AlbumPicker(QThreadPool *pool, CatalogDb *db, ICloudSource *source,
     });
     connect(source, &ICloudSource::uploadPostProgress, this, &AlbumPicker::uploadPostProgress);
     connect(source, &ICloudSource::uploadPostFinished, this, &AlbumPicker::uploadPostFinished);
-    connect(source, &ICloudSource::uploadPostAsked, this, [this](const QString &albumId) {
-        if (!m_uploadPost.running || m_uploadPost.albumId != albumId)
-            m_uploadPost.albumId.clear(); // another run
-    });
     connect(source, &ICloudSource::workStopped, this, [this] { // its answer won't come
-        m_uploadPost.albumId.clear();
-        if (!std::exchange(m_uploadPost.running, false))
+        const auto run = std::exchange(m_uploadPost, {});
+        if (!run.running)
             return;
         emit postChanged();
         // Some may be in the album, as after the sheet's post: said after what else is said about a
         // sidecar that stopped, which would replace it.
         AlbumWrite::Result unsure;
-        unsure.left.fill({QString(), QStringLiteral("not_confirmed")}, m_uploadPost.total);
-        const QString problem = postProblem(unsure, m_uploadPost.title);
+        unsure.left.fill({QString(), QStringLiteral("not_confirmed")}, run.total);
+        const QString problem = postProblem(unsure, run.title);
         if (!problem.isEmpty())
             QMetaObject::invokeMethod(this, [this, problem] { m_hooks.error(problem); }, Qt::QueuedConnection);
     });
@@ -54,33 +50,30 @@ void AlbumPicker::uploadPostProgress(const QString &albumId, int done, int total
     emit postChanged();
 }
 
-// Said as after a post from the sheet, for the run's batches so far: a later one's success leaves an earlier
-// one's failures said. Photos that the sidecar posts later are in neither list.
-void AlbumPicker::uploadPostFinished(const QString &albumId, const QStringList &added,
+// Said as after a post from the sheet, for the album's batches in the pass so far: a later one's success
+// leaves an earlier one's failures said. After the album's last answer, a later pass is said on its own.
+void AlbumPicker::uploadPostFinished(const QString &albumId, const QStringList &added, const QStringList &waiting,
                                      const QMap<QString, QString> &failed, const QMap<QString, QString> &names,
-                                     const QString &code) {
+                                     const QString &code, bool last) {
     if (std::exchange(m_uploadPost.running, false))
         emit postChanged();
     auto &run = m_uploadPost;
-    if (run.albumId != albumId) {
-        run.albumId = albumId;
-        run.asked.clear();
-        run.added.clear();
-        run.failed.clear();
-        run.names.clear();
-        run.code.clear();
-    }
-    run.asked += added + failed.keys();
+    run.asked += added + waiting + failed.keys();
     run.added += added;
+    run.waiting += waiting;
     run.failed.insert(failed);
     run.names.insert(names);
     if (!code.isEmpty())
         run.code = code;
-    const AlbumWrite::Result result = AlbumWrite::resultOf(run.asked, run.added, {}, run.failed, run.code);
+    const AlbumWrite::Result result = AlbumWrite::resultOf(run.asked, run.added, run.waiting, run.failed, run.code);
     const QString title = shortAlbumTitle(m_hooks.albumTitle(albumId));
     const QString problem = postProblem(result, title, run.names);
+    if (last)
+        m_uploadPost = {};
     if (!problem.isEmpty())
         m_hooks.error(problem);
+    else if (last && !result.waiting.isEmpty()) // the next sync, upload or sign-in posts them
+        m_hooks.notice(tr("%Ln photos will be posted to “%1” later.", "", int(result.waiting.size())).arg(title));
     else if (result.added > 0)
         m_hooks.notice(tr("Posted %Ln photos to “%1”.", "", result.added).arg(title));
 }

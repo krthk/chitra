@@ -330,8 +330,6 @@ int ICloudSource::upload(const QJsonArray &files, bool hold, const QString &albu
     if (!albumId.isEmpty())
         args.insert(post ? QStringLiteral("post_album_id") : QStringLiteral("album_id"), albumId);
     sendCommand(QStringLiteral("upload"), args);
-    if (post)
-        emit uploadPostAsked(albumId);
     return id;
 }
 
@@ -782,8 +780,9 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
                 if (!name.isEmpty())
                     names.insert(value.toObject().value(QStringLiteral("asset_id")).toString(), name);
             }
-            emit uploadPostFinished(obj.value(QStringLiteral("album_id")).toString(), added, failures(obj), names,
-                                    obj.value(QStringLiteral("code")).toString());
+            emit uploadPostFinished(obj.value(QStringLiteral("album_id")).toString(), added, waiting, failures(obj),
+                                    names, obj.value(QStringLiteral("code")).toString(),
+                                    obj.value(QStringLiteral("last")).toBool(false));
         } else {
             emit albumAdded(obj.value(QStringLiteral("id")).toInt(), added, waiting, failures(obj),
                             obj.value(QStringLiteral("code")).toString());

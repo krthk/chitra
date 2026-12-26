@@ -2972,13 +2972,17 @@ class SyncServer(CloudKitReading):
         waits on, and so does one whose post failed before that request, and one the catalog doesn't
         have yet, unless a sync that read every library since its upload didn't bring it. An album
         waits while files dropped on it are still to be uploaded: two copies of one photo, say, are
-        then one post. Its answers go to the app as ``from_upload``."""
+        then one post. Its answers go to the app as ``from_upload``; an album's last in the pass is
+        ``last``, whatever ends its part, so the app knows where its account of the pass ends."""
         session = self._current_session()  # before any request
         api = session[0]
         refusal: Exception | None = None
         owed = None
-        # The batch under way, until it is answered: its album, photos, those taken off the list, those added.
-        open_batch: tuple[str, list[str], set[str], list[str]] | None = None
+        # The batch under way, until it is answered: its album, photos, those taken off the list, those
+        # added, and the album's photos after it.
+        open_batch: tuple[str, list[str], set[str], list[str], list[str]] | None = None
+        # An album whose answers so far weren't its last: its id, and the photos it didn't get to, which wait.
+        unended: tuple[str, list[str]] | None = None
 
         def may_go_on() -> bool:
             return (self._api is api and self.capabilities()["canSharedAlbums"] and not self._stop_event.is_set()
@@ -2993,10 +2997,18 @@ class SyncServer(CloudKitReading):
             return [{"asset_id": i, "code": c, **({"filename": names[i]} if i in names else {})}
                     for i, c in failed.items()]
 
-        def answer(album_id: str, added: list[str], failed: dict[str, str], code: str) -> None:
+        def answer(album_id: str, added: list[str], failed: dict[str, str], code: str, *,
+                   waiting: list[str] | None = None, last: bool = True) -> None:
             self._emit({"event": "shared_album_added", "id": None, "album_id": album_id, "from_upload": True,
                         "ok": not failed, **({"code": code} if failed else {}), "added": added,
-                        "failed": entries(failed)})
+                        "failed": entries(failed), "waiting": waiting or [], "last": last})
+
+        def end_album() -> None:  # its answers so far weren't its last: one more says so
+            nonlocal unended
+            if unended is not None:
+                album_id, rest = unended
+                unended = None
+                answer(album_id, [], {}, "", waiting=rest)
 
         try:
             for album_id, queued in self.db.waiting_posts().items():
@@ -3009,6 +3021,7 @@ class SyncServer(CloudKitReading):
                     if not self.db.takes_posts(album_id):
                         if dropped := self.db.drop_waiting_posts(album_id):
                             answer(album_id, [], dict.fromkeys(dropped, "not_sent"), "album_unavailable")
+                            unended = None
                             self._log("Shared Album post: waiting photos dropped, their album takes no posts any more")
                         break
                     batch = ids[start:start + SHARED_ALBUM_ADD_MAX]
@@ -3023,11 +3036,12 @@ class SyncServer(CloudKitReading):
                         taken.update(got)
                         return bool(got)  # else it waits no more (the library was removed)
 
-                    open_batch = (album_id, batch, taken, [])
+                    rest = ids[start + SHARED_ALBUM_ADD_MAX:]
+                    open_batch = (album_id, batch, taken, [], rest)
                     added, failed, closed, refusal = self._post_run(
                         album_id, batch, request_id=None, cancelled=cancelled, session=session, from_upload=True,
                         may_write=self._may_write_waiting, before_commit=take)
-                    open_batch = (album_id, batch, taken, added)
+                    open_batch = (album_id, batch, taken, added, rest)
                     full = "album_full" in failed.values()
                     present = self.db.in_catalog(i for i, code in failed.items() if code == "not_addable")
                     # Taken, a photo waits no more: its post may be out. Else it waits if it surely wasn't.
@@ -3044,22 +3058,34 @@ class SyncServer(CloudKitReading):
                             self.db.take_waiting_posts(album_id, [i for i in batch if i not in taken and i not in later])
                         if later:
                             self._log(f"Shared Album post: {len(later)} photos wait to be posted later")
-                    answer(album_id, added, told, "album_unavailable" if closed else "shared_album_add_failed")
+                    # The run ended early, or iCloud's answer was unclear: the next pass goes on.
+                    stop = (refusal is not None or "not_confirmed" in failed.values()
+                            or any(failed[i] in ("not_sent", "cancelled") for i in later))
+                    last = stop or closed or full or not rest
+                    # Those that go on waiting, and after the album's last answer, also those it didn't get to.
+                    waiting = [i for i in batch if i in later] + (rest if last and not (closed or full) else [])
+                    answer(album_id, added, told, "album_unavailable" if closed else "shared_album_add_failed",
+                           waiting=waiting, last=last)
                     open_batch = None
-                    if (refusal is not None or "not_confirmed" in failed.values()
-                            or any(failed[i] in ("not_sent", "cancelled") for i in later)):
-                        return  # the run ended early, or iCloud's answer was unclear: the next pass goes on
+                    unended = None if last else (album_id, rest)
+                    if stop:
+                        return
                     if closed or full:
                         break
+                end_album()  # passed over: files dropped on it are still to be uploaded
         except Exception as exc:  # a photo taken off the list and not settled stays off: its post may be out
             self._log(f"Posting the waiting photos stopped: {type(exc).__name__}")
             if open_batch is not None:  # the app shows it posting until it hears the end
-                album_id, batch, taken, added = open_batch
+                album_id, batch, taken, added, rest = open_batch
+                unended = None
                 with contextlib.suppress(Exception):
                     self._emit({"event": "shared_album_added", "id": None, "album_id": album_id, "from_upload": True,
                                 "ok": False, "code": "shared_album_add_failed", "added": added,
-                                "failed": entries({i: "not_confirmed" for i in batch if i in taken and i not in added})})
+                                "failed": entries({i: "not_confirmed" for i in batch if i in taken and i not in added}),
+                                "waiting": [i for i in batch if i not in taken] + rest, "last": True})
         finally:
+            with contextlib.suppress(Exception):  # the pass ended in an album that the app was last told of
+                end_album()
             with self._favorite_lock:
                 self._shared_album_add = None
                 owed, self._posts_owed = self._posts_owed, None

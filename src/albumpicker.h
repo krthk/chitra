@@ -133,8 +133,9 @@ private:
                                const QMap<QString, QString> &names = {});
     // The sidecar posts files dropped on a Shared Album once they are uploaded (#670).
     void uploadPostProgress(const QString &albumId, int done, int total);
-    void uploadPostFinished(const QString &albumId, const QStringList &added, const QMap<QString, QString> &failed,
-                            const QMap<QString, QString> &names, const QString &code);
+    void uploadPostFinished(const QString &albumId, const QStringList &added, const QStringList &waiting,
+                            const QMap<QString, QString> &failed, const QMap<QString, QString> &names,
+                            const QString &code, bool last);
     void reset();
     // A drop on a Shared Album needs only posting, which iCloud may allow while the user's own
     // albums can't be written.
@@ -167,11 +168,10 @@ private:
         int done = 0;
         int total = 0;
         QString title;
-        // What the run's answers said so far, one per batch of up to 500, so that a later batch's
-        // success doesn't hide an earlier one's failures. A new drop on another album, or once
-        // nothing is posting, starts another run.
-        QString albumId;
-        QStringList asked, added;
+        // What an album's answers in the sidecar's pass said so far, one per batch of up to 500, so
+        // that a later batch's success doesn't hide an earlier one's failures. Cleared after the
+        // album's last answer, and when the sidecar stops.
+        QStringList asked, added, waiting;
         QMap<QString, QString> failed, names;
         QString code;
     } m_uploadPost;

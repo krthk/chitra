@@ -6527,7 +6527,7 @@ ApplicationWindow {
         closePolicy: Popup.CloseOnEscape
         enter: null
         exit: null
-        title: backend.uploads.confirmPost ? qsTr("Post to Shared Album") : qsTr("Add to iCloud")
+        title: backend.uploads?.confirmPost ? qsTr("Post to Shared Album") : qsTr("Add to iCloud")
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background

@@ -859,7 +859,8 @@ got to, whose post failed before that request, or that the catalog doesn't have 
 pass. Its
 `shared_album_progress` and `shared_album_added` carry `from_upload`: `AlbumPicker` shows them in the
 iCloud menu (with no Stop Posting) and says how they went as for the sheet's posts, naming a file
-whose post failed by the `filename` its answer gives.
+whose post failed by the `filename` its answer gives. It adds up an album's answers until the pass marks
+one `last`, and then says how many still wait to be posted, if any.
 
 Photos of the Shared Library are taken too, if they can be (#627). Albums belong to the Personal
 library alone, and iCloud keeps a `CPLAsset` of the same record name in `PrimarySync` for some

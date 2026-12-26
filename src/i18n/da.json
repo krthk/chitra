@@ -1055,6 +1055,10 @@
     "one": "%Ln billede føjes til “%1” senere.",
     "other": "%Ln billeder føjes til “%1” senere."
   },
+  "%Ln photos will be posted to “%1” later.": {
+    "one": "%Ln billede slås op i “%1” senere.",
+    "other": "%Ln billeder slås op i “%1” senere."
+  },
   "Added to “%1”; %Ln photos will be added later.": {
     "one": "Tilføjet til “%1”; %Ln billede tilføjes senere.",
     "other": "Tilføjet til “%1”; %Ln billeder tilføjes senere."

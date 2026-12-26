@@ -202,12 +202,13 @@ signals:
                       const QString &code);
     void sharedAlbumProgress(int requestId, int done, int total);
     // The same for the photos uploaded to be posted to a Shared Album (v30, #670), which no request
-    // of this process asked for: how far a run is, and how it ended (as albumAdded, with the file
-    // names of the failed photos that the catalog has).
+    // of this process asked for: how far a batch is, and how it ended (as albumAdded, with the file
+    // names of the failed photos that the catalog has, and the photos that wait to be posted later).
+    // last: the album's last answer in the sidecar's pass.
     void uploadPostProgress(const QString &albumId, int done, int total);
-    void uploadPostFinished(const QString &albumId, const QStringList &added, const QMap<QString, QString> &failed,
-                            const QMap<QString, QString> &names, const QString &code);
-    void uploadPostAsked(const QString &albumId); // upload() sent files to post there
+    void uploadPostFinished(const QString &albumId, const QStringList &added, const QStringList &waiting,
+                            const QMap<QString, QString> &failed, const QMap<QString, QString> &names,
+                            const QString &code, bool last);
     void uploadStateChanged(qint64 uploadId, const QString &state, const QString &code, const QString &path);
     // The upload's placeholder became this iCloud photo (a new one, or the one iCloud already had).
     void uploadReplaced(qint64 uploadId, const QString &assetId);
