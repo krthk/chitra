@@ -594,7 +594,8 @@ class LifecycleTables(unittest.TestCase):
     def test_a_sync_runs_again_under_a_new_session(self) -> None:
         """_sync_until_done(): after a run, the queued run follows, paused or not. A run whose session a
         sign-in replaced runs again under the new one (in full if a full run was cut short), unless
-        _sync_paused is set: by the user, or by _rest() when the app left with nothing to go on."""
+        _sync_paused is set: by the user, or by _rest() when the app left with nothing to go on. No run
+        follows one during which the session was refused: the sign-in's sync is the next."""
         current, old = (object(), object()), (object(), object())
         runs: list[str] = []
         first: dict[str, Any] = {}
@@ -606,11 +607,13 @@ class LifecycleTables(unittest.TestCase):
             if len(runs) == 1:
                 if first["cut_short"]:
                     self.srv._sync_cancel.set()
+                if first["refused"]:
+                    self.srv._auth_ready.clear()
                 self.srv._sync_next_mode = first["queued"]
 
         self.replace(self.srv, "_run_sync", run)
         for row in table(paused=(("none", False, False), ("user", True, True), ("rest", True, False)),
-                         replaced=BOTH, cut_short=BOTH, queued=(None, "incremental")):
+                         replaced=BOTH, cut_short=BOTH, queued=(None, "incremental"), refused=BOTH):
             with self.subTest(**row):
                 _name, sync_paused, user_paused = row["paused"]
                 self.given(sync_paused=sync_paused, user_paused=user_paused, auth=True, sync_running=True,
@@ -624,6 +627,8 @@ class LifecycleTables(unittest.TestCase):
                 if row["replaced"] and not sync_paused:
                     rerun = "full" if row["cut_short"] else "incremental"
                     next_mode = "full" if "full" in (rerun, next_mode) else rerun
+                if row["refused"]:
+                    next_mode = None
                 # #728: looks wrong: in the "rest" rows, _rest()'s pause (the app left with nothing to go
                 # on) keeps a guest's sync from running again under the new session, though that pause
                 # is meant to stop no guest's sync (#707), and _refuse_sync() doesn't read it.
