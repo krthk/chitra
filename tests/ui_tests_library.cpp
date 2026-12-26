@@ -1868,6 +1868,7 @@ private slots:
         const QPoint elsewhere(900, 600);
         drag(elsewhere);
         QVERIFY(ui.backend->dragOutPreparing());
+        QTRY_VERIFY(QGuiApplication::overrideCursor()); // the files were looked up, and are on their way
         release(ui, elsewhere);
         QVERIFY(!ui.backend->dragOutPreparing());
         QVERIFY(ui.backend->noticeMessage().contains("Still downloading"));
@@ -2698,6 +2699,7 @@ private slots:
         auto *status = named(ui.root, "syncStatusButton");
         auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
         QTRY_COMPARE(named(ui.root, "syncHeader")->property("coreState").toString(), QString("syncing"));
+        QVERIFY(named(ui.root, "syncDot")->isVisible() && !named(ui.root, "syncHeader")->property("longSync").toBool()); // at once
         status->forceActiveFocus(Qt::TabFocusReason);
         pressKey(ui.window, Qt::Key_Return);
         QTRY_VERIFY(popup->property("opened").toBool());

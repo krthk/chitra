@@ -9,6 +9,7 @@ Item {
     signal authenticationRequested()
     signal signOutRequested()
     signal libraryRemovalRequested()
+    signal preferencesRequested()
     signal applicationMenuRequested(bool fromKeyboard)
     property bool applicationMenuOpen: false
     readonly property Item applicationMenuButton: appMenuButton
@@ -25,9 +26,28 @@ Item {
         : backend.syncPaused ? (working || backend.uploads.uploading || posting ? "syncing" : "paused")
         : working || backend.uploads.uploading || posting ? "syncing"
         : indexText !== "" || backgroundText !== "" ? "background" : "connected"
+    // Still, whatever goes on: most syncs are short (#789).
     readonly property color stateColor: coreState === "attention"
         ? (theme.light ? Qt.darker(theme.colors.yellow || theme.accent, 1.7) : theme.colors.yellow || theme.accent)
-        : coreState === "syncing" || coreState === "background" ? theme.accent : theme.foreground
+        : theme.foreground
+    // A sync that lasts this long shows the dot.
+    property int dotDelay: 3000
+    property bool longSync: false
+    // Not an upload or a post alone, which look the same up here.
+    readonly property bool syncRuns: coreState === "syncing" && (working || !(backend.uploads.uploading || posting))
+    onSyncRunsChanged: if (!syncRuns) longSync = false
+    Timer {
+        interval: status.dotDelay
+        running: status.syncRuns && !status.longSync
+        onTriggered: status.longSync = true
+    }
+    // A full crawl with a known total shows how far it is, in place of the dot.
+    readonly property bool crawlCounted: coreState === "syncing" && backend.syncPhase === "crawl"
+                                         && backend.syncTotal > 0 && !backend.syncPaused
+    readonly property real crawlFraction: crawlCounted ? Math.max(0, Math.min(1, backend.syncSynced / backend.syncTotal)) : 0
+    // Only a sync waits for its dot. Work beside it, uploads and posts have theirs at once.
+    readonly property bool dotShown: !crawlCounted && (coreState === "background"
+        || (coreState === "syncing" && (longSync || indexText !== "" || backgroundText !== "" || backend.uploads.uploading || posting)))
     readonly property string statusText: {
         const _lang = translator.language
         if (needsAttention) {
@@ -53,7 +73,7 @@ Item {
         if (posting) return postText
         if (backend.uploads.uploading) return backend.uploads.statusText
         if (syncFailed) return qsTr("Couldn’t finish syncing")
-        return indexText || backgroundText || connectedText
+        return connectedText
     }
     // The last sync couldn't read everything, and the next one tries again: said here, and nowhere else (#335).
     readonly property bool syncFailed: backend.syncOutcome === "failed" && backend.authState === "authenticated"
@@ -93,27 +113,26 @@ Item {
     readonly property string indexText: {
         const _lang = translator.language
         return backend.indexRunning ? backend.indexJob.statusText
-            : backend.autoIndex.state === "working" ? qsTr("Preparing search…") : "" // between two steps
+            : backend.autoIndex.state === "working" ? qsTr("Indexing…") : "" // between two steps
     }
     readonly property string indexLeft: {
         const _lang = translator.language
         return indexText !== "" && backend.autoIndex.left > 0
-            ? qsTr("%Ln photos to download for search", "", backend.autoIndex.left) : ""
+            ? qsTr("%Ln photos to download", "", backend.autoIndex.left) : ""
     }
     // Why search doesn't get ready by itself.
     readonly property string indexHeld: {
         const _lang = translator.language
         switch (backend.autoIndex.state) {
-        case "stopped": return backend.autoIndex.downloadsPhotos ? qsTr("Search setup is paused until you next open Chitra.")
-                                                                  : qsTr("Search setup is paused.") // nothing is downloaded at the next start
-        case "battery": return qsTr("Search setup is paused on battery. It continues at the next sync after you plug in.")
-        case "failed": return backend.autoIndex.failure || qsTr("Search needs a free tool called uv. Install it with your package manager.")
+        case "stopped": return qsTr("Indexing paused")
+        case "battery": return qsTr("Indexing paused on battery")
+        case "failed": return backend.autoIndex.failure || qsTr("Install uv to search photos")
         case "working": return ""
         }
         switch (backend.autoIndex.waitingFor) { // as in IndexAction; the setting is the user's own choice
-        case "offline": return qsTr("Search setup continues when iCloud is back.")
-        case "room": return qsTr("Not enough cache space to finish preparing search. Raise the cache limit in Preferences.")
-        case "downloads": return qsTr("Some photos for search couldn’t be downloaded. Chitra will try again later.")
+        case "offline": return qsTr("Indexing paused while offline")
+        case "room": return qsTr("Indexing paused, cache is full")
+        case "downloads": return qsTr("Some photos aren’t indexed yet")
         default: return ""
         }
     }
@@ -130,14 +149,14 @@ Item {
         }
     }
     // Under the headline, in the menu's order: the time stays next to what it is about.
-    readonly property var otherLines: [statusText === indexText ? indexTime : "", postText, waitingText, backend.uploads.statusText,
-                                       indexText, statusText !== indexText ? indexTime : "", indexLeft, indexHeld, backgroundText]
+    readonly property var otherLines: [postText, waitingText, backend.uploads.statusText,
+                                       indexText, indexTime, indexLeft, indexHeld, backgroundText]
         .filter(line => line !== "" && line !== statusText)
     readonly property string detailText: needsAttention ? authMessage
         : coreState === "unreachable" ? qsTr("Photos on this computer are still available.")
         : backend.authState === "clearing_library" ? ""
-        : backend.syncPaused ? qsTr("New photos and changes won’t appear until you resume.")
-        : syncFailed && !working ? qsTr("Chitra will try again at the next sync.")
+        : backend.syncPaused ? (backend.authState === "authenticated" ? qsTr("Photos you open still download") : "")
+        : syncFailed && !working ? qsTr("Will retry at the next sync")
         : ""
     // Only a full crawl lasts long enough to be worth pausing from the header. Quick checks on
     // every focus would make the button flash, so they leave pausing to the details popup.
@@ -269,7 +288,7 @@ Item {
                 Layout.preferredWidth: status.offersPause ? 32 : implicitWidth
                 text: status.coreState === "unreachable" ? qsTr("Retry") : backend.syncPaused ? qsTr("Resume") : ""
                 Accessible.name: status.coreState === "unreachable" ? qsTr("Retry iCloud connection") : backend.syncPaused ? qsTr("Resume Sync") : qsTr("Pause Sync")
-                Accessible.description: status.coreState === "unreachable" ? qsTr("Photos on this computer are still available.") : qsTr("Photos you open can still download.")
+                Accessible.description: status.coreState === "unreachable" ? qsTr("Photos on this computer are still available.") : qsTr("Photos you open still download")
                 ToolTip.visible: hovered
                 ToolTip.delay: 400
                 ToolTip.text: Accessible.name + (status.coreState === "unreachable" ? "" : " (Shift+R)") + "\n" + Accessible.description
@@ -300,20 +319,68 @@ Item {
                     objectName: "syncStatusTip"
                     visible: statusButton.hovered && !details.opened // the menu says it, and the tooltip would cover it
                     delay: 400
-                    text: status.statusText // the rest is in the menu
+                    // What the dot stands for; the rest is in the menu.
+                    text: status.coreState === "background" ? status.indexText || status.backgroundText : status.statusText
                     Binding { target: statusTip.contentItem; property: "textFormat"; value: Text.PlainText }
                 }
                 onClicked: details.opened ? details.close() : details.open()
                 contentItem: Item {
+                    id: cloudContent
+                    readonly property bool ringShown: status.crawlCounted // inside a Loader, `status` is its own
+                    Loader {
+                        anchors.centerIn: parent
+                        active: cloudContent.ringShown
+                        sourceComponent: Canvas {
+                            objectName: "syncRing"
+                            // From the counts themselves: created along with `crawlFraction`, it can miss its first value.
+                            readonly property int percent: Math.floor(Math.max(0, Math.min(1, backend.syncSynced / backend.syncTotal)) * 100) || 0
+                            readonly property color track: theme.colors.selection
+                            readonly property color fill: theme.accent
+                            width: 28
+                            height: 28
+                            Accessible.ignored: true
+                            onPercentChanged: requestPaint()
+                            onTrackChanged: requestPaint()
+                            onFillChanged: requestPaint()
+                            onPaint: {
+                                const ctx = getContext("2d")
+                                ctx.reset()
+                                ctx.lineWidth = 2
+                                const arc = (color, part) => {
+                                    ctx.strokeStyle = color
+                                    ctx.beginPath()
+                                    ctx.arc(width / 2, height / 2, width / 2 - 1, -Math.PI / 2, (part * 2 - 0.5) * Math.PI)
+                                    ctx.stroke()
+                                }
+                                arc(track, 1)
+                                if (percent > 0)
+                                    arc(fill, percent / 100)
+                            }
+                        }
+                    }
                     SyncIcon {
+                        id: stateIcon
                         objectName: "syncStateIcon"
                         anchors.centerIn: parent
-                        width: 19
-                        height: 19
-                        kind: status.coreState === "background" ? "syncing" : status.coreState
+                        width: status.crawlCounted ? 15 : 19
+                        height: width
+                        kind: status.coreState === "syncing" || status.coreState === "background" ? "connected" : status.coreState
                         color: status.stateColor
-                        // Turning keeps the whole window drawing, so only for what ends soon.
-                        animate: status.coreState === "syncing" && status.Window.active && status.visible
+                    }
+                    Rectangle {
+                        objectName: "syncDot"
+                        visible: status.dotShown
+                        // Over the cloud's lower trailing corner, with an edge in the sidebar's color.
+                        anchors.right: stateIcon.right
+                        anchors.rightMargin: -3
+                        anchors.bottom: stateIcon.bottom
+                        anchors.bottomMargin: -1
+                        width: 11
+                        height: 11
+                        radius: width / 2
+                        color: theme.accent
+                        border.width: 2
+                        border.color: theme.colors.lighter_background || theme.background
                     }
                 }
             }
@@ -326,7 +393,11 @@ Item {
         property string shortcut: ""
         property bool prominent: false
         Layout.fillWidth: true
-        implicitHeight: Math.max(34, contentItem.implicitHeight + topPadding + bottomPadding)
+        // The background reaches past the text, so labels and lines start at the same edge.
+        Layout.leftMargin: -leftPadding
+        Layout.rightMargin: -rightPadding
+        implicitHeight: Math.max(32, contentItem.implicitHeight + topPadding + bottomPadding)
+        font.pixelSize: 13
         Accessible.name: text
         Keys.onTabPressed: details.moveFocus(1, false)
         Keys.onBacktabPressed: details.moveFocus(-1, false)
@@ -362,6 +433,14 @@ Item {
         }
     }
 
+    component MenuRule: Rectangle {
+        Layout.fillWidth: true
+        Layout.topMargin: 3
+        Layout.bottomMargin: 3
+        implicitHeight: 1
+        color: theme.colors.selection
+    }
+
     Popup {
         id: details
         parent: statusButton
@@ -374,6 +453,16 @@ Item {
         focus: true
         modal: false
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        // Grows out of the corner at its button. Not an `enter` transition: the menu would only count
+        // as open and have the keys once that ends.
+        transformOrigin: status.LayoutMirroring.enabled ? Popup.TopLeft : Popup.TopRight
+        enter: null
+        exit: null
+        ParallelAnimation {
+            id: detailsGrow
+            NumberAnimation { target: details; property: "opacity"; from: 0; to: 1; duration: 180; easing.type: Easing.OutCubic }
+            NumberAnimation { target: details; property: "scale"; from: 0.97; to: 1; duration: 180; easing.type: Easing.OutCubic }
+        }
         property bool fromKeyboard: false
         property var afterClose: null // what the chosen action opens, once this is out of the way
         function closeThen(action) {
@@ -382,7 +471,8 @@ Item {
         }
         function actions() {
             // In the order the popup shows them.
-            return [stopPostingAction, cancelWaitingAddsAction, uploadRetryAction, uploadDiscardAction, indexStopAction, indexResumeAction, attentionAction, refreshAction, updatesAction,
+            return [attentionAction, stopPostingAction, cancelWaitingAddsAction, uploadRetryAction, uploadDiscardAction,
+                    indexStopAction, indexResumeAction, raiseCacheAction, refreshAction, updatesAction,
                     signOutAction, removeLibraryAction]
                 .filter(action => action.visible && action.enabled)
         }
@@ -403,7 +493,11 @@ Item {
             fromKeyboard = true
             close()
         }
-        onAboutToShow: fromKeyboard = statusButton.activeFocus
+        onAboutToShow: {
+            fromKeyboard = statusButton.activeFocus
+            if (theme.animations)
+                detailsGrow.restart()
+        }
         onOpened: {
             if (fromKeyboard)
                 focusAction(0)
@@ -420,7 +514,7 @@ Item {
         }
         background: Rectangle {
             color: theme.background
-            border.color: theme.colors.muted || theme.foreground
+            border.color: theme.colors.selection
             radius: Math.min(8, theme.radius)
         }
         contentItem: ColumnLayout {
@@ -450,7 +544,7 @@ Item {
                     event.accepted = true
                 }
             }
-            spacing: 8
+            spacing: 4
             Label {
                 objectName: "syncStatusLabel"
                 textFormat: Text.PlainText
@@ -461,15 +555,24 @@ Item {
                 font.bold: true
                 wrapMode: Text.Wrap
             }
-            Label {
-                objectName: "syncTimeLabel"
-                visible: text !== "" && status.statusText === status.indexText
-                textFormat: Text.PlainText
-                text: status.indexTime
+            Rectangle {
+                objectName: "syncMenuBar"
+                readonly property real fraction: status.crawlFraction
+                visible: status.crawlCounted
                 Layout.fillWidth: true
-                color: theme.foreground
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
+                Layout.topMargin: 2
+                implicitHeight: 4
+                radius: Math.min(2, theme.radius)
+                color: theme.colors.selection
+                Accessible.ignored: true
+                Rectangle {
+                    objectName: "syncMenuBarFill"
+                    anchors.left: parent.left
+                    height: parent.height
+                    width: parent.width * parent.fraction
+                    radius: parent.radius
+                    color: theme.accent
+                }
             }
             Label {
                 objectName: "syncCheckedLabel"
@@ -485,24 +588,37 @@ Item {
                 wrapMode: Text.Wrap
             }
             Label {
-                objectName: "syncAccountLabel"
-                visible: status.canSignOut && text !== ""
-                textFormat: Text.PlainText
-                text: backend.appleId
-                Layout.fillWidth: true
-                color: theme.colors.muted || theme.foreground
-                font.pixelSize: 12
-                wrapMode: Text.WrapAnywhere
-            }
-            Label {
                 objectName: "syncDetailLabel"
                 textFormat: Text.PlainText
                 visible: text !== ""
                 text: status.detailText
                 Layout.fillWidth: true
-                color: theme.foreground
+                color: theme.colors.muted || theme.foreground
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
+            }
+            MenuAction {
+                id: attentionAction
+                objectName: "syncAttentionAction"
+                visible: status.needsAttention || status.coreState === "unreachable"
+                prominent: true
+                text: status.coreState === "unreachable" ? qsTr("Retry") : status.attentionActionText
+                onClicked: {
+                    if (status.needsAttention) {
+                        details.closeThen(status.authenticationRequested)
+                    } else {
+                        details.close()
+                        backend.retryAuth()
+                    }
+                }
+            }
+            MenuRule {
+                objectName: "syncWorkRule"
+                // Not between the headline and Stop Posting, when posting is the headline.
+                visible: !(status.posting && status.statusText === status.postText)
+                         && (status.posting || status.waitingText !== "" || status.indexText !== "" || status.indexHeld !== ""
+                             || status.backgroundText !== "" || backend.uploads.failedCount > 0
+                             || (backend.uploads.statusText !== "" && backend.uploads.statusText !== status.statusText))
             }
             Label {
                 objectName: "postStatusLabel"
@@ -604,7 +720,7 @@ Item {
             }
             Label {
                 objectName: "indexStatusLabel"
-                visible: text !== "" && text !== status.statusText
+                visible: text !== ""
                 textFormat: Text.PlainText
                 text: status.indexText
                 Layout.fillWidth: true
@@ -614,7 +730,7 @@ Item {
             }
             Label {
                 objectName: "indexTimeLabel"
-                visible: text !== "" && status.statusText !== status.indexText
+                visible: text !== ""
                 textFormat: Text.PlainText
                 text: status.indexTime
                 Layout.fillWidth: true
@@ -637,7 +753,7 @@ Item {
                 objectName: "indexStopAction"
                 visible: status.indexText !== ""
                 enabled: status.indexText !== "" && !(backend.indexRunning && backend.indexJob.stopping)
-                text: qsTr("Stop Preparing Search")
+                text: qsTr("Stop Indexing")
                 onClicked: {
                     details.close()
                     if (backend.autoIndex.state === "working")
@@ -661,15 +777,22 @@ Item {
                 objectName: "indexResumeAction"
                 readonly property bool goesOn: ["stopped", "battery"].includes(backend.autoIndex.state)
                 visible: status.indexHeld !== "" && (backend.autoIndex.state !== "idle" || backend.autoIndex.waitingFor === "downloads")
-                text: goesOn ? qsTr("Continue") : qsTr("Retry")
+                text: goesOn ? qsTr("Resume Indexing") : qsTr("Retry Indexing")
                 onClicked: {
                     details.close()
                     backend.autoIndex.resume()
                 }
             }
+            MenuAction {
+                id: raiseCacheAction
+                objectName: "indexRaiseCacheAction"
+                visible: status.indexHeld !== "" && backend.autoIndex.state === "idle" && backend.autoIndex.waitingFor === "room"
+                text: qsTr("Raise Cache Limit…")
+                onClicked: details.closeThen(status.preferencesRequested)
+            }
             Label {
                 objectName: "backgroundStatusLabel"
-                visible: text !== "" && text !== status.statusText
+                visible: text !== ""
                 textFormat: Text.PlainText
                 text: status.backgroundText
                 Layout.fillWidth: true
@@ -677,26 +800,12 @@ Item {
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
             }
-            MenuAction {
-                id: attentionAction
-                objectName: "syncAttentionAction"
-                visible: status.needsAttention || status.coreState === "unreachable"
-                prominent: true
-                text: status.coreState === "unreachable" ? qsTr("Retry") : status.attentionActionText
-                onClicked: {
-                    if (status.needsAttention) {
-                        details.closeThen(status.authenticationRequested)
-                    } else {
-                        details.close()
-                        backend.retryAuth()
-                    }
-                }
-            }
+            MenuRule { visible: refreshAction.visible || updatesAction.visible }
             MenuAction {
                 id: refreshAction
                 objectName: "syncRefreshAction"
-                visible: !status.needsAttention && status.coreState !== "unreachable" && !backend.syncPaused
-                enabled: backend.authState === "authenticated" && !status.working
+                visible: !status.needsAttention && status.coreState !== "unreachable" && !backend.syncPaused && !status.working
+                enabled: backend.authState === "authenticated"
                 text: qsTr("Sync Now")
                 shortcut: "R"
                 onClicked: {
@@ -716,21 +825,16 @@ Item {
                     backend.toggleSyncPaused()
                 }
             }
+            MenuRule { visible: signOutAction.visible || removeLibraryAction.visible }
             Label {
-                objectName: "syncDownloadNote"
-                visible: backend.syncPaused && backend.authState === "authenticated"
-                text: qsTr("Photos you open can still download.")
+                objectName: "syncAccountLabel"
+                visible: status.canSignOut && text !== ""
+                textFormat: Text.PlainText
+                text: backend.appleId
                 Layout.fillWidth: true
-                color: theme.foreground
-                opacity: 0.75
-                font.pixelSize: 11
-                wrapMode: Text.Wrap
-            }
-            Rectangle {
-                visible: signOutAction.visible || removeLibraryAction.visible
-                Layout.fillWidth: true
-                implicitHeight: 1
-                color: theme.colors.selection
+                color: theme.colors.muted || theme.foreground
+                font.pixelSize: 12
+                wrapMode: Text.WrapAnywhere
             }
             MenuAction {
                 id: signOutAction

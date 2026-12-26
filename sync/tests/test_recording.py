@@ -177,8 +177,9 @@ class SyncTests(RecordingCase):
             srv.handle_command({"cmd": "hello", "id": 1, "record": True})
             srv._run_sync("incremental")
 
-            def written() -> list[dict[str, Any]]:
-                return [e for path in self.dir.glob("*.jsonl") for e in map(json.loads, path.read_text().splitlines())
+            def written() -> list[dict[str, Any]]:  # whole lines only: the writer may be in the middle of one
+                return [e for path in self.dir.glob("*.jsonl")
+                        for e in map(json.loads, path.read_text().rpartition("\n")[0].splitlines())
                         if e["ev"] == "run" and e["phase"] == "end"]
 
             deadline = time.monotonic() + 10

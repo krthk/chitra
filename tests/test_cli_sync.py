@@ -426,7 +426,7 @@ class CliSyncTests(WorkCase):
             with self.subTest(search):
                 run = self.run_cli("search", *search, "--json")
                 self.assertEqual(json.loads(run.stdout)["catalog"]["not_indexed"], 119, run.stderr)
-                self.assertIn("119 photos are not looked at for search yet", run.stderr)
+                self.assertIn("119 photos are not indexed yet", run.stderr)
         for search in ((), ("search", "--ocr", "word"), ("search", "--like", self.a, "--ocr", "word"), ("people", "--photos")):
             with self.subTest(search):  # text and faces come after that
                 self.assertNotIn("not_indexed", self.read(*search)["catalog"])

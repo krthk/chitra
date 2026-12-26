@@ -5,7 +5,6 @@ Canvas {
     id: glyph
     property string kind: "connected"
     property color color: theme.foreground
-    property bool animate: false
     implicitWidth: 19
     implicitHeight: 19
     Accessible.ignored: true
@@ -22,12 +21,7 @@ Canvas {
         ctx.lineCap = "round"
         ctx.lineJoin = "round"
         ctx.beginPath()
-        if (kind === "syncing") {
-            ctx.moveTo(20, 7); ctx.lineTo(20, 12); ctx.lineTo(15, 12)
-            ctx.moveTo(4, 17); ctx.lineTo(4, 12); ctx.lineTo(9, 12)
-            ctx.moveTo(6.1, 6.1); ctx.bezierCurveTo(11, 1.3, 19, 4.4, 20, 12)
-            ctx.moveTo(4, 12); ctx.bezierCurveTo(5, 19.6, 13, 22.7, 17.9, 17.9)
-        } else if (kind === "paused") {
+        if (kind === "paused") {
             ctx.arc(12, 12, 9, 0, 2 * Math.PI)
             ctx.moveTo(9, 8); ctx.lineTo(9, 16)
             ctx.moveTo(15, 8); ctx.lineTo(15, 16)
@@ -54,13 +48,5 @@ Canvas {
             }
         }
         ctx.stroke()
-    }
-    NumberAnimation on rotation {
-        from: 0
-        to: 360
-        duration: 1800
-        loops: Animation.Infinite
-        running: glyph.animate && glyph.visible
-        onRunningChanged: if (!running) glyph.rotation = 0
     }
 }

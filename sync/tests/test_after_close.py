@@ -232,6 +232,7 @@ class AfterCloseTests(WorkCase):
         app.send("sync_start", mode="incremental")
         app.wait("albums_updated")
         app.wait("sync_progress", phase="idle")
+        self.wait_until(lambda: not self.ask("status")["sync"]["running"], "the sync's end")  # just after that
         app.send("shared_album_add", id=9, album_id="FRIENDS", asset_ids=[self.a, self.b])
         self.wait_until(lambda: self.journal("post"), "the first post")
         server, = self.servers()

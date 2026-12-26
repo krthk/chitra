@@ -46,17 +46,22 @@ bool UiHarness::init(const QString &prefix,
     translator = std::make_unique<Translator>(dir.filePath("language"));
     QCoreApplication::installTranslator(translator.get());
     QString hyprctl;
-    if (hyprlandTouchpadScrollFactor > 0) {
+    if (hyprlandTouchpadScrollFactor > 0 || !desktopAnimations) {
         hyprctl = dir.filePath("hyprctl");
+        const qreal factor = hyprlandTouchpadScrollFactor > 0 ? hyprlandTouchpadScrollFactor : 1;
         if (!writeFile(hyprctl, "#!/bin/sh\necho '{\"option\": \"input:touchpad:scroll_factor\", \"float\": "
-                                    + QByteArray::number(hyprlandTouchpadScrollFactor, 'f', 6)
-                                    + ", \"set\": true }'\n")
+                                    + QByteArray::number(factor, 'f', 6) + ", \"set\": true }'\necho\n"
+                                    + "echo '{\"option\": \"animations:enabled\", \"bool\": "
+                                    + (desktopAnimations ? "true" : "false") + " }'\n")
             || !QFile::setPermissions(hyprctl, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner))
             return false;
     }
     theme = std::make_unique<Theme>(dir.path(), nullptr, hyprctl);
     if (!hyprctl.isEmpty()
-        && !QTest::qWaitFor([&] { return theme->touchpadScrollFactor() == hyprlandTouchpadScrollFactor; }, 5000))
+        && !QTest::qWaitFor([&] {
+               return (hyprlandTouchpadScrollFactor <= 0 || theme->touchpadScrollFactor() == hyprlandTouchpadScrollFactor)
+                   && theme->animations() == desktopAnimations;
+           }, 5000))
         return false;
 
     chitra::Backend::Options options;

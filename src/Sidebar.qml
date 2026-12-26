@@ -28,6 +28,7 @@ Rectangle {
     signal authenticationRequested()
     signal signOutRequested()
     signal libraryRemovalRequested()
+    signal preferencesRequested()
     signal focusReleased() // the keyboard goes back to the photos
 
     property alias headerFocused: syncHeaderControl.controlFocused
@@ -95,7 +96,8 @@ Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 34
         radius: Math.min(4, theme.radius)
-        color: isActive ? theme.colors.selection : "transparent"
+        color: isActive ? theme.colors.selection
+                           : viewMouse.containsMouse ? root.hoverColor : "transparent"
         border.width: activeFocus ? 1 : 0
         border.color: theme.accent
         activeFocusOnTab: true
@@ -146,6 +148,8 @@ Rectangle {
             }
         }
         MouseArea {
+            id: viewMouse
+            hoverEnabled: true
             anchors.fill: parent
             onClicked: viewRow.open()
         }
@@ -161,7 +165,7 @@ Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 34
         radius: Math.min(4, theme.radius)
-        color: "transparent"
+        color: foldMouse.containsMouse ? root.hoverColor : "transparent"
         border.width: activeFocus ? 1 : 0
         border.color: theme.accent
         activeFocusOnTab: true
@@ -209,6 +213,8 @@ Rectangle {
             }
         }
         MouseArea {
+            id: foldMouse
+            hoverEnabled: true
             anchors.fill: parent
             onClicked: foldRow.toggled()
         }
@@ -350,6 +356,8 @@ Rectangle {
     }
 
     color: theme.colors.lighter_background || theme.background
+    // Under the pointer: weaker than the selected row.
+    readonly property color hoverColor: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
 
     ColumnLayout {
         anchors.fill: parent
@@ -365,6 +373,7 @@ Rectangle {
             onAuthenticationRequested: root.authenticationRequested()
             onSignOutRequested: root.signOutRequested()
             onLibraryRemovalRequested: root.libraryRemovalRequested()
+            onPreferencesRequested: root.preferencesRequested()
         }
 
         // Scrollable sidebar navigation: Library, Places, My Albums, Shared Albums, Sources
@@ -426,7 +435,8 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 34
                     radius: Math.min(4, theme.radius)
-                    color: isActive ? theme.colors.selection : "transparent"
+                    color: isActive ? theme.colors.selection
+                           : allMouse.containsMouse ? root.hoverColor : "transparent"
 
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("All Photos")
@@ -451,6 +461,8 @@ Rectangle {
                         }
                     }
                     MouseArea {
+                        id: allMouse
+                        hoverEnabled: true
                         anchors.fill: parent
                         onClicked: backend.showSource("")
                     }
@@ -464,7 +476,8 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 34
                     radius: Math.min(4, theme.radius)
-                    color: isActive ? theme.colors.selection : "transparent"
+                    color: isActive ? theme.colors.selection
+                           : favMouse.containsMouse ? root.hoverColor : "transparent"
 
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("Favorites")
@@ -489,6 +502,8 @@ Rectangle {
                         }
                     }
                     MouseArea {
+                        id: favMouse
+                        hoverEnabled: true
                         anchors.fill: parent
                         onClicked: backend.setView("favorites")
                     }
@@ -520,7 +535,8 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 34
                     radius: Math.min(4, theme.radius)
-                    color: isActive ? theme.colors.selection : "transparent"
+                    color: isActive ? theme.colors.selection
+                           : mapMouse.containsMouse ? root.hoverColor : "transparent"
 
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("Places")
@@ -546,6 +562,8 @@ Rectangle {
                         }
                     }
                     MouseArea {
+                        id: mapMouse
+                        hoverEnabled: true
                         anchors.fill: parent
                         onClicked: backend.openMap()
                     }
@@ -725,7 +743,8 @@ Rectangle {
                         width: ListView.view ? ListView.view.width : 0
                         height: 34
                         radius: Math.min(4, theme.radius)
-                        color: isActiveAlbum ? theme.colors.selection : "transparent"
+                        color: isActiveAlbum ? theme.colors.selection
+                           : userAlbumMouse.containsMouse ? root.hoverColor : "transparent"
                         border.width: isDropTarget ? 2 : 0
                         border.color: theme.accent
 
@@ -805,6 +824,8 @@ Rectangle {
                         }
 
                         MouseArea {
+                            id: userAlbumMouse
+                            hoverEnabled: true
                             anchors.fill: parent
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             onClicked: mouse => {
@@ -908,7 +929,8 @@ Rectangle {
                         width: ListView.view ? ListView.view.width : 0
                         height: 34
                         radius: Math.min(4, theme.radius)
-                        color: isActiveAlbum ? theme.colors.selection : "transparent"
+                        color: isActiveAlbum ? theme.colors.selection
+                           : sharedAlbumMouse.containsMouse ? root.hoverColor : "transparent"
                         border.width: isDropTarget ? 2 : 0
                         border.color: theme.accent
 
@@ -975,6 +997,8 @@ Rectangle {
                         }
 
                         MouseArea {
+                            id: sharedAlbumMouse
+                            hoverEnabled: true
                             anchors.fill: parent
                             onClicked: backend.openAlbum(sharedAlbumDelegate.modelData.sourceId, sharedAlbumDelegate.modelData.albumId)
                         }
@@ -1007,13 +1031,16 @@ Rectangle {
                         width: ListView.view ? ListView.view.width : 0
                         height: 34
                         radius: Math.min(4, theme.radius)
-                        color: isActiveSource ? theme.colors.selection : "transparent"
+                        color: isActiveSource ? theme.colors.selection
+                           : sourceMouse.containsMouse ? root.hoverColor : "transparent"
 
                         Accessible.role: Accessible.Button
                         Accessible.name: String(sourceDelegate.modelData.label || "")
                         Accessible.onPressAction: backend.showSource(sourceDelegate.modelData.sourceId)
 
                         MouseArea {
+                            id: sourceMouse
+                            hoverEnabled: true
                             anchors.fill: parent
                             onClicked: backend.showSource(sourceDelegate.modelData.sourceId)
                         }
