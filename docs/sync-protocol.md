@@ -433,8 +433,9 @@ that the app left waiting. Only a pause, a sign-out, a removal, a refused sessio
   library to their end and applied the deletions among them, or held them (the mass-delete guard). What follows isn't waited
   for, and its failures don't fail the sync: the albums, also the shared ones and their photos, which aren't counted, and the
   passes (media types, details, people, faces). Nor does a Recently Deleted that couldn't be listed. The next sync makes up for these.
-  A request that comes while a sync still reads the photos, the app's or another guest's, is answered with that one, whatever
-  `unless_within` says. What changes during a crawl, as of a first sync, in the photos it had read comes with the next sync.
+  A request that comes while a sync still reads the photos, the app's or another guest's, or is to read them, is answered
+  with that one, whatever `unless_within` says: also a sync queued behind the one running (whose passes, say), or one owed
+  until the session is open. These are what `status` calls `sync.reading`. What changes during a crawl, as of a first sync, in the photos it had read comes with the next sync.
 - `ok: false` and a `reason`. At once: `removing` (a library removal is under way), `paused` (by the app that is, or
   was last, connected), `sign_in`, `offline`, or `recent`: a sync has read the photos' changes less than `unless_within` ago, whoever asked for it.
   `stopped`: `chitra stop` ended it (v22).

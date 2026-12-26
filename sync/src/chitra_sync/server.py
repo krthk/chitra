@@ -806,14 +806,17 @@ class SyncServer(CloudKitReading):
             recording.event("server", what="work_ended")
         self._on_settled()
 
+    def _photos_to_read(self) -> bool:
+        """Whether the photos' changes are being read, or will be: by the sync queued after the running one, or
+        once the session is open. A read that sees it in `status` asks for nothing (hub.py, src/syncserver.cpp),
+        and a guest's sync_start joins that sync (_refuse_sync), so both go by this."""
+        return ((self._sync_reading and not self._sync_cancel.is_set()) or self._sync_next_mode is not None
+                or (self._sync_owed and not self._sync_running))
+
     def report(self) -> dict[str, Any]:
         """What goes on, for `chitra status`. Reads no file, and waits for nothing that takes long."""
         _zone, done, total, phase = self._progress
-        # reading: the photos' changes are being read, or will be: by the sync that follows this one, or once the
-        # session is open. A read that sees it needs to ask for nothing (hub.py, src/syncserver.cpp).
-        reading = ((self._sync_reading and not self._sync_cancel.is_set()) or self._sync_next_mode is not None
-                   or (self._sync_owed and not self._sync_running))
-        return {"sync": {"running": self._sync_running or self._sync_owed, "reading": reading,
+        return {"sync": {"running": self._sync_running or self._sync_owed, "reading": self._photos_to_read(),
                          "phase": "" if phase == "idle" else phase, "done": done, "total": total},
                 "background": dict(zip(("phase", "done", "total"), self._background)),
                 "uploading": self._uploader.busy(),
@@ -1850,8 +1853,8 @@ class SyncServer(CloudKitReading):
         self._open_session(api, guard)
 
     def _refuse_sync(self, unless_within: float) -> str:
-        """Why there is no sync for a guest now; empty when there may be one, or one is reading what
-        there is. The app's own syncs count for ``unless_within`` too."""
+        """Why there is no sync for a guest now; empty when there may be one, or one reads or is to read what
+        there is (_photos_to_read), whatever ``unless_within`` says. The app's own syncs count for it too."""
         if self._clearing or self._removal_marker.exists():
             return "removing"
         if self._stopped:
@@ -1860,7 +1863,7 @@ class SyncServer(CloudKitReading):
             return "paused"
         if not self._auth_ready.is_set():
             return "offline" if (self._auth_state or {}).get("state", "offline") == "offline" else "sign_in"
-        if self._sync_reading and not self._sync_cancel.is_set():
+        if self._photos_to_read():
             return ""
         return "recent" if self.db.synced_within(unless_within) else ""
 

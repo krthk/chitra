@@ -23,6 +23,10 @@ constexpr int kSyncEverySec = 300;
 // "synced_at" (ISO, or null) and "sync", for the "catalog" of every answer: docs/guide.md, "How current the
 // answers are". Starts a sync if it is time for one, and waits for nothing.
 QJsonObject freshness(const chitra::Backend::Options &paths, chitra::query::Catalog &catalog);
+// For `chitra index-after-close --after-sync` (#759): waits as a guest of the library's server until the sync that reads
+// the photos' changes has, if one does, but asks for no sync and starts no server. starter: the `chitra-sync sync`
+// that asks for it, which is waited for first; 0: none. Whether the last sync is recent then; false once stopFd is readable.
+bool waitForSync(const chitra::Backend::Options &paths, qint64 starter, int stopFd);
 // One line on stderr when that is too long ago.
 void noteAge(const QJsonObject &freshness);
 // Adds "not_indexed" to it, and says so when there are any.

@@ -408,17 +408,37 @@ class LifecycleTables(unittest.TestCase):
                 self.assertIs(self.srv._sync_cancel.is_set(), handed_over and not goes_on)
                 self.assertIs(self.srv._sync_owed, next_mode is not None)
 
+    def photos_to_read(self, *, reading: bool, cancelling: bool, queued: bool) -> None:
+        """Sets what _photos_to_read() reads, but for given()'s sync_owed and sync_running."""
+        self.srv._sync_reading, self.srv._sync_next_mode = reading, "incremental" if queued else None
+        (self.srv._sync_cancel.set if cancelling else self.srv._sync_cancel.clear)()
+
+    def test_whether_the_photos_are_to_be_read(self) -> None:
+        """_photos_to_read(): by the running sync unless it is being cut short, by the one queued after it, or
+        by the sync owed once the session opens. `status` says it as reading (#759)."""
+        for row in table(**every("reading", "cancelling", "queued", "sync_owed", "sync_running")):
+            with self.subTest(**row):
+                self.given(sync_owed=row["sync_owed"], sync_running=row["sync_running"], auth=True)
+                self.photos_to_read(reading=row["reading"], cancelling=row["cancelling"], queued=row["queued"])
+                expected = ((row["reading"] and not row["cancelling"]) or row["queued"]
+                            or (row["sync_owed"] and not row["sync_running"]))
+                self.assertIs(self.srv._photos_to_read(), expected)
+                self.assertIs(self.srv.report()["sync"]["reading"], expected)
+        self.srv._sync_next_mode = None
+
     def test_why_a_guest_gets_no_sync(self) -> None:
         """_refuse_sync(): why a guest's sync_start (or a read) is turned away, in this order. The
-        user's pause refuses; _resting, as _rest() leaves it, doesn't (#707)."""
-        for row in table(**every("clearing", "stopped", "user_paused", "auth", "reading", "cancelling", "recent"),
+        user's pause refuses; _resting, as _rest() leaves it, doesn't (#707). A sync that reads the photos'
+        changes, or is to, is joined however recent the last (#759): one queued behind a pass, or owed."""
+        for row in table(**every("clearing", "stopped", "user_paused", "auth", "reading", "cancelling", "queued",
+                                 "sync_owed", "recent"),
                          sync_paused=BOTH, auth_state=("offline", "session_expired", None)):
             with self.subTest(**row):
-                stopped, reading, cancelling, recent, state = (row.pop(k) for k in (
-                    "stopped", "reading", "cancelling", "recent", "auth_state"))
-                self.given(**row)
-                self.srv._stopped, self.srv._sync_reading = stopped, reading
-                (self.srv._sync_cancel.set if cancelling else self.srv._sync_cancel.clear)()
+                stopped, reading, cancelling, queued, recent, state = (row.pop(k) for k in (
+                    "stopped", "reading", "cancelling", "queued", "recent", "auth_state"))
+                self.given(**row, sync_running=not row["sync_owed"])  # owed and running: as reading says
+                self.srv._stopped = stopped
+                self.photos_to_read(reading=reading, cancelling=cancelling, queued=queued)
                 self.srv._auth_state = None if state is None else {"state": state}
                 with patch.object(self.srv.db, "synced_within", lambda _seconds: recent):
                     reason = self.srv._refuse_sync(300)
@@ -430,11 +450,12 @@ class LifecycleTables(unittest.TestCase):
                     expected = "paused"
                 elif not row["auth"]:
                     expected = "offline" if state in ("offline", None) else "sign_in"
-                elif reading and not cancelling:
+                elif (reading and not cancelling) or queued or row["sync_owed"]:
                     expected = ""
                 else:
                     expected = "recent" if recent else ""
                 self.assertEqual(reason, expected)
+        self.srv._sync_next_mode = None
 
     def test_a_library_being_removed_turns_guests_away(self) -> None:
         self.given(auth=True)
