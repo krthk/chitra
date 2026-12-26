@@ -36,6 +36,8 @@ MIN_FRAMELESS = 10  # inputs of a target before its share without a frame is com
 NO_FRAME_MS = float("inf")  # an input with no frame within 1 s
 MARK_WINDOW_MS = 30000.0
 LONG_TEXT = 60
+# Where the owner's installer puts a build. Its first ones recorded no commit; the path has it.
+RELEASE_DIR = re.compile(r"/lib/chitra/releases/\d+-([0-9a-f]{12})/")
 
 
 @dataclass
@@ -47,7 +49,10 @@ class Session:
 
     @property
     def commit(self) -> str:
-        return self.info.get("commit") or self.info.get("version") or "unknown"
+        if commit := self.info.get("commit"):
+            return commit
+        release = RELEASE_DIR.search(str(self.info.get("exe") or ""))
+        return release[1] if release else self.info.get("version") or "unknown"
 
     @property
     def proc(self) -> str:

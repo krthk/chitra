@@ -81,6 +81,17 @@ class RecordingReportTests(unittest.TestCase):
                                   {"ev": "future_kind", "s": "bbbb0002", "t": 1600}],
                    torn='{"ev":"input","s":"bbbb0002","t":21')
 
+    def test_builds_that_recorded_no_commit_are_told_apart_by_their_install_path(self):
+        for day, sid, sha in (("2026-12-01", "aaaa0001", "1" * 12), ("2026-12-02", "bbbb0001", "2" * 12)):
+            info = session(sid, "", f"{day}T10:00:00+05:30")
+            info["exe"] = f"/opt/x/lib/chitra/releases/1700000000000-{sha}/bin/chitra"
+            self.write(day, [info, {"ev": "quit", "s": sid, "t": 10000}])
+        text = self.run_report()
+        builds = self.section(text, "## Sessions")
+        self.assertIn("1" * 12, builds)
+        self.assertIn("2" * 12, builds)
+        self.assertNotIn("Only one build recorded", text)
+
     def test_flags_what_got_slower_and_not_noise(self):
         self.seed()
         worse = self.section(self.run_report(), "## What got worse")
