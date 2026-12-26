@@ -2124,6 +2124,15 @@ private slots:
         QCOMPARE(find({{"Eve"}}), QString("5:1"));
         QCOMPARE(counted(), QString("3 1 -1 1")); // as many as a search finds; Dee is Ben's
 
+        // Cy turns out to be a pet, and Dee is merged into Cy: the names a build gave their faces count for nobody.
+        QVERIFY(execSql(dbPath, "UPDATE people SET detection_type = 3 WHERE person_id = 'p2'; "
+                                "UPDATE people SET merge_target = 'p2' WHERE person_id = 'p3';"));
+        QCOMPARE(find({{"Cy"}}), QString("pets_not_supported"));
+        QCOMPARE(find({{"Ben"}}), QString("1:1 3:0.7"));
+        QCOMPARE(counted(), QString("2 -1 -1 1"));
+        QVERIFY(execSql(dbPath, "UPDATE people SET detection_type = NULL WHERE person_id = 'p2'; "
+                                "UPDATE people SET merge_target = 'p1' WHERE person_id = 'p3';"));
+
         // Names of another face model's faces mean nothing: as before they were stored.
         worker.names({{"p1", rows[1].id, 1}}, "older");
         QCOMPARE(find({{"Ben"}}), QString("0:0.55 2:0.55"));
@@ -2868,9 +2877,9 @@ private slots:
         QVERIFY(lib.startConnected());
         QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() >= 9 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
         const QString status = "status";
-        const QStringList all{status, "index --json", status, "index --json --fetch-thumbnails --fetch-limit 5000",
-                              status, "index --json --fetch-thumbnails --fetch-limit 1000",
-                              status, "index --json --fetch --fetch-limit 30 --make-way", status};
+        const QStringList all{status, "index --json", status, "index --json --fetch-thumbnails --fetch-limit 5000 --no-names",
+                              status, "index --json --fetch-thumbnails --fetch-limit 1000 --no-names",
+                              status, "index --json --fetch --fetch-limit 30 --make-way --no-names", status};
         QCOMPARE(lib.asked(), all);
         QCOMPARE(lib.state(), QString("idle"));
         lib.worker->makeIndex(); // as the real one has
@@ -3097,7 +3106,7 @@ private slots:
         lib.worker->statuses({lib.status(70, 0), lib.status(0, 0)});
         lib.opts.autoStartICloud = true;
         lib.start();
-        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().contains("index --json --fetch-thumbnails --fetch-limit 70"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().contains("index --json --fetch-thumbnails --fetch-limit 70 --no-names"), kWorkerMs);
     }
 
     void autoIndexStopsUntilTheNextStart() {
@@ -3323,6 +3332,55 @@ private slots:
         asked += QStringList({"status", "index --json", "status"});
         QTRY_VERIFY2_WITH_TIMEOUT(lib.asked() == asked, qPrintable(lib.asked().join(", ")), kWorkerMs);
         QCOMPARE(lib.backend->backgroundPhase(), QString("faces"));
+    }
+
+    // #679: the faces confirmed in Photos come in a pass of their own after the people's. When it ends after the
+    // index has settled, what it brought is still named.
+    void autoIndexNamesTheFacesConfirmedAfterThePeople() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        lib.worker->status(lib.status(0, 0));
+        QVERIFY(lib.startConnected());
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.asked().isEmpty() && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QVERIFY(lib.sync());
+        QStringList asked = lib.asked();
+
+        // The people pass ends with nothing new; the faces pass goes on until the test says.
+        QVERIFY(write(lib.dir.filePath("people.sql"), "SELECT 1;"));
+        QVERIFY(write(lib.dir.filePath("faces-pending"), "") && write(lib.dir.filePath("faces-later"), ""));
+        QVERIFY(lib.sync());
+        QTRY_COMPARE_WITH_TIMEOUT(lib.backend->backgroundPhase(), QString("faces"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.asked(), asked);
+
+        QJsonObject unnamed = lib.status(0, 0);
+        unnamed["faces"] = QJsonObject{{"waiting", 0}, {"needs_larger", 0}, {"crops", 0}, {"names_due", true}};
+        lib.worker->statuses({unnamed, lib.status(0, 0)});
+        QVERIFY(write(lib.dir.filePath("faces.sql.part"), "INSERT INTO asset_faces VALUES ('icloud', 'a1', 0, 'p1', 0.5, 0.5, 0.1, '');"));
+        QVERIFY(QFile::rename(lib.dir.filePath("faces.sql.part"), lib.dir.filePath("faces.sql")));
+        QTRY_COMPARE_WITH_TIMEOUT(lib.backend->backgroundPhase(), QString(), kWorkerMs);
+        asked += QStringList({"status", "index --json", "status"});
+        QTRY_VERIFY2_WITH_TIMEOUT(lib.asked() == asked, qPrintable(lib.asked().join(", ")), kWorkerMs);
+    }
+
+    // #679: the app fetches thumbnails a few thousand at a time. Each step can find faces, so the faces are named
+    // once, when no fetching is left: not after each step.
+    void autoIndexNamesOnceItsFetchingIsDone() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        const auto unnamed = [](int faces) {
+            QJsonObject status = AutoIndexed::status(faces, 0);
+            status["faces"] = QJsonObject{{"waiting", faces}, {"needs_larger", faces}, {"names_due", true}};
+            return status;
+        };
+        lib.worker->statuses({unnamed(6000), unnamed(1000), unnamed(0), lib.status(0, 0)});
+        QVERIFY(lib.startConnected());
+        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() >= 7 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.asked(), (QStringList{"status", "index --json --fetch-thumbnails --fetch-limit 5000 --no-names",
+                                           "status", "index --json --fetch-thumbnails --fetch-limit 1000 --no-names",
+                                           "status", "index --json", "status"}));
     }
 
     // Photos that arrive while those here are looked at aren't left for another change to bring up.
@@ -3742,10 +3800,10 @@ private slots:
         QTest::addColumn<qint64>("thumbs");
         QTest::addColumn<qint64>("opened");
         QTest::addColumn<QString>("asked"); // a limit of 2 GiB: 1.61 GB for thumbnails
-        QTest::newRow("an empty cache") << qint64(0) << qint64(0) << "--fetch-limit 5000";
-        QTest::newRow("some room") << qint64(0) << qint64(1'947'483'648) << "--fetch-limit 2000";
+        QTest::newRow("an empty cache") << qint64(0) << qint64(0) << "--fetch-limit 5000 --no-names";
+        QTest::newRow("some room") << qint64(0) << qint64(1'947'483'648) << "--fetch-limit 2000 --no-names";
         QTest::newRow("no room") << qint64(0) << qint64(2'140'000'000) << "";
-        QTest::newRow("they have their share") << qint64(1'700'000'000) << qint64(530'000'000) << "--fetch-limit 5000";
+        QTest::newRow("they have their share") << qint64(1'700'000'000) << qint64(530'000'000) << "--fetch-limit 5000 --no-names";
     }
     void autoIndexThumbnailsLeaveRoomForWhatWasOpened() {
         QFETCH(qint64, thumbs);

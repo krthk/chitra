@@ -190,11 +190,13 @@ void IndexJob::takeStatus(const QJsonObject &status) {
         const bool text = m_kind == QLatin1String("text");
         const qint64 needed = text ? forText : forFaces;
         const qint64 fetch = std::min<qint64>(needed, text ? indexworker::kFetchLimit : indexworker::kFetchThumbnailsLimit);
-        plan.insert(QStringLiteral("local"), status.value(QStringLiteral("pending")).toInteger() > 0
-                                                 || status.value(QStringLiteral("sharper")).toInteger() > 0
-                                                 || of("text", "waiting") > of("text", "needs_larger") || of("text", "larger_here") > 0
-                                                 || of("faces", "waiting") > of("faces", "needs_larger") || of("faces", "crops") > 0
-                                                 || status.value(QStringLiteral("faces"))[QLatin1String("names_due")].toBool());
+        const bool local = status.value(QStringLiteral("pending")).toInteger() > 0
+                           || status.value(QStringLiteral("sharper")).toInteger() > 0
+                           || of("text", "waiting") > of("text", "needs_larger") || of("text", "larger_here") > 0
+                           || of("faces", "waiting") > of("faces", "needs_larger") || of("faces", "crops") > 0;
+        const bool names = status.value(QStringLiteral("faces"))[QLatin1String("names_due")].toBool();
+        plan.insert(QStringLiteral("local"), local || names);
+        plan.insert(QStringLiteral("onlyNames"), names && !local); // AutoIndex names once its fetching is done
         if (m_kind != QLatin1String("all")) {
             plan.insert(QStringLiteral("fetch"), fetch);
             plan.insert(QStringLiteral("fetchBytes"), text ? 0 : fetch * indexworker::kThumbnailBytes);
@@ -240,6 +242,8 @@ void IndexJob::launch(const QString &kind, int fetch, bool makeWay) {
                           << QStringLiteral("--fetch-limit") << QString::number(fetch);
     if (fetch > 0 && makeWay && kind == QLatin1String("text"))
         command.arguments << QStringLiteral("--make-way");
+    if (fetch > 0 && makeWay) // AutoIndex's steps: it names once, when no fetching is left
+        command.arguments << QStringLiteral("--no-names");
     m_errorCode.clear();
     m_outcome.clear();
     m_left = 0;

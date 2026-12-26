@@ -1635,6 +1635,13 @@ private slots:
         const QByteArray fetched = output;
         QCOMPARE(found(), (QStringList{"face0", "face1", "shown"}));
         QVERIFY2(fetched.contains("\"stage\": \"names\""), fetched.constData()); // how far it is, which the app shows
+        // What became of the downloads is the last line, after the names, as without them.
+        QList<QByteArray> lines = fetched.split('\n');
+        lines.removeIf([](const QByteArray &line) { return !line.startsWith('{'); });
+        const QJsonObject last = QJsonDocument::fromJson(lines.value(lines.size() - 1)).object();
+        QCOMPARE(last["event"].toString(), QString("fetch_done"));
+        QCOMPARE(last["fetched"].toInt(), 2);
+        QVERIFY(fetched.indexOf("\"stage\": \"names\"") < fetched.lastIndexOf("fetch_done"));
     }
 
     // A stand-in for uv, which `chitra index` starts its worker with: "text" lists one photo (or

@@ -1076,13 +1076,14 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
         done["text"] = read_text(db, ocr, photos, args, may_use_gpu, report)
         done["faces"] = read_faces(db, faces, models, photos, args, may_use_gpu, report)
         # Not in a build of some photos: that comes again and again as larger images are fetched.
-        done["names"] = None if args.photo else name_all_faces(db, faces, args, report)
+        done["names"] = None if args.photo or args.no_names else name_all_faces(db, faces, args, report)
         report({"event": "done", **done})
 
 
 def name_now(args: argparse.Namespace, model, faces, report: Callable[[dict], None]) -> None:
     """Names the faces, if what they are named from changed: after builds of some photos (`build --photo`), which
     don't, as those come one after another while larger images are fetched."""
+    os.nice(10)  # as a build: the app comes first
     index = Index(args.data_dir / "index.db", model)
     names = None
     if index.state() == "ok":
@@ -1671,35 +1672,45 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
     twice = (photo[mine][1:] == photo[mine][:-1]) & (owner[mine][1:] == owner[mine][:-1])
     mine = mine[np.isin(photo[mine], photo[mine][1:][twice])]
     label_of = dict(labels)
-    if len(mine):
-        mine = np.sort(mine)  # a photo's faces are next to each other
-        choices = {}  # face: {person: how sure}, of those it could be
-        for some, full in likeness.of(mine):
-            for face, row in zip(some, full):
-                face = int(face)
-                if face in label_of:  # whom somebody confirmed is who it is, and surer than any other
-                    choices[face] = {label_of[face]: 3.0}
-                    continue
-                row[list(not_of.get(face, ()))] = -9
-                least = NAME_STRONG if spread[face] >= 0 else FACE_THRESHOLD
-                could = {int(q): float(row[q]) for q in np.flatnonzero(row >= least)}
-                if spread[face] >= 0:  # surer than any picture says, but not the only one it could be
-                    could[int(spread[face])] = 1 + float(share[face])
-                choices[face] = could
-        for faces in np.split(mine, np.flatnonzero(np.diff(photo[mine])) + 1):
-            persons = sorted({q for f in faces for q in choices[int(f)]})
-            choice = np.full((len(faces), len(persons)), -9, np.float32)
-            for r, f in enumerate(faces):
-                for q, sure in choices[int(f)].items():
-                    choice[r, persons.index(q)] = sure
-            owner[faces] = -1
-            while choice.size:
-                f, q = np.unravel_index(choice.argmax(), choice.shape)
-                if choice[f, q] <= -9:
-                    break
-                owner[faces[f]] = persons[q]
-                choice[f, :] = -9
-                choice[:, q] = -9
+
+    def settle(faces, rows) -> None:
+        """Of one photo's faces, and their likeness to everyone: who keeps whom, surest first."""
+        choice = rows.copy()
+        for r, face in enumerate(faces.tolist()):
+            if face in label_of:  # whom somebody confirmed is who it is, and surer than any other
+                choice[r] = -9
+                choice[r, label_of[face]] = 3
+                continue
+            choice[r, list(not_of.get(face, ()))] = -9
+            choice[r, choice[r] < (NAME_STRONG if spread[face] >= 0 else FACE_THRESHOLD)] = -9
+            if spread[face] >= 0:  # surer than any picture says, but not the only one it could be
+                choice[r, spread[face]] = 1 + share[face]
+        persons = np.flatnonzero((choice > -9).any(0))
+        choice = choice[:, persons]
+        owner[faces] = -1
+        while choice.size:
+            f, q = np.unravel_index(choice.argmax(), choice.shape)
+            if choice[f, q] <= -9:
+                break
+            owner[faces[f]] = persons[q]
+            choice[f, :] = -9
+            choice[:, q] = -9
+
+    # A photo at a time, with as many whole photos at once as a piece of likeness holds: what this holds doesn't grow
+    # with the faces or the people either.
+    mine = mine[np.lexsort((mine, photo[mine]))]
+    bounds = np.r_[0, np.flatnonzero(np.diff(photo[mine])) + 1, len(mine)] if len(mine) else np.zeros(1, np.int64)
+    a = 0
+    while a < len(bounds) - 1:
+        b = a + 1
+        while b < len(bounds) - 1 and bounds[b + 1] - bounds[a] <= likeness.rows:
+            b += 1
+        chunk = mine[bounds[a]:bounds[b]]
+        full = np.concatenate([rows for _, rows in likeness.of(chunk)])
+        for c in range(a, b):
+            settle(mine[bounds[c]:bounds[c + 1]], full[bounds[c] - bounds[a]:bounds[c + 1] - bounds[a]])
+        del full
+        a = b
 
     # How sure: confirmed 1; a name that reached a face with links, the strongest link to a face of that name (at
     # least NAME_STRONG); otherwise, also for a face that kept its own name without a link, the nearest picture.
@@ -1732,15 +1743,19 @@ def naming_inputs(db: sqlite3.Connection, faces, known_crops: set[str]) -> tuple
             "SELECT asset_id, n, person_id, not_person_id, center_x, center_y FROM catalog.asset_faces "
             "WHERE source_id = ? ORDER BY asset_id, n", (SOURCE,))]
         labels = [label for label in labels if label[2] or label[3]]
-    taken = db.execute(
-        "SELECT p.id, COALESCE(a.capture_epoch_ms, 0) FROM face_photos p LEFT JOIN catalog.assets a "
-        "ON a.source_id = p.source_id AND a.asset_id = p.asset_id WHERE p.model = ? "
+    # The photos with faces that a build keeps (live_photos: neither hidden nor deleted), when they were taken, and
+    # their size, by which the confirmed faces are placed.
+    photos = db.execute(
+        "SELECT p.id, COALESCE(a.capture_epoch_ms, 0), COALESCE(p.width, 0), COALESCE(p.height, 0) FROM face_photos p "
+        "JOIN catalog.assets a ON a.source_id = p.source_id AND a.asset_id = p.asset_id "
+        "WHERE p.model = ? AND a.is_deleted = 0 AND a.is_hidden = 0 "
         "AND EXISTS (SELECT 1 FROM faces f WHERE f.photo = p.id) ORDER BY p.id", (faces.name,)).fetchall()
     digest = hashlib.sha256(repr((NAMING, faces.name, people, [ref[:2] for ref in refs], labels)).encode())
     for _, _, vector in refs:
         digest.update(vector)
-    digest.update(array("q", chain.from_iterable(taken)).tobytes())
-    return digest.hexdigest(), {"people": people, "refs": refs, "labels": labels, "taken": dict(taken)}
+    digest.update(array("q", chain.from_iterable(photos)).tobytes())
+    return digest.hexdigest(), {"people": people, "refs": refs, "labels": labels,
+                                "taken": {photo: taken for photo, taken, _, _ in photos}}
 
 
 def names_due(db: sqlite3.Connection, faces, digest: str) -> bool:
@@ -2048,6 +2063,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
                          help="only look at this photo again (can be repeated), if it has a larger image now: its text, its "
                               "faces and, if it is indexed, what it shows; index nothing new")
     command.add_argument("--cpu", action="store_true", help="don't use the GPU")
+    command.add_argument("--no-names", action="store_true",
+                         help="don't name the faces at the end: `name` does, once more photos are looked at")
     command.add_argument("--json-progress", dest="json", action="store_true")
     command = commands.add_parser("name", parents=[common], help="name the faces again, if what they are named from "
                                   "changed (a build of all does, a build of some photos doesn't)")

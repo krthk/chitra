@@ -215,28 +215,47 @@ class NameFacesTest(unittest.TestCase):
         self.assertEqual((set(owner), set(score)), ({NOBODY}, {0}))
 
     def test_memory_is_bounded_however_many_people_are_named(self):
-        # Of 400 people, every face like one of them: once, every face by every person, several times over.
+        # Of 400 people, every face like one of them: once, every face by every person, several times over. Then
+        # photos of 10 faces of 3 of 1,000 people, whose pictures are all alike: every face could be nearly anyone,
+        # and is in a photo with others of the same person; once, every such face kept all those it could be at once.
         rng = np.random.default_rng(2)
-        n, people, dim = 3000, 400, 16
-        refs = rng.normal(size=(people, dim)).astype(np.float32)
-        refs /= np.linalg.norm(refs, axis=1, keepdims=True)
-        who = rng.integers(0, people, n)
-        vec = refs[who] + 0.1 * rng.normal(size=(n, dim)).astype(np.float32)
-        vec /= np.linalg.norm(vec, axis=1, keepdims=True)
-        args = vec, rng.uniform(2015, 2025, n), np.arange(n), refs, list(range(people)), [], [], people
-        expected = chitra_index.name_faces(*args)
-        tracemalloc.start()
-        try:
-            with mock.patch.object(chitra_index, "NAME_PIECE", 16 * 1024), mock.patch.object(chitra_index, "NAME_STATE", 8 * n), \
-                    mock.patch.object(chitra_index, "LINK_ROWS", 64), mock.patch.object(chitra_index, "LINK_COLUMNS", 256):
-                owner, score = chitra_index.name_faces(*args)
-            _, peak = tracemalloc.get_traced_memory()
-        finally:
-            tracemalloc.stop()
-        self.assertTrue(np.array_equal(owner, expected[0]))
-        self.assertTrue(np.allclose(score, expected[1]))
-        self.assertGreater(np.mean(owner == who), 0.9)
-        self.assertLess(peak, n * people * 4 / 2, "half of one matrix of every face by every person")
+        dim = 16
+        for case, n, people, piece, at_once in (("apart", 3000, 400, 16, 8), ("crowded", 2000, 1000, 64, 64)):
+            with self.subTest(case):
+                if case == "apart":
+                    refs = rng.normal(size=(people, dim)).astype(np.float32)
+                    who, photos = rng.integers(0, people, n), np.arange(n)
+                else:
+                    refs = (np.ones(dim) + 0.8 * rng.normal(size=(people, dim))).astype(np.float32)
+                    who = rng.integers(0, people, (n // 10, 3))[np.arange(n // 10)[:, None], rng.integers(0, 3, (n // 10, 10))].ravel()
+                    photos = np.repeat(rng.permutation(n // 10), 10)
+                refs /= np.linalg.norm(refs, axis=1, keepdims=True)
+                vec = refs[who] + 0.1 * rng.normal(size=(n, dim)).astype(np.float32)
+                vec /= np.linalg.norm(vec, axis=1, keepdims=True)
+                if case == "crowded":
+                    self.assertGreater(np.mean((vec @ refs.T >= 0.46).sum(1)), people / 2)
+                args = vec, rng.uniform(2015, 2025, n), photos, refs, list(range(people)), [], [], people
+                expected = chitra_index.name_faces(*args)
+                tracemalloc.start()
+                try:
+                    with mock.patch.object(chitra_index, "NAME_PIECE", piece * 1024), \
+                            mock.patch.object(chitra_index, "NAME_STATE", at_once * n), \
+                            mock.patch.object(chitra_index, "LINK_ROWS", 64), mock.patch.object(chitra_index, "LINK_COLUMNS", 256):
+                        owner, score = chitra_index.name_faces(*args)
+                    _, peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+                self.assertTrue(np.array_equal(owner, expected[0]))
+                self.assertTrue(np.allclose(score, expected[1]))
+                if case == "apart":
+                    self.assertGreater(np.mean(owner == who), 0.9)
+                else:  # a person once a photo, whoever could be whom
+                    named = owner >= 0
+                    pairs = set()
+                    for p, o in zip(photos[named].tolist(), owner[named].tolist()):
+                        self.assertNotIn((p, o), pairs)
+                        pairs.add((p, o))
+                self.assertLess(peak, n * people * 4 / 2, "half of one matrix of every face by every person")
 
     def test_links_hold_a_few_pairs_of_each_face_however_alike_they_all_are(self):
         # A child with thousands of faces in a few months, all alike: once, every pair above the bar was kept.
@@ -381,16 +400,46 @@ class NamesInBuildTest(WorkerTest):
     def test_names_come_once_fetching_is_done(self):
         self.photo("p", f"{A} @ 10 10")
         self.photo("q", "1 1 0 0")  # no face, until a larger image shows one
+        # `chitra index --fetch` builds without naming, then names once the fetching is done.
+        self.assertEqual((self.build("--no-names")["names"], self.names()), (None, {}))
+        self.assertEqual(self.status()["faces"]["names_due"], True)
         self.build()
         self.assertEqual(self.names(), {("p", 0): ("ana", 1.0)})
         self.library.cache_image("icloud|q", "display", b"1 1 0 0\nsize 100 100\n" + f"{A} @ 10 10".encode())
         self.assertIsNone(self.build("--photo", "q")["names"])
         self.assertEqual(self.status()["faces"]["names_due"], True)
+        self.nice.reset_mock()
         code, lines = self.run_worker("name", "--json-progress")
+        self.nice.assert_called_once_with(10)  # as a build: the app comes first
         self.assertEqual(code, 0, lines)
         self.assertEqual(lines[-1], {"event": "done", "names": {"named": 2, "confirmed": 0, "seconds": mock.ANY}})
         self.assertEqual(self.names(), {("p", 0): ("ana", 1.0), ("q", 0): ("ana", 1.0)})
         self.assertEqual(self.run_worker("name", "--json-progress")[1], [{"event": "done", "names": None}])
+
+    def test_a_photo_read_again_at_another_size_is_named_again(self):
+        # Confirmed faces are placed by their centre in the photo's size: the same faces in a larger image may be others.
+        self.photo("p", f"{A} @ 10 10")
+        self.build()
+        self.library.cache_image("icloud|p", "display", b"1 1 0 0\nsize 200 200\n" + f"{A} @ 10 10".encode())
+        self.assertEqual(self.build("--photo", "p")["faces"]["read"], 1)
+        self.assertEqual(self.status()["faces"]["names_due"], True)
+        self.assertIsNotNone(self.build()["names"])
+
+    def test_hidden_and_deleted_photos_are_named_again(self):
+        # Their faces leave the index at the next build, and so do the names that came along them: the app has to
+        # know that there is a build to run.
+        for asset in ("p", "q", "r"):
+            self.photo(asset, f"{A} @ 10 10")
+        self.build()
+        self.assertEqual(len(self.names()), 3)
+        for change, gone in (("is_hidden", "q"), ("is_deleted", "r")):
+            with self.subTest(change):
+                self.library.sql(f"UPDATE assets SET {change} = 1 WHERE asset_id = ?", gone)
+                self.assertEqual(self.status()["faces"]["names_due"], True)
+                self.assertIsNotNone(self.build()["names"])
+                self.assertNotIn((gone, 0), self.names())
+                self.assertEqual(self.status()["faces"]["names_due"], False)
+        self.assertEqual(set(self.names()), {("p", 0)})
 
     def test_naming_says_how_far_it_is(self):
         for i in range(3):

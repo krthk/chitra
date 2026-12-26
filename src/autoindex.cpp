@@ -391,8 +391,10 @@ void AutoIndex::planned() {
             + (textRoom() ? double(text) * indexworker::kLargerImageBytes : 0);
     m_left = wantFaces + wantText;
     // What arrived while the photos here were looked at is looked at, too. What is left of the same
-    // ones can't be read.
-    if (setup || (plan.value(QStringLiteral("local")).toBool() && m_localDone != m_look.fingerprint)) {
+    // ones can't be read. Faces are named once, when nothing more is fetched: each fetch step can find more.
+    const bool local = plan.value(QStringLiteral("local")).toBool()
+                       && !(plan.value(QStringLiteral("onlyNames")).toBool() && wantFaces + wantText > 0);
+    if (setup || (local && m_localDone != m_look.fingerprint)) {
         step(QStringLiteral("local"), 0);
     } else if (wantFaces > 0) {
         step(QStringLiteral("faces"), std::min(wantFaces, faceRoom()));

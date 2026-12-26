@@ -105,7 +105,7 @@ public:
             bool known = false; // there is a reference picture or a named face to go by
         };
         bool named = false;         // the faces' names are stored: the vectors aren't needed
-        QHash<QByteArray, int> ids; // of everyone and those merged into them: their places in `all`
+        QHash<QByteArray, int> ids; // of everyone but pets and those merged into them: their places in `all`
         QVector<Person> all;        // everyone given
         std::vector<float> vectors; // of their reference pictures, one after another
         std::vector<int> owners;    // of each vector: its place in `all`

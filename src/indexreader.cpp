@@ -468,6 +468,8 @@ bool IndexReader::readPeople(const QVector<PersonFaces> &everyone, const QString
         }
         unread.push_back(isUnread);
         faceless.push_back(!person.crops.isEmpty() && !person.waiting && !isMissing && !people->all.last().known);
+        if (person.pet) // the stored names are of people's faces: whoever was named a pet since has none
+            continue;
         for (const QString &id : person.merged)
             people->ids.insert(id.toUtf8(), int(people->all.size()) - 1);
         people->ids.insert(person.id.toUtf8(), int(people->all.size()) - 1);
