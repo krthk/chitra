@@ -419,6 +419,70 @@ class DeltaTests(_Tmp):
         # Both changes were sent before the crawl reached its last slow page.
         self.assertEqual(sum(b["inserted"] for b in sink.batches[: seen_at_slow_page[-1]]), 2)
 
+    def _stand_in_delta(self, zone: FakeZone, *, fault_on_page: int = 0) -> tuple[list[str], list[tuple]]:
+        """One incremental sync: the names it looked up, and the records it skipped."""
+        srv, _, service = make_server(self.tmp, [zone])
+        client = service.library("PrimarySync").all._client
+        pages = 0
+
+        def hook(kind: str, offset: int) -> None:
+            nonlocal pages
+            if kind == "changes":
+                pages += 1
+                if pages == fault_on_page:
+                    raise Fault("network down")
+
+        zone.fault_hook = hook
+        try:
+            with patch.object(client, "lookup", wraps=client.lookup) as lookup, \
+                    patch.object(reading_mod.recording, "skipped") as skipped:
+                srv._run_sync("incremental")
+        finally:
+            srv.shutdown()
+            zone.fault_hook = None
+        return [n for c in lookup.call_args_list for n in c.kwargs["record_names"]], skipped.call_args_list
+
+    def test_stand_ins_of_shared_library_photos_are_not_looked_up(self) -> None:
+        # Apple's devices keep changing the Personal zone's stand-ins of Shared Library photos (#793).
+        zone = self._crawled(250)
+        before = sorted(_all_rows(self.db))
+        zone.touch_stand_ins([f"SHARED-{i}" for i in range(60)] * 2)
+        looked_up, skipped = self._stand_in_delta(zone)
+        self.assertEqual(looked_up, [])
+        self.assertEqual(skipped, [], "not counted as photos iCloud didn't find")
+        self.assertEqual(sorted(_all_rows(self.db)), before)
+        self.assertEqual(self._token(), zone.token(), "the delta was read to its end")
+
+    def test_a_stand_ins_tombstone_still_removes_the_photo_stored_in_the_personal_zone(self) -> None:
+        # The photo moved to the Shared Library; the catalog still has it under PrimarySync (#741).
+        zone = self._crawled(250)
+        moved = zone.asset_name(7)
+        zone.touch_stand_ins([moved, moved])
+        zone.purge_stand_ins([moved])
+        _, skipped = self._stand_in_delta(zone)  # its lookups are the deletion's own check
+        self.assertEqual(skipped, [])
+        self.assertEqual(_query_one(self.db, f"SELECT is_deleted, zone_name FROM assets WHERE asset_id = '{moved}'"),
+                         (1, "PrimarySync"))
+        self.assert_matches_remote(zone)
+
+    def test_pages_mixing_stand_ins_and_photos_look_up_only_the_photos_and_checkpoint_as_before(self) -> None:
+        zone = FakeZone(count=250, changes_page=10)
+        self.sync_once(zone)
+        zone.touch_stand_ins([f"SHARED-{i}" for i in range(15)])
+        (new,) = zone.add_new(1)  # its asset and master records are the 16th and 17th
+        zone.touch_stand_ins([f"SHARED-{i}" for i in range(15, 30)])
+        with patch.object(reading_mod, "CHANGES_APPLY_CHUNK", 5):
+            # The 4th page request fails: pages 1-3 were read, page 2 is the last read in full.
+            looked_up, _ = self._stand_in_delta(zone, fault_on_page=4)
+            self.assertEqual(zone.token_pos(self._token()), 20)
+            self.assertIn(zone.asset_name(new), db_active_names(self.db))
+            self.assertEqual(set(looked_up), {zone.asset_name(new), zone.master_name(new)})
+            looked_up, skipped = self._stand_in_delta(zone)
+        self.assertEqual(looked_up, [], "the photo was applied before the checkpoint")
+        self.assertEqual(skipped, [])
+        self.assertEqual(self._token(), zone.token())
+        self.assert_matches_remote(zone)
+
     def _assert_flushed_before_idle(self, sink: EventSink, rows: int) -> None:
         # The UI reloads when sync goes idle: no change may be held back past that point.
         self.assertEqual(sum(b["inserted"] for b in sink.batches), rows)
