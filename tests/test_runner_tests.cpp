@@ -6,14 +6,25 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <cstdio>
+
 namespace {
 const char kAsSuite[] = "CHITRA_TEST_RUNNER_AS_SUITE";
+const char kHold[] = "CHITRA_TEST_RUNNER_HOLD";
 }
 
 class AlphaFixture : public QObject {
     Q_OBJECT
 private slots:
-    void passes() {}
+    // Asked to, holds a temporary folder, says where, and waits to be told to go on.
+    void passes() {
+        if (!qEnvironmentVariableIsSet(kHold))
+            return;
+        const QTemporaryDir held;
+        std::printf("holding %s\n", qPrintable(held.path()));
+        std::fflush(stdout);
+        std::getchar();
+    }
     void rows_data() {
         QTest::addColumn<int>("n");
         QTest::newRow("one") << 1;
@@ -54,10 +65,14 @@ class TestRunnerTests : public QObject {
         }
     };
 
-    static Run suite(const QStringList &arguments) {
-        QProcess process;
+    static QProcessEnvironment suiteEnvironment() {
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
         env.insert(kAsSuite, "1");
+        return env;
+    }
+
+    static Run suite(const QStringList &arguments, const QProcessEnvironment &env = suiteEnvironment()) {
+        QProcess process;
         process.setProcessEnvironment(env);
         process.start(QCoreApplication::applicationFilePath(), arguments);
         Run run;
@@ -69,7 +84,51 @@ class TestRunnerTests : public QObject {
         return run;
     }
 
+    // Starts a run that stops in passes() holding a temporary folder, and returns that folder.
+    static QString startHolding(QProcess &process, const QString &temp) {
+        QProcessEnvironment env = suiteEnvironment();
+        env.insert(kHold, "1");
+        env.insert("TMPDIR", temp);
+        process.setProcessEnvironment(env);
+        process.start(QCoreApplication::applicationFilePath(), {"passes"});
+        QByteArray out;
+        while (process.waitForReadyRead(60000)) {
+            out += process.readAllStandardOutput();
+            const int start = out.indexOf("holding ");
+            const int end = start < 0 ? -1 : out.indexOf('\n', start);
+            if (end >= 0)
+                return QString::fromUtf8(out.mid(start + 8, end - start - 8));
+        }
+        return {};
+    }
+
 private slots:
+    // A killed run never gets to remove its temporary folders; the next one does, and leaves
+    // those of a run that is still going.
+    void theNextRunRemovesWhatAKilledRunLeft() {
+        const QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        QProcess killed, running;
+        const QString left = startHolding(killed, temp.path());
+        const QString held = startHolding(running, temp.path());
+        QVERIFY(left.startsWith(temp.path()));
+        QVERIFY(held.startsWith(temp.path()));
+        killed.kill();
+        QVERIFY(killed.waitForFinished(60000));
+        QVERIFY(QDir(left).exists());
+
+        QProcessEnvironment env = suiteEnvironment();
+        env.insert("TMPDIR", temp.path());
+        QCOMPARE(suite({"works"}, env).exitCode, 0);
+        QVERIFY(!QDir(left).exists());
+        QVERIFY(QDir(held).exists());
+
+        running.write("\n");
+        QVERIFY(running.waitForFinished(60000));
+        QCOMPARE(running.exitCode(), 0);
+        QCOMPARE(QDir(temp.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList());
+    }
+
     void aClassNameRunsThatClassOnly() {
         const Run all = suite({"AlphaFixture"});
         QCOMPARE(all.exitCode, 0);
