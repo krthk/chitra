@@ -3,7 +3,8 @@
 #728 will replace the overlapping flags (_sync_paused, _user_paused, _working_on, _sync_owed,
 _guest_passes, _work_after_close, _app_here, _clearing) with a smaller state model. These tables are
 written before it, so that the refactor can show it changes no decision. Each drives one server's
-state directly, with no thread, network or other process: the uploader's ``busy()`` and the sync's
+state directly, with no network or other process, and none of the server's threads: the resolver
+and the download workers are never started (NoThreads), the uploader's ``busy()`` and the sync's
 ``_stop_sync`` are stand-ins, and _sync_running or _shared_album_add are only set, never started.
 
 A table that is too big to write out lists its expected answers as a small function of the row,
@@ -20,11 +21,12 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from unittest.mock import patch
 
 from pyicloud.exceptions import PyiCloudPCSTimeoutException
 
+from chitra_sync import server as server_mod
 from chitra_sync.server import SyncServer
 
 BOTH = (False, True)
@@ -65,21 +67,49 @@ def works_alone_today(**row: Any) -> bool:
     return row["working_on"] and has_work_today(**row)  # the session, the pause and clearing are not read
 
 
+class NoThreads:
+    """Stands in for server.py's ``threading`` while it is patched in: a Thread it makes is kept in
+    ``made`` and never runs; everything else is the real module's."""
+
+    def __init__(self) -> None:
+        self.made: list[SimpleNamespace] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(threading, name)
+
+    def Thread(self, *, target: Callable[..., Any], args: tuple[Any, ...] = (), **kwargs: Any) -> SimpleNamespace:
+        thread = SimpleNamespace(target=target, args=args, started=False, is_alive=lambda: False,
+                                 join=lambda timeout=None: None)
+        thread.start = lambda: setattr(thread, "started", True)
+        self.made.append(thread)
+        return thread
+
+
 class LifecycleTables(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.settled: list[bool] = []
-        self.srv = SyncServer(db_path=self.root / "catalog.db", cache_dir=self.root / "cache",
-                              session_dir=self.root / "session", out_stream=io.StringIO(), err_stream=io.StringIO(),
-                              load_apple_id_fn=lambda: None, save_apple_id_fn=lambda _: True,
-                              clear_apple_id_fn=lambda: None, on_settled=lambda: self.settled.append(True))
-        self.addCleanup(self.srv.shutdown)
+        self.threads = NoThreads()
+        with self.no_threads(), patch.object(server_mod.Downloader, "start", lambda _self: None):
+            self.srv = SyncServer(db_path=self.root / "catalog.db", cache_dir=self.root / "cache",
+                                  session_dir=self.root / "session", out_stream=io.StringIO(),
+                                  err_stream=io.StringIO(), load_apple_id_fn=lambda: None,
+                                  save_apple_id_fn=lambda _: True, clear_apple_id_fn=lambda: None,
+                                  on_settled=lambda: self.settled.append(True))
+        self.addCleanup(self.srv.shutdown)  # with no thread to join
+        self.assertEqual([t.target for t in self.threads.made], [self.srv._resolve_worker_loop])
+        self.assertEqual(self.srv._downloader.workers, [])
+        self.threads.made.clear()
         self.uploading = False
         self.stops: list[bool] = []
         self.replace(self.srv._uploader, "busy", lambda: self.uploading)
         self.replace(self.srv, "_stop_sync", lambda: self.stops.append(True))
+
+    def no_threads(self) -> Any:
+        """While it lasts, a thread server.py makes is kept in self.threads.made and never runs."""
+        return patch.object(server_mod, "threading", self.threads)
 
     def replace(self, target: Any, name: str, new: Any) -> None:
         patcher = patch.object(target, name, new)
@@ -481,33 +511,85 @@ class LifecycleTables(unittest.TestCase):
                 self.assertEqual(self.settled, [True] if owed and not started else [])
 
     def test_a_refused_session_ends_the_work(self) -> None:
-        """_report_refused(): iCloud refused the open session. Whatever went on without the app rests,
-        a guest's passes included (their sync stops; _rest() leaves _guest_passes to its end). A session
-        a newer sign-in has replaced only stops being usable."""
-        emitted: list[str] = []
-        self.replace(self.srv, "_emit_adp_blocked", lambda: emitted.append("adp_blocked"))
-        self.replace(self.srv, "_emit_capabilities", lambda: emitted.append("capabilities"))
+        """_report_refused(): iCloud refused the open session. It is told as ended (_emit_auth_state:
+        no longer usable, the sign-in noted, a guest's owed sync dropped), and whatever went on without
+        the app rests, a guest's passes included (their sync stops; _rest() leaves _guest_passes to its
+        end). A session a newer sign-in has replaced only stops being usable. Only _emit is a stand-in."""
+        emitted: list[tuple[str, str | None]] = []
+        self.replace(self.srv, "_emit", lambda payload, clients=None: emitted.append((payload["event"],
+                                                                                      payload.get("state"))))
+        marker = self.srv._sign_in_marker
         api, guard = object(), object()
-        for row in table(session=("open", "replaced by a sign-in", "closed"), **every("working_on", "guest_passes",
-                                                                                     "auth")):
+        for row in table(session=("open", "replaced by a sign-in", "closed"),
+                         **every("working_on", "guest_passes", "auth", "sync_owed")):
             with self.subTest(**row):
                 session = row.pop("session")
                 self.given(**row)
                 self.srv._api = object() if session == "closed" else api
                 self.srv._api_guard = guard
                 self.srv._session_guard = guard if session == "open" else object()
+                self.srv._auth_state = None
+                marker.unlink(missing_ok=True)
                 emitted.clear()
                 before = self.flags()
                 ended = self.srv._report_refused((api, guard), PyiCloudPCSTimeoutException("refused"))
-                rests = session == "open" and (row["working_on"] or row["guest_passes"])
-                self.assertIs(ended, session == "open")
-                self.assertEqual(self.flags(), {**before, **({"working_on": False, "sync_paused": True} if rests else {})})
+                is_open = session == "open"
+                rests = is_open and (row["working_on"] or row["guest_passes"])
+                drops_owed = is_open and row["sync_owed"]
+                self.assertIs(ended, is_open)
+                self.assertEqual(self.flags(), {**before, **({"working_on": False, "sync_paused": True} if rests else {}),
+                                                **({"sync_owed": False} if drops_owed else {})})
                 self.assertEqual(self.stops, [True] if rests else [])
-                self.assertEqual(self.settled, [True] if rests else [])
-                unusable = session == "replaced by a sign-in" and row["auth"]
+                self.assertEqual(self.settled, [True] * (drops_owed + rests))
+                unusable = is_open or (session == "replaced by a sign-in" and row["auth"])
                 self.assertIs(self.srv._auth_ready.is_set(), row["auth"] and not unusable)
-                self.assertEqual(emitted, ["adp_blocked"] if session == "open" else ["capabilities"] if unusable else [])
+                self.assertEqual((self.srv._auth_state or {}).get("state"), "adp_blocked" if is_open else None)
+                self.assertEqual(marker.read_text() if marker.exists() else None, "adp_blocked" if is_open else None)
+                expected = ([("auth_state", "adp_blocked"), ("capabilities", None)] if is_open
+                            else [("capabilities", None)] if unusable else [])
+                self.assertEqual(emitted, expected)
         self.srv._api = self.srv._api_guard = self.srv._session_guard = None
+
+    def test_may_start_a_sync(self) -> None:
+        """_start_sync_locked(), the one place a sync starts: never without a session. A running sync
+        takes the request as its own, and queues a run after it only when it is being cut short, is only
+        backfilling, or a guest asks after it has read the photos' changes (in full if either was full).
+        Otherwise a run starts, reading. Neither pause is read: the callers look at them. Only the
+        sync's thread is a stand-in, made and started but never run."""
+        for row in table(**every("session", "sync_running", "reading", "backfilling", "cancelling", "for_guest",
+                                 "user_paused"), mode=("incremental", "full"), queued=(None, "incremental", "full")):
+            with self.subTest(**row):
+                self.given(user_paused=row["user_paused"], sync_running=row["sync_running"], auth=True)
+                srv = self.srv
+                srv._api = object() if row["session"] else None
+                srv._sync_reading, srv._sync_backfilling = row["reading"], row["backfilling"]
+                (srv._sync_cancel.set if row["cancelling"] else srv._sync_cancel.clear)()
+                srv._sync_next_mode, srv._sync_why, srv._sync_changes = row["queued"], "before", [3, 4]
+                self.threads.made.clear()
+                with self.no_threads():
+                    started = srv._start_sync_locked(mode=row["mode"], for_guest=row["for_guest"], why="asked")
+                state = {"running": srv._sync_running, "reading": srv._sync_reading, "queued": srv._sync_next_mode,
+                         "cancelling": srv._sync_cancel.is_set(), "why": srv._sync_why, "changes": srv._sync_changes,
+                         "threads": [(t.target, t.args, t.started) for t in self.threads.made]}
+                unchanged = {"running": row["sync_running"], "reading": row["reading"], "queued": row["queued"],
+                             "cancelling": row["cancelling"], "why": "before", "changes": [3, 4], "threads": []}
+                if not row["session"]:
+                    self.assertIs(started, False)
+                    self.assertEqual(state, unchanged)
+                elif row["sync_running"]:
+                    self.assertIs(started, True)
+                    queues = (row["cancelling"] or row["backfilling"]
+                              or (row["for_guest"] and not row["reading"]))
+                    full = "full" in (row["mode"], row["queued"])
+                    self.assertEqual(state, {**unchanged, **({"queued": "full" if full else row["mode"]}
+                                                             if queues else {})})
+                else:
+                    self.assertIs(started, True)
+                    self.assertEqual(state, {**unchanged, "running": True, "reading": True, "cancelling": False,
+                                             "why": "asked", "changes": [0, 0],
+                                             "threads": [(srv._sync_loop, (row["mode"],), True)]})
+        self.srv._api = None
+        self.srv._sync_running = False
 
     def test_a_sync_runs_again_under_a_new_session(self) -> None:
         """_sync_until_done(): after a run, the queued run follows, paused or not. A run whose session a
