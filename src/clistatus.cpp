@@ -226,7 +226,8 @@ int runStatus(const QStringList &args) {
                                       "and what waits for you. Starts nothing.")
                      : QStringLiteral("Usage: chitra stop\n\n"
                                       "Stops what is still running after the Chitra window has closed. Chitra continues from there\n"
-                                      "the next time it starts. Changes nothing while the window is open."));
+                                      "the next time it starts, except a post to a Shared Album: check the album before posting\n"
+                                      "again. Changes nothing while the window is open."));
         return 0;
     }
     if (!parser.positionalArguments().isEmpty())

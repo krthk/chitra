@@ -125,6 +125,10 @@ for line in sys.stdin:
             emit({"event": "album_created", "id": message["id"], "title": message["title"],
                   "ok": False, "code": "write_busy"})
             continue
+        if mode_file.exists() and mode_file.read_text().strip() == "create_raises":  # as the hub answers it
+            emit({"event": "error", "id": message["id"], "code": "command_failed",
+                  "message": "album_create failed: RuntimeError"})
+            continue
         if mode_file.exists() and mode_file.read_text().strip() == "create_fails":
             emit({"event": "album_created", "id": message["id"], "title": message["title"],
                   "ok": False, "code": "album_create_failed"})

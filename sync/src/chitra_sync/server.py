@@ -2857,8 +2857,11 @@ class SyncServer:
                     refusal = exc
                     self._log(f"Shared Album post: could not read the album again: {type(exc).__name__}")
             if posted and refusal and not _is_refusal(refusal) and usable():
-                # Not asked for here, where a dead connection would hold up the answer.
-                self._sync_after_upload()
+                try:
+                    # Not asked for here, where a dead connection would hold up the answer.
+                    self._sync_after_upload()
+                except Exception as exc:  # the next sync reads the album anyway: still answer
+                    self._log(f"Shared Album post: could not start a sync: {type(exc).__name__}")
             with self._favorite_lock:
                 self._shared_album_add = None
             code = "album_unavailable" if closed else "shared_album_add_failed"

@@ -1923,6 +1923,7 @@ private slots:
         // Not created: no photo is sent.
         for (const auto &[mode, message] : {std::pair<const char *, const char *>
                  {"create_busy", "Couldn’t create “Gone” in iCloud. Nothing was added."},
+                 {"create_raises", "Couldn’t create “Gone” in iCloud. Nothing was added."},
                  {"create_fails", "iCloud didn’t confirm “Gone”. Check your albums before trying again."}}) {
             const int before = rig.commands().size();
             QVERIFY(rig.setMode(mode));

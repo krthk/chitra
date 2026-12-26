@@ -300,6 +300,14 @@ class SharedAlbumAddTests(unittest.TestCase):
         self.assertEqual((reply["ok"], reply["added"]), (True, ["P1"]))
         sync.assert_called_once_with()
 
+    def test_a_sync_that_cannot_start_still_lets_the_run_end(self) -> None:
+        self.photo("P1")
+        self.hosts.on["webgetassets"] = lambda _: (500, {})
+        with patch.object(self.srv, "_sync_after_upload", side_effect=RuntimeError("can't start new thread")):
+            reply = self.add("P1")
+        self.assertEqual((reply["ok"], reply["added"]), (True, ["P1"]))
+        self.assertFalse(self.srv.report()["posting"])
+
     def cache_files(self) -> dict[str, bytes]:
         return {str(p.relative_to(self.root / "cache")): p.read_bytes()
                 for p in (self.root / "cache").rglob("*") if p.is_file() and "thumbs" not in p.parts}

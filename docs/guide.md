@@ -170,7 +170,8 @@ Work continues after the window closes (icloud.work_after_close).
   while that is open, look in its iCloud menu. If photos wait although it isn't running, its `waiting_for` says for
   what: `app` (the next start of Chitra), `battery`, `offline`, `room` (in the cache), `setting` (it may not
   download photos) or `downloads` (they didn't help lately).
-- `chitra stop` ends the work, within a few seconds. The next start of Chitra goes on from there.
+- `chitra stop` ends the work, within a few seconds. The next start of Chitra goes on from there,
+  except a post to a Shared Album: it ends, so check the album before posting the rest again.
   It leaves alone a sidecar that an open Chitra window is connected to: it then changes nothing, says so,
   and exits with 1.
 - To have the work end with the window, turn off **Finish work after closing** in Preferences.

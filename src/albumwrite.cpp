@@ -23,7 +23,7 @@ AlbumWrite::AlbumWrite(ICloudSource *source, Done done, QObject *parent)
             return;
         if (m_state == State::Creating) {
             Result result;
-            result.createProblem = QStringLiteral("album_create_failed");
+            result.createProblem = QStringLiteral("not_sent"); // so no one is asked to look for it
             finish(result);
         } else {
             notSent();
