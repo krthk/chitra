@@ -129,8 +129,8 @@ public:
         QString cover;
     };
     const Recent *recent(int index) const;
-    // For tests: whether a count runs on its thread now, and how many were begun.
-    bool isCounting() const { return m_pool.activeThreadCount() > 0; }
+    // For tests: whether a count runs on its thread or its answer is still to come (#758), and how many were begun.
+    bool isCounting() const { return m_counting || m_pool.activeThreadCount() > 0; }
     int countsBegun() const { return m_countsBegun; }
 
 signals:
