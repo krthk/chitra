@@ -194,6 +194,7 @@ private:
     std::shared_ptr<const SearchNames> m_names; // null: not here yet
     bool m_namesOutdated = true;
     bool m_loadingNames = false;
+    bool m_shelfReadAgain = false; // names read before a change were read once more for the shelf since it opened
     int m_namesEpoch = 0; // one more each time the library is removed
     struct Waiting {
         QString text;

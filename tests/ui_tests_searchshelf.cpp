@@ -50,6 +50,13 @@ class SearchShelfUiTests : public UiTestBase {
         return QTest::currentTestFailed() ? nullptr : shelf;
     }
 
+    // The count of a shelf opened again after a change, for a shelf that stays on screen: as when the user goes on
+    // in the shelf before that count is there (#738).
+    void countAgain(UiHarness &ui) {
+        suggestions(ui)->setActive(false);
+        suggestions(ui)->setActive(true);
+    }
+
     // Ready: the lists are those of the chips in the field now.
     void waitForLists(UiHarness &ui) {
         QTRY_VERIFY_WITH_TIMEOUT(suggestions(ui)->isReady(), kWorkerMs);
@@ -524,8 +531,8 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // A sync that brings other pictures or bars during a drag ends the drag: what it went over isn't where it was, and
-    // letting go chooses nothing (#710).
+    // A count that brings other pictures or bars during a drag ends the drag: what it went over isn't where it was, and
+    // letting go chooses nothing (#710, #738).
     void aSyncDuringADragEndsIt() {
         UiHarness ui;
         QVERIFY(ui.init("shelf-drag-sync", "en", false, [](const QString &data, const QString &root) {
@@ -555,6 +562,7 @@ private slots:
         // February comes back.
         QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET is_deleted = 0 WHERE asset_id LIKE '2019-02-%';"));
         search->catalogChanged();
+        countAgain(ui);
         QTRY_VERIFY_WITH_TIMEOUT(named(pictures, "searchDatesPicture_20190201"), kWorkerMs);
         QCOMPARE(shelf->property("chosenFirst").toInt(), 0);
         QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, to);
@@ -572,6 +580,7 @@ private slots:
         QCOMPARE(shelf->property("chosenFirst").toInt(), 20190101);
         QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET local_day = 20171215 WHERE asset_id = '2018-01-0';"));
         search->catalogChanged();
+        countAgain(ui);
         QTRY_COMPARE_WITH_TIMEOUT(suggestions(ui)->bars().size(), 109, kWorkerMs);
         QTRY_COMPARE(shelf->property("chosenFirst").toInt(), 0);
         settle(ui.window);
@@ -1183,6 +1192,7 @@ private slots:
         QVERIFY(!lists->isReady());
         QVERIFY(!shelf->property("shown").toBool());
         ui.backend->search()->catalogChanged();
+        countAgain(ui); // the names are read when it opens again
         QTRY_VERIFY_WITH_TIMEOUT(lists->isReady(), kWorkerMs);
         QVERIFY(!lists->places().isEmpty());
         QTRY_VERIFY(shelf->property("shown").toBool());
@@ -1287,8 +1297,9 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // A recount that leaves nothing to offer hides the shelf: the keyboard it had goes back to the field, where the
-    // arrows and Enter are the field's again rather than those of a shelf no longer on screen (#710).
+    // A count that leaves nothing to offer hides the shelf: the keyboard it had goes back to the field, where the
+    // arrows and Enter are the field's again rather than those of a shelf no longer on screen (#710). Here the count
+    // of the shelf opened again after a change, which comes after the keyboard went into the old tiles (#738).
     void anEmptiedShelfGivesBackTheKeyboard() {
         UiHarness ui;
         QVERIFY(ui.init("shelf-emptied", "en", false, seedShelfCatalog));
@@ -1310,9 +1321,18 @@ private slots:
         QVERIFY(shelf->property("shown").toBool());
         QVERIFY(tiles->hasActiveFocus());
 
-        // It is hidden: nothing is left.
+        // It is hidden while the shelf is closed: nothing is left.
+        pressKey(ui.window, Qt::Key_Escape); // to the field
+        pressKey(ui.window, Qt::Key_Escape); // the shelf closes
+        QVERIFY(!named(ui.root, "searchShelfLoader")->isVisible());
         QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET is_hidden = 1 WHERE asset_id = '2022-02-0';"));
         ui.backend->search()->catalogChanged();
+        worker.holdIndex(true); // the count waits for the index
+        pressKey(ui.window, Qt::Key_Down); // the shelf opens again, with the old tiles
+        QTRY_VERIFY(tiles->hasActiveFocus());
+        QVERIFY(shelf->property("shown").toBool());
+        QVERIFY(suggestions(ui)->isCounting());
+        worker.holdIndex(false);
         QTRY_VERIFY_WITH_TIMEOUT(suggestions(ui)->isReady() && !suggestions(ui)->isCounting(), kWorkerMs);
         QTRY_VERIFY(!shelf->property("shown").toBool());
         QVERIFY(input->hasActiveFocus());
@@ -1846,8 +1866,8 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // A count again while the date picker is open (a sync): the dates in sight and the keyboard's stay where they
-    // were (#710).
+    // A count that comes while the date picker is open (that of the shelf opened again after a sync): the dates in
+    // sight and the keyboard's stay where they were (#710, #738).
     void aRecountKeepsTheDatesInSight() {
         UiHarness ui;
         QVERIFY(ui.init("shelf-recount", "en", false, seedShelfCatalog));
@@ -1855,7 +1875,17 @@ private slots:
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
+        const int january = suggestions(ui)->months().first().toMap().value("photos").toInt();
+        // A photo of January 2018 moves to February while the shelf is closed: the months are counted again when it
+        // opens, and that count waits while the keyboard goes into the date picker.
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(!named(ui.root, "searchShelfLoader")->isVisible());
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET local_day = 20180216 WHERE asset_id = '2018-01-0';"));
+        ui.backend->search()->catalogChanged();
+        worker.holdIndex(true);
         pressKey(ui.window, Qt::Key_Down);
+        QTRY_VERIFY(named(ui.root, "searchShelfTiles")->hasActiveFocus());
+        QVERIFY(suggestions(ui)->isCounting());
         pressKey(ui.window, Qt::Key_End);
         pressKey(ui.window, Qt::Key_Return);
         auto *pictures = named(ui.root, "searchDatesPictures");
@@ -1870,10 +1900,10 @@ private slots:
         QVERIFY(named(pictures, currentName) && named(pictures, currentName)->property("current").toBool());
         QVERIFY(inViewport(named(pictures, currentName), pictures));
 
-        // A photo of January 2018 moves to February: the months are counted again.
-        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET local_day = 20180216 WHERE asset_id = '2018-01-0';"));
-        ui.backend->search()->catalogChanged();
-        QTRY_VERIFY_WITH_TIMEOUT(suggestions(ui)->isReady() && suggestions(ui)->months().first().toMap().value("photos").toInt() == 5, kWorkerMs);
+        // The count is there.
+        QCOMPARE(suggestions(ui)->months().first().toMap().value("photos").toInt(), january);
+        worker.holdIndex(false);
+        QTRY_VERIFY_WITH_TIMEOUT(suggestions(ui)->isReady() && suggestions(ui)->months().first().toMap().value("photos").toInt() == january - 1, kWorkerMs);
         settle(ui.window);
         QCOMPARE(pictures->property("currentIndex").toInt(), current);
         QVERIFY(named(pictures, currentName) && named(pictures, currentName)->property("current").toBool());

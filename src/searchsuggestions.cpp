@@ -95,9 +95,14 @@ void SearchSuggestions::setActive(bool active) {
     if (std::exchange(m_active, active) == active)
         return;
     emit activeChanged();
-    if (!m_active)
+    if (!m_active) {
         stopCount(); // counted again when it opens: the lists are still old
-    else if (m_outdated)
+        return;
+    }
+    // SearchController reads the names again now, should the catalog have changed: the lists wait for them, or a new
+    // place would come after the others, under the pointer. Until then the old lists stay.
+    m_waitsForNames = m_namesOld;
+    if (m_outdated || m_old)
         startCount();
 }
 
@@ -146,40 +151,30 @@ void SearchSuggestions::findChosenFace() {
 
 void SearchSuggestions::setNames(std::shared_ptr<const SearchNames> names) {
     m_names = std::move(names);
-    m_namesOld = false;
+    m_namesOld = m_waitsForNames = false;
+    if (m_counting)
+        return; // its answer comes with them: the old lists stay whole until then
     rebuild();
-    if (m_names && m_answer && !m_outdated && !m_counting)
+    if (m_names && m_answer && !m_outdated)
         setReady(true); // the count was there first
 }
 
 void SearchSuggestions::indexChanged() {
     ++m_indexEpoch;
-    countAgain();
+    outdate();
 }
 
 void SearchSuggestions::catalogChanged() {
     ++m_catalogEpoch;
-    // A photo may have been hidden or deleted: no cover shows until a count has checked them, the lists in their places.
-    if (!std::exchange(m_coversHeld, true)) {
-        rebuild();
-        if (std::any_of(m_recents.cbegin(), m_recents.cend(), [](const Recent &recent) { return !recent.cover.isEmpty(); }))
-            emit recentsChanged();
-    }
-    // Places may have come or gone: a count that is there first waits for their names, or new places would show later
-    // and move the tiles under the pointer.
-    m_namesOld = m_names != nullptr;
-    countAgain();
+    m_namesOld = m_names != nullptr; // places may have come or gone
+    outdate();
 }
 
-void SearchSuggestions::countAgain() {
+// Nothing is counted, and nothing on screen changes: a sync brings batch after batch, and the shelf shows what it
+// showed until it opens again (#738). A photo hidden or deleted meanwhile may be offered until then.
+void SearchSuggestions::outdate() {
     m_unchosen.reset();
-    m_outdated = true;
-    if (m_counting) { // it finishes, for an answer at last during a sync that brings batch after batch
-        m_again = true;
-        return;
-    }
-    setReady(false);
-    startCount();
+    m_old = true;
 }
 
 void SearchSuggestions::setReady(bool ready) {
@@ -197,7 +192,6 @@ void SearchSuggestions::refresh() {
 void SearchSuggestions::stopCount() {
     ++m_generation; // what still comes of it is for nothing, and what reads stops
     m_counting = false;
-    m_again = false;
 }
 
 // The timeline's bars for these days: months, but a run of more than a year without photos in one bar, and no more
@@ -342,27 +336,23 @@ void SearchSuggestions::startCount() {
             m_counting = false;
             if (!error.isEmpty())
                 emit logged(QStringLiteral("Counting what to offer under the search field failed: %1").arg(error));
+            // Of the catalog and the index now, unless they changed while it counted.
+            const bool current = error.isEmpty() && catalogEpoch == m_catalogEpoch && epoch == m_indexEpoch;
             if (unchosen) {
                 m_order = unchosen;
                 m_orderEpoch = epoch;
-                if (!m_again) // else of an older catalog
+                if (current)
                     m_unchosen = unchosen;
             }
-            take(answer, catalogEpoch == m_catalogEpoch && error.isEmpty());
-            if (!error.isEmpty())
-                m_outdated = true; // counted again when it opens again
-            if (std::exchange(m_again, false)) {
-                m_outdated = true;
-                setReady(false);
-                startCount();
-            }
+            take(answer);
+            m_old = !current; // counted again when it opens again
         }, Qt::QueuedConnection);
     });
 }
 
-void SearchSuggestions::take(std::shared_ptr<const Answer> answer, bool current) {
+void SearchSuggestions::take(std::shared_ptr<const Answer> answer) {
     m_answer = std::move(answer);
-    m_outdated = false;
+    m_outdated = m_old = false;
     // A recent search's picture that is hidden or deleted now goes; what was remembered since wasn't checked.
     bool covered = false;
     for (Recent &recent : m_recents) {
@@ -385,17 +375,17 @@ void SearchSuggestions::take(std::shared_ptr<const Answer> answer, bool current)
             shown = m_library != Library::Both;
         }
     }
-    // Checked since the catalog changed: the covers show again.
-    const bool released = current && std::exchange(m_coversHeld, false);
-    if (covered || shown || released)
+    if (covered || shown)
         emit recentsChanged();
     rebuild();
-    // The places are named, or not at all: not one after the other under the pointer.
-    setReady(m_names != nullptr && !m_namesOld);
+    // The places are named, or not at all: not one after the other under the pointer. Waiting for their new names,
+    // the old lists stay as they are, and so does `ready`.
+    if (!m_waitsForNames)
+        setReady(m_names != nullptr);
 }
 
 void SearchSuggestions::rebuild() {
-    if (!m_answer || m_namesOld) // the lists as they were, until the names of the catalog now are here too
+    if (!m_answer || m_waitsForNames) // the lists as they were, until the names of the catalog now are here too
         return;
     const Answer &answer = *m_answer;
     const QLocale locale;
@@ -471,7 +461,7 @@ void SearchSuggestions::rebuild() {
     for (const Place &place : std::as_const(places)) {
         placeList << QVariantMap{{QStringLiteral("id"), place.id}, {QStringLiteral("label"), place.label},
                                  {QStringLiteral("photos"), answer.guessed ? -1 : place.group->photos},
-                                 {QStringLiteral("cover"), cover(place.group->cover)}};
+                                 {QStringLiteral("cover"), thumbUrl(place.group->cover)}};
     }
 
     // Years, newest first. The newest day of a year or month has its newest photo.
@@ -488,7 +478,7 @@ void SearchSuggestions::rebuild() {
             yearList << QVariantMap{{QStringLiteral("year"), year}, {QStringLiteral("label"), locale.toString(QDate(year, 1, 1), QStringLiteral("yyyy"))},
                                     {QStringLiteral("firstDay"), year * 10000 + 101},
                                     {QStringLiteral("lastDay"), year * 10000 + 1231}, {QStringLiteral("photos"), answer.guessed ? -1 : photos},
-                                    {QStringLiteral("cover"), this->cover(cover)}};
+                                    {QStringLiteral("cover"), thumbUrl(cover)}};
         }
         if (yearList.size() == 1 && answer.all.days.cbegin()->first != 0)
             yearList.clear(); // every photo is in it: it narrows nothing
@@ -513,7 +503,7 @@ void SearchSuggestions::rebuild() {
                                  {QStringLiteral("year"), first.year()}, {QStringLiteral("month"), first.month()},
                                  {QStringLiteral("label"), firstOfYear ? Translator::formatYearMonth(locale, first)
                                                                        : locale.standaloneMonthName(first.month(), QLocale::ShortFormat)},
-                                 {QStringLiteral("photos"), answer.guessed ? -1 : group.photos}, {QStringLiteral("cover"), cover(group.cover)}};
+                                 {QStringLiteral("photos"), answer.guessed ? -1 : group.photos}, {QStringLiteral("cover"), thumbUrl(group.cover)}};
     }
     for (const Bar &bar : whole.bars) {
         barList << QVariantMap{{QStringLiteral("firstDay"), bar.firstDay}, {QStringLiteral("lastDay"), bar.lastDay},
@@ -551,7 +541,7 @@ void SearchSuggestions::rebuildDays() {
                                 {QStringLiteral("label"), locale.toString(it->first % 100)},
                                 {QStringLiteral("name"), Translator::formatShortDay(locale, day, firstOfYear)},
                                 {QStringLiteral("photos"), m_answer->guessed ? -1 : it->second.photos},
-                                {QStringLiteral("cover"), cover(it->second.cover)}};
+                                {QStringLiteral("cover"), thumbUrl(it->second.cover)}};
         }
     }
     if (list == m_days)
@@ -589,14 +579,10 @@ QVariantList SearchSuggestions::recents() const {
         if (!recent.query.text.isEmpty())
             parts << recent.query.text;
         list << QVariantMap{{QStringLiteral("label"), locale.createSeparatedList(parts)},
-                            {QStringLiteral("cover"), m_library == Library::Both || m_libraryCovers.contains(recent.cover) ? cover(recent.cover) : QString()},
+                            {QStringLiteral("cover"), m_library == Library::Both || m_libraryCovers.contains(recent.cover) ? thumbUrl(recent.cover) : QString()},
                             {QStringLiteral("chips"), recent.query.chips.size()}};
     }
     return list;
-}
-
-QString SearchSuggestions::cover(const QString &key) const {
-    return m_coversHeld ? QString() : thumbUrl(key);
 }
 
 const SearchSuggestions::Recent *SearchSuggestions::recent(int index) const {
@@ -705,7 +691,7 @@ void SearchSuggestions::loadRecents() {
             if (!std::exchange(m_early, {}).isEmpty())
                 saveRecents();
             emit recentsChanged();
-            if (m_outdated && !m_counting)
+            if ((m_outdated || m_old) && !m_counting)
                 startCount(); // the shelf opened before they were here
         }, Qt::QueuedConnection);
     });

@@ -850,40 +850,90 @@ private slots:
         QCOMPARE(shelf->countsBegun(), begun + 1);
     }
 
-    // Changes to the catalog while the shelf counts (a sync's batches) let that count finish, and bring one more for
-    // all of them; while it is closed they only mark its lists old (#710).
-    void catalogChangesDuringACountBringOneMore() {
+    // Changes to the catalog (a sync's batches) or the index while the shelf is open start no count and change nothing
+    // on screen. Opened again, it shows the old lists at once and counts once; a change during that count brings one
+    // more the next time it opens (#738).
+    void changesWaitForTheShelfToOpenAgain() {
         ShelfLibrary library;
         QVERIFY(library.make());
         chitra::Backend backend(library.opts, nullptr);
         QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
-        chitra::SearchSuggestions *shelf = backend.search()->suggestions();
+        chitra::SearchController *search = backend.search();
+        chitra::SearchSuggestions *shelf = search->suggestions();
         shelf->setActive(true);
-        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting() && !shelf->places().isEmpty(), kWorkerMs);
+        const auto lists = [&] {
+            return QVariantList{shelf->people(), shelf->places(), shelf->years(), shelf->months(), shelf->bars(), shelf->recents()};
+        };
+        const QVariantList before = lists();
+        QCOMPARE(ShelfLibrary::listed(shelf->years(), {"year", "photos"}), QString("2026 3, 2025 37"));
         const int begun = shelf->countsBegun();
-        library.worker->holdIndex(true);
+        QSignalSpy changed(shelf, &chitra::SearchSuggestions::changed), readiness(shelf, &chitra::SearchSuggestions::readyChanged),
+            recents(shelf, &chitra::SearchSuggestions::recentsChanged);
+        QVERIFY(execSql(QDir(library.opts.dataDir).filePath("catalog.db"),
+                        "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + library.rows[0].id.toUtf8() + "';"));
         for (int i = 0; i < 5; ++i)
-            backend.search()->catalogChanged();
-        QVERIFY(shelf->isCounting());
-        QCOMPARE(shelf->countsBegun(), begun + 1);
-        library.worker->holdIndex(false);
-        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
-        QCOMPARE(shelf->countsBegun(), begun + 2);
-        QCOMPARE(ShelfLibrary::listed(shelf->people(), {"name", "photos"}), QString("Anna 5, Ben 4, Cy 2"));
-
-        shelf->setActive(false);
-        for (int i = 0; i < 3; ++i)
-            backend.search()->catalogChanged();
+            search->catalogChanged();
+        search->indexChanged();
+        QCoreApplication::processEvents(); // whatever they would bring
         QVERIFY(!shelf->isCounting());
-        QVERIFY(!shelf->isReady());
-        QCOMPARE(shelf->countsBegun(), begun + 2);
+        QCOMPARE(shelf->countsBegun(), begun);
+        QVERIFY(shelf->isReady());
+        QVERIFY(lists() == before);
+        QCOMPARE(changed.size() + readiness.size() + recents.size(), 0);
+
+        // Opened again: the old lists at once, and new ones once counted.
+        shelf->setActive(false);
+        library.worker->holdIndex(true); // the count waits for the index
         shelf->setActive(true);
-        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
-        QCOMPARE(shelf->countsBegun(), begun + 3);
+        QCOMPARE(shelf->countsBegun(), begun + 1);
+        QVERIFY(shelf->isReady());
+        QVERIFY(lists() == before);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isCounting(), kWorkerMs);
+        search->catalogChanged(); // while it counts: it still finishes
+        library.worker->holdIndex(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!shelf->isCounting() && ShelfLibrary::listed(shelf->years(), {"year", "photos"}) == "2026 2, 2025 37", kWorkerMs);
+        QVERIFY(shelf->isReady());
+        QCOMPARE(readiness.size(), 0);
+        QCOMPARE(shelf->countsBegun(), begun + 1);
+
+        // The change during that count: counted when it opens again, once.
+        shelf->setActive(false);
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!shelf->isCounting(), kWorkerMs);
+        QCOMPARE(shelf->countsBegun(), begun + 2);
+        shelf->setActive(false);
+        shelf->setActive(true);
+        QCOMPARE(shelf->countsBegun(), begun + 2); // nothing changed since
     }
 
-    // One batch from a sync is one count of the open shelf, not one for each way the app hears of it (#710).
-    void oneCountForEachSyncBatch() {
+    // A pick while the shelf counts as it opens again counts its chips instead, and the lists are ready with them
+    // (#738).
+    void aPickWhileTheShelfOpensAgainCountsThePick() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::SearchSuggestions *shelf = search->suggestions();
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting() && !shelf->places().isEmpty(), kWorkerMs);
+        shelf->setActive(false);
+        search->catalogChanged();
+        library.worker->holdIndex(true);
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isCounting(), kWorkerMs);
+        QVERIFY(search->pickPerson("Anna"));
+        library.worker->holdIndex(false);
+        QVERIFY(searchEnds(search));
+        QCOMPARE(ShelfLibrary::listed(search->chips(), {"label"}), QString("Anna"));
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting()
+                                     && ShelfLibrary::listed(shelf->people(), {"name", "photos"}) == "Ben 2, Cy 1", kWorkerMs);
+    }
+
+    // One batch from a sync while the shelf is open counts nothing; the shelf counts once when it opens again, and
+    // has the new photo then (#738).
+    void aSyncBatchIsCountedWhenTheShelfOpensAgain() {
         ShelfLibrary library;
         QVERIFY(library.make());
         const QString dbPath = QDir(library.opts.dataDir).filePath("catalog.db");
@@ -902,23 +952,32 @@ private slots:
         });
         chitra::SearchSuggestions *shelf = backend.search()->suggestions();
         shelf->setActive(true);
-        // All is said and done: the sync, the reads of the catalog after it, and the count they brought.
+        // All is said and done: the sync, the reads of the catalog after it, and the count.
         const auto settled = [&](int synced) {
             return syncs == synced && !backend.isReadingCatalog() && shelf->isReady() && !shelf->isCounting();
         };
         QTRY_VERIFY_WITH_TIMEOUT(settled(1) && !shelf->places().isEmpty(), kWorkerMs);
         QCOMPARE(backend.authState(), QString("authenticated"));
         QCOMPARE(backend.totalCount(), 40);
+        // The first sync may have changed the catalog during the first count: what that brings is counted now.
+        shelf->setActive(false);
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(settled(1), kWorkerMs);
         const int begun = shelf->countsBegun();
         QVERIFY(write(library.dir.filePath("batch-1.sql"), syncUpsertSql(syncRows("new", QDate(2026, 1, 4), 1, 1))));
         backend.refreshNow();
         QTRY_VERIFY_WITH_TIMEOUT(settled(2), kWorkerMs);
         QCOMPARE(backend.totalCount(), 41);
+        QCOMPARE(shelf->countsBegun(), begun);
+        QCOMPARE(ShelfLibrary::listed(shelf->years(), {"year", "photos"}), QString("2026 3, 2025 37"));
+        shelf->setActive(false);
+        shelf->setActive(true);
+        QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(shelf->years(), {"year", "photos"}), QString("2026 4, 2025 37"), kWorkerMs);
         QCOMPARE(shelf->countsBegun(), begun + 1);
-        QCOMPARE(ShelfLibrary::listed(shelf->years(), {"year", "photos"}), QString("2026 4, 2025 37"));
     }
 
-    // People found by a build of the index are counted again, as for a change to the catalog (#710).
+    // People found by a build of the index are counted when the shelf opens again, as for a change to the catalog;
+    // while it is open nothing changes (#738).
     void indexBuildsCountTheShelfAgain() {
         ShelfLibrary library;
         library.opts.program = SearchWorker::program(library.opts.dataDir);
@@ -937,8 +996,14 @@ private slots:
         QVERIFY(backend.indexJob()->start());
         library.worker->faces("p3", {library.rows[2].id, library.rows[20].id, library.rows[21].id, library.rows[22].id});
         library.worker->holdBuild(false);
-        QTRY_VERIFY_WITH_TIMEOUT(!backend.isIndexRunning(), kWorkerMs);
+        const int begun = shelf->countsBegun();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.isIndexRunning(), kWorkerMs); // and the shelf told
+        QCOMPARE(shelf->countsBegun(), begun);
+        QCOMPARE(ShelfLibrary::listed(shelf->people(), {"name", "photos"}), QString("Anna 5, Ben 4, Cy 2"));
+        shelf->setActive(false);
+        shelf->setActive(true);
         QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(shelf->people(), {"name", "photos"}), QString("Anna 5, Ben 4, Cy 4"), kWorkerMs);
+        QVERIFY(shelf->isReady());
     }
 
     // An index with the text in photos but no faces: the shelf of a search for words still has its places and dates (#710).
@@ -962,7 +1027,7 @@ private slots:
     }
 
     // A build of the index that finds more of someone puts them where their photos in the whole library say, also
-    // when the shelf was first counted for a search: not only the numbers change (#710).
+    // when the shelf was first counted for a search: not only the numbers change (#710), once it opens again (#738).
     void indexBuildsReorderThePeople() {
         ShelfLibrary library;
         library.opts.program = SearchWorker::program(library.opts.dataDir);
@@ -984,9 +1049,15 @@ private slots:
         QVERIFY(backend.indexJob()->start());
         const auto &rows = library.rows;
         library.worker->faces("p3", {rows[2].id, rows[20].id, rows[21].id, rows[22].id, rows[23].id, rows[24].id}); // 6
+        const int begun = shelf->countsBegun();
         library.worker->holdBuild(false);
-        QTRY_VERIFY_WITH_TIMEOUT(!backend.isIndexRunning(), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.isIndexRunning(), kWorkerMs); // and the shelf told
+        QCOMPARE(shelf->countsBegun(), begun);
+        QCOMPARE(ShelfLibrary::listed(shelf->people(), {"name", "photos"}), QString("Anna 3, Ben 3, Cy 1")); // until it opens again
+        shelf->setActive(false);
+        shelf->setActive(true);
         QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(shelf->people(), {"name", "photos"}), QString("Cy 1, Anna 3, Ben 3"), kWorkerMs);
+        QVERIFY(shelf->isReady());
     }
 
     // Names read while the library is removed are of the library that went: nothing typed afterwards is read by
@@ -1041,8 +1112,9 @@ private slots:
         QCOMPARE(ShelfLibrary::listed(shelf->people(), {"name", "photos"}), QString("Anna 1, Ben 2, Cy 1"));
     }
 
-    // A place a sync brings is offered while the shelf is open, though nothing is typed (#710).
-    void newPlacesComeToTheOpenShelf() {
+    // A place a sync brings is offered when the shelf opens again, though nothing is typed: its name is read again
+    // then (#710, #738).
+    void newPlacesComeWhenTheShelfOpensAgain() {
         ShelfLibrary library;
         QVERIFY(library.make());
         chitra::Backend backend(library.opts, nullptr);
@@ -1055,7 +1127,77 @@ private slots:
         QVERIFY(execSql(QDir(library.opts.dataDir).filePath("catalog.db"),
                         "UPDATE assets SET latitude = -12.05, longitude = -77.04 WHERE asset_id = '" + library.rows[30].id.toUtf8() + "';"));
         search->catalogChanged();
+        QVERIFY(!search->isLoadingNames()); // nothing is typed
+        QCOMPARE(ShelfLibrary::listed(shelf->places(), {"label"}), QString("Canada, Japan, Chile"));
+        shelf->setActive(false);
+        shelf->setActive(true);
         QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(shelf->places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2, Peru 1"), kWorkerMs);
+        QVERIFY(shelf->isReady());
+    }
+
+    // Names read before a sync and still on their way when the shelf opens again are of the catalog before it: the
+    // shelf has them read once more and waits for those, rather than leave out a place the sync brought (#738).
+    void namesReadBeforeASyncAreReadAgainForTheShelf() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::SearchSuggestions *shelf = search->suggestions();
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting() && !shelf->places().isEmpty(), kWorkerMs);
+        QCOMPARE(ShelfLibrary::listed(shelf->places(), {"label"}), QString("Canada, Japan, Chile"));
+        shelf->setActive(false);
+        // Names are read, and on their way to this thread, when a sync brings a photo in Lima.
+        search->catalogChanged();
+        search->prepare();
+        QDeadlineTimer deadline(kWorkerMs);
+        while (search->isLoadingNames() && !deadline.hasExpired())
+            QTest::qSleep(5); // no events: what they bring waits
+        QVERIFY(!search->isLoadingNames());
+        QVERIFY(execSql(QDir(library.opts.dataDir).filePath("catalog.db"),
+                        "UPDATE assets SET latitude = -12.05, longitude = -77.04 WHERE asset_id = '" + library.rows[30].id.toUtf8() + "';"));
+        search->catalogChanged();
+        shelf->setActive(true); // they come, and are read again
+        QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(shelf->places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2, Peru 1"), kWorkerMs);
+        QVERIFY(shelf->isReady());
+    }
+
+    // Names that come while the shelf is closed, read before a sync, are kept from it: it doesn't change its lists by
+    // them, and when it opens it waits for new ones and its count, and changes once with both (#738).
+    void outdatedNamesWaitForTheShelfToOpen() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        const QString dbPath = QDir(library.opts.dataDir).filePath("catalog.db");
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::SearchSuggestions *shelf = search->suggestions();
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting() && !shelf->places().isEmpty(), kWorkerMs);
+        QCOMPARE(ShelfLibrary::listed(shelf->places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2"));
+        shelf->setActive(false);
+        // Both photos in Chile are hidden, and names are read, without Chile; on their way, a sync brings a photo in Lima.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 1 WHERE asset_id IN ('" + library.rows[10].id.toUtf8() + "', '"
+                                    + library.rows[11].id.toUtf8() + "');"));
+        search->catalogChanged();
+        search->prepare();
+        QDeadlineTimer deadline(kWorkerMs);
+        while (search->isLoadingNames() && !deadline.hasExpired())
+            QTest::qSleep(5); // no events: what they bring waits
+        QVERIFY(!search->isLoadingNames());
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = -12.05, longitude = -77.04 WHERE asset_id = '"
+                                    + library.rows[30].id.toUtf8() + "';"));
+        search->catalogChanged();
+        QSignalSpy changed(shelf, &chitra::SearchSuggestions::changed);
+        QCoreApplication::processEvents(); // they come, to a closed shelf
+        QCOMPARE(ShelfLibrary::listed(shelf->places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2"));
+        QCOMPARE(changed.size(), 0);
+        shelf->setActive(true);
+        QCOMPARE(ShelfLibrary::listed(shelf->places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2"));
+        QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(shelf->places(), {"label", "photos"}), QString("Canada 5, Japan 5, Peru 1"), kWorkerMs);
+        QCOMPARE(changed.size(), 1); // all at once
+        QVERIFY(shelf->isReady());
     }
 
     // A date chosen in the picker wins over one typed and not searched for yet (#710).
@@ -1129,7 +1271,7 @@ private slots:
         QVERIFY(search->pickPerson("Anna"));
         // Searched for: the pick is the only one to hold its chips now.
         QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(search->chips(), {"label"}), QString("Anna"), kWorkerMs);
-        search->catalogChanged(); // the names are read again, for the open shelf; they come with the next events
+        search->catalogChanged(); // the names are old: the search reads them again, and they come with the next events
         search->run("\"sunset\"");
         library.worker->holdIndex(false);
         QVERIFY(searchEnds(search));
@@ -1173,8 +1315,8 @@ private slots:
         QCOMPARE(ShelfLibrary::listed(shelf.places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2"));
     }
 
-    // A count that comes before the names of the places after a change to the catalog waits for them: the lists stay
-    // as they were until both are there, and a new place doesn't come after the others under the pointer (#710).
+    // The shelf opened again after a change to the catalog shows its old lists until both the count and the names of
+    // the places are there: a new place doesn't come after the others under the pointer (#710, #738).
     void aRecountWaitsForTheNewNamesOfPlaces() {
         ShelfLibrary library;
         QVERIFY(library.make());
@@ -1189,15 +1331,51 @@ private slots:
         for (int row = 20; row < 26; ++row)
             sql += "UPDATE assets SET latitude = -12.05, longitude = -77.04 WHERE asset_id = '" + library.rows[row].id.toUtf8() + "';";
         QVERIFY(execSql(QDir(library.opts.dataDir).filePath("catalog.db"), sql));
-        QSignalSpy changed(&shelf, &chitra::SearchSuggestions::changed);
+        QSignalSpy changed(&shelf, &chitra::SearchSuggestions::changed), readiness(&shelf, &chitra::SearchSuggestions::readyChanged);
+        const int begun = shelf.countsBegun();
         shelf.catalogChanged();
+        QCOMPARE(shelf.countsBegun(), begun); // open: nothing until it opens again
+        shelf.setActive(false);
+        shelf.setActive(true);
+        QCOMPARE(shelf.countsBegun(), begun + 1);
         QTRY_VERIFY_WITH_TIMEOUT(!shelf.isCounting(), kWorkerMs); // counted, and the names not read yet
-        QVERIFY(!shelf.isReady());
+        QVERIFY(shelf.isReady());
         QCOMPARE(ShelfLibrary::listed(shelf.places(), {"label", "photos"}), before);
-        QCOMPARE(changed.size(), 1); // only the covers, held until a count had checked them
+        QCOMPARE(changed.size() + readiness.size(), 0);
         shelf.setNames(placeNames(library.opts));
         QVERIFY(shelf.isReady());
         QCOMPARE(ShelfLibrary::listed(shelf.places(), {"label", "photos"}), QString("Peru 6, Canada 5, Japan 5, Chile 2"));
+        QCOMPARE(changed.size(), 1); // all at once
+    }
+
+    // The names of places that come before the count of the shelf opened again leave the old lists as they were:
+    // a place whose photos were all hidden goes with the count, not before the rest has changed too (#738).
+    void namesBeforeTheCountKeepTheListsWhole() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        chitra::SearchSuggestions shelf({library.opts.dataDir, library.opts.cacheDir, false});
+        shelf.setNames(placeNames(library.opts));
+        shelf.setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf.isReady() && !shelf.isCounting(), kWorkerMs);
+        QCOMPARE(ShelfLibrary::listed(shelf.places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2"));
+        // Both photos in Chile are hidden.
+        QVERIFY(execSql(QDir(library.opts.dataDir).filePath("catalog.db"),
+                        "UPDATE assets SET is_hidden = 1 WHERE asset_id IN ('" + library.rows[10].id.toUtf8() + "', '"
+                            + library.rows[11].id.toUtf8() + "');"));
+        shelf.catalogChanged();
+        shelf.setActive(false);
+        library.worker->holdIndex(true); // the count waits for the index
+        shelf.setActive(true);
+        QVERIFY(shelf.isCounting());
+        QSignalSpy changed(&shelf, &chitra::SearchSuggestions::changed);
+        shelf.setNames(placeNames(library.opts)); // without Chile
+        QCOMPARE(ShelfLibrary::listed(shelf.places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2"));
+        QCOMPARE(changed.size(), 0);
+        QVERIFY(shelf.isReady());
+        library.worker->holdIndex(false);
+        QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(shelf.places(), {"label", "photos"}), QString("Canada 5, Japan 5"), kWorkerMs);
+        QCOMPARE(changed.size(), 1); // all at once
+        QVERIFY(shelf.isReady());
     }
 
     // A recent search's picture in the other library than the one chosen isn't shown, nor forgotten: it shows again
@@ -1238,7 +1416,7 @@ private slots:
     }
 
     // A recent search's picture that was hidden or deleted since is not shown, here or after a restart: checked on
-    // each count, while the shelf is open and when it opens again (#710).
+    // each count, which the shelf makes when it opens again (#710, #738).
     void recentPicturesHiddenSinceGo() {
         ShelfLibrary library;
         QVERIFY(library.make());
@@ -1261,8 +1439,12 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
         QCOMPARE(covers(), thumb(library.rows[0].id) + ", " + thumb(library.rows[1].id));
 
+        // Hidden while it is open: still offered until it opens again.
         QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + library.rows[0].id.toUtf8() + "';"));
         search->catalogChanged();
+        QCOMPARE(covers(), thumb(library.rows[0].id) + ", " + thumb(library.rows[1].id));
+        shelf->setActive(false);
+        shelf->setActive(true);
         QTRY_COMPARE_WITH_TIMEOUT(covers(), ", " + thumb(library.rows[1].id), kWorkerMs);
         // Closed while the other is deleted: gone when it opens again.
         shelf->setActive(false);
@@ -1275,9 +1457,9 @@ private slots:
                                       .value("search/recents").toString().contains(library.rows[1].id), kWorkerMs);
     }
 
-    // Once the catalog changes, no list shows a cover until a count since has checked it: a photo hidden meanwhile is
-    // never offered, while the shelf is open or when it opens again; the tiles keep their places (#710).
-    void coversWaitForACountAfterAChange() {
+    // The count when the shelf opens again checks every list's pictures: a photo hidden since is the cover of none,
+    // and the next newest takes its place (#738).
+    void coversAreCheckedWhenTheShelfOpensAgain() {
         ShelfLibrary library;
         QVERIFY(library.make());
         const QString dbPath = QDir(library.opts.dataDir).filePath("catalog.db");
@@ -1301,37 +1483,22 @@ private slots:
             }
             return out;
         };
-        const auto places = [&] { return ShelfLibrary::listed(shelf->places(), {"label"}); };
         // The newest photo is the cover of the recent search, Japan, 2026, January and its 3rd.
         QCOMPARE(covers().count(thumb(library.rows[0].id)), 5);
-        const QString placesBefore = places();
-        QStringList seen; // every cover the lists had
-        QObject context;
-        for (const auto signal : {&chitra::SearchSuggestions::changed, &chitra::SearchSuggestions::recentsChanged, &chitra::SearchSuggestions::daysChanged})
-            connect(shelf, signal, &context, [&] { seen << covers(); });
+        const QString places = ShelfLibrary::listed(shelf->places(), {"label"});
 
         QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + library.rows[0].id.toUtf8() + "';"));
         search->catalogChanged();
-        QCOMPARE(covers().join("").size(), 0); // none until they are checked
-        QCOMPARE(places(), placesBefore);
-        QCOMPARE(shelf->recents().size(), 1);
-        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
-        QCOMPARE(covers().count(thumb(library.rows[1].id)), 4); // the next newest, but for the recent search: none
-        QVERIFY(!seen.contains(thumb(library.rows[0].id)));
-
-        // Closed while another is hidden: none when it opens again, until they are checked.
+        QCOMPARE(covers().count(thumb(library.rows[0].id)), 5); // open: as it was
         shelf->setActive(false);
-        seen.clear();
-        QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + library.rows[1].id.toUtf8() + "';"));
-        search->catalogChanged();
-        QCOMPARE(covers().join("").size(), 0);
         shelf->setActive(true);
-        QCOMPARE(covers().join("").size(), 0);
-        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
-        QCOMPARE(covers().count(thumb(library.rows[2].id)), 4);
-        QVERIFY(!seen.contains(thumb(library.rows[1].id)));
+        QCOMPARE(covers().count(thumb(library.rows[0].id)), 5); // the old tiles until the count is there
+        QTRY_VERIFY_WITH_TIMEOUT(!covers().contains(thumb(library.rows[0].id)), kWorkerMs); // and the names of places
+        QVERIFY(shelf->isReady());
+        QCOMPARE(covers().count(thumb(library.rows[1].id)), 4); // the next newest, but for the recent search: none
+        QCOMPARE(shelf->recents().value(0).toMap().value("cover").toString(), QString());
+        QCOMPARE(ShelfLibrary::listed(shelf->places(), {"label"}), places);
     }
-
     // A recent search keeps its place by name, not by its position in the regions file, which another build of it may
     // change: it searches that place again, and one whose place is no longer known, or kept without its name, goes (#710).
     void recentPlacesKeepTheirPlace() {
