@@ -521,7 +521,7 @@ class Downloader:
                 return  # a replaced session's refusal: download it again under the newer one
             failed(redact_text(self._error_text(exc)))
         finally:
-            if began:
+            if recording.on:  # also for one begun before recording: its try mustn't pass to the next
                 attempt = recording.take_download_attempt()
                 recording.timed("download", began, tier=tier, attempt=attempt, refetched=attempt > 1, **outcome)
             with self._cond:

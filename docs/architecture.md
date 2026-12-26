@@ -1472,8 +1472,9 @@ anywhere: the files stay in `$XDG_STATE_HOME/chitra/recording` (`CHITRA_RECORD_D
 - **The report:** `python3 scripts/recording_report.py` reads the files and prints Markdown for an agent. It leads with
   what got worse in the newest build compared with earlier ones, then the slowest interactions, what happened around
   each mark, notice and error text by length, Qt warnings, and a Sync section: runs and zone steps against the previous
-  build, requests that failed or were sent again, records skipped by reason, download failures by tier, stalls and
-  exceptions, and what went on while no window was open. By default it reads only the installed app's sessions on
+  build (only runs that were done, whole, and steps not cut short are timed), requests that failed or were sent
+  again, records skipped by reason, download failures by tier, stalls and exceptions, and what went on while no window
+  was open. By default it reads only the installed app's sessions on
   this computer: development and test builds run with the same settings and would mix in.
 - **The sync server records too.** Each client's `hello` (and the socket's `sync` line from `chitra-sync sync`) carries
   `record`, its own `diagnostics.record`. The first `true` turns `chitra_sync/recording.py` on, and it stays on until the
@@ -1487,11 +1488,11 @@ anywhere: the files stay in `$XDG_STATE_HOME/chitra/recording` (`CHITRA_RECORD_D
   records is per request, run, zone, batch or download, never per photo: HTTP requests to Apple (by patching
   `requests.Session.send` once it is on, with the attempt and wait of a request sent again; only an API's path is kept,
   anything else is named by its host), runs and each zone step (a run under way when recording starts is marked
-  partial),
+  partial, a step that raised or that the run's stop or failure cut short is marked incomplete),
   catalog write batches with their wait for the write lock, records skipped (summed per reason at a run's end, with
-  three examples), downloads by tier and the queue's depth, iCloud writes, the server's clients and why it exits, a
-  stall (sync or downloads pending 60 s without progress, checked only while they are pending), and any uncaught
-  exception, written out at once with the end of its traceback. Free text goes through `redact.py` whole, before
+  three examples, each run its own), downloads by tier and the queue's depth, iCloud writes, the server's clients and
+  why it exits, a stall (sync or downloads pending 60 s without progress, checked only while they are pending), and
+  any uncaught exception, written out at once with the end of its traceback. Free text goes through `redact.py` whole, before
   it is cut to length; no token, cookie, password or Apple ID is recorded.
 - **The image index after close** (`chitra index-after-close`) records its own session (`"proc": "index"`) when its
   config has the recording on: when it started, how long it ran, why it stopped and a failure's text.

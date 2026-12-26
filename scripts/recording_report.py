@@ -575,15 +575,18 @@ def section_qt(sessions: list[Session]) -> str:
 
 def sync_times(group: list[Session]) -> dict[str, list[float]]:
     """How long the sync server's runs and each zone's steps took (ms), by mode and by step and zone.
-    Not a partial run's: recording began while it went on, so it isn't timed whole."""
+    Only runs that were done, whole: not one stopped, failed or left part way, nor a partial one
+    (recording began while it went on); nor a zone step cut short. The others still count where runs
+    are counted."""
     d: dict[str, list[float]] = defaultdict(list)
     for s in group:
         for e in s.events:
             if not isinstance(e.get("ms"), (int, float)):
                 continue
-            if e.get("ev") == "run" and e.get("phase") == "end" and not e.get("partial"):
-                d[f"run {e.get('mode', '?')}"].append(float(e["ms"]))
-            elif e.get("ev") == "zone":
+            if e.get("ev") == "run" and e.get("phase") == "end":
+                if e.get("outcome") == "done" and not e.get("partial"):
+                    d[f"run {e.get('mode', '?')}"].append(float(e["ms"]))
+            elif e.get("ev") == "zone" and e.get("complete") is not False:
                 d[f"{e.get('how', '?')} {e.get('zone', '?')}"].append(float(e["ms"]))
     return d
 
@@ -722,7 +725,8 @@ def section_sync(sessions: list[Session]) -> str:
     outcomes: dict[str, int] = defaultdict(int)
     for e in alone_runs:
         outcomes[str(e.get("outcome", "?"))] += 1
-    times = [float(e["ms"]) for e in alone_runs if isinstance(e.get("ms"), (int, float)) and not e.get("partial")]
+    times = [float(e["ms"]) for e in alone_runs  # timed as sync_times() does
+             if isinstance(e.get("ms"), (int, float)) and e.get("outcome") == "done" and not e.get("partial")]
     went_on = [e for s in servers for e in s.of("server") if e.get("what") == "alone"]
     exits: dict[str, int] = defaultdict(int)
     for s in servers:

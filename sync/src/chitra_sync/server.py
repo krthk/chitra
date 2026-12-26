@@ -579,6 +579,7 @@ class SyncServer:
         self._run_deleted = 0
         self._run_passes_left = False  # the run left the app's passes: no window, no work after close
         self._run_pages = 0  # pages, batches and face crops the running sync read: its progress for stalls
+        self._run_skips: recording.Skips = {}  # the running sync's skipped records, this server's own
         # The running sync for the recording, which may start during it: its mode, when its
         # recorded part began (0: not recorded), and whether that was after it began.
         self._run_lock = threading.Lock()
@@ -3069,6 +3070,7 @@ class SyncServer:
         """One sync run, with its start and end in the recording."""
         self._run_seen = self._run_changed = self._run_deleted = self._run_pages = 0
         self._run_passes_left = False
+        self._run_skips.clear()
         with self._run_lock:
             self._run_mode, self._run_partial = mode, False
             self._run_began = recording.clock()
@@ -3083,20 +3085,24 @@ class SyncServer:
                 began, partial = self._run_began, self._run_partial or None
                 self._run_mode, self._run_began = None, 0
             if began:
-                skipped = recording.end_run(mode=mode)
+                skipped = recording.end_run(self._run_skips, mode=mode)
                 recording.timed("run", began, phase="end", mode=mode, why=self._sync_why, window=self._app_here,
                                 outcome=outcome, seen=self._run_seen, changed=self._run_changed,
                                 deleted=self._run_deleted, skipped=skipped, partial=partial)
                 recording.flush()
 
     def _zone_step(self, how: str, zone_name: str, step: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
-        """One step of a run for one zone, timed in the recording."""
+        """One step of a run for one zone, timed in the recording. One that raised, or that the run's
+        stop or failure cut short, is marked ``complete: false``: its time isn't the step's."""
         began = recording.clock()
-        seen = self._run_seen
+        seen, failure, complete = self._run_seen, self._sync_failure, False
         try:
-            return step(*args, **kwargs)
+            result = step(*args, **kwargs)
+            complete = not self._sync_stopping() and self._sync_failure == failure
+            return result
         finally:
-            recording.timed("zone", began, zone=zone_name, how=how, seen=self._run_seen - seen)
+            recording.timed("zone", began, zone=zone_name, how=how, seen=self._run_seen - seen,
+                            complete=None if complete else False)
 
     def _run_sync_steps(self, mode: str) -> None:
         with self._favorite_lock:
@@ -3460,13 +3466,13 @@ class SyncServer:
                 for rid in ids:
                     asset = resolved.pop(rid, None)
                     if asset is None:
-                        recording.skipped("CPLAsset", "not_found", rid)
+                        recording.skipped(self._run_skips, "CPLAsset", "not_found", rid)
                         continue
                     try:
                         rows.append(_asset_to_row(asset, zone_name))
                     except Exception as exc:
                         self._log(f"Skipping malformed changed record {rid}: {exc}")
-                        recording.skipped("CPLAsset", type(exc).__name__, rid, str(exc))
+                        recording.skipped(self._run_skips, "CPLAsset", type(exc).__name__, rid, str(exc))
                 resolved.clear()
                 # An album's listing leaves deleted and hidden photos out, so an album read
                 # meanwhile lost this one, and no album change comes with its return.
@@ -3813,7 +3819,8 @@ class SyncServer:
                     page.append((_asset_to_row(asset, zone_name), asset))
                 except Exception as exc:
                     self._log(f"Skipping malformed asset in {zone_name}: {exc}")
-                    recording.skipped("CPLAsset", type(exc).__name__, str(getattr(asset, "id", "") or ""), str(exc))
+                    recording.skipped(self._run_skips, "CPLAsset", type(exc).__name__,
+                                      str(getattr(asset, "id", "") or ""), str(exc))
             return page
 
         def _fetch_aligned(want: int) -> tuple[list[tuple[AssetRow, Any]] | None, int]:
@@ -4449,7 +4456,7 @@ class SyncServer:
                         self._cache_live_asset(row.asset_id, zone_name, asset, pin=False)
                 except Exception as exc:
                     self._log(f"Skipping malformed album asset {aid}: {exc}")
-                    recording.skipped("CPLAsset", type(exc).__name__, aid, str(exc))
+                    recording.skipped(self._run_skips, "CPLAsset", type(exc).__name__, aid, str(exc))
                 members.append(
                     AlbumMemberRow(
                         asset_id=aid,

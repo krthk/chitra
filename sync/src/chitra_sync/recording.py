@@ -60,7 +60,6 @@ _session = ""
 _start_ns = 0
 _writer: threading.Thread | None = None
 _watches: list[_Watch] = []
-_skipped: dict[tuple[str, str], list[Any]] = {}  # (type, reason) -> [count, examples, first text]
 _local = threading.local()  # the attempt the next request on this thread is
 _prev_hooks: tuple[Any, Any] | None = None
 _session_send: Callable[..., Any] | None = None
@@ -230,25 +229,29 @@ def take_download_attempt() -> int:
     return attempt
 
 
-def skipped(record_type: str, reason: str, name: str = "", text: str = "") -> None:
-    """A record of ``record_type`` left out for ``reason``: counted, and written as one ``skipped``
-    line per type and reason when the sync run ends (``end_run``)."""
+Skips = dict[tuple[str, str], list[Any]]  # one run's: (type, reason) -> [count, examples, first text]
+
+
+def skipped(skips: Skips, record_type: str, reason: str, name: str = "", text: str = "") -> None:
+    """A record of ``record_type`` left out for ``reason``: counted in its run's ``skips``, and
+    written as one ``skipped`` line per type and reason when the run ends (``end_run``). Each run
+    has its own: a retired server's sync may still run beside its successor's."""
     if not on:
         return
     with _cond:
-        entry = _skipped.setdefault((record_type or "?", reason), [0, [], text])
+        entry = skips.setdefault((record_type or "?", reason), [0, [], text])
         entry[0] += 1
         if name and len(entry[1]) < EXAMPLES:
             entry[1].append(name)
 
 
-def end_run(**fields: Any) -> int:
+def end_run(skips: Skips, **fields: Any) -> int:
     """The skipped records of the run that ends, as lines; returns how many were skipped."""
     if not on:
         return 0
     with _cond:
-        taken = dict(_skipped)
-        _skipped.clear()
+        taken = dict(skips)
+        skips.clear()
     now = time.clock_gettime_ns(_BOOT)
     total = 0
     for (record_type, reason), (count, examples, text) in taken.items():
@@ -542,4 +545,3 @@ def _reset_for_test() -> None:
         _local.__dict__.clear()
         _queue.clear()
         _watches.clear()
-        _skipped.clear()

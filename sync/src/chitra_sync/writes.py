@@ -203,7 +203,7 @@ def update_assets(library: Any, asset_ids: list[str], field_name: str, value: in
             return failed
         if delay is not None:
             time.sleep(delay)
-            waited = delay
+        waited = delay or 0.0  # a conflict alone is sent again at once
 
 
 def album_title_ok(title: Any) -> bool:

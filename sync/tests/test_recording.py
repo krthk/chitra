@@ -184,6 +184,28 @@ class SyncTests(RecordingCase):
             self.assertEqual(len(written()), 1)
 
 
+    def test_a_retried_download_begun_before_recording_leaves_no_try_to_the_next(self) -> None:
+        zone = FakeZone(count=30)
+        srv, _, _ = make_server(self.tmp, [zone])
+        self.addCleanup(srv.shutdown)
+        with patch.object(S, "EAGER_THUMB_PREFETCH", 0):  # no downloads but these
+            srv._run_sync("incremental")
+        here, refused = zone.asset_name(8), zone.asset_name(7)
+        srv._downloader.download_one(here, "thumb")  # on disk from now on
+
+        def start_now_and_refuse(asset: Any, version: str) -> None:
+            if not recording.on:
+                srv.handle_command({"cmd": "hello", "id": 1, "record": True})
+            raise OSError("connection reset")
+
+        zone.download_hook = start_now_and_refuse
+        srv._downloader.download_one(refused, "thumb")  # untimed, but its second try was said
+        zone.download_hook = None
+        srv._downloader.download_one(here, "thumb")
+        (on_disk,) = self.of("download", tier="thumb")
+        self.assertEqual((on_disk["outcome"], on_disk["attempt"], on_disk["refetched"]), ("on_disk", 1, False))
+
+
 class RequestTests(RecordingCase):
     def test_a_request_cloudkit_was_too_busy_for_is_sent_again_and_both_are_recorded(self) -> None:
         busy = json.dumps({"serverErrorCode": "TRY_AGAIN_LATER", "reason": "busy"}).encode()
@@ -298,6 +320,34 @@ class RequestTests(RecordingCase):
         sent = [(e["endpoint"], e.get("attempt"), e.get("backoff_ms")) for e in self.of("request")]
         self.assertEqual(sent, [("records/lookup", None, None), ("records/modify", None, None),
                                 ("records/lookup", None, None), ("records/modify", 2, 20.0)])
+
+
+    def test_a_conflict_after_a_busy_answer_is_sent_again_without_waiting(self) -> None:
+        """update_assets: A is too busy, then changed meanwhile, then taken. Only the second modify waited."""
+        def record(tag: str, **fields: int) -> dict[str, Any]:
+            return {"recordName": "A", "recordType": "CPLAsset", "recordChangeTag": tag,
+                    "fields": {k: {"value": v, "type": "INT64"} for k, v in fields.items()}}
+
+        def answer(*records: dict[str, Any]) -> tuple[int, bytes, dict[str, str]]:
+            return 200, json.dumps({"records": list(records)}).encode(), JSON
+
+        transport = FakeTransport(
+            answer(record("t1")),
+            answer({"recordName": "A", "serverErrorCode": "TRY_AGAIN_LATER", "reason": "busy"}),
+            answer({"recordName": "A", "serverErrorCode": "CONFLICT", "reason": "changed"}),
+            answer(record("t2")),
+            answer(record("t3", isFavorite=1)))
+        library = SimpleNamespace(zone_id={"zoneName": "PrimarySync"}, _client=PhotosCloudKitClient(
+            base_url=CLOUDKIT, session=real_session(str(self.tmp), transport), base_params={}))
+        recording.start()
+        done: list[str] = []
+        with patch.object(writes, "BUSY_BACKOFF_S", (0.02, 0.02, 0.02)):
+            failed = writes.update_assets(library, ["A"], "isFavorite", 1, on_done=done.extend)
+        self.assertEqual((failed, done), ({}, ["A"]))
+        sent = [(e["endpoint"], e.get("attempt"), e.get("backoff_ms")) for e in self.of("request")]
+        self.assertEqual(sent, [("records/lookup", None, None), ("records/modify", None, None),
+                                ("records/modify", 2, 20.0), ("records/lookup", None, None),
+                                ("records/modify", 3, 0.0)])
 
 
 class SecretAtTheCutTests(RecordingCase):
@@ -444,6 +494,78 @@ class ServerTests(RecordingCase):
         # The next run is whole.
         srv._run_sync("incremental")
         self.assertNotIn("partial", self.of("run", phase="end")[1])
+
+    def test_a_retired_server_s_run_keeps_its_own_skips_beside_its_successor_s(self) -> None:
+        """A retired server's sync may end while its successor's runs: each run ends with its own."""
+        older_zone, newer_zone = FakeZone(count=30), FakeZone(count=30, prefix="n-")
+        older_bad, newer_bad = older_zone.asset_name(5), newer_zone.asset_name(6)
+        (self.tmp / "older").mkdir()
+        (self.tmp / "newer").mkdir()
+        older, _, _ = make_server(self.tmp / "older", [older_zone])
+        newer, _, _ = make_server(self.tmp / "newer", [newer_zone])
+        self.addCleanup(older.shutdown)
+        self.addCleanup(newer.shutdown)
+        newer.handle_command({"cmd": "hello", "id": 1, "record": True})
+        parse = S._asset_to_row
+
+        def broken(asset: Any, zone_name: str, **kwargs: Any) -> Any:
+            if getattr(asset, "asset_id", None) in (older_bad, newer_bad):
+                raise ValueError("no assetDate")
+            return parse(asset, zone_name, **kwargs)
+
+        def crawled_then(srv: S.SyncServer, then: Any) -> Any:
+            crawl = srv._crawl_zone_newest_first
+
+            def step(*args: Any, **kwargs: Any) -> Any:
+                result = crawl(*args, **kwargs)
+                then()
+                return result
+            return step
+
+        # The older run skips its record, then waits for the newer one to skip its own; the
+        # newer one goes on only once the older one has ended.
+        older_crawled, newer_crawled = threading.Event(), threading.Event()
+        older_runs = threading.Thread(target=older._run_sync, args=("incremental",))
+
+        def older_waits() -> None:
+            older_crawled.set()
+            newer_crawled.wait(10)
+
+        def newer_waits() -> None:
+            newer_crawled.set()
+            older_runs.join(10)
+
+        with patch.object(S, "_asset_to_row", broken), \
+                patch.object(older, "_crawl_zone_newest_first", crawled_then(older, older_waits)), \
+                patch.object(newer, "_crawl_zone_newest_first", crawled_then(newer, newer_waits)):
+            older_runs.start()
+            older_crawled.wait(10)
+            newer._run_sync("incremental")
+        self.assertFalse(older_runs.is_alive())
+        ends = self.of("run", phase="end")
+        self.assertEqual([e["skipped"] for e in ends], [1, 1])
+        self.assertEqual([e["examples"] for e in self.of("skipped")], [[older_bad], [newer_bad]])
+
+    def test_a_zone_step_the_run_s_stop_cut_short_is_marked_incomplete(self) -> None:
+        srv = self.server()
+        srv.handle_command({"cmd": "hello", "id": 1, "record": True})
+        crawl = srv._crawl_zone_newest_first
+
+        def stopped_during(*args: Any, **kwargs: Any) -> Any:
+            result = crawl(*args, **kwargs)
+            srv._sync_cancel.set()  # as a pause asked for while the crawl went on
+            return result
+
+        with patch.object(srv, "_crawl_zone_newest_first", stopped_during):
+            srv._run_sync("incremental")
+        (crawled,) = self.of("zone", how="crawl")
+        self.assertIs(crawled["complete"], False)
+        self.assertEqual(self.of("run", phase="end")[0]["outcome"], "stopped")
+        # A step of a run that goes on is complete, and says nothing.
+        srv._sync_cancel.clear()
+        srv._run_sync("incremental")
+        self.assertNotIn("complete", self.of("zone")[-1])
+        self.assertEqual(self.of("run", phase="end")[1]["outcome"], "done")
 
     def test_faces_dropped_with_their_photos_are_no_photos_changed(self) -> None:
         srv = self.server()

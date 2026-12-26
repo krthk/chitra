@@ -84,7 +84,8 @@
 //              partial (both lines): recording started while the run went on, so it is
 //              timed from then, though seen, changed and deleted count the whole run
 //   zone       one step of a run in one zone, at its start: zone, how (changes | crawl |
-//              albums_listed | albums | recently_deleted | a backfill phase), ms, seen
+//              albums_listed | albums | recently_deleted | a backfill phase), ms, seen;
+//              complete: false when the step raised, or the run's stop or failure cut it short
 //   request    one HTTP request to Apple: endpoint (an API's operation, the last two parts of
 //              a CloudKit, sign-in or setup path such as records/query; "asset" for a file on
 //              iCloud's servers; else the host alone), zone, ms, status, bytes, attempt and
