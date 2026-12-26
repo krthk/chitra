@@ -383,6 +383,11 @@ class _PageAhead:
             self._futs.clear()
         self._pool.shutdown(wait=True, cancel_futures=True)
 
+    def throttle(self) -> Exception | None:
+        """The throttle a page met, if any: no page may be asked for after it."""
+        with self._lock:
+            return self._throttle
+
     def _fetch_once(self, offset: int) -> list:
         with self._lock:
             if self._throttle is not None:
@@ -1109,12 +1114,9 @@ class CloudKitReading:
     # Initial newest-first crawl
     # ------------------------------------------------------------------
     def _session_replaced(self) -> bool:
-        """Whether a newer sign-in owns the session. Does not report or end anything."""
-        session = self._sync_session
-        if session is None:
-            return False
+        """Whether a newer sign-in owns this sync's session. Does not report or end anything."""
         with self._state_lock:
-            return self._replaced_locked(session)
+            return self._replaced_locked(self._sync_session)
 
     def _crawl_zone_newest_first(
         self,
@@ -1229,11 +1231,18 @@ class CloudKitReading:
         def _query(page_offset: int) -> list:
             assert get_at is not None
             with slots:
+                # Checked just before sending: a sibling's 429, a newer sign-in or a stop may
+                # have come while this query waited for its slot or between tries.
+                throttle = ahead.throttle() if ahead is not None else None
+                if throttle is not None:
+                    raise throttle
+                if self._session_replaced() or self._sync_stopping():
+                    raise InterruptedError("crawl stopping")
                 return list(get_at(page_offset, DirectionEnum.ASCENDING, CRAWL_PAGE_SIZE))
 
-        def _read_page(page_offset: int) -> list:
-            """One page, asked for again when the connection drops. Not a throttle or an auth failure."""
-            tries = 0
+        def _read_page(page_offset: int, tries: int = 0) -> list:
+            """One page, asked for again when the connection drops. Not a throttle or an auth failure.
+            ``tries`` counts the attempts already made at it (a page fetched ahead)."""
             while True:
                 try:
                     return _query(page_offset)
@@ -1255,7 +1264,7 @@ class CloudKitReading:
 
         def _fetch_raw(page_offset: int, fresh: bool) -> tuple[list, bool]:
             """The page's assets, and whether they were fetched ahead rather than just now."""
-            fut = None
+            fut, tries = None, 0
             if ahead is not None:
                 if fresh:
                     ahead.drop()
@@ -1267,9 +1276,13 @@ class CloudKitReading:
                 except Exception as exc:
                     if not _page_retryable(exc):
                         raise
-                    # A dropped connection: the crawl reads the page again itself.
+                    # A dropped connection: the crawl reads the page again itself, and the
+                    # worker's attempt was the first of its tries.
+                    if not _wait_unless(self._sync_stopping, 0.5):
+                        raise InterruptedError("crawl stopping") from exc
+                    tries = 1
             started = time.perf_counter()
-            raw = _read_page(page_offset)
+            raw = _read_page(page_offset, tries)
             if (time.perf_counter() - started) * 1000 >= CRAWL_PIPELINE_AFTER_MS:
                 _enable_ahead()
             return raw, False

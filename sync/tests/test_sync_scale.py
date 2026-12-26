@@ -331,9 +331,12 @@ class CrawlPipelineTests(_Tmp):
                 # Only queries already let through when the 429 came may start before the wait.
                 between = [e for e in q.log[at_429:at_wait] if e[0] == "start"]
                 self.assertLessEqual(len(between), reading_mod.CRAWL_IN_FLIGHT - 1)
-                # After it: the throttled page again, then one page at a time, never on the pipeline.
+                # After it: the page the crawl was at (a page not yet sent when the throttle was
+                # known waits too), the throttled one among the next, one page at a time, never
+                # on the pipeline.
                 after = q.log[at_wait:]
-                self.assertEqual(next(e for e in after if e[0] == "start")[1], hit[0])
+                self.assertLessEqual(next(e for e in after if e[0] == "start")[1], hit[0])
+                self.assertIn(hit[0], [e[1] for e in after if e[0] == "start"])
                 self.assertEqual(q.peak(at_wait), 1)
                 self.assertFalse(any(e[3] for e in after if e[0] == "start"))
                 self.assertFalse(any(n == "error" for n, _ in sink.order))
@@ -358,6 +361,7 @@ class CrawlPipelineTests(_Tmp):
     def test_a_failed_page_write_stops_the_crawl_workers(self) -> None:
         zone = FakeZone(count=800)
         srv, _, service = make_server(self.tmp, [zone])
+        srv._sync_session = srv._current_session()  # as _run_sync sets it before a crawl
         lib = service.library("PrimarySync")
         writes = {"n": 0}
         original = reading_mod.CloudKitReading._upsert_asset_batch
@@ -463,6 +467,81 @@ class CrawlPipelineTests(_Tmp):
         self.assertLessEqual(q.peak(), 4)
         self.sync_once(zone)  # the new photos come with the changes since the crawl began
         self.assert_matches_remote(zone)
+
+
+    def test_a_page_read_again_after_a_known_throttle_waits_for_it_first(self) -> None:
+        # Page 196, fetched ahead, is throttled; then page 147's connection drops. The crawl
+        # asks for 147 again only after waiting out the 429 the pipeline already met.
+        zone = FakeZone(count=800)
+        recorded = threading.Event()
+        hit: list[int] = []
+        dropped: list[int] = []
+        original = reading_mod._PageAhead._fetch_once
+
+        def fetch_once(ahead: Any, offset: int) -> list:
+            try:
+                return original(ahead, offset)
+            finally:
+                if ahead.throttle() is not None:
+                    recorded.set()
+
+        def before(offset: int) -> None:
+            if offset == 196 and _crawl_thread() and not hit:
+                # After pages 49 and 98 were answered, so the crawl takes them both.
+                for page in (49, 98):
+                    q.ended.setdefault(page, threading.Event()).wait(10)
+                hit.append(offset)
+                q.throttled(offset)
+                raise PhotosRateLimited("slow down", retry_after=7.0)
+            if offset == 147 and _crawl_thread() and not dropped:
+                dropped.append(offset)
+                recorded.wait(10)
+                raise requests.ConnectionError("dropped")
+
+        with _Queries() as q, patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50), \
+                patch.object(reading_mod._PageAhead, "_fetch_once", fetch_once):
+            q.before = before
+            sink = self.sync_once(zone)
+        self.assertEqual((hit, dropped), ([196], [147]))
+        at_429 = q.index("429")
+        at_wait = next(i for i, e in enumerate(q.log) if e[0] == "wait" and e[1] == 7.0)
+        self.assertEqual([e[1] for e in q.log[at_429:at_wait] if e[0] == "start" and not e[3]], [],
+                         "the crawl asked iCloud for a page after a known throttle, before waiting")
+        self.assertEqual(q.waits(), [0.5, 7.0])
+        self.assertEqual(next(e for e in q.log[at_wait:] if e[0] == "start")[1], 147)
+        self.assertFalse(any(n == "error" for n, _ in sink.order))
+        self.assert_matches_remote(zone)
+        self.assertEqual(self._done(), 1)
+
+    def test_a_dropped_page_fetched_ahead_shares_the_retry_budget(self) -> None:
+        # The worker's attempt is the page's first try: two more, after 0.5 s and 1 s.
+        for name, always in (("every attempt drops", True), ("only the worker's drops", False)):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                zone = FakeZone(count=800)
+
+                def before(offset: int, always: bool = always) -> None:
+                    if offset == 147 and (always or _crawl_thread()):
+                        raise requests.ConnectionError("dropped")
+
+                with _Queries() as q, patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50):
+                    q.before = before
+                    sink = self.sync_once(zone)
+                asked = [e for e in q.log if e[0] == "start" and e[1] == 147]
+                self.assertTrue(asked[0][3], "page 147 was not fetched ahead")
+                codes = [e.get("code") for n, e in sink.order if n == "error"]
+                if always:
+                    self.assertEqual(len(asked), reading_mod.CRAWL_PAGE_TRIES)
+                    self.assertEqual(q.waits(), [0.5, 1.0])
+                    self.assertEqual(codes, ["network"])
+                    self.assertEqual(self._done(), 0)
+                else:
+                    self.assertEqual(len(asked), 2)
+                    self.assertEqual(q.waits(), [0.5])
+                    self.assertEqual(codes, [])
+                    self.assert_matches_remote(zone)
+                    self.assertEqual(self._done(), 1)
 
 
 class PageAheadTests(unittest.TestCase):
