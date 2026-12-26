@@ -10,16 +10,19 @@ import contextlib
 import shutil
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any
 from unittest.mock import patch
 
-from fake_cloudkit import Fault, FakeZone
+from fake_cloudkit import FakeTransport, Fault, FakeZone, real_session
 from pyicloud.common.cloudkit.models import CKRecord
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 from scale_harness import make_server
 
+from chitra_sync import downloader as downloader_mod
 from chitra_sync import records as records_mod
 from chitra_sync import reading as reading_mod
 from chitra_sync import server as S
@@ -216,9 +219,10 @@ class PeopleTests(unittest.TestCase):
         self.sync(self.at("face", 2, lambda: self.srv.handle_command({"cmd": "sync_stop"})))
         self.assertEqual(self.zone.crop_requests, ["C1", "C2"])
         self.assertEqual(self.state()[0], 0)
+        self.assertEqual(set(self.files()), {face_crop_rel_path("C1")})
         self.restart()
         self.sync()
-        self.assertEqual(sorted(self.zone.crop_requests), ["C1", "C2", "C3", "C4"])
+        self.assertEqual(sorted(self.zone.crop_requests), ["C1", "C2", "C2", "C3", "C4"])
         self.assert_complete()
 
     def test_a_requested_sync_runs_next_and_the_reading_goes_on_after_it(self) -> None:
@@ -374,15 +378,266 @@ class PeopleTests(unittest.TestCase):
     def test_failing_downloads_stop_the_pass_after_a_few_and_are_tried_at_the_next_sync(self) -> None:
         for n in range(5, 30):
             self.zone.set_crop(f"C{n}", "P1")
+        self.zone.changes_page = 80
         self.zone.crop_status = {c: 503 for c in self.zone.people if c.startswith("C")}
         self.sync()
-        self.assertEqual(len(self.zone.crop_requests), reading_mod.FACE_CROP_MAX_FAILURES)
+        # The window may already be in flight when the third failure lands, and then it stops.
+        self.assertGreaterEqual(len(self.zone.crop_requests), reading_mod.FACE_CROP_MAX_FAILURES)
+        self.assertLessEqual(len(self.zone.crop_requests),
+                             reading_mod.FACE_CROP_MAX_FAILURES + reading_mod.FACE_CROP_IN_FLIGHT - 1)
+        self.assertLess(len(self.zone.crop_requests), 25)
         self.assertEqual(self.state()[0], 0)
         self.zone.crop_status = {"C1": 503}  # one that keeps failing doesn't hold the others up
         self.sync()
         self.assertEqual([c for c, (_, cached) in self.crops().items() if not cached], ["C1"])
         self.assertEqual(self.state()[0], 0)
         self.zone.crop_status = {}
+        self.sync()
+        self.assert_complete()
+
+    def test_face_crops_download_together(self) -> None:
+        for n in range(5, 40):
+            self.zone.set_crop(f"C{n}", "P1")
+        self.zone.changes_page = 80
+        window = threading.Barrier(reading_mod.FACE_CROP_IN_FLIGHT)
+        lock = threading.Lock()
+        arrivals = 0
+
+        def hold_first_window(kind: str) -> None:
+            nonlocal arrivals
+            if kind == "face":
+                with lock:
+                    arrivals += 1
+                    first = arrivals <= reading_mod.FACE_CROP_IN_FLIGHT
+                if first:
+                    window.wait(timeout=10)  # a serial reader cannot complete this window
+
+        self.sync(hold_first_window)
+        self.assertFalse(window.broken, "the window must overlap, not wait for earlier GETs")
+        self.assertEqual(arrivals, 39)
+        self.assert_complete()
+
+    def crop_transport(self, answer: Any) -> Any:
+        """Real pyicloud session, with only its external CDN transport replaced."""
+        if self.srv is None:
+            self.restart()
+        transport = FakeTransport(answer)
+        session = real_session(str(self.tmp / "cdn-session"), transport)
+        self.addCleanup(session.close)
+        self.srv._api.library("PrimarySync").service.session = session
+        return session, transport
+
+    def test_crop_workers_leave_the_authenticated_session_unchanged(self) -> None:
+        for n in range(5, 40):
+            self.zone.set_crop(f"C{n}", "P1")
+        self.zone.changes_page = 80
+        window = threading.Barrier(reading_mod.FACE_CROP_IN_FLIGHT)
+        lock = threading.Lock()
+        arrivals = 0
+
+        def answer(request: Any) -> Any:
+            nonlocal arrivals
+            self.assertEqual(request.headers["X-Test-Header"], "kept")
+            self.assertIn("existing=kept", request.headers.get("Cookie", ""))
+            with lock:
+                arrivals += 1
+                first = arrivals <= reading_mod.FACE_CROP_IN_FLIGHT
+            if first:
+                window.wait(timeout=10)
+            crop = urlsplit(request.url).path.split("/")[-2]
+            return 200, self.zone.crop_file(crop), {"Set-Cookie": "new=worker-only; Path=/"}
+
+        session, transport = self.crop_transport(answer)
+        session.headers["X-Test-Header"] = "kept"
+        session.cookies.set("existing", "kept", domain="fake.icloud-content.com")
+        original_cookies = session.cookies.get_dict()
+        with patch.object(session, "_save_session_data") as save:
+            self.sync()
+        self.assertFalse(window.broken)
+        save.assert_not_called()
+        self.assertEqual(session.cookies.get_dict(), original_cookies)
+        self.assertEqual(len(transport.requests), 39)
+        self.assert_complete()
+
+    def test_pausing_a_full_crop_window_drains_it_and_resumes(self) -> None:
+        for n in range(5, 40):
+            self.zone.set_crop(f"C{n}", "P1")
+        self.zone.changes_page = 80
+        entered = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        lock = threading.Lock()
+        arrivals = 0
+
+        def answer(request: Any) -> Any:
+            nonlocal arrivals
+            with lock:
+                arrivals += 1
+                if arrivals == reading_mod.FACE_CROP_IN_FLIGHT:
+                    entered.set()
+            if not release.wait(timeout=10):
+                raise TimeoutError("test did not release the crop window")
+            crop = urlsplit(request.url).path.split("/")[-2]
+            return 200, self.zone.crop_file(crop)
+
+        _, transport = self.crop_transport(answer)
+        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
+            self.srv.handle_command(START)
+            try:
+                self.assertTrue(entered.wait(timeout=10))
+                self.srv.handle_command({"cmd": "sync_stop"})
+            finally:
+                release.set()
+            self.srv._sync_thread.join(timeout=10)
+        self.assertFalse(self.srv._sync_thread.is_alive())
+        self.assertEqual(len(transport.requests), reading_mod.FACE_CROP_IN_FLIGHT)
+        self.assertEqual(self.files(), {})
+        self.assertEqual(self.state()[0], 0)
+        self.assertFalse(any(t.name.startswith("chitra-faces") for t in threading.enumerate()))
+        self.sync()
+        self.assert_complete()
+
+    def test_pausing_while_streaming_a_crop_discards_the_partial_file(self) -> None:
+        def answer(request: Any) -> Any:
+            crop = urlsplit(request.url).path.split("/")[-2]
+            return 200, self.zone.crop_file(crop)
+
+        _, transport = self.crop_transport(answer)
+        send = transport.send
+        paused = False
+
+        def streamed(request: Any, **kwargs: Any) -> Any:
+            response = send(request, **kwargs)
+            content = response.raw.read()
+
+            def chunks(_size: int) -> Any:
+                nonlocal paused
+                yield content[:4]
+                if not paused:
+                    paused = True
+                    self.srv.handle_command({"cmd": "sync_stop"})
+                yield content[4:]
+
+            response.iter_content = chunks
+            return response
+
+        transport.send = streamed
+        self.sync()
+        self.assertTrue(paused)
+        self.assertEqual(self.files(), {})  # including no abandoned partial file
+        self.assertEqual(self.state()[0], 0)
+        self.sync()
+        self.assert_complete()
+
+    def test_pausing_during_a_crop_flush_discards_the_uncommitted_file(self) -> None:
+        self.crop_transport(lambda request: (
+            200, self.zone.crop_file(urlsplit(request.url).path.split("/")[-2])))
+        fsync = downloader_mod.os.fsync
+        paused = False
+
+        def pause_during_flush(fd: int) -> None:
+            nonlocal paused
+            fsync(fd)
+            if not paused:
+                paused = True
+                self.srv.handle_command({"cmd": "sync_stop"})
+
+        with patch.object(downloader_mod.os, "fsync", pause_during_flush):
+            self.sync()
+        self.assertTrue(paused)
+        self.assertEqual(self.files(), {})
+        self.assertEqual(self.state()[0], 0)
+        self.sync()
+        self.assert_complete()
+
+    def test_a_replaced_session_during_a_crop_get_stores_no_late_file(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def answer(request: Any) -> Any:
+            entered.set()
+            if not release.wait(timeout=10):
+                raise TimeoutError("test did not release the crop")
+            crop = urlsplit(request.url).path.split("/")[-2]
+            return 200, self.zone.crop_file(crop)
+
+        self.crop_transport(answer)
+        lib = self.srv._api.library("PrimarySync")
+        previous = self.srv._api_guard
+        failed, cached = set(), []
+        finished = threading.Event()
+
+        def read() -> None:
+            try:
+                self.srv._download_each_face_crop(lib, "PrimarySync", {
+                    "C1": "https://fake.icloud-content.com/C1/1"}, failed, cached)
+            finally:
+                finished.set()
+
+        worker = threading.Thread(target=read)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(timeout=10))
+            with self.srv._state_lock:
+                self.srv._api_guard = object()  # a newer sign-in now owns this session
+            release.set()
+            self.assertTrue(finished.wait(timeout=10))
+            worker.join(timeout=10)
+            self.assertEqual(cached, [])
+            self.assertEqual(self.files(), {})
+        finally:
+            release.set()
+            worker.join(timeout=10)
+            with self.srv._state_lock:
+                self.srv._api_guard = previous
+        self.sync()
+        self.assert_complete()
+
+    def test_a_catalog_error_waits_for_crop_workers_before_returning(self) -> None:
+        both_entered = threading.Barrier(2)
+        release = threading.Event()
+        failed_update = threading.Event()
+        finished = threading.Event()
+        self.addCleanup(release.set)
+        errors: list[Exception] = []
+
+        def answer(request: Any) -> Any:
+            crop = urlsplit(request.url).path.split("/")[-2]
+            both_entered.wait(timeout=10)
+            if crop == "C2" and not release.wait(timeout=10):
+                raise TimeoutError("test did not release C2")
+            return 200, self.zone.crop_file(crop)
+
+        _, transport = self.crop_transport(answer)
+        lib = self.srv._api.library("PrimarySync")
+
+        def fail_update(_crop: str) -> None:
+            failed_update.set()
+            raise sqlite3.OperationalError("test catalog write failed")
+
+        def read() -> None:
+            try:
+                self.srv._download_each_face_crop(lib, "PrimarySync", {
+                    c: f"https://fake.icloud-content.com/{c}/1" for c in ("C1", "C2")}, set(), [])
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                finished.set()
+
+        with patch.object(self.srv.db, "face_crop_cached", fail_update):
+            worker = threading.Thread(target=read)
+            worker.start()
+            try:
+                self.assertTrue(failed_update.wait(timeout=10))
+                self.assertFalse(finished.is_set(), "a worker is still writing C2")
+            finally:
+                release.set()
+                worker.join(timeout=10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual([str(exc) for exc in errors], ["test catalog write failed"])
+        self.assertFalse(any(t.name.startswith("chitra-faces") for t in threading.enumerate()))
+        transport.answer = lambda request: (200, self.zone.crop_file(urlsplit(request.url).path.split("/")[-2]))
         self.sync()
         self.assert_complete()
 
