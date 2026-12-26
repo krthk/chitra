@@ -261,6 +261,26 @@ class CliSyncTests(WorkCase):
         self.all_end()
         self.assertEqual(self.finished("people", "faces"), [(0, 0)])
 
+    def test_settings_that_cannot_be_read_keep_the_passes_for_the_window(self) -> None:
+        """They might say work_after_close = false, which the default would turn into true."""
+        config = self.root / "config/chitra/config.toml"
+        config.parent.mkdir(parents=True)
+        for how, text, mode in (("malformed", "[icloud]\nwork_after_close = false\nnot toml\n", 0o600),
+                                ("unreadable", "[icloud]\nwork_after_close = false\n", 0o000)):
+            with self.subTest(how):
+                config.write_text(text)
+                config.chmod(mode)
+                self.owe("people", "faces")
+                syncs = len(self.journal("sync"))
+                self.synced(ago=OLD)
+                self.assertEqual(self.read("sync")["outcome"], "synced")
+                self.synced(ago=OLD)
+                self.assertEqual(self.read()["catalog"]["sync"], "started")
+                self.wait_until(lambda: len(self.journal("sync")) == syncs + 2, "the read's sync")
+                self.all_end()
+                self.assertEqual(self.finished("people", "faces"), [(0, 0)])
+                config.chmod(0o600)
+
     def ids_without_a_sync(self) -> set[str]:
         self.synced(ago=RECENT)
         ids = self.ids()

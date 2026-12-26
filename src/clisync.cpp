@@ -58,11 +58,12 @@ QString failedLately(const QString &dataDir) {
     return QString::fromLatin1(note.read(16));
 }
 
-// Whether the passes after a sync go on without the window, as they do once it has closed (#707).
+// Whether the passes after a sync go on without the window, as they do once it has closed (#707). Not
+// when the settings can't be read: they may say no.
 bool workAfterClose(const Backend::Options &paths) {
-    return chitra::config::resolve(chitra::config::readText(paths.configPath))
-        .value(QStringLiteral("icloud.work_after_close"))
-        .toBool();
+    QString error;
+    const chitra::config::Values config = chitra::config::resolve(chitra::config::readText(paths.configPath, &error));
+    return error.isEmpty() && !config.readFailed && config.value(QStringLiteral("icloud.work_after_close")).toBool();
 }
 
 // Has chitra-sync sync the library, whoever leaves. Waits for nothing.
