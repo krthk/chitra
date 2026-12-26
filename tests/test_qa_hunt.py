@@ -127,7 +127,7 @@ args = sys.argv[1:]
 if args == ["-help"]:
     print("Test classes (give one as the first argument to run only it):\\n  FakeTests")
 elif args[1] == "-functions":
-    print("passes()\\nfails()\\nhangs()")
+    print("passes()\\nfails()\\nhangs()\\nskipped()")
 else:
     with Path({log!r}).open("a") as log:
         log.write(args[1] + "\\n")
@@ -136,6 +136,10 @@ else:
     if args[1] == "fails" and Path({log!r}).read_text().split().count("fails") == 3:
         print("FAIL!  : FakeTests::fails() broke\\n   Loc: [fake.cpp(1)]")
         sys.exit(1)
+    if args[1] == "skipped":
+        print("SKIP   : FakeTests::initTestCase() no session bus")
+    else:
+        print("PASS   : FakeTests::" + args[1] + "(row)")
 """
 
 
@@ -170,6 +174,24 @@ class RunTests(unittest.TestCase):
     def test_clean_runs_pass(self):
         results, _ = self.run_hunt(self.hunter(), "passes")
         self.assertEqual((results[0]["status"], results[0]["passed"]), ("PASS", 4))
+
+    def test_a_skipped_fixture_is_not_a_pass(self):
+        results, _ = self.run_hunt(self.hunter(), "skipped")
+        self.assertEqual((results[0]["status"], results[0]["passed"], results[0]["attempted"]), ("SKIPPED", 0, 1))
+
+    def test_a_failing_listing_is_an_error_not_an_empty_one(self):
+        binary = self.build / "chitra_tests"
+        binary.write_text(binary.read_text().replace('print("passes()', 'sys.exit("cannot list")\n    print("passes()'))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            status = hunt.main(["--build", str(self.build), "FakeTests::passes"])
+        self.assertEqual(status, 1)
+        self.assertIn("chitra_tests FakeTests -functions`: exit 1", err.getvalue())
+        self.assertIn("cannot list", err.getvalue())
+
+    def test_a_busy_loop_ends_when_its_parent_is_not_the_one_named(self):
+        # As if the hunter died before the loop started, and something else adopted it.
+        loop = subprocess.run([sys.executable, "-c", hunt.BUSY_LOOP.format(parent=os.getpid() + 1)], timeout=30)
+        self.assertEqual(loop.returncode, 0)
 
     def test_the_first_failure_ends_the_function(self):
         results, out = self.run_hunt(self.hunter(), "fails")

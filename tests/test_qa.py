@@ -25,6 +25,7 @@ qa_bench_base = _load("chitra_qa_bench_base", "qa_bench_base.py")
 ROOT = SCRIPTS_DIR.parent
 qa_smoke = _load("chitra_qa_smoke", "qa_smoke.py")
 qa_migrations = _load("chitra_qa_migrations", "qa_migrations.py")
+qa_hunt = _load("chitra_qa_hunt_limits", "qa_hunt.py")
 
 
 class QaGateTests(unittest.TestCase):
@@ -240,6 +241,20 @@ class QaGateTests(unittest.TestCase):
         self.assertEqual(qa.step_timeout("bench", 180), 1500)
         self.assertEqual(qa.step_timeout("desktop-ui-tests", 180), 360)
         self.assertEqual(qa.step_timeout("install", 180), 180)
+
+    def test_the_flake_hunt_runs_only_with_a_base_to_compare_against(self):
+        build = self.root / "build"
+        for env in ({}, {"CHITRA_HUNT_BASE": ""}):
+            self.assertEqual(qa.flake_hunt_steps(self.root, build, env), [], env)
+        [(name, command)] = qa.flake_hunt_steps(self.root, build, {"CHITRA_HUNT_BASE": "abc123"})
+        self.assertEqual(name, "flake-hunt")
+        self.assertEqual(command[command.index("--changed-against") + 1], "abc123")
+        self.assertEqual(command[command.index("--build") + 1], build)
+        self.assertIn("CHITRA_HUNT_BASE", qa.FORWARDED_TO_CONTAINER)
+
+    def test_the_flake_hunt_step_outlasts_its_budget_and_one_last_run(self):
+        self.assertGreater(qa.step_timeout("flake-hunt", qa.suite_timeout("sanitizer")),
+                           qa_hunt.BUDGET_SECONDS + qa_hunt.RUN_TIMEOUT_SECONDS)
 
     def test_whole_run_budget_covers_serial_suites(self):
         # Include the remaining suites while retaining the per-suite hang guard.

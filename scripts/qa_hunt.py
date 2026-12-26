@@ -36,8 +36,9 @@ SUITES = ((r"tests/chitra_tests_\w+\.cpp", "chitra_tests"), (r"tests/ui_tests_\w
 EXCLUDED_CLASSES = frozenset({"GestureUiTests"})
 FIXTURE_SLOTS = frozenset({"initTestCase", "cleanupTestCase", "init", "cleanup"})
 # Spins until killed, or until whoever started it is gone: a SIGKILL of this script (a step
-# timeout in qa.py) runs no `finally`.
-BUSY_LOOP = "import os\nparent = os.getppid()\nwhile os.getppid() == parent:\n    for _ in range(10 ** 6): pass\n"
+# timeout in qa.py) runs no `finally`. `parent` is this script's PID, given by it: a loop that
+# asked for its parent itself could already have been adopted.
+BUSY_LOOP = "import os\nwhile os.getppid() == {parent}:\n    for _ in range(10 ** 6): pass\n"
 
 
 def suite_of(path: str) -> str | None:
@@ -128,6 +129,10 @@ def select_changed(root: Path, rev: str) -> list[tuple[str, str, str]]:
     return selected
 
 
+class DiscoveryError(Exception):
+    """A test binary could not say what it has."""
+
+
 class Hunter:
     def __init__(self, root: Path, build: Path, runs: int = RUNS, budget: float = BUDGET_SECONDS,
                  run_timeout: float = RUN_TIMEOUT_SECONDS, cores: list[int] | None = None):
@@ -210,19 +215,32 @@ class Hunter:
             return status, log.read_text(errors="replace")
 
     def classes(self, binary: str) -> set[str]:
-        status, output = self.run_binary(binary, ["-help"])
+        output = self.listing(binary, ["-help"])
         listed = re.search(r"^Test classes .*\n((?:  \w+\n)+)", output, re.MULTILINE)
-        return set(listed[1].split()) if status == 0 and listed else set()
+        if not listed:
+            raise self.discovery_error(binary, ["-help"], "listed no test classes", output)
+        return set(listed[1].split())
 
     def functions(self, binary: str, name: str) -> set[str]:
-        status, output = self.run_binary(binary, [name, "-functions"])
-        return set(re.findall(r"^(\w+)\(\)$", output, re.MULTILINE)) if status == 0 else set()
+        return set(re.findall(r"^(\w+)\(\)$", self.listing(binary, [name, "-functions"]), re.MULTILINE))
+
+    def listing(self, binary: str, args: list[str]) -> str:
+        # A failure read as "has nothing" would turn the hunt into a pass.
+        status, output = self.run_binary(binary, args)
+        if status != 0:
+            ended = f"timed out after {self.run_timeout}s" if status is None else f"exit {status}"
+            raise self.discovery_error(binary, args, ended, output)
+        return output
+
+    def discovery_error(self, binary: str, args: list[str], ended: str, output: str) -> DiscoveryError:
+        command = " ".join([str(self.build / binary), *args])
+        return DiscoveryError(f"`{command}`: {ended}\n{failure_lines(output)}")
 
     def hunt_function(self, binary: str, name: str, function: str, core: int) -> dict:
         result = {"function": f"{name}::{function}", "passed": 0, "attempted": 0, "status": "NOT_RUN", "output": ""}
         if time.monotonic() >= self.deadline:
             return result
-        burner = self._start([sys.executable, "-c", BUSY_LOOP], core, stdout=subprocess.DEVNULL)
+        burner = self._start([sys.executable, "-c", BUSY_LOOP.format(parent=os.getpid())], core, stdout=subprocess.DEVNULL)
         if not burner:
             return result
         self.burners.append(burner.pid)
@@ -237,8 +255,8 @@ class Hunter:
                     ended = f"timed out after {self.run_timeout}s" if status is None else f"exit {status}"
                     result["output"] = f"run {result['attempted']}: {ended}\n{failure_lines(output)}"
                     return result
-                if re.search(rf"^SKIP +: {name}::{function}\(", output, re.MULTILINE) \
-                        and not re.search(rf"^PASS +: {name}::{function}\(", output, re.MULTILINE):
+                # Exit 0 is not enough: a QSKIP in initTestCase() runs no function at all.
+                if not re.search(rf"^PASS +: {name}::{function}\(", output, re.MULTILINE):
                     result["status"] = "SKIPPED"
                     return result
                 result["passed"] += 1
@@ -351,6 +369,9 @@ def main(argv: list[str] | None = None) -> int:
         if unknown:
             return 1
         results = hunter.hunt(targets)
+    except DiscoveryError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
     finally:
         signal.signal(signal.SIGTERM, previous)
     if not results:

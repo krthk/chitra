@@ -142,6 +142,9 @@ def flake_hunt_steps(root: Path, build: Path, env: dict) -> list:
                             "--changed-against", base])]
 
 
+FORWARDED_TO_CONTAINER = ("CHITRA_BENCH_BASE", "CHITRA_BENCH_MODE", "CHITRA_BENCH_ROUNDS", "CHITRA_HUNT_BASE")
+
+
 def ctest_parallelism(cpus: int) -> int:
     """Suites to run at once: one per CPU, capped at 8. Under ASan/UBSan 4 suites saturate
     a 4-vCPU runner, which is why pure-Python suites are excluded from the sanitizer profile."""
@@ -267,8 +270,7 @@ def run_in_container(root: Path, profile: str, args) -> int:
     if args.output:
         qa_args += ["--output", str(args.output.resolve())]
     inner = container_inner_command(qa_args)
-    extra_env = {k: v for k, v in os.environ.items()
-                 if k in ("CHITRA_BENCH_BASE", "CHITRA_BENCH_MODE", "CHITRA_BENCH_ROUNDS", "CHITRA_HUNT_BASE")}
+    extra_env = {k: v for k, v in os.environ.items() if k in FORWARDED_TO_CONTAINER}
     if profile in BENCH_PARTS:
         extra_env.update(bench_context_on_host(root, container_build))
     return subprocess.run(container_run_command(runtime, image, root, git_common_dir, inner,
