@@ -767,6 +767,24 @@ class SharedAlbumAddTests(unittest.TestCase):
                 names = [e["event"] for e in self.events()]  # the UI gives a write up when the session ends
                 self.assertLess(names.index("shared_album_added"), names.index("auth_state"))
 
+    def test_a_lookup_icloud_fails_is_not_a_photo_without_a_file(self) -> None:
+        """#720: an outage ends the run with what is left not sent; one failed lookup is asked again."""
+        for name, failures, codes, added in (
+                ("outage", 9, {"P1": "not_sent", "P2": "not_sent", "P3": "not_sent"}, []),
+                ("once", 1, {}, ["P1", "P2", "P3"])):
+            with self.subTest(name):
+                self.doCleanups()
+                self.setUp()
+                for photo in ("P1", "P2", "P3"):
+                    self.photo(photo, cached=False)
+                self.hosts.failures["records/lookup"] = [(500, {"serverErrorCode": "INTERNAL_ERROR"})] * failures
+                reply = self.add("P1", "P2", "P3")
+                self.assertEqual((reply["added"], self.codes(reply)), (added, codes))
+                if failures > 1:  # the first photo's two tries, then nothing more is asked
+                    self.assertEqual(len(self.hosts.failures["records/lookup"]), failures - 2)
+                    self.assertEqual(self.hosts.posts(), [])
+                self.assertEqual(self.events("auth_state"), [])
+
     def test_a_session_refused_by_the_listing_or_a_download_sends_nothing(self) -> None:
         for where in ("listing", "download"):
             with self.subTest(where):
