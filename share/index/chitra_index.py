@@ -943,6 +943,19 @@ def sharper_image(cache: Path, photo: Photo, row: Embedded) -> str | None:
     return None if row.rendition == "thumb" else cached_image(cache, photo.thumbs)
 
 
+def needs_thumbnail(cache: Path, photo: Photo, row: Embedded | None) -> bool:
+    """Indexed from a preview (or before renditions were recorded) and has no cached thumbnail now (#644)."""
+    return embedded(row, photo) and row.rendition != "thumb" and cached_image(cache, photo.thumbs) is None
+
+
+def count_needs_thumbnail(cache: Path, photos: list[Photo], known: dict[tuple[str, str], Embedded],
+                          seen: dict[tuple[str, str], ReadRow], faces) -> int:
+    """Photos needing a thumbnail for a sharper vector that aren't already waiting on a thumbnail for faces (#644)."""
+    return sum(needs_thumbnail(cache, p, known.get(p.id))
+               and (p.video or current(row := seen.get(p.id), faces, p) or bool(files_to_read(cache, p, row, True)))
+               for p in photos)
+
+
 ReadRow = namedtuple("ReadRow", "id state image_key rule model rendition medium_key bad_medium")
 
 
@@ -1076,6 +1089,7 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
             choose_for_text(db, model, models, named + [photo for photo, *_ in todo])
         done["text"] = read_text(db, ocr, photos, args, may_use_gpu, report)
         done["faces"] = read_faces(db, faces, models, photos, args, may_use_gpu, report)
+        done["needs_thumbnail"] = count_needs_thumbnail(args.cache_dir, photos, embedded_rows(db), face_rows(db), faces)
         # Not in a build of some photos: that comes again and again as larger images are fetched.
         done["names"] = None if args.photo or args.no_names else name_all_faces(db, faces, args, report)
         report({"event": "done", **done})
@@ -1902,6 +1916,8 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
         "no_image": len(stale) - pending,
         # Of those indexed, the ones the next build embeds again, from a thumbnail that wasn't here before.
         "sharper": sum(embedded(row := known.get(p.id), p) and sharper_image(args.cache_dir, p, row) is not None for p in photos),
+        # Indexed from a preview and not already waiting on a thumbnail for faces (#644).
+        "needs_thumbnail": count_needs_thumbnail(args.cache_dir, photos, known, seen, faces),
         "index_bytes": index.path.stat().st_size if state != "missing" else 0,
         "model": model.name,
         "revision": model.revision,
@@ -1990,9 +2006,11 @@ def larger(args: argparse.Namespace, model, ocr, faces) -> list[dict]:
         db.execute("BEGIN")
         if args.size == "thumb":
             need_faces(db)
-            rows = face_rows(db)
-            found = [photo for photo in photos if not photo.video and not current(row := rows.get(photo.id), faces, photo)
-                     and not files_to_read(cache, photo, row, True)]
+            rows, known = face_rows(db), embedded_rows(db)
+            found = [photo for photo in photos
+                     if (not photo.video and not current(row := rows.get(photo.id), faces, photo)
+                         and not files_to_read(cache, photo, row, True))
+                     or needs_thumbnail(cache, photo, known.get(photo.id))]
         else:
             need_ocr(db)
             rows = ocr_rows(db)

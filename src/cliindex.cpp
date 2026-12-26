@@ -242,9 +242,11 @@ public:
         if (forText && text.value(QStringLiteral("thumbnail_only")).toInteger() > 0)
             line(QStringLiteral("%1 could be read better from a larger image: `chitra index --fetch` downloads them")
                      .arg(number(text, "thumbnail_only")));
-        if (forFaces && faces.value(QStringLiteral("needs_larger")).toInteger() > 0)
+        const qint64 forThumbs = faces.value(QStringLiteral("needs_larger")).toInteger()
+            + event.value(QStringLiteral("needs_thumbnail")).toInteger();
+        if (forFaces && forThumbs > 0)
             line(QStringLiteral("%1 have no thumbnail on this computer to find faces in: `chitra index --fetch-thumbnails` "
-                                "downloads them").arg(number(faces, "needs_larger")));
+                                "downloads them").arg(QLocale(QLocale::English).toString(forThumbs)));
     }
 
 private:
@@ -312,6 +314,8 @@ void printStatus(const QJsonObject &s) {
     out(QStringLiteral("To index:  %1").arg(number(s, "pending")));
     if (s.value(QStringLiteral("sharper")).toInteger() > 0)
         out(QStringLiteral("Again:     %1 (indexed from a small preview; their thumbnail is on this computer now)").arg(number(s, "sharper")));
+    if (s.value(QStringLiteral("needs_thumbnail")).toInteger() > 0)
+        out(QStringLiteral("Previews:  %1 (indexed from a small preview; no thumbnail on this computer yet)").arg(number(s, "needs_thumbnail")));
     out(QStringLiteral("No image:  %1 (no thumbnail or preview of them is on this computer)").arg(number(s, "no_image")));
     const QJsonObject text = s.value(QStringLiteral("text")).toObject();
     out(QStringLiteral("Text:      read in %1 (%2 from a thumbnail only), %3 waiting to be read (%4 of them for a larger image), "
@@ -395,7 +399,7 @@ int fetchLarger(const Fetch &what, Fetcher &fetcher, QJsonObject *done, int limi
     };
     const auto remaining = [&] {
         const QJsonValue text = done->value(QStringLiteral("text")), faces = done->value(QStringLiteral("faces"));
-        return thumbnails ? faces[QStringLiteral("needs_larger")].toInteger()
+        return thumbnails ? faces[QStringLiteral("needs_larger")].toInteger() + done->value(QStringLiteral("needs_thumbnail")).toInteger()
                           : text[QStringLiteral("needs_larger")].toInteger() + text[QStringLiteral("thumbnail_only")].toInteger();
     };
     qint64 requested = 0, fetched = 0, read = 0, facesRead = 0, facesFound = 0;

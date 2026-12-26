@@ -185,7 +185,8 @@ void IndexJob::takeStatus(const QJsonObject &status) {
     plan.insert(QStringLiteral("looked"), QVariantMap{{QStringLiteral("images"), status.value(QStringLiteral("indexed")).toInteger()},
                                                       {QStringLiteral("text"), of("text", "read") + of("text", "failed")},
                                                       {QStringLiteral("faces"), of("faces", "read") + of("faces", "failed")}});
-    const qint64 forText = of("text", "needs_larger") + of("text", "thumbnail_only"), forFaces = of("faces", "needs_larger");
+    const qint64 forText = of("text", "needs_larger") + of("text", "thumbnail_only");
+    const qint64 forFaces = of("faces", "needs_larger") + status.value(QStringLiteral("needs_thumbnail")).toInteger();
     if (!setup) {
         const bool text = m_kind == QLatin1String("text");
         const qint64 needed = text ? forText : forFaces;
