@@ -23,7 +23,7 @@ development machine; a local bench verdict is advisory unless the machine is qui
 ./bin/qa --container pr  # optional: CI's pr job in its pinned container, to debug a CI failure
 ./bin/qa pr            # isolated build/qa-pr, core UI workflows & mock sidecar (unpinned host)
 ./bin/qa release       # adds dark/light/da/ar-rtl matrix & 25k scale fixture
-./bin/qa sanitizer     # separate Debug -O1 ASan/UBSan build (build/qa-sanitizer), C++ suites only
+./bin/qa sanitizer     # separate Debug -O1 -g1 ASan/UBSan build (build/qa-sanitizer), C++ suites only
 ./bin/qa desktop       # native Wayland/GPU UI + staged smoke (isolated synthetic catalog)
 ./bin/qa live-probe    # opt-in read-only cached iCloud recheck (never prompts for password)
 ./bin/qa live-probe --recently-deleted  # owner only, read-only: how iCloud lists Recently Deleted (#24)
@@ -357,6 +357,7 @@ To reproduce a flake, build with the sanitizer's flags and name the function:
 
 ```sh
 cmake -S . -B build/asan -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_FLAGS_DEBUG=-g1 \
   -DCMAKE_CXX_FLAGS="-O1 -fsanitize=address,undefined -fno-omit-frame-pointer" \
   -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined
 cmake --build build/asan --target chitra_tests -j6

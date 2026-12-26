@@ -100,8 +100,11 @@ def cmake_configure_command(root: Path, build: Path, profile: str, ccache: str |
         cmd.append(f"-DCMAKE_CXX_COMPILER_LAUNCHER={ccache}")
     if profile == "sanitizer":
         # -O1 keeps Q_ASSERT, the debug GUI-thread watchdog, and clean ASan stack traces while
-        # avoiding -O0's ~2x runtime penalty on hosted runners.
+        # avoiding -O0's ~2x runtime penalty on hosted runners. -g1 keeps file:line and inlined
+        # frames for ASan/UBSan without full DWARF variable/type info, nearly halving cold
+        # compile time and ccache size (#787).
         cmd += [
+            "-DCMAKE_CXX_FLAGS_DEBUG=-g1",
             "-DCMAKE_CXX_FLAGS=-O1 -fsanitize=address,undefined -fno-omit-frame-pointer",
             "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined",
         ]
@@ -150,7 +153,7 @@ def step_timeout(name: str, suite_limit: int) -> int:
         return 4 * suite_limit
     if name == "flake-hunt":
         return 900  # it starts no run after its 240 s budget, and ends one run after 300 s
-    # Cold ASan/UBSan -O1 builds on 4-vCPU runners can take ~10-12 min when ccache is cold.
+    # Cold ASan/UBSan -O1 -g1 builds on 4-vCPU runners take ~8-10 min when ccache is cold.
     return {"build": max(600, 3 * suite_limit), "desktop-ui-tests": 2 * suite_limit}.get(name, 180)
 
 

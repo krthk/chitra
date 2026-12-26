@@ -61,14 +61,18 @@ entries expire; that was not re-measured. The owner closed #104 on this audit
 If usage stays over the limit, that is a new issue.
 
 A daily entry went stale on busy days: PRs recompiled everything `master` had changed
-since the day's first push (110-220 s builds). The key is now a 3-hour UTC slot, and
-`master` drops entries its own build didn't use before saving, so an entry holds one
-build's objects instead of accumulating older versions. Up to eight slots a day, kept for
-seven days, would not fit in 10 GB (usage was 10.5 GB on 2026-12-17), so `master` also
-deletes all but the most recently used entries of each kind after every run. Only that job
-has `actions: write`; it checks out no code and never runs for a PR. The commit hash is compiled into
-`src/buildinfo.cpp` only: as a define on every file, it defeated ccache's direct lookup
-on every commit.
+since the day's first push (110-220 s builds). A 3-hour slot still went stale during
+merge bursts when several PRs touched common headers in one slot (#787), and under
+`-DCMAKE_BUILD_TYPE=Debug` (`-g2`) a single sanitizer build reached ~248 MB and overflowed
+the old 400 MiB `CCACHE_MAXSIZE` mid-build. Sanitizer now builds with
+`-DCMAKE_CXX_FLAGS_DEBUG=-g1` (~122 MB per build, nearly halving cold compile time while
+keeping file:line and inlined stack traces), `CCACHE_MAXSIZE` is 600 MiB, and `master`
+saves a per-run key (`...-<run_id>-<run_attempt>`) after evicting entries older than the
+run's own start so each entry holds only that build's objects. `trim-caches` deletes all
+but the three most recently used entries of each kind after every `master` run (only that
+job has `actions: write`; it checks out no code and never runs for a PR). The commit hash
+is compiled into `src/buildinfo.cpp` only: as a define on every file, it defeated
+ccache's direct lookup on every commit.
 
 Valgrind is a CI development dependency for instruction counts, not an app runtime
 dependency. The hot-path executable is not installed; no package dependency or
