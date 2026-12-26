@@ -1466,7 +1466,10 @@ private slots:
         // Full drag of a large cached selection completes off-thread and hands over all files.
         backend.beginDragOut(0);
         QCOMPARE(trace.guiSql.load(), 0);
-        QTRY_COMPARE_WITH_TIMEOUT(launched.size(), 1, 20000);
+        // The waits for 5,000 staged files guard against a hang, not a speed: a sanitizer build on
+        // a busy runner has needed more than 20 s.
+        constexpr int kStageAllMs = 90000;
+        QTRY_COMPARE_WITH_TIMEOUT(launched.size(), 1, kStageAllMs);
         QCOMPARE(launched.at(0).size(), kCount);
         QCOMPARE(QFileInfo(launched.at(0).first().toLocalFile()).fileName(), QString("IMG_00000.JPG"));
         QCOMPARE(QFileInfo(launched.at(0).last().toLocalFile()).fileName(), QString("IMG_04999.JPG"));
@@ -1479,7 +1482,7 @@ private slots:
         QCOMPARE(trace.guiSql.load(), 0);
         QTRY_VERIFY_WITH_TIMEOUT(QGuiApplication::clipboard()->mimeData()
                                      && QGuiApplication::clipboard()->mimeData()->urls().size() == kCount,
-                                 20000);
+                                 kStageAllMs);
         QCOMPARE(backend.noticeMessage(), QString("Copied %1 photos").arg(QLocale().toString(kCount)));
         const QMimeData *copiedMime = QGuiApplication::clipboard()->mimeData();
         QCOMPARE(QFileInfo(copiedMime->urls().first().toLocalFile()).fileName(), QString("IMG_00000.JPG"));
