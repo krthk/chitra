@@ -927,7 +927,8 @@ the software that runs them from PyPI. Nothing about you or your photos is sent 
   `~/.local/share/chitra`.
 - [Recording how Chitra performs](#recording-how-chitra-performs), when you turn it on, keeps what you
   click, type and search for, with the names of photos and albums, in `~/.local/state/chitra/recording`.
-  It never leaves your computer unless you share it.
+  What you type as your password or a verification code is never kept. The record never leaves your computer
+  unless you share it.
 - Signing out removes the local session and saved Apple ID. It keeps the library for
   offline browsing unless you choose [Remove it](#syncing-with-icloud).
 

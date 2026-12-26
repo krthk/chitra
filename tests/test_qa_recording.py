@@ -121,6 +121,34 @@ class RecordingReportTests(unittest.TestCase):
         self.assertIn("1.0 an hour", " ".join(rows))
         self.assertIn("10.0% of frames late", " ".join(rows))
 
+    def test_since_keeps_sessions_begun_before_it(self):
+        # bbbb0003 began on the 1st and went on into the 3rd; aaaa0003 ended on the 1st.
+        self.write("2026-12-01", [session("aaaa0003", "1111111", "2026-12-01T09:00:00+05:30"),
+                                  {"ev": "mark", "s": "aaaa0003", "t": 1000},
+                                  session("bbbb0003", "2222222", "2026-12-01T23:00:00+05:30"),
+                                  {"ev": "busy", "s": "bbbb0003", "t": 500, "ms": 12.0}])
+        self.write("2026-12-03", [{"ev": "busy", "s": "bbbb0003", "t": 1500, "ms": 40.0},
+                                  {"ev": "mark", "s": "bbbb0003", "t": 2000}])
+        text = self.run_report("--since", "2026-12-02")
+        sessions = self.section(text, "## Sessions")
+        self.assertIn("`bbbb0003`", sessions)
+        self.assertIn("2222222", sessions)
+        self.assertNotIn("aaaa0003", text)
+        marks = self.section(text, "## Around each mark")
+        self.assertIn("GUI thread busy 40 ms", marks)
+        self.assertNotIn("12 ms", marks)  # before the cutoff
+
+    def test_sessions_that_did_not_quit_newest_first(self):
+        # The newer build's 10 sessions are all newer than the older build's 10.
+        for i in range(20):
+            sid = f"cafe{i:04d}"
+            commit = "1111111" if i < 10 else "2222222"
+            self.write(f"2026-12-{i + 1:02d}", [session(sid, commit, f"2026-12-{i + 1:02d}T10:00:00+05:30"),
+                                                {"ev": "mark", "s": sid, "t": 1000}])
+        listed = [line.split("`")[1] for line in self.section(self.run_report(), "## Sessions").splitlines()
+                  if line.startswith("- `")]
+        self.assertEqual(listed, [f"cafe{i:04d}" for i in range(19, 4, -1)])
+
     def test_nothing_recorded(self):
         self.assertIn("No sessions", self.run_report())
 

@@ -106,13 +106,14 @@ public:
         }
     }
 
-    void deliver(QImage img) {
+    // placeholder: img stands in for a file that couldn't be read or decoded.
+    void deliver(QImage img, bool placeholder = false) {
         if (m_state->cancelled.loadAcquire() != 0)
             return;
         m_errorString.clear();
         m_image = std::move(img);
         if (m_state->recAsked)
-            record(true);
+            record(!placeholder, placeholder);
         emit finished();
     }
 
@@ -127,8 +128,9 @@ public:
     }
 
 private:
-    // Viewer images always; thumbnails and previews only when slow, failed or downloaded.
-    void record(bool ok) {
+    // Viewer images always; thumbnails and previews only when slow, failed, a placeholder or
+    // downloaded.
+    void record(bool ok, bool placeholder = false) {
         const rec::ImageTier tier = m_state->recRegion          ? rec::ImageTier::Region
             : m_tier == CacheTier::Display ? rec::ImageTier::Display
             : m_tier == CacheTier::Preview ? rec::ImageTier::Preview
@@ -138,7 +140,7 @@ private:
             && m_state->recFrom != rec::ImageFrom::Download && rec::now() - asked < 30000000)
             return;
         rec::image(tier, m_state->recFrom, rec::intern(QString(m_sourceId + QLatin1Char('|') + m_assetId)), asked,
-                   m_state->recDecode, ok ? m_image.width() : 0, ok ? m_image.height() : 0, ok);
+                   m_state->recDecode, ok ? m_image.width() : 0, ok ? m_image.height() : 0, ok, placeholder);
     }
 
     QString m_sourceId;
@@ -234,8 +236,8 @@ public:
                 m_memCache->insert(m_memKey, new QImage(img), bytes);
         }
 
-        postToResponse(m_state, [decoded = std::move(img)](AsyncPhotoResponse *resp) mutable {
-            resp->deliver(std::move(decoded));
+        postToResponse(m_state, [decoded = std::move(img), placeholder = !decodedOk](AsyncPhotoResponse *resp) mutable {
+            resp->deliver(std::move(decoded), placeholder);
         });
     }
 
@@ -727,7 +729,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
             if (photoOrNothing)
                 resp->fail(QStringLiteral("No such photo"));
             else
-                resp->deliver(makePlaceholder(size, false));
+                resp->deliver(makePlaceholder(size, false), true);
         });
         return response;
     }
@@ -743,7 +745,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
                 if (photoOrNothing)
                     resp->fail(QStringLiteral("No still to show"));
                 else
-                    resp->deliver(makePlaceholder(size, video));
+                    resp->deliver(makePlaceholder(size, video), !video); // a video has no still: expected
             });
         } else {
             m_pool.start(new DecodeRunnable(state, path, memKey, &m_memMutex, memCache, false, nullptr, nullptr, QString(),

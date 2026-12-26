@@ -2,8 +2,14 @@
 #include "chitra_test_support.h"
 #include "recorder.h"
 #include "recordprobe.h"
+#include "thumbimageprovider.h"
+
+#include <csignal>
+#include <thread>
 
 #include <sys/file.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -41,6 +47,14 @@ QList<QJsonObject> withEv(const QList<QJsonObject> &lines, const QString &ev) {
     return out;
 }
 
+QString todayFile(const QString &dir) {
+    return QDir(dir).filePath(QDate::currentDate().toString("yyyy-MM-dd") + ".jsonl");
+}
+
+QStringList recoverFiles(const QString &dir) {
+    return QDir(dir).entryList({"ring.recover.*"}, QDir::Files);
+}
+
 // Restores an environment variable when the test ends.
 struct EnvGuard {
     QByteArray name, old;
@@ -62,6 +76,7 @@ class RecorderTests : public ChitraTestBase {
 private slots:
     void cleanup() {
         rec::holdWriterForTest(false);
+        rec::skipRecoveryForTest(false);
         rec::finish(); // a failed test mustn't leave a recording running for the next
     }
 
@@ -154,6 +169,9 @@ private slots:
         rec::notice("Synced \"just now\"\n");
         rec::error("Couldn’t sync.");
         rec::log("[12:00:00] sync started");
+        rec::log("[12:00:07] sync started"); // the same text, apart from the time stamp
+        rec::image(rec::ImageTier::Thumb, rec::ImageFrom::Disk, rec::intern(u"icloud|a2"), rec::now(), 1000000, 0, 0,
+                   false, true);
         rec::qtMessage(QtWarningMsg, "qt.qml", "Main.qml:1: oops");
         rec::sync("downloading");
         rec::focus(rec::Focus::Inactive);
@@ -220,7 +238,15 @@ private slots:
         QCOMPARE(notice.value("text").toString(), QString("Synced \"just now\"\n")); // escaped, and back
         QCOMPARE(notice.value("len").toInt(), 18);
         QCOMPARE(withEv(lines, "error").value(0).value("text").toString(), QString("Couldn’t sync."));
-        QCOMPARE(withEv(lines, "log").value(0).value("text").toString(), QString("[12:00:00] sync started"));
+        const auto logs = withEv(lines, "log");
+        QCOMPARE(logs.size(), 2);
+        QCOMPARE(logs.at(0).value("text").toString(), QString("sync started"));
+        QCOMPARE(logs.at(1).value("text").toString(), QString("sync started"));
+        const QJsonObject placeholder = withEv(lines, "image").value(1);
+        QCOMPARE(placeholder.value("asset").toString(), QString("icloud|a2"));
+        QCOMPARE(placeholder.value("ok").toBool(), false);
+        QCOMPARE(placeholder.value("placeholder").toBool(), true);
+        QVERIFY(!image.contains("placeholder"));
         const QJsonObject qt = withEv(lines, "qt").value(0);
         QCOMPARE(qt.value("level").toString(), QString("warning"));
         QCOMPARE(qt.value("category").toString(), QString("qt.qml"));
@@ -242,7 +268,7 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(rec::start(dir.path(), {}));
         const uint32_t a = rec::intern(u"photoTile");
-        QVERIFY(a > 1);
+        QVERIFY(a > 0);
         QCOMPARE(rec::intern(u"photoTile"), a);
         QVERIFY(rec::intern(u"photoTile2") != a);
         QCOMPARE(rec::intern(u""), 0u);
@@ -328,6 +354,344 @@ private slots:
         const auto after = recordedLines(dir.path());
         QCOMPARE(withEv(after, "ended").size(), 1);
         QCOMPARE(withEv(after, "session").last().value("crash_recovery").toBool(), false);
+        QVERIFY(recoverFiles(dir.path()).isEmpty());
+    }
+
+    // A crash while the last one is still being written out loses neither: the first moved
+    // aside as ring.recover.*, which the next start writes out too, then deletes.
+    void recoveryOutlivesASecondCrash() {
+        QTemporaryDir dir;
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::notice("First session");
+        rec::abandonForTest();
+        rec::skipRecoveryForTest(true); // the second crashes before writing the first out
+        QVERIFY(rec::start(dir.path(), {}));
+        QCOMPARE(recoverFiles(dir.path()).size(), 1);
+        rec::notice("Second session");
+        rec::abandonForTest();
+        rec::skipRecoveryForTest(false);
+        QCOMPARE(withEv(recordedLines(dir.path()), "notice").size(), 0);
+
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::stop();
+        const auto lines = recordedLines(dir.path());
+        QStringList notices;
+        for (const QJsonObject &o : withEv(lines, "notice"))
+            notices << o.value("text").toString();
+        notices.sort();
+        QCOMPARE(notices, QStringList({"First session", "Second session"}));
+        QCOMPARE(withEv(lines, "ended").size(), 2);
+        QCOMPARE(withEv(lines, "session").size(), 3); // the second's own, and the first's from its ring
+        QVERIFY(recoverFiles(dir.path()).isEmpty());
+        QCOMPARE(QDir(dir.path()).entryList({"ring*"}, QDir::Files), QStringList({"ring"}));
+    }
+
+    // A session that crashed before it wrote anything still gets its session line.
+    void sessionLineSurvivesAnEarlyCrash() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(todayFile(dir.path()))); // a directory where the file goes: no write works
+        QVERIFY(rec::start(dir.path(), {{"version", "early"}}));
+        rec::notice("Before anything was written");
+        rec::abandonForTest();
+        QVERIFY(QDir(todayFile(dir.path())).removeRecursively());
+
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::stop();
+        const auto lines = recordedLines(dir.path());
+        const auto sessions = withEv(lines, "session");
+        QCOMPARE(sessions.size(), 2);
+        QCOMPARE(sessions.at(0).value("version").toString(), QString("early"));
+        const QString first = sessions.at(0).value("s").toString();
+        QCOMPARE(withEv(lines, "notice").value(0).value("s").toString(), first);
+        QCOMPARE(withEv(lines, "ended").value(0).value("s").toString(), first);
+        QVERIFY(lines.indexOf(sessions.at(0)) < lines.indexOf(withEv(lines, "notice").value(0)));
+    }
+
+    // A write that fails loses nothing: the lines wait for the next write, and the ring isn't
+    // marked written, so a crash before then recovers them.
+    void failedWritesAreKept() {
+        QTemporaryDir dir;
+        const auto flushed = [] {
+            const uint64_t n = rec::flushesForTest();
+            rec::flushSoon("test");
+            QTRY_VERIFY(rec::flushesForTest() > n);
+        };
+        QVERIFY(QDir().mkpath(todayFile(dir.path())));
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::notice("While the disk refused");
+        flushed();
+        QVERIFY(QDir(todayFile(dir.path())).removeRecursively());
+        rec::notice("Once it took them");
+        flushed();
+        auto lines = recordedLines(dir.path());
+        QCOMPARE(lines.value(0).value("ev").toString(), QString("session"));
+        QCOMPARE(withEv(lines, "notice").size(), 2);
+        QCOMPARE(withEv(lines, "notice").value(0).value("text").toString(), QString("While the disk refused"));
+        QCOMPARE(withEv(lines, "mem").size(), 2);
+
+        // Refused again, then a crash: the next start writes them out from the ring.
+        QVERIFY(QFile::rename(todayFile(dir.path()), todayFile(dir.path()) + ".kept"));
+        QVERIFY(QDir().mkpath(todayFile(dir.path())));
+        rec::notice("Then the crash");
+        flushed();
+        rec::abandonForTest();
+        QVERIFY(QDir(todayFile(dir.path())).removeRecursively());
+        QVERIFY(QFile::rename(todayFile(dir.path()) + ".kept", todayFile(dir.path())));
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::stop();
+        lines = recordedLines(dir.path());
+        QStringList notices;
+        for (const QJsonObject &o : withEv(lines, "notice"))
+            notices << o.value("text").toString();
+        QCOMPARE(notices, QStringList({"While the disk refused", "Once it took them", "Then the crash"}));
+        QCOMPARE(withEv(lines, "ended").size(), 1);
+    }
+
+    // The ring's whole file is allocated at start, so a disk that fills later can't fault it.
+    void ringIsAllocated() {
+        QTemporaryDir dir;
+        QVERIFY(rec::start(dir.path(), {}));
+        struct stat st{};
+        QCOMPARE(::stat(QFile::encodeName(QDir(dir.path()).filePath("ring")).constData(), &st), 0);
+        QVERIFY(st.st_size > 0);
+        QVERIFY2(qint64(st.st_blocks) * 512 >= qint64(st.st_size), qPrintable(QString::number(st.st_blocks)));
+        rec::stop();
+    }
+
+    // No room for the ring: it lives in memory instead, and the rest works.
+    void noRoomRecordsInMemory() {
+        QTemporaryDir dir;
+        rlimit before{};
+        QCOMPARE(::getrlimit(RLIMIT_FSIZE, &before), 0);
+        const auto oldSignal = std::signal(SIGXFSZ, SIG_IGN);
+        const auto restore = qScopeGuard([&] {
+            ::setrlimit(RLIMIT_FSIZE, &before);
+            std::signal(SIGXFSZ, oldSignal);
+        });
+        rlimit small = before;
+        small.rlim_cur = 1 << 20; // files no bigger than 1 MiB: the ring doesn't fit
+        QCOMPARE(::setrlimit(RLIMIT_FSIZE, &small), 0);
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::mark();
+        rec::stop();
+        ::setrlimit(RLIMIT_FSIZE, &before);
+        const auto lines = recordedLines(dir.path());
+        QCOMPARE(lines.value(0).value("ring").toString(), QString("memory"));
+        QCOMPARE(withEv(lines, "mark").size(), 1);
+        QCOMPARE(QDir(dir.path()).entryList({"ring.*"}, QDir::Files), QStringList()); // nothing half made
+    }
+
+    // A long session keeps every text right: the strings move to the other half of their
+    // space as one fills, rather than running out.
+    void textsOutlastTheirSpace() {
+        QTemporaryDir dir;
+        QVERIFY(rec::start(dir.path(), {}));
+        const QString pad(900, u'x');
+        // About 1.6 MB of distinct text, more than all the space; a half fills in 3 rounds.
+        constexpr int rounds = 12, perRound = 150;
+        for (int r = 0; r < rounds; ++r) {
+            for (int i = 0; i < perRound; ++i)
+                rec::notice(QStringLiteral("%1 %2 ").arg(r).arg(i) + pad);
+            const uint64_t n = rec::flushesForTest();
+            rec::flushSoon("test");
+            QTRY_VERIFY(rec::flushesForTest() > n);
+        }
+        rec::stop();
+        const auto lines = recordedLines(dir.path());
+        QVERIFY(withEv(lines, "strings_full").isEmpty());
+        const auto notices = withEv(lines, "notice");
+        QCOMPARE(notices.size(), rounds * perRound);
+        for (int k = 0; k < notices.size(); ++k) {
+            const QString want = QStringLiteral("%1 %2 ").arg(k / perRound).arg(k % perRound) + pad;
+            QCOMPARE(notices.at(k).value("text").toString(), want);
+        }
+    }
+
+    // Texts that find no room say so, once.
+    void fullStringsSaySoOnce() {
+        QTemporaryDir dir;
+        QVERIFY(rec::start(dir.path(), {}));
+        const QString pad(1900, u'y');
+        for (int i = 0; i < 400; ++i) // 800 KB with no write-out between: past a half
+            rec::notice(QString::number(i) + pad);
+        rec::stop();
+        const auto lines = recordedLines(dir.path());
+        QCOMPARE(withEv(lines, "strings_full").size(), 1);
+        QCOMPARE(withEv(lines, "notice").last().value("text").toString(), QString("(full)"));
+        QCOMPARE(withEv(lines, "notice").first().value("text").toString(), QString("0") + pad);
+    }
+
+    // Producers on several threads while the writer reads: every event comes out whole, or
+    // is counted as dropped. (A torn read would mix two events' fields.)
+    void eventsStayWholeWhileWritten() {
+        QTemporaryDir dir;
+        QVERIFY(rec::start(dir.path(), {}));
+        constexpr int threads = 4, each = 20000;
+        const int64_t t0 = rec::now();
+        std::vector<std::thread> producers;
+        for (int i = 0; i < threads; ++i) {
+            producers.emplace_back([i, t0] {
+                for (int k = 0; k < each; ++k) {
+                    const int64_t code = int64_t(i) * 100000 + k;
+                    rec::busy(t0 + code * 1000000, (code + 1) * 1000);
+                }
+            });
+        }
+        for (std::thread &p : producers)
+            p.join();
+        rec::stop();
+        const auto lines = recordedLines(dir.path());
+        qint64 seen = 0;
+        double offset = -1;
+        for (const QJsonObject &o : withEv(lines, "busy")) {
+            const qint64 code = qRound64(o.value("ms").toDouble() * 1000) - 1;
+            const double t = o.value("t").toDouble() - double(code);
+            if (offset < 0)
+                offset = t;
+            QVERIFY2(std::abs(t - offset) < 0.01, qPrintable(QJsonDocument(o).toJson(QJsonDocument::Compact)));
+            ++seen;
+        }
+        for (const QJsonObject &o : withEv(lines, "dropped"))
+            seen += o.value("n").toInteger();
+        QCOMPARE(seen, qint64(threads) * each);
+    }
+
+    // What the app's start says, loading its QML included, is recorded: the message handler
+    // goes in with the recording, and comes out with it.
+    void startHearsQtMessages() {
+        EnvGuard record("CHITRA_RECORD"), recordDir("CHITRA_RECORD_DIR");
+        QTemporaryDir dir;
+        const QString recDir = QDir(dir.path()).filePath("recording");
+        qputenv("CHITRA_RECORD", "1");
+        qputenv("CHITRA_RECORD_DIR", recDir.toUtf8());
+        chitra::Backend backend(backendOptions(dir));
+        QVERIFY(rec::startIfWanted(backend));
+        qWarning("Main.qml:7: a synthetic load warning");
+        rec::finish();
+        qWarning("after the recording");
+        const auto qt = withEv(recordedLines(recDir), "qt");
+        QCOMPARE(qt.size(), 1);
+        QCOMPARE(qt.first().value("text").toString(), QString("Main.qml:7: a synthetic load warning"));
+    }
+
+    // A mark doesn't push away an error the user hasn't read yet.
+    void markKeepsAnError() {
+        EnvGuard record("CHITRA_RECORD"), recordDir("CHITRA_RECORD_DIR");
+        QTemporaryDir dir;
+        const QString recDir = QDir(dir.path()).filePath("recording");
+        qputenv("CHITRA_RECORD", "1");
+        qputenv("CHITRA_RECORD_DIR", recDir.toUtf8());
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), syncRows("m", QDate(2025, 3, 16), 1, 15)));
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        QVERIFY(rec::startIfWanted(backend));
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 15);
+        backend.selectAll();
+        backend.beginDragOut(10); // offline: an error
+        QTRY_VERIFY(!backend.errorMessage().isEmpty());
+        const QString error = backend.errorMessage();
+        backend.markRecording();
+        QCOMPARE(backend.errorMessage(), error);
+        QCOMPARE(backend.noticeMessage(), QString());
+        rec::finish();
+        QCOMPARE(withEv(recordedLines(recDir), "mark").size(), 1);
+    }
+
+    // A file that couldn't be decoded is shown as a stand-in, and recorded as one: not ok.
+    void placeholderImagesAreRecorded() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(write(dir.filePath("broken.png"), "not an image"));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+        }
+        QVERIFY(execSql(dbPath, ("INSERT INTO sources (source_id, kind, label) VALUES ('upload', 'upload', 'Uploads');"
+                                 "INSERT INTO upload_queue (upload_id, path, state, created_ms) VALUES"
+                                 " (2, '" + dir.filePath("broken.png") + "', 'queued', 1),"
+                                 " (3, '" + dir.filePath("clip.mov") + "', 'queued', 1);"
+                                 "INSERT INTO masters (source_id, master_id, filename, item_type) VALUES"
+                                 " ('upload', 'u2', 'broken.png', 'image'), ('upload', 'u3', 'clip.mov', 'video');"
+                                 "INSERT INTO assets (source_id, asset_id, master_id, local_day) VALUES"
+                                 " ('upload', 'u2', 'u2', 20250912), ('upload', 'u3', 'u3', 20250912);").toUtf8()));
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        const auto detach = qScopeGuard([&] { backend.detachImageProvider(); });
+        const QString recDir = dir.filePath("recording");
+        QVERIFY(rec::start(recDir, {}));
+        for (const char *id : {"upload%7Cu2", "icloud%7Cnever-synced", "upload%7Cu3"}) {
+            auto thumb = requestImage(provider.get(), QStringLiteral("thumb/%1?r=0").arg(id), QSize(64, 64));
+            const std::unique_ptr<QQuickTextureFactory> tile(thumb->textureFactory());
+            QVERIFY2(tile, id); // the grid still gets its stand-in
+        }
+        rec::stop();
+        QMap<QString, QJsonObject> images;
+        for (const QJsonObject &o : withEv(recordedLines(recDir), "image"))
+            images.insert(o.value("asset").toString(), o);
+        for (const char *asset : {"upload|u2", "icloud|never-synced"}) {
+            QVERIFY2(images.contains(asset), asset);
+            QCOMPARE(images.value(asset).value("ok").toBool(), false);
+            QCOMPARE(images.value(asset).value("placeholder").toBool(), true);
+            QCOMPARE(images.value(asset).value("tier").toString(), QString("thumb"));
+        }
+        // A video waiting to upload has no still to show: its stand-in is expected.
+        QVERIFY(!images.value("upload|u3").value("placeholder").toBool());
+    }
+
+    // Frames as bursts: a pause ends one, a slow frame doesn't, a long one goes out in parts.
+    void frameBursts() {
+        constexpr int64_t ms = 1000000;
+        constexpr int64_t frame = 16666667; // 60 Hz
+        rec::FrameBursts bursts;
+        rec::FrameBursts::Burst done;
+        int64_t t = 1000 * ms;
+        // The next frame swaps dt after the last; making it took `took` (-1: unknown).
+        const auto next = [&](int64_t dt, int64_t took) {
+            t += dt;
+            return bursts.swapped(t, took < 0 ? 0 : t - took, 60000, &done);
+        };
+        QVERIFY(!next(0, -1));
+        for (int i = 1; i < 10; ++i)
+            QVERIFY(!next(frame, 5 * ms));
+        // A frame 300 ms late, 250 ms of which went into making it: the same burst, late.
+        QVERIFY(!next(300 * ms, 250 * ms));
+        for (int i = 0; i < 5; ++i)
+            QVERIFY(!next(frame, 5 * ms));
+        const int64_t lastOfFirst = t;
+        // A pause (the frame after it was quick to make): the burst is over.
+        QVERIFY(next(500 * ms, 5 * ms));
+        QCOMPARE(done.start, 1000 * ms);
+        QCOMPARE(done.frames, 16u);
+        QCOMPARE(done.duration, lastOfFirst - 1000 * ms);
+        QCOMPARE(done.late, 1u);
+        QCOMPARE(done.worst, 300 * ms);
+        // Without the frame's start, a long gap ends the burst too.
+        for (int i = 0; i < 4; ++i)
+            QVERIFY(!next(frame, -1));
+        QVERIFY(next(300 * ms, -1));
+        QCOMPARE(done.frames, 5u);
+        QCOMPARE(done.late, 0u);
+        // Playback that never pauses goes out every 1000 frames.
+        const int64_t playback = t;
+        int parts = 0;
+        for (int i = 1; i <= 2500; ++i) {
+            if (next(frame, 5 * ms)) {
+                ++parts;
+                QCOMPARE(done.frames, 1000u);
+                QCOMPARE(done.start, playback + (parts - 1) * 999 * frame);
+            }
+        }
+        QCOMPARE(parts, 2);
+        QVERIFY(next(500 * ms, -1)); // ends the playback's last part
+        QCOMPARE(done.frames, 503u);
+        // A flurry of fewer than 3 frames is no burst.
+        QVERIFY(!next(frame, -1));
+        QVERIFY(!next(500 * ms, -1));
     }
 
     // A line a crash cut off doesn't swallow the next session's first line.

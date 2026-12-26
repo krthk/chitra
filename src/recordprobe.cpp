@@ -26,7 +26,6 @@ namespace chitra::rec {
 namespace {
 
 constexpr int64_t kMs = 1000000;
-constexpr int64_t kBurstGapNs = 100 * kMs;
 constexpr int64_t kWheelGapNs = 300 * kMs;
 constexpr int64_t kBusyNs = 8 * kMs;
 constexpr int kTargetDepth = 4;
@@ -39,6 +38,36 @@ void messageHandler(QtMsgType type, const QMessageLogContext &context, const QSt
         qtMessage(type, context.category, message);
     if (g_previousHandler)
         g_previousHandler(type, context, message);
+}
+
+void installHandler() {
+    if (g_handlerInstalled)
+        return;
+    g_previousHandler = qInstallMessageHandler(messageHandler);
+    g_handlerInstalled = true;
+}
+
+void removeHandler() {
+    if (!g_handlerInstalled)
+        return;
+    // Put the one before back, unless another was installed after this one.
+    const QtMessageHandler current = qInstallMessageHandler(g_previousHandler);
+    if (current != messageHandler)
+        qInstallMessageHandler(current);
+    else
+        g_handlerInstalled = false;
+}
+
+// Whether what is typed into item is a secret (a password, a code): then neither the key
+// nor the text is recorded.
+bool sensitive(const QQuickItem *item) {
+    if (!item)
+        return false;
+    const QVariant echo = item->property("echoMode");
+    if (echo.isValid() && echo.toInt() != 0) // TextInput.Normal
+        return true;
+    const int hints = item->inputMethodQuery(Qt::ImHints).toInt();
+    return hints & (Qt::ImhSensitiveData | Qt::ImhHiddenText);
 }
 
 // "Sidebar" for a QML type's "Sidebar_QMLTYPE_12".
@@ -122,8 +151,8 @@ public:
         m_window = window;
         m_backend = backend;
         m_firstFrame = false;
-        m_burstFrames = 0;
-        m_lastSwap = 0;
+        m_bursts = FrameBursts();
+        m_frameBegan.store(0);
         m_loopStart = 0;
         m_lastWheel = 0;
         m_lastKey = nullptr;
@@ -138,6 +167,10 @@ public:
             updateRefreshRate();
             // On the render thread: plain counters and the ring, nothing else.
             m_connections << connect(window, &QQuickWindow::frameSwapped, this, [this] { onFrameSwapped(); },
+                                     Qt::DirectConnection);
+            // When the making of a frame began, to tell a slow frame from a pause.
+            m_connections << connect(window, &QQuickWindow::afterAnimating, this,
+                                     [this] { m_frameBegan.store(now(), std::memory_order_relaxed); },
                                      Qt::DirectConnection);
             m_connections << connect(window, &QWindow::screenChanged, this, [this] { updateRefreshRate(); });
             m_connections << connect(window, &QWindow::activeChanged, this, [this] {
@@ -185,8 +218,6 @@ public:
             recordView();
             recordCatalog();
         }
-        g_previousHandler = qInstallMessageHandler(messageHandler);
-        g_handlerInstalled = true;
         m_attached = true;
     }
 
@@ -194,14 +225,6 @@ public:
         if (!m_attached)
             return;
         m_attached = false;
-        if (g_handlerInstalled) {
-            // Put the one before back, unless another was installed after this one.
-            const QtMessageHandler current = qInstallMessageHandler(g_previousHandler);
-            if (current != messageHandler)
-                qInstallMessageHandler(current);
-            else
-                g_handlerInstalled = false;
-        }
         qApp->removeEventFilter(this);
         for (const QMetaObject::Connection &c : std::as_const(m_connections))
             disconnect(c);
@@ -275,8 +298,14 @@ private:
             modifiers &= ~Qt::ShiftModifier;
         const QString sequence =
             QKeySequence(QKeyCombination(modifiers, Qt::Key(key->key()))).toString(QKeySequence::PortableText);
-        input(InputKind::Key, intern(targetPath(m_window->activeFocusItem())), intern(sequence),
-              printable ? intern(text) : 0, key->isAutoRepeat(), t);
+        QQuickItem *focused = m_window->activeFocusItem();
+        if (sensitive(focused)) {
+            input(InputKind::Key, intern(targetPath(focused)), 0, 0, key->isAutoRepeat(), t);
+            awaitFrame();
+            return;
+        }
+        input(InputKind::Key, intern(targetPath(focused)), intern(sequence), printable ? intern(text) : 0,
+              key->isAutoRepeat(), t);
         awaitFrame();
     }
 
@@ -286,7 +315,7 @@ private:
         m_refreshMilliHz.store(uint32_t(hz * 1000), std::memory_order_relaxed);
     }
 
-    // The render thread's: frames come in bursts, each written once the next frame shows it over.
+    // The render thread's: frames come in bursts, each written once it is over or long.
     void onFrameSwapped() {
         const int64_t t = now();
         if (!m_firstFrame) {
@@ -296,24 +325,9 @@ private:
         if (m_awaitingFrame.load(std::memory_order_relaxed) && m_awaitingFrame.exchange(false, std::memory_order_acq_rel))
             inputFrame(t);
         const uint32_t milliHz = m_refreshMilliHz.load(std::memory_order_relaxed);
-        const int64_t gap = t - m_lastSwap;
-        if (m_burstFrames > 0 && gap > kBurstGapNs) {
-            if (m_burstFrames >= 3)
-                frames(m_burstStart, m_burstFrames, m_lastSwap - m_burstStart, m_burstLate, m_burstWorst, milliHz);
-            m_burstFrames = 0;
-        }
-        if (m_burstFrames == 0) {
-            m_burstStart = t;
-            m_burstLate = 0;
-            m_burstWorst = 0;
-        } else {
-            // Late: more than one and a half refresh intervals.
-            if (gap * int64_t(milliHz) > int64_t(1500000000000))
-                ++m_burstLate;
-            m_burstWorst = std::max(m_burstWorst, gap);
-        }
-        ++m_burstFrames;
-        m_lastSwap = t;
+        FrameBursts::Burst done;
+        if (m_bursts.swapped(t, m_frameBegan.load(std::memory_order_relaxed), milliHz, &done))
+            frames(done.start, done.frames, done.duration, done.late, done.worst, milliHz);
     }
 
     void recordView() {
@@ -373,13 +387,11 @@ private:
     std::atomic<bool> m_awaitingFrame{false};
     std::atomic<uint32_t> m_refreshMilliHz{60000};
 
+    std::atomic<int64_t> m_frameBegan{0}; // set on the GUI thread, read on the render thread
+
     // The render thread's.
     bool m_firstFrame = false;
-    int64_t m_lastSwap = 0;
-    int64_t m_burstStart = 0;
-    int64_t m_burstWorst = 0;
-    uint32_t m_burstFrames = 0;
-    uint32_t m_burstLate = 0;
+    FrameBursts m_bursts;
 
     // The GUI thread's.
     int64_t m_loopStart = 0;
@@ -420,7 +432,10 @@ bool startIfWanted(Backend &backend) {
         {QStringLiteral("platform"), QGuiApplication::platformName()},
         {QStringLiteral("screens"), screens},
     };
-    return start(defaultDirectory(), info);
+    if (!start(defaultDirectory(), info))
+        return false;
+    installHandler(); // now, to hear what loading the QML says
+    return true;
 }
 
 void install(QQmlApplicationEngine &engine, Backend &backend) {
@@ -435,6 +450,7 @@ void install(QQmlApplicationEngine &engine, Backend &backend) {
 void finish() {
     if (g_probe)
         g_probe->detach();
+    removeHandler();
     stop();
 }
 

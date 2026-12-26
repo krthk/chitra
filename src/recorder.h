@@ -7,7 +7,10 @@
 // ring of memory: no lock, allocation or disk I/O. A writer thread at the lowest priority
 // turns the ring into JSON lines when the window loses focus or hides, the ring is half
 // full, the user marks a moment (!) or Chitra quits; it never wakes for anything else. The
-// ring is a shared mapping of <dir>/ring, so the next start writes out what a crash left.
+// ring is a shared mapping of <dir>/ring, so the next start writes out what a crash left:
+// it renames an unfinished ring to ring.recover.<session> and writes that out from a fresh
+// ring, deleting it once the lines are on disk. A line that couldn't be written stays in
+// memory for the next write, and the ring isn't marked written until it is.
 //
 // JSONL, <dir>/YYYY-MM-DD.jsonl (the local date of the write), files older than 90 days
 // removed at start. The report reads this; keep it stable. Every line has "ev" (the kind),
@@ -17,27 +20,35 @@
 //              commit, exe, installed (exe under ~/.local/lib/chitra/ or /usr/), host, qt,
 //              platform, screens [{w,h,hz,dpr}], cpus, mem_mb, process_start_ms (negative:
 //              before t=0), crash_recovery (an earlier session's events were recovered),
-//              ring ("file", or "memory" when another process holds the ring: no recovery)
+//              ring ("file", or "memory" when another process holds the ring or the disk
+//              has no room for it: no recovery). Also kept in the ring, so a session that
+//              crashed before writing anything still gets it.
 //   milestone  name: main | qml_loaded | first_frame | catalog_ready
 //   input      kind: click | dblclick | key | wheel; target "outer/inner" objectNames
 //              (at most 4) under the pointer or of the focused item, "(Type)" when none
-//              is named; key and text for keys; repeat; frame_ms: to the next frame
-//              swapped, null when none came within 1 s. Wheel: the first after 300 ms.
-//   frames     n, ms, late, worst_ms, hz: a burst of at least 3 frames (a 100 ms gap ends
-//              one); late counts intervals over 1.5x the refresh interval
+//              is named; key and text for keys, except in a password or other sensitive
+//              field; repeat; frame_ms: to the next frame swapped, null when none came
+//              within 1 s. Wheel: the first after 300 ms.
+//   frames     n, ms, late, worst_ms, hz: a burst of at least 3 frames, at most 1000 (a
+//              longer one goes out in parts); a gap over 100 ms ends one, unless making
+//              that frame took at least half the gap: then it is a late frame of the same
+//              burst. late counts intervals over 1.5x the refresh interval
 //   busy       ms: one pass of the GUI event loop over 8 ms
 //   view       view, album, viewer, index, search
 //   image      tier: thumb | preview | display | region; asset (composite key); from:
 //              memory | disk | download; ms (asked to delivered or failed); decode_ms; w;
-//              h; ok. Display and region always, thumb and preview when slow (30 ms),
-//              failed or downloaded
-//   notice     text, len        error   text, len        log   text
+//              h; ok; placeholder: true when a stand-in was shown for a file that couldn't
+//              be decoded (ok is then false). Display and region always, thumb and preview
+//              when slow (30 ms), failed, a placeholder or downloaded
+//   notice     text, len        error   text, len
+//   log        text, without the Diagnostics log's "[HH:mm:ss] " prefix
 //   qt         level: warning | critical | fatal; category; text (2000 a session, then
 //              one qt_capped line)
 //   sync       phase            focus   state: active | inactive | hidden | shown
 //   mark       the user pressed ! to keep what just happened
 //   mem        rss_mb, hwm_mb, user_s, sys_s, reason: written with each flush
 //   dropped    n: events lost because the ring filled faster than it was written out
+//   strings_full  the session's texts no longer fit: later ones read "(full)"
 //   quit       the session ended normally
 //   ended      clean: false; the session's events were recovered after it didn't quit
 
@@ -81,7 +92,9 @@ bool start(const QString &dir, const QJsonObject &info);
 void stop();
 // Wakes the writer to write out what is recorded. reason is a string literal.
 void flushSoon(const char *reason);
-// The id of text in this session's strings (0 for empty text). Takes a lock: not for hot paths.
+// The id of text in this session's strings (0 for empty text). Takes a lock: not for hot
+// paths. The strings live in two halves: once one is three quarters full, a write-out
+// clears the other and new texts go there.
 uint32_t intern(QStringView text);
 
 enum class Milestone : uint8_t { Main, QmlLoaded, FirstFrame, CatalogReady };
@@ -97,7 +110,9 @@ void inputFrame(int64_t t); // the next frame after input(): gives inputs their 
 void frames(int64_t start, uint32_t n, int64_t duration, uint32_t late, int64_t worst, uint32_t refreshMilliHz);
 void busy(int64_t start, int64_t duration);
 void view(uint32_t view, uint32_t album, bool viewer, int index, uint32_t search);
-void image(ImageTier tier, ImageFrom from, uint32_t asset, int64_t asked, int64_t decode, int w, int h, bool ok);
+// placeholder: a stand-in was delivered because the file couldn't be decoded (not ok).
+void image(ImageTier tier, ImageFrom from, uint32_t asset, int64_t asked, int64_t decode, int w, int h, bool ok,
+           bool placeholder = false);
 void notice(const QString &text);
 void error(const QString &text);
 void log(const QString &text);
@@ -106,8 +121,30 @@ void sync(const QString &phase);
 void focus(Focus state);
 void mark();
 
+// The frames of a window as bursts (the frames event). Plain state: one thread's own.
+struct FrameBursts {
+    struct Burst {
+        int64_t start = 0;
+        uint32_t frames = 0;
+        int64_t duration = 0;
+        uint32_t late = 0;
+        int64_t worst = 0;
+    };
+    // A frame swapped at t, its making begun at began (0: unknown). True, with the burst
+    // in done, when a burst is complete: one a gap ended, or one 1000 frames long.
+    bool swapped(int64_t t, int64_t began, uint32_t refreshMilliHz, Burst *done);
+
+private:
+    Burst m_burst;
+    int64_t m_last = 0;
+};
+
 // Tests: ends the session as a crash would, without writing out the ring or marking it.
 void abandonForTest();
+// Tests: while set, the writer leaves rings to recover as they are.
+void skipRecoveryForTest(bool skip);
+// Tests: how many times the writer has written out the ring, successfully or not.
+uint64_t flushesForTest();
 // Tests: the ring's size in events.
 uint32_t capacityForTest();
 // Tests: while held, a ring half full doesn't wake the writer.

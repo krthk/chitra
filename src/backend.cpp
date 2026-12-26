@@ -6374,7 +6374,9 @@ void Backend::markRecording() {
         return;
     rec::mark();
     rec::flushSoon("mark");
-    setNotice(tr("Marked. What just happened is kept for review."));
+    // An error or export failures still showing stay: the mark is kept all the same.
+    if (m_errorMessage.isEmpty() && m_exportFailures.isEmpty())
+        setNotice(tr("Marked. What just happened is kept for review."));
 }
 
 void Backend::setNotice(const QString &msg) {

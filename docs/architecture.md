@@ -1348,13 +1348,18 @@ anywhere: the files stay in `$XDG_STATE_HOME/chitra/recording` (`CHITRA_RECORD_D
   paths that record (`ThumbImageProvider`) test one atomic flag. CI's bench runs with it off.
 - **On, recording doesn't distort what it measures.** An event is a fixed-size write into a ring of slots, claimed
   with one atomic increment, from any thread, with no lock or allocation. Strings (object names, notice text) are
-  interned once, off the hot paths. The ring is a `MAP_SHARED` mapping of `recording/ring`, so after a crash the next
-  start recovers what the dead process recorded and marks that session as not ended cleanly.
+  interned once, off the hot paths, into one of two halves of a string space: the writer moves to the other half as
+  one fills, so long sessions keep their text.
+- **Crashes lose nothing.** The ring is a `MAP_SHARED` mapping of `recording/ring`, allocated in full before it is
+  mapped (with no room on the disk, the ring lives in memory instead and can't be recovered). It holds its session's
+  first line too. A ring that wasn't stopped cleanly becomes `ring.recover.<session>` at the next start; the writer
+  writes it out, marks that session as not ended cleanly, and deletes the file only once the lines are saved. Lines
+  that can't be written wait in memory for the next write, and the ring isn't marked as written until they are.
 - **No polling.** A writer thread at the lowest priority sleeps until the window goes inactive or hidden, the ring
   is half full, a mark is made or Chitra quits. It then turns events into JSON lines in `recording/YYYY-MM-DD.jsonl`
   and adds a memory and CPU sample. Files older than 90 days are deleted at start.
 - **What is recorded for every feature:** each click, double-click, key and wheel gesture with the object names
-  under it and the time to the next frame; bursts of frames with the late ones; event-loop iterations over 8 ms;
+  under it and the time to the next frame (keys typed in password or code fields keep only their timing); bursts of frames with the late ones; event-loop iterations over 8 ms;
   view, viewer and search changes; image loads by tier and where they came from; notices, errors, the Diagnostics
   log and Qt warnings; sync phases; focus; startup milestones; marks (`!`). The exact fields are the comment at the
   top of `src/recorder.h`, which is the contract with the report.

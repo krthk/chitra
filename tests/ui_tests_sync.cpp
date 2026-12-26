@@ -1,5 +1,6 @@
 // Click-through UI tests: sync. Run with `chitra_ui_tests SyncUiTests [testFunction...]`.
 #include "ui_test_support.h"
+#include "recordprobe.h"
 
 class SyncUiTests : public UiTestBase {
     Q_OBJECT
@@ -1371,6 +1372,118 @@ private slots:
         click(ui.window, action); // PR #103 permits a quick resume while stopping.
         QVERIFY(!ui.backend->syncPaused());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // With the recording on, what is typed into the password and code fields is never kept:
+    // only that a key was pressed there, and when.
+    void recordingKeepsNoSecrets() {
+        QTemporaryDir recording;
+        const QString dir = QDir(recording.path()).filePath("rec");
+        qputenv("CHITRA_RECORD", "1");
+        qputenv("CHITRA_RECORD_DIR", dir.toUtf8());
+        const auto unset = qScopeGuard([] {
+            qunsetenv("CHITRA_RECORD");
+            qunsetenv("CHITRA_RECORD_DIR");
+        });
+        UiHarness ui;
+        const QString script = ui.dir.filePath("sidecar.py");
+        QVERIFY(writeFile(script, "#!/usr/bin/env python3\n"
+                                  "import json, sys\n"
+                                  "def emit(obj):\n"
+                                  "    print(json.dumps(obj), flush=True)\n"
+                                  "answers = {'auth_resume': 'needs_login', 'auth_login': 'needs_2fa', 'auth_2fa': 'authenticated'}\n"
+                                  "for line in sys.stdin:\n"
+                                  "    msg = json.loads(line)\n"
+                                  "    if msg.get('cmd') == 'hello':\n"
+                                  "        emit({'event': 'hello', 'id': msg['id'], 'protocol': 8, 'ok': True})\n"
+                                  "    elif msg.get('cmd') in answers:\n"
+                                  "        emit({'event': 'auth_state', 'state': answers[msg['cmd']]})\n"));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("recording-secrets", "en", false, seedMultiYearCatalog, script, true));
+        QVERIFY(ui.backend->recording());
+        QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
+
+        // Characters typed nowhere else in this test.
+        const QString password = QStringLiteral("QZ#JV"), code = QStringLiteral("860297");
+        auto *signIn = ui.window->findChild<QObject *>("signInDialog");
+        QVERIFY(signIn && QMetaObject::invokeMethod(signIn, "open"));
+        QTRY_VERIFY(signIn->property("opened").toBool());
+        auto *appleId = named(ui.root, "appleIdField");
+        auto *passwordField = named(ui.root, "passwordField");
+        QVERIFY(appleId && passwordField);
+        QTRY_VERIFY(appleId->hasActiveFocus());
+        settle(ui.window);
+        typeText(ui.window, "tester@example.com"); // not a secret: recorded as typed
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(passwordField->hasActiveFocus());
+        typeText(ui.window, password);
+        pressKey(ui.window, Qt::Key_Return);
+        auto *twoFactor = ui.window->findChild<QObject *>("twoFactorDialog");
+        QTRY_VERIFY(twoFactor && twoFactor->property("opened").toBool());
+        auto *codeField = named(ui.root, "twoFactorCodeField");
+        QVERIFY(codeField);
+        QTRY_VERIFY(codeField->hasActiveFocus());
+        settle(ui.window);
+        typeText(ui.window, code);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        chitra::rec::finish();
+
+        QSet<QString> secret; // each character, and the key that types it
+        for (const QChar c : password + code) {
+            secret << QString(c);
+        }
+        const auto isSecret = [&](const QString &key) { return secret.contains(key.section(u'+', -1)); };
+        int inPassword = 0, inCode = 0, inAppleId = 0;
+        QByteArray all;
+        for (const QString &name : QDir(dir).entryList({"*.jsonl"}, QDir::Files)) {
+            QFile f(QDir(dir).filePath(name));
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            all += f.readAll();
+        }
+        for (const QByteArray &line : all.split('\n')) {
+            const QJsonObject o = QJsonDocument::fromJson(line).object();
+            if (o.value("ev").toString() != "input" || o.value("kind").toString() != "key")
+                continue;
+            const QString target = o.value("target").toString();
+            const QString text = o.value("text").toString(), key = o.value("key").toString();
+            QVERIFY2(!secret.contains(text) && !isSecret(key), line.constData());
+            if (target.endsWith("passwordField")) {
+                QVERIFY2(!o.contains("key") && !o.contains("text"), line.constData());
+                ++inPassword;
+            } else if (target.endsWith("twoFactorCodeField")) {
+                QVERIFY2(!o.contains("key") && !o.contains("text"), line.constData());
+                ++inCode;
+            } else if (target.endsWith("appleIdField") && !text.isEmpty()) {
+                ++inAppleId;
+            }
+        }
+        QVERIFY(!all.contains(password.toUtf8()) && !all.contains(code.toUtf8()));
+        QVERIFY2(inPassword >= password.size() && inCode >= code.size(),
+                 qPrintable(QString("%1 %2").arg(inPassword).arg(inCode)));
+        QCOMPARE(inAppleId, 18); // the recording ran, keys and all, outside the secrets
+
+        // Nor are they among the texts the ring kept: its strings fill its last 1 MiB, in two
+        // halves of [u32 length][UTF-8, padded to 4 bytes] entries.
+        QFile ring(QDir(dir).filePath("ring"));
+        QVERIFY(ring.open(QIODevice::ReadOnly));
+        const QByteArray bytes = ring.readAll();
+        constexpr qsizetype arena = 1 << 20, half = arena / 2;
+        QVERIFY(bytes.size() > arena);
+        int strings = 0;
+        for (qsizetype start : {bytes.size() - arena, bytes.size() - half}) {
+            for (qsizetype at = start; at + 4 <= start + half;) {
+                quint32 len = 0;
+                std::memcpy(&len, bytes.constData() + at, 4);
+                if (len == 0 || at + 4 + qsizetype(len) > start + half)
+                    break;
+                const QString text = QString::fromUtf8(bytes.constData() + at + 4, len);
+                QVERIFY2(!secret.contains(text) && !isSecret(text), qPrintable(text));
+                ++strings;
+                at += 4 + ((len + 3) & ~3u);
+            }
+        }
+        QVERIFY(strings > 0);
     }
 
     // What is typed into the sign-in and verification sheets reaches the sidecar as typed, by

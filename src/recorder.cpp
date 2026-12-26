@@ -8,6 +8,7 @@
 #include <QHash>
 #include <QJsonDocument>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QSysInfo>
 #include <QThread>
 
@@ -29,40 +30,47 @@ namespace chitra::rec {
 
 namespace {
 
-constexpr char kMagic[8] = {'C', 'H', 'I', 'T', 'R', 'E', 'C', '1'};
-constexpr uint32_t kVersion = 1;
+constexpr char kMagic[8] = {'C', 'H', 'I', 'T', 'R', 'E', 'C', '2'};
+constexpr uint32_t kVersion = 2;
 constexpr uint32_t kCapacity = 32768; // events; a power of two
 constexpr size_t kHeaderBytes = 4096;
+constexpr size_t kSessionOffset = kHeaderBytes; // the session line, kept for recovery
+constexpr uint32_t kSessionMax = 8192;
 constexpr uint32_t kArenaBytes = 1 << 20;
+constexpr uint32_t kHalfBytes = kArenaBytes / 2;
+constexpr uint32_t kFullId = 0xffffffffu; // "(full)": a text that found no room
 constexpr uint32_t kWaitingMax = 16;
 constexpr int kMaxTextChars = 2000;
 constexpr int kQtCap = 2000;
 constexpr int64_t kFrameWithinNs = 1000000000; // an input without a frame by then gets null
+constexpr qsizetype kUnwrittenMax = 8 << 20; // lines kept for a write that failed
 
 enum Kind : uint16_t {
     kMilestone = 1, kInput, kInputFrame, kFrames, kBusy, kView, kImage, kNotice, kError, kLog,
-    kQt, kQtCapped, kSync, kFocus, kMark,
+    kQt, kQtCapped, kSync, kFocus, kMark, kStringsFull,
 };
 
 // One slot of the ring. seq is idx + 1 once the event idx is complete, written last; 0 while
-// a producer writes it. The fields are plain: the writer copies them and checks seq again.
+// a producer writes it. Every field is atomic (relaxed: plain moves), so the writer may read
+// a slot while a producer that lapped it writes it; seq read again tells it to drop the copy.
 struct Event {
     std::atomic<uint64_t> seq;
-    int64_t t;
-    uint16_t kind;
-    uint8_t a;
-    uint8_t b;
-    uint32_t s0;
-    uint32_t s1;
-    uint32_t s2;
-    uint32_t n0;
-    uint32_t n1;
-    uint32_t n2;
-    uint32_t n3;
+    std::atomic<int64_t> t;
+    std::atomic<uint32_t> word; // kind | a << 16 | b << 24
+    std::atomic<uint32_t> s0;
+    std::atomic<uint32_t> s1;
+    std::atomic<uint32_t> s2;
+    std::atomic<uint32_t> n0;
+    std::atomic<uint32_t> n1;
+    std::atomic<uint32_t> n2;
+    std::atomic<uint32_t> n3;
 };
 static_assert(sizeof(Event) == 48, "events stay small");
+static_assert(std::atomic<uint64_t>::is_always_lock_free && std::atomic<uint32_t>::is_always_lock_free,
+              "the ring is shared memory: its atomics must be lock-free");
 
-// The start of <dir>/ring. Events follow at kHeaderBytes, the session's strings after them.
+// The start of <dir>/ring. The session line follows at kSessionOffset, the events at
+// kEventsOffset, the session's strings after them.
 struct Header {
     char magic[8];
     uint32_t version;
@@ -72,6 +80,8 @@ struct Header {
     uint32_t session;
     uint32_t clean; // 1 once a session stopped and everything was written out
     int64_t startNs; // CLOCK_MONOTONIC at t = 0
+    uint32_t sessionLength; // bytes of the session line at kSessionOffset
+    uint32_t sessionWritten; // 1 once the session line is on disk
     // Lines for every event before done are written, except the inputs listed here, which
     // still waited for a frame.
     uint32_t waitingCount;
@@ -79,11 +89,10 @@ struct Header {
     uint64_t waiting[kWaitingMax];
     alignas(64) std::atomic<uint64_t> head; // the next event's index
     alignas(64) std::atomic<uint64_t> done;
-    alignas(64) std::atomic<uint32_t> arenaUsed;
 };
 static_assert(sizeof(Header) <= kHeaderBytes, "the header fits its page");
 
-constexpr size_t kEventsOffset = kHeaderBytes;
+constexpr size_t kEventsOffset = kSessionOffset + kSessionMax;
 constexpr size_t kArenaOffset = kEventsOffset + size_t(kCapacity) * sizeof(Event);
 constexpr size_t kTotalBytes = kArenaOffset + kArenaBytes;
 
@@ -104,11 +113,13 @@ struct State {
     Header *hdr = nullptr;
     Event *events = nullptr;
     char *arena = nullptr;
-    QJsonObject info;
-    std::vector<char> recovered; // an unclean earlier session: header, events and strings
+    QStringList recoverFiles; // earlier rings to write out, oldest first
 
     std::mutex internMutex;
-    QHash<QString, uint32_t> ids;
+    QHash<QString, uint32_t> ids; // the current half's
+    uint32_t half = 0;
+    uint32_t used[2] = {0, 0};
+    std::atomic<bool> stringsFullSent{false};
 
     std::thread writer;
     std::mutex wakeMutex;
@@ -124,11 +135,18 @@ struct State {
     // The writer's own.
     uint64_t processed = 0;
     std::vector<Copy> pending; // inputs waiting for their frame
+    QByteArray unwritten; // lines a failed write left
+    QStringList written; // rings recovered into unwritten: deleted once it is on disk
+    bool sessionOnDisk = false;
+    uint64_t headAtSwitch = 0; // where the ring was when the strings last changed half
+    int flushesSinceSwitch = 1;
 };
 
 State *g_state = nullptr;
 std::atomic<int> g_users{0};
 std::atomic<bool> g_holdWriter{false}; // tests: no wake when the ring is half full
+std::atomic<bool> g_skipRecovery{false}; // tests: rings to recover stay as they are
+std::atomic<uint64_t> g_flushes{0};
 int64_t g_mainNs = 0;
 
 // Holds the state for one producer: stop() waits until none holds it.
@@ -159,46 +177,69 @@ void wakeWriter(State *s, const char *reason) {
 
 void put(State *s, uint16_t kind, int64_t t, uint8_t a = 0, uint8_t b = 0, uint32_t s0 = 0, uint32_t s1 = 0,
          uint32_t s2 = 0, uint32_t n0 = 0, uint32_t n1 = 0, uint32_t n2 = 0, uint32_t n3 = 0) {
-    const uint64_t idx = s->hdr->head.fetch_add(1, std::memory_order_relaxed);
+    constexpr auto relaxed = std::memory_order_relaxed;
+    const uint64_t idx = s->hdr->head.fetch_add(1, relaxed);
     Event &e = s->events[idx & (kCapacity - 1)];
-    e.seq.store(0, std::memory_order_relaxed);
+    e.seq.store(0, relaxed);
     std::atomic_thread_fence(std::memory_order_release);
-    e.t = t;
-    e.kind = kind;
-    e.a = a;
-    e.b = b;
-    e.s0 = s0;
-    e.s1 = s1;
-    e.s2 = s2;
-    e.n0 = n0;
-    e.n1 = n1;
-    e.n2 = n2;
-    e.n3 = n3;
+    e.t.store(t, relaxed);
+    e.word.store(uint32_t(kind) | uint32_t(a) << 16 | uint32_t(b) << 24, relaxed);
+    e.s0.store(s0, relaxed);
+    e.s1.store(s1, relaxed);
+    e.s2.store(s2, relaxed);
+    e.n0.store(n0, relaxed);
+    e.n1.store(n1, relaxed);
+    e.n2.store(n2, relaxed);
+    e.n3.store(n3, relaxed);
     e.seq.store(idx + 1, std::memory_order_release);
-    if (idx - s->processedHint.load(std::memory_order_relaxed) >= kCapacity / 2
-        && !g_holdWriter.load(std::memory_order_relaxed) && !s->halfWakeSent.exchange(true, std::memory_order_relaxed))
+    if (idx - s->processedHint.load(relaxed) >= kCapacity / 2 && !g_holdWriter.load(relaxed)
+        && !s->halfWakeSent.exchange(true, relaxed))
         wakeWriter(s, "half");
+}
+
+bool copyOut(const Event &e, uint64_t idx, Copy *c) {
+    constexpr auto relaxed = std::memory_order_relaxed;
+    const uint64_t seq = e.seq.load(std::memory_order_acquire);
+    if (seq != idx + 1)
+        return false;
+    const uint32_t word = e.word.load(relaxed);
+    *c = {idx, e.t.load(relaxed), uint16_t(word & 0xffff), uint8_t(word >> 16), uint8_t(word >> 24),
+          e.s0.load(relaxed), e.s1.load(relaxed), e.s2.load(relaxed), e.n0.load(relaxed), e.n1.load(relaxed),
+          e.n2.load(relaxed), e.n3.load(relaxed)};
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return e.seq.load(relaxed) == seq;
+}
+
+// Which half of the strings an id is in; -1 for none.
+int halfOf(uint32_t id) {
+    return id == 0 || id == kFullId ? -1 : int((id - 1) / kHalfBytes);
 }
 
 uint32_t internLocked(State *s, QStringView text) {
     if (text.isEmpty())
         return 0;
     const QString key = text.left(kMaxTextChars).toString();
-    std::lock_guard<std::mutex> lock(s->internMutex);
-    if (const auto it = s->ids.constFind(key); it != s->ids.constEnd())
-        return *it;
-    const QByteArray utf8 = key.toUtf8();
-    const uint32_t len = uint32_t(utf8.size());
-    const uint32_t need = 4 + ((len + 3) & ~3u);
-    const uint32_t used = s->hdr->arenaUsed.load(std::memory_order_relaxed);
-    if (used + need > kArenaBytes)
-        return 1; // "(full)", the arena's first string
-    std::memcpy(s->arena + used, &len, 4);
-    std::memcpy(s->arena + used + 4, utf8.constData(), len);
-    s->hdr->arenaUsed.store(used + need, std::memory_order_release);
-    const uint32_t id = used + 1;
-    s->ids.insert(key, id);
-    return id;
+    {
+        std::lock_guard<std::mutex> lock(s->internMutex);
+        if (const auto it = s->ids.constFind(key); it != s->ids.constEnd())
+            return *it;
+        const QByteArray utf8 = key.toUtf8();
+        const uint32_t len = uint32_t(utf8.size());
+        const uint32_t need = 4 + ((len + 3) & ~3u);
+        const uint32_t used = s->used[s->half];
+        if (used + need <= kHalfBytes) {
+            const uint32_t offset = s->half * kHalfBytes + used;
+            std::memcpy(s->arena + offset, &len, 4);
+            std::memcpy(s->arena + offset + 4, utf8.constData(), len);
+            s->used[s->half] = used + need;
+            s->ids.insert(key, offset + 1);
+            return offset + 1;
+        }
+    }
+    // No room until a write-out moves the strings to the other half: said once a session.
+    if (!s->stringsFullSent.exchange(true))
+        put(s, kStringsFull, now());
+    return kFullId;
 }
 
 // --- Writing lines (writer thread) --------------------------------------------------------
@@ -305,7 +346,9 @@ struct Converter {
         *out += ",\"";
         *out += name;
         *out += "\":\"";
-        if (id != 0) {
+        if (id == kFullId) {
+            *out += "(full)";
+        } else if (id != 0) {
             const uint32_t off = id - 1;
             uint32_t len = 0;
             if (size_t(off) + 4 <= kArenaBytes) {
@@ -341,7 +384,8 @@ struct Converter {
         word("kind", inputName(c.a));
         str("target", c.s0);
         if (InputKind(c.a) == InputKind::Key) {
-            str("key", c.s1);
+            if (c.s1)
+                str("key", c.s1);
             if (c.s2)
                 str("text", c.s2);
         }
@@ -421,6 +465,8 @@ struct Converter {
             num("w", c.n2);
             num("h", c.n3);
             flag("ok", (c.b & 16) != 0);
+            if (c.b & 32)
+                flag("placeholder", true);
             break;
         case kNotice:
         case kError:
@@ -452,6 +498,9 @@ struct Converter {
         case kMark:
             begin("mark", c.t);
             break;
+        case kStringsFull:
+            begin("strings_full", c.t);
+            break;
         default:
             return; // a kind this build doesn't know
         }
@@ -459,22 +508,14 @@ struct Converter {
     }
 };
 
-bool copyOut(const Event &e, uint64_t idx, Copy *c) {
-    const uint64_t seq = e.seq.load(std::memory_order_acquire);
-    if (seq != idx + 1)
-        return false;
-    *c = {idx, e.t, e.kind, e.a, e.b, e.s0, e.s1, e.s2, e.n0, e.n1, e.n2, e.n3};
-    std::atomic_thread_fence(std::memory_order_acquire);
-    return e.seq.load(std::memory_order_relaxed) == seq;
-}
-
-void appendToFile(const QString &dir, const QByteArray &bytes) {
+// Appends bytes to today's file. False when they couldn't all be written.
+bool appendToFile(const QString &dir, const QByteArray &bytes) {
     if (bytes.isEmpty())
-        return;
+        return true;
     const QString path = QDir(dir).filePath(QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd")) + ".jsonl");
     const int fd = ::open(QFile::encodeName(path).constData(), O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
     if (fd < 0)
-        return;
+        return false;
     // A crash mid-write leaves a torn line: end it, so the next line stays whole.
     QByteArray buffer;
     struct stat st{};
@@ -495,6 +536,7 @@ void appendToFile(const QString &dir, const QByteArray &bytes) {
         left -= n;
     }
     ::close(fd);
+    return left == 0;
 }
 
 void removeOldFiles(const QString &dir) {
@@ -538,11 +580,12 @@ void memLine(const Converter &c, const char *reason) {
     c.end();
 }
 
-QByteArray sessionLine(const State *s) {
-    QJsonObject o = s->info;
+// The session's first line, made at start and kept in the ring's header area.
+QByteArray sessionLine(const State *s, QJsonObject o, const QDateTime &wall) {
     o.insert(QStringLiteral("ev"), QStringLiteral("session"));
     o.insert(QStringLiteral("s"), QString::number(s->hdr->session, 16).rightJustified(8, u'0'));
     o.insert(QStringLiteral("t"), 0);
+    o.insert(QStringLiteral("wall"), wall.toOffsetFromUtc(wall.offsetFromUtc()).toString(Qt::ISODateWithMs));
     o.insert(QStringLiteral("pid"), qint64(::getpid()));
     o.insert(QStringLiteral("host"), QSysInfo::machineHostName());
     o.insert(QStringLiteral("cpus"), QThread::idealThreadCount());
@@ -559,21 +602,28 @@ QByteArray sessionLine(const State *s) {
         const QByteArray text = stat.readAll();
         const QList<QByteArray> fields = text.mid(text.lastIndexOf(')') + 2).split(' ');
         const double startMs = fields.value(19).toDouble() * 1000.0 / double(sysconf(_SC_CLK_TCK));
-        const double bootAtZeroMs = o.value(QStringLiteral("boot_ms")).toDouble();
+        const double bootAtZeroMs = double(bootNow() - (now() - s->hdr->startNs)) / 1e6;
         o.insert(QStringLiteral("process_start_ms"), qRound64(startMs - bootAtZeroMs));
     }
-    o.remove(QStringLiteral("boot_ms"));
-    o.insert(QStringLiteral("crash_recovery"), !s->recovered.empty());
+    o.insert(QStringLiteral("crash_recovery"), !s->recoverFiles.isEmpty());
     o.insert(QStringLiteral("ring"), s->fileBacked ? QStringLiteral("file") : QStringLiteral("memory"));
     return QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n';
 }
 
+bool validHeader(const Header *h) {
+    return std::memcmp(h->magic, kMagic, sizeof kMagic) == 0 && h->version == kVersion
+        && h->capacity == kCapacity && h->eventSize == sizeof(Event) && h->arenaSize == kArenaBytes;
+}
+
 // Lines for what an earlier session recorded and never wrote out, then its ended line.
-void recover(const State *s, QByteArray &out) {
-    const auto *h = reinterpret_cast<const Header *>(s->recovered.data());
-    const auto *events = reinterpret_cast<const Event *>(s->recovered.data() + kEventsOffset);
+void recoverRing(const char *map, QByteArray &out) {
+    const auto *h = reinterpret_cast<const Header *>(map);
+    const auto *events = reinterpret_cast<const Event *>(map + kEventsOffset);
+    // Its session line, when the crash came before the session wrote it.
+    if (!h->sessionWritten && h->sessionLength > 0 && h->sessionLength <= kSessionMax)
+        out.append(map + kSessionOffset, h->sessionLength);
     std::vector<Copy> pending;
-    const Converter c{h->session, h->startNs, s->recovered.data() + kArenaOffset, &out, &pending};
+    const Converter c{h->session, h->startNs, map + kArenaOffset, &out, &pending};
     const uint64_t head = h->head.load(std::memory_order_relaxed);
     const uint64_t done = std::min(h->done.load(std::memory_order_relaxed), head);
     const uint32_t waitingCount = std::min(h->waitingCount, kWaitingMax);
@@ -610,6 +660,72 @@ void recover(const State *s, QByteArray &out) {
     c.begin("ended", last);
     c.flag("clean", false);
     c.end();
+}
+
+// Lines for a ring an earlier start left to recover; false when it isn't one.
+bool recoverFile(const QString &path, QByteArray &out) {
+    const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    struct stat st{};
+    bool ok = false;
+    if (::fstat(fd, &st) == 0 && size_t(st.st_size) == kTotalBytes) {
+        void *m = mmap(nullptr, kTotalBytes, PROT_READ, MAP_SHARED, fd, 0);
+        if (m != MAP_FAILED) {
+            const char *map = static_cast<const char *>(m);
+            ok = validHeader(reinterpret_cast<const Header *>(map));
+            if (ok)
+                recoverRing(map, out);
+            munmap(m, kTotalBytes);
+        }
+    }
+    ::close(fd);
+    return ok;
+}
+
+// Moves the strings to the other half, clearing it, once this one is three quarters full.
+// Not while a text there may still be read: one write-out must have passed since the last
+// move, the ring been written out past where it was then, and no input waiting refer to it.
+void maybeSwitchHalves(State *s, uint64_t processedTo) {
+    std::lock_guard<std::mutex> lock(s->internMutex);
+    ++s->flushesSinceSwitch;
+    const uint32_t other = 1 - s->half;
+    if (s->used[s->half] <= kHalfBytes / 4 * 3 || s->flushesSinceSwitch < 1 || processedTo < s->headAtSwitch
+        || !s->unwritten.isEmpty())
+        return; // (lines not yet on disk may need the ring, strings included, after a crash)
+    for (const Copy &c : s->pending) {
+        if (halfOf(c.s0) == int(other) || halfOf(c.s1) == int(other) || halfOf(c.s2) == int(other))
+            return;
+    }
+    s->half = other;
+    s->used[other] = 0;
+    s->ids.clear();
+    s->headAtSwitch = s->hdr->head.load(std::memory_order_relaxed);
+    s->flushesSinceSwitch = 0;
+}
+
+// Writes out s->unwritten plus out; on success the ring's header says so, and recovered rings
+// go. On failure the lines wait in memory for the next write, and the header keeps what was
+// last written, so a crash recovers them from the ring.
+bool writeOut(State *s, const QByteArray &out) {
+    s->unwritten += out;
+    if (!appendToFile(s->dir, s->unwritten)) {
+        if (s->unwritten.size() > kUnwrittenMax) {
+            // A disk that stays full: give up these lines, but not the rings they came from.
+            s->unwritten.clear();
+            s->written.clear();
+        }
+        return false;
+    }
+    s->unwritten.clear();
+    for (const QString &path : std::as_const(s->written))
+        QFile::remove(path);
+    s->written.clear();
+    if (!s->sessionOnDisk) {
+        s->sessionOnDisk = true;
+        s->hdr->sessionWritten = 1;
+    }
+    return true;
 }
 
 void flush(State *s, const char *reason, bool final) {
@@ -649,16 +765,19 @@ void flush(State *s, const char *reason, bool final) {
         c.begin("quit", now());
         c.end();
     }
-    appendToFile(s->dir, out);
-
-    s->hdr->waitingCount = uint32_t(s->pending.size());
-    for (size_t i = 0; i < s->pending.size(); ++i)
-        s->hdr->waiting[i] = s->pending[i].idx;
-    s->hdr->done.store(idx, std::memory_order_release);
-    if (final)
-        s->hdr->clean = 1;
+    if (writeOut(s, out)) {
+        s->hdr->waitingCount = uint32_t(s->pending.size());
+        for (size_t i = 0; i < s->pending.size(); ++i)
+            s->hdr->waiting[i] = s->pending[i].idx;
+        s->hdr->done.store(idx, std::memory_order_release);
+        if (final)
+            s->hdr->clean = 1;
+    }
+    if (!final)
+        maybeSwitchHalves(s, idx);
     s->processedHint.store(idx, std::memory_order_relaxed);
     s->halfWakeSent.store(false, std::memory_order_relaxed);
+    g_flushes.fetch_add(1);
 }
 
 void writerMain(State *s) {
@@ -666,10 +785,14 @@ void writerMain(State *s) {
     setpriority(PRIO_PROCESS, pid_t(gettid()), 19);
     removeOldFiles(s->dir);
     QByteArray out;
-    if (!s->recovered.empty())
-        recover(s, out);
-    out += sessionLine(s);
-    appendToFile(s->dir, out);
+    if (!g_skipRecovery.load()) {
+        for (const QString &path : std::as_const(s->recoverFiles)) {
+            recoverFile(path, out);
+            s->written << path; // a ring that isn't one goes too
+        }
+    }
+    out.append(s->map + kSessionOffset, s->hdr->sessionLength);
+    writeOut(s, out);
     for (;;) {
         const char *reason = nullptr;
         bool quitting = false;
@@ -689,9 +812,65 @@ void writerMain(State *s) {
     }
 }
 
-bool validHeader(const Header *h) {
-    return std::memcmp(h->magic, kMagic, sizeof kMagic) == 0 && h->version == kVersion
-        && h->capacity == kCapacity && h->eventSize == sizeof(Event) && h->arenaSize == kArenaBytes;
+// Opens and locks <dir>/ring, the file now at that path (another start may have replaced it
+// between the open and the lock). -1 when another process holds it.
+int lockRing(const QByteArray &path) {
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const int fd = ::open(path.constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (fd < 0)
+            return -1;
+        if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            ::close(fd);
+            return -1;
+        }
+        struct stat opened{}, named{};
+        if (::fstat(fd, &opened) == 0 && ::stat(path.constData(), &named) == 0 && opened.st_ino == named.st_ino
+            && opened.st_dev == named.st_dev)
+            return fd;
+        ::close(fd);
+    }
+    return -1;
+}
+
+// A fresh ring at <dir>/ring, made whole first (allocated, so that a full disk can't fault
+// the mapping later, and locked) and then moved into place. An unfinished ring there becomes
+// ring.recover.<session>; s->recoverFiles lists those, oldest first. False: no ring file.
+bool openRing(State *s) {
+    const QDir dir(s->dir);
+    const QByteArray path = QFile::encodeName(dir.filePath(QStringLiteral("ring")));
+    const int old = lockRing(path);
+    if (old < 0)
+        return false; // another Chitra records here: leave its files alone
+    for (const QString &stale : dir.entryList({QStringLiteral("ring.new.*")}, QDir::Files))
+        QFile::remove(dir.filePath(stale)); // a start that died before its ring was in place
+    const QByteArray fresh = QFile::encodeName(dir.filePath(QStringLiteral("ring.new.%1").arg(::getpid())));
+    const int fd = ::open(fresh.constData(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    void *m = MAP_FAILED;
+    if (fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0 && ::posix_fallocate(fd, 0, off_t(kTotalBytes)) == 0)
+        m = mmap(nullptr, kTotalBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (m == MAP_FAILED) {
+        ::unlink(fresh.constData());
+        if (fd >= 0)
+            ::close(fd);
+        ::close(old);
+        return false; // a full disk: the ring there, if any, waits for a later start
+    }
+    Header h{};
+    struct stat st{};
+    if (::fstat(old, &st) == 0 && size_t(st.st_size) == kTotalBytes
+        && ::pread(old, &h, sizeof h, 0) == ssize_t(sizeof h) && validHeader(&h) && !h.clean) {
+        const QString name = QStringLiteral("ring.recover.%1").arg(h.session, 8, 16, QLatin1Char('0'));
+        ::rename(path.constData(), QFile::encodeName(dir.filePath(name)).constData());
+    }
+    ::rename(fresh.constData(), path.constData());
+    ::close(old);
+    const QFileInfoList recover =
+        dir.entryInfoList({QStringLiteral("ring.recover.*")}, QDir::Files, QDir::Time | QDir::Reversed);
+    for (const QFileInfo &info : recover)
+        s->recoverFiles << info.filePath();
+    s->fd = fd;
+    s->map = static_cast<char *>(m);
+    return true;
 }
 
 void end(bool abandon) {
@@ -736,25 +915,9 @@ bool start(const QString &dir, const QJsonObject &info) {
         return false;
     auto *s = new State;
     s->dir = dir;
-    s->info = info;
-
-    const QByteArray ring = QFile::encodeName(QDir(dir).filePath(QStringLiteral("ring")));
-    s->fd = ::open(ring.constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    s->fileBacked = s->fd >= 0 && ::flock(s->fd, LOCK_EX | LOCK_NB) == 0;
-    struct stat st{};
-    if (s->fileBacked && (::fstat(s->fd, &st) != 0
-                          || (size_t(st.st_size) != kTotalBytes && ::ftruncate(s->fd, off_t(kTotalBytes)) != 0)))
-        s->fileBacked = false;
-    if (s->fileBacked) {
-        void *m = mmap(nullptr, kTotalBytes, PROT_READ | PROT_WRITE, MAP_SHARED, s->fd, 0);
-        s->map = m == MAP_FAILED ? nullptr : static_cast<char *>(m);
-        s->fileBacked = s->map != nullptr;
-    }
+    s->fileBacked = openRing(s);
     if (!s->fileBacked) {
-        // Another Chitra records into the file: this one keeps its events in memory only.
-        if (s->fd >= 0)
-            ::close(s->fd);
-        s->fd = -1;
+        // Another Chitra records into the file, or the disk has no room: memory only.
         void *m = mmap(nullptr, kTotalBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (m == MAP_FAILED) {
             delete s;
@@ -762,15 +925,10 @@ bool start(const QString &dir, const QJsonObject &info) {
         }
         s->map = static_cast<char *>(m);
     }
+    // A new file or new memory: all zeros, every slot empty.
     s->hdr = reinterpret_cast<Header *>(s->map);
     s->events = reinterpret_cast<Event *>(s->map + kEventsOffset);
     s->arena = s->map + kArenaOffset;
-
-    if (s->fileBacked && size_t(st.st_size) == kTotalBytes && validHeader(s->hdr) && !s->hdr->clean)
-        s->recovered.assign(s->map, s->map + kTotalBytes);
-
-    // A new session: empty slots (seq 0), no strings but "(full)".
-    std::memset(s->map, 0, kArenaOffset);
     std::memcpy(s->hdr->magic, kMagic, sizeof kMagic);
     s->hdr->version = kVersion;
     s->hdr->capacity = kCapacity;
@@ -778,15 +936,12 @@ bool start(const QString &dir, const QJsonObject &info) {
     s->hdr->arenaSize = kArenaBytes;
     s->hdr->session = QRandomGenerator::system()->generate();
     s->hdr->startNs = now();
-    const char full[] = "(full)";
-    const uint32_t fullLen = sizeof full - 1;
-    std::memcpy(s->arena, &fullLen, 4);
-    std::memcpy(s->arena + 4, full, fullLen);
-    s->hdr->arenaUsed.store(4 + ((fullLen + 3) & ~3u), std::memory_order_release);
-
-    const QDateTime wall = QDateTime::currentDateTime();
-    s->info.insert(QStringLiteral("wall"), wall.toOffsetFromUtc(wall.offsetFromUtc()).toString(Qt::ISODateWithMs));
-    s->info.insert(QStringLiteral("boot_ms"), double(bootNow() - (now() - s->hdr->startNs)) / 1e6);
+    QByteArray line = sessionLine(s, info, QDateTime::currentDateTime());
+    if (line.size() > qsizetype(kSessionMax))
+        line = sessionLine(s, QJsonObject{{QStringLiteral("version"), info.value(QStringLiteral("version"))}},
+                           QDateTime::currentDateTime());
+    std::memcpy(s->map + kSessionOffset, line.constData(), size_t(line.size()));
+    s->hdr->sessionLength = uint32_t(line.size());
 
     s->writer = std::thread(writerMain, s);
     g_state = s;
@@ -803,6 +958,10 @@ void abandonForTest() { end(true); }
 uint32_t capacityForTest() { return kCapacity; }
 
 void holdWriterForTest(bool hold) { g_holdWriter.store(hold); }
+
+void skipRecoveryForTest(bool skip) { g_skipRecovery.store(skip); }
+
+uint64_t flushesForTest() { return g_flushes.load(); }
 
 void flushSoon(const char *reason) {
     if (!on())
@@ -860,12 +1019,13 @@ void view(uint32_t view, uint32_t album, bool viewer, int index, uint32_t search
         put(u.s, kView, now(), viewer ? 1 : 0, 0, view, album, search, uint32_t(index));
 }
 
-void image(ImageTier tier, ImageFrom from, uint32_t asset, int64_t asked, int64_t decode, int w, int h, bool ok) {
+void image(ImageTier tier, ImageFrom from, uint32_t asset, int64_t asked, int64_t decode, int w, int h, bool ok,
+           bool placeholder) {
     if (!on())
         return;
     if (Use u; u)
-        put(u.s, kImage, asked, uint8_t(tier), uint8_t(uint8_t(from) | (ok ? 16 : 0)), asset, 0, 0,
-            us(now() - asked), us(decode), uint32_t(std::max(0, w)), uint32_t(std::max(0, h)));
+        put(u.s, kImage, asked, uint8_t(tier), uint8_t(uint8_t(from) | (ok ? 16 : 0) | (placeholder ? 32 : 0)), asset, 0,
+            0, us(now() - asked), us(decode), uint32_t(std::max(0, w)), uint32_t(std::max(0, h)));
 }
 
 void notice(const QString &text) {
@@ -885,8 +1045,12 @@ void error(const QString &text) {
 void log(const QString &text) {
     if (!on())
         return;
+    // The Diagnostics log's own time stamp would make every line a new text.
+    static const QRegularExpression stamp(QStringLiteral("^\\[\\d\\d:\\d\\d:\\d\\d\\] "));
+    const QRegularExpressionMatch match = stamp.match(text);
+    const QStringView line = match.hasMatch() ? QStringView(text).mid(match.capturedLength()) : QStringView(text);
     if (Use u; u)
-        put(u.s, kLog, now(), 0, 0, internLocked(u.s, text));
+        put(u.s, kLog, now(), 0, 0, internLocked(u.s, line));
 }
 
 void qtMessage(QtMsgType type, const char *category, const QString &text) {
@@ -922,6 +1086,42 @@ void mark() {
         return;
     if (Use u; u)
         put(u.s, kMark, now());
+}
+
+bool FrameBursts::swapped(int64_t t, int64_t began, uint32_t refreshMilliHz, Burst *done) {
+    constexpr int64_t kGapNs = 100000000; // a pause this long ends a burst...
+    constexpr uint32_t kMaxFrames = 1000; // ...and a burst this long goes out in parts
+    const int64_t gap = t - m_last;
+    // Late: more than one and a half refresh intervals.
+    const bool late = gap * int64_t(refreshMilliHz) > int64_t(1500000000000);
+    bool finished = false;
+    if (m_burst.frames > 0 && gap > kGapNs) {
+        // A frame that took most of the pause to make is a stutter in the burst, not its end.
+        const bool slowFrame = began > 0 && began <= t && (t - began) * 2 >= gap;
+        if (!slowFrame) {
+            if (m_burst.frames >= 3) {
+                *done = m_burst;
+                finished = true;
+            }
+            m_burst = {};
+        }
+    }
+    if (m_burst.frames == 0) {
+        m_burst = {t, 1, 0, 0, 0};
+    } else {
+        ++m_burst.frames;
+        m_burst.duration = t - m_burst.start;
+        if (late)
+            ++m_burst.late;
+        m_burst.worst = std::max(m_burst.worst, gap);
+        if (m_burst.frames >= kMaxFrames) {
+            *done = m_burst;
+            finished = true;
+            m_burst = {t, 1, 0, 0, 0}; // the next part starts at this frame
+        }
+    }
+    m_last = t;
+    return finished;
 }
 
 } // namespace chitra::rec

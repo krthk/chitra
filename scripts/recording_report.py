@@ -84,28 +84,34 @@ def default_dir() -> Path:
 
 
 def load(directory: Path, since: date | None) -> dict[str, Session]:
+    """The sessions with events written on or after since; a session that began earlier
+    still gets its session line, from whichever file holds it."""
     sessions: dict[str, Session] = {}
+    infos: dict[str, dict] = {}
     for path in sorted(directory.glob("*.jsonl")):
         try:
             day = date.fromisoformat(path.stem)
         except ValueError:
             continue
-        if since and day < since:
-            continue
+        early = since is not None and day < since
         with path.open(encoding="utf-8", errors="replace") as f:
             for line in f:
+                if early and '"session"' not in line:
+                    continue
                 try:
                     event = json.loads(line)
                 except ValueError:
                     continue  # torn: the app stopped mid-write
                 if not isinstance(event, dict) or not isinstance(event.get("s"), str):
                     continue
-                session = sessions.setdefault(event["s"], Session(event["s"]))
                 if event.get("ev") == "session":
-                    session.info = event
-                else:
-                    session.events.append(event)
-    for session in sessions.values():
+                    infos[event["s"]] = event
+                    if not early:
+                        sessions.setdefault(event["s"], Session(event["s"]))
+                elif not early:
+                    sessions.setdefault(event["s"], Session(event["s"])).events.append(event)
+    for sid, session in sessions.items():
+        session.info = infos.get(sid, session.info)
         session.events.sort(key=lambda e: e.get("t") if isinstance(e.get("t"), (int, float)) else 0)
     return sessions
 
@@ -184,7 +190,8 @@ def section_sessions(sessions: list[Session], dumps: dict[int, dict] | None) -> 
     if unquit:
         out += "\nSessions that didn't quit (newest first):\n\n"
         lines = []
-        for s in reversed(unquit[-ROWS:]):
+        unquit.sort(key=lambda s: s.wall.timestamp() if s.wall else 0, reverse=True)
+        for s in unquit[:ROWS]:
             how = "ended without quitting" if s.ended else "still open, or not read back yet"
             line = f"- `{s.sid}` {s.when(0)} ({s.commit}): {how}"
             if dumps is not None:

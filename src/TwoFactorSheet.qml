@@ -56,6 +56,7 @@ ColumnLayout {
         id: codeField
         objectName: "twoFactorCodeField"
         Layout.fillWidth: true
+        inputMethodHints: Qt.ImhSensitiveData // never recorded (diagnostics.record)
         placeholderText: qsTr("6-digit code")
         onTextEdited: {
             root.showingEmptyCodeError = false
