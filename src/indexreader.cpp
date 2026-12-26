@@ -190,6 +190,7 @@ public:
     double real(int column) const { return sqlite3_column_double(m_stmt, column); }
     const void *blob(int column) const { return sqlite3_column_blob(m_stmt, column); }
     qsizetype size(int column) const { return sqlite3_column_bytes(m_stmt, column); }
+    bool isNull(int column) const { return sqlite3_column_type(m_stmt, column) == SQLITE_NULL; }
 
 private:
     sqlite3_stmt *m_stmt = nullptr;
@@ -338,7 +339,7 @@ double IndexReader::rounded(double score) {
     return std::nearbyint(score * 1e6) / 1e6;
 }
 
-bool IndexReader::open(bool needsText) {
+bool IndexReader::open(bool needsText, bool checkEmbeddingModel) {
     if (!QFileInfo::exists(m_path))
         return fail("index_missing", QStringLiteral("There is no image index yet; build it first"));
     if (sqlite3_open_v2(m_path.toUtf8().constData(), &m_db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK)
@@ -365,6 +366,8 @@ bool IndexReader::open(bool needsText) {
     };
     Statement row(m_db, "SELECT value FROM meta WHERE key = ?");
     for (const auto &[key, value] : meta) {
+        if (!checkEmbeddingModel && std::strcmp(key, "format_version") != 0)
+            continue;
         row.again();
         row.bind(1, std::string_view(key));
         const bool same = row.next() && row.string(0) == value;
@@ -388,10 +391,10 @@ bool IndexReader::findText(const QString &words, QVector<TextMatch> *matches) {
     const QByteArray query = ftsQuery(words);
     if (query.isEmpty())
         return fail("usage", QStringLiteral("--ocr needs a word to look for"));
-    Statement rows(m_db, "SELECT o.id, o.source_id, o.asset_id FROM ocr_text JOIN ocr o ON o.id = ocr_text.rowid WHERE ocr_text MATCH ?");
+    Statement rows(m_db, "SELECT o.id, o.source_id, o.asset_id, bm25(ocr_text) FROM ocr_text JOIN ocr o ON o.id = ocr_text.rowid WHERE ocr_text MATCH ?");
     rows.bind(1, view(query));
     while (rows.next())
-        matches->append({rows.integer(0), rows.string(1), rows.string(2)});
+        matches->append({rows.integer(0), rows.string(1), rows.string(2), rows.real(3)});
     return rows.failed() ? failRead() : true;
 }
 
@@ -406,6 +409,86 @@ bool IndexReader::textAround(const QString &words, qint64 row, QString *text) {
         *text = text->simplified();
     }
     return match.failed() ? failRead() : true;
+}
+
+bool IndexReader::evidenceAround(const QString &description, qint64 row, QString *text) {
+    QByteArrayList queries;
+    if (!evidenceQueries(m_db, description, &queries))
+        return failRead();
+    if (queries.isEmpty())
+        return true;
+    const QByteArray query = queries.join(" OR ");
+    Statement match(m_db, "SELECT snippet(ocr_text, 0, '', '', '…', 16) FROM ocr_text WHERE ocr_text MATCH ? AND rowid = ?");
+    match.bind(1, view(query));
+    match.bind(2, row);
+    if (match.next()) {
+        *text = match.string(0);
+        std::replace_if(text->begin(), text->end(), isSpace, QLatin1Char(' '));
+        *text = text->simplified();
+    }
+    return match.failed() ? failRead() : true;
+}
+
+bool IndexReader::readText(const QString &source, const QString &id, PhotoText *out) {
+    *out = {};
+    const QByteArray s = source.toUtf8(), a = id.toUtf8();
+    Statement row(m_db, "SELECT o.state, o.rendition, t.text FROM ocr o LEFT JOIN ocr_text t ON t.rowid = o.id "
+                        "WHERE o.source_id = ? AND o.asset_id = ?");
+    row.bind(1, view(s));
+    row.bind(2, view(a));
+    if (row.next()) {
+        if (!row.isNull(0))
+            out->state = row.string(0);
+        if (!row.isNull(1))
+            out->rendition = row.string(1);
+        if (!row.isNull(2)) {
+            out->text = row.string(2);
+            out->hasText = true;
+        }
+    }
+    return row.failed() ? failRead() : true;
+}
+
+bool IndexReader::hasFaces(bool *has) {
+    return hasMeta("faces", has);
+}
+
+bool IndexReader::hasStoredNames(bool *has) {
+    const FaceModel model = faceModel();
+    Statement stored(m_db, "SELECT value FROM meta WHERE key = 'names'");
+    *has = stored.next() && stored.text(0) == view(model.name);
+    return stored.failed() ? failRead() : true;
+}
+
+bool IndexReader::readNamedPeopleOf(const QHash<QByteArray, QString> &personNames, const QString &source,
+                                    const QString &id, QVector<PhotoPerson> *out) {
+    out->clear();
+    const FaceModel model = faceModel();
+    const QByteArray s = source.toUtf8(), a = id.toUtf8();
+    Statement photo(m_db, "SELECT id FROM face_photos WHERE source_id = ? AND asset_id = ? AND model = ?");
+    photo.bind(1, view(s));
+    photo.bind(2, view(a));
+    photo.bind(3, view(model.name));
+    if (!photo.next())
+        return photo.failed() ? failRead() : true;
+    QHash<QString, double> best;
+    Statement rows(m_db, "SELECT person, score FROM face_names WHERE photo = ?");
+    rows.bind(1, photo.integer(0));
+    while (rows.next()) {
+        const std::string_view pid = rows.text(0);
+        const QString name = personNames.value(QByteArray::fromRawData(pid.data(), qsizetype(pid.size())));
+        const double score = rows.real(1);
+        if (!name.isEmpty() && score >= model.threshold)
+            best[name] = std::max(best.value(name, -1.0), score);
+    }
+    if (rows.failed())
+        return failRead();
+    for (auto it = best.cbegin(); it != best.cend(); ++it)
+        out->append({it.key(), rounded(it.value())});
+    std::sort(out->begin(), out->end(), [](const PhotoPerson &a, const PhotoPerson &b) {
+        return a.score != b.score ? a.score > b.score : a.name < b.name;
+    });
+    return true;
 }
 
 bool IndexReader::readPeople(const QVector<PersonFaces> &everyone, const QString &cacheDir, const QVector<QStringList> &names,
@@ -662,6 +745,63 @@ bool IndexReader::countPeople(const People &people, PhotoKeys &photos, const IsC
     return true;
 }
 
+bool IndexReader::readPeopleOf(const People &people, const QString &source, const QString &id, QVector<PhotoPerson> *out) {
+    out->clear();
+    const FaceModel model = faceModel();
+    const QByteArray s = source.toUtf8(), a = id.toUtf8();
+    Statement photo(m_db, "SELECT id FROM face_photos WHERE source_id = ? AND asset_id = ? AND model = ?");
+    photo.bind(1, view(s));
+    photo.bind(2, view(a));
+    photo.bind(3, view(model.name));
+    if (!photo.next())
+        return photo.failed() ? failRead() : true;
+    const qint64 photoId = photo.integer(0);
+    QHash<int, double> best; // person index -> best score in this photo
+    if (people.named) {
+        Statement rows(m_db, "SELECT person, score FROM face_names WHERE photo = ?");
+        rows.bind(1, photoId);
+        while (rows.next()) {
+            const std::string_view pid = rows.text(0);
+            const int person = people.ids.value(QByteArray::fromRawData(pid.data(), qsizetype(pid.size())), -1);
+            const double score = rows.real(1);
+            if (person >= 0 && score >= model.threshold)
+                best[person] = std::max(best.value(person, -1.0), score);
+        }
+        if (rows.failed())
+            return failRead();
+    } else if (!people.owners.empty()) {
+        std::vector<qfloat16> halves(size_t(model.dim));
+        std::vector<float> face(halves.size());
+        Statement rows(m_db, "SELECT vector FROM faces WHERE photo = ?");
+        rows.bind(1, photoId);
+        while (rows.next()) {
+            if (rows.size(0) != model.dim * qsizetype(sizeof(qfloat16)))
+                continue;
+            unpack(rows.blob(0), &halves, &face);
+            float top = 0;
+            int owner = -1;
+            for (size_t i = 0; i < people.owners.size(); ++i) {
+                const int person = people.owners[i];
+                const float score = dot(people.vectors.data() + i * size_t(model.dim), face.data(), model.dim);
+                if (owner < 0 || score > top || (score == top && person < owner)) {
+                    top = score;
+                    owner = person;
+                }
+            }
+            if (owner >= 0 && double(top) >= model.threshold)
+                best[owner] = std::max(best.value(owner, -1.0), double(top));
+        }
+        if (rows.failed())
+            return failRead();
+    }
+    for (auto it = best.cbegin(); it != best.cend(); ++it)
+        out->append({people.all[it.key()].name, rounded(it.value())});
+    std::sort(out->begin(), out->end(), [](const PhotoPerson &a, const PhotoPerson &b) {
+        return a.score != b.score ? a.score > b.score : a.name < b.name;
+    });
+    return true;
+}
+
 bool IndexReader::storedVector(const QString &source, const QString &id, QByteArray *vector) {
     const QByteArray sourceKey = source.toUtf8(), idKey = id.toUtf8();
     Statement row(m_db, "SELECT vector FROM embeddings WHERE source_id = ? AND asset_id = ?");
@@ -686,7 +826,7 @@ bool IndexReader::describedVector(const QByteArray &json, QByteArray *vector) {
         || fail("internal", QStringLiteral("the image index worker gave a vector of the wrong size for the description"));
 }
 
-bool IndexReader::findEvidence(const QString &description, PhotoKeys *photos, std::vector<double> *more) {
+bool IndexReader::findEvidence(const QString &description, PhotoKeys *photos, std::vector<double> *more, std::vector<qint64> *textRows) {
     QByteArrayList queries;
     bool hasText = false;
     if (!hasMeta("ocr", &hasText))
@@ -733,6 +873,7 @@ bool IndexReader::findEvidence(const QString &description, PhotoKeys *photos, st
         if (photo.next()) {
             photos->add(photo.text(0), photo.text(1));
             more->push_back(kScorePerEvidence * (*it - kLeastEvidence) + kScoreOfEvidence);
+            textRows->push_back(it.key());
         }
         if (photo.failed())
             return failRead();
@@ -782,6 +923,7 @@ bool IndexReader::rank(const QByteArray &vector, PhotoKeys &photos, std::optiona
         qint64 row;
         qint32 at;
         float score;
+        qint64 textRow = 0;
     };
     std::vector<Scored> found;
     const auto score = [&](const Statement &row, qsizetype at) {
@@ -818,21 +960,29 @@ bool IndexReader::rank(const QByteArray &vector, PhotoKeys &photos, std::optiona
 
     PhotoKeys withText;
     std::vector<double> more;
-    if (!description.isEmpty() && !findEvidence(description, &withText, &more))
+    std::vector<qint64> textRows;
+    if (!description.isEmpty() && !findEvidence(description, &withText, &more, &textRows))
         return false;
     if (!more.empty()) {
         if (photos.size() <= kLookUpAtMost)
             photos.index();
-        QHash<qsizetype, double> moreAt;
+        QHash<qsizetype, std::pair<double, qint64>> moreAt;
         for (qsizetype i = 0; i < withText.size(); ++i)
-            moreAt.insert(photos.find(withText.source(i), withText.id(i)), more[size_t(i)]); // -1: filtered out
-        for (Scored &photo : found)
-            photo.score = float(double(photo.score) + moreAt.value(photo.at, 0));
+            moreAt.insert(photos.find(withText.source(i), withText.id(i)), {more[size_t(i)], textRows[size_t(i)]}); // -1: filtered out
+        for (Scored &photo : found) {
+            if (const auto it = moreAt.constFind(photo.at); it != moreAt.cend()) {
+                photo.score = float(double(photo.score) + it->first);
+                photo.textRow = it->second;
+            }
+        }
     }
 
     if (least)
         found.erase(std::remove_if(found.begin(), found.end(), [&](const Scored &photo) { return rounded(photo.score) < *least; }), found.end());
     ranked->total = qsizetype(found.size());
+    ranked->aboveFloor = description.isEmpty() ? 0 : std::count_if(found.cbegin(), found.cend(), [](const Scored &photo) {
+        return rounded(photo.score) >= kDescriptionFloor;
+    });
     // Whatever the page, the same ones are compared, so that all pages are of one order.
     const qsizetype compared = captureMs.empty() ? 0 : std::min(kCompareAtMost, ranked->total);
     std::partial_sort(found.begin(), found.begin() + std::min(std::max(most, compared), ranked->total), found.end(), [](const Scored &a, const Scored &b) {
@@ -854,7 +1004,7 @@ bool IndexReader::rank(const QByteArray &vector, PhotoKeys &photos, std::optiona
     const auto end = found.begin() + std::min(most, ranked->total);
     ranked->best.reserve(end - found.begin());
     for (auto photo = found.begin(); photo != end; ++photo)
-        ranked->best.append({photo->at, rounded(photo->score)});
+        ranked->best.append({photo->at, rounded(photo->score), photo->textRow});
     return true;
 }
 

@@ -516,7 +516,8 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         // holds all it takes to list the whole library.
         const bool unfiltered = f.kind.isEmpty() && !f.favorite && !f.from.isValid() && !f.to.isValid()
             && f.camera.isEmpty() && f.lens.isEmpty() && f.places.isEmpty() && !f.near && !f.noLocation && f.library == Library::Both
-            && f.regions.isEmpty() && f.towns.isEmpty() && f.albums.isEmpty() && f.mediaKinds.isEmpty() && f.cameras.isEmpty();
+            && f.regions.isEmpty() && f.towns.isEmpty() && f.albums.isEmpty() && f.mediaKinds.isEmpty() && f.cameras.isEmpty()
+            && f.windowMs <= 0 && f.excludeId.isEmpty();
         where << QStringLiteral("%1a.source_id IN (%2)")
                      .arg(among == Among::Indexed && unfiltered ? QString() : QStringLiteral("+"), kLibrarySources);
     }
@@ -556,6 +557,14 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
 
     if (f.noLocation)
         where << QStringLiteral("(a.latitude IS NULL OR a.longitude IS NULL)");
+    if (f.windowMs > 0 && f.aroundMs != 0) {
+        where << QStringLiteral("a.capture_epoch_ms != 0 AND a.capture_epoch_ms BETWEEN ? AND ?");
+        scope->values << (f.aroundMs - f.windowMs) << (f.aroundMs + f.windowMs);
+    }
+    if (!f.excludeId.isEmpty()) {
+        where << QStringLiteral("a.asset_id != ?");
+        scope->values << f.excludeId;
+    }
 
     // Places named together mean either one, as in the search field (#697, #788): a country or state by its
     // outline, a town by the photos named after it, a park or another feature by its outline, a city by a circle.
@@ -733,6 +742,10 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, QString *e
     if (!count.check(error))
         return {};
 
+    const bool byProximity = filters.windowMs > 0 && filters.aroundMs != 0 && !page.oldestFirst;
+    const QString orderSql = byProximity
+        ? QStringLiteral("ABS(a.capture_epoch_ms - %1) ASC, a.capture_epoch_ms ASC, a.asset_id DESC").arg(filters.aroundMs)
+        : QString(page.oldestFirst ? kOldestFirst : kNewestFirst);
     QVariantList values = scope.values;
     values << page.limit << page.offset;
     // Pick the page first (in grid order), then read only those photos' masters.
@@ -743,8 +756,7 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, QString *e
                    QStringLiteral("SELECT %1 FROM (SELECT a.rowid AS id FROM %2 WHERE %3 "
                                   "ORDER BY %5 LIMIT ? OFFSET ?) p CROSS JOIN assets a ON a.rowid = p.id%4 "
                                   "ORDER BY %5")
-                       .arg(kAssetColumns, scope.from, scope.where, kMastersJoin,
-                            page.oldestFirst ? kOldestFirst : kNewestFirst),
+                       .arg(kAssetColumns, scope.from, scope.where, kMastersJoin, orderSql),
                    values);
     QJsonArray assets;
     while (rows.next())
@@ -904,7 +916,8 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
     // The photos the filters allow come first, and only those are ranked: none is missed for ranking
     // low in the library, and none that is hidden or deleted by now takes part.
     const bool byWords = !wanted.words.isEmpty(), byPeople = !wanted.people.isEmpty();
-    const bool ranked = !wanted.vector.isEmpty(), bySurest = !ranked && wanted.surestFirst, byDate = !ranked && !bySurest;
+    const bool ranked = !wanted.vector.isEmpty(), bySurest = !ranked && wanted.surestFirst;
+    const bool byBestText = !ranked && !bySurest && wanted.bestTextFirst, byDate = !ranked && !bySurest && !byBestText;
     Scope scope;
     if (!resolve(filters, &scope, error, byWords || byPeople ? Among::Ranked : Among::Indexed))
         return {};
@@ -917,6 +930,7 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
     struct Found {
         qint64 textRow = 0;
         double person = 0;
+        double textRank = 0;
     };
     std::vector<Found> inIndex;
     if (byWords || byPeople) {
@@ -943,10 +957,10 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
             const QByteArray source = photo.source.toUtf8(), id = photo.id.toUtf8();
             const qsizetype at = byPeople ? faces.photos.find({source.constData(), size_t(source.size())}, {id.constData(), size_t(id.size())}) : -1;
             if (!byPeople || at >= 0)
-                add(photo.source, photo.id, {photo.row, at < 0 ? 0 : faces.scores[size_t(at)]});
+                add(photo.source, photo.id, {photo.row, at < 0 ? 0 : faces.scores[size_t(at)], photo.rank});
         }
         for (qsizetype at = 0; !byWords && at < faces.photos.size(); ++at)
-            add(toString(faces.photos.source(at)), toString(faces.photos.id(at)), {0, faces.scores[size_t(at)]});
+            add(toString(faces.photos.source(at)), toString(faces.photos.id(at)), {0, faces.scores[size_t(at)], 0});
         sql.prepend(kWithRanked);
         values.prepend(QString::fromUtf8(QJsonDocument(list).toJson(QJsonDocument::Compact)));
     }
@@ -954,7 +968,7 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
         sql += QLatin1String(" AND a.asset_id != ?");
         values << wanted.withoutId;
     }
-    if (byDate)
+    if (byDate || byBestText)
         sql += QLatin1String(" ORDER BY ") + (page.oldestFirst ? kOldestFirst : kNewestFirst);
 
     struct Row {
@@ -974,10 +988,11 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
     if (!rows.check(error))
         return {};
 
-    const auto add = [&](qsizetype at, std::optional<double> score = {}) {
+    const auto add = [&](qsizetype at, std::optional<double> score = {}, qint64 textRow = 0) {
         const Row &row = allowed[size_t(at)];
         out.photos.append({row.rowid, toString(keys.source(at)), toString(keys.id(at)), score, {},
-                           byPeople ? std::optional(IndexReader::rounded(row.found.person)) : std::nullopt, row.found.textRow});
+                           byPeople ? std::optional(IndexReader::rounded(row.found.person)) : std::nullopt,
+                           row.found.textRow != 0 ? row.found.textRow : textRow});
     };
     const qsizetype end = qsizetype(page.offset) + page.limit;
     if (ranked) {
@@ -985,22 +1000,27 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
         if (!index.rank(wanted.vector, keys, wanted.minScore, end, &best, wanted.description, captureMs))
             return indexFailed();
         out.total = best.total;
+        out.aboveFloor = best.aboveFloor;
         for (const IndexReader::Ranked::Photo &photo : best.best.mid(page.offset))
-            add(photo.at, photo.score);
+            add(photo.at, photo.score, photo.textRow);
         return out;
     }
     out.total = keys.size();
     std::vector<qsizetype> order;
-    if (bySurest) {
+    if (bySurest || byBestText) {
         order.resize(allowed.size());
         std::iota(order.begin(), order.end(), 0);
         std::partial_sort(order.begin(), order.begin() + std::min(end, out.total), order.end(), [&](qsizetype a, qsizetype b) {
-            const double left = allowed[size_t(a)].found.person, right = allowed[size_t(b)].found.person;
-            return left != right ? left > right : std::pair(keys.source(a), keys.id(a)) < std::pair(keys.source(b), keys.id(b));
+            if (bySurest) {
+                const double left = allowed[size_t(a)].found.person, right = allowed[size_t(b)].found.person;
+                return left != right ? left > right : std::pair(keys.source(a), keys.id(a)) < std::pair(keys.source(b), keys.id(b));
+            }
+            const double left = allowed[size_t(a)].found.textRank, right = allowed[size_t(b)].found.textRank;
+            return left != right ? left < right : a < b; // bm25() is lower-is-better; ties stay newest first
         });
     }
     for (qsizetype at = page.offset; at < std::min(end, out.total); ++at)
-        add(bySurest ? order[size_t(at)] : at);
+        add(bySurest || byBestText ? order[size_t(at)] : at);
     return out;
 }
 
@@ -1016,10 +1036,24 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, IndexReade
             }
             photo.ocr = text;
         }
+    } else if (!wanted.description.isEmpty()) { // surface OCR snippets when #594 implicit text evidence boosted a hit
+        for (Matches::Match &photo : matches.photos) {
+            if (photo.textRow <= 0)
+                continue;
+            QString text;
+            if (!index.evidenceAround(wanted.description, photo.textRow, &text)) {
+                *error = index.failure().message;
+                return {};
+            }
+            if (!text.isEmpty())
+                photo.ocr = text;
+        }
     }
     if (!error->isEmpty())
         return {};
-    QJsonObject out = pageOf(matches, page, wanted.vector.isEmpty() && !wanted.surestFirst, error);
+    QJsonObject out = pageOf(matches, page, wanted.vector.isEmpty() && !wanted.surestFirst && !wanted.bestTextFirst, error);
+    if (!wanted.description.isEmpty())
+        out.insert(QStringLiteral("above_floor_total"), qint64(matches.aboveFloor));
     if (!matches.weakPeople.isEmpty() && !matches.photos.isEmpty())
         out.insert(QStringLiteral("person_weak"), QJsonArray::fromStringList(matches.weakPeople));
     if (wanted.description.isEmpty() || page.offset > 0 || !error->isEmpty())
@@ -1154,7 +1188,6 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error, I
         break;
     case StatsBy::Place:
         byName = QStringLiteral("place");
-        key = QStringLiteral("'', chitra_place(a.latitude, a.longitude)");
         break;
     case StatsBy::Person: // no column: each photo, to be looked up in the index
         byName = QStringLiteral("person");
@@ -1162,6 +1195,21 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error, I
     }
     if ((by == StatsBy::Camera || by == StatsBy::Lens) && !scope.detailsJoined)
         scope.from += QStringLiteral(" LEFT JOIN asset_details d ON d.source_id = a.source_id AND d.asset_id = a.asset_id");
+    if (by == StatsBy::Place) {
+        bool townsCurrent = false;
+        Statement mapRow(m_db->handle(), QStringLiteral("SELECT digest FROM asset_towns_map LIMIT 1"));
+        if (mapRow.next()) {
+            const std::string_view stored = mapRow.bytes(0);
+            const QByteArray digest = basemap().labelsDigest();
+            townsCurrent = !digest.isEmpty() && stored == std::string_view(digest.constData(), size_t(digest.size()));
+        }
+        if (townsCurrent) {
+            key = QStringLiteral("'', COALESCE(NULLIF(t.town, ''), chitra_place(a.latitude, a.longitude))");
+            scope.from += QStringLiteral(" LEFT JOIN asset_towns t ON t.asset_row = a.rowid AND t.latitude = a.latitude AND t.longitude = a.longitude");
+        } else {
+            key = QStringLiteral("'', chitra_place(a.latitude, a.longitude)");
+        }
+    }
 
     Statement rows(m_db->handle(),
                    with + (by == StatsBy::Person
@@ -1764,6 +1812,70 @@ QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) 
         assets << out;
     }
     return {{QStringLiteral("assets"), assets}};
+}
+
+bool Catalog::addInfoPeople(QJsonObject *result, IndexReader &index, QString *error) {
+    bool has = false;
+    if (!index.hasFaces(&has)) {
+        *error = index.failure().message;
+        return false;
+    }
+    if (!has)
+        return true;
+    bool named = false;
+    if (!index.hasStoredNames(&named)) {
+        *error = index.failure().message;
+        return false;
+    }
+    const ReadTransaction transaction(*m_db);
+    QHash<QByteArray, QString> personNames;
+    IndexReader::People everyone;
+    if (named) {
+        struct Entry {
+            QString name;
+            bool pet = false;
+        };
+        QHash<QString, Entry> entries;
+        QHash<QString, QString> targets;
+        Statement rows(m_db->handle(),
+                       QStringLiteral("SELECT person_id, CASE WHEN full_name <> '' THEN full_name ELSE display_name END, "
+                                      "merge_target, detection_type FROM people WHERE source_id = 'icloud'"));
+        while (rows.next()) {
+            entries.insert(rows.text(0), {rows.text(1), rows.integer(3) == 3});
+            targets.insert(rows.text(0), rows.text(2));
+        }
+        if (!rows.check(error))
+            return false;
+        for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
+            const Entry &root = entries.value(CatalogDb::mergedInto(targets, it.key()));
+            if (!root.pet && !root.name.isEmpty())
+                personNames.insert(it.key().toUtf8(), root.name);
+        }
+    } else if (!readFaces({}, index, &everyone, error)) {
+        return false;
+    }
+    QJsonArray assets = result->value(QStringLiteral("assets")).toArray();
+    for (QJsonValueRef value : assets) {
+        QJsonObject asset = value.toObject();
+        if (!asset.value(QStringLiteral("found")).toBool())
+            continue;
+        const QString source = asset.value(QStringLiteral("source")).toString();
+        const QString id = asset.value(QStringLiteral("id")).toString();
+        QVector<IndexReader::PhotoPerson> found;
+        const bool ok = named ? index.readNamedPeopleOf(personNames, source, id, &found)
+                              : index.readPeopleOf(everyone, source, id, &found);
+        if (!ok) {
+            *error = index.failure().message;
+            return false;
+        }
+        QJsonArray list;
+        for (const IndexReader::PhotoPerson &person : std::as_const(found))
+            list << QJsonObject{{QStringLiteral("name"), person.name}, {QStringLiteral("score"), person.score}};
+        asset.insert(QStringLiteral("people"), list);
+        value = asset;
+    }
+    result->insert(QStringLiteral("assets"), assets);
+    return true;
 }
 
 } // namespace chitra::query

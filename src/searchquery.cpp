@@ -57,6 +57,38 @@ const QSet<QString> &joiningWords() {
     return words;
 }
 
+// Prepositions that introduce a place ("photos in Monterey", "from San Jose"), in the languages Chitra speaks.
+const QSet<QString> &placePrepositions() {
+    static const QSet<QString> words = [] {
+        const auto list = QStringLiteral(
+            "in from near around at to "
+            "im am von aus en de du au aux da di nel nella em no na i fra "
+            "\u0432 \u0438\u0437 \u0641\u064a \u0645\u0646 \u092e\u0947\u0902 \u0938\u0947 \u3067 \u5728")
+            .split(QLatin1Char(' '));
+        return QSet<QString>(list.cbegin(), list.cend());
+    }();
+    return words;
+}
+
+const QSet<QString> &placeDeterminers() {
+    static const QSet<QString> words{QStringLiteral("the"), QStringLiteral("our"), QStringLiteral("my"), QStringLiteral("a")};
+    return words;
+}
+
+const QSet<QString> &travelWords() {
+    static const QSet<QString> words{QStringLiteral("trip"), QStringLiteral("trips"), QStringLiteral("vacation"),
+                                     QStringLiteral("vacations"), QStringLiteral("holiday"), QStringLiteral("holidays"),
+                                     QStringLiteral("visit"), QStringLiteral("visits")};
+    return words;
+}
+
+bool needsContext(const SearchChip &chip) {
+    // Towns (#744) frequently collide with ordinary descriptive words ("orange", "marina",
+    // "temple", "mountain view"): only read them as Place chips by default when the query
+    // context says so; otherwise keep them as plain text with the Place chip one turn away.
+    return chip.kind == SearchChip::Place && chip.id == SearchChip::kTown;
+}
+
 // Where a quoted part was: the words before and after it don't belong together.
 constexpr QLatin1String kBreak("\n");
 
@@ -346,10 +378,12 @@ QVector<SearchTurn> SearchReading::turned(int index, QVector<SearchTurn> turns) 
     const Part &part = parts[index];
     turns.removeIf([&](const SearchTurn &turn) { return turn.words == part.words && turn.nth == part.nth; });
     const qsizetype next = (part.now + 1) % (part.meanings.size() + 1);
-    if (next == part.meanings.size())
-        turns << SearchTurn{part.words, part.nth, true, {}};
-    else if (next > 0)
-        turns << SearchTurn{part.words, part.nth, false, part.meanings[next]};
+    if (next != part.initial) {
+        if (next == part.meanings.size())
+            turns << SearchTurn{part.words, part.nth, true, {}};
+        else
+            turns << SearchTurn{part.words, part.nth, false, part.meanings[next]};
+    }
     return turns;
 }
 
@@ -443,6 +477,8 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
         }
     };
 
+    // Plain turns for non-town spans reserve their tokens first (so e.g. turning a year plain frees another date).
+    // Plain turns for context-guarded towns are applied after town defaults are computed without overrides.
     for (const SearchTurn &turn : turns) {
         const QStringList words = turn.words.split(QLatin1Char(' '), Qt::SkipEmptyParts);
         if (!turn.plain || words.isEmpty()) // nothing to keep as it is
@@ -451,16 +487,29 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
         for (qsizetype i = 0; i + words.size() <= tokens.size(); ++i) {
             if (!standsAt(words, i) || nth++ != turn.nth)
                 continue;
+            const QVector<SearchChip> probe = meaningsAt(i, words.size());
+            if (!probe.isEmpty() && needsContext(probe.first()))
+                break; // handled after town defaults so one town's turn cannot alter another town's default
             if (std::none_of(tokens.cbegin() + i, tokens.cbegin() + i + words.size(), [](const Token &token) { return token.taken; })) {
                 take(i, words.size(), true);
-                found.append({i, words.size(), {turn.words, turn.nth, {}, 0}});
+                found.append({i, words.size(), {turn.words, turn.nth, {}, 0, 0}});
             }
             break;
         }
     }
 
+    // Track non-town chips (plus quote placeholders) separately from provisional town candidates so
+    // unresolved adjacent towns never act as phrase boundaries for each other.
+    QVector<bool> fixedTaken(tokens.size(), false);
+    QVector<bool> townSpan(tokens.size(), false);
+    for (qsizetype i = 0; i < tokens.size(); ++i) {
+        if (tokens[i].text == kBreak)
+            fixedTaken[i] = true;
+    }
+
     // Longest first, and within a length from the left.
     QVector<SearchChip> read;
+    QVector<Found> candidates;
     for (qsizetype count = std::min(std::max(kLongestDate, names.longest()), tokens.size()); count > 0; --count) {
         for (qsizetype from = 0; from + count <= tokens.size(); ++from) {
             if (std::any_of(tokens.cbegin() + from, tokens.cbegin() + from + count, [](const Token &token) { return token.taken; }))
@@ -468,7 +517,14 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
             const QVector<SearchChip> meanings = meaningsAt(from, count);
             if (meanings.isEmpty())
                 continue;
-            SearchReading::Part part{wordsAt(from, count), nthOf(from, count), meanings, 0};
+            SearchReading::Part part{wordsAt(from, count), nthOf(from, count), meanings, 0, 0};
+            if (needsContext(meanings.first())) {
+                take(from, count, false); // reserve span against shorter sub-matches until context is checked
+                for (qsizetype k = from; k < from + count; ++k)
+                    townSpan[k] = true;
+                candidates.append({from, count, part});
+                continue;
+            }
             for (const SearchTurn &turn : turns) {
                 if (turn.plain || turn.words != part.words || turn.nth != part.nth)
                     continue;
@@ -481,12 +537,77 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
             dated = dated || meant.kind == SearchChip::Date;
             read << meant;
             take(from, count, false);
+            for (qsizetype k = from; k < from + count; ++k)
+                fixedTaken[k] = true;
             found.append({from, count, part});
         }
     }
+
+    // Decide each town's pure default reading (independent of any town SearchTurn overrides and of
+    // unresolved adjacent towns), then apply any explicit turn on top of that default.
+    bool defaultChipOnly = true;
+    for (qsizetype i = 0; i < tokens.size(); ++i) {
+        if (fixedTaken[i] || townSpan[i])
+            continue;
+        const QString w = fold(tokens[i].text);
+        if (!joiningWords().contains(w) && !placePrepositions().contains(w)) {
+            defaultChipOnly = false;
+            break;
+        }
+    }
+    const auto hasTownContext = [&](qsizetype from, qsizetype count) {
+        if (defaultChipOnly)
+            return true;
+        const qsizetype after = from + count;
+        if (after < tokens.size() && travelWords().contains(tokens[after].key))
+            return true;
+        const auto endsPhrase = [&] {
+            if (after >= tokens.size())
+                return true;
+            const QString last = tokens[after - 1].text;
+            if (last.endsWith(QLatin1Char(',')) || last.endsWith(QLatin1Char(';')))
+                return true;
+            if (fixedTaken[after])
+                return true;
+            const QString w = fold(tokens[after].text);
+            return joiningWords().contains(w) || placePrepositions().contains(w);
+        };
+        if (from > 0 && endsPhrase()) {
+            const QString prev = fold(tokens[from - 1].text);
+            if (placePrepositions().contains(prev))
+                return true;
+            if (from > 1 && placeDeterminers().contains(prev) && placePrepositions().contains(fold(tokens[from - 2].text)))
+                return true;
+        }
+        return false;
+    };
+    for (Found &one : candidates) {
+        one.part.initial = hasTownContext(one.from, one.count) ? 0 : one.part.meanings.size();
+        one.part.now = one.part.initial;
+        for (const SearchTurn &turn : turns) {
+            if (turn.words != one.part.words || turn.nth != one.part.nth)
+                continue;
+            if (turn.plain) {
+                one.part.now = one.part.meanings.size();
+            } else {
+                for (qsizetype i = 0; i < one.part.meanings.size(); ++i) {
+                    if (one.part.meanings[i].sameAs(turn.meaning))
+                        one.part.now = i;
+                }
+            }
+        }
+        if (one.part.now < one.part.meanings.size()) {
+            read << one.part.meanings[one.part.now];
+            take(one.from, one.count, false);
+        } else {
+            take(one.from, one.count, true);
+        }
+        found.append(one);
+    }
+
     dated = false; // a date made a plain word can be the date again, in place of another
     for (Found &one : found) {
-        if (tokens[one.from].plain) {
+        if (tokens[one.from].plain && one.part.meanings.isEmpty()) {
             one.part.meanings = meaningsAt(one.from, one.count);
             one.part.now = one.part.meanings.size();
         }
