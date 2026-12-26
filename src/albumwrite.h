@@ -17,7 +17,7 @@ namespace chitra {
 
 class ICloudSource;
 
-// A title can have 4096 bytes; what is said of an album has to fit the window.
+// A title can have 4096 bytes and line breaks; what is said of an album has to fit the window, on one line.
 QString shortAlbumTitle(const QString &title);
 
 class AlbumWrite : public QObject {

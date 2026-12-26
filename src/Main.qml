@@ -1626,6 +1626,11 @@ ApplicationWindow {
                     uploadDrop.clearTarget()
             }
         }
+        // A title on one line, as shortAlbumTitle() says it: every run of white space, line and
+        // paragraph separators included, is one space.
+        function oneLine(title: string): string {
+            return title.replace(/\s+/g, " ").trim()
+        }
         function openAlbumShared(): bool {
             const _revision = backend.sharedAlbums.revision // contains() asked again when the list changes
             return backend.activeView === "album" && backend.sharedAlbums.contains(backend.activeAlbumId)
@@ -1715,10 +1720,13 @@ ApplicationWindow {
             border.width: uploadDrop.photosDragged ? 0 : 2
             border.color: theme.accent
             Rectangle {
+                objectName: "uploadDropHintPill"
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 20
-                width: dropHintLabel.implicitWidth + 28
+                // An album's title comes from other people and can be any length: the pill stays in the
+                // window, and the end of its line gives way.
+                width: Math.min(dropHintLabel.implicitWidth + 28, parent.width - 24)
                 height: 40
                 radius: Math.min(12, theme.radius)
                 color: theme.accent
@@ -1726,6 +1734,10 @@ ApplicationWindow {
                     id: dropHintLabel
                     objectName: "uploadDropHintLabel"
                     anchors.centerIn: parent
+                    width: parent.width - 28
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
                     font.pixelSize: 13
                     font.bold: true
                     color: theme.accentForeground
@@ -1739,8 +1751,8 @@ ApplicationWindow {
                                               backend.albumTarget, translator.language]
                             return backend.dragAlbumProblem(t.albumId)
                                 || (t.kind === "shared"
-                                    ? qsTr("Drop to post %Ln items to “%1”", "", backend.dragAlbumCount()).arg(t.title)
-                                    : qsTr("Drop to add %Ln items to “%1”", "", backend.dragAlbumCount()).arg(t.title))
+                                    ? qsTr("Drop to post %Ln items to “%1”", "", backend.dragAlbumCount()).arg(uploadDrop.oneLine(t.title))
+                                    : qsTr("Drop to add %Ln items to “%1”", "", backend.dragAlbumCount()).arg(uploadDrop.oneLine(t.title)))
                         }
                         if (!backend.canUpload)
                             return qsTr("Can’t add to iCloud right now")
@@ -1752,7 +1764,7 @@ ApplicationWindow {
                             if (!backend.canPostFiles)
                                 return qsTr("Can’t add to albums right now")
                             return qsTr("Drop to post %Ln items to “%1”", "", uploadDrop.itemCount)
-                                .arg(t ? t.title : backend.activeAlbumTitle)
+                                .arg(uploadDrop.oneLine(t ? t.title : backend.activeAlbumTitle))
                         }
                         if (t && t.kind === "folder")
                             return qsTr("Folders hold albums, not photos. Drop on an album inside it.")
@@ -1761,7 +1773,7 @@ ApplicationWindow {
                         const album = t ? t.title : (win.uploadAlbum() !== "" ? backend.activeAlbumTitle : "")
                         if (album !== "" && !backend.canAlbums)
                             return qsTr("Can’t add to albums right now")
-                        return album !== "" ? qsTr("Drop to add %Ln items to “%1”", "", uploadDrop.itemCount).arg(album)
+                        return album !== "" ? qsTr("Drop to add %Ln items to “%1”", "", uploadDrop.itemCount).arg(uploadDrop.oneLine(album))
                                             : qsTr("Drop to add %Ln items to iCloud Photos", "", uploadDrop.itemCount)
                     }
                 }

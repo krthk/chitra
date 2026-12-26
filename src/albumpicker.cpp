@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QPointer>
+#include <QSet>
 #include <QThreadPool>
 
 #include <algorithm>
@@ -58,7 +59,13 @@ void AlbumPicker::uploadPostFinished(const QString &albumId, const QStringList &
     if (std::exchange(m_uploadPost.running, false))
         emit postChanged();
     auto &run = m_uploadPost;
-    run.asked += added + waiting + failed.keys();
+    // A photo an earlier batch left waiting can be settled by a later one: it waits no more, and is
+    // counted once.
+    const QStringList settled = added + failed.keys();
+    const QSet<QString> settledSet(settled.cbegin(), settled.cend());
+    run.waiting.removeIf([&settledSet](const QString &id) { return settledSet.contains(id); });
+    run.asked += settled + waiting;
+    run.asked.removeDuplicates();
     run.added += added;
     run.waiting += waiting;
     run.failed.insert(failed);

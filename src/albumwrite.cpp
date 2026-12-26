@@ -9,7 +9,9 @@
 namespace chitra {
 
 QString shortAlbumTitle(const QString &title) {
-    return title.size() > 80 ? title.left(79) + QChar(0x2026) : title;
+    // On one line: every run of spaces, tabs, line and paragraph separators is one space.
+    const QString line = title.simplified();
+    return line.size() > 80 ? line.left(79) + QChar(0x2026) : line;
 }
 
 int AlbumWrite::Result::count(const char *code) const {

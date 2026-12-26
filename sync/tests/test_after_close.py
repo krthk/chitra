@@ -269,6 +269,55 @@ class AfterCloseTests(WorkCase):
                 guest.end()
                 self.assert_gone(server)
 
+    def drop_on_shared_album(self, app: Client) -> None:
+        """Uploads a file for FRIENDS (#670), which holds on in its upload; the photo it uploads as is in
+        the catalog, so it can be posted once the upload ends."""
+        (self.root / "shared_albums").touch()
+        app.send("sync_start", mode="incremental")
+        app.wait("albums_updated")
+        app.wait("sync_progress", phase="idle")
+        self.wait_until(lambda: not self.ask("status")["sync"]["running"], "the sync's end")
+        self.hold_upload.touch()
+        self.upload(app, self.a, post_album_id="FRIENDS")
+        self.wait_journal("upload", self.a)
+
+    def test_files_dropped_on_a_shared_album_upload_and_are_posted(self) -> None:
+        app = self.open()
+        self.drop_on_shared_album(app)
+        (self.root / "hold_post").touch()
+        server, = self.servers()
+        app.end()
+        self.wait_until(lambda: not self.ask("status")["app"], "the app's end")
+        self.assert_running(server)
+        self.hold_upload.unlink()
+        self.wait_until(lambda: self.journal("post"), "the post")
+        self.assertTrue(self.ask("status")["posting"])
+        self.assert_running(server)
+        (self.root / "hold_post").unlink()
+        self.assert_gone(server)
+        self.assertEqual(len(self.journal("post")), 1)
+        self.assertEqual(self.rows("SELECT * FROM shared_posts_waiting"), [])
+        self.assertEqual(self.rows("SELECT * FROM upload_queue"), [])
+        self.assertNotIn("Error", self.log())
+
+    def test_without_work_after_close_files_dropped_on_a_shared_album_wait_to_be_posted(self) -> None:
+        guest = self.guest().sign_in()  # keeps the server, which would otherwise end with the app
+        app = self.open(work_after_close=False)
+        self.drop_on_shared_album(app)
+        server, = self.servers()
+        app.end()
+        self.wait_until(lambda: not self.ask("status")["app"], "the app's end")
+        self.hold_upload.unlink()  # the upload under way finishes
+        self.wait_until(lambda: not self.rows("SELECT * FROM upload_queue"), "the upload's end")
+        guest.send("sync_start", id=7, unless_within=0)  # whose end looks at the queue again
+        guest.wait("sync_ended", id=7, ok=True)
+        guest.settle()
+        self.wait_until(lambda: not self.ask("status")["posting"], "the end of any post")
+        guest.end()
+        self.assert_gone(server)
+        self.assertEqual(self.journal("post"), [])
+        self.assertEqual(self.rows("SELECT album_id, asset_id FROM shared_posts_waiting"), [("FRIENDS", self.a)])
+
     def test_the_undo_window_of_an_upload_waits_for_the_app(self) -> None:
         self.hold_upload.touch()
         app = self.open()

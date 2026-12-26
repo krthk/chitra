@@ -3422,6 +3422,26 @@ exit 1
         backend.uploads()->confirm(false);
     }
 
+    // A title can hold line and paragraph separators, newlines and tabs: what is said of the album is one
+    // line, so that the question can't grow past a window of the smallest size.
+    void aTitleOfLineBreaksIsSaidOnOneLine() {
+        const QString breaks = QString(QChar(0x2028)).repeated(40) + QChar(0x2029) + "\n\t \r";
+        QCOMPARE(chitra::shortAlbumTitle("Party" + breaks + "Time" + breaks), QString("Party Time"));
+        QCOMPARE(chitra::shortAlbumTitle(breaks.repeated(20)), QString());
+        const QString cut = chitra::shortAlbumTitle((QString("ab") + QChar(0x2028)).repeated(100));
+        QCOMPARE(cut, QString("ab ").repeated(26) + "a" + QChar(0x2026));
+
+        AlbumRig rig;
+        QVERIFY(rig.start({}, "UPDATE albums SET title = 'Party' || char(8232, 8233, 10, 9) || 'Time' WHERE album_id = 'PARTY';"));
+        chitra::Backend &backend = *rig.backend;
+        QTRY_VERIFY(backend.canPostFiles() && backend.sharedAlbums().size() == 2);
+        const QString file = rig.dir.filePath("a.jpg");
+        QVERIFY(write(file, tinyJpeg()));
+        backend.uploads()->addPaths({file}, "PARTY");
+        QTRY_COMPARE(backend.uploads()->confirmText(), QString("Post 1 files to “Party Time”?"));
+        backend.uploads()->confirm(false);
+    }
+
     // The sidecar ends while it posts dropped files: some may be in the album, which the user is told to
     // check, as after the sheet's own post, and not overwritten by what is said of the sidecar's end.
     void uploadPostsCutShortSayToCheckTheAlbum() {
@@ -3473,6 +3493,25 @@ exit 1
         QTRY_VERIFY(backend.uploads()->confirmPost());
         backend.uploads()->confirm(true);
         QTRY_COMPARE(backend.noticeMessage(), QString("Posted 1 photos to “Party”."));
+    }
+
+    // A photo an earlier batch left waiting that a later batch settles is no longer counted as waiting:
+    // the album was full for it, which is said, and once.
+    void uploadPostSettledAfterWaitingIsNotWaitingAnyMore() {
+        AlbumRig rig;
+        QVERIFY(rig.start("post_full"));
+        chitra::Backend &backend = *rig.backend;
+        QTRY_VERIFY(backend.canPostFiles() && backend.sharedAlbums().size() == 2);
+        const QString files = rig.dir.filePath("files");
+        QVERIFY(QDir().mkpath(files));
+        for (const char *name : {"a.jpg", "b.jpg", "c.jpg"})
+            QVERIFY(write(files + "/" + name, tinyJpeg()));
+        backend.uploads()->addPaths({files + "/a.jpg", files + "/b.jpg", files + "/c.jpg"}, "PARTY");
+        QTRY_VERIFY(backend.uploads()->confirmPost());
+        backend.uploads()->confirm(true);
+        QTRY_COMPARE(backend.errorMessage(), QString("“Party” is full: 1 photos weren’t posted."));
+        QVERIFY2(!rig.said.filter("later").size(), qPrintable(rig.said.join('|')));
+        QVERIFY(!rig.picker()->posting());
     }
 
     // A later pass for the same album, which no new drop asked for (a sync's), is said on its own: the

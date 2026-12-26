@@ -100,9 +100,14 @@ def post_uploads(posts, names, mode):
     "post_fails:<code>,...": the last ones fail with these codes; "post_holds": the first is posted,
     and the answer waits for a sync_start; "post_batches": two batches, the first's last photo refused;
     "post_waits": the last photo goes on waiting, and a sync_start posts it; "post_again": the same, with
-    the first photo refused."""
+    the first photo refused; "post_full": all but the first wait, then a later batch posts one of them and
+    finds the album full for the rest."""
     global held_upload_post, posts_later
     for album_id, ids in posts.items():
+        if mode == "post_full":
+            end_upload_post(album_id, ids, [], names, waiting=ids[1:], last=False)
+            end_upload_post(album_id, ids[1:], ["album_full"] * (len(ids) - 2), names)
+            continue
         if mode == "post_batches":
             for batch, codes, last in ((ids[:-1], ["refused"], False), (ids[-1:], [], True)):
                 emit({"event": "shared_album_progress", "id": None, "album_id": album_id, "total": len(batch),

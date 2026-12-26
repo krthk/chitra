@@ -1309,6 +1309,79 @@ private slots:
         QCOMPARE(uploads().last().value("album_id").toString(), created);
     }
 
+    // A Shared Album's title comes from other people: however long it is, and however many line breaks it
+    // holds, the hint under the drag and the question the drop asks stay inside the smallest window.
+    void uploadDropOnALongSharedAlbumTitleStaysInTheWindow_data() {
+        QTest::addColumn<QString>("title");
+        QTest::newRow("long") << QString("Summer party with everyone ").repeated(20).trimmed();
+        QTest::newRow("line breaks") << "Party" + QString(QChar(0x2028)).repeated(30) + QString(QChar(0x2029)).repeated(30)
+                                            + "\n\n\tTime";
+    }
+
+    void uploadDropOnALongSharedAlbumTitleStaysInTheWindow() {
+        QFETCH(QString, title);
+        UiHarness ui;
+        const QString script = ui.dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        QVERIFY(ui.init("upload-long-title", "en", false, [&](const QString &dataDir, const QString &) {
+            {
+                chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+                if (!db.open())
+                    return false;
+            }
+            return execCatalog(dataDir,
+                               "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
+                               " ('icloud_shared', 'icloud_shared', 'Shared');"
+                               "INSERT INTO albums (source_id, album_id, zone_name, kind, title, can_post) VALUES"
+                               " ('icloud_shared', 'PARTY', '', 'shared', '" + title.toUtf8() + "', 1);");
+        }, script, true));
+        QTRY_VERIFY(ui.backend->canPostFiles() && ui.backend->sharedAlbums().size() == 1);
+        ui.window->resize(720, 480);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+        ui.backend->openAlbum("icloud_shared", "PARTY");
+        QTRY_VERIFY(!ui.backend->viewLoading());
+        settle(ui.window);
+        const QRectF window(QPointF(0, 0), QSizeF(720, 480));
+
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg"))});
+        const QPointF at(ui.window->width() / 2.0, ui.window->height() / 2.0);
+        QDragEnterEvent enter(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &enter);
+        auto *label = named(ui.root, "uploadDropHintLabel");
+        QTRY_VERIFY2(label->property("text").toString().startsWith("Drop to post 1 item to “"),
+                     qPrintable(label->property("text").toString()));
+        settle(ui.window);
+        auto *pill = named(ui.root, "uploadDropHintPill");
+        QVERIFY2(window.contains(sceneRect(pill)), qPrintable(QString("pill %1 wide").arg(pill->width())));
+        const QString hint = label->property("text").toString();
+        QVERIFY2(!hint.contains(QChar(0x2028)) && !hint.contains(QChar(0x2029)) && !hint.contains('\n'), qPrintable(hint));
+        QCOMPARE(label->property("truncated").toBool(), title.size() > 100); // the title on one line, cut only when long
+        QCOMPARE(label->property("lineCount").toInt(), 1);
+        QVERIFY(label->property("contentWidth").toReal() <= label->width() + 0.5);
+        QVERIFY(label->property("contentHeight").toReal() <= pill->height());
+        QVERIFY(sceneRect(pill).contains(sceneRect(label)));
+        QVERIFY(ui.snapshot(QString("hint-%1").arg(QTest::currentDataTag()).replace(' ', '-')));
+
+        QDropEvent drop(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(ui.window, &drop);
+        auto *dialog = ui.window->findChild<QObject *>("uploadConfirmDialog");
+        QTRY_VERIFY2(dialog && dialog->property("opened").toBool(), qPrintable(ui.backend->errorMessage()));
+        auto *button = named(ui.root, "uploadConfirmAddButton");
+        QTRY_VERIFY(button->hasActiveFocus());
+        settle(ui.window);
+        QCOMPARE(button->property("text").toString(), QString("Post"));
+        for (const char *name : {"uploadConfirmAddButton", "uploadConfirmCancelButton"})
+            QVERIFY2(window.contains(sceneRect(named(ui.root, name))),
+                     qPrintable(QString("%1 at %2").arg(name).arg(sceneRect(named(ui.root, name)).bottom())));
+        QVERIFY(ui.snapshot(QString("question-%1").arg(QTest::currentDataTag()).replace(' ', '-')));
+        pressKey(ui.window, Qt::Key_Escape); // nothing is sent
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // The sidebar's list can arrive after its album is open, and can swap one album for another
     // without changing length. The hint of a drag already over the window follows it.
     void uploadDropHintFollowsTheSharedAlbumList_data() {
