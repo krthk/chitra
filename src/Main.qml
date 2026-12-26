@@ -737,7 +737,7 @@ ApplicationWindow {
     Shortcut {
         sequences: [StandardKey.Undo]
         enabled: !win.typing && (backend.uploads.undoText !== "" || backend.albumRemoval.canUndo)
-        onActivated: backend.uploads.undoText !== "" ? backend.uploads.undo() : backend.albumRemoval.undo()
+        onActivated: backend.albumRemoval.canUndo ? backend.albumRemoval.undo() : backend.uploads.undo()
     }
     Shortcut {
         sequence: "P"

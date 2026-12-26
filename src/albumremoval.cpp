@@ -39,16 +39,20 @@ QString AlbumRemoval::title() const {
 }
 
 void AlbumRemoval::recheck() {
-    if (!m_hooks.canAlbums() && !m_undoIds.isEmpty()) {
-        m_undoIds.clear();
-        emit changed();
-    }
+    if (!m_hooks.canAlbums())
+        endUndo();
     if ((checking() || asking()) && (!m_hooks.canSharedAlbums() || !m_hooks.listed(m_target.albumId)))
         reset();
 }
 
 void AlbumRemoval::messageChanged(const QString &text) {
-    if (m_undoIds.isEmpty() || text == m_undoNotice)
+    m_message = text;
+    if (text != m_undoNotice)
+        endUndo();
+}
+
+void AlbumRemoval::endUndo() {
+    if (m_undoIds.isEmpty())
         return;
     m_undoIds.clear();
     emit changed();
@@ -160,25 +164,35 @@ void AlbumRemoval::finish(const QStringList &confirmed, const QMap<QString, QStr
             ? tr("iCloud didn’t confirm removing %Ln photos from “%1”. Check the album before trying again.", "", missing)
             : tr("%Ln photos couldn’t be removed from “%1”.", "", missing)).arg(title);
         // After what else is said about a sidecar that stopped, which would replace it.
-        QMetaObject::invokeMethod(this, [this, problem] { m_hooks.error(problem); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, problem, target, done] {
+            m_hooks.error(problem);
+            if (!target.shared)
+                offerUndo(target.albumId, done); // of those that did leave
+        }, Qt::QueuedConnection);
         return;
     }
-    const QString notice = tr("Removed %Ln photos from “%1”.", "", int(done.size())).arg(title);
-    m_hooks.notice(notice, !target.shared);
-    if (!target.shared && m_hooks.canAlbums()) {
-        m_undoAlbum = target.albumId;
-        m_undoIds = done;
-        m_undoNotice = notice;
-        emit changed();
-    }
+    m_hooks.notice(tr("Removed %Ln photos from “%1”.", "", int(done.size())).arg(title), !target.shared);
+    if (!target.shared)
+        offerUndo(target.albumId, done);
+}
+
+void AlbumRemoval::offerUndo(const QString &albumId, const QStringList &ids) {
+    if (ids.isEmpty() || !m_hooks.canAlbums())
+        return;
+    m_undoAlbum = albumId;
+    m_undoIds = ids;
+    m_undoNotice = m_message;
+    emit changed();
 }
 
 void AlbumRemoval::undo() {
     if (!canUndo())
         return;
+    const QString album = m_undoAlbum;
     const QStringList ids = std::exchange(m_undoIds, {});
     emit changed();
-    m_hooks.putBack(m_undoAlbum, ids);
+    if (!m_hooks.putBack(album, ids))
+        offerUndo(album, ids); // with the message that says why not yet
 }
 
 void AlbumRemoval::reset() {

@@ -258,7 +258,7 @@ def caller_id(service: Any, base_url: str) -> str:
 def delete_assets(service: Any, album_location: str, album_guid: str, asset_guids: list[str], *,
                   timeout: Timeout = JSON_TIMEOUT) -> dict[str, bool]:
     """Take posts out of the album, for everyone in it; returns whether iCloud deleted each one. One
-    its answer leaves out is left out here too.
+    its answer leaves out, or says nothing clear about, is left out here too.
 
     Raises ``SharedAlbumRefused`` when iCloud turns the request down, also as busy, which doesn't
     prove that nothing was deleted. Any other error leaves that open too.
@@ -269,5 +269,6 @@ def delete_assets(service: Any, album_location: str, album_guid: str, asset_guid
                         {"albumguid": album_guid, "assets": list(asset_guids)}, timeout)
     if not isinstance(answer, list):
         raise ValueError("deleteassets answered with something other than a list")
-    answers = {str(item.get("assetguid")): item.get("success") == "1" for item in answer if isinstance(item, dict)}
+    answers = {str(item.get("assetguid")): item["success"] == "1" for item in answer
+               if isinstance(item, dict) and item.get("success") in ("0", "1")}
     return {guid: answers[guid] for guid in asset_guids if guid in answers}

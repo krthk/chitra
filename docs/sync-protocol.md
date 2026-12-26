@@ -394,10 +394,10 @@ Both answer for every photo: in `removed`, which are out of the catalog by then,
 next sync shows what became of them.
 
 A listing or change page that began before the removal, or lags it, doesn't bring a photo back: the sidecar remembers
-what it removed for as long as it runs. A photo that another device puts in the album again does come back: when a sync finds a
+what it removed (`album_removals`, migration 023), also after a restart. A photo that another device puts in the album again does come back: when a sync finds a
 remembered photo in an album's listing or the change feed, it looks its relation up by name and lets it in if iCloud
 has it. Without a clear answer that page isn't stored, and the next sync reads it again. A deleted post's id is never
-used again, so those stay remembered.
+used again, so those stay remembered, and the post itself is marked deleted.
 
 Other iCloud writes (hide, renaming albums)
 arrive in P2 as new commands, each gated by its capability below.

@@ -2830,7 +2830,7 @@ exit 1
     // Undo goes with its notice, and with what it needs.
     void undoOfARemovalEnds_data() {
         QTest::addColumn<QString>("by");
-        for (const char *by : {"dismissed", "replaced", "error", "albums-closed", "signed-out", "time"})
+        for (const char *by : {"dismissed", "replaced", "error", "files-added", "albums-closed", "signed-out", "time"})
             QTest::newRow(by) << QString(by);
     }
     void undoOfARemovalEnds() {
@@ -2853,16 +2853,40 @@ exit 1
             rig.backend->refreshNow();
         } else if (by == "signed-out") {
             rig.backend->signOut(false);
-        } else {
-            // Longer than other notices, as the user may want it back; not much longer.
-            QTest::qWait(4300);
-            QVERIFY(rig.removal()->canUndo());
+        } else if (by == "files-added") { // Ctrl+Z is about those now
+            const QString file = rig.dir.filePath("new.jpg");
+            QFile photo(file);
+            QVERIFY(photo.open(QIODevice::WriteOnly) && photo.write(tinyJpeg()) > 0);
+            photo.close();
+            rig.backend->uploads()->addPaths({file});
+            QTRY_VERIFY(!rig.backend->uploads()->undoText().isEmpty());
+            QVERIFY(!rig.removal()->canUndo());
         }
-        QTRY_VERIFY(!rig.removal()->canUndo());
+        QTRY_VERIFY_WITH_TIMEOUT(!rig.removal()->canUndo(), 30000); // "time": by itself
         rig.removal()->undo();
         QTest::qWait(100);
         QCOMPARE(rig.sent().first(), QString("album_remove TRIP P2"));
         QVERIFY2(rig.sent().filter("album_add").isEmpty(), qPrintable(rig.sent().join('\n')));
+    }
+
+    // While photos are being posted nothing can be added to an album: the offer stays for another try.
+    void undoOfARemovalWaitsForAPost() {
+        RemovalRig rig;
+        QVERIFY(rig.startIn("TRIP", {"P1", "P2", "P3", "P4", "SLIB"}, "add_holds"));
+        rig.backend->setFocusedIndex(rig.index("P1"));
+        QTRY_VERIFY(rig.backend->albumTarget().value("enabled").toBool());
+        rig.picker()->open();
+        QTRY_VERIFY(rig.picker()->asking());
+        rig.picker()->postTo("PARTY");
+        QTRY_VERIFY(rig.picker()->posting());
+        rig.backend->setFocusedIndex(rig.index("P2"));
+        rig.removal()->start();
+        QTRY_VERIFY(rig.removal()->canUndo());
+        rig.removal()->undo();
+        QVERIFY(rig.removal()->canUndo());
+        QCOMPARE(rig.backend->noticeMessage(), QString("Still adding the last photos. Try again in a moment."));
+        QVERIFY2(rig.sent().filter("album_add TRIP").isEmpty(), qPrintable(rig.sent().join('\n')));
+        rig.picker()->stopPosting();
     }
 
     void photosThatWereNotRemovedStayAndSaySo_data() {
@@ -2914,13 +2938,20 @@ exit 1
             rig.backend->signOut(false);
         }
         QTRY_COMPARE(rig.backend->errorMessage(), message);
-        QVERIFY(!rig.removal()->removing() && !rig.removal()->canUndo());
+        QVERIFY(!rig.removal()->removing());
+        const bool undoable = !shared && left == 1; // the two that did leave
+        QTRY_COMPARE(rig.removal()->canUndo(), undoable);
         QTRY_COMPARE(rig.shown(), before.mid(left == 1 ? 2 : 0));
         QCOMPARE(rig.backend->selectedCount(), left); // to try again, or to look at
         QTest::qWait(100);
         QCOMPARE(rig.backend->errorMessage(), message); // it is what stays on screen
         QCOMPARE(rig.sent(), QStringList{QStringLiteral("%1 %2").arg(shared ? "shared_album_remove SH1" : "album_remove TRIP",
                                                                       asked.join(','))}); // and once
+        if (undoable) {
+            rig.removal()->undo();
+            QTRY_COMPARE(rig.sent().last(), "album_add TRIP " + asked.mid(0, 2).join(','));
+            QTRY_COMPARE(rig.shown(), before);
+        }
     }
 
     // The viewer shows the next photo, and closes with the last one. All of them are still in the library, and

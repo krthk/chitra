@@ -286,7 +286,9 @@ class SyncDatabase:
             self._deleted_albums = {  # see delete_album()
                 str(r[0]) for r in self._conn.execute("SELECT album_id FROM albums WHERE is_deleted = 2")}
             # (source, album, asset) of what Chitra took out of an album; see remove_album_members()
-            self._removed_members: set[tuple[str, str, str]] = set()
+            self._removed_members = {
+                (str(r[0]), str(r[1]), str(r[2]))
+                for r in self._conn.execute("SELECT source_id, album_id, asset_id FROM album_removals")}
             self._conn.execute("PRAGMA busy_timeout = 5000;")
             self._conn.execute("PRAGMA foreign_keys = ON;")
 
@@ -408,6 +410,7 @@ class SyncDatabase:
             # Files queued for the old account never go to the new one. The files stay put.
             cur.execute("DELETE FROM upload_queue")
             cur.execute("DELETE FROM album_adds_waiting")  # and no photo waits to be added for it
+            cur.execute("DELETE FROM album_removals")
             for table in ("album_assets", "assets", "masters"):
                 cur.execute(f"DELETE FROM {table} WHERE source_id = 'upload'")
         for table in ("album_assets", "assets", "masters"):
@@ -1306,6 +1309,7 @@ class SyncDatabase:
             cur.execute("UPDATE albums SET is_deleted = 2 WHERE source_id = 'icloud' AND album_id = ?",
                         (album_id,))
             cur.execute("DELETE FROM album_adds_waiting WHERE album_id = ?", (album_id,))
+            cur.execute("DELETE FROM album_removals WHERE source_id = 'icloud' AND album_id = ?", (album_id,))
 
     def deleted_here(self, album_id: str) -> bool:
         """Whether Chitra deleted this album (see delete_album())."""
@@ -1948,10 +1952,12 @@ class SyncDatabase:
         """``add_album_member`` for several photos, in one transaction."""
         now_ms = int(time.time() * 1000)
         asset_ids = list(asset_ids)
-        with self._write() as cur:
+        back: set[tuple[str, str, str]] = set()
+        with self._write(on_rollback=lambda: self._removed_members.update(back)) as cur:
             if album_id in self._deleted_albums:
                 return
-            self._removed_members.difference_update(("icloud", album_id, asset_id) for asset_id in asset_ids)
+            back.update(self._removed_members.intersection(("icloud", album_id, asset_id) for asset_id in asset_ids))
+            self._forget_removals_locked(cur, back)
             cur.executemany("INSERT INTO album_assets (source_id, album_id, asset_id, position, added_epoch_ms,"
                             " awaiting_listing) VALUES ('icloud', ?1, ?2, 1024, ?3, NOT EXISTS (SELECT 1 FROM assets"
                             " WHERE source_id = 'icloud' AND asset_id = ?2 AND substr(zone_name, 1, 10) = 'SharedSync'))"
@@ -1965,8 +1971,8 @@ class SyncDatabase:
 
         From here on no listing or relation page that is older than the removal, or lags it, puts
         them back, until they are added again: from Chitra (``add_album_members``) or, as iCloud
-        says when asked, on another device (``let_back_in``). A post's id never returns. In memory
-        only: iCloud's listings catch up within seconds.
+        says when asked, on another device (``let_back_in``). A post's id never returns, and it is in no
+        other album, so it is marked deleted: the Shared Albums as a source show it no more either.
         """
         asset_ids = list(asset_ids)
         new: set[tuple[str, str, str]] = set()
@@ -1974,22 +1980,34 @@ class SyncDatabase:
         with self._write(on_rollback=lambda: self._removed_members.difference_update(new)) as cur:
             new.update({(source_id, album_id, asset_id) for asset_id in asset_ids} - self._removed_members)
             self._removed_members |= new
+            cur.executemany("INSERT OR IGNORE INTO album_removals (source_id, album_id, asset_id) VALUES (?, ?, ?)",
+                            list(new))
             cur.executemany("DELETE FROM album_assets WHERE source_id = ? AND album_id = ? AND asset_id = ?",
                             [(source_id, album_id, asset_id) for asset_id in asset_ids])
             if source_id == "icloud":
                 cur.executemany("DELETE FROM album_adds_waiting WHERE album_id = ? AND asset_id = ?",
                                 [(album_id, asset_id) for asset_id in asset_ids])
+            else:
+                self._mark_deleted(cur, source_id, asset_ids)
             self._refresh_one_album_summary_locked(cur, source_id, album_id)
 
-    def removed_here(self, members: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
-        """Those of these (album, asset) of the user's own albums that Chitra took out."""
+    def _forget_removals_locked(self, cur: sqlite3.Cursor, members: set[tuple[str, str, str]]) -> None:
+        self._removed_members -= members
+        cur.executemany("DELETE FROM album_removals WHERE source_id = ? AND album_id = ? AND asset_id = ?",
+                        list(members))
+
+    def removed_here(self, members: Iterable[tuple[str, str]], source_id: str = "icloud") -> list[tuple[str, str]]:
+        """Those of these (album, asset) that Chitra took out."""
         with self._lock:
-            return [m for m in members if ("icloud", *m) in self._removed_members] if self._removed_members else []
+            return [m for m in members if (source_id, *m) in self._removed_members] if self._removed_members else []
 
     def let_back_in(self, members: Iterable[tuple[str, str]]) -> None:
         """iCloud has these (album, asset) that Chitra took out: another device added them again."""
-        with self._lock:
-            self._removed_members.difference_update(("icloud", *m) for m in members)
+        back = {("icloud", *m) for m in members}
+        if not back:
+            return
+        with self._write(on_rollback=lambda: self._removed_members.update(back)) as cur:
+            self._forget_removals_locked(cur, back)
 
     def album_candidates(self, asset_ids: Iterable[str]) -> set[str]:
         """Those of these photos that a user album may take: live, not hidden, not reported

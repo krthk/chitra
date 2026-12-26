@@ -31,6 +31,7 @@ from pyicloud.services.photos.service import PhotoLibrary
 from chitra_sync import records as records_mod
 from chitra_sync import server as server_mod
 from chitra_sync import writes as writes_mod
+from chitra_sync.db import SyncDatabase
 from chitra_sync.probe import _discover_libraries
 from chitra_sync.server import SyncServer
 from test_server import _FakeAsset, _parse_events
@@ -2485,6 +2486,23 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(self.album_lookups(relation) and self.album_lookups(f"P2-IN-{album}"), [[f"P2-IN-{album}"]])
         self.assertEqual(self.live_albums(), {album: ["P1"]})
         self.assertTrue(self.albums_synced())  # nothing is left for the next sync
+
+    def test_what_was_removed_is_remembered_after_a_restart_until_it_is_added_again(self) -> None:
+        album = self.album_with_photos()
+        self.assertTrue(self.remove(album, "P2")["ok"])
+
+        def remembered() -> list[tuple[str, str]]:
+            db = SyncDatabase(self.srv.db.db_path)  # as the next process opens it
+            try:
+                return db.removed_here([(album, "P1"), (album, "P2")])
+            finally:
+                db.close()
+        self.assertEqual(remembered(), [(album, "P2")])
+        self.srv.db.add_album_members(album, ["P2"])
+        self.assertEqual(remembered(), [])
+        self.srv.db.remove_album_members("icloud", album, ["P2"])
+        self.srv.db.let_back_in([(album, "P2")])
+        self.assertEqual(remembered(), [])
 
     def test_a_photo_added_again_on_another_device_comes_back(self) -> None:
         for name in ("P2", "ours"):

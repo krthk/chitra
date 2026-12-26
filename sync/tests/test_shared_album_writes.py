@@ -323,6 +323,8 @@ class DeleteAssets(SharedAlbumCase):
                   {"assetguid": "not asked", "success": "1"}]
         self.assertEqual(self.delete(answer, ["a", "b", "c"]), {"a": True, "b": False})
         self.assertEqual(self.delete([], ["a"]), {})
+        for unclear in ({}, {"success": None}, {"success": "?"}):  # it may be gone: not a refusal
+            self.assertEqual(self.delete([{"assetguid": "a", **unclear}], ["a"]), {})
 
     def test_an_answer_that_is_not_a_list_raises(self):
         with self.assertRaises(ValueError):

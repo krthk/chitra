@@ -864,7 +864,8 @@ title from the moment the user acts, so the answer is told right wherever they a
 `album_remove` or `shared_album_remove`, never twice. The photos stay in view until iCloud confirms.
 
 - **The user's own albums:** no question. The notice offers Undo, which goes through `AlbumPicker::addDropped`
-  with the photos that were removed. `Del` opens the delete question, which has **Remove from Album** as
+  with the photos that were removed, also when others of them failed. It lasts as long as its message, and files
+  added meanwhile take `Ctrl+Z` over. `Del` opens the delete question, which has **Remove from Album** as
   a third button in an album.
 - **Shared Albums:** the posts' `album_assets.can_remove` is read off the GUI thread first, and `RemovePostsSheet.qml` asks for
   those the user may remove. The sidecar checks the same column again.

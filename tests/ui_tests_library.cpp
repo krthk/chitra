@@ -4068,6 +4068,7 @@ private slots:
         const int titles = scan().count("/theirs.png");
         QTRY_VERIFY(ui.backend->canSharedAlbums());
         ui.backend->setFocusedIndex(0);
+        QTRY_VERIFY(ui.backend->removalTarget().value("enabled").toBool()); // its row is there: Del has something to act on
         pressKey(ui.window, Qt::Key_Delete);
         QTRY_VERIFY(ui.window->findChild<QObject *>("removePostsDialog")->property("opened").toBool());
         QCOMPARE(scan().count("/theirs.png"), titles + 1);

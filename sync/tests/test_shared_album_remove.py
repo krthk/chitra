@@ -287,6 +287,24 @@ class SharedAlbumRemoveTests(unittest.TestCase):
         self.sync()
         self.assertEqual(self.catalog()["MINE"], {"b": 1, "c": 1})
 
+    def test_a_removed_post_is_gone_from_the_shared_albums_as_a_whole_also_after_a_restart(self) -> None:
+        def live() -> set[str]:
+            """What Shared Albums under Sources shows: posts, whatever album they are in."""
+            with self.srv.db._lock:
+                return {r[0][2:] for r in self.srv.db._conn.execute(
+                    "SELECT asset_id FROM assets WHERE source_id = 'icloud_shared' AND is_deleted = 0")}
+
+        everything = live()
+        self.assertIn("a", everything)
+        self.assertTrue(self.remove("MINE", "a")["ok"])
+        self.assertEqual(live(), everything - {"a"})
+        self.srv.shutdown()
+        self.start_sidecar()
+        self.post("MINE", "ME", "a", "d")  # a listing that lags the removal, read for a new post
+        self.sync()
+        self.assertEqual(self.catalog()["MINE"], {"b": 1, "c": 1, "d": 1})
+        self.assertEqual(live(), everything - {"a"} | {"d"})
+
     # --- Which posts the user may take out -------------------------------------------------
 
     def test_who_the_user_is_is_asked_once_a_session_and_only_for_an_album_to_read(self) -> None:
@@ -347,6 +365,7 @@ class SharedAlbumRemoveTests(unittest.TestCase):
         self.srv.shutdown()
         with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as db, db:
             db.execute("ALTER TABLE album_assets DROP COLUMN can_remove")
+            db.execute("DROP TABLE album_removals")
             db.execute("PRAGMA user_version = 22")
         self.start_sidecar()
         self.assertEqual(self.catalog(), {"MINE": {"a": 0, "b": 0, "c": 0}, "THEIRS": {"m": 0, "n": 0, "x": 0, "y": 0}})

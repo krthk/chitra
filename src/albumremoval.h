@@ -65,6 +65,7 @@ public:
     void recheck();
     // What the window says now; the offer to undo ends with its notice.
     void messageChanged(const QString &text);
+    void endUndo();
 
     // Removes the photos chosen right now, whatever is selected or open later. Asks first in a Shared Album.
     Q_INVOKABLE void start();
@@ -72,7 +73,7 @@ public:
     Q_INVOKABLE void removeFrom(const QString &albumId, const QString &title, const QStringList &ids);
     Q_INVOKABLE void confirm();
     Q_INVOKABLE void cancel();
-    // Puts back what the last removal took out. Once.
+    // Puts back what the last removal took out. Once, unless another add is in the way.
     Q_INVOKABLE void undo();
 
 signals:
@@ -92,6 +93,8 @@ private:
     // wasSent: false when it is known that nothing went to iCloud.
     void finish(const QStringList &confirmed, const QMap<QString, QString> &failed, bool wasSent);
     void reset();
+    // What was said just now tells of photos that undo() puts back.
+    void offerUndo(const QString &albumId, const QStringList &ids);
 
     QThreadPool *m_pool;
     CatalogDb *m_db;
@@ -106,6 +109,7 @@ private:
     QString m_undoAlbum;
     QStringList m_undoIds;
     QString m_undoNotice;
+    QString m_message; // what the window says now
 };
 
 } // namespace chitra

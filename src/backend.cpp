@@ -564,6 +564,10 @@ void Backend::initialize(bool autoStartICloud) {
     connect(this, &Backend::noticeChanged, m_albumRemoval.get(), [this] {
         m_albumRemoval->messageChanged(m_errorMessage.isEmpty() ? m_noticeMessage : m_errorMessage);
     });
+    connect(m_uploads.get(), &UploadController::undoChanged, m_albumRemoval.get(), [this] {
+        if (!m_uploads->undoText().isEmpty()) // Ctrl+Z is about what came last
+            m_albumRemoval->endUndo();
+    });
     connect(m_albumRemoval.get(), &AlbumRemoval::changed, this, &Backend::favoriteChanged);
     connect(m_albumRemoval.get(), &AlbumRemoval::changed, this, &Backend::deleteChanged);
     connect(m_albumRemoval.get(), &AlbumRemoval::sent, this, [this] {
