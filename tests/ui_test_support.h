@@ -371,8 +371,8 @@ inline void pressKey(QQuickWindow *window, Qt::Key key, Qt::KeyboardModifiers mo
     QTest::keyClick(window, key, modifiers);
 }
 
-// Esc until the search is over and the field has let go of the keyboard: the first Esc may only close the shelf
-// under the field (#697). Fails here if four don't.
+// Esc until the search is over and the field has let go of the keyboard: one takes the keyboard to the photos, and
+// another ends a search they are of. Fails here if two don't.
 inline void clearSearch(QQuickWindow *window, QQuickItem *root) {
     QQuickItem *input = named(root, "searchInput"); // none until the field is first used
     if (!input)
@@ -380,9 +380,9 @@ inline void clearSearch(QQuickWindow *window, QQuickItem *root) {
     const auto inUse = [&] {
         return input->hasActiveFocus() || !input->property("text").toString().isEmpty() || named(root, "searchChip0");
     };
-    for (int i = 0; i < 4 && inUse(); ++i)
+    for (int i = 0; i < 2 && inUse(); ++i)
         pressKey(window, Qt::Key_Escape);
-    QVERIFY2(!inUse(), qPrintable(QString("still in use after four Esc: \"%1\", focused %2, chips %3")
+    QVERIFY2(!inUse(), qPrintable(QString("still in use after two Esc: \"%1\", focused %2, chips %3")
                                       .arg(input->property("text").toString())
                                       .arg(input->hasActiveFocus())
                                       .arg(named(root, "searchChip0") != nullptr)));

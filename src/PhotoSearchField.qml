@@ -29,13 +29,10 @@ FocusScope {
     readonly property bool showsReading: edited && search !== null && search.reading.length > 0
     property var reading: null // SearchReading, while it is there
     property var shelf: null // SearchShelf, once the field has been used
-    // Esc or Enter closed the shelf: it opens again with a keystroke, a click or Down, or the next time the field is used.
-    property bool shelfDismissed: false
+    // The keyboard is here, on how it is read or in the shelf (win.searchFocused): what is typed goes to the field.
+    property bool inUse: false
     // What is about to close the shelf, for the usage recording: "" until something is.
     property string shelfClosedBy: ""
-    // The search running is a pick from the shelf, or what is left after a chip's ×: its answer leaves the keyboard
-    // where it is, even if the shelf has closed since. Enter's answer takes it to the photos.
-    property bool keepsKeyboard: false
     readonly property string text: input.text
 
     // All the room there is, but for the clear button and some room to type in, or for the text there is.
@@ -80,10 +77,11 @@ FocusScope {
 
     signal answered() // they are there, or why there are none
     signal departed() // the user went elsewhere: the keyboard is for what is there
+    signal finished() // Enter, or Down past the shelf: the keyboard is for the photos
+    signal passed() // Tab past the shelf: it is for what comes next in the window
     signal typed()
 
     function focusText() {
-        shelfDismissed = false
         input.forceActiveFocus(Qt.ShortcutFocusReason)
         input.selectAll()
     }
@@ -92,25 +90,73 @@ FocusScope {
         input.forceActiveFocus(Qt.OtherFocusReason)
     }
 
-    function focusClear() {
-        if (clearButton.visible)
-            clearButton.forceActiveFocus(Qt.TabFocusReason)
+    // Tab goes from how it is read over the chips and the text to the shelf, and on to the photos; Shift+Tab goes back.
+    // The clear button is no stop on the way: Esc, or Backspace, does by keyboard what it does.
+    function focusStart() {
+        const first = chipList.count > 0 ? chipList.itemAtIndex(0) : null
+        const stop = first ? first.nextItemInFocusChain(true) : input
+        stop.forceActiveFocus(Qt.TabFocusReason)
+    }
+    function focusReading() {
+        return showsReading && reading !== null && reading.focusEnd(false)
+    }
+
+    // Down or Tab from the text: into the shelf, or past one that has nothing to offer. While its lists are still being
+    // counted, Down waits for them, and Tab goes on as it always does.
+    function focusShelf(byTab) {
+        if (shelf !== null && shelf.shown)
+            shelf.focusTiles()
+        else if (byTab || (shelf !== null && shelf.empty))
+            leave(byTab)
+    }
+    function leave(byTab) {
+        shelfClosedBy = "focus"
+        if (byTab)
+            passed()
         else
-            input.forceActiveFocus(Qt.TabFocusReason)
+            finished()
     }
 
-    // Down or Tab into the shelf, also one that Esc closed.
-    function focusShelf() {
-        shelfDismissed = false
-        return shelf !== null && shelf.shown && shelf.focusTiles()
+    // Wherever the keyboard is in the search, a key that types is the text's, and so is one that edits it (Ctrl+V,
+    // Ctrl+Z, Ctrl+Backspace…): the keyboard goes there.
+    function edits(event) {
+        return [StandardKey.Paste, StandardKey.Cut, StandardKey.Copy, StandardKey.SelectAll, StandardKey.Undo, StandardKey.Redo,
+                StandardKey.DeleteStartOfWord, StandardKey.DeleteEndOfWord].some(key => event.matches(key))
     }
-
-    // Tab from the shelf: on to what follows the field in the window.
-    function focusPastField() {
-        const next = (clearButton.visible ? clearButton : input).nextItemInFocusChain(true)
-        if (next)
-            next.forceActiveFocus(Qt.TabFocusReason)
+    function types(event) {
+        if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+            return false
+        const text = event.text
+        return event.key === Qt.Key_Backspace || (text.length > 0 && text.charCodeAt(0) >= 32 && text !== "\u007f")
     }
+    // Before the window's shortcuts: "?" is typed, not the shortcuts. An editing shortcut's key comes next to where the
+    // keyboard is then: the text.
+    function overrideShortcut(event) {
+        if (edits(event)) {
+            focusInput()
+            event.accepted = true
+        } else {
+            event.accepted = types(event)
+        }
+    }
+    // Pressed on a chip or on how it is read, or in the shelf, and not for that. Down is the shelf's, as from the text.
+    function takeKey(event) {
+        if (event.key === Qt.Key_Down) {
+            focusShelf(false)
+            return true
+        }
+        if (!types(event))
+            return false
+        typeFromElsewhere(event.key === Qt.Key_Backspace ? "" : event.text)
+        return true
+    }
+    Keys.onShortcutOverride: event => {
+        if (!input.activeFocus)
+            overrideShortcut(event)
+        else
+            event.accepted = false
+    }
+    Keys.onPressed: event => event.accepted = !input.activeFocus && takeKey(event)
 
     // What a pick from the shelf searches for in place of the description: what is typed, but for the words it took
     // from this place in the text (-1: none). Undefined when nothing was typed since the search: the description stays.
@@ -122,14 +168,12 @@ FocusScope {
         if (!edited)
             return
         const rest = typedBefore(at).replace(/\s+$/, "")
-        edited = false
-        search.stopReading()
+        dropReading()
         input.text = rest
     }
 
     // A date chip's name, clicked or pressed: the date picker, on its days, with the keyboard if it was pressed.
     function openDates(chip, byKeyboard) {
-        shelfDismissed = false
         if (!byKeyboard)
             input.forceActiveFocus(Qt.MouseFocusReason)
         if (shelf)
@@ -146,29 +190,38 @@ FocusScope {
     }
 
     function submit() {
-        shelfClosedBy = "search"
-        shelfDismissed = true
-        shelfClosedBy = "" // already closed: nothing to say
-        keepsKeyboard = false
         if (!ended(0)) {
             edited = false
             search.run(input.text)
         }
+        shelfClosedBy = "search"
+        finished() // now, not when the answer comes: that can take a while
+    }
+
+    // Esc: what was typed since the last search goes, and the field says again what the photos are of. A search that
+    // still runs was asked for before that and goes on (a chip taken back to its words has stopped it already).
+    function revert() {
+        if (!edited)
+            return
+        dropReading()
+        if (!search.running)
+            backendRef.revertSearch()
+        input.text = search.text
     }
 
     function removeChip(index) {
-        // What the rest finds, or the photos when nothing is left, is for the user to go on with in the field: the
-        // next Backspace or Delete is the field's too.
-        keepsKeyboard = true
-        input.forceActiveFocus(Qt.OtherFocusReason) // the chip's button is about to go
+        // The keyboard stays in the field when it was in the search (the chip's button is about to go), and with the
+        // photos when it was there: a click on a chip's × opens no shelf.
+        if (inUse)
+            focusInput()
         if (!ended(1)) {
             edited = false
             search.removeChip(index, input.text)
         }
     }
 
-    // A key typed while the keyboard was in the shelf: the field takes it, and the keyboard. Backspace is "".
-    function typeFromShelf(text) {
+    // A key typed while the keyboard was elsewhere in the search: the field takes both. Backspace is "".
+    function typeFromElsewhere(text) {
         input.forceActiveFocus(Qt.OtherFocusReason)
         if (input.selectedText !== "") {
             input.remove(input.selectionStart, input.selectionEnd)
@@ -191,7 +244,6 @@ FocusScope {
 
     function textEdited() {
         edited = true
-        shelfDismissed = false
         search.read(input.text)
         typed()
     }
@@ -220,9 +272,16 @@ FocusScope {
             input.text = search.text
     }
 
-    function clear() {
+    // What is typed isn't being edited any more, and how it is read goes. The keyboard first: it would be left nowhere.
+    function dropReading() {
+        if (reading !== null && reading.activeFocus)
+            focusInput()
         edited = false
         search.stopReading()
+    }
+
+    function clear() {
+        dropReading()
         input.text = ""
         clearing = true // whoever clears it says where the keyboard goes
         backendRef.endSearch()
@@ -273,8 +332,7 @@ FocusScope {
             root.arriving = root.backendRef.activeView === "search"
             if (root.arriving)
                 return
-            root.edited = false
-            root.search.stopReading()
+            root.dropReading()
             root.showQuery()
             if (!root.clearing)
                 root.departed()
@@ -406,6 +464,7 @@ FocusScope {
                             onActiveFocusChanged: chipList.focused = activeFocus ? chip.index : -1
                             Keys.onReturnPressed: clicked()
                             Keys.onEnterPressed: clicked()
+                            Keys.onBacktabPressed: event => event.accepted = chip.index === 0 && root.focusReading()
                             onClicked: {
                                 if (date)
                                     root.openDates(chip.modelData, activeFocus)
@@ -449,6 +508,12 @@ FocusScope {
                             Keys.onReturnPressed: clicked()
                             Keys.onEnterPressed: clicked()
                             Keys.onDeletePressed: clicked()
+                            Keys.onBacktabPressed: event => event.accepted = chip.index === 0 && !chipOpen.date && root.focusReading()
+                            Keys.onPressed: event => {
+                                event.accepted = event.key === Qt.Key_Backspace
+                                if (event.accepted)
+                                    clicked()
+                            }
                             onClicked: root.removeChip(chip.index)
                             contentItem: Text {
                                 text: "×"
@@ -491,24 +556,17 @@ FocusScope {
             onActiveFocusChanged: {
                 if (activeFocus)
                     root.search.prepare()
-                else if (root.Window.window && root.Window.window.active) // not for another window: it comes back as it was
-                    // The next time it is used. Later: the window hasn't heard that the keyboard left, and would
-                    // open the shelf for a moment.
-                    Qt.callLater(() => { if (!input.activeFocus) root.shelfDismissed = false })
             }
-            onPressed: root.shelfDismissed = false
             onAccepted: root.submit()
             Keys.onPressed: event => {
                 if (event.key === Qt.Key_Backspace && cursorPosition === 0 && selectedText === "" && chipList.count > 0) {
                     event.accepted = true
                     root.unchip()
-                } else if (event.key === Qt.Key_Down) {
-                    // Readings first (#566), then the shelf.
-                    event.accepted = (root.showsReading && root.turn(-1)) || root.focusShelf()
-                } else if (event.key === Qt.Key_Tab && root.showsReading && root.reading) {
-                    event.accepted = root.reading.focusEnd(true)
-                } else if (event.key === Qt.Key_Tab && !clearButton.visible) {
-                    event.accepted = root.focusShelf()
+                } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Tab) {
+                    event.accepted = true
+                    root.focusShelf(event.key === Qt.Key_Tab)
+                } else if (event.key === Qt.Key_Backtab && chipList.count === 0) {
+                    event.accepted = root.focusReading() // with chips, those come first
                 }
             }
 
@@ -532,13 +590,9 @@ FocusScope {
             visible: input.text.length > 0 || chipList.count > 0
             Layout.preferredWidth: 18
             Layout.preferredHeight: 18
-            focusPolicy: Qt.TabFocus
+            focusPolicy: Qt.NoFocus
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("Clear search")
-            Keys.onReturnPressed: clicked()
-            Keys.onEnterPressed: clicked()
-            Keys.onBacktabPressed: event => event.accepted = root.showsReading && root.reading && root.reading.focusEnd(false)
-            Keys.onTabPressed: event => event.accepted = root.focusShelf()
             onClicked: {
                 input.forceActiveFocus(Qt.OtherFocusReason)
                 root.clear()
@@ -546,7 +600,7 @@ FocusScope {
             contentItem: Text {
                 text: "×"
                 font.pixelSize: 15
-                color: clearButton.hovered || clearButton.activeFocus ? root.fg : root.muted
+                color: clearButton.hovered ? root.fg : root.muted
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 Accessible.ignored: true

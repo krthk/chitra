@@ -684,6 +684,10 @@ move down; nothing covers them.
   preparation finishing while it is open changes nothing on screen; the next time it opens it shows the old
   tiles at once and updates when the new count is there. A tile may now and then offer a photo a sync just
   hid or removed. Search results don't change with this.
+- **Where typing goes (2026-12-26):** the open shelf means that keys go to the search, the closed one that they are
+  the photos' shortcuts. One `Esc` goes from anywhere in the search to the photos, `Enter` goes there as it
+  searches, and `Tab` runs field, shelf, photos. The field has one width while it is in use, over results too:
+  using it must not move things in the bar.
 
 **Q67. Can the app add a Shared Library photo that iCloud isn't ready to put in an album yet (#686)?**
 ✅ **Decided (2026-12-26):** Yes, later. The record Photos needs for that is made by an Apple device some

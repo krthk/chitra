@@ -50,13 +50,13 @@ FocusScope {
     onFilledChanged: if (!filled && activeFocus) focusField()
     // Closed, but kept on screen a moment longer: linger().
     property bool lingering: false
-    // Esc closes it, also before it is drawn: what one Esc does doesn't depend on how fast the lists came.
-    readonly property bool escapable: !everReady || hasContent
+    // Nothing to offer, rather than lists still being counted.
+    readonly property bool empty: everReady && !hasContent
     readonly property bool menuOpen: recentMenu.visible
     // The window counts the field as in use while the keyboard is here.
     readonly property bool holdsKeyboard: activeFocus || menuOpen
 
-    implicitHeight: 116 // the tiles and the date picker alike: the photos stay put between them
+    implicitHeight: 128 // the tiles and the date picker alike: the photos stay put between them
     clip: true
 
     // A click into the photos closed it: its room stays until a second click of a double-click could come, so that it
@@ -88,35 +88,8 @@ FocusScope {
     }
     readonly property bool clicksPaused: clickPause.running
 
-    // A shortcut that edits text (Ctrl+V, Ctrl+Z, Ctrl+Backspace…) is the field's too: the keyboard goes there first,
-    // and the field takes the key as its own.
-    function edits(event) {
-        return [StandardKey.Paste, StandardKey.Cut, StandardKey.Copy, StandardKey.SelectAll, StandardKey.Undo, StandardKey.Redo,
-                StandardKey.DeleteStartOfWord, StandardKey.DeleteEndOfWord].some(key => event.matches(key))
-    }
-    // A key that types, or Backspace, goes to the field with the keyboard.
-    function types(event) {
-        if (!field || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))
-            return false
-        const text = event.text
-        return event.key === Qt.Key_Backspace || (text.length > 0 && text.charCodeAt(0) >= 32 && text !== "\u007f")
-    }
-    function typeIntoField(event) {
-        if (!types(event))
-            return false
-        field.typeFromShelf(event.key === Qt.Key_Backspace ? "" : event.text)
-        return true
-    }
-    // Before the window's shortcuts: "?" is typed here as in the field, not the shortcuts. An editing shortcut's key
-    // comes next to where the keyboard is then: the field.
-    Keys.onShortcutOverride: event => {
-        if (field && edits(event)) {
-            focusField()
-            event.accepted = true
-        } else {
-            event.accepted = types(event)
-        }
-    }
+    // Typing goes on in the field, from anywhere here.
+    Keys.onShortcutOverride: event => { if (field) field.overrideShortcut(event) }
 
     function setActive() {
         if (!suggestions)
@@ -177,20 +150,26 @@ FocusScope {
         }
     }
 
-    // Up or Esc: back to the field.
+    // Up: back to the field.
     function focusField() {
         if (field)
             field.focusInput()
     }
 
-    // Tab and Shift+Tab: the shelf is one stop, after the field.
-    function tab(event) {
+    // The shelf is one stop: Down goes on to the photos and Tab to what is next, mostly them. Shift+Tab goes back to
+    // the field, and Up a level back at a time (the days to their months, those to the tiles, the tiles to the field).
+    function moveOut(event) {
         if (!field)
-            return
-        if (event.key === Qt.Key_Backtab)
-            field.focusClear()
+            return false
+        if (event.key === Qt.Key_Tab || event.key === Qt.Key_Down)
+            field.leave(event.key === Qt.Key_Tab)
+        else if (event.key === Qt.Key_Up && picking)
+            back()
+        else if (event.key === Qt.Key_Up || event.key === Qt.Key_Backtab)
+            focusField()
         else
-            field.focusPastField()
+            return false
+        return true
     }
 
     // From the field (Down, Tab): the first tile, or the picker.
@@ -198,21 +177,6 @@ FocusScope {
         if (!picking)
             currentTile = Math.min(currentTile, tiles.length - 1)
         root.forceActiveFocus(Qt.TabFocusReason)
-        return true
-    }
-
-    // Esc: the days go back to their months, the months to the tiles, the tiles to the field, and the field
-    // closes the shelf (the next Esc is the field's own).
-    function stepBack() {
-        if (picking) {
-            back()
-        } else if (activeFocus) {
-            focusField()
-        } else if (field) {
-            field.shelfClosedBy = "escape"
-            field.shelfDismissed = true
-        }
-        return true
     }
 
     // What is typed narrows the tiles: names with a word that starts with the last word typed, in capitals or
@@ -366,8 +330,6 @@ FocusScope {
             if (at >= 0 && (typed < 0 || at < typed))
                 typed = at
         }
-        if (field)
-            field.keepsKeyboard = true
         const rest = field ? field.typedBefore(typed) : undefined // in place of the description
         let picked = false
         if (tile.kind === "recent")
@@ -546,8 +508,6 @@ FocusScope {
     function pickStretch(first, last) {
         if (!search)
             return
-        if (field)
-            field.keepsKeyboard = true
         if (!search.pickDates(Math.min(first, last), Math.max(first, last), field ? field.typedBefore(-1) : undefined))
             return
         search.recordShelf("pick", "stretch")
@@ -623,10 +583,6 @@ FocusScope {
                 root.currentTile = (event.key === Qt.Key_Home) ? 0 : root.tiles.length - 1
             } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                 root.pickTile(tile, true)
-            } else if (event.key === Qt.Key_Up) {
-                root.focusField()
-            } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
-                root.tab(event)
             } else if (event.key === Qt.Key_Delete && tile && tile.kind === "recent") {
                 root.forgetRecent(tile.index, null)
             } else if (tile && tile.kind === "recent" && (event.key === Qt.Key_Menu
@@ -634,7 +590,7 @@ FocusScope {
                 const item = tileRepeater.itemAt(root.currentTile)
                 const at = item.mapToItem(null, item.width / 2, item.height / 2)
                 root.openMenu(tile, at.x, at.y, true)
-            } else if (!root.typeIntoField(event)) {
+            } else if (!root.moveOut(event) && !(root.field && root.field.takeKey(event))) {
                 return
             }
             event.accepted = true
@@ -659,7 +615,7 @@ FocusScope {
                     readonly property bool current: root.currentTile === index && tileKeys.activeFocus
                     objectName: "searchShelfTile_" + modelData.kind + "_" + modelData.index
                     width: modelData.lead + root.tileWidth
-                    height: parent ? parent.height : 116
+                    height: parent ? parent.height : root.implicitHeight
                     Accessible.role: Accessible.Button
                     Accessible.name: root.tileName(modelData)
                     Accessible.focusable: true
@@ -674,7 +630,7 @@ FocusScope {
 
                         Rectangle {
                             id: frame
-                            y: 8
+                            y: 14
                             anchors.horizontalCenter: parent.horizontalCenter
                             width: tile.person ? 64 : root.tileWidth
                             height: 64
@@ -954,11 +910,7 @@ FocusScope {
                 } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                     anchorIndex = -1
                     root.choose(pictures.currentIndex)
-                } else if (event.key === Qt.Key_Up) {
-                    root.focusField()
-                } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
-                    root.tab(event)
-                } else if (!root.typeIntoField(event)) {
+                } else if (!root.moveOut(event) && !(root.field && root.field.takeKey(event))) {
                     return
                 }
                 event.accepted = true
@@ -972,8 +924,8 @@ FocusScope {
             anchors.leftMargin: 12
             anchors.right: parent.right
             anchors.rightMargin: root.sideMargin
-            y: 6
-            height: 74
+            y: 8
+            height: 72
             orientation: ListView.Horizontal
             interactive: false // a drag chooses; the wheel scrolls
             spacing: 6
@@ -1022,7 +974,7 @@ FocusScope {
                 Rectangle {
                     id: cover
                     width: parent.width
-                    height: 56
+                    height: 54
                     radius: Math.min(5, root.themeObj ? root.themeObj.radius : 5)
                     color: root.surface
                     clip: true
@@ -1056,6 +1008,9 @@ FocusScope {
                 }
                 Row {
                     id: cellLabel
+                    // Of a picture mostly out of sight at an end of the row, only a few letters would show.
+                    readonly property real middle: cell.x + cell.width / 2 - pictures.contentX
+                    opacity: middle < 0 || middle > pictures.width ? 0 : 1
                     anchors.top: cover.bottom
                     anchors.topMargin: 4
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -1180,8 +1135,8 @@ FocusScope {
             anchors.left: pictures.left
             anchors.right: pictures.right
             anchors.top: pictures.bottom
-            anchors.topMargin: 4
-            height: 30
+            anchors.topMargin: 10
+            height: 34
             Accessible.role: Accessible.Chart
             Accessible.name: {
                 const _lang = root.languageKey
@@ -1212,7 +1167,7 @@ FocusScope {
             }
             readonly property var chosen: root.chosenFirst > 0 && bars.length > 0 ? span(root.barOf(root.chosenFirst), root.barOf(root.chosenLast)) : null
             // A year label every so many years, so that they don't run into each other.
-            readonly property int labelRoom: 30
+            readonly property int labelRoom: 36
             readonly property int yearsApart: Math.max(1, Math.ceil(labelRoom / Math.max(1, step * 12)))
             // Where each year begins: [{"bar", "year", "label"}], "label" if its number is drawn. A bar of years without
             // photos (suggestions.bars) has none, the year after it has, with room since the last.
@@ -1238,41 +1193,29 @@ FocusScope {
                 return out
             }
 
+            readonly property int plotHeight: barHeight + 2
+            function inChosen(x) {
+                return chosen !== null && x + step / 2 > chosen.x && x + step / 2 < chosen.x + chosen.width
+            }
+
             Rectangle {
                 objectName: "searchDatesInSight"
                 visible: timeline.shown !== null
                 x: timeline.shown ? timeline.shown.x : 0
                 width: timeline.shown ? timeline.shown.width : 0
-                height: timeline.barHeight + 2
-                radius: 2
+                height: timeline.plotHeight
                 color: root.line
-                opacity: 0.6
-            }
-            Repeater {
-                model: timeline.bars
-                delegate: Rectangle {
-                    required property var modelData
-                    required property int index
-                    x: timeline.xOf(index) + (timeline.step > 3 ? 0.5 : 0)
-                    width: Math.max(1, timeline.step - (timeline.step > 3 ? 1 : 0))
-                    height: modelData.photos > 0 ? Math.max(2, Math.round(timeline.barHeight * modelData.photos / timeline.most)) : 0
-                    y: timeline.barHeight + 2 - height
-                    color: root.muted
-                    opacity: 0.75
-                }
+                opacity: 0.45
             }
             Rectangle {
                 objectName: "searchDatesChosen"
                 visible: timeline.chosen !== null
                 x: timeline.chosen ? timeline.chosen.x : 0
                 width: timeline.chosen ? Math.max(2, timeline.chosen.width) : 0
-                height: timeline.barHeight + 2
-                radius: 2
-                color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.3)
-                border.width: 1
-                border.color: root.accent
+                height: timeline.plotHeight
+                color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.2)
             }
-            // Years: a tick where each begins, and its number now and then.
+            // Where each year begins, among the bars; its number is below them, now and then.
             Repeater {
                 model: timeline.ticks
                 delegate: Item {
@@ -1280,24 +1223,57 @@ FocusScope {
                     required property var modelData
                     readonly property int year: modelData.year
                     x: root.mirrored ? timeline.xOf(modelData.bar) + timeline.step : timeline.xOf(modelData.bar)
-                    y: timeline.barHeight + 2
                     Rectangle {
+                        objectName: "yearLine"
+                        visible: yearMark.modelData.bar > 0 && (yearMark.modelData.label || timeline.step * 12 >= 12)
                         width: 1
-                        height: 3
-                        color: root.muted
+                        height: timeline.plotHeight
+                        color: root.line
                     }
                     Text {
                         visible: yearMark.modelData.label
-                        x: root.mirrored ? -implicitWidth - 2 : 2
-                        y: 1
+                        x: root.mirrored ? -implicitWidth : 0
+                        y: timeline.plotHeight + 4
                         text: {
                             const _lang = root.languageKey
                             return new Date(yearMark.year, 0, 1).toLocaleDateString(Qt.locale(), "yyyy") // in the language's digits
                         }
-                        font.pixelSize: 9
+                        font.pixelSize: 10
                         color: root.muted
                         Accessible.ignored: true
                     }
+                }
+            }
+            Repeater {
+                model: timeline.bars
+                delegate: Rectangle {
+                    required property var modelData
+                    required property int index
+                    x: timeline.xOf(index) + (timeline.step > 3 ? 1 : 0)
+                    width: Math.max(1, timeline.step - (timeline.step > 3 ? 1 : 0))
+                    height: modelData.photos > 0 ? Math.max(2, Math.round(timeline.barHeight * modelData.photos / timeline.most)) : 0
+                    y: timeline.plotHeight - height
+                    color: timeline.inChosen(timeline.xOf(index)) ? root.accent : root.muted
+                    opacity: 0.75
+                }
+            }
+            Rectangle { // what the bars stand on
+                width: parent.width
+                y: timeline.plotHeight
+                height: 1
+                color: root.line
+            }
+            // The ends of the chosen stretch, to take hold of.
+            Repeater {
+                model: timeline.chosen !== null ? 2 : 0
+                delegate: Rectangle {
+                    required property int index
+                    x: timeline.chosen ? timeline.chosen.x + (index === 0 ? 0 : timeline.chosen.width) - 1.5 : 0
+                    y: -2
+                    width: 3
+                    height: timeline.plotHeight + 4
+                    radius: 1.5
+                    color: root.accent
                 }
             }
 
