@@ -642,6 +642,107 @@ class LifecycleTables(unittest.TestCase):
                                  (False, False, False))
         self.srv._api = self.srv._api_guard = None
 
+    # --- The two pauses, each on its own (#728) ---------------------------------------------------
+
+    def pauses(self, user_paused: bool, resting: bool, **row: Any) -> None:
+        """A row of given() with both pauses set as they are named, which given() can't: it never
+        rests a server the user has paused."""
+        self.given(user_paused=user_paused, **row)
+        self.srv._resting = resting
+
+    def pause_flags(self) -> tuple[bool, bool]:
+        return self.srv._user_paused, self.srv._resting
+
+    def test_what_sets_each_pause(self) -> None:
+        """Each pause on its own: _rest() sets only _resting; the app's hello sets _user_paused as it
+        says and clears _resting; sync_start clears both; sync_stop sets only _user_paused; the app
+        leaving with nothing to go on rests, whatever the user's pause."""
+        self.replace(self.srv._uploader, "announce", lambda: None)
+        self.replace(self.srv._uploader, "kick", lambda: None)
+        self.replace(self.srv, "_start_sync", lambda **kwargs: None)
+        self.srv._swept = True  # no sweep thread
+        for user_paused, resting in itertools.product(BOTH, BOTH):
+            with self.subTest("_rest()", user_paused=user_paused, resting=resting):
+                self.pauses(user_paused, resting)
+                self.srv._rest()
+                self.assertEqual(self.pause_flags(), (user_paused, True))
+            for says in BOTH:
+                with self.subTest("hello", user_paused=user_paused, resting=resting, says=says):
+                    self.pauses(user_paused, resting)
+                    self.app_says("hello", protocol=15, sync_paused=says)
+                    self.assertEqual(self.pause_flags(), (says, False))
+            with self.subTest("sync_start", user_paused=user_paused, resting=resting):
+                self.pauses(user_paused, resting, app_here=True)
+                self.app_says("sync_start")
+                self.assertEqual(self.pause_flags(), (False, False))
+            with self.subTest("sync_stop", user_paused=user_paused, resting=resting):
+                self.pauses(user_paused, resting, app_here=True)
+                self.app_says("sync_stop")
+                self.assertEqual(self.pause_flags(), (True, resting))
+            for uploading in BOTH:  # setting on and signed in: only the user's pause keeps the work from going on
+                with self.subTest("the app leaving", user_paused=user_paused, resting=resting, uploading=uploading):
+                    self.pauses(user_paused, resting, app_here=True, work_after_close=True, auth=True,
+                                uploading=uploading)
+                    self.srv.client_left(None)
+                    goes_on = uploading and not user_paused
+                    self.assertEqual(self.pause_flags(), (user_paused, resting or not goes_on))
+
+    def test_either_pause_holds_a_sync_that_starts_by_itself(self) -> None:
+        """A sync after an upload, _start_sync(unless_paused=True) and a rerun under a new session all
+        wait while either pause is set, and only then."""
+        starts: list[str] = []
+        self.replace(self.srv, "_start_sync_locked", lambda **kwargs: starts.append(kwargs["why"]) or True)
+        current, old = (object(), object()), (object(), object())
+        runs: list[str] = []
+
+        def run(mode: str) -> None:  # stands in for _run_sync: the first run's session is replaced
+            runs.append(mode)
+            self.srv._sync_session = old if len(runs) == 1 else current
+            self.srv._sync_reading = False
+
+        for user_paused, resting in itertools.product(BOTH, BOTH):
+            held = user_paused or resting
+            with self.subTest("a sync after an upload", user_paused=user_paused, resting=resting):
+                self.pauses(user_paused, resting, auth=True)
+                self.srv._api = object()
+                starts.clear()
+                self.srv._sync_after_upload()
+                self.assertEqual(starts, [] if held else ["upload"])
+            with self.subTest("_start_sync(unless_paused=True)", user_paused=user_paused, resting=resting):
+                self.pauses(user_paused, resting, auth=True)
+                starts.clear()
+                self.srv._start_sync(mode="incremental", unless_paused=True, why="asked")
+                self.srv._start_sync(mode="incremental", why="app")  # not unless_paused: always
+                self.assertEqual(starts, ["app"] if held else ["asked", "app"])
+            with self.subTest("a rerun under a new session", user_paused=user_paused, resting=resting):
+                self.pauses(user_paused, resting, auth=True, sync_running=True)
+                self.srv._api, self.srv._api_guard = current
+                self.srv._sync_cancel.clear()
+                self.srv._sync_next_mode = None
+                runs.clear()
+                with patch.object(self.srv, "_run_sync", run):
+                    self.srv._sync_until_done("incremental")
+                self.assertEqual(runs, ["incremental"] if held else ["incremental", "incremental"])
+        self.srv._api = self.srv._api_guard = None
+
+    def test_a_paused_hello_never_shows_neither_pause(self) -> None:
+        """The app's hello sets both pauses at once under _state_lock, where a sync after an upload and
+        a rerun read them: a paused app that comes back after _rest() is never seen unpaused between."""
+        self.replace(self.srv._uploader, "announce", lambda: None)
+        self.replace(self.srv._uploader, "kick", lambda: None)
+        self.srv._swept = True  # no sweep thread
+        self.pauses(False, True)
+        hello = threading.Thread(target=self.app_says, args=("hello",), kwargs={"protocol": 15, "sync_paused": True})
+        with self.srv._state_lock:
+            hello.start()
+            hello.join(timeout=0.5)  # it can't get past the lock, however long it is given
+            self.assertTrue(hello.is_alive())
+            self.assertEqual(self.pause_flags(), (False, True))
+        hello.join(timeout=10)
+        self.assertFalse(hello.is_alive())
+        self.assertEqual(self.pause_flags(), (True, False))
+        self.assertIs(self.srv._app_here, True)
+
 
 if __name__ == "__main__":
     unittest.main()

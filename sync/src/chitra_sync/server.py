@@ -1053,13 +1053,15 @@ class SyncServer:
             return
         if cmd == "hello":
             # A session opens either before this or for the app, and a guest's sync hands over to its
-            # passes before all of it or after.
-            with self._session_lock:
+            # passes before all of it or after. What reads the pause under _state_lock (a sync after an
+            # upload, a rerun) sees both pauses as before or both as the hello says: never neither.
+            paused = msg.get("sync_paused") is True
+            with self._session_lock, self._state_lock:
                 self._app_here = True
-                self._app_work_goes_on = self._guest_passes_go_on = self._resting = False
+                self._app_work_goes_on = self._guest_passes_go_on = False
                 self._work_after_close = msg.get("work_after_close") is True
-                self._user_paused = msg.get("sync_paused") is True
-            if self._user_paused:
+                self._user_paused, self._resting = paused, False
+            if paused:
                 self._stop_sync()  # one that went on without the app
             # A v1 UI sends no icloud_writes, so writes stay off for it.
             self._icloud_writes = msg.get("icloud_writes") is True
