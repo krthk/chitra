@@ -165,6 +165,13 @@ private:
         int done = 0;
         int total = 0;
         QString title;
+        // What the run's answers said so far, one per batch of up to 500, so that a later batch's
+        // success doesn't hide an earlier one's failures. A new drop on another album, or once
+        // nothing is posting, starts another run.
+        QString albumId;
+        QStringList asked, added;
+        QMap<QString, QString> failed;
+        QString code;
     } m_uploadPost;
 };
 

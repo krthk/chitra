@@ -206,6 +206,7 @@ signals:
     void uploadPostProgress(const QString &albumId, int done, int total);
     void uploadPostFinished(const QString &albumId, const QStringList &added, const QMap<QString, QString> &failed,
                             const QString &code);
+    void uploadPostAsked(const QString &albumId); // upload() sent files to post there
     void uploadStateChanged(qint64 uploadId, const QString &state, const QString &code, const QString &path);
     // The upload's placeholder became this iCloud photo (a new one, or the one iCloud already had).
     void uploadReplaced(qint64 uploadId, const QString &assetId);

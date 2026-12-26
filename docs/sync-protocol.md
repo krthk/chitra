@@ -379,8 +379,10 @@ library first, which keeps them at full quality, and posted after: `upload` with
 ([Uploads](#uploads-v8)). Once iCloud holds a photo (`done` or `duplicate`), its post waits in the
 catalog's `shared_posts_waiting`, kept in the same transaction that removes the upload's queue row, so a
 crash loses neither and no post waits for a photo that isn't there. A failed or discarded upload posts
-nothing. One pass posts what waits when the upload queue has nothing left that it may send now, after
-each sync, and when the libraries open and `canSharedAlbums` turns on (after a restart with sync paused,
+nothing. One that iCloud stored without naming its photo, which the read-back didn't find either, can't be
+posted: it is `done` (or `duplicate`) with `code` `album_failed`, or, with no app connected, `failed` with
+that code, and a retry posts it. One pass posts what waits when the upload queue has nothing left that it may
+send now, when an `upload_discard` takes files out of the queue, after each sync, and when the libraries open and `canSharedAlbums` turns on (after a restart with sync paused,
 say); a pass asked for while a `shared_album_add` runs follows it. It runs only with `canSharedAlbums`, and once the app has left only while its work goes on (as the uploads, or a guest's
 sync that hands its passes on). It takes the `shared_album_add` slot, so the app's own gets `write_busy`
 meanwhile, and the other way round; `shared_album_cancel` doesn't stop it. A Shared Album at a time, in
@@ -685,7 +687,7 @@ pending work survives restarts, crashes and lost sessions.
   `normal` fetches (background thumbnails, the viewer's read-ahead) never hold the queue.
 - **States** (`upload_state.state`): `uploading`; `done` and `duplicate` (with the
   `asset_id` iCloud holds; the row and placeholder are gone); `failed` (with `code`
-  `upload_failed`, `file_missing` or, with no app connected, `album_failed`: the photo is in iCloud, and a retry only adds it to the album; waits for `upload_retry` or `upload_discard`);
+  `upload_failed`, `file_missing` or, with no app connected, `album_failed`: the photo is in iCloud, and a retry only adds it to the album or posts it; waits for `upload_retry` or `upload_discard`);
   `queued` (after a release or retry, or when the queue stops: `code` `network` or
   `unavailable`, or no code when the session expired); `discarded`. A file that can't be
   read when its turn comes fails as `file_missing`. `upload_discard` never takes the file

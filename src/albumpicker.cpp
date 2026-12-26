@@ -26,7 +26,12 @@ AlbumPicker::AlbumPicker(QThreadPool *pool, CatalogDb *db, ICloudSource *source,
     });
     connect(source, &ICloudSource::uploadPostProgress, this, &AlbumPicker::uploadPostProgress);
     connect(source, &ICloudSource::uploadPostFinished, this, &AlbumPicker::uploadPostFinished);
+    connect(source, &ICloudSource::uploadPostAsked, this, [this](const QString &albumId) {
+        if (!m_uploadPost.running || m_uploadPost.albumId != albumId)
+            m_uploadPost.albumId.clear(); // another run
+    });
     connect(source, &ICloudSource::workStopped, this, [this] { // its answer won't come
+        m_uploadPost.albumId.clear();
         if (!std::exchange(m_uploadPost.running, false))
             return;
         emit postChanged();
@@ -41,16 +46,33 @@ AlbumPicker::AlbumPicker(QThreadPool *pool, CatalogDb *db, ICloudSource *source,
 }
 
 void AlbumPicker::uploadPostProgress(const QString &albumId, int done, int total) {
-    m_uploadPost = {true, done, total, shortAlbumTitle(m_hooks.albumTitle(albumId))};
+    m_uploadPost.running = true;
+    m_uploadPost.done = done;
+    m_uploadPost.total = total;
+    m_uploadPost.title = shortAlbumTitle(m_hooks.albumTitle(albumId));
     emit postChanged();
 }
 
-// Said as after a post from the sheet. Photos that the sidecar posts later are in neither list.
+// Said as after a post from the sheet, for the run's batches so far: a later one's success leaves an earlier
+// one's failures said. Photos that the sidecar posts later are in neither list.
 void AlbumPicker::uploadPostFinished(const QString &albumId, const QStringList &added,
                                      const QMap<QString, QString> &failed, const QString &code) {
     if (std::exchange(m_uploadPost.running, false))
         emit postChanged();
-    const AlbumWrite::Result result = AlbumWrite::resultOf(added + failed.keys(), added, {}, failed, code);
+    auto &run = m_uploadPost;
+    if (run.albumId != albumId) {
+        run.albumId = albumId;
+        run.asked.clear();
+        run.added.clear();
+        run.failed.clear();
+        run.code.clear();
+    }
+    run.asked += added + failed.keys();
+    run.added += added;
+    run.failed.insert(failed);
+    if (!code.isEmpty())
+        run.code = code;
+    const AlbumWrite::Result result = AlbumWrite::resultOf(run.asked, run.added, {}, run.failed, run.code);
     const QString title = shortAlbumTitle(m_hooks.albumTitle(albumId));
     const QString problem = postProblem(result, title);
     if (!problem.isEmpty())

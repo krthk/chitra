@@ -330,6 +330,8 @@ int ICloudSource::upload(const QJsonArray &files, bool hold, const QString &albu
     if (!albumId.isEmpty())
         args.insert(post ? QStringLiteral("post_album_id") : QStringLiteral("album_id"), albumId);
     sendCommand(QStringLiteral("upload"), args);
+    if (post)
+        emit uploadPostAsked(albumId);
     return id;
 }
 
@@ -754,6 +756,9 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
 
     const bool fromUpload = obj.value(QStringLiteral("from_upload")).toBool(false); // v30
     if (event == QLatin1String("shared_album_progress") && fromUpload) {
+        // One sent before the sign-out was read: no answer may follow to end the posting it would show.
+        if (m_authState != QLatin1String("authenticated"))
+            return;
         emit uploadPostProgress(obj.value(QStringLiteral("album_id")).toString(), obj.value(QStringLiteral("done")).toInt(),
                                 obj.value(QStringLiteral("total")).toInt());
         return;
