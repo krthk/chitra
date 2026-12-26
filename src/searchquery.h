@@ -108,7 +108,8 @@ struct SearchReading {
         QString words;
         int nth = 0;
         QVector<SearchChip> meanings;
-        qsizetype now = 0; // meanings.size(): they describe the picture
+        qsizetype now = 0;     // meanings.size(): they describe the picture
+        qsizetype initial = 0; // default reading before any SearchTurn
     };
     // What is searched for, piece by piece in the order typed.
     struct Piece {

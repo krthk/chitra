@@ -136,16 +136,22 @@ constexpr Param kWithGps{"with_gps", Type::Boolean,
 constexpr Param kSearch[] = {
     {"text", Type::String,
      "Describe what the photo shows, in English, for example \"a dog on a beach\". Results are "
-     "then ranked by how well they match, best first, each with a score. Several rare words that are "
-     "written in a photo raise its score too; for one word use ocr. A near-duplicate of a better result "
+     "then ranked by how well they match, best first, each with a score (\"above_floor_total\" counts "
+     "matches scoring at least 0.09, the noise floor). Several rare words that are "
+     "written in a photo raise its score too and attach an \"ocr\" snippet; for one word use ocr. A near-duplicate of a better result "
      "from the same moment comes a little later than its score says. Needs the local image "
      "index, which the user builds with `chitra index`. Not together with like."},
     {"like", Type::String, "An id from search: rank photos by how much they look like that one."},
+    {"around", Type::String,
+     "An id from search: only photos taken within window_minutes before or after that photo (closest in "
+     "time first, excluding the photo itself). Useful for finding other shots from the same burst or moment."},
+    {"window_minutes", Type::Integer, "Minutes before and after `around`. Default 30.", nullptr, 1, 10080},
     {"ocr", Type::String,
      "Words written in the photo itself (screenshots, receipts, signs, documents): every word must "
      "appear, a word matches the start of a word, and a part in double quotes is an exact phrase. "
-     "Each result then carries an \"ocr\" snippet. Works alone, with every filter, and with text or "
-     "like. Only photos the user's `chitra index` has read are found."},
+     "Alone, the best text matches come first (use oldest for date order); with text, like or person, "
+     "their order stands. Each result then carries an \"ocr\" snippet. Works alone, with every filter, "
+     "and with text or like. Only photos the user's `chitra index` has read are found."},
     {"person", Type::Strings,
      "Only photos with this person's face: a name from the people tool, whole, any case. With several "
      "names, only photos with all of them in. Alone (or with "
@@ -163,7 +169,7 @@ constexpr Param kSearch[] = {
     {"limit", Type::Integer, "Results per page, default 50.", nullptr, 1, kMaxSearch},
     {"offset", Type::Integer, "Results to skip, to page through total."},
     {"oldest", Type::Boolean,
-     "First taken first instead of newest first (with person: instead of surest first). Photos without a date "
+     "First taken first instead of newest first (with person or ocr: instead of best match first). Photos without a date "
      "come first. Not together with text or like."},
     kWithGps,
 };
@@ -484,8 +490,10 @@ const Tool kTools[] = {
      kSearch, kFilters},
     {"info",
      "Photo details",
-     "Everything known about photos by id: albums, camera and exposure, keywords, and which "
-     "files are cached on this computer. An unknown, hidden or deleted id has found: false.",
+     "Everything known about photos by id: albums, camera and exposure, keywords, named people "
+     "matched in the photo (with scores, when indexed), which files are cached on this computer, and "
+     "(with ocr: true) all text read from the photo — pass ocr: true to read receipts, signs or "
+     "documents without fetching an image. An unknown, hidden or deleted id has found: false.",
      kInfo},
     {"albums",
      "List albums",

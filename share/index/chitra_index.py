@@ -943,6 +943,19 @@ def sharper_image(cache: Path, photo: Photo, row: Embedded) -> str | None:
     return None if row.rendition == "thumb" else cached_image(cache, photo.thumbs)
 
 
+def needs_thumbnail(cache: Path, photo: Photo, row: Embedded | None) -> bool:
+    """Indexed from a preview (or before renditions were recorded) and has no cached thumbnail now (#644)."""
+    return embedded(row, photo) and row.rendition != "thumb" and cached_image(cache, photo.thumbs) is None
+
+
+def count_needs_thumbnail(cache: Path, photos: list[Photo], known: dict[tuple[str, str], Embedded],
+                          seen: dict[tuple[str, str], ReadRow], faces) -> int:
+    """Photos needing a thumbnail for a sharper vector that aren't already waiting on a thumbnail for faces (#644)."""
+    return sum(needs_thumbnail(cache, p, known.get(p.id))
+               and (p.video or current(row := seen.get(p.id), faces, p) or bool(files_to_read(cache, p, row, True)))
+               for p in photos)
+
+
 ReadRow = namedtuple("ReadRow", "id state image_key rule model rendition medium_key bad_medium")
 
 
@@ -1076,6 +1089,7 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
             choose_for_text(db, model, models, named + [photo for photo, *_ in todo])
         done["text"] = read_text(db, ocr, photos, args, may_use_gpu, report)
         done["faces"] = read_faces(db, faces, models, photos, args, may_use_gpu, report)
+        done["needs_thumbnail"] = count_needs_thumbnail(args.cache_dir, photos, embedded_rows(db), face_rows(db), faces)
         # Not in a build of some photos: that comes again and again as larger images are fetched.
         done["names"] = None if args.photo or args.no_names else name_all_faces(db, faces, args, report)
         report({"event": "done", **done})
@@ -1447,7 +1461,7 @@ def embed_crops(session: Session, cache: Path, crops: list[str]) -> Iterator[tup
 # person is in a photo once. Measured on faces confirmed by hand: wrong names 24% -> 2%. Windows of 3 to 12 months
 # gave the same within a point or two; links weaker than 0.65 let one sibling be named twice in a photo.
 
-NAMING = "names-4"  # change it with anything that changes who a face is, or how sure
+NAMING = "names-5"  # change it with anything that changes who a face is, or how sure
 NAME_WINDOW = 0.5   # years
 NAME_LINKS = 10     # links a face keeps, the strongest
 NAME_STRONG = 0.65  # the least likeness of a link
@@ -1644,8 +1658,13 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
             for p, mass in start[face].items():
                 if p in col:
                     first[r, col[p]] = mass
+        not_pairs = [(face, col[p]) for face, p in nots if p in col]
+        not_f = np.array([f for f, _ in not_pairs], np.int64) if not_pairs else None
+        not_c = np.array([c for _, c in not_pairs], np.int64) if not_pairs else None
         state = np.zeros((n, len(group)), np.float32)
         state[starts] = first
+        if not_f is not None:
+            state[not_f, not_c] = 0
         per_step = max(1, NAME_PIECE // len(group))
         for _ in range(NAME_ROUNDS):
             if len(src):
@@ -1659,10 +1678,9 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
                 state = new
                 state *= NAME_KEEP
                 state[starts] += (1 - NAME_KEEP) * first
+                if not_f is not None:
+                    state[not_f, not_c] = 0
             step()
-        for face, p in nots:
-            if p in col:
-                state[face, col[p]] = 0
         most = state.max(1)
         surer = most > top
         spread[surer] = group[state.argmax(1)[surer]]
@@ -1898,6 +1916,8 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
         "no_image": len(stale) - pending,
         # Of those indexed, the ones the next build embeds again, from a thumbnail that wasn't here before.
         "sharper": sum(embedded(row := known.get(p.id), p) and sharper_image(args.cache_dir, p, row) is not None for p in photos),
+        # Indexed from a preview and not already waiting on a thumbnail for faces (#644).
+        "needs_thumbnail": count_needs_thumbnail(args.cache_dir, photos, known, seen, faces),
         "index_bytes": index.path.stat().st_size if state != "missing" else 0,
         "model": model.name,
         "revision": model.revision,
@@ -1975,8 +1995,8 @@ def serve(load: Callable[[], Callable[[str], dict]], idle: float) -> None:
 
 def larger(args: argparse.Namespace, model, ocr, faces) -> list[dict]:
     """The photos that a file of this size would help, newest first. medium: to read their text, before all
-    those whose text hasn't been read. thumb: to look for faces in, when there is only a preview or no image at
-    all; a build looks at such a photo for everything once its thumbnail is here."""
+    those whose text hasn't been read. thumb: first photos waiting on a thumbnail for faces, then preview-embedded
+    photos and videos that lack a cached thumbnail (#644); a build looks at each for everything once it arrives."""
     photos, cache = live_photos(args.data_dir / "catalog.db"), args.cache_dir
 
     def only_preview(photo: Photo, row: ReadRow | None) -> bool:
@@ -1986,9 +2006,13 @@ def larger(args: argparse.Namespace, model, ocr, faces) -> list[dict]:
         db.execute("BEGIN")
         if args.size == "thumb":
             need_faces(db)
-            rows = face_rows(db)
-            found = [photo for photo in photos if not photo.video and not current(row := rows.get(photo.id), faces, photo)
-                     and not files_to_read(cache, photo, row, True)]
+            rows, known = face_rows(db), embedded_rows(db)
+            for_faces = [photo for photo in photos if not photo.video and not current(row := rows.get(photo.id), faces, photo)
+                         and not files_to_read(cache, photo, row, True)]
+            seen_ids = {photo.id for photo in for_faces}
+            for_sharper = [photo for photo in photos if photo.id not in seen_ids
+                           and needs_thumbnail(cache, photo, known.get(photo.id))]
+            found = for_faces + for_sharper
         else:
             need_ocr(db)
             rows = ocr_rows(db)

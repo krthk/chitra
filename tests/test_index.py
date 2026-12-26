@@ -183,6 +183,33 @@ class IndexTest(WorkerTest):
         self.assertEqual((done["sharpened"], done["provider"], self.model.embedded), (0, None, []))
         self.assertEqual(self.embedded_from(), expected)
 
+    def test_larger_thumb_lists_preview_embedded_photos_after_faces_and_videos(self):
+        # #644: a photo whose faces were already looked at (whose thumbnail later left the cache before
+        # a rebuild embedded it from a preview) and a preview-only video both appear in `larger thumb`.
+        self.library.add("photo", b"0 1 0 0")
+        self.library.cache_image("ck-photo", "preview", b"1 0 0 0")
+        self.library.add("clip", b"0 0 1 0", tier="preview", media_kinds=1)
+        self.build()
+        # Evict photo's thumbnail and simulate a model rebuild that keeps faces and re-embeds from preview.
+        for path in self.library.cache.glob("thumbs/*"):
+            path.unlink()
+        self.library.sql("DELETE FROM cache_entries WHERE tier = 'thumb'")
+        self.index_sql("DELETE FROM embeddings")
+        done = self.build()
+        self.assertEqual((done["faces"]["needs_larger"], done["needs_thumbnail"]), (0, 2))
+        self.assertEqual(self.status()["needs_thumbnail"], 2)
+        code, lines = self.run_worker("larger", "thumb", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual({row["id"] for row in lines[0]}, {"photo", "clip"})
+        # Once thumbnails arrive and are embedded, neither is listed or counted any more.
+        self.library.cache_image("ck-photo", "thumb", b"0 1 0 0")
+        self.library.cache_image("ck-clip", "thumb", b"0 0 1 0")
+        done = self.build()
+        self.assertEqual((done["sharpened"], done["needs_thumbnail"]), (2, 0))
+        self.assertEqual(self.status()["needs_thumbnail"], 0)
+        code, lines = self.run_worker("larger", "thumb", "--json")
+        self.assertEqual((code, lines[0]), (0, []))
+
     def test_a_vector_from_a_thumbnail_outlives_it(self):
         self.library.add("p", b"0 1 0 0")
         self.library.cache_image("ck-p", "preview", b"1 0 0 0")

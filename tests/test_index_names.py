@@ -104,6 +104,15 @@ class NameFacesTest(unittest.TestCase):
         owner, score = faces.name(labels=[(crowd, 1)], nots=[(crowd, 0)])
         self.assertEqual((owner[crowd], score[crowd]), (1, 1))
         self.assertEqual(list(owner[a]), [0] * 8)
+        # A face said not to be A must not relay A's name on to a neighbour linked only through it.
+        chain = Faces()
+        seed = chain.add(axis(0), 2022.0)
+        bridge = chain.add(like(axis(0), 0.75, axis(1)), 2022.1)
+        far = chain.add(like(chain.vectors[bridge], 0.75, axis(2)), 2022.2)
+        self.assertLess(float(chain.vectors[seed] @ chain.vectors[far]), 0.65)
+        self.assertEqual(chain.name(labels=[(seed, 0)])[0][far], 0)
+        owner, _ = chain.name(labels=[(seed, 0)], nots=[(bridge, 0)])
+        self.assertEqual((owner[bridge], owner[far]), (NOBODY, NOBODY))
 
     def test_a_person_is_in_a_photo_once(self):
         faces = Faces()

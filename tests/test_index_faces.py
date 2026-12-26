@@ -195,7 +195,7 @@ class FacesTest(WorkerTest):
         self.library.add("video", b"1 0 0 0", tier="preview", media_kinds=chitra_index.VIDEO)
         self.build()
         self.assertEqual((self.status()["no_image"], self.library.indexed() >= {"nothing"}), (1, False))
-        self.assertEqual(self.larger("thumb"), ["nothing", "new", "old"])
+        self.assertEqual(self.larger("thumb"), ["nothing", "new", "old", "video"])
         for name in ("nothing", "new"):
             self.library.cache_image(f"ck-{name}", "thumb", b"1 0 0 0\n" + ANA)
         self.faces.looked_at.clear()
@@ -205,7 +205,7 @@ class FacesTest(WorkerTest):
         self.assertEqual((faces["read"], faces["found"], faces["waiting"], faces["needs_larger"]), (2, 2, 1, 1))
         self.assertIn("nothing", self.library.indexed())
         self.assertEqual(self.status()["no_image"], 0)
-        self.assertEqual((self.with_face(ANA), self.larger("thumb")), (["done", "new", "nothing"], ["old"]))
+        self.assertEqual((self.with_face(ANA), self.larger("thumb")), (["done", "new", "nothing"], ["old", "video"]))
         # Its thumbnail may leave the cache again: it was looked at.
         self.library.sql("DELETE FROM cache_entries WHERE tier = 'thumb'")
         self.assertNotIn("nothing", self.larger("thumb"))
