@@ -368,6 +368,26 @@ class AfterCloseTests(WorkCase):
         guest.end()
         self.assert_gone(server)
 
+    def test_a_guests_refused_download_ends_a_commands_passes_too(self) -> None:
+        """#707: without the window, the passes after a command's sync end as the window's do."""
+        self.owe("people", "faces")
+        guest = self.guest().sign_in()
+        self.hold_sync.write_text("people")
+        guest.send("sync_start", id=7, unless_within=0, work_after_close=True)
+        guest.wait("sync_ended", id=7, ok=True)
+        self.wait_until(lambda: any(r.startswith("people") for r in self.journal("request")), "the people pass")
+        server, = self.servers()
+        (self.root / "refuse_downloads").touch()
+        guest.fetch(self.a)
+        guest.wait("auth_state", state="session_expired")
+        requests = self.journal("request")
+        self.hold_sync.unlink()  # iCloud would answer the faces pass's requests
+        self.wait_until(lambda: not self.ask("status")["sync"]["running"], "the sync's end")
+        self.assertEqual(self.journal("request"), requests)
+        self.assertEqual(self.finished("faces"), [(0,)])
+        guest.end()
+        self.assert_gone(server)
+
     def test_an_error_that_no_client_hears_is_logged(self) -> None:
         app = self.syncing()
         server, = self.servers()

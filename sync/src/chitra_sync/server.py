@@ -772,7 +772,7 @@ class SyncServer:
                 note.write_text(state)
         except OSError as exc:
             self._log(f"Could not note the sign-in's state: {exc.strerror}")
-        if self._working_on and state != "authenticated":
+        if (self._working_on or self._guest_passes) and state != "authenticated":
             self._log(f"The iCloud session has ended ({state}): the rest waits until Chitra is open")
 
     def capabilities(self) -> dict[str, bool]:
@@ -1580,7 +1580,7 @@ class SyncServer:
                     self._emit_adp_blocked()
                 else:
                     self._emit_session_expired()
-                if self._working_on:  # whatever was refused: nothing asks again until the user signs in
+                if self._working_on or self._guest_passes:  # whatever was refused: nothing asks again until the user signs in
                     self._rest()
                     self._on_settled()
             elif still_open and self._auth_ready.is_set():
