@@ -1760,6 +1760,30 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // With the desktop's animations off, they are there at once.
+    void thePhotosDontSlideWithoutAnimations() {
+        UiHarness ui;
+        ui.desktopAnimations = false;
+        QVERIFY(ui.init("shelf-no-slide", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        ui.window->setProperty("shelfSlideMs", 400);
+        auto *area = named(ui.root, "gridArea");
+        settle(ui.window);
+        const qreal top = sceneRect(area).top();
+        int between = 0;
+        const auto watch = connect(ui.window, &QQuickWindow::beforeSynchronizing, ui.window, [&] {
+            const qreal y = sceneRect(area).top();
+            between += y > top + 1 && y < top + 127;
+        }, Qt::DirectConnection);
+        const auto stop = qScopeGuard([&] { disconnect(watch); });
+        QVERIFY(openShelf(ui));
+        QTRY_COMPARE(sceneRect(area).top(), top + 128);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE(sceneRect(area).top(), top);
+        QCOMPARE(between, 0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // Shift and a click go on from a stretch picked a moment before, while its photos are still on their way: the field
     // doesn't have its chip yet (#710).
     void shiftClickGoesOnFromAPickOnItsWay() {

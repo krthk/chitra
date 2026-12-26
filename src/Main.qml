@@ -2439,7 +2439,7 @@ ApplicationWindow {
                                 const subBar = gridPage.wideToolbar || !gridPage.showsGranularity ? 0 : 38
                                 const by = (shelfWas || subBar) - (shelfHeight || subBar)
                                 shelfWas = shelfHeight
-                                if (win.shelfSlideMs > 0) {
+                                if (win.shelfSlideMs > 0 && theme.animations) {
                                     photosHeight = gridViewportClip.height
                                     keepsHeight = by < 0
                                     shelfSlideAnimation.from = y + by
