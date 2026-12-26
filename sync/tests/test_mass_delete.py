@@ -193,14 +193,23 @@ class ZoneTests(GuardCase):
             edited_checksum="", resources_meta={},
         )
         db.upsert_asset_batch([photo])
-        stored = "SELECT zone_name, is_deleted, in_recently_deleted FROM assets WHERE asset_id = 'S1'"
+        stored = ("SELECT a.zone_name, a.is_deleted, a.in_recently_deleted, m.original_checksum, m.thumb_checksum "
+                  "FROM assets a JOIN masters m USING (source_id, master_id) WHERE a.asset_id = 'S1'")
         before = self.rows(stored)
-        db.upsert_asset_batch([replace(photo, zone_name="PrimarySync", is_deleted=True, in_recently_deleted=True)])
+        private = replace(photo, zone_name="PrimarySync", is_deleted=True, in_recently_deleted=True,
+                          original_checksum="o2", thumb_checksum="t2")
+        self.assertEqual(db.upsert_asset_batch([private]), (0, 0))
         self.assertEqual(self.rows(stored), before)
         self.assertEqual(self.pending(0), set())
-        # In its own zone the deletion is recorded as before.
+        # In its own zone the deletion is recorded as before,
         db.upsert_asset_batch([replace(photo, is_deleted=True, in_recently_deleted=True)])
         self.assertEqual(self.pending(0), {"S1"})
+        self.assertEqual(db.settle_deletions(), (1, 0))
+        # and once the photo is deleted, the private record's deletion still leaves it where it is.
+        deleted = self.rows(stored)
+        self.assertEqual(deleted[0][:3], ("SharedSync-1", 1, 1))
+        self.assertEqual(db.upsert_asset_batch([private]), (0, 0))
+        self.assertEqual(self.rows(stored), deleted)
 
 
 class CostTests(GuardCase):

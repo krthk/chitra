@@ -606,9 +606,17 @@ class SyncDatabase:
 
         A row marked deleted never takes down a photo that is live in the catalog: that
         deletion is recorded for ``settle_deletions()``. A live row brings a photo back and
-        withdraws its recorded deletion.
+        withdraws its recorded deletion. A row marked deleted in one zone changes nothing about
+        a photo stored under another: the Personal zone holds a private record, named like the
+        photo, for many Shared Library photos (#699).
         """
         batch = list(rows)
+        if deleted := [(r.source_id, r.asset_id) for r in batch if r.is_deleted]:
+            with self._lock:
+                stored = {key: row[0] for key in deleted if (row := self._conn.execute(
+                    "SELECT zone_name FROM assets WHERE source_id = ? AND asset_id = ?", key).fetchone())}
+            batch = [r for r in batch
+                     if not r.is_deleted or stored.get((r.source_id, r.asset_id), r.zone_name) == r.zone_name]
         if not batch:
             if zone_name is not None and crawl_offset is not None:
                 now_ms = int(time.time() * 1000)
@@ -726,7 +734,7 @@ class SyncDatabase:
                     media_kinds = excluded.media_kinds,
                     in_recently_deleted = excluded.in_recently_deleted,
                     expunge_epoch_ms = excluded.expunge_epoch_ms
-                WHERE (
+                WHERE
                     excluded.zone_name IS NOT assets.zone_name
                     OR excluded.master_id IS NOT assets.master_id
                     OR excluded.capture_epoch_ms IS NOT assets.capture_epoch_ms
@@ -744,10 +752,6 @@ class SyncDatabase:
                     OR excluded.media_kinds IS NOT assets.media_kinds
                     OR excluded.in_recently_deleted IS NOT assets.in_recently_deleted
                     OR excluded.expunge_epoch_ms IS NOT assets.expunge_epoch_ms
-                )
-                -- A record deleted in one zone leaves the live photo another zone holds (#699).
-                AND NOT (excluded.is_deleted = 1 AND assets.is_deleted = 0
-                         AND excluded.zone_name IS NOT assets.zone_name)
                 """,
                 asset_params,
             )
@@ -784,12 +788,10 @@ class SyncDatabase:
         Returns how many of its rows have a recorded deletion."""
         dead = [(r.source_id, r.asset_id) for r in batch if r.is_deleted]
         if dead:
-            # Only the photo of the deleted record's zone (#699).
             cur.executemany(
                 "INSERT OR IGNORE INTO pending_deletions (source_id, asset_id) "
-                "SELECT source_id, asset_id FROM assets "
-                "WHERE source_id = ? AND asset_id = ? AND zone_name = ? AND is_deleted = 0",
-                [(r.source_id, r.asset_id, r.zone_name) for r in batch if r.is_deleted],
+                "SELECT source_id, asset_id FROM assets WHERE source_id = ? AND asset_id = ? AND is_deleted = 0",
+                dead,
             )
         if cur.execute("SELECT 1 FROM pending_deletions LIMIT 1").fetchone() is None:
             return 0
