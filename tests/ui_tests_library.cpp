@@ -4224,6 +4224,40 @@ private slots:
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!deleteAlbumDialog(ui)->property("visible").toBool());
         QVERIFY(!albumWrites(ui).join('\n').contains("album_delete")); // the post above is in it
+        // Files dragged over theirs (#670): the hint under the drag, then the question the drop asks.
+        QTRY_VERIFY(ui.backend->canPostFiles());
+        {
+            QQuickItem *row = named(ui.root, "sharedAlbum_0");
+            QVERIFY(row);
+            QMimeData mime;
+            mime.setUrls({QUrl::fromLocalFile(QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg"))});
+            QDragEnterEvent enter(row->mapToScene(QPointF(row->width() / 2, row->height() / 2)), Qt::CopyAction, &mime,
+                                  Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(ui.window, &enter);
+            QQuickItem *newRow = nullptr;
+            QTRY_VERIFY((newRow = named(ui.root, "newAlbumDropRow")) && newRow->isVisible()); // which moves the rows below it
+            ui.window->grabWindow(); // lays the sidebar out
+            const QPointF at = row->mapToScene(QPointF(row->width() / 2, row->height() / 2));
+            QDragMoveEvent move(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(ui.window, &move);
+            QQuickItem *hint = nullptr;
+            QTRY_VERIFY((hint = named(ui.root, "uploadDropHintLabel")));
+            QTRY_VERIFY2(hint->property("text").toString().startsWith("Drop to post 1 item to “<img"),
+                         qPrintable(hint->property("text").toString()));
+            QCOMPARE(hint->property("textFormat").toInt(), int(Qt::PlainText));
+            QVERIFY(scan().contains("Drop to post 1 item to “<img"));
+            QDropEvent drop(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(ui.window, &drop);
+        }
+        QQuickItem *question = nullptr;
+        QTRY_VERIFY2((question = named(ui.root, "uploadConfirmText")), qPrintable(ui.backend->errorMessage()));
+        QTRY_VERIFY2(question->property("text").toString().startsWith("Post 1 file to “<img"),
+                     qPrintable(question->property("text").toString() + " / " + ui.backend->errorMessage()));
+        QCOMPARE(question->property("textFormat").toInt(), int(Qt::PlainText));
+        QVERIFY(scan().contains("Post 1 file to “<img"));
+        pressKey(ui.window, Qt::Key_Escape); // nothing is sent
+        QTRY_VERIFY(!ui.window->findChild<QObject *>("uploadConfirmDialog")->property("visible").toBool());
+        QVERIFY(albumWrites(ui).filter(QRegularExpression("^upload ")).isEmpty());
         click(ui.window, named(ui.root, "sharedAlbum_0"));
         QTRY_COMPARE(ui.backend->totalCount(), 1);
         QTRY_VERIFY(scan().count("/theirs.png") >= 2); // sidebar and heading

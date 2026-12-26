@@ -403,9 +403,11 @@ batches too. After a batch with an unclear answer (`not_confirmed`) or an error,
 one goes on. Removing the library forgets them all. The pass ends, before its next post, at the end of the
 session, when writes are switched off, when the sidecar ends, at a sign-out, and when the app leaves unless
 its work goes on. It answers nobody: its `shared_album_progress` and `shared_album_added` have `"id": null`
-and `"from_upload": true`, and `failed` leaves out the photos that go on waiting. Every batch that began
-gets a `shared_album_added`, also when the pass fails after its posts (`code: shared_album_add_failed`,
-the photos taken and not added as `not_confirmed`). Logs give counts, never ids or names.
+and `"from_upload": true`, and `failed` leaves out the photos that go on waiting. Each entry of its `failed`
+also has `filename`, the photo's file name in the catalog, when the catalog has one: the user dropped files,
+and the app names them. Every batch that began gets a `shared_album_added`, also when the pass fails
+after its posts (`code: shared_album_add_failed`, the photos taken and not added as `not_confirmed`). Logs
+give counts, never ids or names.
 
 ### Removing photos from an album (v29)
 
@@ -511,7 +513,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `album_removed` | `id`, `album_id`, `ok`, `removed` (asset ids), `failed` (each: `asset_id`, `code`: `refused` \| `not_confirmed`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `album_remove_failed`) | v29. Reply to `album_remove`. What is in `removed` has left the catalog's album (`albums_updated` comes first) |
 | `shared_album_removed` | The same, and in `failed` also `not_yours`; `code` may be `shared_album_remove_failed` | v29. Reply to `shared_album_remove` |
 | `shared_album_progress` | `id`, `album_id`, `done`, `total` (photos), `from_upload` (v30) | v26. How far a `shared_album_add` is: once before its first post, then after each photo that was posted or failed on its own. `total` leaves out the `not_addable` ones; a run that ends early never reaches it. With `from_upload: true` and `id` null, a run of the posts of uploaded files ([above](#posting-to-a-shared-album-v26)) |
-| `shared_album_added` | `id`, `album_id`, `ok`, `added` (asset ids), `failed` (each: `asset_id`, `code`: `not_addable` \| `no_file` \| `refused` \| `album_full` \| `not_confirmed` \| `not_sent` \| `cancelled`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `shared_album_add_failed`), `from_upload` (v30) | v26. Reply to `shared_album_add`, once for the whole command. Every photo is in `added` or `failed` once the command was accepted; the codes are explained [above](#posting-to-a-shared-album-v26). With `from_upload: true` and `id` null, the end of a run of the posts of uploaded files: `failed` lists only the photos that wait no more |
+| `shared_album_added` | `id`, `album_id`, `ok`, `added` (asset ids), `failed` (each: `asset_id`, `code`: `not_addable` \| `no_file` \| `refused` \| `album_full` \| `not_confirmed` \| `not_sent` \| `cancelled`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `shared_album_add_failed`), `from_upload` (v30) | v26. Reply to `shared_album_add`, once for the whole command. Every photo is in `added` or `failed` once the command was accepted; the codes are explained [above](#posting-to-a-shared-album-v26). With `from_upload: true` and `id` null, the end of a run of the posts of uploaded files: `failed` lists only the photos that wait no more, each with its `filename` when the catalog has one |
 | `upload_queued` | `id`, `ok`, `uploads` (`upload_id`, `path` each, in order) or `code` (`invalid_request`, `writes_unavailable`, `album_unavailable`) | v8. Reply to `upload`. Nothing is queued unless `ok` |
 | `upload_state` | `upload_id`, `path`, `state`, `code` (optional), `asset_id` (with `done` and `duplicate`) | v8. One upload changed state; see [Uploads](#uploads-v8) |
 | `capabilities` | `canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums`, `canSharedAlbums` (v26) (bools) | v2. The writes the UI may offer right now. See below |

@@ -1024,6 +1024,11 @@
     "one": "%Ln foto kunne ikke slås op i “%1”.",
     "other": "%Ln fotos kunne ikke slås op i “%1”."
   },
+  "%1 couldn’t be posted to “%2”.": "%1 kunne ikke slås op i “%2”.",
+  "%1 and %Ln others couldn’t be posted to “%2”.": {
+    "one": "%1 og %Ln anden fil kunne ikke slås op i “%2”.",
+    "other": "%1 og %Ln andre filer kunne ikke slås op i “%2”."
+  },
   "to": "til",
   "%1 – %2": "%1 – %2",
   "Recent search: %1": "Seneste søgning: %1",

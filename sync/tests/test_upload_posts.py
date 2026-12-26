@@ -326,6 +326,15 @@ class UploadPostTests(SharedAlbumRig):
                 self.again()
                 self.assertEqual(self.sent_names(), ["IMG1.jpg", "IMG2.jpg"])  # IMG1 never again
 
+    def test_a_post_icloud_refuses_names_its_file_and_the_rest_go(self) -> None:
+        """#670: the user dropped files, so the answer names the file whose post iCloud refused."""
+        self.hosts.on["webputasset"] = self.nth(2, (415, {}))  # unsupported
+        self.upload("IMG1.JPG", "IMG2.JPG", "IMG3.JPG")
+        (answer,) = self.answers()
+        self.assertEqual(answer["added"], ["A_IMG1", "A_IMG3"])
+        self.assertEqual(answer["failed"], [{"asset_id": "A_IMG2", "code": "refused", "filename": "IMG2.JPG"}])
+        self.assertEqual(self.waiting(), [])
+
     def test_a_photo_not_sent_waits_and_is_posted_later(self) -> None:
         self.hosts.on["webputasset"] = self.nth(1, (503, {}))  # busy: may be in the album
         self.upload("IMG1.JPG", "IMG2.JPG")
@@ -493,7 +502,8 @@ class UploadPostTests(SharedAlbumRig):
         self.assertEqual(self.answers(), [{
             "event": "shared_album_added", "id": None, "album_id": "MINE", "from_upload": True, "ok": False,
             "code": "album_unavailable", "added": [],
-            "failed": [{"asset_id": "A_IMG1", "code": "not_sent"}, {"asset_id": "A_IMG2", "code": "not_sent"}]}])
+            "failed": [{"asset_id": "A_IMG1", "code": "not_sent", "filename": "IMG1.JPG"},
+                       {"asset_id": "A_IMG2", "code": "not_sent", "filename": "IMG2.JPG"}]}])
         self.assertEqual((self.hosts.posts(), self.waiting()), ([], []))
 
     def test_a_closed_album_reports_the_photos_beyond_the_batch_too(self) -> None:
@@ -539,10 +549,10 @@ class UploadPostTests(SharedAlbumRig):
         self.hosts.on["webputasset"] = self.nth(2, requests.ConnectionError("down"))
         with patch.object(self.srv.db, "in_catalog", side_effect=sqlite3.OperationalError("disk I/O error")):
             self.upload("IMG1.JPG", "IMG2.JPG", "IMG3.JPG")
-        self.assertEqual(self.answers(), [{
+        self.assertEqual(self.answers(), [{  # IMG3 waits: it was never taken
             "event": "shared_album_added", "id": None, "album_id": "MINE", "from_upload": True, "ok": False,
             "code": "shared_album_add_failed", "added": ["A_IMG1"],
-            "failed": [{"asset_id": "A_IMG2", "code": "not_confirmed"}]}])  # IMG3 waits: it was never taken
+            "failed": [{"asset_id": "A_IMG2", "code": "not_confirmed", "filename": "IMG2.JPG"}]}])
         self.assertEqual(self.waiting(), [("MINE", "A_IMG3")])
 
     def test_a_sync_that_could_not_list_every_library_drops_no_photo_the_catalog_lacks(self) -> None:

@@ -3356,6 +3356,34 @@ exit 1
         QCOMPARE(uploadsSent().size(), 2);
     }
 
+    // #670: of a drop that iCloud takes only some of, the line names a file it refused, which the user
+    // knows, and counts the others; the rest are posted.
+    void aDropWhosePostsPartlyFailNamesTheFiles() {
+        AlbumRig rig;
+        QVERIFY(rig.start("post_fails:refused"));
+        chitra::Backend &backend = *rig.backend;
+        QTRY_VERIFY(backend.canPostFiles() && backend.sharedAlbums().size() == 2);
+        const QString files = rig.dir.filePath("files");
+        QVERIFY(QDir().mkpath(files));
+        QStringList paths;
+        for (const char *name : {"a.jpg", "b.jpg", "c.jpg"}) {
+            paths << files + "/" + name;
+            QVERIFY(write(paths.last(), tinyJpeg()));
+        }
+        backend.uploads()->addPaths(paths, "PARTY");
+        QTRY_VERIFY(backend.uploads()->confirmPost());
+        backend.uploads()->confirm(true);
+        QTRY_COMPARE(backend.errorMessage(), QString("c.jpg couldn’t be posted to “Party”."));
+        QVERIFY2(!rig.said.filter("Posted").size(), qPrintable(rig.said.join('|')));
+
+        QVERIFY(rig.setMode("post_fails:refused,no_file"));
+        backend.uploads()->addPaths(paths, "PARTY");
+        QTRY_VERIFY(backend.uploads()->confirmPost());
+        backend.uploads()->confirm(true);
+        QTRY_COMPARE(backend.errorMessage(), QString("b.jpg and 1 others couldn’t be posted to “Party”."));
+        QVERIFY(!rig.picker()->posting());
+    }
+
     // An app newer than the sidecar it talks to (one still running from before an update): that one would
     // upload files dropped on a Shared Album and post none. Without its word in hello, the album takes none.
     void filesForASharedAlbumNeedASidecarThatPostsThem() {
@@ -3432,7 +3460,7 @@ exit 1
         backend.uploads()->addPaths({files + "/a.jpg", files + "/b.jpg", files + "/c.jpg"}, "PARTY");
         QTRY_VERIFY(backend.uploads()->confirmPost());
         backend.uploads()->confirm(true);
-        const QString failed("1 photos couldn’t be posted to “Party”.");
+        const QString failed("b.jpg couldn’t be posted to “Party”.");
         QTRY_COMPARE(rig.said.count(failed), 2); // after each batch
         QTest::qWait(100);
         QVERIFY2(!rig.said.filter("Posted").size(), qPrintable(rig.said.join('|')));

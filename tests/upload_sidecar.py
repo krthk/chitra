@@ -83,15 +83,15 @@ def end_held_post():
     held_post, held_cancelled = None, False
 
 
-def end_upload_post(album_id, ids, codes):
-    """Answer the posts of uploaded photos: `codes` for the last ones, one each."""
+def end_upload_post(album_id, ids, codes, names):
+    """Answer the posts of uploaded photos: `codes` for the last ones, one each, with their file `names`."""
     added = ids[:len(ids) - len(codes)]
     emit({"event": "shared_album_added", "id": None, "album_id": album_id, "from_upload": True, "ok": not codes,
           **({"code": "shared_album_add_failed"} if codes else {}), "added": added,
-          "failed": [{"asset_id": i, "code": c} for i, c in zip(ids[len(added):], codes)]})
+          "failed": [{"asset_id": i, "code": c, "filename": names[i]} for i, c in zip(ids[len(added):], codes)]})
 
 
-def post_uploads(posts, mode):
+def post_uploads(posts, names, mode):
     """Once the queue is empty, the photos dropped on a Shared Album are posted to it (v30). Modes:
     "post_fails:<code>,...": the last ones fail with these codes; "post_holds": the first is posted,
     and the answer waits for a sync_start; "post_batches": two batches, the first's last photo refused."""
@@ -101,7 +101,7 @@ def post_uploads(posts, mode):
             for batch, codes in ((ids[:-1], ["refused"]), (ids[-1:], [])):
                 emit({"event": "shared_album_progress", "id": None, "album_id": album_id, "total": len(batch),
                       "done": len(batch), "from_upload": True})
-                end_upload_post(album_id, batch, codes)
+                end_upload_post(album_id, batch, codes, names)
             continue
         codes = [c for c in mode.partition(":")[2].split(",") if c] if mode.startswith("post_fails:") else []
         progress = {"event": "shared_album_progress", "id": None, "album_id": album_id, "total": len(ids),
@@ -113,13 +113,13 @@ def post_uploads(posts, mode):
             continue
         for done in range(1, len(ids) + 1):
             emit({**progress, "done": done})
-        end_upload_post(album_id, ids, codes)
+        end_upload_post(album_id, ids, codes, names)
 
 
 def run_queue():
     mode_file = script.with_suffix(".mode")
     mode = mode_file.read_text().strip() if mode_file.exists() else "success"
-    posts = {}
+    posts, names = {}, {}
     while (row := db.next_queued_upload()) is not None:
         state(row, "uploading")
         if mode == "fail":
@@ -140,9 +140,10 @@ def run_queue():
             db.add_album_member(row["album_id"], asset_id)
         if row["post_album_id"]:
             posts.setdefault(row["post_album_id"], []).append(asset_id)
+            names[asset_id] = Path(row["path"]).name
         emit({"event": "catalog_batch", "inserted": 1, "updated": 0, "deleted": 1})
         state(row, "done", asset_id=asset_id)
-    post_uploads(posts, mode)
+    post_uploads(posts, names, mode)
 
 
 for line in sys.stdin:
@@ -360,7 +361,7 @@ for line in sys.stdin:
         if held_cancelled and mode != "add_settles":
             end_held_post()
         if held_upload_post and mode not in ("post_holds", "exit"):  # a crash answers nothing
-            end_upload_post(*held_upload_post, [])
+            end_upload_post(*held_upload_post, [], {})
             held_upload_post = None
         if mode == "clear":
             mode_file.unlink()

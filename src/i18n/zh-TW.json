@@ -927,6 +927,10 @@
   "%Ln photos couldn’t be posted to “%1”.": {
     "other": "%Ln 張照片無法發佈到「%1」。"
   },
+  "%1 couldn’t be posted to “%2”.": "%1 無法發佈到「%2」。",
+  "%1 and %Ln others couldn’t be posted to “%2”.": {
+    "other": "%1 以及另外 %Ln 個檔案無法發佈到「%2」。"
+  },
   "to": "至",
   "%1 – %2": "%1 – %2",
   "Recent search: %1": "最近搜尋：%1",

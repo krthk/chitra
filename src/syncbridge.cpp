@@ -775,12 +775,19 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
             added << id.toString();
         for (const QJsonValue &id : obj.value(QStringLiteral("waiting")).toArray())
             waiting << id.toString();
-        if (fromUpload && event == QLatin1String("shared_album_added"))
-            emit uploadPostFinished(obj.value(QStringLiteral("album_id")).toString(), added, failures(obj),
+        if (fromUpload && event == QLatin1String("shared_album_added")) {
+            QMap<QString, QString> names; // the files the user dropped, which the line about them names
+            for (const QJsonValue &value : obj.value(QStringLiteral("failed")).toArray()) {
+                const QString name = value.toObject().value(QStringLiteral("filename")).toString();
+                if (!name.isEmpty())
+                    names.insert(value.toObject().value(QStringLiteral("asset_id")).toString(), name);
+            }
+            emit uploadPostFinished(obj.value(QStringLiteral("album_id")).toString(), added, failures(obj), names,
                                     obj.value(QStringLiteral("code")).toString());
-        else
+        } else {
             emit albumAdded(obj.value(QStringLiteral("id")).toInt(), added, waiting, failures(obj),
                             obj.value(QStringLiteral("code")).toString());
+        }
         return;
     }
 

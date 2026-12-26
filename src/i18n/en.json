@@ -1024,6 +1024,11 @@
     "one": "%Ln photo couldn’t be posted to “%1”.",
     "other": "%Ln photos couldn’t be posted to “%1”."
   },
+  "%1 couldn’t be posted to “%2”.": "%1 couldn’t be posted to “%2”.",
+  "%1 and %Ln others couldn’t be posted to “%2”.": {
+    "one": "%1 and %Ln other couldn’t be posted to “%2”.",
+    "other": "%1 and %Ln others couldn’t be posted to “%2”."
+  },
   "to": "to",
   "%1 – %2": "%1 – %2",
   "Recent search: %1": "Recent search: %1",

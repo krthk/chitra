@@ -127,12 +127,14 @@ private:
     std::optional<QString> offered(const QString &albumId, bool shared) const;
     void sent(const QString &title, bool creating, const QString &notice);
     void written(const AlbumWrite::Result &result);
-    // The line about photos that weren't posted.
-    static QString postProblem(const AlbumWrite::Result &result, const QString &title);
+    // The line about photos that weren't posted. With the file names of dropped files, which the user
+    // knows them by, it names one of those and counts the rest.
+    static QString postProblem(const AlbumWrite::Result &result, const QString &title,
+                               const QMap<QString, QString> &names = {});
     // The sidecar posts files dropped on a Shared Album once they are uploaded (#670).
     void uploadPostProgress(const QString &albumId, int done, int total);
     void uploadPostFinished(const QString &albumId, const QStringList &added, const QMap<QString, QString> &failed,
-                            const QString &code);
+                            const QMap<QString, QString> &names, const QString &code);
     void reset();
     // A drop on a Shared Album needs only posting, which iCloud may allow while the user's own
     // albums can't be written.
@@ -170,7 +172,7 @@ private:
         // nothing is posting, starts another run.
         QString albumId;
         QStringList asked, added;
-        QMap<QString, QString> failed;
+        QMap<QString, QString> failed, names;
         QString code;
     } m_uploadPost;
 };

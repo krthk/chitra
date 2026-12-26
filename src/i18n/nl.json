@@ -1024,6 +1024,11 @@
     "one": "%Ln foto kon niet in “%1” worden geplaatst.",
     "other": "%Ln foto’s konden niet in “%1” worden geplaatst."
   },
+  "%1 couldn’t be posted to “%2”.": "%1 kon niet in “%2” worden geplaatst.",
+  "%1 and %Ln others couldn’t be posted to “%2”.": {
+    "one": "%1 en %Ln ander bestand konden niet in “%2” worden geplaatst.",
+    "other": "%1 en %Ln andere bestanden konden niet in “%2” worden geplaatst."
+  },
   "to": "tot",
   "%1 – %2": "%1 – %2",
   "Recent search: %1": "Recente zoekopdracht: %1",

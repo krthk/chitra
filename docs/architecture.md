@@ -858,7 +858,8 @@ before the request that makes its post, so none is posted twice, even after a cr
 got to, whose post failed before that request, or that the catalog doesn't have yet, waits for the next
 pass. Its
 `shared_album_progress` and `shared_album_added` carry `from_upload`: `AlbumPicker` shows them in the
-iCloud menu (with no Stop Posting) and says how they went as for the sheet's posts.
+iCloud menu (with no Stop Posting) and says how they went as for the sheet's posts, naming a file
+whose post failed by the `filename` its answer gives.
 
 Photos of the Shared Library are taken too, if they can be (#627). Albums belong to the Personal
 library alone, and iCloud keeps a `CPLAsset` of the same record name in `PrimarySync` for some

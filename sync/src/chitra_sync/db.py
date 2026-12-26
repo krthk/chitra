@@ -2186,6 +2186,15 @@ class SyncDatabase:
             return self._conn.execute("SELECT 1 FROM upload_queue WHERE post_album_id = ?"
                                       " AND state IN ('held', 'queued') LIMIT 1", (album_id,)).fetchone() is not None
 
+    def file_names(self, asset_ids: Iterable[str]) -> dict[str, str]:
+        """The file names the catalog has for these photos of the iCloud library; none for one it lacks."""
+        with self._lock:
+            rows = ((asset_id, self._conn.execute(
+                "SELECT m.filename FROM assets a JOIN masters m ON m.source_id = a.source_id"
+                " AND m.master_id = a.master_id WHERE a.source_id = 'icloud' AND a.asset_id = ?",
+                (asset_id,)).fetchone()) for asset_id in asset_ids)
+            return {asset_id: str(row[0]) for asset_id, row in rows if row and row[0]}
+
     def in_catalog(self, asset_ids: Iterable[str]) -> set[str]:
         """Those of these photos of the iCloud library that the catalog has, whatever their state."""
         with self._lock:

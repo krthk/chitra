@@ -2984,10 +2984,19 @@ class SyncServer(CloudKitReading):
             return (self._api is api and self.capabilities()["canSharedAlbums"] and not self._stop_event.is_set()
                     and self._may_write_waiting())
 
+        def entries(failed: dict[str, str]) -> list[dict[str, str]]:
+            # Each with its file's name, which the app says: the user dropped files, not photos.
+            try:
+                names = self.db.file_names(failed) if failed else {}
+            except sqlite3.Error:  # still answer: the app counts them instead
+                names = {}
+            return [{"asset_id": i, "code": c, **({"filename": names[i]} if i in names else {})}
+                    for i, c in failed.items()]
+
         def answer(album_id: str, added: list[str], failed: dict[str, str], code: str) -> None:
             self._emit({"event": "shared_album_added", "id": None, "album_id": album_id, "from_upload": True,
                         "ok": not failed, **({"code": code} if failed else {}), "added": added,
-                        "failed": [{"asset_id": i, "code": c} for i, c in failed.items()]})
+                        "failed": entries(failed)})
 
         try:
             for album_id, queued in self.db.waiting_posts().items():
@@ -3049,8 +3058,7 @@ class SyncServer(CloudKitReading):
                 with contextlib.suppress(Exception):
                     self._emit({"event": "shared_album_added", "id": None, "album_id": album_id, "from_upload": True,
                                 "ok": False, "code": "shared_album_add_failed", "added": added,
-                                "failed": [{"asset_id": i, "code": "not_confirmed"} for i in batch
-                                           if i in taken and i not in added]})
+                                "failed": entries({i: "not_confirmed" for i in batch if i in taken and i not in added})})
         finally:
             with self._favorite_lock:
                 self._shared_album_add = None
