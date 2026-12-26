@@ -411,6 +411,7 @@ class SyncDatabase:
             cur.execute("DELETE FROM upload_queue")
             cur.execute("DELETE FROM album_adds_waiting")  # and no photo waits to be added for it
             cur.execute("DELETE FROM album_removals")
+            cur.execute("DELETE FROM shared_posts_waiting")  # nor to be posted
             for table in ("album_assets", "assets", "masters"):
                 cur.execute(f"DELETE FROM {table} WHERE source_id = 'upload'")
         for table in ("album_assets", "assets", "masters"):
@@ -1854,8 +1855,9 @@ class SyncDatabase:
     # placeholder goes with the queue row.
 
     def enqueue_uploads(self, files: list[dict[str, Any]], *, hold: bool = False,
-                        album_id: str | None = None) -> list[dict[str, Any]]:
-        """Queue files, in order, each with its placeholder; returns the queue rows."""
+                        album_id: str | None = None, post_album_id: str | None = None) -> list[dict[str, Any]]:
+        """Queue files, in order, each with its placeholder; returns the queue rows. ``post_album_id``:
+        a Shared Album to post each photo to once iCloud holds it (#670)."""
         now_ms = int(time.time() * 1000)
         state = "held" if hold else "queued"
         rows = []
@@ -1863,8 +1865,8 @@ class SyncDatabase:
             cur.execute("INSERT OR IGNORE INTO sources (source_id, kind, label) VALUES ('upload', 'upload', 'Uploads')")
             for i, f in enumerate(files):
                 upload_id = cur.execute(
-                    "INSERT INTO upload_queue (path, album_id, state, created_ms) VALUES (?, ?, ?, ?)",
-                    (f["path"], album_id, state, now_ms)).lastrowid
+                    "INSERT INTO upload_queue (path, album_id, post_album_id, state, created_ms) VALUES (?, ?, ?, ?, ?)",
+                    (f["path"], album_id, post_album_id, state, now_ms)).lastrowid
                 pid = f"u{upload_id}"
                 capture_ms, tz = int(f.get("capture_ms") or now_ms), int(f.get("tz_offset_sec") or 0)
                 cur.execute(
@@ -2084,7 +2086,7 @@ class SyncDatabase:
     def next_queued_upload(self) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT upload_id, path, album_id, state, error_code FROM upload_queue"
+                "SELECT upload_id, path, album_id, post_album_id, state, error_code FROM upload_queue"
                 " WHERE state = 'queued' ORDER BY upload_id LIMIT 1").fetchone()
         return dict(row) if row is not None else None
 
@@ -2122,3 +2124,66 @@ class SyncDatabase:
             for table, column in (("album_assets", "asset_id"), ("assets", "asset_id"), ("masters", "master_id")):
                 cur.executemany(f"DELETE FROM {table} WHERE source_id = 'upload' AND {column} = 'u' || ?", keys)
         return gone
+
+    def finish_upload(self, upload_id: int, asset_id: str) -> bool:
+        """iCloud holds the upload's photo ``asset_id``: forget the upload and its placeholder, and if
+        it was dropped on a Shared Album, have that photo wait to be posted there (#670). One
+        transaction, so that a crash loses neither. False when the upload was gone already."""
+        now_ms = int(time.time() * 1000)
+        with self._write() as cur:
+            row = cur.execute("SELECT post_album_id FROM upload_queue WHERE upload_id = ?", (upload_id,)).fetchone()
+            if row is None:  # the library was cleared meanwhile
+                return False
+            cur.execute("DELETE FROM upload_queue WHERE upload_id = ?", (upload_id,))
+            for table, column in (("album_assets", "asset_id"), ("assets", "asset_id"), ("masters", "master_id")):
+                cur.execute(f"DELETE FROM {table} WHERE source_id = 'upload' AND {column} = 'u' || ?", (upload_id,))
+            if row[0] and asset_id:
+                cur.execute("INSERT OR IGNORE INTO shared_posts_waiting (album_id, asset_id, queued_epoch_ms)"
+                            " VALUES (?, ?, ?)", (row[0], asset_id, now_ms))
+        return True
+
+    # --- Posts that wait for their upload (#670) ------------------------------------------
+
+    def waiting_posts(self) -> dict[str, dict[str, int]]:
+        """The photos waiting to be posted, by Shared Album, each album's in the order they were uploaded,
+        with when each was queued."""
+        with self._lock:
+            rows = self._conn.execute("SELECT album_id, asset_id, queued_epoch_ms FROM shared_posts_waiting"
+                                      " ORDER BY album_id, rowid").fetchall()
+        waiting: dict[str, dict[str, int]] = {}
+        for album_id, asset_id, queued_ms in rows:
+            waiting.setdefault(str(album_id), {})[str(asset_id)] = int(queued_ms)
+        return waiting
+
+    def take_waiting_posts(self, album_id: str, asset_ids: Iterable[str]) -> dict[str, tuple[int, int]]:
+        """Take these photos off the waiting list: right before a post is sent, which is what makes it
+        never sent twice, or once settled. Returns those that were on it, each with its place and when it
+        was queued, for putting it back."""
+        with self._write() as cur:
+            taken = {}
+            for asset_id in asset_ids:
+                row = cur.execute("SELECT rowid, queued_epoch_ms FROM shared_posts_waiting"
+                                  " WHERE album_id = ? AND asset_id = ?", (album_id, asset_id)).fetchone()
+                if row is not None:
+                    taken[asset_id] = (int(row[0]), int(row[1]))
+                    cur.execute("DELETE FROM shared_posts_waiting WHERE album_id = ? AND asset_id = ?",
+                                (album_id, asset_id))
+        return taken
+
+    def put_back_posts(self, album_id: str, taken: dict[str, tuple[int, int]]) -> None:
+        """Photos taken off the list whose posts were certainly not sent: they wait again, in their place."""
+        with self._write() as cur:
+            cur.executemany("INSERT OR IGNORE INTO shared_posts_waiting (rowid, album_id, asset_id, queued_epoch_ms)"
+                            " VALUES (?, ?, ?, ?)",
+                            [(place, album_id, asset_id, ms) for asset_id, (place, ms) in taken.items()])
+
+    def drop_waiting_posts(self, album_id: str) -> None:
+        """The Shared Album takes no posts: none of the photos waiting for it will be posted."""
+        with self._write() as cur:
+            cur.execute("DELETE FROM shared_posts_waiting WHERE album_id = ?", (album_id,))
+
+    def in_catalog(self, asset_ids: Iterable[str]) -> set[str]:
+        """Those of these photos of the iCloud library that the catalog has, whatever their state."""
+        with self._lock:
+            return {asset_id for asset_id in asset_ids if self._conn.execute(
+                "SELECT 1 FROM assets WHERE source_id = 'icloud' AND asset_id = ?", (asset_id,)).fetchone()}

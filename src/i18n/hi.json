@@ -489,7 +489,11 @@
     "other": "iCloud फ़ोटो में %Ln आइटम जोड़ने के लिए छोड़ें"
   },
   "This album can’t take photos. Choose an album of your own.": "इस ऐल्बम में फ़ोटो नहीं जोड़े जा सकते। अपना कोई ऐल्बम चुनें।",
-  "Shared albums can’t take photos from Chitra yet.": "शेयर किए गए ऐल्बम में अभी Chitra से फ़ोटो नहीं जोड़े जा सकते।",
+  "Post %Ln files to “%1”?": {
+    "one": "“%1” में %Ln फ़ाइल पोस्ट करें?",
+    "other": "“%1” में %Ln फ़ाइलें पोस्ट करें?"
+  },
+  "They’re also added to your iCloud Photos library.": "ये आपकी iCloud फ़ोटो लाइब्रेरी में भी जुड़ जाते हैं।",
   "Folders hold albums, not photos. Drop on an album inside it.": "फ़ोल्डर में ऐल्बम होते हैं, फ़ोटो नहीं। इसके अंदर किसी ऐल्बम पर छोड़ें।",
   "Untitled Album": "शीर्षकहीन ऐल्बम",
   "%1 was added to iCloud, but not to the album.": "%1 को iCloud में जोड़ा गया, लेकिन ऐल्बम में नहीं।",
@@ -985,6 +989,7 @@
   "Marked. What just happened is kept for review.": "चिह्नित किया गया। अभी जो हुआ, वह समीक्षा के लिए रखा गया है।",
   "Mark something that felt slow or wrong": "जो धीमा या गलत लगा, उसे चिह्नित करें",
   "Post": "पोस्ट करें",
+  "Post to Shared Album": "शेयर किए गए ऐल्बम में पोस्ट करें",
   "Everyone in this album will see them.": "इस ऐल्बम के सभी लोग इन्हें देखेंगे।",
   "The location saved in a photo is shared with it.": "फ़ोटो में सेव किया गया स्थान भी उसके साथ शेयर होता है।",
   "Posting %1 of %2 to “%3”…": "“%3” में %2 में से %1 पोस्ट हो रहा है…",

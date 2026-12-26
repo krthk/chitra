@@ -5,7 +5,7 @@ It speaks the v8 upload commands and keeps the queue and placeholders with the r
 sidecar's SyncDatabase methods (CHITRA_TEST_SYNC_SRC names sync/src), so the UI sees the
 rows chitra-sync would write. Nothing reaches iCloud: a released file "uploads" by becoming
 an ordinary iCloud asset, or fails when <script>.mode says "fail" ("create_fails" fails album_create; see
-sync_start for the rest).
+sync_start for the rest). One dropped on a Shared Album is then posted to it (v30), as run_queue says.
 """
 
 import json
@@ -23,6 +23,7 @@ held_post = None  # "add_holds": the shared_album_add that waits for its shared_
 held_cancelled = False
 held_removal = None  # "remove_holds"
 waiting = {}  # "add_waits": photos waiting to be added, by album (v27)
+held_upload_post = None  # "post_holds": the posts of uploaded photos, waiting for a sync_start (v30)
 
 
 def emit(event):
@@ -82,9 +83,37 @@ def end_held_post():
     held_post, held_cancelled = None, False
 
 
+def end_upload_post(album_id, ids, codes):
+    """Answer the posts of uploaded photos: `codes` for the last ones, one each."""
+    added = ids[:len(ids) - len(codes)]
+    emit({"event": "shared_album_added", "id": None, "album_id": album_id, "from_upload": True, "ok": not codes,
+          **({"code": "shared_album_add_failed"} if codes else {}), "added": added,
+          "failed": [{"asset_id": i, "code": c} for i, c in zip(ids[len(added):], codes)]})
+
+
+def post_uploads(posts, mode):
+    """Once the queue is empty, the photos dropped on a Shared Album are posted to it (v30). Modes:
+    "post_fails:<code>,...": the last ones fail with these codes; "post_holds": the first is posted,
+    and the answer waits for a sync_start."""
+    global held_upload_post
+    for album_id, ids in posts.items():
+        codes = [c for c in mode.partition(":")[2].split(",") if c] if mode.startswith("post_fails:") else []
+        progress = {"event": "shared_album_progress", "id": None, "album_id": album_id, "total": len(ids),
+                    "from_upload": True}
+        emit({**progress, "done": 0})
+        if mode == "post_holds":
+            emit({**progress, "done": 1})
+            held_upload_post = (album_id, ids)
+            continue
+        for done in range(1, len(ids) + 1):
+            emit({**progress, "done": done})
+        end_upload_post(album_id, ids, codes)
+
+
 def run_queue():
     mode_file = script.with_suffix(".mode")
     mode = mode_file.read_text().strip() if mode_file.exists() else "success"
+    posts = {}
     while (row := db.next_queued_upload()) is not None:
         state(row, "uploading")
         if mode == "fail":
@@ -103,8 +132,11 @@ def run_queue():
                         (asset_id, asset_id, capture_ms, compute_local_day(capture_ms, 0)))
         if row["album_id"]:
             db.add_album_member(row["album_id"], asset_id)
+        if row["post_album_id"]:
+            posts.setdefault(row["post_album_id"], []).append(asset_id)
         emit({"event": "catalog_batch", "inserted": 1, "updated": 0, "deleted": 1})
         state(row, "done", asset_id=asset_id)
+    post_uploads(posts, mode)
 
 
 for line in sys.stdin:
@@ -135,11 +167,12 @@ for line in sys.stdin:
         log(message)
         # As uploads._files() marks them: a video by its extension.
         files = [{**f, "video": Path(f["path"]).suffix.lower() in (".mov", ".mp4", ".m4v")} for f in message["files"]]
-        album_id = message.get("album_id")
-        if album_id and not db.upload_album(album_id):
+        album_id, post_album_id = message.get("album_id"), message.get("post_album_id")
+        if (album_id and not db.upload_album(album_id)) or (post_album_id and not db.takes_posts(post_album_id)):
             emit({"event": "upload_queued", "id": message["id"], "ok": False, "code": "album_unavailable"})
             continue
-        rows = db.enqueue_uploads(files, hold=message.get("hold", False), album_id=album_id)
+        rows = db.enqueue_uploads(files, hold=message.get("hold", False), album_id=album_id,
+                                  post_album_id=post_album_id)
         emit({"event": "upload_queued", "id": message["id"], "ok": True,
               "uploads": [{"upload_id": r["upload_id"], "path": r["path"]} for r in rows]})
         emit({"event": "catalog_batch", "inserted": len(rows), "updated": 0, "deleted": 0})
@@ -311,6 +344,9 @@ for line in sys.stdin:
             held_removal = None
         if held_cancelled and mode != "add_settles":
             end_held_post()
+        if held_upload_post and mode != "post_holds":
+            end_upload_post(*held_upload_post, [])
+            held_upload_post = None
         if mode == "clear":
             mode_file.unlink()
             db.clear_icloud_library()

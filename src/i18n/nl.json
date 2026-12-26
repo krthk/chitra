@@ -489,7 +489,11 @@
     "other": "Laat los om %Ln onderdelen aan iCloud-foto's toe te voegen"
   },
   "This album can’t take photos. Choose an album of your own.": "Dit album kan geen foto's ontvangen. Kies een eigen album.",
-  "Shared albums can’t take photos from Chitra yet.": "Gedeelde albums kunnen nog geen foto's vanuit Chitra ontvangen.",
+  "Post %Ln files to “%1”?": {
+    "one": "%Ln bestand in “%1” plaatsen?",
+    "other": "%Ln bestanden in “%1” plaatsen?"
+  },
+  "They’re also added to your iCloud Photos library.": "Ze worden ook aan je iCloud-foto's-bibliotheek toegevoegd.",
   "Folders hold albums, not photos. Drop on an album inside it.": "Mappen bevatten albums, geen foto's. Zet neer op een album erin.",
   "Untitled Album": "Naamloos album",
   "%1 was added to iCloud, but not to the album.": "%1 is toegevoegd aan iCloud, maar niet aan het album.",
@@ -985,6 +989,7 @@
   "Marked. What just happened is kept for review.": "Gemarkeerd. Wat er net gebeurde, wordt bewaard om na te kijken.",
   "Mark something that felt slow or wrong": "Iets markeren dat traag of verkeerd aanvoelde",
   "Post": "Plaats",
+  "Post to Shared Album": "Plaatsen in gedeeld album",
   "Everyone in this album will see them.": "Iedereen in dit album krijgt ze te zien.",
   "The location saved in a photo is shared with it.": "De locatie die in een foto is opgeslagen, wordt met de foto gedeeld.",
   "Posting %1 of %2 to “%3”…": "%1 van %2 wordt in “%3” geplaatst…",

@@ -455,7 +455,10 @@
     "other": "松开以将 %Ln 个项目添加到 iCloud 照片"
   },
   "This album can’t take photos. Choose an album of your own.": "此相簿无法添加照片。请选择你自己的相簿。",
-  "Shared albums can’t take photos from Chitra yet.": "共享相簿暂不支持通过 Chitra 添加照片。",
+  "Post %Ln files to “%1”?": {
+    "other": "要将 %Ln 个文件发布到“%1”吗？"
+  },
+  "They’re also added to your iCloud Photos library.": "它们也会添加到你的 iCloud 照片图库。",
   "Folders hold albums, not photos. Drop on an album inside it.": "文件夹仅用于整理相簿，不能直接存放照片。请拖放到其中的某个相簿上。",
   "Untitled Album": "未命名相簿",
   "%1 was added to iCloud, but not to the album.": "%1 已添加到 iCloud，但未添加到该相簿。",
@@ -896,6 +899,7 @@
   "Marked. What just happened is kept for review.": "已标记。刚才发生的情况会保留以供检查。",
   "Mark something that felt slow or wrong": "标记感觉缓慢或不对的地方",
   "Post": "发布",
+  "Post to Shared Album": "发布到共享相簿",
   "Everyone in this album will see them.": "此相簿中的所有人都会看到。",
   "The location saved in a photo is shared with it.": "照片中保存的位置会随照片一起共享。",
   "Posting %1 of %2 to “%3”…": "正在发布到“%3”：%1 / %2…",

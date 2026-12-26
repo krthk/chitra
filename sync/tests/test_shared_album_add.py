@@ -127,7 +127,9 @@ class Hosts(CloudKitHosts):
                 "masterRef": {"value": {"recordName": f"SM_{name}"}}}})]}
 
 
-class SharedAlbumAddTests(unittest.TestCase):
+class SharedAlbumRig(unittest.TestCase):
+    """A server signed in to the fake hosts, with the Shared Album MINE that takes posts."""
+
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -135,14 +137,7 @@ class SharedAlbumAddTests(unittest.TestCase):
         self.hosts = Hosts(str(self.root / "cookies"))
         self.hosts.stream("MINE")
         self.out, self.err = io.StringIO(), io.StringIO()
-        self.srv = SyncServer(db_path=self.root / "catalog.db", cache_dir=self.root / "cache",
-                              session_dir=self.root / "session", out_stream=self.out, err_stream=self.err)
-        self.addCleanup(self.srv.shutdown)
-        self.srv.db.claim_library("", "synthetic")
-        self.srv._api = SimpleNamespace(photos=self.hosts.photos)
-        self.srv._auth_ready.set()
-        self.srv.handle_command({"cmd": "hello", "id": 1, "icloud_writes": True})
-        self.srv._ensure_libraries()
+        self.srv = self.start_server()
         self.list_albums()
         for name, value in (("SHARED_POST_POLL_S", 0.0), ("SHARED_POST_WAIT_S", 120.0)):
             patcher = patch.object(server_mod, name, value)
@@ -151,6 +146,18 @@ class SharedAlbumAddTests(unittest.TestCase):
         self.forget()
 
     # --- Helpers ---------------------------------------------------------------------------
+
+    def start_server(self) -> SyncServer:
+        """A server on the catalog, signed in to the hosts, with the app connected and its libraries open."""
+        srv = SyncServer(db_path=self.root / "catalog.db", cache_dir=self.root / "cache",
+                         session_dir=self.root / "session", out_stream=self.out, err_stream=self.err)
+        self.addCleanup(srv.shutdown)
+        srv.db.claim_library("", "synthetic")
+        srv._api = SimpleNamespace(photos=self.hosts.photos)
+        srv._auth_ready.set()
+        srv.handle_command({"cmd": "hello", "id": 1, "icloud_writes": True})
+        srv._ensure_libraries()
+        return srv
 
     def forget(self) -> None:
         self.hosts.shared.clear()
@@ -170,9 +177,9 @@ class SharedAlbumAddTests(unittest.TestCase):
             return [tuple(row) for row in self.srv.db._conn.execute(query, values)]
 
     def photo(self, name: str, filename: str = "", *, video: bool = False, cached: bool = True, content: bytes = b"",
-              zone: str = "PrimarySync", full: bool = True, **fields: Any) -> None:
-        """A photo or video of the catalog and of iCloud, which has a thumbnail of it too, and only
-        that without ``full``. ``cached``: the cache has the full one."""
+              zone: str = "PrimarySync", full: bool = True, catalog: bool = True, **fields: Any) -> None:
+        """A photo or video of the catalog (unless not ``catalog``) and of iCloud, which has a thumbnail
+        of it too, and only that without ``full``. ``cached``: the cache has the full one."""
         filename = filename or f"{name}.JPG"
         row = records_mod._asset_to_row(
             _FakeAsset(name, filename, dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), zone)
@@ -181,7 +188,8 @@ class SharedAlbumAddTests(unittest.TestCase):
             row.item_type = "video"
         for key, value in fields.items():
             setattr(row, key, value)
-        self.srv.db.upsert_asset_batch([row])
+        if catalog:
+            self.srv.db.upsert_asset_batch([row])
         content = content or (MOVIE if video else JPEG) + name.encode()
         if cached:
             path = self.cache_path(name, video)
@@ -219,15 +227,6 @@ class SharedAlbumAddTests(unittest.TestCase):
         self.srv.handle_command({"cmd": "shared_album_add", "id": request_id, "album_id": album,
                                  "asset_ids": list(names)})
 
-    def test_a_run_that_cannot_start_leaves_no_run_behind(self) -> None:
-        self.photo("P1")
-        with patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
-            with self.assertRaises(RuntimeError):  # which the hub answers as command_failed
-                self.send("P1")
-        self.assertFalse(self.srv.report()["posting"])
-        self.assertEqual(self.hosts.posts(), [])
-        self.assertTrue(self.add("P1")["ok"])  # the next is no write_busy
-
     def cancel(self, request_id: Any = 7) -> None:
         self.srv.handle_command({"cmd": "shared_album_cancel", "id": request_id})
 
@@ -258,6 +257,17 @@ class SharedAlbumAddTests(unittest.TestCase):
             asked.append(1)
             return answer if len(asked) == n else None
         return hook
+
+
+class SharedAlbumAddTests(SharedAlbumRig):
+    def test_a_run_that_cannot_start_leaves_no_run_behind(self) -> None:
+        self.photo("P1")
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            with self.assertRaises(RuntimeError):  # which the hub answers as command_failed
+                self.send("P1")
+        self.assertFalse(self.srv.report()["posting"])
+        self.assertEqual(self.hosts.posts(), [])
+        self.assertTrue(self.add("P1")["ok"])  # the next is no write_busy
 
     # --- A run that goes well --------------------------------------------------------------
 

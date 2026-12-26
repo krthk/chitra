@@ -109,16 +109,22 @@ void AlbumWrite::onAdded(int requestId, const QStringList &added, const QStringL
         notSent(code);
         return;
     }
+    Result result = resultOf(m_ids, added, waiting, failed, code);
+    result.albumId = m_albumId;
+    finish(result);
+}
+
+AlbumWrite::Result AlbumWrite::resultOf(const QStringList &asked, const QStringList &added, const QStringList &waiting,
+                                        const QMap<QString, QString> &failed, const QString &code) {
     static const QSet<QString> notAdded{
         QStringLiteral("not_addable"), QStringLiteral("no_file"), QStringLiteral("refused"),
         QStringLiteral("album_full"), QStringLiteral("not_sent"), QStringLiteral("cancelled")};
     Result result;
-    result.albumId = m_albumId;
     result.code = code;
     result.added = int(added.size());
     const QSet<QString> in(added.begin(), added.end());
     const QSet<QString> later(waiting.begin(), waiting.end());
-    for (const QString &id : std::as_const(m_ids)) {
+    for (const QString &id : asked) {
         if (in.contains(id))
             continue;
         if (later.contains(id)) {
@@ -130,7 +136,7 @@ void AlbumWrite::onAdded(int requestId, const QStringList &added, const QStringL
             why = QStringLiteral("not_confirmed");
         result.left.emplace_back(id, why);
     }
-    finish(result);
+    return result;
 }
 
 void AlbumWrite::notSent(const QString &code) {

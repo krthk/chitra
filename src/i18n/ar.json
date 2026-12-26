@@ -625,7 +625,15 @@
     "other": "أفلت لإضافة %Ln عنصر إلى صور iCloud"
   },
   "This album can’t take photos. Choose an album of your own.": "لا يمكن إضافة صور إلى هذا الألبوم. اختر أحد ألبوماتك الخاصة.",
-  "Shared albums can’t take photos from Chitra yet.": "لا تقبل الألبومات المشتركة صورًا من Chitra بعد.",
+  "Post %Ln files to “%1”?": {
+    "zero": "هل تريد نشر %Ln ملف في «%1»؟",
+    "one": "هل تريد نشر ملف واحد في «%1»؟",
+    "two": "هل تريد نشر ملفين في «%1»؟",
+    "few": "هل تريد نشر %Ln ملفات في «%1»؟",
+    "many": "هل تريد نشر %Ln ملفًا في «%1»؟",
+    "other": "هل تريد نشر %Ln ملف في «%1»؟"
+  },
+  "They’re also added to your iCloud Photos library.": "وتُضاف أيضًا إلى مكتبة صور iCloud.",
   "Folders hold albums, not photos. Drop on an album inside it.": "تحتوي المجلدات على ألبومات، لا صور. أفلت على ألبوم بداخلها.",
   "Untitled Album": "ألبوم بلا عنوان",
   "%1 was added to iCloud, but not to the album.": "تمت إضافة %1 إلى iCloud، ولكن ليس إلى الألبوم.",
@@ -1341,6 +1349,7 @@
   "Marked. What just happened is kept for review.": "تم التعليم. ما حدث للتو محفوظ للمراجعة.",
   "Mark something that felt slow or wrong": "تعليم شيء بدا بطيئًا أو خاطئًا",
   "Post": "نشر",
+  "Post to Shared Album": "النشر في ألبوم مشترك",
   "Everyone in this album will see them.": "سيراها كل من في هذا الألبوم.",
   "The location saved in a photo is shared with it.": "تتم مشاركة الموقع المحفوظ في الصورة معها.",
   "Posting %1 of %2 to “%3”…": "جارٍ نشر %1 من %2 في «%3»…",
