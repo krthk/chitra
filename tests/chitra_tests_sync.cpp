@@ -235,6 +235,90 @@ private slots:
         QCOMPARE(errors.size(), 0);
     }
 
+    // Sign Out while offline, then close the window at once: the app leaves before the server's
+    // welcome has been read, and sign_out still reaches the server, or the saved session would
+    // resume on the next launch.
+    void leavingBeforeTheWelcomeSendsWhatWaits() {
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, dir.filePath("cache"), 1 << 20);
+        ServerSocket server(dir.path());
+        QVERIFY(server.listening());
+        chitra::ICloudSource source(&db, &cache, dir.filePath("session"), countingStarter(dir, 1));
+        QSignalSpy errors(&source, &chitra::ICloudSource::errorOccurred);
+        source.signOut();
+        QVERIFY(source.isRunning());
+        QVERIFY(server.accept());
+        QVERIFY(!server.readLine().isEmpty());
+        QVERIFY(server.send("welcome\n")); // which the app hasn't read when it leaves
+        QElapsedTimer took;
+        took.start();
+        source.stop();
+        QVERIFY2(took.elapsed() < 10000, qPrintable(QString::number(took.elapsed())));
+        QVERIFY(!source.isRunning());
+        QCOMPARE(server.readCommand().value("cmd").toString(), QString("hello"));
+        QCOMPARE(server.readCommand().value("cmd").toString(), QString("sign_out"));
+        QCOMPARE(server.readCommand().value("cmd").toString(), QString("shutdown"));
+        QCOMPARE(server.readLine(), QByteArray());
+        QVERIFY(server.ended());
+        QCOMPARE(errors.size(), 0);
+    }
+
+    // tests/standin_server.py, which the tests put their stand-in sidecars behind, listens however
+    // long the library folder's path is (a socket's address holds 107 bytes), and a last log line
+    // without a newline doesn't swallow how the connection ended.
+    void theStandInServerServesDeepFoldersToTheEnd() {
+        QTemporaryDir dir;
+        const QString deep = dir.filePath(QString("a-long-name-").repeated(10));
+        QVERIFY(QDir().mkpath(deep));
+        chitra::CatalogDb db(deep + "/catalog.db");
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, dir.filePath("cache"), 1 << 20);
+        const QString script = dir.filePath("ends.sh");
+        QVERIFY(write(script, "#!/bin/sh\nprintf 'Said last' >&2\nexit 0\n"));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        chitra::ICloudSource source(&db, &cache, dir.filePath("session"), standIn(script));
+        QSignalSpy logs(&source, &chitra::ICloudSource::debugLogLine);
+        QSignalSpy errors(&source, &chitra::ICloudSource::errorOccurred);
+        source.start(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!source.isRunning(), 20000);
+        QVERIFY2(logs.contains(QVariantList{QString("Said last")}), qPrintable(QDebug::toString(logs)));
+        QCOMPARE(errors.size(), 0);
+        QCOMPARE(source.authState(), QString("offline"));
+    }
+
+    // A server that closes the connection before its welcome (of another build, or on its way out)
+    // has the app run `start` and connect again; the commands it waited with go out once, in order.
+    void aConnectionClosedBeforeTheWelcomeIsTriedAgain() {
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, dir.filePath("cache"), 1 << 20);
+        ServerSocket server(dir.path());
+        QVERIFY(server.listening());
+        const QString starter = countingStarter(dir, 0); // the test's server listens on
+        chitra::ICloudSource source(&db, &cache, dir.filePath("session"), starter);
+        QSignalSpy errors(&source, &chitra::ICloudSource::errorOccurred);
+        source.start(true);
+        QVERIFY(server.accept());
+        QVERIFY(!server.readLine().isEmpty());
+        server.hangUp();
+        QVERIFY(server.accept());
+        QVERIFY(!server.readLine().isEmpty());
+        QCOMPARE(readFile(starter + ".runs"), QByteArray("start\n"));
+        QVERIFY(server.send("welcome\n"));
+        QCOMPARE(server.readCommand().value("cmd").toString(), QString("hello"));
+        QCOMPARE(server.readCommand().value("cmd").toString(), QString("auth_resume"));
+        QVERIFY(source.isRunning());
+        QVERIFY(server.send("=0\n"));
+        QTRY_VERIFY(!source.isRunning());
+        QCOMPARE(server.readLine(), QByteArray());
+        QVERIFY(server.ended());
+        QCOMPARE(readFile(starter + ".runs"), QByteArray("start\n"));
+        QCOMPARE(errors.size(), 0);
+    }
+
     // v15 contract with a mocked sidecar: what `asset_link` sends and what its answer becomes,
     // and nothing is sent to a sidecar that doesn't say it has the command.
     void assetLinksFollowTheProtocol() {

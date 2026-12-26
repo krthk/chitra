@@ -85,7 +85,7 @@ client has gone and no work is left that may go on without one (see Leaving abov
 It looks again when such work ends, not on a timer. If iCloud refuses the session meanwhile, whatever request it was, a guest's included, the work ends.
 A sign-in, held deletions and uploads still in their Undo window wait for the app. When it ends, it first
 removes the socket, then stops its work and exits within 2.5 s, whatever still hangs. A client
-that leaves waits for its `=N` for up to 1.5 s: the last one gets it once the server has gone, unless work goes on: then it is let go at once, or after 2.5 s
+that leaves waits for its `=N` for up to 1.5 s, in which it first connects if it hadn't yet, so that what it sent (a `sign_out`) still arrives: the last one gets it once the server has gone, unless work goes on: then it is let go at once, or after 2.5 s
 if a command that takes long is still running. When a client comes after an update, the
 server answers its guests' open requests with a failure and ends, and that client starts a server
 of the new build. Work under way resumes there as after any restart, from the catalog.

@@ -24,9 +24,12 @@ import time
 script, verb, *args = sys.argv[1:]
 if verb != "start":
     os.execv(script, [script, verb, *args])
-path = os.path.join(os.path.dirname(os.path.abspath(args[args.index("--db") + 1])), "chitra-sync.sock")
+library = os.path.dirname(os.path.abspath(args[args.index("--db") + 1]))
+NAME = "chitra-sync.sock"
+# Through the folder's descriptor, as the real server (onlyone.socket_path): an address holds 107 bytes.
+folder = os.open(library, os.O_RDONLY | os.O_DIRECTORY)
 with socket.socket(socket.AF_UNIX) as probe:
-    if probe.connect_ex(path) == 0:
+    if probe.connect_ex(f"/proc/self/fd/{folder}/{NAME}") == 0:
         sys.exit(0)  # one listens already
 ready, told = os.pipe()
 if os.fork():
@@ -35,10 +38,11 @@ if os.fork():
 os.setsid()
 os.closerange(3, told)  # what the test's own process had open: a test runner waits for those
 os.closerange(told + 1, os.sysconf("SC_OPEN_MAX"))
+folder = os.open(library, os.O_RDONLY | os.O_DIRECTORY)  # closed with the rest
 listener = socket.socket(socket.AF_UNIX)
-if os.path.exists(path):
-    os.unlink(path)  # left by one that is gone
-listener.bind(path)
+with contextlib.suppress(FileNotFoundError):
+    os.unlink(NAME, dir_fd=folder)  # left by one that is gone
+listener.bind(f"/proc/self/fd/{folder}/{NAME}")
 listener.listen(16)
 nowhere = os.open(os.devnull, os.O_RDWR)
 for fd in (0, 1, 2):
@@ -68,7 +72,7 @@ def serve(conn: socket.socket) -> None:
         threading.Thread(target=end_after_leaving, args=(conn, os.pidfd_open(child)), daemon=True).start()
         with os.fdopen(errors, "rb") as lines, contextlib.suppress(OSError):
             for line in lines:
-                conn.sendall(b"#" + line)
+                conn.sendall(b"#" + line.rstrip(b"\n") + b"\n")  # the last may have none
         status = os.waitpid(child, 0)[1]
         if os.WIFEXITED(status):  # else it was killed: a crash
             with contextlib.suppress(OSError):
@@ -93,7 +97,7 @@ def end_after_leaving(conn: socket.socket, child: int) -> None:
 
 def leave() -> None:
     with contextlib.suppress(OSError):  # the test may have removed the folder
-        os.unlink(path)
+        os.unlink(NAME, dir_fd=folder)
     os._exit(0)
 
 

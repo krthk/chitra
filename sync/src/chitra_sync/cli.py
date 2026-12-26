@@ -82,7 +82,8 @@ class _Version(argparse.Action):
     def __call__(self, parser: argparse.ArgumentParser, *args: Any) -> None:
         from . import __version__
 
-        parser.exit(message=f"chitra-sync {__version__}\n")
+        print(f"chitra-sync {__version__}")  # on stdout, as argparse's own action
+        parser.exit()
 
 
 def build_parser() -> argparse.ArgumentParser:

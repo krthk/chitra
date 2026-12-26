@@ -81,12 +81,13 @@ def _find_or_start(data_dir: Path, server_args: list[str], attach: Callable[[], 
 
 
 def _listening(data_dir: Path) -> bool | None:
-    """True if a server listens there and doesn't say it is on its way out."""
+    """True if a server listens there and says it isn't on its way out."""
     answer = _ask(data_dir, b'{"role": "status"}\n')
-    with contextlib.suppress(ValueError):
-        if answer is None or (answer and json.loads(answer).get("stopping")):
-            return None
-    return True
+    try:
+        status = json.loads(answer) if answer else None
+    except ValueError:
+        return None
+    return True if isinstance(status, dict) and not status.get("stopping") else None
 
 
 def _ask(data_dir: Path, first_line: bytes) -> bytes | None:

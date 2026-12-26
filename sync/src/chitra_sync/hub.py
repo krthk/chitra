@@ -407,7 +407,11 @@ class Hub:
         if role not in ("app", "guest", "sync"):
             self._left(conn)
             return
-        if build_id() != self._build:
+        try:
+            updated = build_id() != self._build
+        except OSError:  # a file went as it was read: an update under way
+            updated = True
+        if updated:
             # Chitra was updated. The client gets no welcome and starts a server of the files on
             # disk now, which waits until this one is gone.
             self._left(conn)

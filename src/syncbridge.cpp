@@ -36,7 +36,7 @@ CacheTier parseTier(const QString &tierStr) {
 // `chitra-sync start` where the library's folder can't hold a server: no locks or no sockets (starter.py).
 constexpr int kExitNotLockable = 4;
 constexpr int kRounds = 3; // a server of another build, or on its way out, welcomes nobody
-constexpr int kStopMs = 1500; // for the end of the connection, once this client has left
+constexpr int kStopMs = 1500; // to leave: to connect, send what is left and hear the end
 
 // The complete lines in buffer, after data is added to it.
 QList<QByteArray> takeLines(QByteArray &buffer, const QByteArray &data) {
@@ -194,8 +194,6 @@ void ICloudSource::onReadable() {
         return;
     if (m_link != Link::Greeting) {
         ended(m_stopping ? 0 : 1); // without its end: the server crashed
-    } else if (m_stopping) {
-        ended(0);
     } else { // a server on its way out, or of another build: the commands wait for the next one
         QByteArray unsent = std::exchange(m_unsent, {});
         closeLink();
@@ -247,9 +245,7 @@ void ICloudSource::onStarterFinished(int exitCode, QProcess::ExitStatus exitStat
     }
     if (m_link != Link::Starting)
         return;
-    if (m_stopping)
-        ended(0);
-    else if (exitStatus == QProcess::NormalExit && exitCode == 0) // a server listens now
+    if (exitStatus == QProcess::NormalExit && exitCode == 0) // a server listens now
         connectToServer();
     else
         ended(exitStatus == QProcess::NormalExit ? exitCode : 1);
@@ -403,12 +399,22 @@ void ICloudSource::stop() {
         return;
     m_stopping = true;
     const QDeadlineTimer deadline(kStopMs);
-    if (m_link == Link::Starting) {
-        m_starter.closeWriteChannel(); // one that waits for the library's lock gives up
-        if (!m_starter.waitForFinished(int(deadline.remainingTime()))) {
-            m_starter.kill(); // a server it started goes on, and ends when nobody comes
-            m_starter.waitForFinished(1000);
+    // Connect first, within the same time: what was sent meanwhile (a sign_out) still goes out.
+    while (!deadline.hasExpired()) {
+        if (m_link == Link::Starting) {
+            if (!m_starter.waitForFinished(int(deadline.remainingTime())))
+                break; // its finished signal connected, or ended the link
+        } else if (m_link == Link::Greeting) {
+            if (!ready(m_socket.fd, int(deadline.remainingTime())))
+                break;
+            onReadable();
+        } else {
+            break;
         }
+    }
+    if (m_link == Link::Starting) {
+        m_starter.kill(); // a server it started goes on, and ends when nobody comes
+        m_starter.waitForFinished(1000);
     } else if (m_link == Link::Open) {
         sendCommand(QStringLiteral("shutdown"));
         while (!m_unsent.isEmpty() && m_link == Link::Open) {

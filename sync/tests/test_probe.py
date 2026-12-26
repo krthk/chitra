@@ -479,6 +479,14 @@ class VersionTests(unittest.TestCase):
         with patch("importlib.metadata.version", side_effect=importlib.metadata.PackageNotFoundError):
             self.assertEqual(importlib.reload(chitra_sync).__version__, "unknown")
 
+    def test_the_version_goes_to_stdout(self):
+        """The release workflow reads it there."""
+        out, err = io.StringIO(), io.StringIO()
+        with patch("sys.stdout", out), patch("sys.stderr", err), self.assertRaises(SystemExit) as ended:
+            cli.main(["--version"])
+        self.assertEqual(ended.exception.code, 0)
+        self.assertEqual((out.getvalue(), err.getvalue()), (f"chitra-sync {chitra_sync.__version__}\n", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1158,5 +1158,14 @@ class SharedFetchTests(AccountTestCase):
         self.assertEqual(answered, [("p", ("first",)), ("p", ("late",))])
 
 
+class ListeningTests(unittest.TestCase):
+    def test_only_a_server_that_answers_and_stays_listens(self) -> None:
+        """One that closes before it answers is on its way out: `start` starts the next one."""
+        for answer, listening in ((None, None), (b"", None), (b"{", None), (b"[]", None),
+                                  (b'{"stopping":true}', None), (b'{"app":false,"stopping":false}', True)):
+            with self.subTest(answer=answer), patch.object(starter, "_ask", lambda *_, a=answer: a):
+                self.assertIs(starter._listening(Path("/nonexistent")), listening)
+
+
 if __name__ == "__main__":
     unittest.main()
