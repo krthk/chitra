@@ -54,6 +54,11 @@
 //   qt         level: warning | critical | fatal; category; text (2000 a session, then
 //              one qt_capped line)
 //   sync       phase            focus   state: active | inactive | hidden | shown
+//   shelf      the shelf under the search field: action: open | close | pick; reason (close):
+//              outside (a press elsewhere) | escape | search (Enter) | focus (the keyboard
+//              left) | view (the viewer or Places); kind (pick): person | place | year |
+//              recent | dates (Dates…) | stretch (chosen in the date picker). Which one isn't
+//              recorded: the view event's search has the chips
 //   mark       the user pressed ! to keep what just happened
 //   mem        rss_mb, hwm_mb, user_s, sys_s, reason: written with each flush
 //   dropped    n: events lost because the ring filled faster than it was written out; with
@@ -187,6 +192,8 @@ void error(const QString &text);
 void log(const QString &text);
 void qtMessage(QtMsgType type, const char *category, const QString &text);
 void sync(const QString &phase);
+// detail: a close's reason, or a pick's kind.
+void shelf(const QString &action, const QString &detail);
 void focus(Focus state);
 void mark();
 // The image index after the window closed (`chitra index-after-close`): its start (began 0), and

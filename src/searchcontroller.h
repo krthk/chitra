@@ -109,6 +109,8 @@ public:
     Q_INVOKABLE bool pickDates(int firstDay, int lastDay, const QVariant &typed = {});
     // A recent search of suggestions.recents, again: its chips and description in place of those there are.
     Q_INVOKABLE bool pickRecent(int index);
+    // The shelf opened, closed or had something picked: for the usage recording (rec::shelf), while one runs.
+    Q_INVOKABLE void recordShelf(const QString &action, const QString &detail = {}) const;
 
     // The photos of one person in People, whose name others may share.
     void openPerson(const QString &personId, const QString &name);

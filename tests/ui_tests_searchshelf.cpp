@@ -1,6 +1,7 @@
 // Click-through UI tests: the shelf under the search field and the date picker (#697). Run with
 // `chitra_ui_tests SearchShelfUiTests [testFunction...]`.
 #include "ui_test_support.h"
+#include "recordprobe.h"
 #include "searchcontroller.h"
 #include "searchsuggestions.h"
 
@@ -816,6 +817,175 @@ private slots:
         QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at, 1);
         QTRY_VERIFY_WITH_TIMEOUT(ui.backend->viewerOpen(), kWorkerMs);
         QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), QString("icloud|2026-12-1"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A press anywhere but on the field and the shelf closes the shelf, and does what it does there (#745).
+    void aPressElsewhereClosesTheShelf_data() {
+        QTest::addColumn<QString>("where");
+        for (const char *where : {"barSpace", "viewHeading", "photoCount", "sidebarItem", "sidebarSpace", "dayHeader", "daySelect", "timelineRail", "photo"})
+            QTest::newRow(where) << QString(where);
+    }
+
+    void aPressElsewhereClosesTheShelf() {
+        QFETCH(QString, where);
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-outside-" + where, "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        if (where == "daySelect") { // the days have their buttons while photos are selected
+            click(ui.window, ui.visibleTile("icloud|2026-12-3"), Qt::ControlModifier);
+            QTRY_COMPARE(ui.backend->selectedCount(), 1);
+        }
+        QVERIFY(openShelf(ui));
+        // Over the bar's room, how it is read would stand, and in the count's place with it.
+        if (where != "barSpace" && where != "photoCount")
+            typeText(ui.window, "tho");
+        settle(ui.window);
+
+        const auto middle = [](const QRectF &rect) { return rect.center().toPoint(); };
+        QPoint at;
+        if (where == "barSpace") {
+            at = middle(sceneRect(named(ui.root, "searchReadingRoom")));
+        } else if (where == "viewHeading" || where == "photoCount") {
+            QQuickItem *item = named(ui.root, where == "photoCount" ? "photoCountLabel" : "viewHeading");
+            QVERIFY(item->isVisible());
+            at = middle(sceneRect(item));
+        } else if (where == "sidebarItem") {
+            at = middle(sceneRect(named(ui.root, "navFavorites")));
+        } else if (where == "sidebarSpace") {
+            const QRectF side = sceneRect(named(ui.root, "sidebar"));
+            at = QPoint(side.center().x(), side.bottom() - 4);
+        } else if (where == "dayHeader") {
+            QQuickItem *header = nullptr;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (!header && item->isVisible() && item->property("isHeader").toBool())
+                    header = item;
+                for (QQuickItem *child : item->childItems())
+                    walk(child);
+            };
+            walk(named(ui.root, "gridList"));
+            QVERIFY(header);
+            at = QPoint(sceneRect(header).left() + 30, sceneRect(header).center().y());
+        } else if (where == "daySelect") {
+            QQuickItem *button = nullptr;
+            QTRY_VERIFY((button = named(ui.root, "daySelectButton")) && button->isVisible());
+            settle(ui.window);
+            at = middle(sceneRect(button));
+        } else if (where == "timelineRail") {
+            at = middle(sceneRect(named(ui.root, "scrubberRail")));
+        } else {
+            at = middle(sceneRect(ui.visibleTile("icloud|2026-12-3")));
+        }
+        const QString typed = named(ui.root, "searchInput")->property("text").toString();
+        QTest::mouseMove(ui.window, at);
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at);
+        QTRY_VERIFY(!named(ui.root, "searchShelfLoader")->isVisible());
+        if (where == "sidebarItem")
+            QTRY_COMPARE(ui.backend->activeView(), QString("favorites")); // in the one click
+        else
+            QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), typed); // what was typed stays
+        if (where == "daySelect")
+            QTRY_VERIFY(ui.backend->selectedCount() > 1); // the day too
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The note on a search that goes by likeness is not part of the search field: a press there closes the shelf.
+    // The chips stay, and a click in the field opens it again.
+    void aPressOnTheFaceNoteClosesTheShelf() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-note", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QVERIFY(openShelf(ui));
+        click(ui.window, named(ui.root, "searchShelfTile_person_0"));
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "byFaceNote")->isVisible(), kWorkerMs);
+        waitForLists(ui);
+        QVERIFY(named(ui.root, "searchShelf")->property("shown").toBool());
+        click(ui.window, named(ui.root, "byFaceNote"));
+        QTRY_VERIFY(!named(ui.root, "searchShelfLoader")->isVisible());
+        QCOMPARE(chipsOf(ui), QString("person:John Adams"));
+        click(ui.window, named(ui.root, "searchInput"));
+        QTRY_VERIFY(named(ui.root, "searchShelfLoader")->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Presses on the field, how it is read and the shelf leave it open, and so does the wheel over the photos.
+    void aPressInTheSearchKeepsTheShelfOpen() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-inside", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QQuickItem *shelf = openShelf(ui);
+        QVERIFY(shelf);
+        const auto press = [&](const QPointF &scene) {
+            QTest::mouseMove(ui.window, scene.toPoint());
+            QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, scene.toPoint());
+            settle(ui.window);
+            QVERIFY(named(ui.root, "searchShelfLoader")->isVisible());
+        };
+        press(QPointF(sceneRect(shelf).left() + 3, sceneRect(shelf).bottom() - 3)); // no tile there
+        press(sceneRect(named(ui.root, "searchIcon")).center());
+        press(sceneRect(named(ui.root, "searchInput")).center());
+        typeText(ui.window, "2019");
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchReadingPiece0"), kWorkerMs);
+        settle(ui.window);
+        press(sceneRect(named(ui.root, "searchReadingPiece0")).center());
+        const QPointF photos = sceneRect(named(ui.root, "gridArea")).center();
+        QWheelEvent wheel(photos, ui.window->mapToGlobal(photos), QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(ui.window, &wheel);
+        settle(ui.window);
+        QVERIFY(named(ui.root, "searchShelfLoader")->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The recording says when the shelf opened, why it closed and what kind of thing was picked there.
+    void theRecordingSaysHowTheShelfWasUsed() {
+        const TestRecording recording;
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-recording", "en", false, seedShelfCatalog));
+        QVERIFY(ui.backend->recording());
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        auto *loader = named(ui.root, "searchShelfLoader");
+        QVERIFY(openShelf(ui));
+        click(ui.window, named(ui.root, "viewHeading")); // outside
+        QTRY_VERIFY(!loader->isVisible());
+        click(ui.window, named(ui.root, "searchInput"));
+        QTRY_VERIFY(loader->isVisible());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!loader->isVisible());
+        click(ui.window, named(ui.root, "searchInput"));
+        QTRY_VERIFY(loader->isVisible());
+        settle(ui.window);
+        click(ui.window, named(ui.root, "searchShelfTile_person_0"));
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:John Adams"), kWorkerMs);
+        waitForLists(ui);
+        pressKey(ui.window, Qt::Key_Return); // a search run
+        QTRY_VERIFY(!loader->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(ui.hasVisibleLibraryFocus(), kWorkerMs); // its answer is for the photos
+        click(ui.window, named(ui.root, "searchInput"));
+        QTRY_VERIFY(loader->isVisible());
+        named(ui.root, "gridArea")->forceActiveFocus(); // the keyboard goes elsewhere
+        QTRY_VERIFY(!loader->isVisible());
+
+        chitra::rec::finish();
+        QStringList shelf;
+        for (const QString &name : QDir(recording.dir).entryList({"*.jsonl"}, QDir::Files, QDir::Name)) {
+            QFile file(QDir(recording.dir).filePath(name));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            for (const QByteArray &line : file.readAll().split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("ev").toString() == "shelf")
+                    shelf << (o.value("action").toString() + " " + o.value("reason").toString() + o.value("kind").toString()).trimmed();
+            }
+        }
+        QCOMPARE(shelf, (QStringList{"open", "close outside", "open", "close escape", "open", "pick person", "close search",
+                                     "open", "close focus"}));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

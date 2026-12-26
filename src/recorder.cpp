@@ -51,7 +51,7 @@ constexpr qsizetype kUnwrittenMax = 8 << 20; // lines kept for a write that fail
 
 enum Kind : uint16_t {
     kMilestone = 1, kInput, kInputFrame, kFrames, kBusy, kView, kImage, kNotice, kError, kLog,
-    kQt, kQtCapped, kSync, kFocus, kMark, kStringsFull, kIndex,
+    kQt, kQtCapped, kSync, kFocus, kMark, kStringsFull, kIndex, kShelf,
 };
 
 // One slot of the ring. seq is idx + 1 once the event idx is complete, written last; 0 while
@@ -510,6 +510,12 @@ struct Converter {
         case kFocus:
             begin("focus", c.t);
             word("state", focusName(c.a));
+            break;
+        case kShelf:
+            begin("shelf", c.t);
+            str("action", c.s0);
+            if (c.s1)
+                str(c.a ? "kind" : "reason", c.s1);
             break;
         case kMark:
             begin("mark", c.t);
@@ -1175,6 +1181,13 @@ void sync(const QString &phase) {
         return;
     if (Use u; u)
         put(u.s, kSync, now(), 0, 0, internLocked(u.s, phase));
+}
+
+void shelf(const QString &action, const QString &detail) {
+    if (!on())
+        return;
+    if (Use u; u)
+        put(u.s, kShelf, now(), action == QLatin1String("pick"), 0, internLocked(u.s, action), internLocked(u.s, detail));
 }
 
 void focus(Focus state) {

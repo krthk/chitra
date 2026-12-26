@@ -207,6 +207,9 @@ private slots:
                    false, true);
         rec::qtMessage(QtWarningMsg, "qt.qml", "Main.qml:1: oops");
         rec::sync("downloading");
+        rec::shelf("close", "outside");
+        rec::shelf("pick", "person");
+        rec::shelf("open", {});
         rec::focus(rec::Focus::Inactive);
         rec::mark();
         rec::stop();
@@ -285,6 +288,12 @@ private slots:
         QCOMPARE(qt.value("category").toString(), QString("qt.qml"));
         QCOMPARE(qt.value("text").toString(), QString("Main.qml:1: oops"));
         QCOMPARE(withEv(lines, "sync").value(0).value("phase").toString(), QString("downloading"));
+        const auto shelf = withEv(lines, "shelf");
+        QCOMPARE(shelf.size(), 3);
+        QCOMPARE(shelf.value(0).value("reason").toString(), QString("outside"));
+        QCOMPARE(shelf.value(1).value("kind").toString(), QString("person"));
+        QCOMPARE(shelf.value(2).value("action").toString(), QString("open"));
+        QVERIFY(!shelf.value(2).contains("reason") && !shelf.value(2).contains("kind"));
         QCOMPARE(withEv(lines, "focus").value(0).value("state").toString(), QString("inactive"));
         QCOMPARE(withEv(lines, "mark").size(), 1);
         const QJsonObject mem = withEv(lines, "mem").value(0);
