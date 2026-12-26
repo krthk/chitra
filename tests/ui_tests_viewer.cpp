@@ -155,7 +155,11 @@ private slots:
         QTRY_VERIFY((player = named(ui.root, "videoPlayerView")));
         QTRY_VERIFY_WITH_TIMEOUT(player->property("positionMs").toInt() > 0, 10000);
         QVERIFY(QMetaObject::invokeMethod(player, "seekBy", Q_ARG(QVariant, QVariant(3000))));
-        QTRY_VERIFY(player->property("positionMs").toInt() >= 3000);
+        // The player reports the seek target at once, but until a frame after it plays, a position
+        // from before the seek can still come in (#676): wait for playback to move past the target.
+        const int seekTarget = player->property("positionMs").toInt();
+        QVERIFY(seekTarget >= 3000);
+        QTRY_VERIFY(player->property("positionMs").toInt() > seekTarget);
         QVERIFY(!QFileInfo::exists(ui.dir.filePath("cache/videos/stream.mp4")));
         QVERIFY(writeFile(finish, "ready"));
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->syncSynced(), 77, 15000); // after the app handled asset_ready
