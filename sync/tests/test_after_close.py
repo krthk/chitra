@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any, Callable
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_shared_server import GUARD_SEC, Client, SharedServerCase
 
@@ -609,6 +609,37 @@ class BuildIdTests(unittest.TestCase):
                 second = onlyone.build_id()
                 Path(package, "another.py").touch()
                 self.assertEqual(len({first, second, onlyone.build_id()}), 3)
+
+    def test_chitra_stop_has_its_answer_before_the_main_thread_ends(self) -> None:
+        """The main thread may end the process as soon as it is told to: the answer goes first."""
+        with tempfile.TemporaryDirectory() as folder:
+            server = hub.Hub(Path(folder), {})
+            self.addCleanup(os.close, server._dir)
+            self.addCleanup(server.close)
+            server._server = Mock(report=Mock(return_value={"sync": {}}))
+            mine, theirs = socket.socketpair()
+            self.addCleanup(mine.close)
+            self.addCleanup(theirs.close)
+            theirs.setblocking(False)
+            answered: list[bool] = []
+
+            class Commands:  # the main thread's queue: it may end the process once it has the None
+                def put(self, item: Any) -> None:
+                    if item is None:
+                        try:
+                            answered.append(theirs.recv(4096).endswith(b"\n"))
+                        except BlockingIOError:
+                            answered.append(False)
+
+            server._commands = Commands()
+            # No exit timer: it would end this test process.
+            with patch.object(hub.threading, "Thread") as timer:
+                # stop_syncing() may hang: the exit timer has started before it.
+                timer_started: list[bool] = []
+                server._server.stop_syncing.side_effect = lambda: timer_started.append(timer.return_value.start.called)
+                server._report(hub._Conn(mine), stop=True)
+            self.assertEqual((timer_started, answered), ([True], [True]))
+            timer.return_value.start.assert_called_once()
 
     def test_files_that_go_as_they_are_read_are_an_update(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

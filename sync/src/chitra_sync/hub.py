@@ -465,13 +465,16 @@ class Hub:
     def _report(self, conn: _Conn, *, stop: bool) -> None:
         """Say what goes on, and first stop if asked to. With the app here that is for the app."""
         app = self._app is not None and self._app.reading
-        if stop and not app and self._listener is not None:
-            self._stop()  # first: from here on this process ends, whatever the next line waits for
+        stopping = stop and not app and self._listener is not None
+        if stopping:
+            self._stop(end=False)  # first: from here on this process ends, whatever the next line waits for
             self._server.stop_syncing()
         report = {**self._server.report(), "app": app, "stopping": self._listener is None}
         with self._lock:
             self._write_locked(conn, json.dumps(report, separators=(",", ":")).encode() + b"\n")
         self._left(conn)
+        if stopping:
+            self._commands.put(None)  # only now: an idle main thread ends the process at once
 
     def _refuse(self, conn: _Conn, code: str, message: str) -> None:
         """Turn away a client that no other server would serve either; it ends with status 1."""
@@ -491,8 +494,9 @@ class Hub:
         if last:
             self._decide_by = time.monotonic() + EXIT_SEC
 
-    def _stop(self) -> None:
-        """Take no more clients, and end once the commands that came before this are done."""
+    def _stop(self, *, end: bool = True) -> None:
+        """Take no more clients, and end once the commands that came before this are done. Without
+        ``end`` the caller tells the main thread to end itself, once it has nothing more to send."""
         if self._listener is None:
             return
         self.close()
@@ -508,4 +512,5 @@ class Hub:
             os._exit(0)
 
         threading.Thread(target=leave, daemon=True, name="chitra-exit").start()
-        self._commands.put(None)
+        if end:
+            self._commands.put(None)
