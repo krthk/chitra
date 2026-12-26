@@ -162,7 +162,8 @@ private slots:
         QTest::newRow("camera") << "canon powershot 9 dog" << "0:camera(PowerShot 9) text(dog)";
         QTest::newRow("part of a name") << "powershot beaches geo" << "text(powershot beaches geo)";
         QTest::newRow("joining words") << "ben and rose in georgia" << "0:person(Ben Okafor) 1:person(Rose Carter) 2:place(Georgia)";
-        QTest::newRow("quoted") << "\"japan\" beach \"exit\" dog" << "words(japan) 0:album(a4|a5) words(exit) text(dog)";
+        QTest::newRow("quoted") << "\"japan\" beach \"exit\" dog" << "words(japan) 0:text(beach dog) words(exit)";
+        QTest::newRow("single-word album with keyword") << "beach album dog" << "0:album(a4|a5) text(album dog)";
         QTest::newRow("one description") << "old georgia houses" << "text(old houses) 0:place(Georgia)";
         QTest::newRow("unspaced scripts") << QStringLiteral("\u82b1\u5b50\u306e\u30d3\u30c7\u30aa")
             << QStringLiteral("0:person(\u82b1\u5b50) 1:kind(Videos)");
@@ -210,6 +211,34 @@ private slots:
         turns.clear();
         // A year that became a word leaves room for another date.
         QCOMPARE(turn("2024 2025", 0), QString("0:text(2024) 1:date(20250101-20251231)"));
+        turns.clear();
+
+        // Towns (#744) and single-word albums stay plain text in visual descriptions,
+        // read as chips in place/album context or standalone, and toggle cleanly with one turn.
+        chitra::SearchNames withTowns = names;
+        withTowns.add({"Marina"}, {chitra::SearchChip::Place, "Marina", {}, {"Marina"}, 0, 0, chitra::SearchChip::kTown});
+        withTowns.add({"Mountain View"}, {chitra::SearchChip::Place, "Mountain View", {}, {"Mountain View"}, 0, 0, chitra::SearchChip::kTown});
+        const auto readT = [&](const QString &typed) { return chitra::readSearch(typed, {}, withTowns, QLocale(QLocale::English), 2026, turns); };
+        const auto turnT = [&](const QString &typed, int part) {
+            turns = readT(typed).turned(part, turns);
+            return pieces(readT(typed));
+        };
+        QCOMPARE(pieces(readT("boats at the marina")), QString("text(boats at the) 0:place(Marina)"));
+        QCOMPARE(pieces(readT("marina sunset")), QString("0:text(marina sunset)"));
+        QCOMPARE(pieces(readT("mountain view sunset")), QString("0:text(mountain view sunset)"));
+        QCOMPARE(pieces(readT("sunset in mountain view")), QString("text(sunset in) 0:place(Mountain View)"));
+        QCOMPARE(pieces(readT("marina trip")), QString("0:place(Marina) text(trip)"));
+        QCOMPARE(pieces(readT("marina")), QString("0:place(Marina)"));
+        QCOMPARE(pieces(readT("marina 2024")), QString("0:place(Marina) 1:date(20240101-20241231)"));
+        // One turn flips a plain-by-default town into a Place chip, and a second turn returns cleanly to plain.
+        QCOMPARE(turnT("marina sunset", 0), QString("0:place(Marina) text(sunset)"));
+        QCOMPARE(turnT("marina sunset", 0), QString("0:text(marina sunset)"));
+        QVERIFY(turns.isEmpty());
+        // Single-word album behaves the same way inside descriptions vs standalone.
+        QCOMPARE(pieces(readT("beach sunset")), QString("0:text(beach sunset)"));
+        QCOMPARE(turnT("beach sunset", 0), QString("0:album(a4|a5) text(sunset)"));
+        QCOMPARE(turnT("beach sunset", 0), QString("0:text(beach sunset)"));
+        QVERIFY(turns.isEmpty());
     }
 
     // #566: found by the catalog alone or with a description, whatever else the index would rank higher.
