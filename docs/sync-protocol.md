@@ -1,4 +1,4 @@
-# Sync Protocol v26 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v27 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync`'s server, `sync/src/chitra_sync/hub.py` and `server.py`). The UI never talks to Apple;
@@ -104,6 +104,8 @@ catalog, use them. A `sync` that is owed to a command counts as running, also wh
 [a guest's `sync_start`](#a-guests-sync-v20), and tells nobody how it ended. If no session is open, it resumes the saved one by itself, or joins the
 resume under way, unless a sync was recent or `sign-in-needed` is there. `chitra-sync sync`, with the arguments of `start`,
 `--unless-within` and `--work-after-close`, sends it, starts the server first as `start` does if there is none, and ends. A read of an old catalog starts that.
+With `--record` (v27: the command's `diagnostics.record` is on) the line also has `"record": true`, which turns the server's
+recording on as a `hello`'s does.
 
 **Where the catalog can't be shared**, because its file system has no locks or no sockets,
 `start` exits with status 4, and neither the app nor a command can sync or download there (the
@@ -140,6 +142,7 @@ locking anyway (v23; until v22 the app was served alone there).
 | 24 | `album_delete`; correlated `album_deleted` |
 | 25 | A guest's `sync_start` and the socket's `sync` take `work_after_close`: without the app, the passes after the sync go on |
 | 26 | `shared_album_add`, `shared_album_cancel`; `shared_album_progress`, `shared_album_added`; `canSharedAlbums` capability |
+| 27 | `hello.record`, and `record` on the socket's `sync` line |
 
 Except for v16, which changed two commands in place (the UI and the sidecar ship together, and
 an older sidecar refuses the new form as `invalid_request` without writing anything), v22, which dropped an event, and v23,
@@ -209,7 +212,7 @@ file-based paths. There is no adaptive quality.
 
 | Command | Fields | Effect |
 |---|---|---|
-| `hello` | `protocol` (int, the UI's version), `icloud_writes` (bool, v2), `sync_paused` (bool, v17: syncing is paused, until a `sync_start`; a guest's is ignored), `work_after_close` (bool, v19: a running sync, uploads and a `shared_album_add` go on once the app has left; a guest's is ignored) | Handshake; always the first command, after the first line on the socket and its `welcome`. Replies with `hello`, then `capabilities` |
+| `hello` | `protocol` (int, the UI's version), `icloud_writes` (bool, v2), `sync_paused` (bool, v17: syncing is paused, until a `sync_start`; a guest's is ignored), `work_after_close` (bool, v19: a running sync, uploads and a `shared_album_add` go on once the app has left; a guest's is ignored), `record` (bool, v27: the client's `diagnostics.record` is on. The server then records what it does into the same files as the app, from then until it exits; nothing turns it off. A guest's counts too. See [Usage recording](architecture.md#usage-recording-q64)) | Handshake; always the first command, after the first line on the socket and its `welcome`. Replies with `hello`, then `capabilities` |
 | `auth_resume` | `apple_id` (optional; else the one saved by the last sign-in) | Reuse the cached trusted session. Never prompts or sends a password. `offline` when iCloud can't be reached, `session_expired` when it refuses the session. While `offline`, window focus and `R` send it again; nothing retries on its own |
 | `auth_login` | `apple_id`, `password` | SRP login. The password lives in memory only and is never logged |
 | `auth_2fa` | `code` | Submit the 6-digit code and trust the session |

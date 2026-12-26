@@ -1471,11 +1471,37 @@ anywhere: the files stay in `$XDG_STATE_HOME/chitra/recording` (`CHITRA_RECORD_D
   top of `src/recorder.h`, which is the contract with the report.
 - **The report:** `python3 scripts/recording_report.py` reads the files and prints Markdown for an agent. It leads with
   what got worse in the newest build compared with earlier ones, then the slowest interactions, what happened around
-  each mark, notice and error text by length, and Qt warnings. By default it reads only the installed app's sessions on
+  each mark, notice and error text by length, Qt warnings, and a Sync section: runs and zone steps against the previous
+  build (only runs that were done, whole, and steps not cut short are timed), requests that failed or were sent
+  again, records skipped by reason, download failures by tier, stalls and exceptions, and what went on while no window
+  was open. By default it reads only the installed app's sessions on
   this computer: development and test builds run with the same settings and would mix in.
+- **The sync server records too.** Each client's `hello` (and the socket's `sync` line from `chitra-sync sync`) carries
+  `record`, its own `diagnostics.record`. The first `true` turns `chitra_sync/recording.py` on, and it stays on until the
+  server exits, so a sync, uploads and downloads that go on after the window closes are in the record. It writes its
+  own session (`"proc": "sync"`, with the commit of the build that started it, from `CHITRA_COMMIT`) into the same day
+  files, appending under the same `flock`. Off, nothing is set up: no thread, file, hook or patch, and each hook tests
+  one module flag. On, events go into a bounded queue (20000, then counted as dropped), and a writer thread writes them
+  out 5 s after the first one waits, at 256 waiting, at the end of a run and at exit, and otherwise sleeps. Only the
+  writer waits for the file, so a lock another process holds on it never holds up a command; exit waits at most 0.5 s.
+  Lines a write couldn't take are kept for the next (8 MiB, as in the app). What it
+  records is per request, run, zone, batch or download, never per photo: HTTP requests to Apple (by patching
+  `requests.Session.send` once it is on, with the attempt and wait of a request sent again; only an API's path is kept,
+  anything else is named by its host), runs and each zone step (a run under way when recording starts is marked
+  partial; a step that raised, gave up before its work was done (a failed lookup left to the next sync, a delta not
+  read to its end) or that the run's stop or failure cut short is marked incomplete, as is a pass that gave way to a
+  queued sync, whose run ends `yielded`),
+  catalog write batches with their wait for the write lock, records skipped (summed per reason at a run's end, with
+  three examples, each run its own), downloads by tier and the queue's depth, iCloud writes, the server's clients and
+  why it exits, a stall (sync or downloads pending 60 s without progress, checked only while they are pending), and
+  any uncaught exception, written out at once with the end of its traceback. Free text goes through `redact.py` whole, before
+  it is cut to length; no token, cookie, password or Apple ID is recorded.
+- **The image index after close** (`chitra index-after-close`) records its own session (`"proc": "index"`) when its
+  config has the recording on: when it started, how long it ran, why it stopped and a failure's text.
 - **Adding to it:** a feature whose slow or failing case doesn't show in those events records its own, through a typed
-  function in `chitra::rec`, behind `rec::on()`, and documents the fields in `recorder.h`. UI tests check that a real
-  input produces the events the report relies on.
+  function in `chitra::rec` (in the sidecar, `recording.event`), behind `rec::on()` (`recording.on`), and documents the
+  fields in `recorder.h`. UI tests check that a real input produces the events the report relies on; the sidecar's
+  `tests/test_recording.py` does the same against the fake CloudKit.
 
 ---
 
@@ -1485,7 +1511,7 @@ Each client (`ICloudSource` in `src/syncbridge.cpp`) connects to the library's s
 
 In `sync/src/chitra_sync/`, `starter.py` is `start` and `sync`, `hub.py` the server's side of the socket with its clients and roles, and `onlyone.py` the locks; `server.py` runs the protocol, sign-in, sync and the resolver that looks assets up for downloads; `downloader.py` owns the download queue, its workers and cancellation, under its own lock; and `records.py` turns CloudKit records into catalog rows and URLs without making a request.
 
-The full contract, **Sync Protocol v26**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
+The full contract, **Sync Protocol v27**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
 - Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `work_after_close`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `album_delete`, `shared_album_add`, `shared_album_cancel`, `asset_link`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
 - **Favorite (v5) & Delete (v7).** Both take 1 to 500 photos and answer for each one (v16); the sidecar writes them 100 at a time. Favorite overlays the pending hearts without mutating the shared snapshot or writing SQLite; a photo iCloud refuses, auth loss, sidecar exit or timeout rolls back what wasn't confirmed. Delete updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.

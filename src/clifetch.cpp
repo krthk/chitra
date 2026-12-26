@@ -7,6 +7,7 @@
 #include "cachepass.h"
 #include "clicatalog.h"
 #include "config.h"
+#include "recorder.h"
 #include "singleinstance.h"
 #include "syncbridge.h"
 
@@ -129,6 +130,7 @@ void Fetcher::start() {
     m_cache = std::make_unique<chitra::CacheManager>(m_db.get(), m_paths.cacheDir);
     m_source = std::make_unique<chitra::ICloudSource>(m_db.get(), m_cache.get(), m_paths.sessionDir, m_paths.syncExecutable);
     m_source->setDownloadsOnly();
+    m_source->setRecord(chitra::rec::configured(m_paths.configPath));
     connect(m_source.get(), &chitra::ICloudSource::authRequired, this, &Fetcher::authChanged);
     connect(m_source.get(), &chitra::ICloudSource::assetReady, this,
             [this](const QString &source, const QString &id, CacheTier tier) {

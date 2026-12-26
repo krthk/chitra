@@ -979,7 +979,10 @@ private slots:
         QCOMPARE(results->property("color").value<QColor>().alpha(), 255);
         QQuickItem *lastResult = named(ui.root, "mapSearchResult_7");
         QVERIFY(lastResult);
-        QCOMPARE(resultsRect.bottom() - lastResult->mapRectToScene(lastResult->boundingRect()).bottom(), 4.0);
+        // Once the list has laid out its rows: right after it shows, the last may not be in place yet.
+        QTRY_COMPARE(results->mapRectToScene(results->boundingRect()).bottom()
+                         - lastResult->mapRectToScene(lastResult->boundingRect()).bottom(),
+                     4.0);
         auto *map = qobject_cast<chitra::MapController *>(ui.backend->mapController());
         QVERIFY(map);
         const QString pickedName = map->searchPlaces("san").value(0).toMap().value("name").toString();

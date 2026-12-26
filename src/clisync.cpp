@@ -20,6 +20,7 @@
 #include "clifetch.h"
 #include "config.h"
 #include "indexafterclose.h"
+#include "recorder.h"
 #include "syncbridge.h"
 #include "syncserver.h"
 
@@ -75,7 +76,10 @@ bool startSync(const Backend::Options &paths) {
                           QStringLiteral("--unless-within"), QString::number(kSyncEverySec)};
     if (workAfterClose(paths))
         arguments << QStringLiteral("--work-after-close");
+    if (chitra::rec::configured(paths.configPath))
+        arguments << QStringLiteral("--record"); // the server records this sync (diagnostics.record)
     sidecar.setArguments(arguments);
+    sidecar.setProcessEnvironment(chitra::syncserver::environment());
     sidecar.setWorkingDirectory(QDir::rootPath());
     sidecar.setStandardInputFile(QProcess::nullDevice());
     sidecar.setStandardOutputFile(QProcess::nullDevice());
@@ -131,7 +135,8 @@ class SyncGuest {
 public:
     explicit SyncGuest(const Backend::Options &paths)
         : m_db(QDir(paths.dataDir).filePath(QStringLiteral("catalog.db"))), m_cache(&m_db, paths.cacheDir),
-          m_source(&m_db, &m_cache, paths.sessionDir, paths.syncExecutable) {
+          m_source(&m_db, &m_cache, paths.sessionDir, paths.syncExecutable),
+          m_record(chitra::rec::configured(paths.configPath)) {
         m_source.setWorkAfterClose(workAfterClose(paths));
     }
 
@@ -171,6 +176,7 @@ public:
                  answer.value(QStringLiteral("changed")).toInteger(), answer.value(QStringLiteral("deleted")).toInteger()});
         });
         m_source.setDownloadsOnly();
+        m_source.setRecord(m_record);
         m_source.start();
         if (timeoutSec > 0)
             QTimer::singleShot(timeoutSec * 1000, &loop, &QEventLoop::quit);
@@ -185,6 +191,7 @@ private:
     chitra::CatalogDb m_db; // not opened: chitra-sync writes what it finds
     chitra::CacheManager m_cache;
     chitra::ICloudSource m_source; // stops chitra-sync and waits for it as it goes
+    bool m_record = false; // diagnostics.record
 };
 
 QJsonValue isoTime(std::optional<qint64> epochMs) {

@@ -100,6 +100,7 @@ void ICloudSource::start(bool autoResume) {
         {QStringLiteral("icloud_writes"), m_icloudWrites},
         {QStringLiteral("sync_paused"), m_syncPaused},
         {QStringLiteral("work_after_close"), m_workAfterClose},
+        {QStringLiteral("record"), m_record},
     });
     if (autoResume) {
         m_authState = QStringLiteral("resuming");
@@ -145,6 +146,7 @@ void ICloudSource::startServer() {
     m_link = Link::Starting;
     m_starterOut[0].clear();
     m_starterOut[1].clear();
+    m_starter.setProcessEnvironment(syncserver::environment());
     m_starter.start(m_syncExecutable, {
         QStringLiteral("start"),
         QStringLiteral("--db"), m_db->dbPath(),

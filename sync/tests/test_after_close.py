@@ -652,8 +652,8 @@ class BuildIdTests(unittest.TestCase):
             conn = hub._Conn(mine)
             stopped = []
             with patch.object(hub, "build_id", side_effect=FileNotFoundError), \
-                    patch.object(server, "_stop", lambda: stopped.append(True)):
+                    patch.object(server, "_stop", lambda why: stopped.append(why)):
                 server._introduce(conn, {"role": "app"})
-            self.assertEqual(stopped, [True])
+            self.assertEqual(stopped, ["updated"])
             self.assertTrue(conn.done)
             self.assertFalse(conn.known)
