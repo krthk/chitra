@@ -129,7 +129,7 @@ static void printUsage() {
         "  chitra propose album \"<title>\" <id>...\n"
         "                             Create an iCloud album with these photos\n"
         "\n"
-        "After the window has closed, a sync, uploads, posts to a Shared Album and search setup finish in the background:\n"
+        "After the window has closed, a sync, uploads, posts to a Shared Album and indexing finish in the background:\n"
         "  chitra status              Show what is running, and what waits for you\n"
         "  chitra stop                Stop it; Chitra continues from there the next time it starts,\n"
         "                             except a post to a Shared Album: check the album before posting again\n"

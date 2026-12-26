@@ -2,6 +2,7 @@
 #include "ui_test_support.h"
 #include "recorder.h"
 #include "recordprobe.h"
+#include "uploadcontroller.h"
 
 class SyncUiTests : public UiTestBase {
     Q_OBJECT
@@ -861,6 +862,249 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #789: a short sync changes nothing in the header. One that lasts gets a dot, and nothing turns.
+    void theCloudIsStillAndGetsADot() {
+        QTemporaryDir script;
+        QVERIFY(syncStatusState(script.path(), "authenticated", "idle"));
+        UiHarness ui;
+        QVERIFY(ui.init("sync-dot", "en", false, seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        auto *header = named(ui.root, "syncHeader");
+        auto *dot = named(ui.root, "syncDot");
+        auto *sidebar = named(ui.root, "sidebar");
+        QVERIFY(header && dot && sidebar);
+        const auto phase = [&](const QString &name) {
+            if (!syncStatusState(script.path(), "authenticated", name))
+                return false;
+            ui.backend->retryAuth();
+            return QTest::qWaitFor([&] { return ui.backend->syncPhase() == name && ui.backend->authState() == "authenticated"; }, 5000);
+        };
+        const auto picture = [&] {
+            settle(ui.window);
+            const QImage frame = grabScene(ui.window);
+            const qreal scale = qreal(frame.width()) / ui.window->width();
+            const QRectF area = header->mapRectToScene(header->boundingRect());
+            return frame.copy(QRectF(area.topLeft() * scale, area.size() * scale).toRect());
+        };
+        QCOMPARE(header->property("dotDelay").toInt(), 3000);
+        const QImage idle = picture();
+        QVERIFY(phase("changes"));
+        QCOMPARE(header->property("coreState").toString(), QString("syncing"));
+        QVERIFY(!dot->isVisible());
+        QVERIFY(!named(ui.root, "syncRing"));
+        QCOMPARE(picture(), idle);
+        QVERIFY(phase("idle"));
+
+        // What the user started has its dot at once.
+        const auto upload = [&](const QString &state) {
+            return syncStatusState(script.path(), "authenticated", "idle", false, 0,
+                {{"events", QJsonArray{QJsonObject{{"event", "upload_state"}, {"upload_id", 1}, {"state", state}}}}});
+        };
+        QVERIFY(upload("uploading"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(ui.backend->uploads()->property("uploading").toBool());
+        QVERIFY(dot->isVisible() && !header->property("longSync").toBool());
+        // Nor does its time count for a sync that comes along.
+        header->setProperty("dotDelay", 50);
+        QTest::qWait(150);
+        QVERIFY(!header->property("longSync").toBool());
+        header->setProperty("dotDelay", 3000);
+        QVERIFY(upload("discarded"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(!ui.backend->uploads()->property("uploading").toBool());
+        QTRY_VERIFY(!dot->isVisible());
+
+        header->setProperty("dotDelay", 100);
+        QVERIFY(phase("changes"));
+        QTRY_VERIFY(dot->isVisible());
+        QVERIFY(picture() != idle);
+        QVERIFY(ui.snapshot("dot"));
+        QVERIFY(phase("idle"));
+        QVERIFY(!dot->isVisible());
+        QVERIFY(!header->property("longSync").toBool());
+        QCOMPARE(picture(), idle);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #789: an import with a known total shows how far it is, on the cloud and in its menu. The line
+    // under the top bar is gone.
+    void anImportShowsHowFarItIs_data() { scrubberViewportAndReflow_data(); }
+    void anImportShowsHowFarItIs() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QTemporaryDir script;
+        QVERIFY(syncStatusState(script.path(), "authenticated", "crawl", false, 125'480)); // of 300,000
+        UiHarness ui;
+        QVERIFY(ui.init("sync-ring-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
+                        seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
+        QTRY_COMPARE(ui.backend->syncSynced(), 125'480);
+        auto *header = named(ui.root, "syncHeader");
+        header->setProperty("dotDelay", 0);
+        QVERIFY(!named(ui.root, "syncProgressBar"));
+        QTRY_VERIFY(named(ui.root, "syncRing"));
+        QTRY_COMPARE(named(ui.root, "syncRing")->property("percent").toInt(), 41);
+        QVERIFY(!named(ui.root, "syncDot")->isVisible());
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        click(ui.window, named(ui.root, "syncStatusButton"));
+        QTRY_VERIFY(popup->property("opened").toBool());
+        settle(ui.window); // laid out
+        auto *bar = named(ui.root, "syncMenuBar");
+        auto *fill = named(ui.root, "syncMenuBarFill");
+        QVERIFY(bar && bar->isVisible() && bar->width() > 100 && fill);
+        QCOMPARE(bar->property("fraction").toDouble(), 125'480 / 300'000.0);
+        QCOMPARE(fill->width(), bar->width() * 125'480 / 300'000.0);
+        // It fills from the leading side.
+        QCOMPARE(fill->mapToItem(bar, QPointF()).x() > 1, language == "ar");
+        QVERIFY(!named(ui.root, "syncRefreshAction")->isVisible()); // a sync runs
+        QVERIFY(ui.snapshot("menu"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!popup->property("visible").toBool());
+
+        QVERIFY(syncStatusState(script.path(), "authenticated", "idle"));
+        ui.backend->retryAuth();
+        QTRY_COMPARE(ui.backend->syncPhase(), QString("idle"));
+        QVERIFY(!named(ui.root, "syncRing"));
+        QVERIFY(!bar->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #789: a sidebar row under the pointer is washed, less than the open one.
+    void sidebarRowsAnswerThePointer() {
+        UiHarness ui;
+        QVERIFY(ui.init("sidebar-hover", "en", false, seedMultiYearCatalog));
+        auto *open = named(ui.root, "navAll");
+        auto *row = named(ui.root, "navFavorites");
+        QVERIFY(open && row);
+        const auto colorIn = [&](QQuickItem *item) {
+            settle(ui.window);
+            const QImage frame = grabScene(ui.window);
+            const QPointF at = item->mapToScene(QPointF(item->width() * 0.7, item->height() / 2));
+            return frame.pixelColor((at * (qreal(frame.width()) / ui.window->width())).toPoint());
+        };
+        const auto away = [](const QColor &a, const QColor &b) {
+            return std::abs(a.red() - b.red()) + std::abs(a.green() - b.green()) + std::abs(a.blue() - b.blue());
+        };
+        QTest::mouseMove(ui.window, QPoint(ui.window->width() / 2, ui.window->height() / 2));
+        const QColor plain = colorIn(row), selected = colorIn(open);
+        QTest::mouseMove(ui.window, row->mapToScene(QPointF(row->width() / 2, row->height() / 2)).toPoint());
+        QTRY_VERIFY(colorIn(row) != plain);
+        QVERIFY(away(colorIn(row), plain) < away(selected, plain));
+        QTest::mouseMove(ui.window, QPoint(ui.window->width() / 2, ui.window->height() / 2));
+        QTRY_COMPARE(colorIn(row), plain);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #789: one highlight under the chosen of Years, Months, Days and All Photos, which slides there
+    // unless the desktop's animations are off.
+    void theChosenSegmentsHighlight_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("animations");
+        QTest::newRow("en") << "en" << true;
+        QTest::newRow("ar") << "ar" << true;
+        QTest::newRow("still") << "en" << false;
+    }
+    void theChosenSegmentsHighlight() {
+        QFETCH(QString, language);
+        QFETCH(bool, animations);
+        UiHarness ui;
+        ui.desktopAnimations = animations;
+        QVERIFY(ui.init("granularity-" + QString::fromLatin1(QTest::currentDataTag()), language, false, seedMultiYearCatalog));
+        settle(ui.window);
+        auto *highlight = named(ui.root, "granularityHighlight");
+        QVERIFY(highlight);
+        const auto under = [&](const QString &id) {
+            auto *segment = named(ui.root, "granularity_" + id);
+            if (!segment)
+                return false;
+            const QRectF want = segment->mapRectToItem(highlight->parentItem(), segment->boundingRect());
+            return std::abs(highlight->x() - want.x()) < 0.5 && std::abs(highlight->width() - want.width()) < 0.5;
+        };
+        QVERIFY(under(ui.backend->gridGranularity())); // in place from the start
+        for (const QString &id : {QString("all"), QString("days")}) {
+            // Whether it was ever drawn on the way there, short of the segment.
+            bool slid = false;
+            const auto watch = connect(highlight, &QQuickItem::xChanged, this, [&] {
+                slid |= highlight->parentItem()->property("travelled").toDouble() < 1;
+            });
+            click(ui.window, named(ui.root, "granularity_" + id));
+            if (!animations)
+                QVERIFY(under(id));
+            QTRY_VERIFY(under(id));
+            QTest::qWait(250); // past the slide
+            QVERIFY(under(id));
+            disconnect(watch);
+            QCOMPARE(slid, animations);
+        }
+        // A new language lays the segments out again: in place, not sliding.
+        QVERIFY(writeFile(ui.dir.filePath("language"), "de"));
+        QTRY_COMPARE(ui.translator->language(), QString("de"));
+        settle(ui.window);
+        QCOMPARE(highlight->parentItem()->property("travelled").toDouble(), 1.0);
+        QVERIFY(under("days"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #789: the menus grow into place, but work from their first frame, and are gone at once when closed.
+    // Checked without waiting: 180 ms with an empty menu, or with keys that reach the photos, is the bug.
+    void menusWorkBeforeTheyFinishGrowing_data() {
+        QTest::addColumn<QString>("buttonName");
+        QTest::addColumn<QString>("menuName");
+        QTest::addColumn<bool>("animations");
+        for (const bool animations : {true, false}) {
+            const char *how = animations ? "animated" : "still";
+            QTest::addRow("chitra-%s", how) << "applicationMenuButton" << "applicationMenu" << animations;
+            QTest::addRow("icloud-%s", how) << "syncStatusButton" << "syncDetailsPopup" << animations;
+        }
+    }
+    void menusWorkBeforeTheyFinishGrowing() {
+        QFETCH(QString, buttonName);
+        QFETCH(QString, menuName);
+        QFETCH(bool, animations);
+        QTemporaryDir script;
+        QVERIFY(syncStatusState(script.path(), "authenticated", "idle"));
+        UiHarness ui;
+        ui.desktopAnimations = animations;
+        QVERIFY(ui.init("menu-grow", "en", false, seedMultiYearCatalog, syncStatusSidecar(script.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        settle(ui.window);
+        auto *menu = ui.window->findChild<QObject *>(menuName);
+        auto *button = named(ui.root, buttonName);
+        QVERIFY(menu && button);
+        const double full = menu->property("height").toDouble();
+        button->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(menu->property("opened").toBool());
+        QVERIFY(!button->hasActiveFocus());
+        QTRY_COMPARE(menu->property("opacity").toDouble(), 1.0);
+        QTRY_COMPARE(menu->property("scale").toDouble(), 1.0);
+        QVERIFY(menu->property("height").toDouble() >= full);
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(!menu->property("visible").toBool());
+        QTRY_VERIFY(button->hasActiveFocus());
+        // Whether it was ever drawn on the way there.
+        bool grew = false;
+        const auto look = [&] { grew |= menu->property("opacity").toDouble() < 1; };
+        connect(ui.window, &QQuickWindow::afterAnimating, this, look);
+        click(ui.window, button);
+        QVERIFY(menu->property("opened").toBool());
+        QTRY_COMPARE(menu->property("opacity").toDouble(), 1.0);
+        QTest::qWait(250);
+        QCOMPARE(grew, animations);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Q71: where the desktop's windows are square, so is what floats over the photos.
+    void toastsFollowTheDesktopsCorners() {
+        UiHarness ui;
+        QVERIFY(ui.init("toast-corners", "en", false, seedMultiYearCatalog));
+        settle(ui.window);
+        for (const QString &name : {QString("noticeToast"), QString("uploadUndoToast")}) {
+            auto *toast = ui.window->findChild<QQuickItem *>(name);
+            QVERIFY2(toast, qPrintable(name));
+            QCOMPARE(toast->property("radius").toDouble(), 0.0);
+        }
+    }
+
     void syncStatusAccessibleNameDoesNotAnnounceProgress() {
         QTemporaryDir script;
         QVERIFY(syncStatusState(script.path(), "authenticated", "crawl"));
@@ -984,10 +1228,10 @@ private slots:
         auto *refresh = named(ui.root, "syncRefreshAction");
         auto *updates = named(ui.root, "syncUpdatesAction");
         auto *recovery = named(ui.root, "syncAttentionAction");
-        auto *downloadNote = named(ui.root, "syncDownloadNote");
-        QVERIFY(refresh && updates && recovery && downloadNote);
+        auto *detail = named(ui.root, "syncDetailLabel");
+        QVERIFY(refresh && updates && recovery && detail);
         QVERIFY(refresh->isVisible() && updates->isVisible());
-        QVERIFY(!recovery->isVisible() && !downloadNote->isVisible());
+        QVERIFY(!recovery->isVisible() && !detail->isVisible());
         const auto starts = [&] {
             QFile log(script.filePath("commands.jsonl"));
             if (!log.open(QIODevice::ReadOnly))
@@ -1012,7 +1256,8 @@ private slots:
         QTRY_VERIFY(!popup->property("visible").toBool());
         click(ui.window, status);
         QTRY_VERIFY(popup->property("opened").toBool());
-        QVERIFY(!refresh->isVisible() && downloadNote->isVisible());
+        QVERIFY(!refresh->isVisible() && detail->isVisible());
+        QCOMPARE(detail->property("text").toString(), QCoreApplication::translate("SyncStatus", "Photos you open still download"));
         QVERIFY(ui.snapshot("paused"));
         QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
         click(ui.window, ui.visibleTile("icloud|2026-12-0"));
@@ -1051,7 +1296,7 @@ private slots:
             pressKey(ui.window, Qt::Key_Return);
             QTRY_VERIFY(popup->property("opened").toBool());
             QTRY_VERIFY(recovery->hasActiveFocus());
-            QVERIFY(!refresh->isVisible() && !updates->isVisible() && !downloadNote->isVisible());
+            QVERIFY(!refresh->isVisible() && !updates->isVisible());
             auto *background = recovery->property("background").value<QObject *>();
             QVERIFY(background);
             QCOMPARE(background->property("color").value<QColor>(), ui.theme->accent());
@@ -1294,7 +1539,6 @@ private slots:
         const auto rememberIcon = [&] {
             auto *glyph = named(ui.root, "syncStateIcon");
             QVERIFY(glyph);
-            glyph->setProperty("animate", false); // Deterministic pixels, including the reduced-motion appearance.
             QSignalSpy rendered(ui.window, &QQuickWindow::frameSwapped);
             ui.window->update();
             QVERIFY(rendered.wait(2000));
@@ -1916,8 +2160,6 @@ private slots:
         // 4. Mock emits authenticated; sync_start reports progress and blocked access.
         QTRY_VERIFY(!twoFaDialog->property("visible").toBool());
         QTRY_COMPARE(ui.backend->authState(), QString("adp_blocked"));
-        auto *syncBar = named(ui.root, "syncProgressBar");
-        QVERIFY(syncBar && syncBar->isVisible());
         click(ui.window, statusButton);
         QTRY_VERIFY(syncDetails->property("opened").toBool());
         QVERIFY(bannerBtn->isVisible());
@@ -1934,7 +2176,7 @@ private slots:
         QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
         QTRY_VERIFY(!syncDetails->property("visible").toBool());
 
-        // 5b. Pause Sync: the sidebar button stops the running crawl (the bar goes away and
+        // 5b. Pause Sync: the sidebar button stops the running crawl (the ring goes away and
         //     the status says so), and Shift+R resumes it with a new incremental sync.
         const auto sidecarCommands = [&cmdLogPath](const QString &cmd) {
             QFile f(cmdLogPath);
@@ -1945,7 +2187,7 @@ private slots:
         auto *pauseBtn = named(ui.root, "syncPauseButton");
         auto *syncLabel = named(ui.root, "syncHeader");
         QVERIFY(pauseBtn && syncLabel);
-        QVERIFY(syncBar->isVisible());
+        QTRY_VERIFY(named(ui.root, "syncRing"));
         // The retry's auth_state reaches QML before the subprocess necessarily
         // reads/logs the resulting sync_start. A hidden banner isn't its ack.
         // Await both intended starts (2FA and retry) before testing pause.
@@ -1954,7 +2196,7 @@ private slots:
         click(ui.window, pauseBtn);
         QVERIFY(ui.backend->syncPaused());
         QTRY_COMPARE(sidecarCommands("sync_stop"), 1);
-        QTRY_VERIFY(!syncBar->isVisible());
+        QTRY_VERIFY(!named(ui.root, "syncRing"));
         QTRY_COMPARE(syncLabel->property("statusText").toString(), QCoreApplication::translate("SyncStatus", "Sync paused"));
         QVERIFY(pauseBtn->isVisible());
         // Neither focus nor R starts a sync while paused.
@@ -2022,7 +2264,7 @@ private slots:
         QVERIFY(state({QJsonObject{{"event", "error"}, {"code", "network"}, {"reason", "sync_failed"}, {"message", "HTTP 503 from ckdatabasews"}},
                        QJsonObject{{"event", "sync_outcome"}, {"ok", false}}}));
         ui.backend->refreshNow();
-        QTRY_COMPARE(shown(), QStringList({"connected", "Couldn’t finish syncing", "Chitra will try again at the next sync."}));
+        QTRY_COMPARE(shown(), QStringList({"connected", "Couldn’t finish syncing", "Will retry at the next sync"}));
         QCOMPARE(ui.backend->errorMessage(), QString());
         QVERIFY(ui.backend->debugLogs().join('\n').contains("HTTP 503"));
         settle(ui.window);

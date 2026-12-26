@@ -589,6 +589,7 @@ struct UiHarness {
     // without Hyprland. Omarchy sets 0.4, and the touchpad recordings were made there.
     // Use a factor other than 1: init waits until the theme has read it.
     qreal hyprlandTouchpadScrollFactor = 0;
+    bool desktopAnimations = true; // false: the fake hyprctl says Hyprland's are off
     // What the app asked to open in another app (config.toml, and Open with…, as tests have no
     // app chooser); nothing is really opened.
     QList<QUrl> openedUrls;
@@ -721,8 +722,14 @@ struct UiHarness {
                         && (i->objectName() != "tilePreview" || i->property("hasPreview").toBool());
                 }))
                 return false;
+            // The photo itself, without the wash it has while the pointer is on it (#789).
+            QPointer<QQuickItem> wash = named(root, "tileHoverWash");
+            if (wash)
+                wash->setVisible(false);
             window->update();
             const QImage frame = grabScene(window);
+            if (wash)
+                wash->setVisible(true);
             if (frame.isNull() || !tile || tile->property("compositeKey").toString() != compositeKey)
                 return false;
             const QPointF pos = tile->mapToScene(QPointF(tile->width() / 2, tile->height() / 2));

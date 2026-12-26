@@ -3293,6 +3293,8 @@ private slots:
         const QRectF tile = sceneRect(ui.visibleTile(a));
         const QRectF target = sceneRect(tickOn(a));
         const QRectF drawn = sceneRect(named(ui.visibleTile(a), "tileHoverTick"));
+        // #789: and a light wash over the whole tile, from that same one item.
+        QCOMPARE(sceneRect(named(ui.visibleTile(a), "tileHoverWash")), sceneRect(ui.visibleTile(a)));
         QVERIFY(target.width() >= 24 && target.height() >= 24);
         QVERIFY(tile.contains(target) && target.contains(drawn));
         QCOMPARE(target.top(), tile.top());

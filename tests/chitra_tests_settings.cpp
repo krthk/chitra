@@ -954,7 +954,7 @@ private slots:
     }
 
     // #182: WheelScroller undoes Omarchy's touchpad scroll_factor of 0.4, and only a
-    // factor Hyprland reports. One hyprctl batch answers both options, one JSON object
+    // factor Hyprland reports. One hyprctl batch answers the options, one JSON object
     // each, and is asked again when Hyprland reloads its config.
     void themeReadsHyprlandTouchpadScrollFactor() {
         QTemporaryDir dir, hypr;
@@ -1013,6 +1013,43 @@ private slots:
         QTRY_COMPARE(theme.touchpadScrollFactor(), 1.0);
         QCOMPARE(theme.radius(), 4);
         QCOMPARE(factor.count(), 2);
+    }
+
+    // #789: animations go off with the desktop's. Hyprland answers a bool, an older one 0 or 1,
+    // and an unreadable answer leaves them as they were.
+    void themeFollowsHyprlandAnimations() {
+        QTemporaryDir dir, hypr;
+        QVERIFY(Theme(dir.path()).animations());
+
+        const QString command = fakeHyprctl(hypr.path());
+        const auto answer = [&](int radius, const QByteArray &animations) {
+            return write(hypr.filePath("response.json"),
+                         "{\"option\": \"decoration:rounding\", \"int\": " + QByteArray::number(radius)
+                             + "}\n\n\n" + animations + "\n");
+        };
+        QVERIFY(answer(1, R"({"option": "animations:enabled", "bool": false, "set": true })"));
+        QLocalServer events;
+        QVERIFY(events.listen(hypr.filePath("events.sock")));
+        Theme theme(dir.path(), nullptr, command, events.fullServerName());
+        QTRY_VERIFY(!theme.animations());
+        QTRY_VERIFY(events.hasPendingConnections());
+        QLocalSocket *hyprland = events.nextPendingConnection();
+        QTRY_COMPARE(lines(hypr.filePath("calls")), 2);
+
+        int radius = 1;
+        const QList<std::pair<QByteArray, bool>> replies{
+            {R"({"option": "animations:enabled", "int": 1})", true},
+            {R"({"option": "animations:enabled", "int": 0})", false},
+            {"no such option", false},
+            {R"({"option": "animations:enabled", "bool": true})", true},
+        };
+        for (const auto &[reply, enabled] : replies) {
+            QVERIFY(answer(++radius, reply));
+            hyprland->write("configreloaded>>\n");
+            hyprland->flush();
+            QTRY_COMPARE(theme.radius(), radius);
+            QVERIFY2(theme.animations() == enabled, reply.constData());
+        }
     }
 
     void translatorFallsBackToEnglish() {

@@ -60,7 +60,7 @@ Item {
             "icloud.work_after_close": {
                 section: "library",
                 title: qsTr("Finish work after closing"),
-                help: qsTr("Syncing, uploads and search setup finish in the background, then Chitra quits.")
+                help: qsTr("Syncing, uploads and indexing finish in the background, then Chitra quits.")
             },
             "grid.default_view": {
                 section: "viewing",
@@ -96,8 +96,8 @@ Item {
             },
             "search.index": {
                 section: "search",
-                title: qsTr("Prepare search"),
-                help: qsTr("Chitra scans your photos on this computer. Automatic also downloads photos from iCloud to scan them."),
+                title: qsTr("Index photos"),
+                help: qsTr("Chitra indexes your photos on this computer so you can search them. Automatic also downloads photos from iCloud to index them."),
                 choiceLabels: {
                     "auto": qsTr("Automatic"),
                     "local": qsTr("Downloaded photos only"),

@@ -371,13 +371,13 @@ void AutoIndex::planned() {
         return;
     m_planning = m_recheck = false;
     if (const QString problem = plan.value(QStringLiteral("problem")).toString(); !problem.isEmpty()) {
-        rest(QStringLiteral("failed"), problem == QLatin1String("no-uv") ? QString() : tr("Couldn’t scan your photos. See Diagnostics for details."));
+        rest(QStringLiteral("failed"), problem == QLatin1String("no-uv") ? QString() : tr("Couldn’t index your photos. See Diagnostics for details."));
         return;
     }
     const bool setup = plan.value(QStringLiteral("setup")).toBool();
     const int faces = plan.value(QStringLiteral("faces")).toInt(), text = plan.value(QStringLiteral("text")).toInt();
     if (setup && m_lastStep == QLatin1String("local")) { // it ended well, and nothing came of it
-        rest(QStringLiteral("failed"), tr("Couldn’t scan your photos. See Diagnostics for details."));
+        rest(QStringLiteral("failed"), tr("Couldn’t index your photos. See Diagnostics for details."));
         return;
     }
     const bool downloads = downloadsPhotos() && !m_noDownloads && m_host.canDownload();

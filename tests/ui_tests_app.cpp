@@ -376,6 +376,7 @@ private slots:
             {"appConnectAgents", 0xe019, {}}, {"appDiagnostics", 0xe01a, {"D"}},
             {"appAbout", 0xe00b, {}}, {"appQuit", 0xe01b, {"Q"}}};
         QCOMPARE(entries.size(), expected.size());
+        QTRY_COMPARE(menu->property("opacity").toDouble(), 1.0); // grown into place
         const QImage frame = grabScene(ui.window);
         QList<QImage> icons;
         qreal textStart = -1;

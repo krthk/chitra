@@ -25,11 +25,11 @@ Rectangle {
         // One line; Preferences says what the downloads are for.
         const software = auto.softwareBytes + auto.gpuBytes
         if (software > 0)
-            return qsTr("Preparing search on this computer. Downloads up to %1 to start.").arg(sized(software))
+            return qsTr("Indexing your photos on this computer. Downloads up to %1 to start.").arg(sized(software))
         if (auto.downloadsPhotos && auto.photoBytes > 0)
-            return (auto.textKnown ? qsTr("Preparing search on this computer. Downloads about %1.")
-                                   : qsTr("Preparing search on this computer. Downloads about %1 to start.")).arg(sized(auto.photoBytes))
-        return qsTr("Preparing search on this computer.")
+            return (auto.textKnown ? qsTr("Indexing your photos on this computer. Downloads about %1.")
+                                   : qsTr("Indexing your photos on this computer. Downloads about %1 to start.")).arg(sized(auto.photoBytes))
+        return qsTr("Indexing your photos on this computer.")
     }
 
     function sized(bytes) {

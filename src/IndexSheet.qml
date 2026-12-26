@@ -44,20 +44,20 @@ Item {
         if (!ready)
             return [{ name: "Checking", text: qsTr("Checking what’s needed…") }]
         if (problem === "no-uv")
-            return [{ name: "Problem", text: qsTr("Chitra scans your photos with uv, a free tool that isn’t installed yet. Install it with your package manager, then try again.") }]
+            return [{ name: "Problem", text: qsTr("Chitra indexes your photos with uv, a free tool that isn’t installed yet. Install it with your package manager, then try again.") }]
         if (problem !== "")
-            return [{ name: "Problem", text: qsTr("Couldn’t scan your photos. See Diagnostics for details.") }]
+            return [{ name: "Problem", text: qsTr("Couldn’t index your photos. See Diagnostics for details.") }]
         if (nothing)
-            return [{ name: "Nothing", text: qsTr("All available photos have been scanned.") }]
+            return [{ name: "Nothing", text: qsTr("All available photos are indexed.") }]
         if (!setup && fetch > 0 && !connected && !plan.local) // nothing it could do now
-            return [{ name: "Offline", text: qsTr("The photos on this computer are scanned. The rest need iCloud, which is offline or signed out."), warns: true }]
+            return [{ name: "Offline", text: qsTr("The photos on this computer are indexed. The rest need iCloud, which is offline or signed out."), warns: true }]
         const out = []
         const graphicsCard = () => {
             if (plan.gpu === "yes" && plan.gpuDownload > 0)
                 out.push({ name: "Gpu", text: qsTr("Downloads up to %1 more to use your NVIDIA graphics card.").arg(sized(plan.gpuDownload)) })
         }
         if (setup) {
-            out.push({ name: "What", text: qsTr("Chitra scans your photos so you can search by what’s in them, their text and the people you’ve named.") })
+            out.push({ name: "What", text: qsTr("Chitra indexes your photos so you can search by what’s in them, their text and the people you’ve named.") })
             if (plan.download > 0)
                 out.push({ name: "Download", text: (plan.atMost ? qsTr("Downloads up to %1 first.")
                                                                 : qsTr("Downloads about %1 first.")).arg(sized(plan.download)) })
@@ -68,7 +68,7 @@ Item {
             graphicsCard()
         } else {
             if (plan.local)
-                out.push({ name: "What", text: qsTr("Chitra scans the new photos on this computer.") })
+                out.push({ name: "What", text: qsTr("Chitra indexes the new photos on this computer.") })
             // What is on this computer can be looked at all the same.
             const skipped = fetch > 0 && !connected
             if (skipped)

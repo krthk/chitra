@@ -30,16 +30,15 @@ RowLayout {
     readonly property string why: {
         const _lang = root.languageKey
         switch (!automatic ? "" : waitingFor !== "" ? waitingFor : auto.state) {
-        case "stopped": return auto.downloadsPhotos ? qsTr("Search setup is paused until you next open Chitra.")
-                                                   : qsTr("Search setup is paused.") // nothing is downloaded at the next start
-        case "battery": return qsTr("Search setup is paused on battery. It continues at the next sync after you plug in.")
-        case "failed": return auto.failure || qsTr("Search needs a free tool called uv. Install it with your package manager.")
-        case "photos": return qsTr("No photos here yet. They’ll be scanned as they arrive.")
-        case "offline": return qsTr("The remaining photos will be scanned when iCloud is back.")
-        case "setting": return qsTr("Some photos aren’t downloaded, and automatic downloads for search are off.")
-        case "room": return qsTr("Not enough cache space to finish preparing search. Raise the cache limit in Preferences.")
-        case "downloads": return qsTr("Some photos for search couldn’t be downloaded. Chitra will try again later.")
-        case "terminal": return qsTr("Search is already being prepared from a terminal.")
+        case "stopped": return qsTr("Indexing paused")
+        case "battery": return qsTr("Indexing paused on battery")
+        case "failed": return auto.failure || qsTr("Install uv to search photos")
+        case "photos": return qsTr("No photos here yet. They’ll be indexed as they arrive.")
+        case "offline": return qsTr("Indexing paused while offline")
+        case "setting": return qsTr("Some photos aren’t indexed. Automatic downloads are off.")
+        case "room": return qsTr("Indexing paused, cache is full")
+        case "downloads": return qsTr("Some photos aren’t indexed yet")
+        case "terminal": return qsTr("Indexing is running in a terminal")
         default: return ""
         }
     }
@@ -58,7 +57,7 @@ RowLayout {
         textFormat: Text.PlainText
         text: {
             const _lang = root.languageKey
-            return !root.running ? "" : root.backendRef.indexRunning ? root.backendRef.indexJob.statusText : qsTr("Preparing search…")
+            return !root.running ? "" : root.backendRef.indexRunning ? root.backendRef.indexJob.statusText : qsTr("Indexing…")
         }
         font.pixelSize: 13
         color: root.themeObj ? root.themeObj.foreground : "white"
@@ -73,8 +72,8 @@ RowLayout {
         text: {
             const _lang = root.languageKey
             if (!root.running && root.resumes)
-                return root.goesOn ? qsTr("Continue") : qsTr("Retry")
-            return root.running ? qsTr("Stop") : root.setup ? qsTr("Set Up Search…") : qsTr("Scan More Photos…")
+                return root.goesOn ? qsTr("Resume Indexing") : qsTr("Retry Indexing")
+            return root.running ? qsTr("Stop") : root.setup ? qsTr("Index Photos…") : qsTr("Index More Photos…")
         }
         Accessible.role: Accessible.Button
         Accessible.name: text

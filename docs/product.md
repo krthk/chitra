@@ -717,4 +717,14 @@ keeps following it. The corners are painted over a row of photos in the page's c
 one shared picture: a mask or shader for each photo would cost memory and frames on every tile. Not chosen:
 rounding menus and controls beyond the desktop's own setting.
 
+**Q71. How much does the sync indicator move, and what is in the iCloud menu (#789)?** ✅ **Decided (2026-12-26):**
+The cloud is still. A dot shows for work in the background, or for a sync that has lasted 3 seconds. An import of
+the library shows a ring round the cloud and a bar in the menu; there is no line under the top bar. The menu groups
+what sync does, the work beside it, sync's actions and the account. One word, "indexing", stands for scanning
+photos and preparing search. Corners follow Hyprland's rounding. Menus, the highlight of Years/Months/Days/All and
+hover states take under 200 ms, and don't move when the desktop's animations are off. Why: syncs are frequent and
+mostly short, so something that turns at every focus draws the eye for nothing. Not chosen: arrows that don't turn,
+and a status line at the foot of the sidebar. This updates Q24's paused text ("Photos you open still download",
+once, under "Sync paused").
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

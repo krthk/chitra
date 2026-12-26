@@ -1194,8 +1194,8 @@ private slots:
         QTest::addColumn<QString>("code");
         QTest::addColumn<QString>("heading");
         QTest::addColumn<bool>("command");
-        QTest::newRow("no index") << "index_missing" << "Search isn\u2019t set up yet" << true;
-        QTest::newRow("faces not looked for") << "faces_missing" << "Your photos haven\u2019t been scanned for faces yet" << true;
+        QTest::newRow("no index") << "index_missing" << "Your photos aren\u2019t indexed yet" << true;
+        QTest::newRow("faces not looked for") << "faces_missing" << "Your photos haven\u2019t been indexed for faces yet" << true;
         QTest::newRow("nothing found") << "" << "No photos match" << false;
         QTest::newRow("failed") << "internal" << "Couldn\u2019t search your photos" << false;
     }
@@ -1256,7 +1256,7 @@ private slots:
         QTest::addColumn<QString>("code");
         QTest::addColumn<QString>("heading");
         QTest::addColumn<QString>("explanation");
-        QTest::newRow("none found") << "" << "No photos match" << "John Adams wasn\u2019t found in any photo scanned so far.";
+        QTest::newRow("none found") << "" << "No photos match" << "John Adams wasn\u2019t found in any photo indexed so far.";
         QTest::newRow("no picture") << "no_face_crops" << "Can\u2019t recognize John Adams yet"
                                     << "Chitra needs this person’s face picture from iCloud. It arrives as your library syncs.";
     }
@@ -1333,7 +1333,7 @@ private slots:
         ui.snapshot("sheet");
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->noticeMessage(),
-                                  QString("The photos on this computer are scanned. The rest need iCloud, which is offline or signed out."), kWorkerMs);
+                                  QString("The photos on this computer are indexed. The rest need iCloud, which is offline or signed out."), kWorkerMs);
         QCOMPARE(ui.backend->errorMessage(), QString());
         QVERIFY(worker.asked().contains("index --json"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
@@ -1406,7 +1406,7 @@ private slots:
         QVERIFY(!named(ui.root, "photoCountLabel")->isVisible());
         QVERIFY(!named(ui.root, "emptyState")->isVisible());
         QVERIFY(!named(ui.root, "scrubberRail")->isVisible());
-        QCOMPARE(named(ui.root, "peopleNote")->property("text").toString(), QString("Scanned 600 of 648 photos for faces so far"));
+        QCOMPARE(named(ui.root, "peopleNote")->property("text").toString(), QString("Indexed 600 of 648 photos for faces so far"));
         const auto text = [&](const char *person, const char *part) {
             auto *cell = named(ui.root, qPrintable(QStringLiteral("person_%1").arg(person)));
             auto *item = cell ? named(cell, part) : nullptr;
@@ -1538,7 +1538,7 @@ private slots:
         QVERIFY(!named(named(ui.root, "person_p-washington"), "count")->property("text").toString().contains("photo"));
         auto *note = named(ui.root, "peopleNote");
         QVERIFY(note->isVisible());
-        QCOMPARE(note->property("text").toString(), QString("Your photos haven\u2019t been scanned for faces yet"));
+        QCOMPARE(note->property("text").toString(), QString("Your photos haven\u2019t been indexed for faces yet"));
         auto *copy = named(ui.root, "peopleCopy");
         QVERIFY(copy->isVisible());
         QVERIFY(note->mapToScene(QPointF(0, note->height())).y() <= grid->mapToScene(QPointF()).y());
@@ -1643,7 +1643,7 @@ private slots:
         click(ui.window, named(ui.root, "navPeople"));
         QQuickItem *button = nullptr;
         QTRY_VERIFY_WITH_TIMEOUT((button = named(ui.root, "peopleIndexButton")) && button->isVisible(), kWorkerMs);
-        QCOMPARE(button->property("text").toString(), QString("Scan More Photos…"));
+        QCOMPARE(button->property("text").toString(), QString("Index More Photos…"));
         settle(ui.window);
         for (int i = 0; i < 40 && !button->hasActiveFocus(); ++i)
             pressKey(ui.window, Qt::Key_Tab);
@@ -1676,7 +1676,7 @@ private slots:
             return;
         }
         QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), kWorkerMs);
-        QTRY_COMPARE_WITH_TIMEOUT(named(ui.root, "peopleIndexStatus")->property("text").toString(), QString("Downloading photos for search: 20 of 5,000"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(named(ui.root, "peopleIndexStatus")->property("text").toString(), QString("Downloading photos to index: 20 of 5,000"), kWorkerMs);
         QCOMPARE(worker.asked().last(), QString("index --json --fetch-thumbnails --fetch-limit 5000"));
         settle(ui.window);
         ui.snapshot("running");
@@ -1692,7 +1692,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->isIndexRunning(), kWorkerMs);
         QCOMPARE(worker.stopped(), 1);
         QCOMPARE(ui.backend->noticeMessage(), QString("Stopped. Your progress is saved."));
-        QTRY_COMPARE_WITH_TIMEOUT(named(ui.root, "peopleNote")->property("text").toString(), QString("Scanned 620 of 648 photos for faces so far"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(named(ui.root, "peopleNote")->property("text").toString(), QString("Indexed 620 of 648 photos for faces so far"), kWorkerMs);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

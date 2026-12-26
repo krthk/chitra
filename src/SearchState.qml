@@ -45,12 +45,12 @@ ColumnLayout {
         const _lang = root.languageKey
         switch (root.shownProblem) {
         case "": return qsTr("No photos match")
-        case "auto-working": return qsTr("Preparing search…")
+        case "auto-working": return qsTr("Indexing…")
         case "auto-held": return qsTr("Search isn’t ready yet")
-        case "no-index": return qsTr("Search isn’t set up yet")
-        case "other-version": return qsTr("Search needs to rescan your photos after an update")
-        case "no-text": return qsTr("Your photos haven’t been scanned for text yet")
-        case "no-faces": return qsTr("Your photos haven’t been scanned for faces yet")
+        case "no-index": return qsTr("Your photos aren’t indexed yet")
+        case "other-version": return qsTr("Your photos need indexing again after an update")
+        case "no-text": return qsTr("Your photos haven’t been indexed for text yet")
+        case "no-faces": return qsTr("Your photos haven’t been indexed for faces yet")
         case "no-picture": return qsTr("Can’t recognize %1 yet").arg(root.person)
         case "no-uv": return qsTr("Search needs uv")
         case "no-runtime": return qsTr("Search needs to be set up again")
@@ -61,19 +61,19 @@ ColumnLayout {
     readonly property string explanation: {
         const _lang = root.languageKey
         switch (root.shownProblem) {
-        case "auto-working": return qsTr("Chitra is scanning your photos. You can keep using it meanwhile, and your photos stay on this computer.")
+        case "auto-working": return qsTr("Chitra is indexing your photos. You can keep using it meanwhile, and your photos stay on this computer.")
         case "auto-held": return action.why
         case "": {
-            const none = root.onlyPerson !== "" ? qsTr("%1 wasn’t found in any photo scanned so far.").arg(root.onlyPerson)
+            const none = root.onlyPerson !== "" ? qsTr("%1 wasn’t found in any photo indexed so far.").arg(root.onlyPerson)
                                                 : qsTr("Try other words, or remove a part of the search.")
             return root.kind !== "" && action.why !== "" ? none + "\n" + action.why : none // not all were looked at
         }
-        case "no-index": return qsTr("Chitra scans your photos once, so you can search by what’s in them. Your photos stay on this computer.")
+        case "no-index": return qsTr("Chitra indexes your photos once, so you can search by what’s in them. Your photos stay on this computer.")
         case "other-version": return qsTr("Your photos stay on this computer.")
         case "no-text":
         case "no-faces": return qsTr("Your photos stay on this computer.")
         case "no-picture": return qsTr("Chitra needs this person’s face picture from iCloud. It arrives as your library syncs.")
-        case "no-uv": return qsTr("Chitra scans your photos with uv, a free tool that isn’t installed yet. Install it with your package manager, then try again.")
+        case "no-uv": return qsTr("Chitra indexes your photos with uv, a free tool that isn’t installed yet. Install it with your package manager, then try again.")
         case "no-runtime": return qsTr("Some search files are missing and need to be downloaded again.")
         case "sample-library": return qsTr("Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.")
         default: return qsTr("Try again. If it keeps happening, see Diagnostics for details.")
