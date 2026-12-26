@@ -2647,7 +2647,10 @@ ApplicationWindow {
                             readonly property int minColumns: Number(gridMetrics.minColumns)
                             readonly property int maxColumns: Number(gridMetrics.maxColumns)
                             readonly property real tileGap: Number(gridMetrics.tileGap)
-                            readonly property int tileRadius: Math.min(Number(gridMetrics.tileRadius), theme.radius)
+                            // A touch of rounding for the photos alone, whatever the desktop's (#790).
+                            readonly property int tileRadius: Number(gridMetrics.tileRadius)
+                            readonly property string photoCorners: "image://corners/" + [computedColumns, tileSize, tileGap,
+                                tileRadius, Screen.devicePixelRatio, theme.background.toString().slice(-6)].join("/")
                             readonly property real tileSize: Number(gridMetrics.tileSize)
                             readonly property int chromeTier: Number(gridMetrics.chromeTier)
                             readonly property int bucketDecodePixels: Number(gridMetrics.decodeBucketPx)
@@ -4443,6 +4446,24 @@ ApplicationWindow {
                                                 }
                                             }
                                         }
+                                    }
+
+                                    // Over the tiles, so that photos, previews and placeholders are all rounded.
+                                    component PhotoCorners: Image {
+                                        visible: !rowDelegate.isHeader
+                                        x: win.rightToLeft ? rowDelegate.width - width : 0 // anchors would be one more object each
+                                        width: gridArea.computedColumns * (gridArea.tileSize + gridArea.tileGap) - gridArea.tileGap
+                                        height: gridArea.tileRadius
+                                        source: gridArea.photoCorners
+                                        Accessible.ignored: true
+                                    }
+                                    PhotoCorners {
+                                        objectName: "photoCornersTop"
+                                    }
+                                    PhotoCorners {
+                                        objectName: "photoCornersBottom"
+                                        y: gridArea.tileSize - height
+                                        mirrorVertically: true
                                     }
                                 }
                             }

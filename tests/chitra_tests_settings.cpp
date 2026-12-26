@@ -1,6 +1,7 @@
 // Core tests: settings. Run with `chitra_tests SettingsTests [testFunction...]`.
 #include "chitra_test_support.h"
 #include "infopanel.h"
+#include "photocorners.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
 
@@ -1321,6 +1322,7 @@ private slots:
 
         QQmlApplicationEngine engine;
         engine.addImageProvider(QStringLiteral("chitra"), backend.createImageProvider());
+        engine.addImageProvider(QStringLiteral("corners"), new PhotoCornersProvider);
         QStringList warnings;
         connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
             for (const auto &error : errors)

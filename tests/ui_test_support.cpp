@@ -3,6 +3,7 @@
 
 #include "maptileprovider.h"
 #include "peoplecontroller.h"
+#include "photocorners.h"
 #include "recordprobe.h"
 #include "thumbimageprovider.h"
 
@@ -112,6 +113,7 @@ bool UiHarness::init(const QString &prefix,
         }
     });
     engine.addImageProvider("chitra", backend->createImageProvider());
+    engine.addImageProvider("corners", new PhotoCornersProvider);
     engine.addImageProvider("maptile", backend->createMapTileProvider());
     engine.addImageProvider("face", backend->createFaceImageProvider());
     engine.rootContext()->setContextProperty("backend", backend.get());

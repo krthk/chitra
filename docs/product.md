@@ -707,4 +707,10 @@ under a heading (a long list gets longer, with photos from anywhere), or saying 
 - **Shared Albums:** it always asks, because the photo goes for everyone in the album and can't be put back. Only your own
   posts, or any post in an album you own, as on icloud.com; other people's are left out, and the question says so.
 
+**Q70. Are photos rounded where the desktop is square (#790)?** ✅ **Decided (2026-12-26):** Yes, the grid's
+photos alone, by a tiny bit (2 to 4 px, less on small tiles), whatever Hyprland's rounding. Every other corner
+keeps following it. The corners are painted over a row of photos in the page's color, two strips to a row from
+one shared picture: a mask or shader for each photo would cost memory and frames on every tile. Not chosen:
+rounding menus and controls beyond the desktop's own setting.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

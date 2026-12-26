@@ -11,6 +11,66 @@ class LibraryUiTests : public UiTestBase {
     Q_OBJECT
 
 private slots:
+    void photosHaveSlightlyRoundedCorners_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::newRow("dark") << "en" << false;
+        QTest::newRow("light-rtl") << "ar" << true;
+    }
+
+    // #790: photos are rounded a little even where the desktop's windows are square, at every size,
+    // and so is the ring round the current one. On the pixels: the photo itself reached its corners.
+    void photosHaveSlightlyRoundedCorners() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        UiHarness ui;
+        QVERIFY(ui.init(QStringLiteral("photo-corners-%1").arg(QTest::currentDataTag()), language, light, seedMultiYearCatalog));
+        QCOMPARE(ui.theme->radius(), 0);
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(gridArea);
+        const QColor page = ui.theme->background();
+        const auto isPhoto = [](const QColor &c) { return c.green() > c.red() * 2; };
+        QSet<int> radii;
+        for (int zoom = 0; zoom < 14; ++zoom) {
+            const int radius = gridArea->property("tileRadius").toInt();
+            if (!radii.contains(radius)) {
+                radii.insert(radius);
+                ui.backend->setFocusedIndex(1);
+                for (const char *key : {"icloud|2026-12-0", "icloud|2026-12-1", "icloud|2026-12-3", "icloud|2026-12-5"})
+                    ui.verifyTileRenderedColor(key, isPhoto, "photo");
+                QString wrong;
+                QTRY_VERIFY2(([&] {
+                    wrong.clear();
+                    const QImage frame = grabScene(ui.window);
+                    const auto color = [&](const QPointF &p) { return frame.pixelColor((p * frame.devicePixelRatio()).toPoint()); };
+                    for (const char *key : {"icloud|2026-12-0", "icloud|2026-12-1", "icloud|2026-12-3", "icloud|2026-12-5"}) {
+                        auto *tile = ui.visibleTile(key);
+                        if (!tile)
+                            return false;
+                        const QRectF r = tile->mapRectToScene(tile->boundingRect());
+                        const qreal far = r.width() - 1;
+                        for (const QPointF &corner : {QPointF(0, 0), QPointF(far, 0), QPointF(0, far), QPointF(far, far)}) {
+                            const QColor c = color(r.topLeft() + corner);
+                            const int off = qAbs(c.red() - page.red()) + qAbs(c.green() - page.green()) + qAbs(c.blue() - page.blue());
+                            if (off > 90)
+                                wrong += QStringLiteral("%1 corner %2,%3 is %4; ").arg(key).arg(corner.x()).arg(corner.y()).arg(c.name());
+                        }
+                        if (tile->property("isFocused").toBool())
+                            continue; // the ring is on its edges
+                        for (const QPointF &edge : {QPointF(far / 3, 0), QPointF(0, far / 3), QPointF(far, far / 3), QPointF(far / 3, far)}) {
+                            if (!isPhoto(color(r.topLeft() + edge)))
+                                wrong += QStringLiteral("%1 edge %2,%3 is %4; ").arg(key).arg(edge.x()).arg(edge.y()).arg(color(r.topLeft() + edge).name());
+                        }
+                    }
+                    return wrong.isEmpty();
+                })(), qPrintable(QStringLiteral("radius %1: %2").arg(radius).arg(wrong)));
+            }
+            pressChar(ui.window, '-');
+        }
+        QVERIFY2(radii.size() >= 2 && !radii.contains(0), "the corners shrink with the photos and never go");
+        QVERIFY(ui.warnings.isEmpty());
+    }
+
     // The "N new" badge and dots mean "not looked at yet": they outlive the look itself, go on the
     // next view change or window focus, and come back only for photos that arrive later.
     void newPhotosClearOnceSeen() {

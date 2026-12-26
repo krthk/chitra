@@ -3,6 +3,7 @@
 #include "infopanel.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
+#include "photocorners.h"
 #include "translator.h"
 
 class BrowsingTests : public ChitraTestBase {
@@ -1536,6 +1537,29 @@ private slots:
         QVERIFY2(deRange != jaRange, qPrintable(jaRange + " vs " + deRange));
     }
 
+    // #790: only what lies outside the photos' rounded corners is painted.
+    void photoCornersPaintOnlyTheCorners() {
+        const QColor page("#1a1b26");
+        for (const qreal dpr : {1.0, 1.5, 2.0}) {
+            const QImage strip = photocorners::strip(3, 100, 4, 4, dpr, page);
+            QCOMPARE(strip.size(), QSize(qCeil(308 * dpr), qCeil(4 * dpr)));
+            const auto at = [&](qreal x, qreal y) { return strip.pixelColor(int(x * dpr), int(y * dpr)); };
+            for (const qreal left : {0.0, 104.0, 208.0}) {
+                QCOMPARE(at(left, 0), page);
+                QCOMPARE(at(left + 99.9, 0), page);
+                QCOMPARE(at(left + 50, 0).alpha(), 0);
+                QCOMPARE(at(left + 5, 3).alpha(), 0);
+            }
+            QCOMPARE(at(102, 0).alpha(), 0); // the gap is left to the page
+        }
+        PhotoCornersProvider provider;
+        QSize size;
+        QCOMPARE(provider.requestImage("3/100/4/4/2/1a1b26", &size, {}), photocorners::strip(3, 100, 4, 4, 2, page));
+        QCOMPARE(size, QSize(616, 8));
+        for (const char *id : {"", "3/100/4/4/2", "0/100/4/4/2/1a1b26", "3/100/4/0/2/1a1b26", "3/100/4/4/2/nocolor", "1000/4096/4/4/8/1a1b26"})
+            QVERIFY2(provider.requestImage(id, &size, {}).isNull(), id);
+    }
+
     void dynamicGridSizingAndZoomPersistence() {
         using namespace chitra::grid;
 
@@ -1670,7 +1694,8 @@ private slots:
             QCOMPARE(compact.chromeTier, 1);
             QCOMPARE(dense.chromeTier, 0);
             QVERIFY(dense.tileGap < large.tileGap);
-            QVERIFY(dense.tileRadius <= large.tileRadius);
+            QVERIFY(dense.tileRadius < large.tileRadius);
+            QVERIFY(dense.tileRadius > 0 && large.tileRadius <= 4); // a touch, at every size (#790)
         }
 
         // Quantized decode buckets stay bounded [96..512] and decode at native sharpness.
