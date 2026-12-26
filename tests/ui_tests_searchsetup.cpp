@@ -615,6 +615,8 @@ private slots:
         QCOMPARE(tabbed(ui.window, menu), shownActions(menu));
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY_WITH_TIMEOUT(!popup->property("visible").toBool(), kWorkerMs);
+        // The keyboard is back in the search field, whose shelf moves what is below it down.
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchShelfLoader")->isVisible(), kWorkerMs);
         // The user can have it all the same.
         worker->holdBuild(true);
         click(ui.window, named(ui.root, "searchStateIndexButton"));

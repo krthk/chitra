@@ -1072,6 +1072,7 @@ private slots:
         auto *toast = named(ui.root, "uploadUndoToast");
         QTRY_VERIFY(toast->isVisible());
         QTRY_VERIFY(named(ui.root, "tileUploadBadge") && named(ui.root, "tileUploadBadge")->isVisible());
+        QCOMPARE(named(ui.root, "tileUploadBadge")->height(), 16.0); // as the other badges
         // No tick to select it with: there is nothing to do with it yet.
         auto *uploadGrid = named(ui.root, "gridArea");
         const auto hoveredKey = [&] {
