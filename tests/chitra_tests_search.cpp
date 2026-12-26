@@ -409,6 +409,16 @@ private slots:
         QCOMPARE(pass.named, 4);
         QCOMPARE(townsIn(dbPath), towns);
         QCOMPARE(fill().named, 0);
+
+        // Deleted in iCloud: the sync keeps its row, and its name goes; it isn't named again, nor named once moved.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_deleted = 1 WHERE asset_id = '" + id(1).toUtf8() + "';" + at(2, 48.857, 2.352)
+                                + "UPDATE assets SET is_deleted = 1 WHERE asset_id = '" + id(2).toUtf8() + "';"));
+        pass = fill();
+        QCOMPARE(pass.removed, 2);
+        QCOMPARE(pass.named, 0);
+        QVERIFY(!townsIn(dbPath).contains(id(1)) && !townsIn(dbPath).contains(id(2)));
+        pass = fill();
+        QCOMPARE(pass.named + pass.removed, 0);
     }
 
     // #744: the app names the towns of photos once the catalog is open, and again after a sync changed it.

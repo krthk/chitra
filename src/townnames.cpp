@@ -127,12 +127,12 @@ Pass fill(const QString &dbPath, Basemap &basemap, const std::function<bool()> &
             return failed(error);
     }
 
-    // The names of photos that are gone, or have no location now. No read trusts them: dropped once in a while,
+    // The names of photos that are gone or deleted in iCloud, or have no location now. No read trusts them: dropped once in a while,
     // as this costs a read of every name.
     QVector<qint64> gone;
     if (tidy) {
         Statement scan(db.db, "SELECT t.asset_row FROM asset_towns t WHERE NOT EXISTS (SELECT 1 FROM assets a "
-                              "WHERE a.rowid = t.asset_row AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL)");
+                              "WHERE a.rowid = t.asset_row AND a.is_deleted = 0 AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL)");
         if (!scan)
             return failed(db.error());
         int rc = SQLITE_ROW;
@@ -156,7 +156,7 @@ Pass fill(const QString &dbPath, Basemap &basemap, const std::function<bool()> &
     // was named.
     Statement page(db.db, "SELECT a.rowid, a.latitude, a.longitude FROM assets a LEFT JOIN asset_towns t ON t.asset_row = a.rowid "
                           "WHERE a.rowid > ?1 AND +a.source_id IN (SELECT source_id FROM sources WHERE kind = 'icloud') "
-                          "AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL "
+                          "AND a.is_deleted = 0 AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL "
                           "AND (t.town IS NULL OR t.latitude != a.latitude OR t.longitude != a.longitude) "
                           "ORDER BY a.rowid LIMIT 2000");
     Statement write(db.db, "INSERT OR REPLACE INTO asset_towns (asset_row, latitude, longitude, town) SELECT ?1, ?2, ?3, ?4 "
