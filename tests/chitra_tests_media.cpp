@@ -470,7 +470,7 @@ private slots:
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
@@ -634,7 +634,7 @@ private slots:
         };
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
@@ -1096,7 +1096,7 @@ private slots:
             "    elif msg.get('cmd')=='shutdown': stop.set(); break\n");
         QVERIFY(write(mock, script));
         QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        opts.syncExecutable = mock;
+        opts.syncExecutable = standIn(mock);
         opts.autoStartICloud = true;
         chitra::Backend backend(opts, new FakeFilePicker);
         QTRY_COMPARE(backend.cacheThumbMb(), 22000.0 / (1024 * 1024));
@@ -1664,7 +1664,7 @@ private slots:
             "        break\n")));
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.totalCount(), 10);
@@ -1998,7 +1998,7 @@ private slots:
             "        break\n")));
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.totalCount(), 4);
@@ -2085,7 +2085,7 @@ private slots:
             "        break\n")));
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.totalCount(), 2);
@@ -2200,7 +2200,7 @@ private slots:
         QVERIFY(QFile::setPermissions(fake, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         auto opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fake;
+        opts.syncExecutable = standIn(fake);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
@@ -2269,7 +2269,7 @@ private slots:
         QVERIFY(QFile::setPermissions(fake, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         auto opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fake;
+        opts.syncExecutable = standIn(fake);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
@@ -2323,7 +2323,7 @@ private slots:
                 "    elif cmd == 'shutdown': break\n";
         write(fake, body);
         QFile::setPermissions(fake, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
-        return fake;
+        return standIn(fake);
     }
 
     static void seedStreamVideo(const QTemporaryDir &dir) {
@@ -2657,7 +2657,7 @@ private slots:
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QCOMPARE(backend.totalCount(), 4);
@@ -3460,6 +3460,7 @@ private slots:
             "    elif msg.get('cmd') == 'shutdown':\n"
             "        break\n")));
         QVERIFY(QFile::setPermissions(opts.syncExecutable, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.syncExecutable = standIn(opts.syncExecutable);
         opts.autoStartICloud = true;
         QThreadPool *pool = nullptr;
         opts.onIoPool = [&](QThreadPool *p) { pool = p; };
@@ -3739,7 +3740,7 @@ private slots:
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
@@ -3871,7 +3872,7 @@ private slots:
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QCOMPARE(backend.totalCount(), 3);

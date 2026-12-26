@@ -362,7 +362,8 @@ class AfterCloseTests(WorkCase):
         self.syncing().end()
         server, = self.servers()
         self.hold_sync.write_text("nothing")
-        app = self.app(version="9.9.9").sign_in(work_after_close=True)
+        (self.root / "build").write_text("new")  # Chitra was updated
+        app = self.app().sign_in(work_after_close=True)
         self.assert_gone(server)
         self.assertEqual(len(self.journal("server")), 2)
         app.send("sync_start", mode="incremental")

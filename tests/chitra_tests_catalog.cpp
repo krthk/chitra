@@ -1014,6 +1014,7 @@ private slots:
             "            else: print(json.dumps(step), flush=True)\n"
             "    elif cmd == 'shutdown': break\n"));
         QVERIFY(QFile::setPermissions(opts.syncExecutable, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        opts.syncExecutable = standIn(opts.syncExecutable);
         const auto phase = [](const char *name) { return QJsonObject{{"event", "sync_progress"}, {"phase", name}, {"synced", 0}, {"total", 0}}; };
         const auto pass = [](const char *name, int done, int total) {
             return QJsonObject{{"event", "background_progress"}, {"phase", name}, {"done", done}, {"total", total}};
@@ -2690,7 +2691,7 @@ private slots:
             "    elif msg.get('cmd') == 'shutdown':\n"
             "        break\n")));
         QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        opts.syncExecutable = mock;
+        opts.syncExecutable = standIn(mock);
         opts.autoStartICloud = true;
         chitra::Backend backend(opts, new FakeFilePicker);
         // Which threads look photos up in the catalog.
@@ -2850,7 +2851,7 @@ private slots:
             "        break\n")));
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         chitra::Backend reloaded(opts, new FakeFilePicker);
         QCOMPARE(reloaded.albumSortOrder(), QString("name_asc"));
         QTRY_COMPARE(ids(reloaded.userAlbums()), QStringList({"u-empty", "u-beta", "f-trips", "u-mid", "u-zebra"}));

@@ -421,40 +421,55 @@ class ProbeTests(unittest.TestCase):
         self.assertNotIn("JWT_2SA_SECRET", res.error or "")
         self.assertIn("2SA verification failed", res.error or "")
 
-    def test_cli_serve_wraps_stderr_and_stdout_with_redacting_io(self) -> None:
-        captured_err = io.StringIO()
+    def test_server_redacts_what_it_prints_to_its_clients(self) -> None:
+        """Third-party prints to stdout and stderr reach the clients' log only redacted."""
         captured_out = io.StringIO()
-        fake_in = io.StringIO('{"id": 1, "cmd": "shutdown"}\n')
+        logged: list[str] = []
+
+        class _Hub:
+            def __init__(self, folder, paths) -> None:
+                pass
+
+            def write(self, text: str) -> int:
+                logged.append(text)
+                return len(text)
+
+            def flush(self) -> None:
+                pass
+
+            def run(self, server) -> None:
+                server.run_forever()
+
+            wake = say_goodbye = close = lambda *args: None
 
         class _ChattyServer:
-            def __init__(self, **kwargs):
-                self._out = kwargs["out_stream"]
+            def __init__(self, **kwargs) -> None:
+                pass
 
             def run_forever(self) -> int:
-                # Third-party prints to stdout and stderr must both be redacted!
                 print('{"session_token": "LEAKED_STDOUT_TOKEN"}')
                 print("Set-Cookie: X-APPLE-WEBAUTH-TOKEN=LEAKED_STDERR_COOKIE; Path=/", file=cli.sys.stderr)
-                self._out.write('{"event":"shutdown","ok":true}\n')
                 return 0
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, open(f"{tmp}/lock", "w") as lock:
             with (
-                patch("sys.stdin", fake_in),
-                patch("signal.signal"),
                 patch("sys.stdout", captured_out),
-                patch("sys.stderr", captured_err),
+                patch("sys.stderr", io.StringIO()),
+                patch("chitra_sync.hub.Hub", _Hub),
                 patch("chitra_sync.server.SyncServer", _ChattyServer),
-                # Where files can't be locked, the app is served from `serve` itself.
-                patch("chitra_sync.onlyone.fcntl.flock", side_effect=OSError(95, "Operation not supported")),
+                patch("os.dup2"),  # it would point this process's own output at /dev/null
+                patch("os._exit", side_effect=lambda code: cli.sys.exit(code)),
+                self.assertRaises(SystemExit) as ended,
             ):
-                code = cli.main(["serve", "--db", f"{tmp}/c.db", "--cache-dir", f"{tmp}/cache", "--session-dir", f"{tmp}/sess"])
+                cli.main(["server", "--db", f"{tmp}/c.db", "--cache-dir", f"{tmp}/cache",
+                          "--session-dir", f"{tmp}/sess", "--lock-fd", str(lock.fileno())])
 
-        self.assertEqual(code, 0)
-        self.assertIn('"event":"shutdown"', captured_out.getvalue())
-        self.assertNotIn("LEAKED_STDOUT_TOKEN", captured_out.getvalue())
-        self.assertNotIn("LEAKED_STDOUT_TOKEN", captured_err.getvalue())
-        self.assertNotIn("LEAKED_STDERR_COOKIE", captured_err.getvalue())
-        self.assertIn("<redacted>", captured_err.getvalue())
+        self.assertEqual(ended.exception.code, 0)
+        self.assertEqual(captured_out.getvalue(), "ready\n")  # all that its starter gets
+        log = "".join(logged)
+        self.assertNotIn("LEAKED_STDOUT_TOKEN", log)
+        self.assertNotIn("LEAKED_STDERR_COOKIE", log)
+        self.assertEqual(log.count("<redacted>"), 2, log)
 
 
 class VersionTests(unittest.TestCase):

@@ -99,6 +99,7 @@
 #include "translator.h"
 
 #include "fixture_assets.h"
+#include "standin.h"
 #include "search_worker.h"
 #include "indexreader.h"
 #include "thumbwatchers.h"
@@ -497,7 +498,7 @@ struct ExportHarness {
             return false;
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         opts.portalService = portalService;
         opts.openUrl = openUrl;
         if (!QDir().mkpath(opts.handoutDir))
@@ -933,7 +934,7 @@ inline QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath
         && write(launcher, ("#!/bin/bash\nexec python3 '" + mock + "' --db '" + dbPath + "' --batches '"
                             + dir.path() + (idleFirst ? "' --idle-first" : "'") + " \"$@\"\n").toUtf8())
         && QFile::setPermissions(launcher, executable);
-    return ok ? launcher : QString();
+    return ok ? standIn(launcher) : QString();
 }
 
 
@@ -1265,7 +1266,7 @@ struct ViewportThumbFixture {
         QVERIFY(QFile::setPermissions(wrapper, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = wrapper;
+        opts.syncExecutable = standIn(wrapper);
     }
 
     QString logPath() const { return dir.filePath("sidecar_cmds.jsonl"); }
@@ -1484,7 +1485,7 @@ struct ProposalRig {
         qputenv("CHITRA_TEST_SYNC_SRC",
                 QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = script;
+        opts.syncExecutable = standIn(script);
         if (!execSql(dbPath, "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos');"
                              "INSERT INTO assets (source_id, asset_id, master_id, zone_name, capture_epoch_ms, local_day)"
                              " VALUES ('icloud', 'P1', 'P1', 'PrimarySync', 1757678400000, 20250912),"
@@ -1525,7 +1526,7 @@ struct AlbumRig {
         qputenv("CHITRA_TEST_SYNC_SRC",
                 QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = script;
+        opts.syncExecutable = standIn(script);
         const QByteArray sql =
             "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
             " ('icloud_shared', 'icloud_shared', 'Shared'), ('upload', 'upload', 'Uploads');"

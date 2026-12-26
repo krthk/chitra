@@ -1190,7 +1190,7 @@ private slots:
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QObject::connect(&translator, &Translator::changed, &backend, &chitra::Backend::reformatDates);
@@ -1804,7 +1804,7 @@ private slots:
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true; // online, as the app runs
-        opts.syncExecutable = script;
+        opts.syncExecutable = standIn(script);
         const QByteArray savedOffline = qgetenv("CHITRA_OFFLINE"); // the QA runner sets it
         qunsetenv("CHITRA_OFFLINE");
         const auto restoreOffline = qScopeGuard([&] {

@@ -437,13 +437,13 @@ class MigrateTests(unittest.TestCase):
         self.assertEqual(self.db.read_bytes(), before)
         self.assertFalse(schema.backup_dir_for(self.db).exists())
 
-    def test_serve_reports_schema_error_event_and_exits(self) -> None:
+    def test_start_reports_schema_error_event_and_exits(self) -> None:
         schema.migrate(self.db)
         conn = sqlite3.connect(str(self.db))
         conn.execute(f"PRAGMA user_version = {self.latest + 1}")
         conn.close()
         proc = subprocess.run(
-            [sys.executable, "-m", "chitra_sync.cli", "serve", "--db", str(self.db), "--cache-dir",
+            [sys.executable, "-m", "chitra_sync.cli", "start", "--db", str(self.db), "--cache-dir",
              str(self.tmp / "cache"), "--session-dir", str(self.tmp / "session")],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 3, proc.stderr)

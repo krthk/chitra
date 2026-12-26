@@ -23,7 +23,6 @@ from scale_harness import make_server
 from test_after_close import WorkCase
 from test_shared_server import GUARD_SEC, Client
 
-from chitra_sync import onlyone
 from chitra_sync import server as server_mod
 from chitra_sync.db import LAST_SYNC_KEY
 
@@ -233,7 +232,7 @@ class GuestSyncTests(WorkCase):
     def test_a_read_is_told_whether_one_runs(self) -> None:
         guest = self.guest().sign_in()
         self.hold_sync.write_text("changes")
-        ask = {"unless_within": INTERVAL, "version": onlyone.build_id(), "db": os.path.realpath(self.db),
+        ask = {"unless_within": INTERVAL, "db": os.path.realpath(self.db),
                "cache_dir": os.path.realpath(self.root / "cache"), "session_dir": os.path.realpath(self.sessions)}
         self.assertEqual(self.ask("sync", **ask), {"sync": "started"})
         self.wait_until(lambda: self.ask("status")["sync"]["running"], "the sync")
@@ -245,7 +244,8 @@ class GuestSyncTests(WorkCase):
 
     def test_a_read_of_another_build_retires_the_server(self) -> None:
         guest = self.guest().sign_in()
-        self.left(self.read_asks(FAKE_VERSION="9.9.9"))
+        (self.root / "build").write_text("new")  # Chitra was updated
+        self.left(self.read_asks())
         self.assertEqual(guest.exit_code(), 0)
         self.all_end()
         self.assertEqual((self.count(), len(self.journal("server"))), (123, 2))
@@ -295,7 +295,7 @@ class GuestSyncTests(WorkCase):
 
     def busy(self, *commands: dict[str, Any], **hello: Any) -> socket.socket:
         """An app whose last commands wait behind one that takes long. It has left."""
-        app = self.connect("app", version=onlyone.build_id(), db=os.path.realpath(self.db),
+        app = self.connect("app", db=os.path.realpath(self.db),
                            cache_dir=os.path.realpath(self.root / "cache"), session_dir=os.path.realpath(self.sessions))
         self.hold_command = self.root / "hold_command"
         self.hold_command.touch()
@@ -346,7 +346,7 @@ class GuestSyncTests(WorkCase):
         self.guest().start()
         last = self.busy(work_after_close=True)
         last.close()
-        app = self.connect("app", version=onlyone.build_id(), db=os.path.realpath(self.db),
+        app = self.connect("app", db=os.path.realpath(self.db),
                            cache_dir=os.path.realpath(self.root / "cache"), session_dir=os.path.realpath(self.sessions))
         self.ask("status")  # which the server reads after that
         self.assertEqual(select.select([app], [], [], 0)[0], [])
@@ -821,25 +821,22 @@ if __name__ == "__main__":
 class NoServerTests(unittest.TestCase):
     def test_a_read_leaves_word_when_no_server_can_be_started(self) -> None:
         """Else each read of the old catalog would start a process that fails the same way."""
-        from chitra_sync import relay
+        from chitra_sync import starter
 
         def no_server(lock: int, _args: list[str]) -> int:
             os.close(lock)
             return 3
 
-        with tempfile.TemporaryDirectory() as folder, patch.object(relay, "_start_server", no_server):
-            code = relay.ask_for_sync(Path(folder), [], {}, 300)
+        with tempfile.TemporaryDirectory() as folder, patch.object(starter, "_start_server", no_server):
+            code = starter.ask_for_sync(Path(folder), [], {}, 300)
             self.assertEqual((code, Path(folder, "sync-attempt").read_text()), (3, "failed"))
 
     def test_so_does_one_that_a_server_turns_away(self) -> None:
         """As it does a client that names other folders: welcome, the error, and the end."""
-        from chitra_sync import relay
+        from chitra_sync import starter
 
-        ours, theirs = socket.socketpair()
-        self.addCleanup(theirs.close)
-        for answer, code in ((b'{"event":"error","code":"other_folders"}\n=1\n', 1), (b'{"sync":"started"}\n', 0)):
+        for answer, code in ((b"welcome", 1), (b'{"sync":"started"}', 0)):  # the first line of the answer
             with self.subTest(code=code), tempfile.TemporaryDirectory() as folder, \
-                    patch.object(relay, "_find_or_start", lambda *_: (ours.dup(), answer)):
-                self.assertEqual(relay.ask_for_sync(Path(folder), [], {}, 300), code)
+                    patch.object(starter, "_find_or_start", lambda *_: answer):
+                self.assertEqual(starter.ask_for_sync(Path(folder), [], {}, 300), code)
                 self.assertEqual(Path(folder, "sync-attempt").exists(), bool(code))
-        ours.close()

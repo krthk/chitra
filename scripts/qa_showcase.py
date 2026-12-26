@@ -529,6 +529,11 @@ def build_showcase_profile(
 
     if auth != "offline":
         write_mock_sidecar(session / "mock_sidecar.py", auth_mode=auth)
+        # The app connects to the library's socket: tests/standin_server.py puts the mock behind it.
+        launcher = session / "mock_sidecar"
+        launcher.write_text(f"#!/bin/sh\nexec python3 -I -S '{ROOT / 'tests/standin_server.py'}' "
+                            f"'{session / 'mock_sidecar.py'}' \"$@\"\n")
+        launcher.chmod(0o755)
 
     db_path = session / "data/chitra/catalog.db"
     _apply_schema(root, db_path)
@@ -762,7 +767,7 @@ def showcase_environment(session: Path, inherited: dict[str, str], *, auth: str 
         env.update(CHITRA_OFFLINE="1", CHITRA_SYNC_BIN="/usr/bin/false",
                    CHITRA_ICLOUD_WRITES="0")
     else:
-        env.update(CHITRA_OFFLINE="0", CHITRA_SYNC_BIN=str(session / "mock_sidecar.py"),
+        env.update(CHITRA_OFFLINE="0", CHITRA_SYNC_BIN=str(session / "mock_sidecar"),
                    CHITRA_ICLOUD_WRITES="1")
     return env
 

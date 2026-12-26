@@ -11,10 +11,7 @@ import traceback
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
-from . import __version__
-
-# `serve` is a process of its own beside the server, for as long as the app runs, so what only the
-# others need is imported by them.
+# `start` and `sync` are short processes beside the server, so what only the others need is imported by them.
 if TYPE_CHECKING:
     from .probe import ProbeResult
 
@@ -79,12 +76,21 @@ def _print_human_report(res: ProbeResult) -> None:
             print(f"Hint: {res.hint}")
 
 
+class _Version(argparse.Action):
+    """`--version`, which alone needs the version: looking it up costs more than `start` (#661)."""
+
+    def __call__(self, parser: argparse.ArgumentParser, *args: Any) -> None:
+        from . import __version__
+
+        parser.exit(message=f"chitra-sync {__version__}\n")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="chitra-sync",
         description="iCloud Photos sync sidecar for Chitra",
     )
-    parser.add_argument("--version", action="version", version=f"chitra-sync {__version__}")
+    parser.add_argument("--version", action=_Version, nargs=0, help="show program's version number and exit")
 
     sub = parser.add_subparsers(dest="command", required=True)
     probe_cmd = sub.add_parser("probe", help="Verify Apple ID login, 2FA, ADP status, and CloudKit Photos access")
@@ -98,20 +104,15 @@ def build_parser() -> argparse.ArgumentParser:
     probe_cmd.add_argument("--samples", type=int, default=5, help="Number of newest items to inspect (default: 5)")
     probe_cmd.add_argument("--json", action="store_true", help="Emit redacted JSON report")
 
-    serve_cmd = sub.add_parser("serve", help="Speak the sync protocol on stdin and stdout, for Chitra")
-    server_cmd = sub.add_parser("server")  # what `serve` starts and connects to: see relay.py and hub.py
+    start_cmd = sub.add_parser("start", help="Start the library's server unless one runs, for Chitra")
+    server_cmd = sub.add_parser("server")  # what `start` starts: see starter.py and hub.py
     server_cmd.add_argument("--lock-fd", type=int, required=True)
-    sync_cmd = sub.add_parser("sync")  # what a command that read an old catalog starts: see relay.py
+    sync_cmd = sub.add_parser("sync")  # what a command that read an old catalog starts: see starter.py
     sync_cmd.add_argument("--unless-within", type=float, default=0, help="Not if the last sync was less than this many seconds ago")
-    for cmd in (serve_cmd, server_cmd, sync_cmd):
+    for cmd in (start_cmd, server_cmd, sync_cmd):
         cmd.add_argument("--db", type=Path, required=True, help="Path to SQLite WAL catalog.db")
         cmd.add_argument("--cache-dir", type=Path, required=True, help="Path to two-tier disk cache root")
         cmd.add_argument("--session-dir", type=Path, default=None, required=cmd is server_cmd, help="Directory for iCloud session cookies")
-    serve_cmd.add_argument(
-        "--downloads-only",
-        action="store_true",
-        help="Resume the saved session and download what is asked for; refuse everything else",
-    )
     return parser
 
 
@@ -142,51 +143,27 @@ def _make_server(args: argparse.Namespace, out: TextIO, log: TextIO, **kwargs: A
 
 
 def _connect(args: argparse.Namespace) -> int:
-    from . import relay
+    from . import starter
     from .onlyone import default_session_dir
 
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl+C in a command's terminal: no traceback
     args.session_dir = args.session_dir or default_session_dir()
     server_args = ["--db", str(args.db), "--cache-dir", str(args.cache_dir), "--session-dir", str(args.session_dir)]
     if args.command == "sync":
-        return relay.ask_for_sync(args.db.parent, server_args, _paths(args), args.unless_within)
-    code = relay.serve(args.db.parent, server_args, _paths(args), guest=args.downloads_only)
-    if code is not None:
-        return code
-    if args.downloads_only:
-        return relay.EXIT_NOT_SHAREABLE
-    # The app has to work on a file system without locks or sockets too, and there it is
-    # alone: the commands are the ones that stay away. So it is served from here.
-    return _serve_alone(args)
+        return starter.ask_for_sync(args.db.parent, server_args, _paths(args), args.unless_within)
+    return starter.start(args.db.parent, server_args)
 
 
 def _paths(args: argparse.Namespace) -> dict[str, str]:
     return {name: os.path.realpath(getattr(args, name)) for name in ("db", "cache_dir", "session_dir")}
 
 
-def _serve_alone(args: argparse.Namespace) -> int:
-    from .onlyone import wait_for_turn
-    from .redact import RedactingTextIO
-
-    try:
-        if wait_for_turn(args.db.parent, 0) is None:  # held until this process ends
-            return 0
-    except OSError:
-        pass  # no locks here: the commands stay away for the same reason
-
-    # Protect the JSON-lines protocol channel and redact all third-party stderr/stdout output.
-    proto_out = sys.stdout
-    sys.stdout = sys.stderr = redacted_err = RedactingTextIO(sys.stderr)
-    server = _make_server(args, proto_out, redacted_err)
-    return 3 if server is None else server.run_forever()
-
-
 def _run_server(args: argparse.Namespace) -> int:
-    """The library's server. Its stdout and stderr lead to the `serve` that started it until it
+    """The library's server. Its stdout and stderr lead to the `start` that started it until it
     says "ready"; from then on it logs to its clients."""
     from .hub import Hub
     from .redact import RedactingTextIO
-    from .relay import EXIT_NOT_SHAREABLE
+    from .starter import EXIT_NOT_SHAREABLE
 
     os.set_inheritable(args.lock_fd, False)
     starter = sys.stdout
@@ -249,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             redacted_err.flush()
 
-    if args.command in ("serve", "sync"):
+    if args.command in ("start", "sync"):
         return _connect(args)
     if args.command == "server":
         return _run_server(args)

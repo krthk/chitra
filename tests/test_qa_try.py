@@ -220,7 +220,7 @@ print(json.dumps({'assets': a.count}))
             result = subprocess.run([str(session / 'launch')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             observed = json.loads((session / 'home/observed.json').read_text())
-            self.assertEqual(observed['sync'], str(session / 'mock_sidecar.py'))
+            self.assertEqual(observed['sync'], str(session / 'mock_sidecar'))
 
 
 if __name__ == '__main__':

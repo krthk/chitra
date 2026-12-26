@@ -321,6 +321,7 @@
   "Chitra %1": "Chitra %1",
   "Copy Diagnostics": "डायग्नोस्टिक्स कॉपी करें",
   "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.": "Chitra का एक हिस्सा गायब है, इसलिए सिंक नहीं हो सकता। Chitra को फिर से इंस्टॉल करें।",
+  "Chitra can’t sync a library on this drive. Keep it on a local disk.": "Chitra इस ड्राइव पर लाइब्रेरी सिंक नहीं कर सकता। इसे किसी लोकल डिस्क पर रखें।",
   "Diagnostics": "डायग्नोस्टिक्स",
   "Diagnostics copied. Check for private details before sharing.": "डायग्नोस्टिक्स कॉपी हो गए। शेयर करने से पहले जाँच लें कि उनमें कोई निजी जानकारी न हो।",
   "Enter your Apple Account email and password.": "अपना Apple खाता ईमेल और पासवर्ड दोनों दर्ज करें।",

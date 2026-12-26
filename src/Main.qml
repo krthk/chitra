@@ -28,6 +28,7 @@ ApplicationWindow {
                                            && backend.authState !== "authenticated"
                                            && backend.authState !== "clearing_library"
                                            && backend.authState !== "sidecar_missing"
+                                           && backend.authState !== "library_not_lockable"
                                            && !backend.demoMode
     property bool sidebarOpen: true
     // Room the page headers leave for showSidebarButton while the sidebar is hidden.
@@ -441,6 +442,8 @@ ApplicationWindow {
             message = qsTr("The photos on this computer belong to another Apple Account.")
         else if (backend.authState === "sidecar_missing")
             message = qsTr("Part of Chitra is missing, so it can’t sync. Reinstall Chitra.")
+        else if (backend.authState === "library_not_lockable")
+            message = qsTr("Chitra can’t sync a library on this drive. Keep it on a local disk.")
         return message !== "" && backend.syncPaused ? message + "\n" + qsTr("Syncing will stay paused.") : message
     }
 
@@ -463,7 +466,7 @@ ApplicationWindow {
             twoFactorDialog.open()
         else if (backend.authState === "account_mismatch")
             accountDialog.open()
-        else if (backend.authState === "sidecar_missing")
+        else if (backend.authState === "sidecar_missing" || backend.authState === "library_not_lockable")
             debugDialog.open()
         else
             signInDialog.open()
@@ -4299,6 +4302,7 @@ ApplicationWindow {
                                                                        && backend.canAlbums && backend.canUpload
                                     visible: win.signInAvailable || fillsAlbum
                                              || backend.authState === "sidecar_missing"
+                                             || backend.authState === "library_not_lockable"
                                              || (backend.authState === "authenticated" && backend.syncBusy)
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
@@ -4308,6 +4312,8 @@ ApplicationWindow {
                                         const _lang = translator.language
                                         if (backend.authState === "sidecar_missing")
                                             return qsTr("Part of Chitra is missing, so it can’t sync. Reinstall Chitra.")
+                                        if (backend.authState === "library_not_lockable")
+                                            return qsTr("Chitra can’t sync a library on this drive. Keep it on a local disk.")
                                         if (backend.authState === "authenticated")
                                             return backend.syncBusy
                                                 ? qsTr("Syncing your library…")

@@ -6,10 +6,12 @@ Usage: qa_migrations.py <stage-prefix> <sidecar-python> <artifacts-dir>
 Every catalog here is a synthetic v0.1 catalog in a private temp dir;
 the user's storage is never read or written.
 """
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -154,20 +156,36 @@ def check_sidecar(python: Path, temp: Path) -> None:
     db = temp / "sidecar/catalog.db"
     seed_v01(db)
     args = ["--cache-dir", temp / "sidecar/cache", "--session-dir", temp / "sidecar/session"]
-    proc = run([python, "-P", "-m", "chitra_sync.cli", "serve", "--db", db, *args], env)
+    proc = run([python, "-P", "-m", "chitra_sync.cli", "start", "--db", db, *args], env)
     if proc.returncode != 0:
-        raise SystemExit(f"chitra-sync serve exited {proc.returncode} upgrading a catalog")
+        raise SystemExit(f"chitra-sync start exited {proc.returncode} upgrading a catalog")
+    stop_server(db.parent)
     check_upgraded(db)
     print(f"installed chitra-sync upgraded a v0.1 catalog to v{latest_version()}")
 
     digest = make_too_new(db)
-    proc = run([python, "-P", "-m", "chitra_sync.cli", "serve", "--db", db, *args], env)
+    proc = run([python, "-P", "-m", "chitra_sync.cli", "start", "--db", db, *args], env)
     events = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
     if proc.returncode != 3 or not events or events[0].get("code") != "schema_too_new":
-        raise SystemExit(f"chitra-sync serve on a too-new catalog: exit {proc.returncode}, events {events}")
+        raise SystemExit(f"chitra-sync start on a too-new catalog: exit {proc.returncode}, events {events}")
     if hashlib.sha256(db.read_bytes()).hexdigest() != digest:
         raise SystemExit("chitra-sync modified a too-new catalog")
     print("installed chitra-sync refused a too-new catalog with a schema_too_new event")
+
+
+def stop_server(folder: Path) -> None:
+    """End the server that `start` left waiting for clients, and wait until it has let go of the library."""
+    dir_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(60)
+            sock.connect(f"/proc/self/fd/{dir_fd}/chitra-sync.sock")
+            sock.sendall(b'{"role": "stop"}\n')
+            sock.recv(65536)
+    finally:
+        os.close(dir_fd)
+    with (folder / "chitra-sync.lock").open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
 
 
 def main() -> int:

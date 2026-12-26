@@ -672,11 +672,10 @@ running for it afterwards. You can open or close Chitra while a command is downl
 asks you to sign in. When iCloud wants that, it says so, and you open Chitra on the computer that
 has the library. Previews can't be downloaded: the app makes them from thumbnails.
 
-Commands can't download if your library's folder (`~/.local/share/chitra`) is on a file system
-without file locks or sockets, as some network drives are: Chitra's programs can't share the
-library there. That goes for `export`, `chitra index --fetch`, `--fetch-thumbnails` and the
-[agent tools](#use-chitra-from-your-agent), also while Chitra is open. Chitra itself
-downloads as usual, and commands can use what it has downloaded.
+Chitra can't sync or download if your library's folder (`~/.local/share/chitra`) is on a file system
+without file locks or sockets, as some network drives are. Chitra then shows the photos it has
+downloaded and says so in its iCloud menu, and `export`, `chitra index --fetch`, `--fetch-thumbnails` and the
+[agent tools](#use-chitra-from-your-agent) use only what is already downloaded. Keep the library on a local disk.
 
 `--json` prints `{"to", "exported": [{"id", "file", "size", "bytes"}], "missing": [{"id",
 "reason"}], "not_found": [id]}`. The exit code is 3 when some or all photos are missing or

@@ -1,8 +1,8 @@
 """The library's server: one SyncServer and the clients connected to it.
 
-`chitra-sync serve` (relay.py) connects each client over a Unix socket beside the catalog. The
-app has at most one connection and may send everything; a guest (`--downloads-only`) may only
-download. docs/sync-protocol.md describes the socket.
+Each client connects to a Unix socket beside the catalog (src/syncbridge.cpp), after `chitra-sync
+start` (starter.py) if nobody listened there. The app has at most one connection and may send
+everything; a guest (a command) may only download. docs/sync-protocol.md describes the socket.
 
 Two threads. One reads the sockets and accepts clients; the main one runs their commands, one
 at a time in the order they arrived, so SyncServer has one caller as it always had. Events are
@@ -72,10 +72,10 @@ class Hub:
     def __init__(self, data_dir: Path, paths: dict[str, str]) -> None:
         """Listen in ``data_dir``, whose lock this process holds. OSError where sockets can't be.
 
-        ``paths`` are the catalog and the cache and session folders, as a client's first line names them.
+        ``paths`` are the canonical paths of the catalog and the cache and session folders.
         """
         self._paths = paths
-        self._build = build_id()
+        self._build = build_id()  # of the files this process runs; a client checks that they are still on disk
         self._server: SyncServer | None = None  # set by the main thread
         self._decide_by: float | None = None  # when to act on the last client's end although the main thread hasn't got to it
         self._sync_requests = 0  # that the main thread hasn't got to, of guests and of reads. Under _lock.
@@ -239,7 +239,7 @@ class Hub:
         self._commands.put((conn, msg))
 
     def _end(self, conn: _Conn, status: int) -> None:
-        """Have the client's `serve` exit with ``status``."""
+        """Tell the client that its connection ends, and the status it ends with."""
         with self._lock:
             self._write_locked(conn, b"=%d\n" % status)
             conn.done = True
@@ -320,7 +320,7 @@ class Hub:
     def _let_go(self) -> None:
         """End the connections of the clients that have left, or the server if that was all."""
         if self._listener is None:
-            return  # they stay open until this process has gone, which their `serve` waits for
+            return  # they stay open until this process has gone, which their client waits for
         with self._lock:
             gone = [conn for conn in self._conns if conn.gone and not conn.done]
             known = [conn for conn in self._conns if conn.known and not conn.gone]
@@ -407,13 +407,14 @@ class Hub:
         if role not in ("app", "guest", "sync"):
             self._left(conn)
             return
-        if msg.get("version") != self._build:
-            # Chitra was updated. The client gets no welcome and starts its own version, which
-            # waits until this server is gone.
+        if build_id() != self._build:
+            # Chitra was updated. The client gets no welcome and starts a server of the files on
+            # disk now, which waits until this one is gone.
             self._left(conn)
             self._stop()
             return
-        if any(msg.get(name) != path for name, path in self._paths.items()):
+        if any(not isinstance(msg.get(name), str) or os.path.realpath(msg[name]) != path
+               for name, path in self._paths.items()):
             # It would get another catalog's photos, or look for its files where this server puts none.
             self._refuse(conn, "other_folders",
                          "This folder is in use with another catalog, cache folder or session folder")
@@ -468,7 +469,7 @@ class Hub:
         self._left(conn)
 
     def _refuse(self, conn: _Conn, code: str, message: str) -> None:
-        """Turn away a client that no other server would serve either; its `serve` exits with 1."""
+        """Turn away a client that no other server would serve either; it ends with status 1."""
         error = json.dumps({"event": "error", "code": code, "message": message}).encode()
         with self._lock:
             self._write_locked(conn, b"welcome\n" + error + b"\n=1\n")
