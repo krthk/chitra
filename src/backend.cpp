@@ -6045,7 +6045,7 @@ void Backend::markNewestSeen() {
     // Its own connection: a sync holding the write lock must not stall the GUI's.
     m_ioPool.start([dbPath = m_db.dbPath(), seen = m_seenAddedMs] {
         CatalogDb db(dbPath);
-        if (db.open())
+        if (db.openExisting())
             db.setNewPhotosCutoff(QStringLiteral("icloud"), seen);
     });
 }
@@ -6246,7 +6246,7 @@ void Backend::onLibraryCleared() {
     m_rowModel.setNewCutoffEpochMs(0);
     m_ioPool.start([dbPath = m_db.dbPath(), now = QDateTime::currentMSecsSinceEpoch()] {
         CatalogDb db(dbPath);
-        if (db.open())
+        if (db.openExisting())
             db.setNewPhotosCutoff(QStringLiteral("icloud"), now);
     });
     applyGridView(QStringLiteral("all"), {}, {}, {}, {}); // reads the catalog from scratch

@@ -699,7 +699,11 @@ private slots:
             const double t = o.value("t").toDouble() - double(code);
             if (offset < 0)
                 offset = t;
-            QVERIFY2(std::abs(t - offset) < 0.01, qPrintable(QJsonDocument(o).toJson(QJsonDocument::Compact)));
+            QVERIFY2(std::abs(t - offset) < 0.01,
+                     qPrintable(QStringLiteral("offset=%1 t=%2 %3")
+                                    .arg(offset, 0, 'f', 3)
+                                    .arg(t, 0, 'f', 3)
+                                    .arg(QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)))));
             ++seen;
         }
         for (const QJsonObject &o : withEv(lines, "dropped"))
@@ -1141,6 +1145,123 @@ private slots:
         rec::stop();
         QVERIFY(recoverFiles(dir.path()).isEmpty());
         QCOMPARE(withEv(recordedLines(dir.path()), "notice").value(0).value("text").toString(), QString("In the ring"));
+    }
+
+    // Controlled interleavings for #753: (1) a producer paused before claiming slot 0 is lapped
+    // and drops its stale write so the newer event stays whole; (2) a producer paused after
+    // claiming slot 0 never blocks a lapped producer on the same slot, and no event is torn.
+    void lappedAndContendedProducersStayWholeAndNonBlocking() {
+        static std::atomic<bool> targetClaimed{false};
+        static std::atomic<bool> paused{false};
+        static std::atomic<bool> resume{false};
+        const auto hook = [](uint64_t idx, bool claimed) {
+            if (idx == 0 && claimed == targetClaimed.load(std::memory_order_acquire)) {
+                paused.store(true, std::memory_order_release);
+                while (!resume.load(std::memory_order_acquire))
+                    std::this_thread::yield();
+            }
+        };
+        const auto resetHooks = qScopeGuard([] {
+            resume.store(true, std::memory_order_release);
+            rec::setPutPauseHookForTest(nullptr);
+            rec::holdWriterForTest(false);
+        });
+
+        for (const bool afterClaim : {false, true}) {
+            QTemporaryDir dir;
+            rec::holdWriterForTest(true);
+            QVERIFY(rec::start(dir.path(), {}));
+            const uint32_t cap = rec::capacityForTest();
+            const int64_t t0 = rec::now();
+            targetClaimed.store(afterClaim, std::memory_order_release);
+            paused.store(false, std::memory_order_release);
+            resume.store(false, std::memory_order_release);
+            rec::setPutPauseHookForTest(hook);
+
+            std::thread stalled([t0] {
+                constexpr int64_t staleCode = 999999;
+                rec::busy(t0 + staleCode * 1000000, (staleCode + 1) * 1000);
+            });
+            while (!paused.load(std::memory_order_acquire))
+                std::this_thread::yield();
+
+            // Lap the ring onto slot 0 while the first producer is still paused. When afterClaim
+            // is true, this proves put() is non-blocking (it returns without waiting for stalled).
+            for (uint32_t k = 1; k <= cap; ++k)
+                rec::busy(t0 + int64_t(k) * 1000000, (int64_t(k) + 1) * 1000);
+
+            resume.store(true, std::memory_order_release);
+            stalled.join();
+            rec::setPutPauseHookForTest(nullptr);
+            rec::holdWriterForTest(false);
+            rec::stop();
+
+            const auto lines = recordedLines(dir.path());
+            qint64 seen = 0;
+            bool sawNewest = false;
+            bool sawStale = false;
+            double offset = -1;
+            for (const QJsonObject &o : withEv(lines, "busy")) {
+                const qint64 code = qRound64(o.value("ms").toDouble() * 1000) - 1;
+                const double t = o.value("t").toDouble() - double(code);
+                if (offset < 0)
+                    offset = t;
+                QVERIFY2(std::abs(t - offset) < 0.01, qPrintable(QJsonDocument(o).toJson(QJsonDocument::Compact)));
+                if (code == qint64(cap))
+                    sawNewest = true;
+                if (code == 999999)
+                    sawStale = true;
+                ++seen;
+            }
+            for (const QJsonObject &o : withEv(lines, "dropped"))
+                seen += o.value("n").toInteger();
+            QCOMPARE(seen, qint64(cap) + 1);
+            QVERIFY(!sawStale);
+            if (!afterClaim)
+                QVERIFY(sawNewest); // lapped before claim: newer event survived intact
+        }
+    }
+
+    // Upgrading from a version-2 ring preserves and recovers its unflushed events (#753).
+    void recoversVersion2CrashRing() {
+        QTemporaryDir dir;
+        rec::holdWriterForTest(true);
+        const auto unhold = qScopeGuard([] { rec::holdWriterForTest(false); });
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::notice(QStringLiteral("From version 2"));
+        rec::abandonForTest();
+        rec::holdWriterForTest(false);
+
+        const QString ringPath = ringDir(dir.path()).filePath(QStringLiteral("ring"));
+        QFile ring(ringPath);
+        QVERIFY(ring.open(QIODevice::ReadWrite));
+        // Header::version is uint32_t at offset 8; events start at 4096 + 8192 with 48-byte stride.
+        constexpr qint64 kVersionOffset = 8;
+        constexpr qint64 kEventsOffset = 4096 + 8192;
+        constexpr qint64 kEventSize = 48;
+        const uint32_t v2 = 2;
+        QVERIFY(ring.seek(kVersionOffset));
+        QCOMPARE(ring.write(reinterpret_cast<const char *>(&v2), sizeof(v2)), qint64(sizeof(v2)));
+        // Event 0 was written as v3 seq = 2; convert back to v2 seq = 1.
+        uint64_t seq = 0;
+        QVERIFY(ring.seek(kEventsOffset));
+        QCOMPARE(ring.read(reinterpret_cast<char *>(&seq), sizeof(seq)), qint64(sizeof(seq)));
+        QCOMPARE(seq, uint64_t(2));
+        const uint64_t v2Seq = 1;
+        QVERIFY(ring.seek(kEventsOffset));
+        QCOMPARE(ring.write(reinterpret_cast<const char *>(&v2Seq), sizeof(v2Seq)), qint64(sizeof(v2Seq)));
+        // Ensure next slot is empty (seq == 0).
+        QVERIFY(ring.seek(kEventsOffset + kEventSize));
+        QCOMPARE(ring.read(reinterpret_cast<char *>(&seq), sizeof(seq)), qint64(sizeof(seq)));
+        QCOMPARE(seq, uint64_t(0));
+        ring.close();
+
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::stop();
+        QVERIFY(recoverFiles(dir.path()).isEmpty());
+        const auto notices = withEv(recordedLines(dir.path()), "notice");
+        QCOMPARE(notices.size(), 1);
+        QCOMPARE(notices.first().value("text").toString(), QStringLiteral("From version 2"));
     }
 };
 

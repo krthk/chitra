@@ -370,6 +370,16 @@ Popup {
             id: itemRepeater
             model: root.normalizedItems
             delegate: MenuEntry {}
+            // Restore keyboard focus synchronously as delegates rebuild (e.g. when viewer info
+            // arrives while the menu is open), so a Return/Space press never falls in the gap
+            // before Qt.callLater(restoreFocusedAction) (#713).
+            onItemAdded: function(index, item) {
+                const entry = item as MenuEntry
+                if (root.opened && root.focusedActionId !== "" && entry && entry.actionButton
+                        && entry.actionButton.enabled
+                        && entry.actionButton.objectName === "contextMenuItem_" + root.focusedActionId)
+                    entry.actionButton.forceActiveFocus(Qt.TabFocusReason)
+            }
         }
     }
 }
