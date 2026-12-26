@@ -2955,9 +2955,18 @@ private slots:
                 othersBefore.removeAt(1);
                 QVERIFY2(others == othersBefore, one.description);
             }
-            // The least score is about the new one.
+            // The least score is about the new one; aboveFloor counts hits >= 0.09 and boosted rows expose their snippet.
             QCOMPARE(rank("zephyrine quillon", 0.09).size(), 1);
             QCOMPARE(rank("zephyrine", 0.09).size(), 0);
+            chitra::IndexReader reader(dir.path());
+            QVERIFY(reader.open(false));
+            chitra::IndexReader::Ranked boosted;
+            QVERIFY(reader.rank(vector, photos, {}, 5, &boosted, QStringLiteral("zephyrine quillon")));
+            QCOMPARE(boosted.aboveFloor, 1);
+            QVERIFY(boosted.best.first().textRow > 0);
+            QString snippet;
+            QVERIFY(reader.evidenceAround(QStringLiteral("zephyrine quillon"), boosted.best.first().textRow, &snippet));
+            QVERIFY2(snippet.contains(QStringLiteral("zephyrine"), Qt::CaseInsensitive), qPrintable(snippet));
             // Photos the filters left out stay out.
             chitra::PhotoKeys without;
             without.add("icloud", "other");

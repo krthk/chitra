@@ -21,6 +21,9 @@ struct sqlite3;
 
 namespace chitra {
 
+// Scores below this on a description search are mostly noise (measured in #596).
+constexpr double kDescriptionFloor = 0.09;
+
 // Why the index has no answer, with the worker's own codes and messages. No code: it has one.
 struct IndexFailure {
     QString code;
@@ -94,6 +97,16 @@ public:
     bool findText(const QString &words, QVector<TextMatch> *matches);
     // The words of one match, with some of the text around them.
     bool textAround(const QString &words, qint64 row, QString *text);
+    // The snippet around the description's words that boosted this ocr row (#594).
+    bool evidenceAround(const QString &description, qint64 row, QString *text);
+    // Everything the index read in one photo (for `chitra info --ocr`, without starting the worker).
+    struct PhotoText {
+        QString state;     // read, skipped, failed, waiting, or empty when not in ocr
+        QString rendition; // medium, original, thumb, or empty
+        QString text;
+        bool hasText = false;
+    };
+    bool readText(const QString &source, const QString &id, PhotoText *out);
 
     // Whose faces to look for, and how to tell. A build names every face (the worker's name_faces, #679);
     // in an index from before that, or before its first build that did, a face belongs to whom its reference
@@ -135,6 +148,13 @@ public:
     // Without `current`, lookedAt isn't counted. `found`, if given, gets each photo a person is in.
     bool countPeople(const People &people, PhotoKeys &photos, const IsCurrent &current, PeopleCounts *counts,
                      const std::function<void(qsizetype at, int person)> &found = {});
+    struct PhotoPerson {
+        QString name;
+        double score = 0;
+    };
+    // The named people matched in one photo, surest first.
+    bool readPeopleOf(const People &people, const QString &source, const QString &id, QVector<PhotoPerson> *out);
+    bool hasFaces(bool *has);
 
     bool storedVector(const QString &source, const QString &id, QByteArray *vector);
 
@@ -149,9 +169,11 @@ public:
         struct Photo {
             qsizetype at = 0; // in the photos given
             double score = 0; // the cosine similarity, and more for strong matches in its text; to 6 decimals
+            qint64 textRow = 0; // non-zero when strong matches in the photo's OCR text boosted its score (#594)
         };
         QVector<Photo> best;
-        qsizetype total = 0; // of the photos given: in the index, and with at least the least score
+        qsizetype total = 0;      // of the photos given: in the index, and with at least the least score
+        qsizetype aboveFloor = 0; // of those: scoring at least kDescriptionFloor (for description searches)
     };
     // Those of `photos` most like `vector` (from storedVector() or describedVector()), best first, at most `most`.
     // With the description it is of, photos with several of its rare words in them score higher (#594). With when
@@ -176,7 +198,7 @@ private:
     bool hasMeta(const char *key, bool *has);
     // The photos whose text is strong evidence for the description, in no order, and what each scores more for it.
     // None when no text was read yet.
-    bool findEvidence(const QString &description, PhotoKeys *photos, std::vector<double> *more);
+    bool findEvidence(const QString &description, PhotoKeys *photos, std::vector<double> *more, std::vector<qint64> *textRows);
     struct Taken {
         qint64 row = 0; // in embeddings
         qint64 captureMs = 0;

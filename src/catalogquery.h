@@ -40,7 +40,7 @@ constexpr double kDefaultRadiusKm = 25.0;
 // To be measured again if the model changes. Below it is mostly noise; above it is no proof of a match.
 // Not for scores of other things (faces, text in photos). The search field shows nothing below it; `chitra
 // search` has no floor unless asked, and goes by this one to say what its filters leave out.
-constexpr double kMinDescriptionScore = 0.09;
+constexpr double kMinDescriptionScore = chitra::kDescriptionFloor;
 
 struct LatLon {
     double lat = 0;
@@ -68,6 +68,9 @@ struct Filters {
     QVector<QStringList> albums; // ids in the library; a photo is in any one of those that share a title
     QVector<int> mediaKinds;     // MediaKind bits
     QStringList cameras;         // the whole "make model", as Names::Camera has it
+    qint64 aroundMs = 0;         // capture_epoch_ms center for temporal neighborhood (--around)
+    qint64 windowMs = 0;         // +/- window in ms around aroundMs (0: inactive)
+    QString excludeId;           // asset_id omitted (the reference photo of --around)
 };
 
 // What a word typed in the search field can be the name of (#566).
@@ -132,7 +135,8 @@ struct Matches {
         qint64 textRow = 0; // of the words in it, for IndexReader::textAround()
     };
     QVector<Match> photos; // all of them, or the page that was asked for
-    qsizetype total = 0;   // how many matched
+    qsizetype total = 0;      // how many matched
+    qsizetype aboveFloor = 0; // of those: scoring at least kMinDescriptionScore (description searches)
     QJsonArray area;     // what each place, or near, turned out to mean
     QStringList weakPeople; // the names of whom all matches are doubtful
 };
@@ -228,6 +232,9 @@ public:
     // {"assets": [...]} in the order asked; an unknown id (also: hidden or deleted) is
     // {"id", "found": false}.
     QJsonObject info(const QStringList &ids, bool withGps, QString *error);
+    // Adds matched named people (with scores) from the face index to each found photo in `result`.
+    // Leaves `result` untouched when the index has no faces yet.
+    bool addInfoPeople(QJsonObject *result, IndexReader &index, QString *error);
     // Which of these photos, as "source|id", are neither hidden nor deleted, in that library.
     QSet<QString> visible(const QStringList &keys, Library library, QString *error);
     // The first of `tiers` that is cached. No tiers: only whether the photo exists.

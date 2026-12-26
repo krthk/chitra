@@ -115,9 +115,16 @@ void printInfo(const QJsonObject &result) {
             QStringList parts;
             const QJsonValue v = it.value();
             if (v.isArray()) {
-                for (const QJsonValue &item : v.toArray())
-                    parts << (item.isObject() ? item.toObject().value(QStringLiteral("title")).toString()
-                                              : item.toString());
+                for (const QJsonValue &item : v.toArray()) {
+                    if (!item.isObject()) {
+                        parts << item.toString();
+                    } else if (const QJsonObject obj = item.toObject(); obj.contains(QStringLiteral("name"))) {
+                        parts << QStringLiteral("%1 (%2)").arg(obj.value(QStringLiteral("name")).toString(),
+                                                               QString::number(obj.value(QStringLiteral("score")).toDouble(), 'f', 2));
+                    } else {
+                        parts << obj.value(QStringLiteral("title")).toString();
+                    }
+                }
             } else if (v.isObject()) {
                 const QJsonObject files = v.toObject();
                 for (auto file = files.begin(); file != files.end(); ++file) {
@@ -133,28 +140,31 @@ void printInfo(const QJsonObject &result) {
     }
 }
 
-// Adds what the image index read in each photo that was found.
-void addText(QJsonObject *result, QString *error) {
+// Adds what the image index read in each photo that was found, directly from index.db.
+void addText(QJsonObject *result, const QString &dataDir, QString *error) {
     QJsonArray assets = result->value(QStringLiteral("assets")).toArray();
-    QStringList ask{QStringLiteral("text")};
-    for (const QJsonValue &asset : std::as_const(assets)) {
-        if (asset[QStringLiteral("found")].toBool())
-            ask << asset[QStringLiteral("source")].toString() + QLatin1Char(':') + asset[QStringLiteral("id")].toString();
+    bool any = false;
+    for (const QJsonValue &asset : std::as_const(assets))
+        any = any || asset[QStringLiteral("found")].toBool();
+    if (!any)
+        return;
+    chitra::IndexReader index(dataDir);
+    if (!index.open(/*needsText=*/true)) {
+        *error = indexError(index.failure());
+        return;
     }
-    if (ask.size() == 1)
-        return;
-    const QJsonArray texts = QJsonDocument::fromJson(askIndex(ask, error)).array();
-    if (!error->isEmpty())
-        return;
-    int next = 0;
     for (QJsonValueRef value : assets) {
         QJsonObject asset = value.toObject();
         if (!asset.value(QStringLiteral("found")).toBool())
             continue;
-        const QJsonObject text = texts.at(next++).toObject();
-        asset.insert(QStringLiteral("ocr"), text.value(QStringLiteral("text")));
-        asset.insert(QStringLiteral("ocr_state"), text.value(QStringLiteral("state")));
-        asset.insert(QStringLiteral("ocr_read_from"), text.value(QStringLiteral("rendition")));
+        chitra::IndexReader::PhotoText text;
+        if (!index.readText(asset.value(QStringLiteral("source")).toString(), asset.value(QStringLiteral("id")).toString(), &text)) {
+            *error = indexError(index.failure());
+            return;
+        }
+        asset.insert(QStringLiteral("ocr"), text.hasText ? QJsonValue(text.text) : QJsonValue());
+        asset.insert(QStringLiteral("ocr_state"), text.state.isEmpty() ? QJsonValue() : QJsonValue(text.state));
+        asset.insert(QStringLiteral("ocr_read_from"), text.rendition.isEmpty() ? QJsonValue() : QJsonValue(text.rendition));
         value = asset;
     }
     result->insert(QStringLiteral("assets"), assets);
@@ -305,7 +315,7 @@ int runCatalogCommand(const QStringList &args) {
         flag("no-location");
     }
     if (isSearch) {
-        for (const char *name : {"text", "like", "min-score"})
+        for (const char *name : {"text", "like", "min-score", "around", "window-minutes"})
             option(name);
         option("limit");
         option("offset");
@@ -447,6 +457,18 @@ int runCatalogCommand(const QStringList &args) {
                 if (!ok || page.offset < 0)
                     return usageError(command, QStringLiteral("--offset is 0 or more"));
             }
+            if (given("around") && value("around").trimmed().isEmpty())
+                return usageError(command, QStringLiteral("--around needs a photo id"));
+            if (given("window-minutes")) {
+                if (!given("around"))
+                    return usageError(command, QStringLiteral("--window-minutes needs --around"));
+                const int minutes = value("window-minutes").toInt(&ok);
+                if (!ok || minutes < 1 || minutes > 10080)
+                    return usageError(command, QStringLiteral("--window-minutes is from 1 to 10080"));
+                filters.windowMs = qint64(minutes) * 60000;
+            } else if (given("around")) {
+                filters.windowMs = qint64(30) * 60000;
+            }
         }
         if (isStats) {
             const QString name = value("by");
@@ -478,6 +500,19 @@ int runCatalogCommand(const QStringList &args) {
     QString error;
     if (!catalog.open(&error, query::Catalog::Upgrade::WhenAlone))
         return runtimeError(error);
+
+    if (isSearch && parser.isSet(QStringLiteral("around"))) {
+        const QString aroundId = parser.value(QStringLiteral("around"));
+        const query::CachedFile ref = catalog.find(aroundId, {}, &error);
+        if (!error.isEmpty())
+            return runtimeError(error);
+        if (ref.source.isEmpty())
+            return runtimeError(QStringLiteral("no photo with id %1").arg(aroundId));
+        if (ref.captureEpochMs <= 0)
+            return runtimeError(QStringLiteral("photo %1 has no capture time").arg(aroundId));
+        filters.aroundMs = ref.captureEpochMs;
+        filters.excludeId = ref.id;
+    }
 
     const bool json = parser.isSet(QStringLiteral("json"));
     QJsonObject fresh = freshness(paths, catalog);
@@ -540,8 +575,13 @@ int runCatalogCommand(const QStringList &args) {
         result = catalog.stats(by, filters, &error);
     else if (isInfo) {
         result = catalog.info(ids, page.withGps, &error);
+        if (error.isEmpty()) {
+            chitra::IndexReader index(paths.dataDir);
+            if (index.open(false))
+                catalog.addInfoPeople(&result, index, &error);
+        }
         if (error.isEmpty() && parser.isSet(QStringLiteral("ocr")))
-            addText(&result, &error);
+            addText(&result, paths.dataDir, &error);
     } else if (isPeople) {
         result = catalog.people(parser.isSet(QStringLiteral("all")), &error);
         if (error.isEmpty() && parser.isSet(QStringLiteral("photos")))

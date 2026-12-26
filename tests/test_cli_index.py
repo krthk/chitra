@@ -172,11 +172,28 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual(text[1], "1 of 5")
 
     def test_scores_have_no_floor_unless_asked(self):
-        # The window leaves out what scores below 0.09 for a description (#475); this doesn't.
+        # The window leaves out what scores below 0.09 for a description (#475); this doesn't,
+        # but reports how many score at least 0.09 in above_floor_total.
         self.build()
         for by, last in ((("--text", "1 0 0 0"), "opposite"), (("--like", "best"), "opposite")):
-            asset = self.search(*by)["assets"][-1]
+            res = self.search(*by)
+            asset = res["assets"][-1]
             self.assertEqual((asset["id"], asset["score"] < -0.9), (last, True))
+            if by[0] == "--text":
+                self.assertEqual(res["above_floor_total"], sum(1 for a in res["assets"] if a["score"] >= 0.09))
+
+    def test_around_finds_temporal_neighbors_closest_first(self):
+        self.build()
+        base = 1700000000000  # 2023-11-14
+        self.library.sql("UPDATE assets SET local_day = 20231114, capture_epoch_ms = ? WHERE asset_id = 'best'", base)
+        self.library.sql("UPDATE assets SET local_day = 20231114, capture_epoch_ms = ? WHERE asset_id = 'paris'", base + 2 * 60000)
+        self.library.sql("UPDATE assets SET local_day = 20231114, capture_epoch_ms = ? WHERE asset_id = 'weak'", base - 10 * 60000)
+        self.library.sql("UPDATE assets SET local_day = 20231114, capture_epoch_ms = ? WHERE asset_id = 'video'", base + 60 * 60000)
+        self.library.sql("UPDATE assets SET capture_epoch_ms = 0 WHERE asset_id = 'opposite'")
+        self.assertEqual(self.ids("--around", "best", "--window-minutes", "15"), ["paris", "weak"])
+        self.assertEqual(self.ids("--around", "best", "--window-minutes", "15", "--oldest"), ["weak", "paris"])
+        self.assertEqual(self.run_cli("search", "--around", "opposite").returncode, 1)
+        self.assertEqual(self.run_cli("search", "--window-minutes", "10").returncode, 2)
 
     def test_filters_and_paging_keep_the_ranking(self):
         self.build()
@@ -844,22 +861,33 @@ class CliIndexTest(unittest.TestCase):
         self.add_receipts()
         worker = {"CHITRA_INDEX_WORKER": self.no_worker()}
         for args, found in ((("--like", "weak", "--person", "Ana"), ["ana"]), (("--person", "ana"), ["ana"]), (("--person", "Ana", "--ocr", "total"), ["ana"]),
-                            (("--like", "weak"), ["new", "ana"]), (("--ocr", "total"), ["new", "ana"]),
+                            (("--like", "weak"), ["new", "ana"]), (("--ocr", "total"), ["ana", "old"]),
                             (("--ocr", "total", "--from", "2024-01-01"), ["new"]), (("--ocr", "total", "--like", "best"), ["old", "ana"]),
                             (("--like", "weak", "--to", "2023-12-31", "--limit", "1"), ["ana"])):
             run = self.run_cli("search", "--json", *args, **worker)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertEqual([a["id"] for a in json.loads(run.stdout)["assets"]][:2], found)
+        # `info --ocr` reads OCR text and matched people directly from index.db without starting the worker.
+        info_run = self.run_cli("info", "ana", "old", "--ocr", "--json", **worker)
+        self.assertEqual(info_run.returncode, 0, info_run.stderr)
+        ana_info, old_info = json.loads(info_run.stdout)["assets"]
+        self.assertEqual((ana_info["ocr"], ana_info["ocr_state"]), ("Total", "read"))
+        self.assertEqual([p["name"] for p in ana_info["people"]], ["Ana"])
+        self.assertGreater(ana_info["people"][0]["score"], 0.99)
+        self.assertEqual(old_info["people"], [])
         requests = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
                      "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}},
                     {"jsonrpc": "2.0", "method": "notifications/initialized"},
                     {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search", "arguments": {"ocr": "total"}}},
                     {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search", "arguments": {"person": ["Ana"]}}},
-                    {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "people", "arguments": {"photos": True}}}]
+                    {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "people", "arguments": {"photos": True}}},
+                    {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "info", "arguments": {"ids": ["ana"], "ocr": True}}}]
         run = subprocess.run([BINARY, "mcp"], input="".join(json.dumps(r) + "\n" for r in requests), env=self.env | worker,
                              capture_output=True, text=True, timeout=60)
-        [_, words, person, people] = [answer["result"] for answer in map(json.loads, run.stdout.splitlines()) if "id" in answer]
-        self.assertEqual([a["id"] for a in json.loads(words["content"][0]["text"])["assets"]], ["new", "ana", "old"])
+        [_, words, person, people, info_mcp] = [answer["result"] for answer in map(json.loads, run.stdout.splitlines()) if "id" in answer]
+        self.assertEqual([a["id"] for a in json.loads(words["content"][0]["text"])["assets"]], ["ana", "old", "new"])
+        info_asset = json.loads(info_mcp["content"][0]["text"])["assets"][0]
+        self.assertEqual((info_asset["ocr"], [p["name"] for p in info_asset["people"]]), ("Total", ["Ana"]))
         self.assertEqual([a["id"] for a in json.loads(person["content"][0]["text"])["assets"]], ["ana"])
         self.assertEqual([p["photos"] for p in json.loads(people["content"][0]["text"])["people"]], [1])
         self.assertEqual(self.run_cli("people", "--photos", "--json", **worker).stderr, "")
