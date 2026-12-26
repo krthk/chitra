@@ -911,6 +911,9 @@
   "Remove a recent search": "移除一条最近搜索",
   "Stretch the chosen dates": "扩展所选日期",
   "Go back, close suggestions, or clear the search": "返回、关闭建议或结束搜索",
+  "%Ln photos without a location match too.": { "other": "另有 %Ln 张无位置信息的照片也符合。" },
+  "Show": "显示",
+  "No location": "无位置信息",
   "%Ln photos will be added to “%1” later.": {
     "other": "%Ln 张照片将稍后添加到“%1”。"
   },

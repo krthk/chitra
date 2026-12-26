@@ -1087,6 +1087,9 @@
   "Remove a recent search": "Remover uma busca recente",
   "Stretch the chosen dates": "Ampliar as datas escolhidas",
   "Go back, close suggestions, or clear the search": "Voltar, fechar as sugestões ou encerrar a busca",
+  "%Ln photos without a location match too.": { "one": "%Ln foto sem localização também corresponde.", "many": "%Ln fotos sem localização também correspondem.", "other": "%Ln fotos sem localização também correspondem." },
+  "Show": "Mostrar",
+  "No location": "Sem localização",
   "%Ln photos will be added to “%1” later.": {
     "one": "%Ln foto será adicionada a “%1” mais tarde.",
     "many": "%Ln fotos serão adicionadas a “%1” mais tarde.",

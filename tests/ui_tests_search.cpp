@@ -420,6 +420,96 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #664: a description with a place says how many photos without a location match too, and lists them when asked.
+    void searchOffersPhotosWithoutALocation() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-unlocated", "en", false, seedNamesCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        // In Japan: 2019-03-2 and 2019-03-0 match. Without a location: 2022-02-2, 2021-07-3 and 2020-05-1; 2026-12-2 is below the floor.
+        worker.find({"2022-02-2", "2019-03-2", "2021-07-3", "2019-03-0", "2020-05-1", "2019-03-1", "2026-12-2"},
+                    {0.9, 0.5, 0.4, 0.3, 0.2, 0.01, 0.01});
+        const auto found = [&] {
+            QStringList ids;
+            for (int i = 0; i < ui.backend->rowModel()->totalAssets(); ++i)
+                ids << ui.backend->rowModel()->compositeKeyAt(i).section('|', 1);
+            return ids;
+        };
+        const auto search = [&](const QString &typed, const QStringList &shown) {
+            pressChar(ui.window, '/');
+            if (!QTest::qWaitFor([&] { return named(ui.root, "searchInput")->hasActiveFocus(); }, kWorkerMs))
+                return false;
+            typeText(ui.window, typed);
+            if (!QTest::qWaitFor([&] { return !readingPieces(ui).isEmpty(); }, kWorkerMs))
+                return false;
+            pressKey(ui.window, Qt::Key_Return);
+            return QTest::qWaitFor([&] { return ui.backend->activeView() == "search" && !ui.backend->search()->isRunning() && found() == shown; },
+                                   kWorkerMs);
+        };
+        auto *note = named(ui.root, "unlocatedNote");
+        auto *button = named(ui.root, "unlocatedButton");
+        QVERIFY(note && button);
+
+        // A place alone: nothing is said.
+        QVERIFY(search("japan", {"2019-03-0", "2019-03-1", "2019-03-2"}));
+        settle(ui.window);
+        QVERIFY(!note->isVisible());
+        clearSearch(ui.window, ui.root);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
+
+        // With a description, one line over the photos, and a click lists them in the place's stead.
+        QVERIFY(search("dogs japan", {"2019-03-2", "2019-03-0"}));
+        QTRY_VERIFY_WITH_TIMEOUT(note->isVisible(), kWorkerMs);
+        QCOMPARE(named(ui.root, "unlocatedNoteText")->property("text").toString(), QString("3 photos without a location match too."));
+        QVERIFY(!named(ui.root, "unlocatedNoteText")->property("truncated").toBool());
+        QCOMPARE(button->property("text").toString(), QString("Show"));
+        QAccessibleInterface *spoken = QAccessible::queryAccessibleInterface(button);
+        QCOMPARE(spoken->role(), QAccessible::Button);
+        QCOMPARE(spoken->text(QAccessible::Name), QString("Show"));
+        settle(ui.window);
+        QVERIFY(note->mapToScene(QPointF(0, note->height())).y() <= named(ui.root, "gridArea")->mapToScene(QPointF()).y()); // over no photo
+        ui.snapshot("unlocated");
+        click(ui.window, button);
+        QTRY_COMPARE_WITH_TIMEOUT(found(), QStringList({"2022-02-2", "2021-07-3", "2020-05-1"}), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+        QCOMPARE(ui.backend->search()->chips(), QVariantList({QVariantMap{{"kind", "place"}, {"label", "No location"}}}));
+        QCOMPARE(named(ui.root, "searchChips")->property("count").toInt(), 1);
+        QVERIFY(!note->isVisible());
+        for (const char *id : {"2022-02-2", "2021-07-3", "2020-05-1"})
+            QTRY_VERIFY_WITH_TIMEOUT(ui.visibleTile(QString("icloud|") + id), kWorkerMs);
+        clearSearch(ui.window, ui.root);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
+
+        // By keyboard: Tab reaches it, and Return or Space chooses it, not the photo that has the keys.
+        for (const Qt::Key key : {Qt::Key_Return, Qt::Key_Space}) {
+            QVERIFY(search("dogs japan", {"2019-03-2", "2019-03-0"}));
+            QTRY_VERIFY_WITH_TIMEOUT(note->isVisible(), kWorkerMs);
+            for (int i = 0; i < 20 && !button->hasActiveFocus(); ++i)
+                pressKey(ui.window, Qt::Key_Tab);
+            QVERIFY(button->hasActiveFocus());
+            pressKey(ui.window, key);
+            QTRY_COMPARE_WITH_TIMEOUT(found(), QStringList({"2022-02-2", "2021-07-3", "2020-05-1"}), kWorkerMs);
+            QVERIFY(!ui.backend->viewerOpen());
+            QTRY_VERIFY_WITH_TIMEOUT(ui.hasVisibleLibraryFocus(), kWorkerMs); // the photos have the keys again
+            clearSearch(ui.window, ui.root);
+            QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
+        }
+
+        // The line goes while Show has the keys (Esc leaves the search): the photos get them, and Return opens one.
+        QVERIFY(search("dogs japan", {"2019-03-2", "2019-03-0"}));
+        QTRY_VERIFY_WITH_TIMEOUT(note->isVisible(), kWorkerMs);
+        for (int i = 0; i < 20 && !button->hasActiveFocus(); ++i)
+            pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(button->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
+        QTRY_VERIFY(!note->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(ui.hasVisibleLibraryFocus(), kWorkerMs);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->viewerOpen(), kWorkerMs);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // Every keystroke is read, and moves neither the photos nor the field.
     void searchReadingFollowsTheKeystrokes() {
         UiHarness ui;

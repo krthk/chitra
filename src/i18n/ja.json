@@ -911,6 +911,9 @@
   "Remove a recent search": "最近の検索を削除",
   "Stretch the chosen dates": "選んだ期間を広げる",
   "Go back, close suggestions, or clear the search": "戻る、候補を閉じる、または検索を終了",
+  "%Ln photos without a location match too.": { "other": "位置情報のない写真 %Ln 枚も一致します。" },
+  "Show": "表示",
+  "No location": "位置情報なし",
   "%Ln photos will be added to “%1” later.": {
     "other": "写真 %Ln 枚は後で「%1」に追加されます。"
   },

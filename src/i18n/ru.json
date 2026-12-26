@@ -1175,6 +1175,9 @@
   "Remove a recent search": "Удалить недавний поиск",
   "Stretch the chosen dates": "Расширить выбранные даты",
   "Go back, close suggestions, or clear the search": "Назад, закрыть подсказки или завершить поиск",
+  "%Ln photos without a location match too.": { "one": "%Ln фото без места съёмки тоже подходит.", "few": "%Ln фото без места съёмки тоже подходят.", "many": "%Ln фото без места съёмки тоже подходят.", "other": "%Ln фото без места съёмки тоже подходят." },
+  "Show": "Показать",
+  "No location": "Без места съёмки",
   "%Ln photos will be added to “%1” later.": {
     "one": "%Ln фото будет добавлено в «%1» позже.",
     "few": "%Ln фото будут добавлены в «%1» позже.",

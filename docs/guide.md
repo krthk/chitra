@@ -71,6 +71,10 @@ opens Chitra's sign-in.
     stretch of them: `sep 12 2025 to nov 8 2025`, `sep – nov 2025`.
   - A country, state or province where you took photos keeps to those from there: `Japan`, `Bavaria`.
     These are the names on Chitra's map, which are in English. Cities are found in **Places**.
+    A photo without a location (one a friend sent you, or from a camera without GPS) is in no place:
+    with a description too, a line over the photos says how many of those match as well, and
+    **Show** (a click, or `Tab` to it and `Enter`) lists them, with a *No location* chip in place of
+    the places.
   - The title of one of your albums keeps to its photos (a Shared Album's doesn't: search covers your library).
   - `videos`, `screenshots`, `favorites` and the other **Media Types** keep to those, by their names in
     your language or in English.

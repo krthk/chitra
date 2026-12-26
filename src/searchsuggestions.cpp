@@ -684,7 +684,7 @@ void SearchSuggestions::loadRecents() {
             bool known = true;
             for (const QJsonValue &json : value[QLatin1String("chips")].toArray()) {
                 SearchChip chip = chipOf(json.toObject());
-                if (chip.kind == SearchChip::Place) {
+                if (chip.kind == SearchChip::Place && !chip.isNoLocation()) {
                     // Its id now, by its name: another build of the regions file may have others. One that is gone takes
                     // its search with it.
                     if (!regions)

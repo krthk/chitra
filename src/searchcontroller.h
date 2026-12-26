@@ -38,6 +38,7 @@ class SearchSuggestions;
 class SearchController : public QObject {
     Q_OBJECT
     // What is searched for: [{"kind": "person"|"date"|"words"|"place"|"album"|"kind"|"camera", "label"}], and the description.
+    // "No location" is a place chip (SearchChip::kNoLocation).
     // A date also has its "firstDay" and "lastDay" (yyyymmdd).
     Q_PROPERTY(QVariantList chips READ chips NOTIFY queryChanged)
     Q_PROPERTY(QString text READ text NOTIFY queryChanged)
@@ -54,6 +55,8 @@ class SearchController : public QObject {
     Q_PROPERTY(QString problemPerson READ problemPerson NOTIFY resultChanged)
     // Whether they were found by someone's face: "" (no), "likely", or "unsure" when no match is good.
     Q_PROPERTY(QString byFace READ byFace NOTIFY resultChanged)
+    // A description with a place: how many photos without a location match it too, which showUnlocated() lists (#664).
+    Q_PROPERTY(int unlocated READ unlocated NOTIFY resultChanged)
     // The shelf's lists (SearchSuggestions), made when first read.
     Q_PROPERTY(QObject *suggestions READ suggestionsObject CONSTANT)
 
@@ -79,6 +82,7 @@ public:
     QString problem() const;
     QString byFace() const;
     QString problemPerson() const { return m_shown ? m_shown->person : QString(); }
+    int unlocated() const;
 
     QVariantList reading() const;
     Q_INVOKABLE void prepare(); // the field has the keyboard: soon there is something to read
@@ -109,6 +113,8 @@ public:
     Q_INVOKABLE bool pickDates(int firstDay, int lastDay, const QVariant &typed = {});
     // A recent search of suggestions.recents, again: its chips and description in place of those there are.
     Q_INVOKABLE bool pickRecent(int index);
+    // The photos that unlocated counts: the search shown, with "No location" in place of its places.
+    Q_INVOKABLE void showUnlocated();
     // The shelf opened, closed or had something picked: for the usage recording (rec::shelf), while one runs.
     Q_INVOKABLE void recordShelf(const QString &action, const QString &detail = {}) const;
 
@@ -170,7 +176,7 @@ private:
     void findInIndex(const QByteArray &described); // what the worker made of the description, if there is one
     // On m_pool's thread.
     void findInCatalog();
-    void showHits(int generation, const query::Matches &matches, bool ranked, const QString &error);
+    void showHits(int generation, const query::Matches &matches, bool ranked, const QString &error, qsizetype unlocated = 0);
     query::Filters filters() const { return filtersFor(m_query.chips, m_library); }
     bool pick(SearchQuery query); // searches for it, if it is another
     bool pick(const SearchChip &chip, const QVariant &typed); // what was picked, with this
