@@ -187,6 +187,10 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(int backgroundTotal READ backgroundTotal NOTIFY backgroundChanged)
     // Deletions the mass-delete guard holds for the user to decide on; 0 once ignored (F2.14).
     Q_PROPERTY(int heldDeletions READ heldDeletions NOTIFY heldDeletionsChanged)
+    // Shared Library photos that a later sync adds to albums (#686), and the album's title when
+    // they all wait for the same one ("" for several, or one not listed yet).
+    Q_PROPERTY(int waitingAlbumAdds READ waitingAlbumAdds NOTIFY albumWaitingChanged)
+    Q_PROPERTY(QString waitingAlbumTitle READ waitingAlbumTitle NOTIFY albumWaitingChanged)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
     Q_PROPERTY(bool supportsRetainWhileLoading READ supportsRetainWhileLoading CONSTANT)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY noticeChanged)
@@ -437,6 +441,8 @@ public:
     int backgroundDone() const { return m_backgroundDone; }
     int backgroundTotal() const { return m_backgroundTotal; }
     int heldDeletions() const { return m_heldDeletionsIgnored ? 0 : m_heldDeletions; }
+    int waitingAlbumAdds() const { return m_waitingAlbumAdds; }
+    QString waitingAlbumTitle() const;
     QString appVersion() const;
     bool supportsRetainWhileLoading() const {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
@@ -662,6 +668,8 @@ public:
     // The mass-delete guard's banner. Ignoring lasts until the held set grows or Chitra restarts;
     // setView("deletions") shows the photos.
     Q_INVOKABLE void applyHeldDeletions();
+    // The photos waiting to be added to albums won't be (#686).
+    Q_INVOKABLE void cancelWaitingAlbumAdds();
     Q_INVOKABLE void ignoreHeldDeletions();
     Q_INVOKABLE void clearOriginalsCache();
     // Re-reads cache disk use off the GUI thread; cacheChanged follows.
@@ -710,6 +718,7 @@ signals:
     void syncChanged();
     void syncOutcomeChanged();
     void heldDeletionsChanged();
+    void albumWaitingChanged();
     void noticeChanged();
     void debugLogChanged();
     void cacheChanged();
@@ -1119,6 +1128,8 @@ private:
     int m_heldDeletions = 0;
     int m_heldRevision = 0; // names the held set the user is asked about
     bool m_heldDeletionsIgnored = false;
+    int m_waitingAlbumAdds = 0;
+    QStringList m_waitingAlbums; // their album ids
 
     QString m_errorMessage;
     bool m_errorFromICloud = false;

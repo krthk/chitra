@@ -400,6 +400,26 @@ class MigrateTests(unittest.TestCase):
                 self.assertEqual(query(db, "SELECT album_id, title, sync_tag, can_post FROM albums ORDER BY 1"),
                                  [("friends", "Friends", "t2", 0), ("trip", "Trip", "t1", 0)])
 
+    def test_album_adds_waiting_step_starts_with_nothing_waiting(self) -> None:
+        for start in (V01, 21):
+            with self.subTest(start):
+                db = self.tmp / f"waiting-from-{start}.db"
+                schema.migrate(db, migrations=migration_set(self.tmp, start))
+                make_rows = sqlite3.connect(str(db))
+                make_rows.executescript(SAMPLE_ROWS)
+                make_rows.commit()
+                make_rows.close()
+                data_before = data_dump(db)
+                self.assertIn(22, schema.migrate(db).applied)
+                self.assertEqual(data_dump(db), data_before)
+                self.assertEqual(query(db, "SELECT * FROM album_adds_waiting"), [])
+                waiting = SyncDatabase(db)
+                try:
+                    waiting.wait_to_add("trip", ["A_img"])
+                    self.assertEqual(waiting.waiting_adds(), {"trip": ["A_img"]})
+                finally:
+                    waiting.close()
+
     def test_next_step_runs_only_the_new_step_after_a_backup(self) -> None:
         make_populated_db(self.db)
         data_before = data_dump(self.db)

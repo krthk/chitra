@@ -81,6 +81,15 @@ Item {
             ? qsTr("Posting %1 of %2 to “%3”…").arg(count(Math.min(picker.postDone + 1, picker.postTotal))).arg(count(picker.postTotal)).arg(picker.postTitle)
             : qsTr("Posting to “%1”…").arg(picker.postTitle)
     }
+    // Shared Library photos that a later sync adds to albums (#686).
+    readonly property string waitingText: {
+        const _lang = translator.language
+        const count = backend.waitingAlbumAdds
+        if (count <= 0) return ""
+        return backend.waitingAlbumTitle !== ""
+            ? qsTr("%Ln photos waiting to be added to “%1”", "", count).arg(backend.waitingAlbumTitle)
+            : qsTr("%Ln photos waiting to be added to albums", "", count)
+    }
     readonly property string indexText: {
         const _lang = translator.language
         return backend.indexRunning ? backend.indexJob.statusText
@@ -121,7 +130,7 @@ Item {
         }
     }
     // Under the headline, in the menu's order: the time stays next to what it is about.
-    readonly property var otherLines: [statusText === indexText ? indexTime : "", postText, backend.uploads.statusText,
+    readonly property var otherLines: [statusText === indexText ? indexTime : "", postText, waitingText, backend.uploads.statusText,
                                        indexText, statusText !== indexText ? indexTime : "", indexLeft, indexHeld, backgroundText]
         .filter(line => line !== "" && line !== statusText)
     readonly property string detailText: needsAttention ? authMessage
@@ -321,6 +330,8 @@ Item {
         Accessible.name: text
         Keys.onTabPressed: details.moveFocus(1, false)
         Keys.onBacktabPressed: details.moveFocus(-1, false)
+        // Gone while it has the focus (the last waiting photo added, posting done): the next one takes it.
+        onVisibleChanged: if (!visible && activeFocus) details.focusAction(0)
         background: Rectangle {
             radius: Math.min(5, theme.radius)
             color: action.prominent ? (action.down ? Qt.darker(theme.accent, 1.1) : theme.accent)
@@ -371,7 +382,7 @@ Item {
         }
         function actions() {
             // In the order the popup shows them.
-            return [stopPostingAction, uploadRetryAction, uploadDiscardAction, indexStopAction, indexResumeAction, attentionAction, refreshAction, updatesAction,
+            return [stopPostingAction, cancelWaitingAddsAction, uploadRetryAction, uploadDiscardAction, indexStopAction, indexResumeAction, attentionAction, refreshAction, updatesAction,
                     signOutAction, removeLibraryAction]
                 .filter(action => action.visible && action.enabled)
         }
@@ -512,6 +523,27 @@ Item {
                 onClicked: {
                     details.close()
                     backend.albumPicker.stopPosting()
+                }
+            }
+            Label {
+                objectName: "waitingAddsLabel"
+                visible: text !== ""
+                textFormat: Text.PlainText
+                text: status.waitingText
+                Layout.fillWidth: true
+                color: theme.foreground
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            MenuAction {
+                id: cancelWaitingAddsAction
+                objectName: "cancelWaitingAddsAction"
+                visible: status.waitingText !== ""
+                text: qsTr("Cancel Adding")
+                Accessible.description: status.waitingText
+                onClicked: {
+                    details.close()
+                    backend.cancelWaitingAlbumAdds()
                 }
             }
             // Files on their way to iCloud (F3.7): why they wait, and what failed (Q29).

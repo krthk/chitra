@@ -404,6 +404,7 @@ class SyncDatabase:
             cur.execute("DELETE FROM sources WHERE source_id = 'icloud_shared'")
             # Files queued for the old account never go to the new one. The files stay put.
             cur.execute("DELETE FROM upload_queue")
+            cur.execute("DELETE FROM album_adds_waiting")  # and no photo waits to be added for it
             for table in ("album_assets", "assets", "masters"):
                 cur.execute(f"DELETE FROM {table} WHERE source_id = 'upload'")
         for table in ("album_assets", "assets", "masters"):
@@ -1301,6 +1302,7 @@ class SyncDatabase:
             self._mark_albums_deleted_locked(cur, "icloud", [album_id])
             cur.execute("UPDATE albums SET is_deleted = 2 WHERE source_id = 'icloud' AND album_id = ?",
                         (album_id,))
+            cur.execute("DELETE FROM album_adds_waiting WHERE album_id = ?", (album_id,))
 
     def deleted_here(self, album_id: str) -> bool:
         """Whether Chitra deleted this album (see delete_album())."""
@@ -1943,6 +1945,46 @@ class SyncDatabase:
                 " AND (zone_name = 'PrimarySync' OR substr(zone_name, 1, 10) = 'SharedSync')"
                 " AND is_deleted = 0 AND is_hidden = 0 AND NOT EXISTS (SELECT 1 FROM pending_deletions p"
                 " WHERE p.source_id = 'icloud' AND p.asset_id = assets.asset_id)", (asset_id,)).fetchone()}
+
+    def in_shared_library(self, asset_ids: Iterable[str]) -> set[str]:
+        """Those of these photos that are in a Shared Library."""
+        with self._lock:
+            return {asset_id for asset_id in asset_ids if self._conn.execute(
+                "SELECT 1 FROM assets WHERE source_id = 'icloud' AND asset_id = ?"
+                " AND substr(zone_name, 1, 10) = 'SharedSync'", (asset_id,)).fetchone()}
+
+    def wait_to_add(self, album_id: str, asset_ids: Iterable[str]) -> None:
+        """Shared Library photos to add to this album once iCloud is ready for them (#686)."""
+        now_ms = int(time.time() * 1000)
+        with self._write() as cur:
+            cur.executemany("INSERT OR IGNORE INTO album_adds_waiting (album_id, asset_id, queued_epoch_ms)"
+                            " VALUES (?, ?, ?)", [(album_id, asset_id, now_ms) for asset_id in asset_ids])
+
+    def waiting_adds(self) -> dict[str, list[str]]:
+        """The photos waiting to be added, by album, each album's in the order they were added."""
+        with self._lock:
+            rows = self._conn.execute("SELECT album_id, asset_id FROM album_adds_waiting"
+                                      " ORDER BY album_id, rowid").fetchall()
+        waiting: dict[str, list[str]] = {}
+        for album_id, asset_id in rows:
+            waiting.setdefault(str(album_id), []).append(str(asset_id))
+        return waiting
+
+    def still_waiting(self, album_id: str, asset_ids: Iterable[str]) -> list[str]:
+        """Those of these photos that still wait to be added to this album, in the order given."""
+        with self._lock:
+            return [asset_id for asset_id in asset_ids if self._conn.execute(
+                "SELECT 1 FROM album_adds_waiting WHERE album_id = ? AND asset_id = ?",
+                (album_id, asset_id)).fetchone()]
+
+    def stop_waiting(self, album_id: str, asset_ids: Iterable[str]) -> None:
+        with self._write() as cur:
+            cur.executemany("DELETE FROM album_adds_waiting WHERE album_id = ? AND asset_id = ?",
+                            [(album_id, asset_id) for asset_id in asset_ids])
+
+    def clear_waiting_adds(self) -> None:
+        with self._write() as cur:
+            cur.execute("DELETE FROM album_adds_waiting")
 
     def members_awaiting_listing(self) -> list[tuple[str, str]]:
         """(album, asset) of each photo Chitra added that no listing has shown yet. Deleted photos

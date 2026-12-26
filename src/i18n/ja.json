@@ -910,5 +910,24 @@
   "Choose a suggestion": "候補を選ぶ",
   "Remove a recent search": "最近の検索を削除",
   "Stretch the chosen dates": "選んだ期間を広げる",
-  "Go back, close suggestions, or clear the search": "戻る、候補を閉じる、または検索を終了"
+  "Go back, close suggestions, or clear the search": "戻る、候補を閉じる、または検索を終了",
+  "%Ln photos will be added to “%1” later.": {
+    "other": "写真 %Ln 枚は後で「%1」に追加されます。"
+  },
+  "Added to “%1”; %Ln photos will be added later.": {
+    "other": "「%1」に追加しました。%Ln枚の写真は後で追加されます。"
+  },
+  "Created “%1”; %Ln items will be added later.": {
+    "other": "「%1」を作成しました。%Ln 項目は後で追加されます。"
+  },
+  "%Ln photos waiting to be added to “%1”": {
+    "other": "写真 %Ln 枚が「%1」への追加待ちです"
+  },
+  "%Ln photos waiting to be added to albums": {
+    "other": "写真 %Ln 枚がアルバムへの追加待ちです"
+  },
+  "Cancel Adding": "追加をキャンセル",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "other": "写真 %Ln 枚は後で「%1」に追加されます。ほかの写真は除外されました。"
+  }
 }

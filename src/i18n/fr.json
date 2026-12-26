@@ -1086,5 +1086,36 @@
   "Choose a suggestion": "Choisir une suggestion",
   "Remove a recent search": "Retirer une recherche récente",
   "Stretch the chosen dates": "Étendre les dates choisies",
-  "Go back, close suggestions, or clear the search": "Revenir, fermer les suggestions ou terminer la recherche"
+  "Go back, close suggestions, or clear the search": "Revenir, fermer les suggestions ou terminer la recherche",
+  "%Ln photos will be added to “%1” later.": {
+    "one": "%Ln photo sera ajoutée à « %1 » plus tard.",
+    "many": "%Ln de photos seront ajoutées à « %1 » plus tard.",
+    "other": "%Ln photos seront ajoutées à « %1 » plus tard."
+  },
+  "Added to “%1”; %Ln photos will be added later.": {
+    "one": "Ajout à « %1 » effectué ; %Ln photo sera ajoutée plus tard.",
+    "many": "Ajout à « %1 » effectué ; %Ln de photos seront ajoutées plus tard.",
+    "other": "Ajout à « %1 » effectué ; %Ln photos seront ajoutées plus tard."
+  },
+  "Created “%1”; %Ln items will be added later.": {
+    "one": "« %1 » a été créé ; %Ln élément sera ajouté plus tard.",
+    "many": "« %1 » a été créé ; %Ln d’éléments seront ajoutés plus tard.",
+    "other": "« %1 » a été créé ; %Ln éléments seront ajoutés plus tard."
+  },
+  "%Ln photos waiting to be added to “%1”": {
+    "one": "%Ln photo en attente d’ajout à « %1 »",
+    "many": "%Ln de photos en attente d’ajout à « %1 »",
+    "other": "%Ln photos en attente d’ajout à « %1 »"
+  },
+  "%Ln photos waiting to be added to albums": {
+    "one": "%Ln photo en attente d’ajout à des albums",
+    "many": "%Ln de photos en attente d’ajout à des albums",
+    "other": "%Ln photos en attente d’ajout à des albums"
+  },
+  "Cancel Adding": "Annuler l’ajout",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "one": "%Ln photo sera ajoutée à « %1 » plus tard ; les autres ont été ignorées.",
+    "many": "%Ln de photos seront ajoutées à « %1 » plus tard ; les autres ont été ignorées.",
+    "other": "%Ln photos seront ajoutées à « %1 » plus tard ; les autres ont été ignorées."
+  }
 }

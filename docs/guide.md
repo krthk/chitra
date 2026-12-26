@@ -247,9 +247,10 @@ effect at the next start. With writes on, you can:
   on the photo you're on or the selected ones, up to 500 at a time, also in search results.
   Type to narrow the albums down or press `↓`, then press `Enter`, or click an album. Photos that
   can't go into an album, such as those of a Shared Album or one still uploading, are left out,
-  and the sheet says how many. A photo of the Shared Library can be added only if iCloud also has
-  a record of it in your Personal Library, which recent ones may lack. Chitra asks iCloud when
-  you add them, leaves out those without one, and says how many couldn't be added.
+  and the sheet says how many. iCloud isn't ready to put the newest photos of the Shared Library
+  in an album until some hours after they're taken (an Apple device has to see them first). Chitra
+  keeps those waiting and adds them at a later sync. The iCloud menu shows how many are waiting,
+  and **Cancel Adding** there leaves them out.
 - **Drag photos onto an album** in the sidebar: the selected photos if you drag one of them,
   otherwise just the one you drag (also the photo in the viewer). A closed folder opens when you
   hold over it. Originals that aren't on this computer don't need to download for it, and the
@@ -761,9 +762,9 @@ that adds to an existing album, or that favorites, hides or deletes photos.
 - Photos of your Personal Library and of the Shared Library can be added. Photos in a Shared
   Album and unknown, hidden or deleted ids are left out and reported.
   If none is left, nothing is shown.
-- A photo of the Shared Library can be added only if iCloud also has a record of it in your
-  Personal Library, which recent ones may lack. Those without one are left out after you press
-  **Create**, and reported too.
+- The newest photos of the Shared Library may not be ready to go into an album yet. Chitra adds
+  them at a later sync; they are listed in `skipped` with the reason "will be added later, once
+  iCloud is ready for it", and `reason` is `waiting` when nothing else went wrong.
 - It needs iCloud writes turned on and a signed-in, online Chitra. If the connection fails
   while Chitra asks, the sheet closes and nothing is written.
 - One proposal at a time: a second one is refused while the first is open.
@@ -777,7 +778,7 @@ to say:
 
 | `outcome` | Exit code | `reason` |
 |---|---|---|
-| `created` | 0 | `incomplete` when some photos weren't added, `unconfirmed` when iCloud didn't say whether some were (they may be in the album: check it before trying again); `skipped` lists them, each with its reason |
+| `created` | 0 | `incomplete` when some photos weren't added, `unconfirmed` when iCloud didn't say whether some were (they may be in the album: check it before trying again), `waiting` when every photo sent that isn't in the album yet is added at a later sync (photos left out before sending are only in `skipped`); `skipped` lists them, each with its reason |
 | `cancelled` | 3 | `closed` when Chitra quit before an answer |
 | `unanswered` | 4 | — (`--timeout` ran out: the sheet is still open, or you pressed Create and the album is still being created; `added` and `skipped` aren't known yet) |
 | `failed` | 1 | why iCloud didn't create it, or `interrupted` when Chitra ended while creating it: check whether the album exists |

@@ -41,6 +41,15 @@ class NotConfirmed(Exception):
     """A write went out, and iCloud may or may not have taken it. Never send it again."""
 
 
+class WritesUnavailable(ValueError):
+    """``authorize()`` turned the next request down: the photos in ``unsent`` never went out, or
+    iCloud turned them down as busy, so iCloud has none of them."""
+
+    def __init__(self, unsent: list[str]) -> None:
+        super().__init__("iCloud writes unavailable")
+        self.unsent = unsent
+
+
 def busy_code(exc: BaseException) -> str | None:
     """The code CloudKit gave for turning a request, or a record in it, down as busy, or
     ATOMIC_ERROR for an atomic batch it turned down with no record at fault."""
@@ -403,21 +412,21 @@ def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_
 
     The photos are looked up first: iCloud takes a relation to a photo that has no record in the
     zone, as many Shared Library photos don't, and Apple's devices then delete it (#684).
-    ``on_unavailable`` hears those without a live record before anything is sent, so that is known
-    even if the write raises; nothing is sent for them.
+    ``on_unavailable`` hears those without a live record (maybe none) once the lookup has answered
+    and before anything is sent, so that is known even if the write raises; nothing is sent for them.
 
     The same record per photo, in a batch that isn't atomic, so one refused photo doesn't
     keep the others out. ``on_added`` hears the photos iCloud confirmed after every request:
     what is known survives a later one that raises. Only photos turned down as busy are sent
     again. Any other failure of the whole request raises and is never sent again: iCloud may
-    have taken it.
+    have taken it. ``WritesUnavailable`` says which photos were never taken when ``authorize``
+    turns a request down; those may be sent again.
     """
     zone = CKZoneIDReq(**library.zone_id)
     if not authorize():
-        raise ValueError("iCloud writes unavailable")
+        raise WritesUnavailable(list(asset_ids))
     found = _photos(library._client, asset_ids, zone)
-    if gone := [asset_id for asset_id in asset_ids if asset_id not in found]:
-        on_unavailable(gone)
+    on_unavailable([asset_id for asset_id in asset_ids if asset_id not in found])
     refused: dict[str, str] = {}
     pending = {f"{asset_id}-IN-{album_id}": asset_id for asset_id in asset_ids if asset_id in found}
     if not pending:
@@ -425,7 +434,7 @@ def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_
     waited = 0.0
     for tries, delay in enumerate((*BUSY_BACKOFF_S, None), 1):
         if not authorize():
-            raise ValueError("iCloud writes unavailable")
+            raise WritesUnavailable(list(pending.values()))
         operations = [album_relation(library, asset_id, album_id) for asset_id in pending.values()]
         busy = whole = ""  # whole: every photo's, when the request was turned down as one
         try:
