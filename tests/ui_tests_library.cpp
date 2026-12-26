@@ -1136,6 +1136,7 @@ private slots:
         QTRY_VERIFY((family = named(ui.root, "sharedAlbum_0")) && family->isVisible());
         dropOn(family, [&] {
             QTRY_COMPARE(label->property("text").toString(), QString("Shared albums can’t take photos from Chitra yet."));
+            QVERIFY(!family->property("isDropTarget").toBool()); // files aren't taken there (#670)
         });
         QTRY_VERIFY2(ui.backend->errorMessage().contains("Shared albums"), qPrintable(ui.backend->errorMessage()));
         QTest::qWait(50);
@@ -2043,6 +2044,8 @@ private slots:
                 const QPoint at = centreOf(sharedRow(ui, "PARTY"));
                 moveTo(at);
                 QTRY_COMPARE(dropHint(ui), QString("Drop to post 1 item to “Party”"));
+                QVERIFY(sharedRow(ui, "PARTY")->property("isDropTarget").toBool());
+                QVERIFY(ui.snapshot("system-over-shared-album"));
                 dropAt(at);
             });
             QTRY_COMPARE(result, Qt::CopyAction);
@@ -2050,6 +2053,7 @@ private slots:
             QCOMPARE(pickerDialog(ui)->property("title").toString(), QString("Post 1 Photo to “Party”?"));
             QVERIFY(named(ui.root, "albumPickerPostAudience")->isVisible());
             QVERIFY(!named(ui.root, "albumPickerFilter")->isVisible());
+            QVERIFY(ui.snapshot("shared-album-drop-asks"));
         };
         dropOnParty();
         if (QTest::currentTestFailed())
