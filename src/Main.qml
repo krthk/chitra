@@ -2459,6 +2459,8 @@ ApplicationWindow {
                             objectName: "unlocatedNote"
                             readonly property int count: win.inSearch ? backend.search.unlocated : 0 // reading it creates it
                             visible: count > 0 && !win.removingLibrary
+                            // It goes with the keys on Show (Esc, another library): they go to the photos.
+                            onVisibleChanged: if (!visible && unlocatedButton.activeFocus) win.focusVisibleContent()
                             Layout.fillWidth: true
                             Layout.leftMargin: 16
                             Layout.rightMargin: 16

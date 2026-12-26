@@ -494,6 +494,19 @@ private slots:
             clearSearch(ui.window, ui.root);
             QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
         }
+
+        // The line goes while Show has the keys (Esc leaves the search): the photos get them, and Return opens one.
+        QVERIFY(search("dogs japan", {"2019-03-2", "2019-03-0"}));
+        QTRY_VERIFY_WITH_TIMEOUT(note->isVisible(), kWorkerMs);
+        for (int i = 0; i < 20 && !button->hasActiveFocus(); ++i)
+            pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(button->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
+        QTRY_VERIFY(!note->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(ui.hasVisibleLibraryFocus(), kWorkerMs);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->viewerOpen(), kWorkerMs);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
