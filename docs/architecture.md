@@ -634,10 +634,10 @@ the server finishes by itself, albums included, and then ends. Nothing is reside
   `chitra sync` starts anything, nor does a download for a command (`Fetcher::start`). Only a sign-in in the app, or a session that works again there, removes it. The same goes for a pause, a removal and `CHITRA_OFFLINE`.
 - **The index** catches up as after the window: once the sync it waited for has ended, `chitra sync` starts `index-after-close`
   under the same conditions (`startAfterSync()`), unless the app is open, which looks for itself. After a sync that a read started, or that
-  outlived `--timeout`, nothing does (#650). A sync without the app
-  downloads no thumbnails, and neither does the index for a photo without any image here: its `Thumbnails` step only replaces
-  previews that are too small to find faces in (`larger`), and a preview is made by the app. So a photo that arrived this way waits
-  for the app. The run is for what else a sync changes, and what was left: reference pictures of people, photos that have an image.
+  outlived `--timeout`, nothing does (#759). A sync without the app
+  downloads no thumbnails, so a photo that arrived this way has no image here. The index's `Thumbnails` step downloads them
+  (#650): `larger thumb` lists every photo without a thumbnail or larger image, with a preview or none, within the
+  thumbnail share of the cache limit, and the build that follows each batch looks at them for everything, their description too.
 - **`not_indexed`** costs a search by description or likeness next to nothing: each build leaves in the index's
   `meta` how many photos it lacks (`lacking`) and the catalog's highest rowid (`newest`), and only the photos above that are
   counted. It is an estimate between builds: a photo hidden or deleted meanwhile still counts, one unhidden or restored doesn't.
@@ -815,14 +815,25 @@ of a Personal photo's, so the sidecar writes the one record for both. Read on a 
 2026-12-24. Such a member never awaits a listing (below): no listing shows it, and the relation
 feed alone adds and removes it.
 
-Other Shared Library photos, recent ones above all, have no record in `PrimarySync`. iCloud takes a
-relation to one, but Apple's devices then mark it deleted, and the photo leaves the album (#684).
-So the sidecar looks the photos up in `PrimarySync` before it writes, sends nothing for those
-without a live record, and answers `not_addable` for them. The app counts them as not added. How
-Photos stores such a membership isn't known yet.
+Other Shared Library photos, recent ones above all, have no record in `PrimarySync` yet: an Apple
+device makes it some hours after the photo is taken. iCloud takes a relation to one without it, but
+Apple's devices then mark it deleted, and the photo leaves the album (#684). So the sidecar looks the
+photos up in `PrimarySync` before it writes and sends nothing for those without a live record. Such a
+Shared Library photo waits (#686, Q67): the reply lists it in `waiting`, it is kept in
+`album_adds_waiting` (migration 022), and at the end of each sync that read every photo and listed the
+albums, one pass sends the waiting photos the same way, with the same guards, checked again before each
+batch. One with its record by then is added; one still without waits for the next sync; one that can't be
+added any more, or that iCloud refused or may have taken, waits no more and is never sent twice. Cancel,
+a pause, the session's end or the app's leaving (unless its work goes on) stops the pass before its next
+request; what it never sent, or iCloud still turned down as busy, keeps waiting.
+Waiting keeps no process running and starts no sync: it rides along with syncs that run anyway.
+`album_waiting` tells the app what waits, which the iCloud menu shows with a Cancel
+(`album_waiting_cancel`) while the sidecar is connected. A Personal Library photo without a record was deleted:
+`not_addable`, as before. Chitra never makes the record itself.
 
 `AlbumWrite` (`src/albumwrite.*`) sends those commands for both the picker and the proposal, and
-sorts the reply into added, not added and not confirmed. It never sends anything again: a sidecar that exits, or a create
+sorts the reply into added, waiting (a Shared Library photo that a later sync adds, #686), not added
+and not confirmed. It never sends anything again: a sidecar that exits, or a create
 that fails, may have changed iCloud all the same, and the message says to check. The two take
 turns: while one looks up photos, asks or writes, the other is refused. When `canAlbums`
 goes, the sheet stays but can't send while the app is still connecting, and closes otherwise.
@@ -1100,14 +1111,14 @@ otherwise contact Microsoft. The worker is the only one that writes
 
 | Command | Prints with `--json` (`build`: `--json-progress`) |
 |---|---|
-| `build [--limit N] [--batch B] [--cpu] [--photo ID]... [--no-names]` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`, `again`: how many of `total` were looked at before and now have a better image), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `sharpened`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `indexed` counts new and edited photos, `sharpened` those embedded again from their thumbnail. `failed` counts unreadable images: new and edited photos stay `pending`, the others keep the vector they have. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped`, `waiting`, `needs_larger`, `no_image` and `thumbnail_only` in the whole index, as in `status` but only of photos chosen for their text (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting`, `needs_larger` and `no_image` in the whole index as in `status`, `provider`, `seconds`. `done.names`: the faces `named` and those `confirmed` in Apple Photos that were placed on one, `seconds`; null when the [names](#names-679) were current, and always with `--photo` or `--no-names`: `chitra index --fetch` and `--fetch-thumbnails` build with `--no-names` and run `name` once they are done (the app's steps pass `--no-names` to them, and name in a build when no fetching is left). `--limit` applies to each stage. `--photo` (repeatable) only looks at these photos again: it embeds those in the index that have a thumbnail now and a vector not made from one, then reads the text and finds the faces where a file large enough or a better one is cached now. It indexes nothing new, so `indexed`, `pending` and `skipped_no_image` are 0, and without the model, which it doesn't download, it embeds nothing |
+| `build [--limit N] [--batch B] [--cpu] [--photo ID]... [--no-names]` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`, `again`: how many of `total` were looked at before and now have a better image), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `sharpened`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `indexed` counts new and edited photos, `sharpened` those embedded again from their thumbnail. `failed` counts unreadable images: new and edited photos stay `pending`, the others keep the vector they have. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped`, `waiting`, `needs_larger`, `no_image` and `thumbnail_only` in the whole index, as in `status` but only of photos chosen for their text (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting` and `needs_larger` in the whole index as in `status`, `provider`, `seconds`. `done.names`: the faces `named` and those `confirmed` in Apple Photos that were placed on one, `seconds`; null when the [names](#names-679) were current, and always with `--photo` or `--no-names`: `chitra index --fetch` and `--fetch-thumbnails` build with `--no-names` and run `name` once they are done (the app's steps pass `--no-names` to them, and name in a build when no fetching is left). `--limit` applies to each stage. `--photo` (repeatable) only looks at these photos again: it embeds those in the index that have a thumbnail now and a vector not made from one, then reads the text and finds the faces where a file large enough or a better one is cached now. It indexes those of them that aren't in the index yet and have an image now (#650: the first image of a photo synced without the window is often the thumbnail downloaded for its faces); without the model, which it doesn't download, it embeds nothing |
 | `name` | The [names](#names-679), if what they are named from changed, at a lower priority as `build`: `start` and `progress` (`stage` `names`), then `done` with `names` as in `build` |
-| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `sharper` (those of `indexed` that the next `build` embeds again: their thumbnail is cached now, and the vector isn't known to be from one), `index_bytes`, `model`, `revision`, `model_downloaded`, `missing_bytes` (still to download: `model`, and `face_model` for faces), `provider`, `provider_reason`, `gpu_runtime_downloaded` (a GPU can be used and its software starts without the network), `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged), `larger_here` (those of `thumbnail_only` with a larger image cached since: the next `build` reads it); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with nothing larger than a preview cached), `no_image` (as for text), `found`, the faces in those `read`, `crops`, the reference pictures of people with a name that a build has yet to look at, and `names_due`: whether the next `build` names the faces again |
+| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `sharper` (those of `indexed` that the next `build` embeds again: their thumbnail is cached now, and the vector isn't known to be from one), `index_bytes`, `model`, `revision`, `model_downloaded`, `missing_bytes` (still to download: `model`, and `face_model` for faces), `provider`, `provider_reason`, `gpu_runtime_downloaded` (a GPU can be used and its software starts without the network), `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged), `larger_here` (those of `thumbnail_only` with a larger image cached since: the next `build` reads it); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with no thumbnail or larger image cached, a preview or nothing: a thumbnail can always be downloaded, so faces have no `no_image`), `found`, the faces in those `read`, `crops`, the reference pictures of people with a name that a build has yet to look at, and `names_due`: whether the next `build` names the faces again |
 | `embed --text T` | `{"model", "revision", "vector"}`: the description's vector as `embeddings` stores those of photos, in base64. It needs the model, not the index |
 | `embed --serve` | The same for each line `{"text": T}` it reads from standard input, one line each, in order. [Ends by itself](#the-description-helper-561) |
 | `text [SOURCE:]ID...` | `[{"source", "id", "state", "rendition", "width", "height", "text"}]` in the order asked, `rendition` being `medium`, `original` or `thumb`; null where there is nothing |
 | `larger medium` | `[{"source", "id"}]`: photos whose text a medium size would help to read. First `needs_larger`, then `thumbnail_only`, each newest first. Cache it and run `build` again |
-| `larger thumb` | The same for photos that need a thumbnail to look for faces in (`needs_larger` of `faces`), newest first |
+| `larger thumb` | The same for photos that need a thumbnail to look for faces in (`needs_larger` of `faces`), newest first. A `build --photo` of those it was downloaded for also indexes the ones that had no image |
 
 Every command takes `--data-dir` and `--cache-dir`, which default to the app's folders. A
 failure ends the JSON output with `{"error": {"code", "message"}}`, or prints the message to
@@ -1466,16 +1477,43 @@ anywhere: the files stay in `$XDG_STATE_HOME/chitra/recording` (`CHITRA_RECORD_D
   and adds a memory and CPU sample. Files older than 90 days are deleted at start.
 - **What is recorded for every feature:** each click, double-click, key and wheel gesture with the object names
   under it and the time to the next frame (keys typed in password or code fields keep only their timing); bursts of frames with the late ones; event-loop iterations over 8 ms;
-  view, viewer and search changes; image loads by tier and where they came from; notices, errors, the Diagnostics
+  view, viewer and search changes; the search shelf opening, closing (and why) and the kind of what is picked
+  there; image loads by tier and where they came from; notices, errors, the Diagnostics
   log and Qt warnings; sync phases; focus; startup milestones; marks (`!`). The exact fields are the comment at the
   top of `src/recorder.h`, which is the contract with the report.
 - **The report:** `python3 scripts/recording_report.py` reads the files and prints Markdown for an agent. It leads with
   what got worse in the newest build compared with earlier ones, then the slowest interactions, what happened around
-  each mark, notice and error text by length, and Qt warnings. By default it reads only the installed app's sessions on
+  each mark, notice and error text by length, Qt warnings, and a Sync section: runs and zone steps against the previous
+  build (only runs that were done, whole, and steps not cut short are timed), requests that failed or were sent
+  again, records skipped by reason, download failures by tier, stalls and exceptions, and what went on while no window
+  was open. By default it reads only the installed app's sessions on
   this computer: development and test builds run with the same settings and would mix in.
+- **The sync server records too.** Each client's `hello` (and the socket's `sync` line from `chitra-sync sync`) carries
+  `record`, its own `diagnostics.record`. The first `true` turns `chitra_sync/recording.py` on, and it stays on until the
+  server exits, so a sync, uploads and downloads that go on after the window closes are in the record. It writes its
+  own session (`"proc": "sync"`, with the commit of the build that started it, from `CHITRA_COMMIT`) into the same day
+  files, appending under the same `flock`. Off, nothing is set up: no thread, file, hook or patch, and each hook tests
+  one module flag. On, events go into a bounded queue (20000, then counted as dropped), and a writer thread writes them
+  out 5 s after the first one waits, at 256 waiting, at the end of a run and at exit, and otherwise sleeps. Only the
+  writer waits for the file, so a lock another process holds on it never holds up a command; exit waits at most 0.5 s.
+  Lines a write couldn't take are kept for the next (8 MiB, as in the app). What it
+  records is per request, run, zone, batch or download, never per photo: HTTP requests to Apple (by patching
+  `requests.Session.send` once it is on, with the attempt and wait of a request sent again; only an API's path is kept,
+  anything else is named by its host), runs and each zone step (a run under way when recording starts is marked
+  partial; a step that raised, gave up before its work was done (a failed lookup left to the next sync, a delta not
+  read to its end) or that the run's stop or failure cut short is marked incomplete, as is a pass that gave way to a
+  queued sync, whose run ends `yielded`),
+  catalog write batches with their wait for the write lock, records skipped (summed per reason at a run's end, with
+  three examples, each run its own), downloads by tier and the queue's depth, iCloud writes, the server's clients and
+  why it exits, a stall (sync or downloads pending 60 s without progress, checked only while they are pending), and
+  any uncaught exception, written out at once with the end of its traceback. Free text goes through `redact.py` whole, before
+  it is cut to length; no token, cookie, password or Apple ID is recorded.
+- **The image index after close** (`chitra index-after-close`) records its own session (`"proc": "index"`) when its
+  config has the recording on: when it started, how long it ran, why it stopped and a failure's text.
 - **Adding to it:** a feature whose slow or failing case doesn't show in those events records its own, through a typed
-  function in `chitra::rec`, behind `rec::on()`, and documents the fields in `recorder.h`. UI tests check that a real
-  input produces the events the report relies on.
+  function in `chitra::rec` (in the sidecar, `recording.event`), behind `rec::on()` (`recording.on`), and documents the
+  fields in `recorder.h`. UI tests check that a real input produces the events the report relies on; the sidecar's
+  `tests/test_recording.py` does the same against the fake CloudKit.
 
 ---
 
@@ -1485,13 +1523,13 @@ Each client (`ICloudSource` in `src/syncbridge.cpp`) connects to the library's s
 
 In `sync/src/chitra_sync/`, `starter.py` is `start` and `sync`, `hub.py` the server's side of the socket with its clients and roles, and `onlyone.py` the locks; `server.py` runs the protocol, sign-in, sync and the resolver that looks assets up for downloads; `downloader.py` owns the download queue, its workers and cancellation, under its own lock; and `records.py` turns CloudKit records into catalog rows and URLs without making a request.
 
-The full contract, **Sync Protocol v26**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
+The full contract, **Sync Protocol v28**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
-- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `work_after_close`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `album_delete`, `shared_album_add`, `shared_album_cancel`, `asset_link`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
+- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `work_after_close`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `album_delete`, `album_waiting_cancel`, `shared_album_add`, `shared_album_cancel`, `asset_link`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
 - **Favorite (v5) & Delete (v7).** Both take 1 to 500 photos and answer for each one (v16); the sidecar writes them 100 at a time. Favorite overlays the pending hearts without mutating the shared snapshot or writing SQLite; a photo iCloud refuses, auth loss, sidecar exit or timeout rolls back what wasn't confirmed. Delete updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.
 - **Pause Sync (v3).** The UI keeps the pause (`icloud/sync_paused` in `settings.ini`): while paused it sends no `sync_start` (sign-in, focus, `R`), and pausing sends `sync_stop`, which ends the running sync at its next checkpoint. `hello` carries the pause (v17), so a sidecar that starts while paused asks for no sync of its own either, as after an upload it can't read back. While paused with writes on and `canAlbums` off, focus and `R` send `libraries_open` (v9) instead, which only opens the libraries a failed discovery after sign-in left closed. On-demand downloads keep working, so the grid still fills in.
 - **Mass-delete guard (v10).** Deletions iCloud reports are recorded in `pending_deletions` before the sync token passes them, and decided once per sync, after every zone is read: up to max(500, 5% of the library) are applied, more are held until the user chooses Apply. `settle_deletions()` in `db.py` decides. A deletion matches only the photo of its own zone: the Personal zone holds a private record, named like the photo, for many Shared Library photos, and its deletion leaves the shared photo as it is (#699). See [Held deletions](sync-protocol.md#held-deletions-v10).
-- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `background_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `deletions_held`, `album_created`, `album_added`, `album_deleted`, `shared_album_progress`, `shared_album_added`, `libraries_failed`, `asset_ready`, `asset_progress`, `asset_failed`, `asset_link`, `sync_ended`, `library_cleared`, `library_removal`, `shutdown`, `error`.
+- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `background_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `deletions_held`, `album_created`, `album_added`, `album_waiting`, `album_deleted`, `shared_album_progress`, `shared_album_added`, `libraries_failed`, `asset_ready`, `asset_progress`, `asset_failed`, `asset_link`, `sync_ended`, `library_cleared`, `library_removal`, `shutdown`, `error`.
 - Video playback adds `open_video`/`close_video` and
   `video_stream_ready`/`video_stream_failed`, gated by `hello.video_streaming`.
   The sidecar downloads the video into the cache and an ephemeral loopback range

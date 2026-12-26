@@ -417,6 +417,7 @@ void Backend::initialize(bool autoStartICloud) {
                                                     m_icloudWrites);
     m_icloudSource->setSyncPaused(m_syncPaused);
     m_icloudSource->setWorkAfterClose(m_config.value(QStringLiteral("icloud.work_after_close")).toBool());
+    m_icloudSource->setRecord(recordSetting());
     m_uploads = std::make_unique<UploadController>(
         &m_ioPool, QDir(m_opts.dataDir).filePath(QStringLiteral("pasted")),
         UploadController::Hooks{
@@ -750,6 +751,11 @@ void Backend::initialize(bool autoStartICloud) {
         setHeldDeletions(count, m_heldDeletionsIgnored && !notify);
         if (changed && m_activeView == QLatin1String("deletions"))
             reloadCatalog(ReloadKind::Verify); // Review shows what Apply would take
+    });
+    connect(m_icloudSource.get(), &ICloudSource::albumWaiting, this, [this](int count, const QStringList &albumIds) {
+        m_waitingAlbumAdds = count;
+        m_waitingAlbums = albumIds;
+        emit albumWaitingChanged();
     });
     connect(m_icloudSource.get(), &ICloudSource::albumsChanged, this, [this] {
         if (m_info)
@@ -1430,6 +1436,8 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
             m_search->catalogChanged();
         ++m_coverLookup; // what is still being looked up is for the list before
         rebuildAlbumsLists();
+        if (m_waitingAlbumAdds > 0)
+            emit albumWaitingChanged(); // the title of the album they wait for may have come or changed
         openNewAlbum();
         // Also for the first list: when the session came before it, covers weren't checked then.
         requestMissingAlbumCovers();
@@ -6051,6 +6059,21 @@ void Backend::applyHeldDeletions() {
     setHeldDeletions(m_heldDeletions, true);
 }
 
+QString Backend::waitingAlbumTitle() const {
+    if (m_waitingAlbums.size() != 1)
+        return {};
+    for (const AlbumInfo &album : m_albums) {
+        if (album.sourceId == QLatin1String("icloud") && album.albumId == m_waitingAlbums.constFirst())
+            return album.title.size() > 80 ? album.title.left(79) + QChar(0x2026) : album.title; // as deleteAlbum()
+    }
+    return {};
+}
+
+void Backend::cancelWaitingAlbumAdds() {
+    if (m_icloudSource && m_waitingAlbumAdds > 0)
+        m_icloudSource->cancelWaitingAlbumAdds(); // album_waiting answers
+}
+
 void Backend::ignoreHeldDeletions() {
     setHeldDeletions(m_heldDeletions, true);
 }
@@ -6065,6 +6088,10 @@ void Backend::setLibraryRemovalPercent(int percent) {
 void Backend::onLibraryCleared() {
     ++m_libraryRemovals; // also one resumed at startup, or a copy begun since signOut()
     setHeldDeletions(0, false);
+    if (std::exchange(m_waitingAlbumAdds, 0) > 0) { // the sidecar forgot them with the library
+        m_waitingAlbums.clear();
+        emit albumWaitingChanged();
+    }
     m_autoIndex->cancel();
     if (m_indexJob)
         m_indexJob->abandon();

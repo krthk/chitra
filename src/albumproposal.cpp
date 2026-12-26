@@ -191,6 +191,8 @@ void AlbumProposal::written(const AlbumWrite::Result &result) {
     }
     m_albumId = result.albumId;
     m_added = result.added;
+    for (const QString &id : result.waiting)
+        skip(id, QStringLiteral("will be added later, once iCloud is ready for it"));
     for (const auto &[id, code] : result.left) {
         if (code == QLatin1String("not_addable"))
             skip(id, QStringLiteral("iCloud can't put it in an album"));
@@ -202,7 +204,8 @@ void AlbumProposal::written(const AlbumWrite::Result &result) {
             skip(id, QStringLiteral("not confirmed by iCloud: it may be in the album"));
     }
     const int unconfirmed = result.count("not_confirmed"); // iCloud may have taken these
-    const int missing = int(m_ids.size()) - m_added;
+    const int waiting = int(result.waiting.size());
+    const int missing = int(m_ids.size()) - m_added - waiting;
     if (unconfirmed > 0) {
         // The count is of all that aren't known to be in it, also those turned down. Said after
         // what else is said about a sidecar that stopped, which would replace it.
@@ -219,6 +222,14 @@ void AlbumProposal::written(const AlbumWrite::Result &result) {
         m_hooks.error(tr("Created “%1”, but %Ln items couldn’t be added.", "", missing).arg(m_title));
         finish(QStringLiteral("created"), QStringLiteral("incomplete"),
                QStringLiteral("the album was created, but only %1 of %2 photos were added").arg(m_added).arg(m_ids.size()));
+        return;
+    }
+    if (waiting > 0) {
+        m_hooks.notice(tr("Created “%1”; %Ln items will be added later.", "", waiting).arg(m_title));
+        finish(QStringLiteral("created"), QStringLiteral("waiting"),
+               QStringLiteral("the album was created and %1 of %2 photos were added; iCloud isn't ready to put the other "
+                              "%3 in an album yet, and Chitra adds them at a later sync")
+                   .arg(m_added).arg(m_ids.size()).arg(waiting));
         return;
     }
     m_hooks.notice(tr("Created “%1” with %Ln items.", "", m_added).arg(m_title));

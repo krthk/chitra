@@ -66,6 +66,11 @@ Read `build/qa/<run>/scorecard.md` first. If everything passes, stop there; open
 `results.json`, logs or `ctest.xml` only for a failure, and search or tail them
 instead of printing whole files. Redirect long build/test output to a file.
 
+For a Qt test that fails only now and then, run it many times on a starved core
+against an ASan/UBSan build: `python3 scripts/qa_hunt.py --build <dir> Class::function`
+([flake hunt](../../../docs/qa.md#flake-hunt)). CI does this on a PR for the test
+functions it changes.
+
 Screenshots are evidence for visual review, not automatically approved layouts.
 For PR screenshots of visible UI changes, default to the CC0 showcase pack via
 `./bin/qa shot --view ... --theme both` (or the `showcase-*.png` captured

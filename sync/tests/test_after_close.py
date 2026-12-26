@@ -453,6 +453,18 @@ class AfterCloseTests(WorkCase):
         self.assertEqual(self.rows("SELECT COUNT(*) FROM pending_deletions WHERE held = 1"), [(20,)])
         self.open().wait("deletions_held", count=20)
 
+    def test_photos_waiting_to_be_added_to_an_album_keep_no_server_running(self) -> None:
+        """They may wait for hours (#686): only a sync that runs anyway adds them."""
+        self.change("INSERT INTO album_adds_waiting (album_id, asset_id, queued_epoch_ms) VALUES ('AL', 'alice1', 1)")
+        app = self.open()
+        app.wait("album_waiting", count=1)
+        app.settle()
+        server, = self.servers()
+        app.end()
+        self.assert_gone(server)
+        self.assertEqual(self.journal("sync"), [])
+        self.assertEqual(self.rows("SELECT album_id, asset_id FROM album_adds_waiting"), [("AL", "alice1")])
+
     # --- Coming back -----------------------------------------------------------------------------
 
     def test_a_returning_app_is_told_what_goes_on_and_restarts_nothing(self) -> None:
@@ -652,8 +664,8 @@ class BuildIdTests(unittest.TestCase):
             conn = hub._Conn(mine)
             stopped = []
             with patch.object(hub, "build_id", side_effect=FileNotFoundError), \
-                    patch.object(server, "_stop", lambda: stopped.append(True)):
+                    patch.object(server, "_stop", lambda why: stopped.append(why)):
                 server._introduce(conn, {"role": "app"})
-            self.assertEqual(stopped, [True])
+            self.assertEqual(stopped, ["updated"])
             self.assertTrue(conn.done)
             self.assertFalse(conn.known)

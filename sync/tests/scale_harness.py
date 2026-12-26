@@ -319,7 +319,7 @@ def scenario_resume(args: argparse.Namespace, tmp: Path) -> dict[str, Any]:
         proc = subprocess.Popen(
             [sys.executable, __file__, "--child-crawl", str(db), "--assets", str(args.assets),
              "--epoch", str(epoch), "--seed", str(args.seed), "--churn", str(args.churn),
-             "--child-rpc-ms", str(args.child_rpc_ms)],
+             "--child-rpc-ms", str(args.child_rpc_ms), *(["--record"] if args.record else [])],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         time.sleep(delay)
@@ -344,7 +344,8 @@ def scenario_resume(args: argparse.Namespace, tmp: Path) -> dict[str, Any]:
     for _ in range(2):
         rc = subprocess.call(
             [sys.executable, __file__, "--child-crawl", str(db), "--assets", str(args.assets),
-             "--epoch", str(final_epoch), "--seed", str(args.seed), "--churn", str(args.churn)],
+             "--epoch", str(final_epoch), "--seed", str(args.seed), "--churn", str(args.churn),
+             *(["--record"] if args.record else [])],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         if rc != 0:
@@ -567,12 +568,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--json", type=Path, default=None)
     p.add_argument("--keep", action="store_true", help="keep the temporary databases")
+    p.add_argument("--record", action="store_true",
+                   help="with the usage recording on (diagnostics.record), into the temporary directory")
     p.add_argument("--child-crawl", default=None, help=argparse.SUPPRESS)
     p.add_argument("--epoch", type=int, default=0, help=argparse.SUPPRESS)
     args = p.parse_args(argv)
 
     if args.child_crawl:
-        return _crawl_child(args.child_crawl, args.assets, args.epoch, args.seed, args.churn, args.child_rpc_ms)
+        if args.record:  # into the parent's CHITRA_RECORD_DIR
+            from chitra_sync import recording
+
+            recording.start()
+        try:
+            return _crawl_child(args.child_crawl, args.assets, args.epoch, args.seed, args.churn, args.child_rpc_ms)
+        finally:
+            if args.record:
+                recording.stop()
 
     report: dict[str, Any] = {
         "assets": args.assets,
@@ -584,6 +595,11 @@ def main(argv: list[str] | None = None) -> int:
         "results": [],
     }
     root = Path(tempfile.mkdtemp(prefix="chitra-sync-scale-"))
+    if args.record:
+        from chitra_sync import recording
+
+        os.environ["CHITRA_RECORD_DIR"] = str(root / "recording")
+        recording.start()
     try:
         for name in [s.strip() for s in args.scenarios.split(",") if s.strip()]:
             tmp = root / name
@@ -594,6 +610,10 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(res, indent=1), file=sys.stderr, flush=True)
     finally:
         report["load_end"] = load_avg()
+        if args.record:
+            recording.stop()
+            lines = [ln for f in sorted((root / "recording").glob("*.jsonl")) for ln in f.read_text().splitlines()]
+            report["recorded"] = {"lines": len(lines), "bytes": sum(len(ln) + 1 for ln in lines)}
         if not args.keep:
             import shutil
 

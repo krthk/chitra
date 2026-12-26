@@ -134,6 +134,12 @@ as a PR that bumps `ci/arch-snapshot`, never as a surprise on an unrelated PR. E
 scorecard names the snapshot and a hash of the installed package list
 (`packages.txt` in the evidence); host runs say "unpinned".
 
+The image's fonts differ from a host's, so text-sized layout can sit on half pixels in CI
+where it lands on whole ones on the host: a UI test that reads positions can fail only in
+CI (#714). While the host's Qt is the snapshot's version, one test of a host build runs in
+the image in seconds: `podman run --rm --userns=keep-id -v "$PWD:$PWD" -w "$PWD/build"
+-e QT_QPA_PLATFORM=offscreen localhost/chitra-ci:<tag> ./chitra_ui_tests <Class> <function>`.
+
 CI caches the downloaded packages (`/var/cache/pacman/pkg`) so a job rarely needs
 archive.archlinux.org. The floating `archlinux:base` image moves, so which packages must
 be downgraded to the snapshot moves too; the setup step logs how many packages the
@@ -308,6 +314,9 @@ run 1.5–2× slower, so each test suite gets a 360 s hang guard instead of the 
 hangs, not slowness: if a suite's normal time on CI nears it, trim or split the
 suite rather than raising it again (#247). Suites queue when there
 are more of them than CPUs, so the whole `tests` step gets four times the guard (`step_timeout`).
+After the `tests` step, `results.json` lists the five slowest suites. A suite that took
+more than 60% of its guard is also named in a warning on the console and in
+`scorecard.md`: split its class into more parts or slim it. The warning never fails the run.
 The two C++ suites run as one CTest entry per domain class, long classes as several
 ([Qt test suites](#qt-test-suites)).
 The sanitizer profile does not substitute for a leak investigation or a thread sanitizer. Run it separately from performance
@@ -328,6 +337,31 @@ images, alongside Python sidecar tests. Keep external services behind controlled
 boundaries. `QAbstractItemModelTester` checks the row model during UI operations.
 If future exploration needs remote control, evaluate Qt automation tools such as
 Spix or Squish before maintaining a custom socket protocol.
+
+### Flake hunt
+
+A new test runs once on its PR, so a race in it tends to show up later
+on `master`. On a PR, the sanitizer profile therefore runs each Qt test function the PR
+adds or changes again (`flake-hunt`, [scripts/qa_hunt.py](../scripts/qa_hunt.py)): 10
+times, pinned to one core beside a busy loop, stopping at the first failure. ASan/UBSan on
+a starved core reproduced flakes that a quiet or merely loaded machine didn't (#747).
+`GestureUiTests` runs in real time and is left out. No run starts after 240 s; what
+wasn't reached shows as NOT_RUN in `flake-hunt.log` and doesn't fail the step. CI sets
+`CHITRA_HUNT_BASE` (the revision to compare with) to turn the step on.
+
+To reproduce a flake, build with the sanitizer's flags and name the function:
+
+```sh
+cmake -S . -B build/asan -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_FLAGS="-O1 -fsanitize=address,undefined -fno-omit-frame-pointer" \
+  -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined
+cmake --build build/asan --target chitra_tests -j6
+python3 scripts/qa_hunt.py --build build/asan --runs 50 SearchShelfTests::aRecountWaitsForTheNewNamesOfPlaces
+```
+
+How often a race shows depends on the machine and what else runs on it, so a pass doesn't
+prove there is none: raise `--runs` and `--budget`. `--changed-against origin/master`
+picks the functions your branch changes.
 
 ## Qt test suites
 

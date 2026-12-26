@@ -9,8 +9,9 @@ Reads the JSON lines src/recorder.h describes, from $CHITRA_RECORD_DIR or
 computer count: --all-builds adds builds run from a checkout, --host reads another
 computer's sessions (copied here). Sections: sessions per build, what got worse in the
 newest build, how the newest build does, the slowest interactions, what led up to each mark (!), notice and error
-texts, and Qt's warnings. A torn last line or an event kind this script doesn't know is
-skipped.
+texts, Qt's warnings, and what the sync server did (its sessions have "proc": "sync"; those of the
+image index after the window closed, "proc": "index"). A torn last line or an event kind this script
+doesn't know is skipped.
 """
 from __future__ import annotations
 
@@ -47,6 +48,11 @@ class Session:
     @property
     def commit(self) -> str:
         return self.info.get("commit") or self.info.get("version") or "unknown"
+
+    @property
+    def proc(self) -> str:
+        """app, sync (the sync server) or index (the image index after the window closed)."""
+        return self.info.get("proc") or "app"
 
     @property
     def wall(self) -> datetime | None:
@@ -225,11 +231,21 @@ def dump_of(session: Session, dumps: dict[int, list[dict]]) -> dict | None:
 
 
 def builds(sessions: list[Session]) -> list[tuple[str, list[Session]]]:
-    """Sessions grouped by build, newest build (by its latest session) last."""
+    """Sessions grouped by build, newest build (by its latest session of the app) last. A build of
+    which only the sync server recorded (one that didn't know its commit) never comes last."""
     groups: dict[str, list[Session]] = defaultdict(list)
     for s in sessions:
         groups[s.commit].append(s)
-    return sorted(groups.items(), key=lambda kv: max((s.wall.timestamp() if s.wall else 0) for s in kv[1]))
+
+    def newest(group: list[Session]) -> tuple[bool, float]:
+        apps = [s for s in group if s.proc == "app"]
+        return bool(apps), max((s.wall.timestamp() if s.wall else 0) for s in (apps or group))
+
+    return sorted(groups.items(), key=lambda kv: newest(kv[1]))
+
+
+def apps(group: list[Session]) -> list[Session]:
+    return [s for s in group if s.proc == "app"]
 
 
 def section_sessions(sessions: list[Session], dumps: dict[int, list[dict]] | None) -> str:
@@ -239,18 +255,20 @@ def section_sessions(sessions: list[Session], dumps: dict[int, list[dict]] | Non
         no_quit = [s for s in group if not s.quit]
         unquit += no_quit
         first = min((s.wall for s in group if s.wall), default=None)
-        rows.append([commit, group[0].info.get("version", "?"), str(len(group)),
-                     fmt(sum(s.hours for s in group), 1), str(len(no_quit)),
+        app = apps(group)
+        rows.append([commit, group[0].info.get("version", "?"), str(len(app)),
+                     fmt(sum(s.hours for s in app), 1), str(sum(s.proc == "sync" for s in group)),
+                     str(sum(s.proc == "index" for s in group)), str(len(no_quit)),
                      str(sum(len(s.of("mark")) for s in group)), first.strftime("%Y-%m-%d") if first else "?"])
-    out = "## Sessions\n\n" + table(["build", "version", "sessions", "hours", "no quit", "marks", "first"],
-                                    rows[:ROWS], len(rows) - ROWS)
+    out = "## Sessions\n\n" + table(["build", "version", "sessions", "hours", "sync server", "index after close",
+                                     "no quit", "marks", "first"], rows[:ROWS], len(rows) - ROWS)
     if unquit:
         out += "\nSessions that didn't quit (newest first):\n\n"
         lines = []
         unquit.sort(key=lambda s: s.wall.timestamp() if s.wall else 0, reverse=True)
         for s in unquit[:ROWS]:
             how = "ended without quitting" if s.ended else "still open, or not read back yet"
-            line = f"- `{s.sid}` {s.when(0)} ({s.commit}): {how}"
+            line = f"- `{s.sid}` {s.when(0)} ({s.commit}{'' if s.proc == 'app' else ', ' + s.proc}): {how}"
             if dumps is not None:
                 dump = dump_of(s, dumps)
                 if dump:
@@ -322,7 +340,8 @@ def section_health(sessions: list[Session]) -> str:
     groups = builds(sessions)
     if not groups:
         return ""
-    newest, group = groups[-1]
+    newest, everything = groups[-1]
+    group = apps(everything)
     hours = sum(s.hours for s in group)
     out = f"## How the newest build does\n\n{newest}: {len(group)} sessions, {fmt(hours, 1)} hours.\n\n"
     rows = []
@@ -355,6 +374,10 @@ def section_health(sessions: list[Session]) -> str:
     if peaks:
         rows.append(["peak memory per session (MB)", str(len(peaks)), fmt(percentile(peaks, 0.5)),
                      fmt(percentile(peaks, 0.9)), fmt(max(peaks))])
+    for key, v in sorted(sync_times(everything).items()):
+        rows.append([f"sync: {key} (ms)", str(len(v)), fmt(percentile(v, 0.5)), fmt(percentile(v, 0.9)), fmt(max(v))])
+    for tier, (n, failed) in sorted(download_failures(everything).items()):
+        rows.append([f"sync: downloads of {tier} failed (%)", str(n), share(failed, n), "", ""])
     return out + table(["measure", "samples", "p50", "p90", "max"], rows)
 
 
@@ -409,6 +432,7 @@ def section_worse(sessions: list[Session]) -> str:
         ["", "tier", "samples", "p50", "p90", "p90 ×", "failed", "placeholders"], rows)
 
     def overall(group: list[Session]) -> tuple[float, float, float]:
+        group = apps(group)
         hours = sum(s.hours for s in group)
         busy = sum(len(s.of("busy")) for s in group)
         late = sum(e.get("late", 0) for s in group for e in s.of("frames"))
@@ -494,6 +518,9 @@ def describe(e: dict) -> str | None:
     if ev == "image" and (not e.get("ok", True) or e.get("ms", 0) > 200):
         outcome = "failed after" if not e.get("ok", True) else "took"
         return f"{e.get('tier')} image {e.get('asset')} {outcome} {e.get('ms', 0):.0f} ms"
+    if ev == "shelf":
+        detail = e.get("reason") or e.get("kind")
+        return f"search shelf {e.get('action')}" + (f" ({detail})" if detail else "")
     if ev == "view":
         return f"view {e.get('view')}" + (f" viewer #{e.get('index')}" if e.get("viewer") else "")
     return None
@@ -549,6 +576,190 @@ def section_qt(sessions: list[Session]) -> str:
     return out
 
 
+def sync_times(group: list[Session]) -> dict[str, list[float]]:
+    """How long the sync server's runs and each zone's steps took (ms), by mode and by step and zone.
+    Only runs that were done, whole: not one stopped, failed or left part way, nor a partial one
+    (recording began while it went on); nor a zone step cut short. The others still count where runs
+    are counted."""
+    d: dict[str, list[float]] = defaultdict(list)
+    for s in group:
+        for e in s.events:
+            if not isinstance(e.get("ms"), (int, float)):
+                continue
+            if e.get("ev") == "run" and e.get("phase") == "end":
+                if e.get("outcome") == "done" and not e.get("partial"):
+                    d[f"run {e.get('mode', '?')}"].append(float(e["ms"]))
+            elif e.get("ev") == "zone" and e.get("complete") is not False:
+                d[f"{e.get('how', '?')} {e.get('zone', '?')}"].append(float(e["ms"]))
+    return d
+
+
+def download_failures(group: list[Session]) -> dict[str, tuple[int, int]]:
+    """Per tier: downloads that ended (not cancelled), and those that failed."""
+    d: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    for s in group:
+        for e in s.of("download"):
+            if e.get("outcome") in ("ok", "failed"):
+                d[e.get("tier", "?")][0] += 1
+                d[e.get("tier", "?")][1] += e["outcome"] == "failed"
+    return {k: (v[0], v[1]) for k, v in d.items()}
+
+
+def sync_builds(sessions: list[Session]) -> list[tuple[str, list[Session]]]:
+    """The builds whose sync server recorded, newest (by its latest server session) last. A build a
+    command started has no app session, so builds() can't order these. One whose servers didn't
+    know their commit (grouped by version) never comes after one that did."""
+    groups: dict[str, list[Session]] = defaultdict(list)
+    for s in sessions:
+        groups[s.commit].append(s)
+
+    def newest(group: list[Session]) -> tuple[bool, float]:
+        servers = [s for s in group if s.proc == "sync"]
+        return (any(s.info.get("commit") for s in servers),
+                max((s.wall.timestamp() if s.wall else 0) for s in servers))
+
+    return sorted(((c, g) for c, g in groups.items() if any(s.proc == "sync" for s in g)), key=lambda kv: newest(kv[1]))
+
+
+def section_sync(sessions: list[Session]) -> str:
+    """What the sync server did: runs, zones, requests, skipped records, downloads, stalls,
+    exceptions, and what went on while no window was open."""
+    out = "## Sync\n\n"
+    servers = [s for s in sessions if s.proc != "app"]
+    if not servers:
+        return out + "_The sync server recorded nothing._\n"
+    groups = sync_builds(sessions)
+
+    # Runs and zones, the newest build against the earlier ones.
+    newest, new = groups[-1] if groups else ("", [])
+    old = [s for _, group in groups[:-1] for s in group]
+    out += "### Runs and zones (ms)\n\n"
+    if not old:
+        out += "Only one build recorded the sync server: nothing to compare yet.\n\n"
+    else:
+        out += (f"The newest build, {newest}, against earlier ones. **worse**: p90 at least {WORSE_RATIO}× and "
+                f"{WORSE_MS:.0f} ms more, with {MIN_SAMPLES} samples each.\n\n")
+    rows = compare_rows(sync_times(old), sync_times(new), WORSE_MS)
+    shown = {row[1] for row in rows}
+    for key, v in sorted(sync_times(new).items()):
+        if key not in shown:  # too few samples to compare, or nothing earlier
+            rows.append(["", key, f"–/{len(v)}", f"– → {fmt(percentile(v, 0.5))}", f"– → {fmt(percentile(v, 0.9))}", ""])
+    out += table(["", "run or zone step", "samples", "p50", "p90", "p90 ×"], rows[:ROWS], len(rows) - ROWS)
+
+    # Requests that failed or were sent again, by what they asked for.
+    requests: dict[str, dict] = defaultdict(lambda: {"n": 0, "failed": 0, "retried": 0, "backoff": 0.0,
+                                                     "status": defaultdict(int), "errors": defaultdict(int)})
+    for s in servers:
+        for e in s.of("request"):
+            r = requests[e.get("endpoint", "?")]
+            r["n"] += 1
+            status = e.get("status")
+            if e.get("error") or (isinstance(status, int) and status >= 400):
+                r["failed"] += 1
+                r["status"][status if status is not None else "none"] += 1
+                if e.get("error"):
+                    r["errors"][normalise(str(e["error"]))] += 1
+            if isinstance(e.get("attempt"), int) and e["attempt"] > 1:
+                r["retried"] += 1
+                r["backoff"] += float(e.get("backoff_ms") or 0)
+    rows = []
+    for endpoint, r in sorted(requests.items(), key=lambda kv: (-kv[1]["failed"], -kv[1]["retried"], kv[0])):
+        if not r["failed"] and not r["retried"]:
+            continue
+        statuses = ", ".join(f"{k}×{n}" for k, n in sorted(r["status"].items(), key=lambda kv: -kv[1]))
+        error = max(r["errors"].items(), key=lambda kv: kv[1])[0] if r["errors"] else ""
+        rows.append([endpoint, str(r["n"]), str(r["failed"]), statuses, str(r["retried"]), fmt(r["backoff"]), error])
+    out += "\n### Errors and retries by request\n\n" + table(
+        ["request", "sent", "failed", "status", "sent again", "waited ms", "most common error"], rows[:ROWS],
+        len(rows) - ROWS)
+
+    # Records left out.
+    skipped: dict[tuple[str, str], list] = defaultdict(lambda: [0, 0, [], ""])
+    for s in servers:
+        for e in s.of("skipped"):
+            entry = skipped[(e.get("type", "?"), e.get("reason", "?"))]
+            entry[0] += int(e.get("n", 0))
+            entry[1] += 1
+            entry[2] = (entry[2] + list(e.get("examples") or []))[:3]
+            entry[3] = entry[3] or str(e.get("text") or "")
+    rows = [[t, reason, str(n), str(runs), ", ".join(examples), text]
+            for (t, reason), (n, runs, examples, text) in sorted(skipped.items(), key=lambda kv: -kv[1][0])]
+    out += "\n### Records left out\n\n" + table(["record type", "reason", "records", "runs", "for example", "text"],
+                                                  rows[:ROWS], len(rows) - ROWS)
+
+    # Downloads by tier: how often they fail, newest build against earlier ones.
+    before, now = download_failures(old), download_failures(new)
+    rows = []
+    for tier in sorted(set(before) | set(now)):
+        (na, fa), (nb, fb) = before.get(tier, (0, 0)), now.get(tier, (0, 0))
+        flag = na >= MIN_SAMPLES and nb >= MIN_SAMPLES and fb / nb >= max(2 * fa / na, fa / na + 0.05)
+        times = [float(e["ms"]) for s in new for e in s.of("download")
+                 if e.get("tier") == tier and e.get("outcome") == "ok" and isinstance(e.get("ms"), (int, float))]
+        refetched = sum(1 for s in new for e in s.of("download") if e.get("tier") == tier and e.get("refetched"))
+        rows.append(["**worse**" if flag else "", tier, f"{na}/{nb}", f"{share(fa, na)} → {share(fb, nb)}",
+                     str(refetched), fmt(percentile(times, 0.5)), fmt(percentile(times, 0.9))])
+    out += ("\n### Downloads by tier\n\nFailed share, earlier builds → the newest; **worse**: at least twice the "
+            "earlier share and 5 points more. Links asked for again, and times of those that worked, in the newest.\n\n"
+            + table(["", "tier", "samples", "failed", "new link", "p50 ms", "p90 ms"], rows))
+
+    # Stalls and exceptions, newest first.
+    def at(s: Session, e: dict) -> float:
+        return s.wall.timestamp() + float(e.get("t", 0)) / 1000 if s.wall else float("-inf")
+
+    happened = sorted(((s, e) for s in servers for e in s.events if e.get("ev") in ("stall", "exception")),
+                      key=lambda se: at(*se), reverse=True)
+    lines = []
+    for s, e in happened[:ROWS]:
+        if e["ev"] == "stall":
+            lines.append(f"- {s.when(e.get('t', 0))} `{s.sid}` ({s.commit}): {e.get('what')} waited "
+                         f"{e.get('waited_s', '?')} s without moving")
+        else:
+            # The end of a traceback: the innermost frame, its line, and the message.
+            text = [line.strip() for line in str(e.get("text", "")).splitlines() if line.strip()]
+            last = " / ".join(text[-3:])
+            lines.append(f"- {s.when(e.get('t', 0))} `{s.sid}` ({s.commit}): {e.get('type')} in "
+                         f"{e.get('where') or '?'}: {last}")
+    out += "\n### Stalls and exceptions\n\n" + ("\n".join(lines) + "\n" if lines else "_None._\n")
+    if len(happened) > ROWS:
+        out += f"\n_{len(happened) - ROWS} more not shown._\n"
+
+    # While no window was open.
+    alone_runs = [e for s in servers for e in s.of("run") if e.get("phase") == "end" and e.get("window") is False]
+    outcomes: dict[str, int] = defaultdict(int)
+    for e in alone_runs:
+        outcomes[str(e.get("outcome", "?"))] += 1
+    times = [float(e["ms"]) for e in alone_runs  # timed as sync_times() does
+             if isinstance(e.get("ms"), (int, float)) and e.get("outcome") == "done" and not e.get("partial")]
+    went_on = [e for s in servers for e in s.of("server") if e.get("what") == "alone"]
+    exits: dict[str, int] = defaultdict(int)
+    for s in servers:
+        for e in s.of("server"):
+            if e.get("what") == "exit":
+                exits[str(e.get("why", "?"))] += 1
+    index_runs = [e for s in servers if s.proc == "index" for e in s.of("index") if e.get("state") == "end"]
+    stopped: dict[str, int] = defaultdict(int)
+    for e in index_runs:
+        stopped[str(e.get("why", "?"))] += 1
+    index_ms = [float(e["ms"]) for e in index_runs if isinstance(e.get("ms"), (int, float))]
+    index_errors = sum(len(s.of("error")) for s in servers if s.proc == "index")
+
+    def counts(d: dict[str, int]) -> str:
+        return ", ".join(f"{k} {n}" for k, n in sorted(d.items(), key=lambda kv: -kv[1]) if n) or "–"
+
+    rows = [
+        ["the server went on after the window closed", str(len(went_on)),
+         counts({k: sum(1 for e in went_on if e.get(k)) for k in ("sync", "uploads")})],
+        ["sync runs with no window open", str(len(alone_runs)),
+         f"{counts(outcomes)}; p50 {fmt(percentile(times, 0.5))} ms, max {fmt(max(times, default=float('nan')))} ms"],
+        ["the server ended", str(sum(exits.values())), counts(exits)],
+        ["the image index ran after the window closed", str(len(index_runs)),
+         f"{counts(stopped)}; p50 {fmt(percentile(index_ms, 0.5) / 60000, 1)} min, "
+         f"max {fmt(max(index_ms, default=float('nan')) / 60000, 1)} min; {index_errors} failures"],
+    ]
+    out += "\n### While no window was open\n\n" + table(["what", "times", "how"], rows)
+    return out
+
+
 def report(directory: Path, since: date | None, host: str, all_builds: bool, with_coredumps: bool) -> str:
     sessions = chosen(load(directory, since, lambda info: wanted(info, host, all_builds)), host, all_builds)
     head = f"# Chitra recording: {directory}\n\n"
@@ -559,7 +770,8 @@ def report(directory: Path, since: date | None, host: str, all_builds: bool, wit
     dumps = coredumps() if with_coredumps and host == local_host() else None
     parts = [section_sessions(sessions, dumps), section_health(sessions),
              section_worse(sessions),
-             section_slowest(sessions), section_marks(sessions), section_texts(sessions), section_qt(sessions)]
+             section_slowest(sessions), section_marks(sessions), section_texts(sessions), section_qt(sessions),
+             section_sync(sessions)]
     return head + "\n".join(parts)
 
 

@@ -910,5 +910,24 @@
   "Choose a suggestion": "選擇一個建議",
   "Remove a recent search": "移除一筆最近搜尋",
   "Stretch the chosen dates": "擴展所選日期",
-  "Go back, close suggestions, or clear the search": "返回、關閉建議或結束搜尋"
+  "Go back, close suggestions, or clear the search": "返回、關閉建議或結束搜尋",
+  "%Ln photos will be added to “%1” later.": {
+    "other": "%Ln 張照片將稍後加入「%1」。"
+  },
+  "Added to “%1”; %Ln photos will be added later.": {
+    "other": "已加入「%1」；%Ln 張照片將稍後加入。"
+  },
+  "Created “%1”; %Ln items will be added later.": {
+    "other": "已建立「%1」；%Ln 個項目將稍後加入。"
+  },
+  "%Ln photos waiting to be added to “%1”": {
+    "other": "%Ln 張照片等待加入「%1」"
+  },
+  "%Ln photos waiting to be added to albums": {
+    "other": "%Ln 張照片等待加入相簿"
+  },
+  "Cancel Adding": "取消加入",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "other": "%Ln 張照片將稍後加入「%1」；其他照片未加入。"
+  }
 }

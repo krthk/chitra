@@ -30,14 +30,15 @@ class SessionGuard:
         session = getattr(api, "session", None)
         if not isinstance(session, PyiCloudSession):
             return
-        save, send = session._save_session_data, session.send
+        save = session._save_session_data
 
         def guarded_send(request: Any, **kwargs: Any) -> Any:
             if self._closed:
                 raise requests.ConnectionError("Signed out")
             if kwargs.get("timeout") is None:
                 kwargs["timeout"] = request_timeout
-            response = send(request, **kwargs)
+            # The class's send, looked up at each call: recording may wrap it later (recording.py).
+            response = type(session).send(session, request, **kwargs)
             if self._closed:
                 response.close()
                 raise requests.ConnectionError("Signed out")
