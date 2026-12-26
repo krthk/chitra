@@ -181,10 +181,10 @@ class SharedAlbumAddTests(unittest.TestCase):
         self.hosts.files |= {name: content, f"{name}-thumb": self.thumb(name, video)}
         resources = {("resVidMedRes" if video else "resJPEGMedRes"): self.resource(name)} if full else {}
         resources["resVidSmallRes" if video else "resJPEGThumbRes"] = self.resource(f"{name}-thumb")
-        self.hosts.assets[name] = {"recordName": name, "recordType": "CPLAsset", "recordChangeTag": "1", "fields": {
+        self.hosts.assets_in.setdefault(zone, {})[name] = {"recordName": name, "recordType": "CPLAsset", "recordChangeTag": "1", "fields": {
             "assetDate": {"type": "TIMESTAMP", "value": 1_700_000_000_000},
             "masterRef": {"type": "REFERENCE", "value": {"recordName": f"M_{name}", "action": "DELETE_SELF"}}}}
-        self.hosts.assets[f"M_{name}"] = {
+        self.hosts.assets_in[zone][f"M_{name}"] = {
             "recordName": f"M_{name}", "recordType": "CPLMaster", "recordChangeTag": "1", "fields": {
                 "filenameEnc": {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(filename.encode()).decode()},
                 "itemType": {"type": "STRING", "value": "com.apple.quicktime-movie" if video else "public.jpeg"},
@@ -378,7 +378,7 @@ class SharedAlbumAddTests(unittest.TestCase):
 
     def edit(self, name: str, *fields: str, kind: str = "com.apple.photo") -> None:
         """The user edited it: iCloud has these files of the result, on the asset's own record."""
-        record = self.hosts.assets[name]["fields"]
+        record = self.hosts.assets_in["PrimarySync"][name]["fields"]
         if kind:
             record["adjustmentType"] = {"type": "STRING", "value": kind}
         for field in fields:
@@ -402,7 +402,7 @@ class SharedAlbumAddTests(unittest.TestCase):
                         self.doCleanups()
                         self.setUp()
                         self.photo("P1", "a.mov" if video else "", video=video)
-                        master = self.hosts.assets["M_P1"]["fields"]
+                        master = self.hosts.assets_in["PrimarySync"]["M_P1"]["fields"]
                         self.hosts.files["taken"] = (MOVIE if video else JPEG) + b"as taken"
                         master["resOriginalRes"] = self.resource("taken")
                         # Edited since the last lookup, which the sidecar still has.
@@ -423,7 +423,7 @@ class SharedAlbumAddTests(unittest.TestCase):
                 video = filename.endswith("mov")
                 self.photo(filename, filename, video=video, full=False)
                 self.hosts.files["taken"] = (MOVIE if video else JPEG) + b"as taken"
-                master = self.hosts.assets[f"M_{filename}"]["fields"]
+                master = self.hosts.assets_in["PrimarySync"][f"M_{filename}"]["fields"]
                 master["resOriginalRes"] = self.resource("taken")
                 if uti:
                     master["resOriginalFileType"] = {"type": "STRING", "value": uti}
