@@ -1655,9 +1655,12 @@ ApplicationWindow {
                         if (uploadDrop.photosDragged) {
                             if (!t)
                                 return ""
-                            const _changes = [backend.canAlbums, backend.activeAlbumId, backend.albumTarget, translator.language]
+                            const _changes = [backend.canAlbums, backend.canSharedAlbums, backend.activeAlbumId,
+                                              backend.albumTarget, translator.language]
                             return backend.dragAlbumProblem(t.albumId)
-                                || qsTr("Drop to add %Ln items to “%1”", "", backend.dragAlbumCount()).arg(t.title)
+                                || (t.kind === "shared"
+                                    ? qsTr("Drop to post %Ln items to “%1”", "", backend.dragAlbumCount()).arg(t.title)
+                                    : qsTr("Drop to add %Ln items to “%1”", "", backend.dragAlbumCount()).arg(t.title))
                         }
                         if (!backend.canUpload)
                             return qsTr("Can’t add to iCloud right now")

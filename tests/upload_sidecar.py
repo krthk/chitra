@@ -95,12 +95,15 @@ for line in sys.stdin:
     elif command == "auth_resume":
         emit({"event": "auth_state", "state": "authenticated"})
         # As right after signing in, before the libraries are open: "no_albums" stays there. An
-        # account without Shared Albums: "no_shared".
+        # account without Shared Albums: "no_shared". Posting while the user's own albums can't be
+        # written: "only_shared".
         mode_file = script.with_suffix(".mode")
         mode = mode_file.read_text().strip() if mode_file.exists() else ""
         albums = enabled and mode != "no_albums"
-        emit({"event": "capabilities", "canUpload": enabled, "canAlbums": albums,
+        emit({"event": "capabilities", "canUpload": enabled, "canAlbums": albums and mode != "only_shared",
               "canSharedAlbums": albums and mode != "no_shared"})
+        if mode == "only_shared":
+            emit({"event": "libraries_failed"})
     elif command == "sign_out":
         emit({"event": "auth_state", "state": "needs_login"})
         emit({"event": "capabilities"})

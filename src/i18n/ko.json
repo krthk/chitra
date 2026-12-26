@@ -483,6 +483,10 @@
   "Drop to add %Ln items to “%1”": {
     "other": "놓아서 %Ln개 항목을 “%1” 앨범에 추가"
   },
+  "Drop to post %Ln items to “%1”": {
+    "other": "놓아서 %Ln개 항목을 “%1” 앨범에 게시"
+  },
+  "This Shared Album doesn’t take photos from Chitra.": "이 공유 앨범에는 Chitra에서 사진을 추가할 수 없습니다.",
   "Answer the open question first, then add these files again.": "열려 있는 질문에 먼저 답한 다음 이 파일들을 다시 추가하세요.",
   "Skipped %Ln files still uploading to iCloud.": {
     "other": "아직 iCloud로 전송 중인 파일 %Ln개를 제외했습니다."

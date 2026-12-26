@@ -483,6 +483,10 @@
   "Drop to add %Ln items to “%1”": {
     "other": "松开以将 %Ln 个项目添加到“%1”"
   },
+  "Drop to post %Ln items to “%1”": {
+    "other": "松开以将 %Ln 个项目发布到“%1”"
+  },
+  "This Shared Album doesn’t take photos from Chitra.": "此共享相簿不接受来自 Chitra 的照片。",
   "Answer the open question first, then add these files again.": "请先回应当前打开的提示，然后再重新添加这些文件。",
   "Skipped %Ln files still uploading to iCloud.": {
     "other": "已排除 %Ln 个仍在上传至 iCloud 的文件。"

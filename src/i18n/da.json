@@ -521,6 +521,11 @@
     "one": "Slip for at føje %Ln element til “%1”",
     "other": "Slip for at føje %Ln elementer til “%1”"
   },
+  "Drop to post %Ln items to “%1”": {
+    "one": "Slip for at slå %Ln element op i “%1”",
+    "other": "Slip for at slå %Ln elementer op i “%1”"
+  },
+  "This Shared Album doesn’t take photos from Chitra.": "Dette delte album modtager ikke fotos fra Chitra.",
   "Answer the open question first, then add these files again.": "Besvar det åbne spørgsmål først, og tilføj så filerne igen.",
   "Skipped %Ln files still uploading to iCloud.": {
     "one": "Udelod %Ln fil, der stadig er på vej til iCloud.",

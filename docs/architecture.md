@@ -805,7 +805,10 @@ then `album_add` if there are photos) leads to a write; the menus, `A` and the b
 
 Dragging photos onto a sidebar album (#574) is the other way in: `Backend::dropDragOnAlbum` adds
 what was fixed when the drag began (the selection if the pressed photo is in it, else that photo,
-or the viewer's) through `AlbumPicker::addDropped`, with the same checks and no sheet.
+or the viewer's) through `AlbumPicker::addDropped`, with the same checks and no sheet. A drop on a
+Shared Album the sheet would offer (#779) stops short of that: the picker stays asking with
+`dropPost` set, and the sheet opens at its Post step, so Post alone sends, as below. Files dropped
+from other apps are still refused there (#670).
 
 Photos of the Shared Library are taken too, if they can be (#627). Albums belong to the Personal
 library alone, and iCloud keeps a `CPLAsset` of the same record name in `PrimarySync` for some

@@ -899,6 +899,9 @@ Rectangle {
                         objectName: "sharedAlbum_" + index
                         readonly property bool isActiveAlbum: backend.activeView === "album"
                                                               && backend.activeAlbumId === modelData.albumId
+                        // Photos from the library can be posted here; files from other apps can't (#670).
+                        readonly property bool isDropTarget: !root.filesDragged && root.dropTarget !== null
+                                                             && root.dropTarget.albumId === modelData.albumId
                         readonly property string coverKey: modelData.coverKey || ""
                         property int thumbRetryRev: 0
                         onCoverKeyChanged: thumbRetryRev = 0
@@ -906,6 +909,8 @@ Rectangle {
                         height: 34
                         radius: Math.min(4, theme.radius)
                         color: isActiveAlbum ? theme.colors.selection : "transparent"
+                        border.width: isDropTarget ? 2 : 0
+                        border.color: theme.accent
 
                         Accessible.role: Accessible.Button
                         Accessible.name: modelData.title

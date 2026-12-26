@@ -258,7 +258,8 @@ effect at the next start. With writes on, you can:
 - **Drag photos onto an album** in the sidebar: the selected photos if you drag one of them,
   otherwise just the one you drag (also the photo in the viewer). A closed folder opens when you
   hold over it. Originals that aren't on this computer don't need to download for it, and the
-  same limit of 500 applies.
+  same limit of 500 applies. Dropping them on a Shared Album you may post to asks first, as
+  below.
 - **Post to a Shared Album**: the same sheet lists the Shared Albums you may post to below your
   own. Choosing one asks first, as everyone in that album will see the photos. What is posted is
   the photo with its Photos edits at about screen size, or the video; a Live Photo goes as a still. The

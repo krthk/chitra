@@ -1,7 +1,8 @@
 // Add to Album (#573): puts the photos the user chose in Chitra in one of their albums, in a new
 // one, or in a Shared Album (#632), and makes empty albums. Nothing is written to iCloud before
 // addTo(), create() or postTo(), which only a row, the Create button and the Post button of
-// AlbumPickerSheet.qml lead to; each then writes once (AlbumWrite). See docs/architecture.md, "Adding to albums".
+// AlbumPickerSheet.qml lead to, or a drop on one of the user's own albums (addDropped); each then
+// writes once (AlbumWrite). See docs/architecture.md, "Adding to albums".
 
 #pragma once
 
@@ -46,6 +47,9 @@ class AlbumPicker : public QObject {
     Q_PROPERTY(int postTotal READ postTotal NOTIFY postChanged)
     Q_PROPERTY(QString postTitle READ postTitle NOTIFY postChanged)
     Q_PROPERTY(bool stopping READ stopping NOTIFY postChanged) // the user stopped it
+    // The Shared Album the photos were dropped on, while the sheet asks before posting to it; ""
+    // otherwise. Only Post sends them, as from the sheet.
+    Q_PROPERTY(QString dropPost READ dropPost NOTIFY changed)
 public:
     struct Target {
         QStringList ids; // photos of the iCloud library, in order
@@ -79,13 +83,15 @@ public:
     int postTotal() const { return m_postTotal; }
     QString postTitle() const { return m_posting ? m_title : QString(); }
     bool stopping() const { return m_stopping; }
+    QString dropPost() const { return m_dropPost; }
 
     // As AlbumProposal's.
     void connectionChanged();
 
-    // Photos dropped on a sidebar album (#574): the choice is made, so there is no sheet. The
-    // caller has seen that there are photos and that the album takes them.
-    bool addDropped(const QString &albumId, const Target &target);
+    // Photos dropped on a sidebar album (#574): the choice is made, so there is no sheet, unless it is
+    // a Shared Album, which the sheet asks about first (dropPost). The caller has seen that there
+    // are photos and that the album takes them.
+    bool addDropped(const QString &albumId, bool shared, const Target &target);
 
     // Asks where to put the photos chosen right now. What is added is what was chosen here,
     // whatever is selected later.
@@ -119,7 +125,11 @@ private:
     // The line about photos that weren't posted.
     static QString postProblem(const AlbumWrite::Result &result, const QString &title);
     void reset();
-    bool unreachable() const { return !m_hooks.canAlbums() && !m_hooks.connecting(); }
+    // A drop on a Shared Album needs only posting, which iCloud may allow while the user's own
+    // albums can't be written.
+    bool unreachable() const {
+        return !(m_dropShared ? m_hooks.canSharedAlbums() : m_hooks.canAlbums()) && !m_hooks.connecting();
+    }
     QString notConnected() const;
 
     QThreadPool *m_pool;
@@ -134,6 +144,8 @@ private:
     QVariantList m_albums;
     QString m_title; // of the album being written to
     QString m_dropAlbum; // the photos were dropped on it
+    bool m_dropShared = false; // and it is a Shared Album
+    QString m_dropPost;        // which the sheet would offer, to confirm
     bool m_creating = false;
     bool m_posting = false;
     bool m_stopping = false;

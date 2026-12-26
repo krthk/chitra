@@ -5698,7 +5698,9 @@ void Backend::endDragGesture() {
 // The files can't go out. While the photos can still be dropped on an album, which needs no
 // files, the drag goes on inside the window and the reason waits for the release.
 void Backend::failDragOut(const QString &message, bool isError) {
-    if (!canAlbums() || m_ownAlbums.isEmpty()) {
+    const bool albumsTakeIt = (canAlbums() && !m_ownAlbums.isEmpty())
+                              || (canSharedAlbums() && !m_postableAlbums.isEmpty());
+    if (!albumsTakeIt) {
         resetDragOut();
         isError ? setError(message) : setNotice(message);
         return;
@@ -5735,16 +5737,24 @@ QString Backend::dragAlbumProblem(const QString &albumId) const {
         return {};
     const auto album = std::find_if(m_albums.cbegin(), m_albums.cend(),
                                     [&](const AlbumInfo &a) { return a.albumId == albumId; });
-    if (album != m_albums.cend() && album->kind == QLatin1String("shared"))
-        return tr("Shared albums can’t take photos from Chitra yet.");
-    if (album != m_albums.cend() && album->kind == QLatin1String("folder"))
-        return tr("Folders hold albums, not photos. Drop on an album inside it.");
-    if (album == m_albums.cend() || album->sourceId != QLatin1String("icloud"))
-        return tr("This album can’t take photos. Choose an album of your own.");
-    if (!m_icloudWrites || !canAlbums())
-        return tr("Can’t add to albums right now");
-    if (albumShown() == albumId)
-        return tr("Already in “%1”.").arg(album->title.isEmpty() ? tr("Untitled Album") : album->title);
+    if (album != m_albums.cend() && album->kind == QLatin1String("shared")) {
+        // Posted after the sheet asks, as when chosen there (#779).
+        const bool postable = std::any_of(m_postableAlbums.cbegin(), m_postableAlbums.cend(),
+                                          [&](const AlbumRow &a) { return a.albumId == albumId; });
+        if (!postable)
+            return tr("This Shared Album doesn’t take photos from Chitra.");
+        if (!m_icloudWrites || !canSharedAlbums())
+            return tr("Can’t add to albums right now");
+    } else {
+        if (album != m_albums.cend() && album->kind == QLatin1String("folder"))
+            return tr("Folders hold albums, not photos. Drop on an album inside it.");
+        if (album == m_albums.cend() || album->sourceId != QLatin1String("icloud"))
+            return tr("This album can’t take photos. Choose an album of your own.");
+        if (!m_icloudWrites || !canAlbums())
+            return tr("Can’t add to albums right now");
+        if (albumShown() == albumId)
+            return tr("Already in “%1”.").arg(album->title.isEmpty() ? tr("Untitled Album") : album->title);
+    }
     if (m_dragAlbum->tooMany)
         return tr("Select up to %Ln photos at a time", "", kMaxAssetWrite);
     if (m_dragAlbum->ids.isEmpty())
@@ -5769,7 +5779,9 @@ bool Backend::dropDragOnAlbum(const QString &albumId) {
         setError(problem);
         return false;
     }
-    return m_albumPicker->addDropped(albumId, target);
+    const bool shared = std::any_of(m_postableAlbums.cbegin(), m_postableAlbums.cend(),
+                                    [&](const AlbumRow &a) { return a.albumId == albumId; });
+    return m_albumPicker->addDropped(albumId, shared, target);
 }
 
 void Backend::onDragAssetReady(const QString &key, CacheTier tier, const QString &localPath) {

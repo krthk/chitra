@@ -521,6 +521,11 @@
     "one": "Laat los om %Ln onderdeel aan “%1” toe te voegen",
     "other": "Laat los om %Ln onderdelen aan “%1” toe te voegen"
   },
+  "Drop to post %Ln items to “%1”": {
+    "one": "Laat los om %Ln onderdeel in “%1” te plaatsen",
+    "other": "Laat los om %Ln onderdelen in “%1” te plaatsen"
+  },
+  "This Shared Album doesn’t take photos from Chitra.": "Dit gedeelde album kan geen foto’s vanuit Chitra ontvangen.",
   "Answer the open question first, then add these files again.": "Beantwoord eerst de openstaande vraag en voeg deze bestanden daarna opnieuw toe.",
   "Skipped %Ln files still uploading to iCloud.": {
     "one": "%Ln bestand weggelaten dat nog onderweg is naar iCloud.",

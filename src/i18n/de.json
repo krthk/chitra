@@ -521,6 +521,11 @@
     "one": "Loslassen, um %Ln Objekt zu „%1“ hinzuzufügen",
     "other": "Loslassen, um %Ln Objekte zu „%1“ hinzuzufügen"
   },
+  "Drop to post %Ln items to “%1”": {
+    "one": "Loslassen, um %Ln Objekt in „%1“ zu posten",
+    "other": "Loslassen, um %Ln Objekte in „%1“ zu posten"
+  },
+  "This Shared Album doesn’t take photos from Chitra.": "Dieses geteilte Album nimmt keine Fotos aus Chitra auf.",
   "Answer the open question first, then add these files again.": "Beantworte zuerst die offene Frage und füge diese Dateien dann erneut hinzu.",
   "Skipped %Ln files still uploading to iCloud.": {
     "one": "%Ln Datei ausgelassen, die noch auf dem Weg zu iCloud ist.",
