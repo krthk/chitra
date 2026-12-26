@@ -495,6 +495,13 @@
   "Add Photos…": "Adicionar fotografias…",
   "Add Folder…": "Adicionar pasta…",
   "Paste into Album": "Colar no álbum",
+  "Delete Album…": "Apagar álbum…",
+  "Delete Album": "Apagar álbum",
+  "Delete “%1”?": "Apagar “%1”?",
+  "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "As fotografias que contém ficam na sua fototeca. O álbum desaparecerá de todos os seus dispositivos e não é possível desfazer esta ação.",
+  "Deleted “%1”.": "“%1” foi apagado.",
+  "Couldn’t delete “%1”. Try again.": "Não foi possível apagar “%1”. Tente novamente.",
+  "iCloud didn’t confirm deleting “%1”. Check your albums before trying again.": "O iCloud não confirmou que “%1” foi apagado. Verifique os seus álbuns antes de tentar novamente.",
   "Add %Ln files to “%1”?": {
     "one": "Adicionar %Ln ficheiro a “%1”?",
     "many": "Adicionar %Ln ficheiros a “%1”?",

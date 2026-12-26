@@ -49,7 +49,7 @@ An Omarchy, Hyprland, or Linux desktop user whose photos come from an iPhone and
 | J1 | **See it:** fast browsing and viewing | Grid, Years/Months/Days views, viewer zoom/pan, video & Live Photos, info panel | Justified grid, compare edited vs original |
 | J2 | **Find it:** get to any photo in seconds | Scroll, timeline rail, albums, folders, Shared Albums, Shared Library, Places map | Search, media-type filters, go-to-date; later an intelligent-search release |
 | J3 | **Grab it:** get photos into other apps | Copy, drag, export, Open with… | Export presets, wallpaper, CLI |
-| J4 | **Tidy it:** changes that sync with iCloud | Favorite/unfavorite and single-item delete (to Recently Deleted), creating albums and adding photos to them, behind the write switch; a read-only Recently Deleted view | Favorite, hide, delete (with Recently Deleted view & restore), albums |
+| J4 | **Tidy it:** changes that sync with iCloud | Favorite/unfavorite and single-item delete (to Recently Deleted), creating and deleting albums and adding photos to them, behind the write switch; a read-only Recently Deleted view | Favorite, hide, delete (with Recently Deleted view & restore), albums |
 | J5 | **Keep it:** your library survives on disk | Optimize Storage cache | Download Originals mode, sync-safety guards, export the whole library |
 | J6 | **Add to it:** get files into iCloud | None | Upload from Chitra or the file manager (low priority) |
 
@@ -221,7 +221,7 @@ semantics are Q32.
 **Q15. Album editing synced with iCloud (create, rename, delete, add/remove photos)?** ✅ Photos on a Mac does this, and it fits the "everything in iCloud" rule, but it's another write path through the unofficial API.
 *Recommendation:* Yes, after F2.3 and F2.4 have run reliably for a few weeks.
 ✅ **Decided (2026-12-09):** Recommendation accepted. Q29 brings forward creating
-albums and adding uploads to them, and Q54 adding photos already in the library.
+albums and adding uploads to them, Q54 adding photos already in the library, and Q63 deleting albums.
 
 **Q16. Where should Download Originals store files?** ✅
 *Recommendation:* Default to `~/.local/share/chitra/originals/`, not `~/.cache`, because cache cleaners may wipe `~/.cache` and these files are your safety copy. You can pick another location, such as an external disk. If that location isn't mounted, Chitra keeps working in Optimize Storage behavior and says so, and never treats the missing files as deleted.
@@ -338,8 +338,8 @@ in the first release.
   folder opens it. Drop on a *New Album* row, shown only while dragging, to create
   an album: it always asks first, with a name field filled with the dropped
   folder's name or "New Album" (decided 2026-12-16, #237). *Add* creates the album
-  and queues the files; *Cancel* sends nothing. There is no Undo window here, since
-  an album made in iCloud can't be taken back before Q15's album deletion. *Import…* (a
+  and queues the files; *Cancel* sends nothing. There is no Undo window here: an album
+  made by mistake can be deleted from its menu (Q63). *Import…* (a
   toolbar button, `Ctrl+Shift+I` as in Apple Photos, and the grid's context menu)
   opens the system file picker for files or a folder. An album's context menu offers
   *Add Photos…*, *Add Folder…* and *Paste into Album*. `Ctrl+V` pastes image data
@@ -348,8 +348,8 @@ in the first release.
   (F2.5) and images dragged out of a web page (for now). The file-manager entry (Q8)
   and `chitra import` follow single instance (#8) and the CLI (#18).
 - **Albums.** Adding uploads to an album and creating an album from a drop come
-  forward from Q15 for this feature (Q54: also for photos already in the library). Renaming, deleting and removing photos from
-  albums keep Q15's timing. Shared albums and album folders refuse drops and say why.
+  forward from Q15 for this feature (Q54: also for photos already in the library). Renaming albums and removing photos from
+  them keep Q15's timing (Q63: deleting is in). Shared albums and album folders refuse drops and say why.
 - **Instant, with undo.** Photos appear at once at their capture date with an
   upload badge, using thumbnails made from the local file. After upload, the local
   bytes fill the cache under the new record, so nothing downloads again. Ordinary
@@ -582,8 +582,8 @@ in the grid, the viewer's menu and the bar above selected photos; the **+** besi
 album. It is offered only while iCloud takes album changes, for photos of your Personal and Shared Library (#627), up to
 500 at a time, and nothing is sent before an album or Create is chosen; no album is highlighted
 until you type or press an arrow key, so `A` then `Enter` adds nothing. Not chosen, or later:
-dragging photos onto a sidebar album, an Undo window, and a submenu of albums. Renaming,
-deleting and removing photos from albums stay with Q15 (#33).
+dragging photos onto a sidebar album, an Undo window, and a submenu of albums. Renaming
+albums and removing photos from them stay with Q15 (#33); Q63 adds deleting.
 
 **Q55. Do unquoted words count in the text of photos (#594)?** ✅ **Decided (2026-12-24):** Yes, when
 the match is strong. Several rare words of a description that are in the text read in a photo add
@@ -633,5 +633,11 @@ It is "sync" everywhere ("Sync Now", "Pause Sync"), no longer "library updates".
 everything runs again by itself, so it shows no message over the photos: the iCloud menu says "Couldn't finish
 syncing" until one succeeds, and Diagnostics has the details. What needs the user (signing in, a code, the wrong
 account) still asks. All text in the app follows the [rules for it](../AGENTS.md#text-in-the-app).
+
+**Q63. Can the app delete an album (#672)?** ✅ **Decided (2026-12-25):** Yes, the owner asked for it:
+**Delete Album…** in the right-click menu of an album in My Albums, always with a confirmation in which
+Cancel has the focus. The photos stay in the library, and there is no Undo. Not included: folders, which
+hold other albums; Shared Albums, because deleting one removes its photos for everyone in it. Renaming
+albums and removing photos from them stay with #33.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

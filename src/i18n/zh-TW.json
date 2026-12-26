@@ -445,6 +445,13 @@
   "Add Photos…": "加入照片…",
   "Add Folder…": "加入資料夾…",
   "Paste into Album": "貼到相簿",
+  "Delete Album…": "刪除相簿…",
+  "Delete Album": "刪除相簿",
+  "Delete “%1”?": "要刪除「%1」嗎？",
+  "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "其中的照片會保留在您的圖庫中。相簿將從您的所有裝置上消失，且此操作無法還原。",
+  "Deleted “%1”.": "已刪除「%1」。",
+  "Couldn’t delete “%1”. Try again.": "無法刪除「%1」。請再試一次。",
+  "iCloud didn’t confirm deleting “%1”. Check your albums before trying again.": "iCloud 未確認刪除「%1」。請先查看你的相簿，再重試。",
   "Add %Ln files to “%1”?": {
     "other": "要將 %Ln 個檔案加入「%1」嗎？"
   },

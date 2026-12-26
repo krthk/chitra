@@ -112,6 +112,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QVariantMap albumTarget READ albumTarget NOTIFY deleteChanged) // changes when deleteTarget may
     Q_PROPERTY(bool canUpload READ canUpload NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool canAlbums READ canAlbums NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool deletingAlbum READ deletingAlbum NOTIFY deletingAlbumChanged)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY catalogUpdated)
     // The library switcher (#22): "both", "personal" or "shared". Every view but Shared
     // Albums and every count follows it. Always "both", and not offered, without any
@@ -342,6 +343,9 @@ public:
     bool canUpload() const;
     bool canAlbums() const;
     QVariantMap albumTarget() const;
+    bool deletingAlbum() const { return m_albumDeletion != 0; }
+    // Deletes an album of the user's in iCloud, one at a time, once the window has asked. Its photos stay.
+    Q_INVOKABLE void deleteAlbum(const QString &albumId);
     int totalCount() const { return m_rowModel.totalAssets(); }
     QString library() const;
     void setLibrary(const QString &key);
@@ -663,6 +667,7 @@ signals:
     void capabilitiesChanged();
     void favoriteChanged();
     void deleteChanged();
+    void deletingAlbumChanged();
     void syncChanged();
     void syncOutcomeChanged();
     void heldDeletionsChanged();
@@ -975,6 +980,11 @@ private:
     bool m_favoriteAcknowledged = false;
     QSet<QString> m_deleteKeys; // composite keys of the delete under way
     bool m_deleteIsVideo = false;
+    void onAlbumDeleted(int requestId, const QString &albumId, bool ok, const QString &code);
+    int m_albumDeletion = 0; // the request that deletes an album, until it is answered
+    QString m_deletingAlbumTitle;
+    QSet<QString> m_deletedAlbums; // by this window; an album's id never returns
+    void dropDeletedAlbums();
     int m_writeSkipped = 0;         // selected photos the change under way left out
     int m_deleteSelection = -1;     // m_selectionRevision when a delete of the selection was sent, else -1
     int m_favoriteSelection = -1;   // the same for a favorite change

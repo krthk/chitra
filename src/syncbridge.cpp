@@ -344,6 +344,14 @@ int ICloudSource::addToAlbum(const QString &albumId, const QStringList &assetIds
     return id;
 }
 
+int ICloudSource::deleteAlbum(const QString &albumId) {
+    if (!m_icloudWrites || !m_capabilities.albums || !isRunning() || albumId.isEmpty())
+        return 0;
+    const int id = m_nextId;
+    sendCommand(QStringLiteral("album_delete"), {{QStringLiteral("album_id"), albumId}});
+    return id;
+}
+
 void ICloudSource::sendUploadIds(const QString &cmd, const QList<qint64> &uploadIds) {
     if (uploadIds.isEmpty() || !isRunning())
         return;
@@ -690,6 +698,12 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         return;
     }
 
+    if (event == QLatin1String("album_deleted")) {
+        emit albumDeleted(obj.value(QStringLiteral("id")).toInt(), obj.value(QStringLiteral("album_id")).toString(),
+                          obj.value(QStringLiteral("ok")).toBool(false), obj.value(QStringLiteral("code")).toString());
+        return;
+    }
+
     if (event == QLatin1String("upload_queued")) {
         QList<qint64> ids;
         for (const QJsonValue &u : obj.value(QStringLiteral("uploads")).toArray())
@@ -875,7 +889,7 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         if (message != m_lastErrorFallback)
             emit debugLogLine(m_lastErrorFallback);
         if (obj.value(QStringLiteral("code")) == QLatin1String("command_failed"))
-            emit commandFailed(message);
+            emit commandFailed(obj.value(QStringLiteral("id")).toInt(), message);
         if (!message.isEmpty())
             emit errorOccurred(message);
     }

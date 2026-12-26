@@ -25,7 +25,7 @@ class QSocketNotifier;
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 23;
+inline constexpr int kSyncProtocolVersion = 24;
 // Photos one setFavorite() or deleteAssets() takes (the sidecar refuses more).
 inline constexpr int kMaxAssetWrite = 500;
 
@@ -128,6 +128,9 @@ public:
     // Adds photos already in iCloud to a user album (v13, needs canAlbums). Returns the request
     // id its albumAdded answer carries, or 0 when nothing was sent.
     int addToAlbum(const QString &albumId, const QStringList &assetIds);
+    // Deletes a user album, not its photos (v24, needs canAlbums). Returns the request id its
+    // albumDeleted answer carries, or 0 when nothing was sent.
+    int deleteAlbum(const QString &albumId);
     void releaseUploads(const QList<qint64> &uploadIds);
     void retryUploads(const QList<qint64> &uploadIds);
     void discardUploads(const QList<qint64> &uploadIds);
@@ -143,7 +146,7 @@ signals:
     void backgroundProgress(const QString &phase, int done, int total);
     void authRequired(const QString &state, const QString &hint);
     void errorOccurred(const QString &message);
-    void commandFailed(const QString &message); // one of this process's own, which gets no other answer; before errorOccurred
+    void commandFailed(int requestId, const QString &message); // one of this process's own, which gets no other answer; before errorOccurred
     void assetRequestsCancelled(const QStringList &assetIds, CacheTier tier);
     void debugLogLine(const QString &line);
     // Nothing requested so far will arrive: the sidecar stopped or the user signed out.
@@ -164,6 +167,8 @@ signals:
     // Every photo asked for is in one of the two: added, or failed (asset id -> code). Neither has
     // any when the sidecar turned the whole command down (code) and sent nothing.
     void albumAdded(int requestId, const QStringList &added, const QMap<QString, QString> &failed, const QString &code);
+    // code when not ok: not_confirmed if iCloud may have deleted it all the same.
+    void albumDeleted(int requestId, const QString &albumId, bool ok, const QString &code);
     void uploadStateChanged(qint64 uploadId, const QString &state, const QString &code, const QString &path);
     // The upload's placeholder became this iCloud photo (a new one, or the one iCloud already had).
     void uploadReplaced(qint64 uploadId, const QString &assetId);

@@ -1871,7 +1871,8 @@ private slots:
         audit("context menu");
         pressKey(ui.window, Qt::Key_Escape);
         for (const char *popupName : {"help", "debugDialog", "preferencesDialog", "aboutDialog", "signOutDialog", "applicationMenu", "signInDialog",
-                                       "twoFactorDialog", "accountDialog", "uploadConfirmDialog", "albumProposalDialog", "albumPickerDialog", "deleteDialog"}) {
+                                       "twoFactorDialog", "accountDialog", "uploadConfirmDialog", "albumProposalDialog", "albumPickerDialog", "deleteDialog",
+                                       "deleteAlbumDialog"}) {
             auto *popup = ui.window->findChild<QObject *>(popupName);
             QVERIFY2(popup, popupName);
             QMetaObject::invokeMethod(popup, "open");

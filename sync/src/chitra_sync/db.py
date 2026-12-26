@@ -280,12 +280,17 @@ class SyncDatabase:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode = WAL;")
             self._conn.execute("PRAGMA synchronous = NORMAL;")
+            self._deleted_albums = {  # see delete_album()
+                str(r[0]) for r in self._conn.execute("SELECT album_id FROM albums WHERE is_deleted = 2")}
             self._conn.execute("PRAGMA busy_timeout = 5000;")
             self._conn.execute("PRAGMA foreign_keys = ON;")
 
     @contextlib.contextmanager
-    def _write(self) -> Iterator[sqlite3.Cursor]:
-        """One write transaction; commits on success, rolls back on any error."""
+    def _write(self, on_rollback: Callable[[], None] | None = None) -> Iterator[sqlite3.Cursor]:
+        """One write transaction; commits on success, rolls back on any error.
+
+        ``on_rollback`` undoes what the transaction set beside the catalog, still under the lock.
+        """
         with self._lock:
             cur = self._conn.cursor()
             cur.execute("BEGIN IMMEDIATE;")
@@ -294,7 +299,11 @@ class SyncDatabase:
                 yield cur
                 self._conn.commit()
             except BaseException:
-                self._conn.rollback()
+                try:
+                    self._conn.rollback()
+                finally:
+                    if on_rollback:
+                        on_rollback()
                 raise
             finally:
                 held_ms = (time.perf_counter() - started) * 1000.0
@@ -1183,6 +1192,8 @@ class SyncDatabase:
             if a.album_id
         ]
         with self._write() as cur:
+            batch = [a for a in batch if a.album_id not in self._deleted_albums]
+            params = [p for p in params if p[1] not in self._deleted_albums]
             before = self._conn.total_changes
             if source_id == "icloud":
                 known = {str(r[0]) for r in cur.execute(
@@ -1233,18 +1244,42 @@ class SyncDatabase:
                     params,
                 )
             if gone_ids:
-                gone_json = json.dumps(gone_ids)
-                cur.execute(
-                    "DELETE FROM album_assets WHERE source_id = ? AND album_id IN (SELECT value FROM json_each(?))",
-                    (source_id, gone_json),
-                )
-                cur.execute(
-                    "UPDATE albums SET is_deleted = 1"
-                    " WHERE source_id = ? AND is_deleted = 0 AND album_id IN (SELECT value FROM json_each(?))",
-                    (source_id, gone_json),
-                )
+                self._mark_albums_deleted_locked(cur, source_id, gone_ids)
             changed = self._conn.total_changes - before
         return changed
+
+    @staticmethod
+    def _mark_albums_deleted_locked(cur: sqlite3.Cursor, source_id: str, album_ids: list[str]) -> None:
+        ids = json.dumps(album_ids)
+        cur.execute(
+            "DELETE FROM album_assets WHERE source_id = ? AND album_id IN (SELECT value FROM json_each(?))",
+            (source_id, ids),
+        )
+        cur.execute(
+            "UPDATE albums SET is_deleted = 1"
+            " WHERE source_id = ? AND is_deleted = 0 AND album_id IN (SELECT value FROM json_each(?))",
+            (source_id, ids),
+        )
+
+    def delete_album(self, album_id: str) -> None:
+        """A user album Chitra just deleted in iCloud. Its photos stay.
+
+        An album's id never returns, so from here on nothing puts it or its members back: not a
+        listing that began before the deletion or lags it (#272), nor a crawl or an add under way.
+        Its ``is_deleted`` is 2, not the 1 of an album that a listing lacked, so that this also
+        holds after a restart.
+        """
+        # If the catalog can't keep it, it still has the album, and a listing may settle it.
+        with self._write(on_rollback=lambda: self._deleted_albums.discard(album_id)) as cur:
+            self._deleted_albums.add(album_id)
+            self._mark_albums_deleted_locked(cur, "icloud", [album_id])
+            cur.execute("UPDATE albums SET is_deleted = 2 WHERE source_id = 'icloud' AND album_id = ?",
+                        (album_id,))
+
+    def deleted_here(self, album_id: str) -> bool:
+        """Whether Chitra deleted this album (see delete_album())."""
+        with self._lock:
+            return album_id in self._deleted_albums
 
     @staticmethod
     def _refresh_one_album_summary_locked(
@@ -1333,6 +1368,8 @@ class SyncDatabase:
         """
         rows = [m for m in members if m.asset_id]
         with self._write() as cur:
+            if album_id in self._deleted_albums:
+                return 0, ""
             before = self._conn.total_changes
             if only_replace_zone:
                 cur.execute(
@@ -1404,6 +1441,7 @@ class SyncDatabase:
             return 0, {}
         covers: dict[str, str] = {}
         with self._write() as cur:
+            up_list = [(alb_id, m) for alb_id, m in up_list if alb_id not in self._deleted_albums]
             before = self._conn.total_changes
             if del_list:
                 cur.executemany(
@@ -1838,6 +1876,8 @@ class SyncDatabase:
         """``add_album_member`` for several photos, in one transaction."""
         now_ms = int(time.time() * 1000)
         with self._write() as cur:
+            if album_id in self._deleted_albums:
+                return
             cur.executemany("INSERT INTO album_assets (source_id, album_id, asset_id, position, added_epoch_ms,"
                             " awaiting_listing) VALUES ('icloud', ?1, ?2, 1024, ?3, NOT EXISTS (SELECT 1 FROM assets"
                             " WHERE source_id = 'icloud' AND asset_id = ?2 AND substr(zone_name, 1, 10) = 'SharedSync'))"

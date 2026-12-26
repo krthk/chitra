@@ -222,7 +222,9 @@ void InfoPanel::mergeFetched(QVariantMap &d, const Fetched &f) {
     }
     if (!f.place.isEmpty())
         d.insert(QStringLiteral("place"), f.place);
-    if (!f.albums.isEmpty())
+    if (f.albums.isEmpty())
+        d.remove(QStringLiteral("albums")); // a read after the albums changed may find none
+    else
         d.insert(QStringLiteral("albums"), f.albums.join(QStringLiteral(", ")));
     d.insert(f.exif);
 }
@@ -272,20 +274,24 @@ void InfoPanel::request(const LightAsset &a) {
         return;
     m_inFlight.insert(key);
     QPointer<InfoPanel> self(this);
-    m_pool.start([self, this, a, key] {
+    m_pool.start([self, this, a, key, generation = m_fetchGeneration.load()] {
         // `this` outlives the job: the destructor and setBasemap(nullptr) wait for the pool.
+        if (generation != m_fetchGeneration.load())
+            return; // still queued when the albums changed: a burst of changes reads the photo once
         const Fetched f = fetch(a);
         QMetaObject::invokeMethod(
             self.data(),
-            [self, key, f] {
+            [self, key, f, generation] {
                 if (self)
-                    self->onFetched(key, f);
+                    self->onFetched(key, f, generation);
             },
             Qt::QueuedConnection);
     });
 }
 
-void InfoPanel::onFetched(const QString &key, const Fetched &f) {
+void InfoPanel::onFetched(const QString &key, const Fetched &f, quint64 generation) {
+    if (generation != m_fetchGeneration.load())
+        return; // read before the albums changed; a new read is on its way if it is shown
     m_inFlight.remove(key);
     cachePut(key, f);
     if (key != m_subjectKey || m_details.value(QStringLiteral("key")).toString() != key)
@@ -336,6 +342,16 @@ void InfoPanel::thumbnailArrived(const QString &compositeKey) {
     m_fetchOrder.removeOne(compositeKey);
     // The section fills in when the new read lands; what is shown stays until then.
     if (compositeKey == m_subjectKey)
+        request(m_subject);
+}
+
+void InfoPanel::albumsChanged() {
+    ++m_fetchGeneration;
+    m_fetched.clear();
+    m_fetchOrder.clear();
+    m_inFlight.clear();
+    // What is shown stays until the new read lands, as after a thumbnail arrives.
+    if (!m_subjectKey.isEmpty())
         request(m_subject);
 }
 

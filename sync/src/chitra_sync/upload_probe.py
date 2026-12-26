@@ -863,7 +863,7 @@ class UploadProbe:
         raise RuntimeError("iCloud's reply didn't include the album")
 
     def delete_album(self) -> bool | None:
-        """Delete the probe's own album, found by its id and title. pyicloud can; Chitra can't yet."""
+        """Delete the probe's own album, found by its id and title."""
         if self.album_id is None:
             return None
         started = self.clock()

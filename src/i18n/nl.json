@@ -470,6 +470,13 @@
   "Add Photos…": "Voeg foto's toe…",
   "Add Folder…": "Voeg map toe…",
   "Paste into Album": "Plak in album",
+  "Delete Album…": "Verwijder album…",
+  "Delete Album": "Verwijder album",
+  "Delete “%1”?": "“%1” verwijderen?",
+  "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "De foto's erin blijven in je bibliotheek. Het album verdwijnt van al je apparaten en dit kan niet ongedaan worden gemaakt.",
+  "Deleted “%1”.": "“%1” is verwijderd.",
+  "Couldn’t delete “%1”. Try again.": "Kan “%1” niet verwijderen. Probeer het opnieuw.",
+  "iCloud didn’t confirm deleting “%1”. Check your albums before trying again.": "iCloud heeft het verwijderen van “%1” niet bevestigd. Controleer je albums voordat je het opnieuw probeert.",
   "Add %Ln files to “%1”?": {
     "one": "%Ln bestand toevoegen aan “%1”?",
     "other": "%Ln bestanden toevoegen aan “%1”?"

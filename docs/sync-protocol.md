@@ -1,4 +1,4 @@
-# Sync Protocol v23 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v24 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync`'s server, `sync/src/chitra_sync/hub.py` and `server.py`). The UI never talks to Apple;
@@ -136,6 +136,7 @@ locking anyway (v23; until v22 the app was served alone there).
 | 21 | `sync_outcome`; the `error` reasons `sync_failed`, `sign_in_failed` and `clear_library` |
 | 22 | The socket's `sync`; a guest's sync goes on without it; the reason `stopped`. `sync_accepted` (v20) is gone |
 | 23 | Clients connect to the socket themselves, and run `chitra-sync start` when nobody welcomes them; `serve` is gone. The first line has no `version`: the server compares its build with the files on disk |
+| 24 | `album_delete`; correlated `album_deleted` |
 
 Except for v16, which changed two commands in place (the UI and the sidecar ship together, and
 an older sidecar refuses the new form as `invalid_request` without writing anything), v22, which dropped an event, and v23,
@@ -223,6 +224,7 @@ file-based paths. There is no adaptive quality.
 | `deletions_apply` | `revision` (int) | v10. Follow the deletions the mass-delete guard holds. If it holds another set than `revision` by now, nothing is applied and `deletions_held` asks again. Changes only the catalog, so it works signed out; see [Held deletions](#held-deletions-v10) |
 | `album_create` | `title` (non-blank, no control characters, at most 4096 bytes) | v8. Create a user album at the top of the Personal library (needs `canAlbums`). Replies `album_created` |
 | `album_add` | `album_id`, `asset_ids` (1 to 500 distinct ids) | v13. Add photos already in the Personal or the Shared Library to a live user album of the Personal library (needs `canAlbums`); see [Adding photos to an album](#adding-photos-to-an-album-v13). Replies `album_added` |
+| `album_delete` | `album_id` | v24. Delete a live user album of the Personal library, not the photos in it (needs `canAlbums`); see [Deleting an album](#deleting-an-album-v22). Replies `album_deleted` |
 | `upload` | `files` (each: `path`, and optional ints `capture_ms`, `tz_offset_sec`, `width`, `height`), `hold` (bool), optional `album_id` | v8. Queue files for upload to the Personal library, and into a user album with `album_id` (needs `canAlbums`); see [Uploads](#uploads-v8). Replies `upload_queued` |
 | `upload_release` | `upload_ids` | v8. The Undo window closed: held files may upload |
 | `upload_retry` | `upload_ids` | v8. Queue failed uploads again |
@@ -262,9 +264,25 @@ conflicts already is in the album, so it counts as added. A record iCloud refuse
 `refused`. One that the answer leaves out is `not_confirmed`, whatever the other records say, and
 so are a request's photos when it fails without any answer per record. Either ends the command
 after that batch: iCloud may have stored those photos, so they are never sent again, and the
-batches not sent yet are `not_confirmed` too. The next album sync shows which are in. One `album_add` runs at a time; another gets `write_busy`.
+batches not sent yet are `not_confirmed` too. The next album sync shows which are in. One `album_add` or `album_delete` runs at a time; another gets `write_busy`.
 
-Other iCloud writes (hide, removing from albums)
+### Deleting an album (v24)
+
+`album_delete` sets `isDeleted = 1`, and nothing else, on the album's `CPLAlbum` record, as pyicloud
+does, with the change tag of a lookup made just before. No photo, cached file or album membership in
+iCloud is touched. Folders, Shared Albums and albums already deleted are `album_unavailable`; the
+record is checked too, so a folder is never deleted. An album that iCloud no longer has counts as deleted.
+
+A conflict is looked up and sent once more, and a busy zone is tried again as above. If iCloud turns
+the change down, the reply is `album_delete_failed`. If no clear answer comes (a timeout, a server
+error), it is `not_confirmed` and nothing is sent again: iCloud may have deleted the album, and the
+next album sync shows it. An answer that doesn't say `isDeleted = 1` is settled by looking the album up.
+
+The catalog keeps the albums deleted this way as `is_deleted = 2`, so that an album listing that began
+before the deletion, or lags it (#272), doesn't bring one back, also after a restart. An upload on its
+way into the album, or queued for it, still uploads its photo, but no longer adds it to the album.
+
+Other iCloud writes (hide, renaming albums, removing from albums)
 arrive in P2 as new commands, each gated by its capability below.
 
 ### Links to originals (v15)
@@ -334,6 +352,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `delete_result` | `id`, `source_id`, `ok`, `done`, `failed` and `code` as in `favorite_result` (`delete_failed` in place of `favorite_failed`) | v7; per photo since v16. One terminal result for `delete_asset` |
 | `album_created` | `id`, `title`, `ok`, `album_id` or `code` (`invalid_request`, `writes_unavailable`, `write_busy`, `album_create_failed`) | v8. Reply to `album_create`. On success the album is already in the catalog (`albums_updated` comes first), so an `upload` with this `album_id` is accepted at once. A failed create is never retried by the sidecar: iCloud may have made the album anyway, and the next album sync shows it if so. The sidecar sends the create pyicloud would send, under a record name it chooses. A reply that lacks something pyicloud checks (iCloud leaves `isDeleted` out of album records) is settled by looking that record up: a live album with the exact title is the new album, and anything else is `album_create_failed` |
 | `album_added` | `id`, `album_id`, `ok`, `added` (asset ids), `failed` (each: `asset_id`, `code`: `not_addable` \| `refused` \| `not_confirmed`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `album_add_failed`) | v13. Reply to `album_add`, once for the whole command. Every photo is in `added` or `failed` once the command was accepted. Photos in `added` are already in the catalog's album (`albums_updated` comes first) |
+| `album_deleted` | `id`, `album_id`, `ok`, and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `album_delete_failed`, `not_confirmed`) | v24. Reply to `album_delete`. On success the album is already gone from the catalog (`albums_updated` comes first). `not_confirmed`: iCloud may have deleted it |
 | `upload_queued` | `id`, `ok`, `uploads` (`upload_id`, `path` each, in order) or `code` (`invalid_request`, `writes_unavailable`, `album_unavailable`) | v8. Reply to `upload`. Nothing is queued unless `ok` |
 | `upload_state` | `upload_id`, `path`, `state`, `code` (optional), `asset_id` (with `done` and `duplicate`) | v8. One upload changed state; see [Uploads](#uploads-v8) |
 | `capabilities` | `canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums` (bools) | v2. The writes the UI may offer right now. See below |
@@ -412,7 +431,7 @@ A capability is true only when all of these hold:
 2. **The session is usable**: signed in, not expired, not offline, not blocked by
    Advanced Data Protection.
 3. **The sidecar implements that write.** `canFavorite`, `canDelete`, `canUpload` and
-   `canAlbums` (adding uploads or photos to a user album, and creating one) are implemented today. Hide remains false. `WRITE_SUPPORT` in `server.py`
+   `canAlbums` (adding uploads or photos to a user album, and creating or deleting one) are implemented today. Hide remains false. `WRITE_SUPPORT` in `server.py`
    declares the implemented commands.
 4. **For `canAlbums` only: the Personal library can take a new album.** pyicloud answers
    this for the opened `PrimarySync` library (`correlated_album_creation_available`), with

@@ -1,6 +1,6 @@
 // Add to Album (#573): the content of a small in-window dialog, loaded by Main.qml while it is
 // open. It has two steps: pick an album, and name a new one. Choosing an album adds the photos;
-// a new album is only made with Create, as Chitra can't delete one from iCloud yet. No album is
+// a new album is only made with Create. No album is
 // highlighted until the user types or presses an arrow key, so Return right after A adds to none.
 // A held Return, or the second click of a double click, chooses nothing here: it belongs to
 // what opened the sheet or the step.

@@ -470,6 +470,13 @@
   "Add Photos…": "फ़ोटो जोड़ें…",
   "Add Folder…": "फ़ोल्डर जोड़ें…",
   "Paste into Album": "ऐल्बम में पेस्ट करें",
+  "Delete Album…": "ऐल्बम डिलीट करें…",
+  "Delete Album": "ऐल्बम डिलीट करें",
+  "Delete “%1”?": "“%1” डिलीट करें?",
+  "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "इसकी फ़ोटो आपकी लाइब्रेरी में बनी रहेंगी। ऐल्बम आपके सभी डिवाइस से हट जाएगा और इसे पूर्ववत नहीं किया जा सकता।",
+  "Deleted “%1”.": "“%1” डिलीट किया गया।",
+  "Couldn’t delete “%1”. Try again.": "“%1” डिलीट नहीं हो सका। फिर से कोशिश करें।",
+  "iCloud didn’t confirm deleting “%1”. Check your albums before trying again.": "iCloud ने “%1” के डिलीट होने की पुष्टि नहीं की। फिर से कोशिश करने से पहले अपने ऐल्बम देखें।",
   "Add %Ln files to “%1”?": {
     "one": "“%1” में %Ln फ़ाइल जोड़ें?",
     "other": "“%1” में %Ln फ़ाइलें जोड़ें?"
