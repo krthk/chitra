@@ -57,6 +57,7 @@ class PeopleController;
 class PortalRequest;
 class PreviewPreparation;
 class SearchController;
+class TownNames;
 class SettingsStore;
 class SingleInstance;
 class ThumbImageProvider;
@@ -257,6 +258,9 @@ public:
         // Lets search.index = "auto" and "local" run it without being asked. Off for tests, unless
         // they are about that; the real app has it on.
         bool autoIndex = false;
+        // Names the towns of photos after the catalog loads and after each sync (#744). Off for tests, which start a
+        // pass themselves (townNames()) when they are about that; the real app has it on.
+        bool nameTowns = false;
         // Called as this quits with photos left for the index: indexafterclose::start(). Empty: never,
         // and none is looked for at the start (tests).
         std::function<void()> startIndexAfterClose;
@@ -302,6 +306,7 @@ public:
     InfoPanel *info() { return m_info.get(); }
     QObject *infoObject();
     SearchController *search();
+    TownNames *townNames() { return m_townNames.get(); } // tests
     // The search controller once something made it; null before, and this doesn't make it.
     SearchController *existingSearch() const { return m_search.get(); }
     QObject *searchObject();
@@ -954,6 +959,7 @@ private:
     std::unique_ptr<MapController> m_mapController;
     std::unique_ptr<InfoPanel> m_info;
     std::unique_ptr<SearchController> m_search; // null until the field is used
+    std::unique_ptr<TownNames> m_townNames; // the town of each photo, for the search field (#744)
     std::unique_ptr<IndexJob> m_indexJob; // null until its state is read
     void updateAutoIndex();
     void doubtIndex(const QString &problem);

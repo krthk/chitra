@@ -62,6 +62,7 @@ struct Filters {
     Library library = Library::Both;
     // What the search field reads (#566): not looked up by name again, and every entry must match.
     QVector<int> regions;        // Regions ids: a photo in any one of them (#697)
+    QStringList towns;           // or one the info panel names after any of these towns (#744)
     QVector<QStringList> albums; // ids in the library; a photo is in any one of those that share a title
     QVector<int> mediaKinds;     // MediaKind bits
     QStringList cameras;         // the whole "make model", as Names::Camera has it
@@ -83,8 +84,13 @@ struct Names {
         QString make;
         QString model;
     };
+    struct Town {
+        QString name;  // as asset_towns has it
+        QString label; // with its state or country where a place here has its name: "Tokyo, Japan"
+    };
     QStringList people;      // without pets, which nobody finds by their face
     QVector<Place> places;   // countries and states with photos, countries first
+    QVector<Town> towns;     // the towns photos are named after (asset_towns)
     QVector<Album> albums;   // not Shared Albums, whose photos no search covers
     QVector<Camera> cameras; // that took a photo
 };
@@ -139,9 +145,15 @@ struct Shelf {
     std::map<int, Group> days;    // by local_day, 0: no date
     QHash<int, Group> regions;    // Regions ids: countries, and states but those with all of their country's photos;
                                   // only when asked for
+    QHash<QString, Group> towns;  // by the name asset_towns has for them (#744); only when asked for, and then alone:
+                                  // `total` and `days` are of the photos with a town
     QHash<QString, Group> people; // by name, as stats() groups them; only with the index. A photo counts for each in it.
                                   // Everyone the index can count is in it, 0 when in none: one missing can't be counted
 };
+
+// What else Catalog::shelf() counts: the places, or only the towns (#744), which can be thousands: the shelf counts
+// them once something is typed.
+enum class ShelfPlaces { None, Regions, Towns };
 
 enum class StatsBy { Camera, Lens, Year, Month, Day, Kind, Country, State, Place, Person };
 
@@ -204,7 +216,7 @@ public:
     // The shelf of the photos that the filters, and wanted.people and wanted.words, allow, in one read of each: their
     // places and people only when asked for. The people and those of `wanted` need the index, whose failure() says
     // why when it is the one that can't answer. Whoever no longer wants it gets nothing.
-    Shelf shelf(const Filters &filters, IndexReader *index, const IndexSearch &wanted, bool places, bool people,
+    Shelf shelf(const Filters &filters, IndexReader *index, const IndexSearch &wanted, ShelfPlaces places, bool people,
                 const std::function<bool()> &stopped, QString *error);
     QJsonArray albums(QString *error);
     // {"people": [...]}: the people iCloud names, or with `unnamed` everyone, by name. One

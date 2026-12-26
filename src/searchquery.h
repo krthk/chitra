@@ -25,13 +25,15 @@ struct SearchChip {
     QString label;     // as shown: "Anna", "June 2021", "green market"
     QString typed;     // what the user wrote for it, to turn it back into text
     // Person: any of these people, by their full names, or one by id (openPerson). Album: any of these
-    // ids, which share the title. Camera: its "make model". Place: its Regions::key(), which outlasts its id.
+    // ids, which share the title. Camera: its "make model". Place: its Regions::key(), which outlasts its id, or
+    // a town's name.
     QStringList names;
     int firstDay = 0;  // Date: the days it covers, as local_day (yyyymmdd)
     int lastDay = 0;
-    int id = 0;        // Place: in Regions, or kNoLocation. MediaType: a MediaKind bit, or kFavorites
+    int id = 0;        // Place: in Regions, kTown or kNoLocation. MediaType: a MediaKind bit, or kFavorites
 
     static constexpr int kFavorites = 0;
+    static constexpr int kTown = -2; // Place: the photos the info panel names after the town (#744)
     // Place: the photos without a location, which no place has (#664). Offered by a search with a place, not typed.
     static constexpr int kNoLocation = -1;
 
@@ -41,6 +43,12 @@ struct SearchChip {
             && (kind != Words || label == other.label);
     }
 };
+
+// Without regard to case, nor to accents: those on Latin, Greek and Cyrillic letters, as marks of other scripts
+// (Hindi's vowels, Japanese's voiced sounds) make another word.
+QString fold(const QString &text);
+// A word as names are compared, without case or accents: "Anna," and "Anna's" are Anna.
+QString nameWord(const QString &token);
 
 // The chips in the order the bar shows them (#697): people, places, dates, then albums, kinds and cameras,
 // then quoted words; within a group in the order they came.
@@ -72,13 +80,16 @@ public:
     qsizetype longest() const { return m_longest; } // in words
     // In scripts without spaces, where a name can be anywhere in a run of characters. Longest first.
     const QStringList &unspaced() const { return m_unspaced; }
-    // The Place chip for a Regions id; none when no photo of the library is there.
+    // The Place chip for a Regions id (not a town); none when no photo of the library is there.
     std::optional<SearchChip> place(int region) const;
+    // The Place chip of a town photos are named after (#744), by its name; none when none is.
+    std::optional<SearchChip> town(const QString &name) const;
 
 private:
     void addUnspaced(const QString &name);
     QHash<QString, QVector<SearchChip>> m_called; // by nameKey()
     QHash<int, SearchChip> m_places; // by region
+    QHash<QString, SearchChip> m_towns; // by name
     qsizetype m_longest = 1;
     QStringList m_unspaced;
 };

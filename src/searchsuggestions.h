@@ -55,6 +55,14 @@ class SearchSuggestions : public QObject {
     // Without the image index, the places and dates of what the chips but the people find, and "photos" -1 in
     // these lists, `months` and `days`: the people's photos can't be known.
     Q_PROPERTY(QVariantList places READ places NOTIFY changed)
+    // The last word typed in the field, for `towns`.
+    Q_PROPERTY(QString typed READ typed WRITE setTyped NOTIFY typedChanged)
+    // The towns photos are named after (#744) with a word that `typed` starts, as the shelf matches names, as `places`
+    // lists a place, and "town", the name for pickTown(): the kMaxTowns with most photos in the whole library,
+    // whatever the chips (Q63). The label is the field's: a town with a place's name has where it is ("Tokyo, Japan").
+    // Counted the first time something is typed for these chips, as there can be thousands; until a count of other
+    // chips or another catalog is here, those of the last. None with nothing typed, or when a place is chosen.
+    Q_PROPERTY(QVariantList towns READ towns NOTIFY townsChanged)
     // [{"year", "label", "firstDay", "lastDay", "photos", "cover"}], newest first; "label" is the year in the language's digits. Empty when a date is chosen, or when every
     // photo with a date is in one year.
     Q_PROPERTY(QVariantList years READ years NOTIFY changed)
@@ -79,6 +87,7 @@ class SearchSuggestions : public QObject {
 
 public:
     static constexpr int kMaxRecents = 8;
+    static constexpr int kMaxTowns = 8;
     static constexpr int kMaxBars = 480; // forty years of months: the timeline is a few hundred pixels wide
 
     SearchSuggestions(const IndexQuestion::Paths &paths, QObject *parent = nullptr);
@@ -95,6 +104,9 @@ public:
     QVariantList bars() const { return m_bars; }
     QVariantList days() const { return m_days; }
     QVariantList recents() const;
+    QVariantList towns() const { return m_foundTowns; }
+    QString typed() const { return m_typed; }
+    void setTyped(const QString &typed);
 
     // The days of `days`, from one local day to another (a month: its first and last). They follow later counts.
     Q_INVOKABLE void loadDays(int firstDay, int lastDay);
@@ -135,6 +147,8 @@ signals:
     void activeChanged();
     void chosenFaceChanged();
     void readyChanged();
+    void typedChanged();
+    void townsChanged();
     void changed();
     void daysChanged();
     void recentsChanged();
@@ -158,6 +172,18 @@ private:
         QSet<QString> visibleCovers; // those of them neither hidden nor deleted
         QSet<QString> libraryCovers; // and of those, the ones in the library counted
     };
+    struct Town {
+        QString name;
+        QStringList words; // fold() of each
+        qint64 inWhole = 0; // photos in the whole library
+        query::Shelf::Group group; // of the chips
+    };
+    // On the counting thread: the towns of the chips but those with all `total` of their photos, in the order of
+    // the whole library.
+    static std::vector<Town> countTowns(const QVector<SearchChip> &chips, Library library, bool guessed, qint64 total,
+                                        const IndexQuestion::Paths &paths, const std::function<bool()> &stop, QString *error);
+    void findTowns(); // `towns`, of what is typed and the answer now
+    void startTownCount();
     static QVector<Bar> barsOf(const std::map<int, query::Shelf::Group> &days); // `bars`
     // On the counting thread: what the chips find, or nothing and *error.
     static std::shared_ptr<Answer> count(const QVector<SearchChip> &chips, Library library, const IndexQuestion::Paths &paths,
@@ -193,6 +219,11 @@ private:
     int m_indexEpoch = 0, m_orderEpoch = 0; // one more for each change to the index; that of m_order's count
     bool m_counting = false; // a count of these chips runs
     QVariantList m_people, m_places, m_years, m_months, m_bars, m_days;
+    QString m_typed;
+    std::vector<Town> m_towns;
+    std::shared_ptr<const Answer> m_townsOf;       // the answer m_towns were counted for
+    std::shared_ptr<const Answer> m_townsCounting; // and the one they are being counted for
+    QVariantList m_foundTowns;
     QString m_chosenFace;
     int m_firstDay = 0, m_lastDay = -1; // of `days`
     QVector<Recent> m_recents;

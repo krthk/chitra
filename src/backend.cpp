@@ -54,6 +54,7 @@
 #include "previewpreparation.h"
 #include "recorder.h"
 #include "searchcontroller.h"
+#include "townnames.h"
 #include "searchsuggestions.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
@@ -145,6 +146,7 @@ Backend::Options Backend::defaultOptions() {
     opts.program = {QCoreApplication::applicationFilePath()};
     // It downloads: never in a run that is to stay off the network (QA), nor in the bench below.
     opts.autoIndex = opts.autoStartICloud;
+    opts.nameTowns = true;
     // The bench harness must never start the sidecar, so never touches the network.
     if (qEnvironmentVariableIsSet("CHITRA_BENCH")) {
         opts.syncExecutable.clear();
@@ -192,6 +194,7 @@ Backend::~Backend() {
     m_indexJob.reset(); // stops it; what is done is kept
     m_people.reset();
     m_search.reset(); // stops its worker and joins its catalog read
+    m_townNames.reset(); // stops a pass and joins it
     m_info.reset(); // joins its worker before m_db and m_cache go
     m_previews.reset(); // joins preview reads/decodes before storage or the sidecar goes
     m_budgetTimer.stop();
@@ -361,6 +364,16 @@ void Backend::initialize(bool autoStartICloud) {
 
     // One cache-limit pass now that the database is open.
     runCacheLimitEnforce();
+
+    // The towns of photos the search field reads as places, named on a thread of their own.
+    m_townNames = std::make_unique<TownNames>(m_db.dbPath());
+    connect(m_townNames.get(), &TownNames::logged, this, &Backend::appendDebugLog);
+    connect(m_townNames.get(), &TownNames::changed, this, [this] {
+        if (m_search)
+            m_search->catalogChanged(); // the towns it can read
+    });
+    if (m_opts.nameTowns)
+        m_townNames->consider();
 
     SourceInfo icloudInfo;
     icloudInfo.sourceId = QStringLiteral("icloud");
@@ -905,6 +918,8 @@ void Backend::releaseMemory() {
 void Backend::attachSource(ICloudSource *source) {
     connect(source, &ICloudSource::catalogChanged, this, [this](bool rowsDeleted) {
         m_batchSinceIdle = true;
+        if (m_townNames && m_opts.nameTowns && m_authState != QLatin1String("clearing_library"))
+            m_townNames->consider();
         if (m_search) {
             m_search->catalogChanged(); // people, places, cameras
             m_searchToldOfBatch = true;
@@ -5999,6 +6014,8 @@ void Backend::signOut(bool removeLibrary) {
         return;
     }
     ++m_libraryRemovals;
+    if (m_townNames)
+        m_townNames->forget();
     m_uploads->dropUnfinished();
     closeViewer();
     setView(QStringLiteral("all")); // where its progress shows
@@ -6036,6 +6053,8 @@ void Backend::clearLibrary() {
     clearNotice();
     appendDebugLog(QStringLiteral("Clearing the previous account's library."));
     ++m_libraryRemovals;
+    if (m_townNames)
+        m_townNames->forget();
     closeViewer();
     whenIndexStopped([this] {
         if (m_icloudSource)
@@ -6091,6 +6110,8 @@ void Backend::setLibraryRemovalPercent(int percent) {
 
 void Backend::onLibraryCleared() {
     ++m_libraryRemovals; // also one resumed at startup, or a copy begun since signOut()
+    if (m_townNames)
+        m_townNames->forget();
     setHeldDeletions(0, false);
     if (std::exchange(m_waitingAlbumAdds, 0) > 0) { // the sidecar forgot them with the library
         m_waitingAlbums.clear();

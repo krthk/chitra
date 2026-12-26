@@ -82,6 +82,8 @@ int main(int argc, char *argv[]) {
             options.cacheDir = demo->cacheDir();
             // No sidecar, so no Apple and no iCloud writes; the map stays on its offline basemap.
             options.autoStartICloud = false;
+            // Its towns are named in its copy of the catalog, as the library's are: search finds them too.
+            options.nameTowns = true;
             // A demo slideshow keeps the screen awake, and Open with works, like any other.
             const chitra::Backend::Options normal = chitra::Backend::defaultOptions();
             options.portalService = normal.portalService;

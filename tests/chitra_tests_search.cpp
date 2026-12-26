@@ -1,11 +1,14 @@
 // Core tests: search. Run with `chitra_tests SearchTests [testFunction...]`.
 #include "chitra_test_support.h"
 #include "autoindex.h"
+#include "basemap.h"
 #include "descriptionhelper.h"
 #include "indexjob.h"
 #include "peoplecontroller.h"
 #include "searchcontroller.h"
+#include "searchsuggestions.h"
 #include "syncbridge.h"
+#include "townnames.h"
 
 // What starts the helper for the index in this folder.
 static chitra::indexworker::Command helperCommand(const QTemporaryDir &dir) {
@@ -17,6 +20,23 @@ static bool startThroughAShell(const QTemporaryDir &dir) {
     const QString shell = dir.filePath("between");
     qputenv("CHITRA_INDEX_WORKER", '"' + shell.toUtf8() + "\" " + qgetenv("CHITRA_INDEX_WORKER"));
     return write(shell, "#!/bin/sh\n\"$@\"\nexit $?\n") && QFile::setPermissions(shell, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+}
+
+// The town each photo is named by (#744), by its id.
+static QHash<QString, QString> townsIn(const QString &dbPath) {
+    QHash<QString, QString> towns;
+    sqlite3 *db = nullptr;
+    sqlite3_stmt *rows = nullptr;
+    if (sqlite3_open_v2(dbPath.toUtf8().constData(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK
+        && sqlite3_prepare_v2(db, "SELECT a.asset_id, t.town FROM asset_towns t LEFT JOIN assets a ON a.rowid = t.asset_row",
+                              -1, &rows, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(rows) == SQLITE_ROW)
+            towns.insert(QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(rows, 0))),
+                         QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(rows, 1))));
+    }
+    sqlite3_finalize(rows);
+    sqlite3_close(db);
+    return towns;
 }
 
 class SearchTests : public ChitraTestBase {
@@ -316,6 +336,299 @@ private slots:
         QCOMPARE(reading.query.chips.first().label, QString("Georgia, United States"));
     }
 
+    // #744: a photo is named after the town the info panel names it by, once, and again only when it moves or the map
+    // changes; a photo that is gone, or has no location now, loses its name.
+    void townNamesNamePhotosAsTheInfoPanelDoes() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        const QVector<SyncRow> rows = syncRows("t", QDate(2025, 1, 3), 7, 1);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        const auto id = [&](int row) { return rows[row].id; };
+        const auto at = [&](int row, double lat, double lon) {
+            return QStringLiteral("UPDATE assets SET latitude = %1, longitude = %2 WHERE asset_id = '%3';").arg(lat).arg(lon).arg(id(row)).toUtf8();
+        };
+        // Synthetic spots near two towns of the offline map, one far from any town, one without a location.
+        const QVector<QPair<double, double>> spots{{36.974, -122.030}, {36.97, -122.02}, {36.600, -121.894}, {36.61, -121.90},
+                                                    {40.0, -117.0}, {}, {48.857, 2.352}};
+        QByteArray sql;
+        for (int row = 0; row < spots.size(); ++row) {
+            if (row != 5)
+                sql += at(row, spots[row].first, spots[row].second);
+        }
+        QVERIFY(execSql(dbPath, sql + "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + id(6).toUtf8() + "';"));
+        chitra::Basemap basemap;
+        const auto fill = [&] { return chitra::townnames::fill(dbPath, basemap, [] { return false; }); };
+
+        chitra::townnames::Pass pass = fill();
+        QVERIFY2(pass.error.isEmpty(), qPrintable(pass.error));
+        QVERIFY(pass.remapped); // the first
+        QCOMPARE(pass.named, 6);
+        QHash<QString, QString> towns = townsIn(dbPath);
+        // Each as the info panel names it, where that is a town; none where it is a state.
+        for (int row = 0; row < spots.size(); ++row) {
+            if (row == 5)
+                continue;
+            const auto [lat, lon] = spots[row];
+            QCOMPARE(towns.value(id(row), "missing"), basemap.nearestTownName(lat, lon));
+            if (!towns.value(id(row)).isEmpty())
+                QCOMPARE(towns.value(id(row)), basemap.nearestPlaceName(lat, lon));
+        }
+        QCOMPARE(towns.value(id(0)), QString("Santa Cruz"));
+        QCOMPARE(towns.value(id(2)), QString("Monterey"));
+        QCOMPARE(towns.value(id(4)), QString()); // named after the state
+        QCOMPARE(basemap.nearestPlaceName(40.0, -117.0), QString("Nevada"));
+        QVERIFY(!towns.contains(id(5)));
+        QCOMPARE(towns.value(id(6)), QString("Paris")); // hidden, and named for when it is shown again
+
+        pass = fill(); // nothing to do
+        QVERIFY(pass.error.isEmpty() && !pass.remapped);
+        QCOMPARE(pass.named + pass.removed, 0);
+
+        QVERIFY(execSql(dbPath, at(1, 36.60, -121.89))); // moved
+        pass = fill();
+        QCOMPARE(pass.named, 1);
+        QCOMPARE(townsIn(dbPath).value(id(1)), QString("Monterey"));
+
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = NULL, longitude = NULL WHERE asset_id = '" + id(3).toUtf8() + "';"
+                                "DELETE FROM assets WHERE asset_id = '" + id(0).toUtf8() + "';"));
+        pass = fill();
+        QCOMPARE(pass.removed, 2);
+        QCOMPARE(pass.named, 0);
+        towns = townsIn(dbPath);
+        QCOMPARE(QStringList(towns.keys()).size(), 4);
+        QVERIFY(!towns.contains(id(0)) && !towns.contains(id(3)));
+
+        // Another map: every name goes, and each photo is named again. A pass told to stop changes nothing.
+        QVERIFY(execSql(dbPath, "UPDATE asset_towns_map SET digest = 'an older map';"));
+        pass = chitra::townnames::fill(dbPath, basemap, [] { return true; });
+        QVERIFY(pass.stopped);
+        QCOMPARE(townsIn(dbPath), towns);
+        pass = fill();
+        QVERIFY(pass.remapped);
+        QCOMPARE(pass.removed, 4);
+        QCOMPARE(pass.named, 4);
+        QCOMPARE(townsIn(dbPath), towns);
+        QCOMPARE(fill().named, 0);
+    }
+
+    // #744: the app names the towns of photos once the catalog is open, and again after a sync changed it.
+    void townNamesFollowTheSync() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 2, 1);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 36.974, longitude = -122.030 WHERE asset_id = '" + rows[0].id.toUtf8() + "';"));
+        opts.syncExecutable = writeBatchSidecar(dir, dbPath);
+        opts.autoStartICloud = true;
+        opts.nameTowns = true;
+        QVERIFY(!opts.syncExecutable.isEmpty());
+        chitra::Backend backend(opts, nullptr);
+        backend.townNames()->setDelay(0);
+        QTRY_COMPARE_WITH_TIMEOUT(townsIn(dbPath), (QHash<QString, QString>{{rows[0].id, "Santa Cruz"}}), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QString("authenticated"), kWorkerMs);
+        QVERIFY(write(dir.filePath("batch-1.sql"), "UPDATE assets SET latitude = 36.600, longitude = -121.894 WHERE asset_id = '"
+                                                       + rows[1].id.toUtf8() + "';"));
+        backend.refreshNow();
+        QTRY_COMPARE_WITH_TIMEOUT(townsIn(dbPath).value(rows[1].id), QString("Monterey"), kWorkerMs);
+    }
+
+    // #744: a town photos are named after is a place in the field. Its chip finds the photos the info panel names
+    // after it, and two places mean either one.
+    void searchReadsTheTownsOfPhotosAsPlaces() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 8, 1);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        const auto at = [&](int row, const char *latitude, const char *longitude) {
+            return QByteArray("UPDATE assets SET latitude = ") + latitude + ", longitude = " + longitude + " WHERE asset_id = '"
+                + rows[row].id.toUtf8() + "';";
+        };
+        QVERIFY(execSql(dbPath,
+            at(0, "36.974", "-122.030") + at(1, "36.97", "-122.02") + at(2, "37.0", "-122.06") // Santa Cruz
+            + at(3, "36.600", "-121.894") + at(4, "36.61", "-121.90")                         // Monterey
+            + at(5, "48.857", "2.352")                                                       // Paris, France
+            + at(6, "41.72", "44.83") + "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + rows[6].id.toUtf8() + "';")); // Tbilisi
+        QStringList all;
+        for (int row = rows.size() - 1; row >= 0; --row) // oldest first
+            all << rows[row].id;
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 7, kWorkerMs);
+        chitra::TownNames *towns = backend.townNames();
+        towns->setDelay(0);
+        towns->consider();
+        QTRY_VERIFY_WITH_TIMEOUT(towns->isIdle() && catalogRows(dbPath, "asset_towns") == 7, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        const auto find = [&](const QString &words) {
+            backend.leaveSearch();
+            search->run(words);
+            if (!QTest::qWaitFor([&] { return !search->isRunning(); }, kWorkerMs))
+                return QString("still running");
+            QStringList found;
+            for (int i = 0; i < backend.rowModel()->totalAssets(); ++i)
+                found << QString::number(all.size() - 1 - all.indexOf(backend.rowModel()->compositeKeyAt(i).section('|', 1)));
+            return found.join(' ');
+        };
+        const auto read = [&](const QString &typed) {
+            search->read(typed);
+            QStringList out;
+            if (QTest::qWaitFor([&] { return !search->reading().isEmpty(); }, kWorkerMs)) {
+                for (const QVariant &piece : search->reading())
+                    out << piece.toMap().value("kind").toString() + '=' + piece.toMap().value("label").toString();
+            }
+            search->stopReading();
+            return out.join(' ');
+        };
+        QCOMPARE(read("santa cruz"), QString("place=Santa Cruz"));
+        QCOMPARE(read("monterey"), QString("place=Monterey"));
+        QCOMPARE(find("santa cruz"), QString("0 1 2"));
+        QCOMPARE(find("monterey santa cruz"), QString("0 1 2 3 4"));
+        QCOMPARE(find("monterey france"), QString("3 4 5")); // a town and a country: either, as two places
+        QCOMPARE(find("paris"), QString("5"));
+        // Not towns of the library: only a hidden photo is from there, or none.
+        QCOMPARE(read("tbilisi"), QString("text=tbilisi"));
+        QCOMPARE(read("atlanta"), QString("text=atlanta"));
+
+        // A photo that moved is the old town's no more, and the new one's once it is named again.
+        QVERIFY(execSql(dbPath, at(4, "36.98", "-122.03")));
+        QCOMPARE(find("monterey"), QString("3"));
+        QCOMPARE(find("santa cruz"), QString("0 1 2"));
+        towns->consider();
+        QTRY_VERIFY_WITH_TIMEOUT(towns->isIdle(), kWorkerMs);
+        QCOMPARE(find("santa cruz"), QString("0 1 2 4"));
+    }
+
+    // #744: the shelf counts the towns once something is typed, and lists those with a word that starts with it in the
+    // whole library's order, whatever the chips (Q63), with the photos of the chips.
+    void shelfTownsKeepTheWholeLibrarysOrder() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        const QVector<SyncRow> rows = syncRows("o", QDate(2025, 1, 3), 8, 1); // Jan 3, 2, 1, then 2024
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QByteArray sql;
+        const auto at = [&](int row, const char *latitude, const char *longitude) {
+            sql += QByteArray("UPDATE assets SET latitude = ") + latitude + ", longitude = " + longitude + " WHERE asset_id = '"
+                + rows[row].id.toUtf8() + "';";
+        };
+        at(0, "37.335", "-121.89"); at(1, "37.33", "-121.88"); at(6, "37.34", "-121.89");          // San Jose: 2 in 2025
+        at(2, "36.974", "-122.030"); at(3, "36.97", "-122.02"); at(4, "37.0", "-122.06"); at(5, "36.98", "-122.03"); // Santa Cruz
+        QVERIFY(execSql(dbPath, sql)); // and one without a location
+        chitra::Basemap basemap;
+        const chitra::townnames::Pass pass = chitra::townnames::fill(dbPath, basemap, [] { return false; });
+        QVERIFY2(pass.error.isEmpty(), qPrintable(pass.error));
+        QCOMPARE(townsIn(dbPath).value(rows[0].id), QString("San Jose"));
+
+        chitra::SearchSuggestions shelf({dir.path(), dir.path(), false});
+        QSignalSpy logged(&shelf, &chitra::SearchSuggestions::logged);
+        auto names = std::make_shared<chitra::SearchNames>(); // those the field reads: a town it can't isn't offered
+        for (const QString &town : {QStringLiteral("San Jose"), QStringLiteral("Santa Cruz")})
+            names->add({town}, {chitra::SearchChip::Place, town, {}, {town}, 0, 0, chitra::SearchChip::kTown});
+        // Typed, and counted, before the names are here: the towns come with them.
+        QSignalSpy counted(&shelf, &chitra::SearchSuggestions::changed);
+        shelf.setTyped("san");
+        shelf.setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!counted.isEmpty(), kWorkerMs);
+        QVERIFY(!shelf.isReady()); // without the names
+        shelf.setNames(names);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf.isReady(), kWorkerMs);
+        const auto towns = [&] {
+            QStringList out;
+            for (const QVariant &town : shelf.towns())
+                out << town.toMap().value("town").toString() + ' ' + town.toMap().value("photos").toString();
+            return out.join(", ");
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(towns(), QString("Santa Cruz 4, San Jose 3"), kWorkerMs);
+        shelf.setTyped("");
+        QCOMPARE(towns(), QString()); // nothing typed
+        shelf.setTyped("SAN");
+        QCOMPARE(towns(), QString("Santa Cruz 4, San Jose 3"));
+        shelf.setTyped("jos");
+        QCOMPARE(towns(), QString("San Jose 3")); // any word of the name, from what is counted
+        shelf.setTyped("ose");
+        QCOMPARE(towns(), QString());
+
+        shelf.setTyped("san,"); // as the shelf reads what is typed: no town's
+        QCOMPARE(towns(), QString());
+
+        // In 2025 San Jose has more photos, and stays second. The tiles of the last count stay until the new one is
+        // here, not gone from under the pointer meanwhile.
+        shelf.setTyped("sa");
+        QCOMPARE(towns(), QString("Santa Cruz 4, San Jose 3"));
+        QStringList shown;
+        connect(&shelf, &chitra::SearchSuggestions::townsChanged, &shelf, [&] { shown << towns(); });
+        shelf.setChips({chitra::dateChip(20250101, 20251231, QLocale("en"))});
+        QTRY_COMPARE_WITH_TIMEOUT(towns(), QString("Santa Cruz 1, San Jose 2"), kWorkerMs);
+        QCOMPARE(shown, QStringList{"Santa Cruz 1, San Jose 2"});
+        QCOMPARE(shelf.towns().value(1).toMap().value("id").toInt(), chitra::SearchChip::kTown);
+        QVERIFY(logged.isEmpty());
+
+        // Removing the library takes them too.
+        shelf.forgetLibrary();
+        QCOMPARE(towns(), QString());
+        QCOMPARE(shown.last(), QString());
+    }
+
+    // #744: a town with the name of a country or state the library has says where it is, as two places that share a
+    // name do; the others go by their names.
+    void townsWithAPlacesNameSayWhereTheyAre() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        const QVector<SyncRow> rows = syncRows("w", QDate(2025, 1, 3), 2, 1);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 35.68, longitude = 139.69 WHERE asset_id = '" + rows[0].id.toUtf8()
+                                    + "'; UPDATE assets SET latitude = 36.974, longitude = -122.030 WHERE asset_id = '"
+                                    + rows[1].id.toUtf8() + "';"));
+        chitra::Basemap basemap;
+        QVERIFY(chitra::townnames::fill(dbPath, basemap, [] { return false; }).error.isEmpty());
+        // The name of a photo that is gone, read first: it says nothing of where the town's photos are.
+        QVERIFY(execSql(dbPath, "INSERT INTO asset_towns (asset_row, latitude, longitude, town) VALUES (0, 36.974, -122.030, 'Tokyo');"));
+        chitra::query::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        const chitra::query::Names names = catalog.names(&error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QStringList places, towns;
+        for (const auto &place : names.places)
+            places << place.label;
+        for (const auto &town : names.towns)
+            towns << town.name + '=' + town.label;
+        places.sort();
+        towns.sort();
+        QCOMPARE(places, (QStringList{"California", "Japan", "Tokyo", "United States"}));
+        // In Tokyo, which has the name too: by its country.
+        QCOMPARE(towns, (QStringList{"Santa Cruz=Santa Cruz", "Tokyo=Tokyo, Japan"}));
+    }
+
+    // #744: a recent search with a town brings the town back, by its name; and where a state has a town's name, the
+    // state is read first and the town is the other reading.
+    void townChipsAreRememberedAndComeAfterRegions() {
+        QTemporaryDir dir;
+        using Chip = chitra::SearchChip;
+        const Chip town{Chip::Place, "Santa Cruz", "santa cruz", {"Santa Cruz"}, 0, 0, Chip::kTown};
+        {
+            chitra::SearchSuggestions shelf({dir.path(), dir.path(), false});
+            QSignalSpy loaded(&shelf, &chitra::SearchSuggestions::recentsChanged);
+            QVERIFY(loaded.wait(kWorkerMs));
+            shelf.remember({{town, chitra::dateChip(20250101, 20251231, QLocale())}, {}}, {});
+        }
+        chitra::SearchSuggestions again({dir.path(), dir.path(), false});
+        QTRY_VERIFY_WITH_TIMEOUT(again.recent(0), kWorkerMs);
+        QVERIFY(again.recent(0)->query.chips.value(0).sameAs(town));
+
+        chitra::SearchNames names;
+        names.add({"Georgia"}, {Chip::Place, "Georgia", {}, {"Georgia"}, 0, 0, 7});
+        names.add({"Georgia"}, {Chip::Place, "Georgia", {}, {"Georgia"}, 0, 0, Chip::kTown});
+        const chitra::SearchReading reading = chitra::readSearch("georgia", {}, names, QLocale("en"), 2025, {});
+        QCOMPARE(reading.query.chips.value(0).id, 7);
+        QCOMPARE(reading.parts.value(0).meanings.size(), 2);
+        QCOMPARE(reading.parts.value(0).meanings.value(1).id, Chip::kTown);
+        QVERIFY(names.place(7));
+        QVERIFY(!names.place(Chip::kTown)); // no tile of the shelf's countries and states
+    }
+
     // #566: Enter before the names are here waits for those the catalog has by then.
     void searchWaitsForTheNamesOfNow() {
         QTemporaryDir dir;
@@ -585,6 +898,8 @@ private slots:
         QVERIFY(execSql(dbPath,
             "UPDATE assets SET latitude = 35.68, longitude = 139.69 WHERE asset_id IN ('" + id(0).toUtf8() + "', '" + id(1).toUtf8()
             + "', '" + id(2).toUtf8() + "');" // Tokyo; the others have no location
+            "INSERT INTO asset_towns (asset_row, latitude, longitude, town) "
+            "SELECT rowid, latitude, longitude, 'Tokyo' FROM assets WHERE latitude IS NOT NULL;"
             "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Anna Berg');"));
         SearchWorker worker(opts.dataDir);
         // Without a location: 3, 5, 4 and 6 match; 7 is below the floor, and 8 isn't found at all.
@@ -630,6 +945,22 @@ private slots:
         search->run("dogs japan");
         QVERIFY(ended());
         QCOMPARE(chips(), QString("place Japan"));
+        QCOMPARE(shown(), QStringList({id(0), id(1), id(2)}));
+        QCOMPARE(search->unlocated(), 4);
+
+        // A town, alone or with a region, leaves out the same unlocated photos.
+        QVERIFY(run("dogs"));
+        QVERIFY(search->pickTown("Tokyo"));
+        QVERIFY(ended());
+        QCOMPARE(shown(), QStringList({id(0), id(1), id(2)}));
+        QCOMPARE(search->unlocated(), 4);
+        search->showUnlocated();
+        QVERIFY(ended());
+        QCOMPARE(shown(), QStringList({id(3), id(5), id(4), id(6)}));
+        QCOMPARE(chips(), QString("place No location"));
+        QVERIFY(run("dogs japan"));
+        QVERIFY(search->pickTown("Tokyo"));
+        QVERIFY(ended());
         QCOMPARE(shown(), QStringList({id(0), id(1), id(2)}));
         QCOMPARE(search->unlocated(), 4);
 

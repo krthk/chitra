@@ -249,6 +249,7 @@ erDiagram
     ASSETS ||--o| ASSET_DETAILS : "described by"
     PEOPLE ||--o{ FACE_CROPS : "shown in"
     ASSETS ||--o{ ASSET_FACES : "shows"
+    ASSETS ||--o| ASSET_TOWNS : "named after"
 
     SOURCES {
         text source_id PK "icloud, icloud_shared or upload"
@@ -345,6 +346,13 @@ erDiagram
         real center_y "0..1 from the top"
         real size "iCloud's number, a share of the picture"
         text not_person_id "Whom somebody said it is not, or empty"
+    }
+
+    ASSET_TOWNS {
+        int asset_row PK "assets.rowid: Towns, below (023); derived, filled by the app"
+        real latitude "Where it was named; counts only while the photo is there"
+        real longitude
+        text town "The city of Basemap::nearestPlaceName, or empty"
     }
 
     PENDING_DELETIONS {
@@ -1244,8 +1252,8 @@ selection, viewer, Info and export every view has. `SearchController` is created
 1. While the user types, `readSearch()` reads the text on every keystroke, in memory, into chips and a
    description, and says which parts have other meanings (`SearchReading`). The bar shows it (`SearchReading.qml`),
    and Enter runs it as it is.
-   The names come from `Catalog::names`: people, albums of the library, cameras of visible photos, and the countries and
-   states with a visible photo in them. A thread of its own reads them when the field gets the keyboard, and again after a
+   The names come from `Catalog::names`: people, albums of the library, cameras of visible photos, the countries and
+   states with a visible photo in them, and the towns visible photos are named after (`asset_towns`, below). A thread of its own reads them when the field gets the keyboard, and again after a
    sync batch or a change of the albums, the counts or the language: at once while the field is typed in (the line follows), else
    when it is next used. A search that no line was shown for waits for them.
 2. For a description, [a helper](#the-description-helper-561) that the first one starts gives the vector. It is a
@@ -1254,8 +1262,9 @@ selection, viewer, Info and export every view has. `SearchController` is created
    the thread that forked.
 3. `Catalog::match`, on the search's own thread, finds the photos in [the index](#reading-the-index-559-560), and `CatalogLoader` reads them
    (`CatalogFilter.hits`) as one complete first part. Places, albums, kinds and cameras are `query::Filters`, as on the
-   command line, but by id: the name was looked up while typing. Every chip must match, but places: a photo in any of
-   them will do (#697). Without a description, quoted text or a person they need no index.
+   command line, but by id: the name was looked up while typing; a town by its name (`Filters::towns`). Every chip must
+   match, but places: a photo in any of them will do (#697), towns, countries and states alike. Without a description,
+   quoted text or a person they need no index.
    Dates, favorites and one kind alone are a plain `CatalogFilter`, as a view's.
    A description with a place is matched once more on the same thread, with `noLocation` in place of the places and
    the rest asked the same way (so the count is what Show lists), and only counted (`SearchResult::unlocated`, the QML's `search.unlocated`): the line over the photos.
@@ -1285,7 +1294,31 @@ but a year or more without photos is one bar, and never more than `kMaxBars`, ho
 thread only builds the lists from the answer. Each count checks the pictures of the recent searches, dropping one hidden
 or deleted since. Searches of two chips or more are kept in
 `settings.ini` (`search/recents`), read and written on a thread of their own; a place in one is kept by its name
-(`Regions::key`), as its id in the regions file may change when the file is built again.
+(`Regions::key`), as its id in the regions file may change when the file is built again, and a town (`SearchChip::kTown`)
+by its name alone. Towns stay out of `places` and its count, as there can be thousands: the shelf passes the last
+word typed to `typed`, and the first one for these chips counts the towns on the counting thread
+(`ShelfPlaces::Towns`, with the whole library's for their order). `towns` then lists the few (`kMaxTowns`) with a word
+that the typed word starts (folded as the shelf folds it, so `ott,` is no town's), in the whole library's order
+(Q63); each key picks them out in well under a millisecond at 7,000 towns. Those of the last count stay until the next
+one is here. A town with the name of a country or state of the library is labelled with its state, or its country
+where the state has that name too ("Tokyo, Japan"), in the field's readings and on the shelf; its chip filters by the
+name alone.
+
+**Towns** (#744). The info panel names a photo after the nearest city or town of the offline map within 90 km
+(`Basemap::nearestPlaceName`), else its state or country. Naming 300k photos takes about 3 s, too long for each read of
+the names, so `TownNames` keeps each photo's town in `asset_towns` (migration 023): the city of `nearestPlaceName`
+(`Basemap::nearestTownName`), or `''` where that is a state or country. It is derived data and may be emptied at any
+time. A pass runs on a thread at nice 19 3 s after the catalog opens and after the last batch of a sync, on its
+own connection: it names the library's photos with a location that have no row or have moved since theirs was named,
+2,000 to a transaction, and writes a name only while its photo is still where it was named. The first pass of a run
+also drops the rows of photos that are gone or have no location now. A row is keyed by the photo's `rowid` and holds
+the location it was named from; every read (`names`, the town filter, the shelf) takes it only for a photo exactly
+there, so a moved photo is no town's until it is named again, and a rowid that SQLite gives to another photo can't
+lend it a wrong town (a location has one town). `asset_towns_map` holds a hash of the map's labels: another map
+empties the table first. Removing the library deletes it with the rest (`clear_icloud_library`); a pass under way
+stops and names nothing more. At 300k photos with locations the first pass takes about 6 s, a pass with nothing to
+name about 0.3 s. The towns add about 20 ms to the names (about 280 ms), nothing to the shelf's count when it opens, and
+about 110 ms for the first word typed, off the GUI thread.
 
 A search is one step of the history however often it changes. The grid it began from is parked
 (its snapshot, kept only while the search is open), so `Esc` puts it back at once on the same row

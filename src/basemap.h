@@ -80,6 +80,11 @@ public:
 
     // Offline reverse geocoding: returns nearest city/town (within maxKm) or state/country.
     QString nearestPlaceName(double lat, double lon, double maxKm = 90.0);
+    // The city or town nearestPlaceName() names a place after; empty where it names a state or country.
+    QString nearestTownName(double lat, double lon, double maxKm = 90.0);
+    // Which labels the names above come from (a hash): another map may name a place otherwise. Empty
+    // when there is no map.
+    QByteArray labelsDigest();
 
     // Offline place search across countries, states, and cities, as the user types: a name that
     // has the letters anywhere matches.
@@ -127,6 +132,7 @@ private:
     };
 
     bool loadLocked();
+    QString nearestName(double lat, double lon, double maxKm, bool regions);
     // The places whose name gets a score of 0 (best) or more.
     QVariantList rankedPlaces(int limit, const std::function<int(const QString &)> &scoreOf);
     std::shared_ptr<const DecodedTile> loadSourceTile(int levelIdx, int srcX, int srcY);
@@ -143,6 +149,7 @@ private:
     QVector<LevelIndex> m_levels;
     QVector<LevelIndex> m_reliefLevels;
     QVector<Label> m_labels; // sorted by worldX
+    QByteArray m_labelsDigest;
 
     QCache<quint64, std::shared_ptr<const DecodedTile>> m_tileCache;
     QCache<quint64, std::shared_ptr<const QImage>> m_reliefCache;

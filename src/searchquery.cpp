@@ -27,28 +27,6 @@ struct Text {
     Q_DECLARE_TR_FUNCTIONS(SearchQuery)
 };
 
-// Without regard to case, nor to accents: those on Latin, Greek and Cyrillic letters, as marks of other
-// scripts (Hindi's vowels, Japanese's voiced sounds) make another word.
-QString fold(const QString &text) {
-    const bool plain = std::all_of(text.cbegin(), text.cend(), [](QChar c) { return c.unicode() < 0x80; });
-    if (plain)
-        return text.simplified().toLower();
-    QString out = text.normalized(QString::NormalizationForm_KD);
-    out.removeIf([](QChar c) { return c.unicode() >= 0x300 && c.unicode() < 0x370; });
-    return out.normalized(QString::NormalizationForm_C).simplified().toCaseFolded();
-}
-
-// The word as names are compared: "Anna," and "Anna's" are Anna.
-QString nameWord(const QString &token) {
-    QString word = fold(token);
-    while (!word.isEmpty() && word.back().isPunct())
-        word.chop(1);
-    while (!word.isEmpty() && word.front().isPunct())
-        word.remove(0, 1);
-    if (word.endsWith(QStringLiteral("'s")) || word.endsWith(QStringLiteral("\u2019s")))
-        word.chop(2);
-    return word;
-}
 
 QString nameKey(const QStringList &words) {
     QStringList folded;
@@ -212,6 +190,26 @@ struct Token {
 
 } // namespace
 
+QString fold(const QString &text) {
+    const bool plain = std::all_of(text.cbegin(), text.cend(), [](QChar c) { return c.unicode() < 0x80; });
+    if (plain)
+        return text.simplified().toLower();
+    QString out = text.normalized(QString::NormalizationForm_KD);
+    out.removeIf([](QChar c) { return c.unicode() >= 0x300 && c.unicode() < 0x370; });
+    return out.normalized(QString::NormalizationForm_C).simplified().toCaseFolded();
+}
+
+QString nameWord(const QString &token) {
+    QString word = fold(token);
+    while (!word.isEmpty() && word.back().isPunct())
+        word.chop(1);
+    while (!word.isEmpty() && word.front().isPunct())
+        word.remove(0, 1);
+    if (word.endsWith(QStringLiteral("'s")) || word.endsWith(QStringLiteral("\u2019s")))
+        word.chop(2);
+    return word;
+}
+
 void groupChips(QVector<SearchChip> *chips) {
     std::stable_sort(chips->begin(), chips->end(), [](const SearchChip &a, const SearchChip &b) { return groupOf(a.kind) < groupOf(b.kind); });
 }
@@ -262,6 +260,11 @@ SearchChip dateChip(int firstDay, int lastDay, const QLocale &locale) {
 std::optional<SearchChip> SearchNames::place(int region) const {
     const auto found = m_places.constFind(region);
     return found == m_places.cend() ? std::nullopt : std::optional(*found);
+}
+
+std::optional<SearchChip> SearchNames::town(const QString &name) const {
+    const auto found = m_towns.constFind(name);
+    return found == m_towns.cend() ? std::nullopt : std::optional(*found);
 }
 
 const SearchChip *SearchQuery::date() const {
@@ -331,7 +334,9 @@ void SearchNames::add(const QStringList &names, const SearchChip &meaning) {
         m_longest = std::max(m_longest, parts.size());
         addUnspaced(name.simplified());
     }
-    if (meaning.kind == SearchChip::Place)
+    if (meaning.kind == SearchChip::Place && meaning.id == SearchChip::kTown)
+        m_towns.insert(meaning.names.value(0), meaning);
+    else if (meaning.kind == SearchChip::Place)
         m_places.insert(meaning.id, meaning);
 }
 

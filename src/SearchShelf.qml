@@ -42,7 +42,7 @@ FocusScope {
     property bool everReady: false
     readonly property bool hasContent: Boolean(suggestions) && (suggestions.people.length > 0 || suggestions.places.length > 0
                                                                || suggestions.years.length > 0 || suggestions.months.length > 0
-                                                               || suggestions.recents.length > 0)
+                                                               || suggestions.recents.length > 0 || suggestions.towns.length > 0)
     readonly property bool filled: everReady && hasContent
     readonly property bool shown: (open || lingering) && filled
     // Emptied (a recount found nothing to offer) while it has the keyboard: the keyboard goes back to the field, or the
@@ -119,9 +119,12 @@ FocusScope {
     }
 
     function setActive() {
-        if (suggestions)
-            suggestions.active = open
+        if (!suggestions)
+            return
+        suggestions.active = open
+        suggestions.typed = typedWord
     }
+    onTypedWordChanged: if (suggestions) suggestions.typed = typedWord
     onOpenChanged: {
         if (open)
             lingering = false
@@ -250,7 +253,9 @@ FocusScope {
     // The tiles that fit, by kind.
     readonly property var recentItems: suggestions && chips.length === 0 && field && field.text.trim() === "" ? suggestions.recents : []
     readonly property var peopleItems: suggestions ? suggestions.people.filter(person => root.matches(person.name)) : []
-    readonly property var placeItems: suggestions ? suggestions.places.filter(place => root.matches(place.label)) : []
+    // Then the few towns that what is typed finds (#744): there can be thousands.
+    readonly property var placeItems: suggestions ? suggestions.places.filter(place => root.matches(place.label)).concat(suggestions.towns)
+                                                  : []
     readonly property var yearItems: suggestions ? suggestions.years.filter(year => root.matches(year.year) || root.matches(year.label)) : []
 
     // Tiles are as wide as they can be when few are shown, all alike, between these.
@@ -370,7 +375,7 @@ FocusScope {
         else if (tile.kind === "person")
             picked = search.pickPerson(tile.data.name, rest)
         else if (tile.kind === "place")
-            picked = search.pickPlace(tile.data.id, rest)
+            picked = tile.data.town ? search.pickTown(tile.data.town, rest) : search.pickPlace(tile.data.id, rest)
         else if (tile.kind === "year")
             picked = search.pickDates(tile.data.firstDay, tile.data.lastDay, rest)
         if (picked)

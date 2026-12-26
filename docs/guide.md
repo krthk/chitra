@@ -70,7 +70,11 @@ opens Chitra's sign-in.
   - A year, a month and year or a full date keeps to those days: `2019`, `June 2021`, and so does a
     stretch of them: `sep 12 2025 to nov 8 2025`, `sep – nov 2025`.
   - A country, state or province where you took photos keeps to those from there: `Japan`, `Bavaria`.
-    These are the names on Chitra's map, which are in English. Cities are found in **Places**.
+    So does a city or town that photos are named after in **Info**: `Santa Cruz` finds exactly the photos
+    Info names that way. Where a country or state has the same name, it is read first and the town is the
+    other meaning, shown with where it is: `Tokyo, Japan`. These are the names on Chitra's map, which are in English. Chitra names a library's photos
+    by town in the background after it opens and after each sync, so the towns of new photos come a little
+    after the photos themselves.
     A photo without a location (one a friend sent you, or from a camera without GPS) is in no place:
     with a description too, a line over the photos says how many of those match as well, and
     **Show** (a click, or `Tab` to it and `Enter`) lists them, with a *No location* chip in place of
@@ -92,7 +96,7 @@ opens Chitra's sign-in.
   While the field is in use, a shelf of pictures opens under the bar, and the photos move down for it:
   your recent searches of two chips or more (one for each search, as you last left it with photos found), the
   people you named (those in most photos first), places, years and **Dates…**. As many fit as the window is wide, and while you type only the names that start
-  with the last word you typed are left. A click adds the chip, in place of the words that found it, and searches at
+  with the last word you typed are left. Towns come up only as you type: with nothing typed the places are countries and states. A click adds the chip, in place of the words that found it, and searches at
   once, with the rest of what you typed, and the shelf stays for the next one. People and places keep their places whatever you choose; after someone,
   the people shown are those in photos with them. **Dates…** shows the
   months as pictures in one row across the years (the wheel scrolls it), with a timeline of the whole

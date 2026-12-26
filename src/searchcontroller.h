@@ -109,6 +109,7 @@ public:
     // calls stopReading()). Left out, the description stays. False when there was nothing to add.
     Q_INVOKABLE bool pickPerson(const QString &name, const QVariant &typed = {}); // a name of suggestions.people
     Q_INVOKABLE bool pickPlace(int id, const QVariant &typed = {});               // an id of suggestions.places
+    Q_INVOKABLE bool pickTown(const QString &name, const QVariant &typed = {});   // a town of suggestions.places
     // These days, from one local day (yyyymmdd) to another, in place of the date there is.
     Q_INVOKABLE bool pickDates(int firstDay, int lastDay, const QVariant &typed = {});
     // A recent search of suggestions.recents, again: its chips and description in place of those there are.

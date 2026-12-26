@@ -465,7 +465,7 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         // holds all it takes to list the whole library.
         const bool unfiltered = f.kind.isEmpty() && !f.favorite && !f.from.isValid() && !f.to.isValid()
             && f.camera.isEmpty() && f.lens.isEmpty() && f.place.isEmpty() && !f.near && !f.noLocation && f.library == Library::Both
-            && f.regions.isEmpty() && f.albums.isEmpty() && f.mediaKinds.isEmpty() && f.cameras.isEmpty();
+            && f.regions.isEmpty() && f.towns.isEmpty() && f.albums.isEmpty() && f.mediaKinds.isEmpty() && f.cameras.isEmpty();
         where << QStringLiteral("%1a.source_id IN (%2)")
                      .arg(among == Among::Indexed && unfiltered ? QString() : QStringLiteral("+"), kLibrarySources);
     }
@@ -550,10 +550,19 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         }
         within(boxes, QLatin1String("chitra_in_region"), id, &anyRegion);
     }
+    // A town has the photos its asset_towns rows name, while they are still where they were named (#744).
+    if (!f.towns.isEmpty()) {
+        anyRegion << QStringLiteral("(a.rowid, a.latitude, a.longitude) IN (SELECT asset_row, latitude, longitude "
+                                    "FROM asset_towns WHERE town IN (SELECT value FROM json_each(?)))");
+        scope->values << jsonList(f.towns);
+    }
     if (!anyRegion.isEmpty()) {
         where << QLatin1Char('(') + anyRegion.join(QStringLiteral(" OR ")) + QLatin1Char(')');
-        where << QStringLiteral("a.latitude IS NOT NULL AND a.longitude IS NOT NULL AND a.latitude BETWEEN ? AND ?");
-        scope->values << south << north;
+        where << QStringLiteral("a.latitude IS NOT NULL AND a.longitude IS NOT NULL");
+        if (f.towns.isEmpty()) {
+            where.last() += QStringLiteral(" AND a.latitude BETWEEN ? AND ?");
+            scope->values << south << north;
+        }
     }
     if (place.region >= 0)
         within(m_regions->boxes(place.region), QLatin1String("chitra_in_region"), place.region, &where);
@@ -740,6 +749,48 @@ Names Catalog::names(QString *error) {
         const QString label = alone ? region.name : region.name + QStringLiteral(", ") + m_regions->region(region.country).name;
         out.places.append({id, m_regions->key(id), label, QStringList{region.name, label} + region.searchNames});
     }
+    // The towns of photos one can see, as they were last named (asset_towns, #744): none before the first naming.
+    // Each town once, by its first photo that is seen.
+    Statement towns(m_db->handle(),
+                    QStringLiteral("SELECT d.town FROM (SELECT DISTINCT town FROM asset_towns WHERE town != '') d WHERE EXISTS "
+                                   "(SELECT 1 FROM asset_towns t CROSS JOIN assets a ON a.rowid = t.asset_row "
+                                   "AND a.latitude = t.latitude AND a.longitude = t.longitude "
+                                   "WHERE t.town = d.town AND a.is_deleted = 0 AND a.is_hidden = 0 AND a.source_id IN (%1))")
+                        .arg(kLibrarySources));
+    // A town with a place's name is told from it, as two places that share a name are: by where it is, its state, or
+    // its country where the state has its name too.
+    QSet<QString> placeNames;
+    for (const Names::Place &place : std::as_const(out.places)) {
+        for (const QString &name : place.names)
+            placeNames.insert(name.toCaseFolded());
+    }
+    while (towns.next()) {
+        const QString name = towns.text(0);
+        QString label = name;
+        if (placeNames.contains(name.toCaseFolded())) {
+            // Where one of its photos is that the library still has there, as the towns above are found.
+            Statement spot(m_db->handle(),
+                           QStringLiteral("SELECT t.latitude, t.longitude FROM asset_towns t CROSS JOIN assets a ON a.rowid = t.asset_row "
+                                          "AND a.latitude = t.latitude AND a.longitude = t.longitude WHERE t.town = ? "
+                                          "AND a.is_deleted = 0 AND a.is_hidden = 0 AND a.source_id IN (%1) LIMIT 1")
+                               .arg(kLibrarySources),
+                           {name});
+            const bool found = spot.next();
+            if (!found && !spot.check(error))
+                return {};
+            if (found) {
+                const Regions::Location at = m_regions->at(spot.real(0), spot.real(1));
+                const QString state = at.state >= 0 ? m_regions->region(at.state).name : QString();
+                const QString where = !state.isEmpty() && state.compare(name, Qt::CaseInsensitive) != 0 ? state
+                    : at.country >= 0 ? m_regions->region(at.country).name : QString();
+                if (!where.isEmpty())
+                    label = name + QStringLiteral(", ") + where;
+            }
+        }
+        out.towns.append({name, label});
+    }
+    if (!towns.check(error))
+        return {};
     return out;
 }
 
@@ -1125,10 +1176,16 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error, I
     return result;
 }
 
-Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSearch &wanted, bool places, bool byPerson,
-                     const std::function<bool()> &stopped, QString *error) {
+Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSearch &wanted, ShelfPlaces places,
+                     bool byPerson, const std::function<bool()> &stopped, QString *error) {
     const ReadTransaction transaction(*m_db);
-    constexpr QLatin1String kColumns("a.source_id, a.asset_id, a.local_day, a.capture_epoch_ms, a.latitude, a.longitude");
+    QString columns = QStringLiteral("a.source_id, a.asset_id, a.local_day, a.capture_epoch_ms, a.latitude, a.longitude");
+    // The photos named after a town, while still where they were named (#744).
+    const bool towns = places == ShelfPlaces::Towns;
+    const QString town = QStringLiteral("t.asset_row = a.rowid AND t.latitude = a.latitude AND t.longitude = a.longitude "
+                                        "AND t.town != ''");
+    if (towns)
+        columns += QStringLiteral(", t.town");
     QString sql;
     QVariantList values;
     if (!wanted.people.isEmpty() || !wanted.words.isEmpty()) {
@@ -1142,13 +1199,22 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
         QJsonArray rows;
         for (const Matches::Match &photo : matches.photos)
             rows << photo.rowid;
-        sql = QStringLiteral("SELECT %1 FROM json_each(?) j CROSS JOIN assets a ON a.rowid = j.value").arg(kColumns);
+        sql = QStringLiteral("SELECT %1 FROM json_each(?) j CROSS JOIN assets a ON a.rowid = j.value").arg(columns);
+        if (towns)
+            sql += QStringLiteral(" CROSS JOIN asset_towns t ON ") + town;
         values << QString::fromUtf8(QJsonDocument(rows).toJson(QJsonDocument::Compact));
     } else {
         Scope scope;
         if (!resolve(filters, &scope, error))
             return {};
-        sql = QStringLiteral("SELECT %1 FROM %2 WHERE %3").arg(kColumns, scope.from, scope.where);
+        if (towns && scope.from == QLatin1String("assets a")) {
+            // Each town's photo, then its row: SQLite would read the library's located photos by an index, and then
+            // each row out of order, five times slower.
+            scope.from = QStringLiteral("asset_towns t CROSS JOIN assets a ON ") + town;
+        } else if (towns) { // after the few photos of an album, or of a camera
+            scope.from += QStringLiteral(" CROSS JOIN asset_towns t ON ") + town;
+        }
+        sql = QStringLiteral("SELECT %1 FROM %2 WHERE %3").arg(columns, scope.from, scope.where);
         values = scope.values;
     }
 
@@ -1170,18 +1236,21 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
     };
     std::map<int, Tally> days;
     QHash<int, Tally> regions;
+    QHash<QString, Tally> named;
     Statement rows(m_db->handle(), sql, values);
     while (!stopped() && rows.next()) {
         const qsizetype at = photos.size();
         photos.add(rows.bytes(0), rows.bytes(1));
         when.emplace_back(int(rows.integer(2)), rows.integer(3));
         count(days[int(rows.integer(2))], at);
-        if (places && !rows.isNull(4) && !rows.isNull(5)) {
+        if (places == ShelfPlaces::Regions && !rows.isNull(4) && !rows.isNull(5)) {
             const Regions::Location location = m_regions->at(rows.real(4), rows.real(5));
             for (const int id : {location.country, location.state}) {
                 if (id >= 0)
                     count(regions[id], at);
             }
+        } else if (places == ShelfPlaces::Towns) {
+            count(named[rows.text(6)], at);
         }
     }
     if (stopped() || !rows.check(error))
@@ -1236,6 +1305,8 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
         out.days.emplace(day, group(tally));
     for (auto it = regions.cbegin(); it != regions.cend(); ++it)
         out.regions.insert(it.key(), group(*it));
+    for (auto it = named.cbegin(); it != named.cend(); ++it)
+        out.towns.insert(it.key(), group(*it));
     for (auto it = people.cbegin(); it != people.cend(); ++it)
         out.people.insert(it.key(), {it->photos, {}});
     return out;

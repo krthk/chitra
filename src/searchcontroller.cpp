@@ -94,6 +94,9 @@ SearchNames searchNames(const query::Names &found) {
         names.addPerson(person);
     for (const query::Names::Place &place : found.places)
         names.add(place.names, {SearchChip::Place, place.label, {}, {place.key}, 0, 0, place.region});
+    // After them: where a country or state has a town's name, it is read first.
+    for (const query::Names::Town &town : found.towns)
+        names.add({town.name, town.label}, {SearchChip::Place, town.label, {}, {town.name}, 0, 0, SearchChip::kTown});
     for (const query::Names::Album &album : found.albums)
         names.add({album.title}, {SearchChip::Album, album.title.simplified(), {}, {album.id}});
     addKinds(&names);
@@ -405,6 +408,14 @@ bool SearchController::pickPlace(int id, const QVariant &typed) {
     return pick(*place, typed);
 }
 
+bool SearchController::pickTown(const QString &name, const QVariant &typed) {
+    std::optional<SearchChip> town = m_names ? m_names->town(name) : std::nullopt;
+    if (!town || std::any_of(picked().chips.cbegin(), picked().chips.cend(), [&](const SearchChip &chip) { return chip.sameAs(*town); }))
+        return false;
+    town->typed = town->label; // what Backspace turns it back into
+    return pick(*town, typed);
+}
+
 bool SearchController::pickDates(int firstDay, int lastDay, const QVariant &typed) {
     if (!dateOf(firstDay).isValid() || !dateOf(lastDay).isValid())
         return false;
@@ -567,7 +578,9 @@ query::Filters SearchController::filtersFor(const QVector<SearchChip> &chips, Li
         if (chip.kind == SearchChip::Date) {
             filters.from = dateOf(chip.firstDay);
             filters.to = dateOf(chip.lastDay);
-        } else if (chip.isNoLocation())
+        } else if (chip.kind == SearchChip::Place && chip.id == SearchChip::kTown)
+            filters.towns << chip.names;
+        else if (chip.isNoLocation())
             filters.noLocation = true;
         else if (chip.kind == SearchChip::Place)
             filters.regions << chip.id;
@@ -613,6 +626,7 @@ void SearchController::findInIndex(const QByteArray &described) {
             matches = catalog.match(filters, index, wanted, ranked ? kMaxRanked : std::numeric_limits<int>::max(), &error);
             if (placed && error.isEmpty()) {
                 filters.regions.clear();
+                filters.towns.clear();
                 filters.noLocation = true;
                 unlocated = catalog.match(filters, index, wanted, 1, &error).total;
             }
