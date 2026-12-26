@@ -2,6 +2,7 @@
 #include "ui_test_support.h"
 #include "recorder.h"
 #include "recordprobe.h"
+#include "uploadcontroller.h"
 
 class SyncUiTests : public UiTestBase {
     Q_OBJECT
@@ -893,6 +894,20 @@ private slots:
         QVERIFY(!named(ui.root, "syncRing"));
         QCOMPARE(picture(), idle);
         QVERIFY(phase("idle"));
+
+        // What the user started has its dot at once.
+        const auto upload = [&](const QString &state) {
+            return syncStatusState(script.path(), "authenticated", "idle", false, 0,
+                {{"events", QJsonArray{QJsonObject{{"event", "upload_state"}, {"upload_id", 1}, {"state", state}}}}});
+        };
+        QVERIFY(upload("uploading"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(ui.backend->uploads()->property("uploading").toBool());
+        QVERIFY(dot->isVisible() && !header->property("longSync").toBool());
+        QVERIFY(upload("discarded"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(!ui.backend->uploads()->property("uploading").toBool());
+        QTRY_VERIFY(!dot->isVisible());
 
         header->setProperty("dotDelay", 100);
         QVERIFY(phase("changes"));

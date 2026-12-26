@@ -42,9 +42,9 @@ Item {
     readonly property bool crawlCounted: coreState === "syncing" && backend.syncPhase === "crawl"
                                          && backend.syncTotal > 0 && !backend.syncPaused
     readonly property real crawlFraction: crawlCounted ? Math.max(0, Math.min(1, backend.syncSynced / backend.syncTotal)) : 0
-    // Work beside a sync keeps its dot while a short one runs.
+    // Only a sync waits for its dot. Work beside it, uploads and posts have theirs at once.
     readonly property bool dotShown: !crawlCounted && (coreState === "background"
-        || (coreState === "syncing" && (longSync || indexText !== "" || backgroundText !== "")))
+        || (coreState === "syncing" && (longSync || indexText !== "" || backgroundText !== "" || backend.uploads.uploading || posting)))
     readonly property string statusText: {
         const _lang = translator.language
         if (needsAttention) {

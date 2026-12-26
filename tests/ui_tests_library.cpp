@@ -2698,6 +2698,7 @@ private slots:
         auto *status = named(ui.root, "syncStatusButton");
         auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
         QTRY_COMPARE(named(ui.root, "syncHeader")->property("coreState").toString(), QString("syncing"));
+        QVERIFY(named(ui.root, "syncDot")->isVisible() && !named(ui.root, "syncHeader")->property("longSync").toBool()); // at once
         status->forceActiveFocus(Qt::TabFocusReason);
         pressKey(ui.window, Qt::Key_Return);
         QTRY_VERIFY(popup->property("opened").toBool());

@@ -1910,6 +1910,12 @@ ApplicationWindow {
                                 spacing: 2
 
                                 Repeater {
+                                    id: granSegments
+                                    onItemAdded: (index, item) => {
+                                        const id = granSegments.model[index].id
+                                        if (id === backend.gridGranularity)
+                                            granControl.choose(item, id)
+                                    }
                                     model: [
                                         { id: "years",  label: qsTr("Years") },
                                         { id: "months", label: qsTr("Months") },
@@ -1927,7 +1933,6 @@ ApplicationWindow {
                                         color: !isActive && granMouse.containsMouse
                                                ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08) : "transparent"
                                         onIsActiveChanged: if (isActive) granControl.choose(granSeg, granSeg.modelData.id)
-                                        Component.onCompleted: if (isActive) granControl.choose(granSeg, granSeg.modelData.id)
 
                                         Accessible.role: Accessible.Button
                                         Accessible.name: {
