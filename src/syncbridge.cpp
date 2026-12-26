@@ -93,6 +93,8 @@ void ICloudSource::start(bool autoResume) {
     m_videoStreaming = false;
     m_assetLinks = false;
     m_schemaErrorReported = false;
+    m_alreadyOpen = false;
+    m_endedUnexpectedly = false;
     setCapabilities({});
     m_rounds = 0;
     m_link = Link::Greeting; // what is sent until connectToServer() waits for the welcome
@@ -651,7 +653,10 @@ void ICloudSource::ended(int status) {
 
     if (m_stopping)
         return;
-    m_authState = status == kExitNotLockable ? QStringLiteral("library_not_lockable") : QStringLiteral("offline");
+    m_endedUnexpectedly = true; // the session is as it was: nothing to sign in to
+    // `already_open` is the app's own state, as `library_not_lockable` is: neither is retried on focus.
+    m_authState = status == kExitNotLockable ? QStringLiteral("library_not_lockable")
+        : m_alreadyOpen ? QStringLiteral("already_open") : QStringLiteral("offline");
     clearAuthHint();
     emit authRequired(m_authState, m_authHint);
     emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
@@ -659,8 +664,9 @@ void ICloudSource::ended(int status) {
     emit workStopped();
     if (status != 0)
         emit debugLogLine(QStringLiteral("chitra-sync exited with code %1").arg(status));
-    // A schema error event already explains why the sidecar quit, and the state why it can't run here.
-    if (status != 0 && status != kExitNotLockable && !m_schemaErrorReported)
+    // An error event already explains why the server turned this app away or quit, and the state why it
+    // can't run here.
+    if (status != 0 && status != kExitNotLockable && !m_schemaErrorReported && !m_alreadyOpen)
         emit errorOccurred(tr("Sync stopped unexpectedly. Your photos on this computer are safe."));
 }
 
@@ -928,7 +934,9 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
             emit debugLogLine(obj.value(QStringLiteral("message")).toString());
             return;
         }
-        m_lastErrorReason = obj.value(QStringLiteral("reason")).toString();
+        m_alreadyOpen = obj.value(QStringLiteral("code")) == QLatin1String("app_connected");
+        m_lastErrorReason = m_alreadyOpen ? QStringLiteral("app_connected")
+                                          : obj.value(QStringLiteral("reason")).toString();
         m_lastErrorFallback = obj.value(QStringLiteral("message")).toString();
         const QString message = localizedError(m_lastErrorReason, m_lastErrorFallback);
         if (message != m_lastErrorFallback)
@@ -955,6 +963,8 @@ QString ICloudSource::localizedAuthHint(const QString &hintCode, const QString &
 }
 
 QString ICloudSource::localizedError(const QString &reason, const QString &fallback) {
+    if (reason == QLatin1String("app_connected"))
+        return tr("Chitra is already open with this library.");
     if (reason == QLatin1String("remove_library"))
         return tr("Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.");
     if (reason == QLatin1String("account_locked"))

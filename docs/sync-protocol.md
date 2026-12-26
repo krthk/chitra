@@ -60,7 +60,7 @@ catalog's photos, or look for downloads where this server puts none: it gets the
 
 | | `app` | `guest` (a command) |
 |---|---|---|
-| Connections | One at a time; a second gets an `error` with the code `app_connected` and `=1` | Any number |
+| Connections | One at a time; a second gets an `error` with the code `app_connected` and `=1`. It says Chitra is already open with this library, and connects again only when asked to (`R`, Retry) | Any number |
 | Commands | All | The seven above; its `sync_start` is [another one](#a-guests-sync-v20) |
 | `hello` | Tells it of a sync under way (`sync_progress`, `background_progress`), without restarting it. Starts what waits for the app: held uploads, held deletions, an unfinished library removal, the sweep of partial files left by a process that was cut short | Only the reply, without `video_streaming` |
 | `auth_resume` | Also records the library's owner, moves the upload queue and opens the libraries, whoever resumed the session | Opens nothing: the first download or link does |

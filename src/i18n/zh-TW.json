@@ -328,6 +328,7 @@
   "Can’t play videos. Check that Qt Multimedia and FFmpeg codecs are installed.": "無法播放影片。請檢查是否已安裝 Qt Multimedia 與 FFmpeg 編解碼器。",
   "Your sign-in goes directly to Apple. Chitra never saves your password or collects usage data.": "登入資訊會直接傳送給 Apple。Chitra 絕不儲存您的密碼，也不收集使用資料。",
   "Sync stopped unexpectedly. Your photos on this computer are safe.": "同步意外停止。這部電腦上的照片安全無虞。",
+  "Chitra is already open with this library.": "Chitra 已開啟此圖庫。",
   "iCloud sync unavailable": "iCloud 同步無法使用",
   "Context menu": "內容選單",
   "Open": "開啟",

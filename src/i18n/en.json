@@ -349,6 +349,7 @@
   "Can’t play videos. Check that Qt Multimedia and FFmpeg codecs are installed.": "Can’t play videos. Check that Qt Multimedia and FFmpeg codecs are installed.",
   "Your sign-in goes directly to Apple. Chitra never saves your password or collects usage data.": "Your sign-in goes directly to Apple. Chitra never saves your password or collects usage data.",
   "Sync stopped unexpectedly. Your photos on this computer are safe.": "Sync stopped unexpectedly. Your photos on this computer are safe.",
+  "Chitra is already open with this library.": "Chitra is already open with this library.",
   "iCloud sync unavailable": "iCloud sync unavailable",
   "Context menu": "Context menu",
   "Open": "Open",

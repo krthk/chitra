@@ -370,6 +370,7 @@
   "Can’t play videos. Check that Qt Multimedia and FFmpeg codecs are installed.": "Reprodução de vídeo indisponível. Verifique se o Qt Multimedia e os codecs do FFmpeg estão instalados.",
   "Your sign-in goes directly to Apple. Chitra never saves your password or collects usage data.": "Seus dados de início de sessão vão direto para a Apple. O Chitra nunca salva sua senha nem coleta dados de uso.",
   "Sync stopped unexpectedly. Your photos on this computer are safe.": "A sincronização parou inesperadamente. Suas fotos neste computador estão seguras.",
+  "Chitra is already open with this library.": "O Chitra já está aberto com esta biblioteca.",
   "iCloud sync unavailable": "Sincronização do iCloud indisponível",
   "Context menu": "Menu de contexto",
   "Open": "Abrir",

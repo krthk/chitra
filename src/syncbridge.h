@@ -64,6 +64,8 @@ public:
     bool isRunning() const { return m_link != Link::Off; }
     QString authState() const { return m_authState; }
     QString authHint() const { return m_authHint; }
+    // The connection ended without this app asking, and nothing has started another since.
+    bool endedUnexpectedly() const { return m_endedUnexpectedly; }
     QString appleId() const { return m_appleId; }
     SyncCapabilities capabilities() const { return m_capabilities; }
     // Signed in, and the sidecar hasn't said that opening the libraries failed (canAlbums waits
@@ -243,6 +245,8 @@ private:
     bool m_assetLinks = false;
     bool m_stopping = false;
     bool m_schemaErrorReported = false;
+    bool m_alreadyOpen = false; // the server turned this app away: another one is connected
+    bool m_endedUnexpectedly = false;
     QString m_authState = QStringLiteral("offline");
     void clearAuthHint();
 

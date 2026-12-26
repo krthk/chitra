@@ -349,6 +349,7 @@
   "Can’t play videos. Check that Qt Multimedia and FFmpeg codecs are installed.": "वीडियो प्लेबैक उपलब्ध नहीं है। जाँचें कि Qt Multimedia और FFmpeg कोडेक इंस्टॉल हैं।",
   "Your sign-in goes directly to Apple. Chitra never saves your password or collects usage data.": "आपका साइन-इन सीधे Apple के पास जाता है। Chitra न तो आपका पासवर्ड सहेजता है, न उपयोग का डेटा इकट्ठा करता है।",
   "Sync stopped unexpectedly. Your photos on this computer are safe.": "सिंक अचानक रुक गया। इस कंप्यूटर पर आपकी फ़ोटो सुरक्षित हैं।",
+  "Chitra is already open with this library.": "Chitra इस लाइब्रेरी के साथ पहले से खुला है।",
   "iCloud sync unavailable": "iCloud सिंक उपलब्ध नहीं है",
   "Context menu": "संदर्भ मेनू",
   "Open": "खोलें",

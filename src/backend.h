@@ -168,6 +168,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
     Q_PROPERTY(int selectionRevision READ selectionRevision NOTIFY selectionChanged)
     Q_PROPERTY(QString authState READ authState NOTIFY authChanged)
+    // The sidecar ended by itself (a crash, `chitra stop`): Retry starts it again, nobody signs in.
+    Q_PROPERTY(bool syncStopped READ syncStopped NOTIFY authChanged)
     Q_PROPERTY(QString authHint READ authHint NOTIFY authChanged)
     Q_PROPERTY(QString appleId READ appleId NOTIFY authChanged)
     // How far authState "clearing_library" is, in percent.
@@ -423,6 +425,7 @@ public:
     bool sampleLibraryAvailable() const { return !m_opts.sampleLibrary.isEmpty(); }
     bool signInOnStart() const { return m_opts.openSignIn; }
     QString authHint() const { return m_authHint; }
+    bool syncStopped() const;
     QString appleId() const { return m_appleId; }
     int libraryRemovalPercent() const { return m_libraryRemovalPercent; }
     QString syncPhase() const { return m_syncPhase; }

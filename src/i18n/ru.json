@@ -391,6 +391,7 @@
   "Can’t play videos. Check that Qt Multimedia and FFmpeg codecs are installed.": "Воспроизведение видео недоступно. Проверьте, установлены ли Qt Multimedia и кодеки FFmpeg.",
   "Your sign-in goes directly to Apple. Chitra never saves your password or collects usage data.": "Данные для входа отправляются напрямую в Apple. Chitra не сохраняет пароль и не собирает данные об использовании.",
   "Sync stopped unexpectedly. Your photos on this computer are safe.": "Синхронизация неожиданно остановилась. Фото на этом компьютере в безопасности.",
+  "Chitra is already open with this library.": "Chitra уже открыт с этой медиатекой.",
   "iCloud sync unavailable": "Синхронизация iCloud недоступна",
   "Context menu": "Контекстное меню",
   "Open": "Открыть",
