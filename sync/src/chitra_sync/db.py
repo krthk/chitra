@@ -726,7 +726,7 @@ class SyncDatabase:
                     media_kinds = excluded.media_kinds,
                     in_recently_deleted = excluded.in_recently_deleted,
                     expunge_epoch_ms = excluded.expunge_epoch_ms
-                WHERE
+                WHERE (
                     excluded.zone_name IS NOT assets.zone_name
                     OR excluded.master_id IS NOT assets.master_id
                     OR excluded.capture_epoch_ms IS NOT assets.capture_epoch_ms
@@ -744,6 +744,10 @@ class SyncDatabase:
                     OR excluded.media_kinds IS NOT assets.media_kinds
                     OR excluded.in_recently_deleted IS NOT assets.in_recently_deleted
                     OR excluded.expunge_epoch_ms IS NOT assets.expunge_epoch_ms
+                )
+                -- A record deleted in one zone leaves the live photo another zone holds (#699).
+                AND NOT (excluded.is_deleted = 1 AND assets.is_deleted = 0
+                         AND excluded.zone_name IS NOT assets.zone_name)
                 """,
                 asset_params,
             )
@@ -780,10 +784,12 @@ class SyncDatabase:
         Returns how many of its rows have a recorded deletion."""
         dead = [(r.source_id, r.asset_id) for r in batch if r.is_deleted]
         if dead:
+            # Only the photo of the deleted record's zone (#699).
             cur.executemany(
                 "INSERT OR IGNORE INTO pending_deletions (source_id, asset_id) "
-                "SELECT source_id, asset_id FROM assets WHERE source_id = ? AND asset_id = ? AND is_deleted = 0",
-                dead,
+                "SELECT source_id, asset_id FROM assets "
+                "WHERE source_id = ? AND asset_id = ? AND zone_name = ? AND is_deleted = 0",
+                [(r.source_id, r.asset_id, r.zone_name) for r in batch if r.is_deleted],
             )
         if cur.execute("SELECT 1 FROM pending_deletions LIMIT 1").fetchone() is None:
             return 0
@@ -799,29 +805,33 @@ class SyncDatabase:
 
     def record_deletions(
         self,
+        zone_name: str,
         asset_ids: Iterable[str] = (),
         master_ids: Iterable[str] = (),
         *,
         source_id: str = "icloud",
     ) -> None:
-        """Record that iCloud reports these assets, and every asset of these masters, deleted.
+        """Record that iCloud reports these assets, and every asset of these masters, deleted
+        in ``zone_name``.
 
+        Only photos of that zone match: the Personal zone holds a private record, named like
+        the photo, for many Shared Library photos, and its deletion leaves the photo (#699).
         The photos stay live until ``settle_deletions()``. Work is split into transactions of
         at most TOMBSTONE_TXN_ROWS names, so a mass-delete delta never holds the write lock
         for long.
         """
         insert = ("INSERT OR IGNORE INTO pending_deletions (source_id, asset_id) SELECT source_id, asset_id "
-                  "FROM assets WHERE source_id = ? AND is_deleted = 0 AND ")
+                  "FROM assets WHERE source_id = ? AND zone_name = ? AND is_deleted = 0 AND ")
         for by_asset, names in ((True, asset_ids), (False, master_ids)):
             ids = list(dict.fromkeys(n for n in names if n))
             for start in range(0, len(ids), TOMBSTONE_TXN_ROWS):
                 chunk = ids[start : start + TOMBSTONE_TXN_ROWS]
                 with self._write() as cur:
                     if by_asset:  # one at a time: for a list SQLite reads the whole is_deleted index
-                        cur.executemany(insert + "asset_id = ?", [(source_id, i) for i in chunk])
+                        cur.executemany(insert + "asset_id = ?", [(source_id, zone_name, i) for i in chunk])
                     else:  # no index on assets.master_id: one scan per chunk, not one per master
                         cur.execute(insert + "master_id IN (SELECT value FROM json_each(?))",
-                                    (source_id, json.dumps(chunk)))
+                                    (source_id, zone_name, json.dumps(chunk)))
                 if len(ids) > TOMBSTONE_TXN_ROWS:
                     self.pace_bulk_write()
 
