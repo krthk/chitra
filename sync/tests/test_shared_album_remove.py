@@ -305,6 +305,23 @@ class SharedAlbumRemoveTests(unittest.TestCase):
         self.assertEqual(self.catalog()["MINE"], {"b": 1, "c": 1, "d": 1})
         self.assertEqual(live(), everything - {"a"} | {"d"})
 
+    def test_a_post_removed_just_before_a_crawl_stores_it_stays_gone(self) -> None:
+        self.srv.db.read_shared_album_again("MINE")
+        store = self.srv._upsert_asset_batch
+        removed: list[dict[str, Any]] = []
+
+        def removed_first(rows: Any, **kwargs: Any) -> Any:
+            if not removed and any(row.asset_id == "S_a" for row in rows):
+                removed.append(self.remove("MINE", "a"))
+            return store(rows, **kwargs)
+        with patch.object(self.srv, "_upsert_asset_batch", removed_first):
+            self.sync()
+        self.assertTrue(removed and removed[0]["ok"])
+        self.assertEqual(self.catalog()["MINE"], {"b": 1, "c": 1})
+        with self.srv.db._lock:
+            self.assertEqual(self.srv.db._conn.execute(
+                "SELECT is_deleted FROM assets WHERE source_id = 'icloud_shared' AND asset_id = 'S_a'").fetchone()[0], 1)
+
     # --- Which posts the user may take out -------------------------------------------------
 
     def test_who_the_user_is_is_asked_once_a_session_and_only_for_an_album_to_read(self) -> None:

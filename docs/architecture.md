@@ -859,7 +859,7 @@ the user signs out before the answer, the message says to check. The sidecar kee
 
 ### Removing photos from an album
 
-`AlbumRemoval` (`src/albumremoval.*`) takes photos out of the open album (Q68). It keeps the ids, the album and its
+`AlbumRemoval` (`src/albumremoval.*`) takes photos out of the open album (Q69). It keeps the ids, the album and its
 title from the moment the user acts, so the answer is told right wherever they are by then, and sends one
 `album_remove` or `shared_album_remove`, never twice. The photos stay in view until iCloud confirms.
 

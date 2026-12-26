@@ -6608,7 +6608,7 @@ ApplicationWindow {
         }
     }
 
-    // Confirm removing posts from a Shared Album, where they go for everyone (Q68).
+    // Confirm removing posts from a Shared Album, where they go for everyone (Q69).
     Dialog {
         id: removePostsDialog
         objectName: "removePostsDialog"

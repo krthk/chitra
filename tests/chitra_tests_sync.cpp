@@ -3025,6 +3025,21 @@ exit 1
         QCOMPARE(rig.sent(), QStringList{"shared_album_remove SH1 S1,S3"});
     }
 
+    // What the user selects while the posts are looked up isn't what is removed, and stays selected.
+    void aSelectionMadeWhilePostsAreLookedUpStays() {
+        RemovalRig rig;
+        QVERIFY(rig.startIn("SH1", {"S1", "S2", "S3", "S4"}));
+        rig.select({"S1", "S2"});
+        rig.removal()->start();
+        QVERIFY(rig.removal()->checking());
+        rig.select({"S3", "S4"});
+        QTRY_VERIFY(rig.removal()->asking());
+        rig.removal()->confirm();
+        QTRY_COMPARE(rig.shown(), (QStringList{"S3", "S4"}));
+        QCOMPARE(rig.sent(), QStringList{"shared_album_remove SH1 S1,S2"});
+        QCOMPARE(rig.backend->selectedCount(), 2);
+    }
+
     // The question ends with what it is about.
     void removingPostsEndsWithTheirAlbumOrTheConnection() {
         RemovalRig rig;

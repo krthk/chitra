@@ -570,7 +570,7 @@ void Backend::initialize(bool autoStartICloud) {
     });
     connect(m_albumRemoval.get(), &AlbumRemoval::changed, this, &Backend::favoriteChanged);
     connect(m_albumRemoval.get(), &AlbumRemoval::changed, this, &Backend::deleteChanged);
-    connect(m_albumRemoval.get(), &AlbumRemoval::sent, this, [this] {
+    connect(m_albumRemoval.get(), &AlbumRemoval::chosen, this, [this] {
         m_removalSelection = !m_viewerOpen && selectedCount() > 0 ? m_selectionRevision : -1;
     });
     connect(m_albumRemoval.get(), &AlbumRemoval::finished, this, &Backend::onRemovalFinished);

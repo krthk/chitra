@@ -78,7 +78,7 @@ public:
 
 signals:
     void changed();
-    void sent();
+    void chosen(); // which photos it is about is settled; the user may select others from here on
     // After changed(), before anything is said: iCloud confirmed that these left the album, which may be none.
     // all: every photo that was sent.
     void finished(const QString &albumId, bool shared, const QStringList &ids, bool all);

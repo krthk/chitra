@@ -74,6 +74,7 @@ void AlbumRemoval::start() {
     if (target.ids.isEmpty())
         return;
     m_target = target;
+    emit chosen();
     if (!target.shared) {
         send();
         return;
@@ -105,6 +106,7 @@ void AlbumRemoval::removeFrom(const QString &albumId, const QString &title, cons
     if (ids.isEmpty() || refused())
         return;
     m_target = {ids, albumId, title, false};
+    emit chosen();
     send();
 }
 
@@ -123,9 +125,7 @@ void AlbumRemoval::send() {
     m_request = m_target.shared ? m_source->removeFromSharedAlbum(m_target.albumId, m_target.ids)
                                 : m_source->removeFromAlbum(m_target.albumId, m_target.ids);
     emit changed();
-    if (m_request)
-        emit sent();
-    else // the session was lost in between
+    if (!m_request) // the session was lost in between
         finish({}, {}, false);
 }
 

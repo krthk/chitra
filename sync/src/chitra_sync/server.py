@@ -2538,6 +2538,11 @@ class SyncServer:
     def _upsert_rows(self, rows: list[AssetRow], **kwargs: Any) -> tuple[int, int]:
         # Serialize only the short catalog transaction, never a network request.
         with self._favorite_lock:
+            if posts := [(r.zone_name.removeprefix("SharedStream:"), r.asset_id) for r in rows
+                         if r.source_id == "icloud_shared"]:
+                gone = set(self.db.removed_here(posts, "icloud_shared"))  # a stale listing still has these
+                rows = [r for r in rows if r.source_id != "icloud_shared"
+                        or (r.zone_name.removeprefix("SharedStream:"), r.asset_id) not in gone]
             for row in rows:
                 if row.source_id == "icloud":
                     key = (row.zone_name, row.asset_id)
@@ -3316,7 +3321,8 @@ class SyncServer:
                     continue
                 confirmed = [i for i in batch if answers.get(i)]
                 if confirmed and not self._retired:  # signed out meanwhile: this catalog is someone else's now
-                    self.db.remove_album_members("icloud_shared", album_id, confirmed)
+                    with self._favorite_lock:  # see _upsert_rows()
+                        self.db.remove_album_members("icloud_shared", album_id, confirmed)
                 removed.extend(confirmed)
                 failed.update({i: "refused" for i in batch if answers.get(i) is False})
                 if len(answers) < len(batch):
@@ -5040,9 +5046,6 @@ class SyncServer:
             stopping=stopping,
             can_remove=lambda record: owned or (caller != "" and str(_field_val(record, "contributedBy")) == caller),
         )
-        # A post Chitra took out meanwhile, or that this listing still has, doesn't come back.
-        gone = {a for _, a in self.db.removed_here(((album_id, r.asset_id) for r in asset_rows), "icloud_shared")}
-        asset_rows = [r for r in asset_rows if r.asset_id not in gone]
         for start in range(0, len(asset_rows), DB_COMMIT_BATCH_SIZE):
             self._upsert_asset_batch(asset_rows[start : start + DB_COMMIT_BATCH_SIZE])
         n_chg, cover_id = self.db.replace_album_members("icloud_shared", album_id, members, sync_tag=sync_tag)
