@@ -19,6 +19,7 @@
 
 #include <cstdio>
 #include <memory>
+#include <optional>
 
 
 #include "backend.h"
@@ -99,18 +100,19 @@ int main(int argc, char *argv[]) {
     // The compiled-in copy covers a run from build/, and needs qt6-svg's icon engine.
     app.setWindowIcon(QIcon::fromTheme("chitra", QIcon(":/chitra.svg")));
 
-    // Leaving or entering the demo starts the next Chitra once this one has stopped. Declared
-    // before SingleInstance, Backend and the engine, so it runs after the window, Backend and
-    // its sidecar are gone and the name is free; before the demo, which still owns the folder.
+    // Leaving or entering the demo, or Retry under another Chitra window (#729), starts the next Chitra
+    // once this one has stopped. Declared before SingleInstance, Backend and the engine, so it runs after
+    // the window, Backend and its sidecar are gone and the name is free; before the demo, which still
+    // owns the folder.
     struct Relaunch {
-        QStringList arguments;
+        std::optional<QStringList> arguments;
         QProcessEnvironment environment;
         ~Relaunch() {
-            if (arguments.isEmpty())
+            if (!arguments)
                 return;
             QProcess next;
             next.setProgram(QCoreApplication::applicationFilePath());
-            next.setArguments(arguments);
+            next.setArguments(*arguments);
             next.setProcessEnvironment(environment);
             if (!next.startDetached())
                 std::fprintf(stderr, "chitra: could not start %s\n", qPrintable(next.program()));
@@ -147,6 +149,7 @@ int main(int argc, char *argv[]) {
         options = chitra::Backend::defaultOptions();
         options.openSignIn = arguments.contains(QStringLiteral("--sign-in"));
     }
+    options.arguments = arguments.mid(1);
     chitra::Backend backend(options);
     QObject::connect(&backend, &chitra::Backend::relaunchRequested, &app, [&relaunch, &demo](const QStringList &args) {
         relaunch.arguments = args;

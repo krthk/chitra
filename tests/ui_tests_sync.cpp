@@ -1463,6 +1463,17 @@ private slots:
             auto *button = named(ui.root, name);
             QVERIFY2(button && !button->isVisible(), name);
         }
+        if (alreadyOpen) { // with the sidebar closed, the banner says so and offers Retry too (#729)
+            pressChar(ui.window, 'S');
+            QTRY_VERIFY(!named(ui.root, "sidebar")->isVisible());
+            auto *banner = named(ui.root, "bannerActionButton");
+            QTRY_VERIFY(banner->isVisible());
+            QVERIFY(inViewport(banner, ui.root));
+            QCOMPARE(banner->property("text").toString(), QString("Retry"));
+            pressChar(ui.window, 'S');
+            QTRY_VERIFY(named(ui.root, "sidebar")->isVisible());
+            settle(ui.window);
+        }
         QCOMPARE(quick->isVisible(), !alreadyOpen);
         click(ui.window, status);
         QTRY_VERIFY(popup->property("opened").toBool());
@@ -1480,6 +1491,37 @@ private slots:
         QVERIFY(syncStatusState(script.path(), "authenticated", "idle"));
         click(ui.window, retry);
         QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A library this Chitra can't open (here one from a newer version; an older window that has it
+    // open is the same, #729) leaves the window without what the open sets up: uploads, Info, the
+    // map, album changes. The window still works: no empty Undo, no errors from what isn't there.
+    void aLibraryThatDidNotOpenLeavesAWorkingWindow() {
+        const auto seedTooNew = [](const QString &dataDir, const QString &) {
+            sqlite3 *raw = nullptr;
+            if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
+                return false;
+            const int rc = sqlite3_exec(raw, "PRAGMA user_version = 1000000;", nullptr, nullptr, nullptr);
+            sqlite3_close(raw);
+            return rc == SQLITE_OK;
+        };
+        UiHarness ui;
+        QVERIFY(ui.init("library-not-open", "en", false, seedTooNew));
+        QVERIFY2(ui.backend->errorMessage().contains("newer version of Chitra"), qPrintable(ui.backend->errorMessage()));
+        QVERIFY(!ui.backend->uploads() && !ui.backend->info() && !ui.backend->mapControllerObject());
+        settle(ui.window);
+        auto *toast = named(ui.root, "uploadUndoToast");
+        QVERIFY(toast && !toast->isVisible());
+        // What the keys reach without the library: Info, Undo, Paste, the sync details and their upload lines.
+        pressChar(ui.window, 'I');
+        pressKey(ui.window, Qt::Key_Z, Qt::ControlModifier);
+        pressKey(ui.window, Qt::Key_V, Qt::ControlModifier);
+        click(ui.window, named(ui.root, "syncStatusButton"));
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        QTRY_VERIFY(popup && popup->property("opened").toBool());
+        settle(ui.window);
+        QVERIFY(!toast->isVisible());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

@@ -335,7 +335,14 @@ void Backend::initialize(bool autoStartICloud) {
 
     QString err;
     if (!m_db.open(&err)) {
-        setError(err);
+        // An older Chitra has the library open, so it wasn't upgraded (#729): said as a window open on
+        // it is, with Retry, which starts this one again.
+        if (m_db.migrationOutcome().status == MigrationOutcome::Status::Busy) {
+            m_authState = QStringLiteral("already_open");
+            emit authChanged();
+        } else {
+            setError(err);
+        }
         return;
     }
 
@@ -6012,6 +6019,10 @@ void Backend::launchSystemDrag(const QList<QUrl> &urls, const QImage &preview) {
 void Backend::refreshNow() {
     if (m_opts.demo)
         return; // nothing to refresh: the sample library never changes
+    if (!m_db.isOpen() && m_authState == QLatin1String("already_open")) {
+        retryAuth(); // nothing here can sync, so R starts Chitra again as Retry does (#729)
+        return;
+    }
     clearNotice();
     updateRecentCutoff();
     appendDebugLog(QStringLiteral("Manual library refresh requested."));
@@ -6100,6 +6111,10 @@ void Backend::submit2FA(const QString &code) {
 
 void Backend::retryAuth() {
     clearNotice();
+    if (!m_db.isOpen() && m_authState == QLatin1String("already_open")) { // nothing else was set up (#729)
+        emit relaunchRequested(m_opts.arguments); // as it was started; only on the user's word, so no loop
+        return;
+    }
     appendDebugLog(QStringLiteral("Retrying iCloud session resume."));
     if (m_icloudSource)
         m_icloudSource->resumeAuth(m_appleId);

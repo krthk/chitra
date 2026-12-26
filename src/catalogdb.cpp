@@ -179,7 +179,9 @@ QString whatElseUsesTheLibrary(const QString &dataDir) {
         return QStringLiteral("Without a session bus, this can't tell whether a Chitra window from before the update "
                               "has the photo library open, so it can't upgrade it. Nothing was changed; it works once "
                               "you have opened and closed the Chitra window.");
-    if (SingleInstance::isRunning())
+    // Also one on another session bus, which only the library's server knows of (#729).
+    if (SingleInstance::isRunning()
+        || syncserver::report(dataDir).value_or(QJsonObject()).value(QStringLiteral("app")).toBool())
         return busy("A Chitra window", "you have quit Chitra and opened it again");
     // Also `chitra index` run by hand, whose worker holds index.lock while it builds.
     if (indexafterclose::report(dataDir) || flockHeld(QFile::encodeName(QDir(dataDir).filePath(QStringLiteral("index.lock"))).constData()))
@@ -233,17 +235,28 @@ bool CatalogDb::open(QString *errorOut) {
     // (openForReading). Before any other PRAGMA, so a too-new database is never written to.
     QString loadErr;
     const QVector<MigrationStep> steps = SchemaMigrations::load(m_migrationsDir, &loadErr);
-    const auto endWhatIsLeft = [this] {
+    bool appOpen = false;
+    const auto endWhatIsLeft = [this, &appOpen] {
         // A chitra-sync that works on after an update, for an app closed before it, has the old schema.
         // The same of an index run (#641), which ends first: it has the server download.
         const QString dataDir = QFileInfo(m_dbPath).absolutePath();
         if (indexafterclose::stop(dataDir) == indexafterclose::Stop::Failed)
             return QStringLiteral("getting search ready is still at work from before the update; try again in a moment");
-        return syncserver::stop(dataDir, /*insist=*/true) == syncserver::Stop::Failed
-            ? QStringLiteral("chitra-sync is still at work from before the update; try again in a moment")
-            : QString();
+        switch (syncserver::stop(dataDir, /*insist=*/true)) {
+        case syncserver::Stop::Failed:
+            return QStringLiteral("chitra-sync is still at work from before the update; try again in a moment");
+        case syncserver::Stop::AppOpen: // an older Chitra's window, on another session bus: not upgraded under it (#729)
+            appOpen = true;
+            return QStringLiteral("a Chitra window from before the update has it open");
+        default:
+            return QString();
+        }
     };
-    if (const QString schemaErr = migrateLocked(steps, loadErr, endWhatIsLeft); !schemaErr.isEmpty()) {
+    if (QString schemaErr = migrateLocked(steps, loadErr, endWhatIsLeft); !schemaErr.isEmpty()) {
+        if (appOpen) {
+            m_migration.status = MigrationOutcome::Status::Busy;
+            schemaErr = m_migration.error = tr("Chitra is already open with this library.");
+        }
         if (errorOut)
             *errorOut = schemaErr;
         sqlite3_close(m_db);
