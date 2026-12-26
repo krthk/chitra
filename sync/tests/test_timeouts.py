@@ -8,6 +8,8 @@ being hidden by a mock transport.
 from __future__ import annotations
 
 import io
+import os
+import select
 import socket
 import tempfile
 import threading
@@ -45,6 +47,7 @@ class StallingHost:
         self.connections = 0
         self._peers: list[socket.socket] = []
         self._closed = threading.Event()
+        self._wake_r, self._wake_w = os.pipe()
         self._thread = threading.Thread(target=self._serve, daemon=True, name="test-stalling-host")
         self._thread.start()
 
@@ -55,15 +58,34 @@ class StallingHost:
     def _serve(self) -> None:
         while not self._closed.is_set():
             try:
-                peer, _ = self._sock.accept()
-            except OSError:
+                ready, _, _ = select.select([self._sock, self._wake_r], [], [])
+            except (OSError, ValueError):
                 return
-            self._peers.append(peer)
-            self.connections += 1
-            self.accepted.set()
+            if self._closed.is_set() or self._wake_r in ready:
+                return
+            if self._sock in ready:
+                try:
+                    peer, _ = self._sock.accept()
+                except OSError:
+                    return
+                self._peers.append(peer)
+                self.connections += 1
+                self.accepted.set()
 
     def close(self) -> None:
+        if self._closed.is_set():
+            return
         self._closed.set()
+        try:
+            os.write(self._wake_w, b"x")
+        except OSError:
+            pass
+        self._thread.join(timeout=5.0)
+        for fd in (self._wake_r, self._wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             self._sock.close()
         except OSError:
@@ -86,6 +108,14 @@ class SessionTimeoutTests(unittest.TestCase):
         host = StallingHost()
         self.addCleanup(host.close)
         return host
+
+    def test_stalling_host_close_joins_listener_and_frees_port(self) -> None:
+        host = StallingHost()
+        host.close()
+        self.assertFalse(host._thread.is_alive())
+        with self.assertRaises(OSError):
+            with socket.create_connection(("127.0.0.1", host.port), timeout=1.0):
+                pass
 
     def test_session_guard_supplies_default_timeout_and_preserves_explicit(self) -> None:
         seen: list[Any] = []
