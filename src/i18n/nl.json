@@ -349,6 +349,7 @@
   "Can’t play videos. Check that Qt Multimedia and FFmpeg codecs are installed.": "Video afspelen niet beschikbaar. Controleer of Qt Multimedia en FFmpeg-codecs zijn geïnstalleerd.",
   "Your sign-in goes directly to Apple. Chitra never saves your password or collects usage data.": "Je inloggegevens gaan rechtstreeks naar Apple. Chitra bewaart nooit je wachtwoord en verzamelt geen gebruiksgegevens.",
   "Sync stopped unexpectedly. Your photos on this computer are safe.": "Synchronisatie is onverwacht gestopt. Je foto’s op deze computer zijn veilig.",
+  "Chitra is already open with this library.": "Chitra is al geopend met deze bibliotheek.",
   "iCloud sync unavailable": "iCloud-synchronisatie niet beschikbaar",
   "Context menu": "Contextmenu",
   "Open": "Open",

@@ -14,7 +14,7 @@ Item {
     readonly property Item applicationMenuButton: appMenuButton
     implicitHeight: body.implicitHeight
 
-    readonly property bool needsAttention: ["needs_login", "session_expired", "needs_2fa", "adp_blocked", "account_mismatch", "sidecar_missing", "library_not_lockable"].includes(backend.authState)
+    readonly property bool needsAttention: ["needs_login", "session_expired", "needs_2fa", "adp_blocked", "account_mismatch", "sidecar_missing", "library_not_lockable", "already_open"].includes(backend.authState)
     // Syncing only: uploads run beside them and never hold up Sync Now or a pause.
     // The other work goes on without them, in the background and maybe for hours (#483).
     readonly property bool working: backend.syncBusy && backend.syncPhase !== "scanning"
@@ -35,7 +35,7 @@ Item {
             if (backend.authState === "needs_2fa") return qsTr("Verification required")
             if (backend.authState === "adp_blocked") return qsTr("iCloud access blocked")
             if (backend.authState === "account_mismatch") return qsTr("Different Apple Account")
-            if (backend.authState === "sidecar_missing" || backend.authState === "library_not_lockable") return qsTr("iCloud sync unavailable")
+            if (["sidecar_missing", "library_not_lockable", "already_open"].includes(backend.authState)) return qsTr("iCloud sync unavailable")
             return qsTr("Sign in to iCloud")
         }
         if (coreState === "unreachable") return qsTr("Can’t reach iCloud")
@@ -142,7 +142,7 @@ Item {
     // Only a full crawl lasts long enough to be worth pausing from the header. Quick checks on
     // every focus would make the button flash, so they leave pausing to the details popup.
     readonly property bool offersPause: coreState === "syncing" && backend.syncPhase === "crawl" && !backend.syncPaused
-    readonly property string attentionActionText: backend.authState === "adp_blocked" ? qsTr("Retry")
+    readonly property string attentionActionText: backend.authState === "adp_blocked" || backend.authState === "already_open" ? qsTr("Retry")
         : backend.authState === "needs_2fa" ? qsTr("Enter Code")
         : backend.authState === "account_mismatch" ? qsTr("Choose…")
         : backend.authState === "sidecar_missing" || backend.authState === "library_not_lockable" ? qsTr("Diagnostics")

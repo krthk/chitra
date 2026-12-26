@@ -194,6 +194,33 @@ private slots:
         }
     }
 
+    // #639: a second app, on another session bus, is turned away by the library's server. It says
+    // that Chitra is already open, and only the user makes it connect again.
+    void aSecondAppSaysChitraIsAlreadyOpen() {
+        QTemporaryDir dir;
+        const QString script = dir.filePath("refusing-sync");
+        QVERIFY(write(script, R"(#!/bin/sh
+echo "$1" >> "$0.runs"
+read -r line
+echo '{"event": "error", "code": "app_connected", "message": "Chitra is already connected to this library"}'
+exit 1
+)"));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        auto opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = standIn(script);
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE(backend.authState(), QString("already_open"));
+        QCOMPARE(backend.errorMessage(), QString("Chitra is already open with this library."));
+        backend.onWindowActivated(); // would start to resume at once
+        QCOMPARE(backend.authState(), QString("already_open"));
+        QCOMPARE(readFile(script + ".runs"), QByteArray("serve\n"));
+        backend.refreshNow(); // R, say after closing the other window
+        QCOMPARE(backend.authState(), QString("resuming"));
+        QTRY_COMPARE(backend.authState(), QString("already_open"));
+        QCOMPARE(readFile(script + ".runs"), QByteArray("serve\nserve\n"));
+    }
+
     // Leaving takes a bounded time, whether the server never answers or `start` is still waiting
     // (for a server on its way out): the app sends `shutdown`, closes its side, and goes.
     void leavingIsBounded() {

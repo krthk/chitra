@@ -1189,6 +1189,55 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #639: after the sidecar stopped by itself the session is as it was, so only Retry is offered.
+    // Turned away because Chitra is already open, the window says so.
+    void aStoppedSidecarOffersNoSignIn_data() {
+        QTest::addColumn<bool>("alreadyOpen");
+        QTest::newRow("crashed") << false;
+        QTest::newRow("already-open") << true;
+    }
+    void aStoppedSidecarOffersNoSignIn() {
+        QFETCH(bool, alreadyOpen);
+        QJsonObject more{{"dies", true}};
+        if (alreadyOpen)
+            more.insert("events", QJsonArray{QJsonObject{{"event", "error"}, {"code", "app_connected"},
+                                                         {"message", "Chitra is already connected to this library"}}});
+        QTemporaryDir script;
+        QVERIFY(syncStatusState(script.path(), "authenticated", "idle", false, 0, more));
+        const QString executable = syncStatusSidecar(script.path());
+        QVERIFY(!executable.isEmpty());
+        UiHarness ui;
+        QVERIFY(ui.init(alreadyOpen ? "already-open" : "sidecar-stopped", "en", false, {}, executable, true));
+        QTRY_COMPARE(ui.backend->authState(), QString(alreadyOpen ? "already_open" : "offline"));
+        settle(ui.window);
+        auto *quick = named(ui.root, "syncPauseButton");
+        auto *status = named(ui.root, "syncStatusButton");
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        QVERIFY(quick && status && status->isVisible() && popup);
+        for (const char *name : {"sidebarSignInButton", "emptySignInButton", "bannerActionButton"}) {
+            auto *button = named(ui.root, name);
+            QVERIFY2(button && !button->isVisible(), name);
+        }
+        QCOMPARE(quick->isVisible(), !alreadyOpen);
+        click(ui.window, status);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        auto *retry = named(ui.root, "syncAttentionAction");
+        QVERIFY(retry && retry->isVisible());
+        QCOMPARE(retry->property("text").toString(), QString("Retry"));
+        if (alreadyOpen) {
+            QCOMPARE(ui.backend->errorMessage(), QString("Chitra is already open with this library."));
+            auto *header = named(ui.root, "syncHeader");
+            QCOMPARE(header->property("statusText").toString(), QString("iCloud sync unavailable"));
+            QCOMPARE(header->property("detailText").toString(), ui.backend->errorMessage());
+        }
+        QVERIFY(ui.snapshot("details"));
+        // Retry connects again, and the session needs no sign-in.
+        QVERIFY(syncStatusState(script.path(), "authenticated", "idle"));
+        click(ui.window, retry);
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // #661: where the library's folder can't hold a server (no locks or sockets), nothing syncs, the
     // menu says why in one line, and its action opens Diagnostics, where the details are.
     void aLibraryThatCantSyncSaysWhy() {

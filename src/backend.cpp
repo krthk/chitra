@@ -2563,6 +2563,10 @@ void Backend::showSource(const QString &sourceId) {
     commitNavigation(leaving);
 }
 
+bool Backend::syncStopped() const {
+    return m_icloudSource && m_icloudSource->endedUnexpectedly();
+}
+
 QString Backend::library() const {
     return m_hasSharedLibrary ? libraryKey(m_library) : libraryKey(Library::Both);
 }

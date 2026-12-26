@@ -29,6 +29,8 @@ ApplicationWindow {
                                            && backend.authState !== "clearing_library"
                                            && backend.authState !== "sidecar_missing"
                                            && backend.authState !== "library_not_lockable"
+                                           && backend.authState !== "already_open"
+                                           && !backend.syncStopped // Retry recovers: the session is as it was
                                            && !backend.demoMode
     property bool sidebarOpen: true
     // Room the page headers leave for showSidebarButton while the sidebar is hidden.
@@ -497,6 +499,8 @@ ApplicationWindow {
             message = qsTr("Part of Chitra is missing, so it can’t sync. Reinstall Chitra.")
         else if (backend.authState === "library_not_lockable")
             message = qsTr("Chitra can’t sync a library on this drive. Keep it on a local disk.")
+        else if (backend.authState === "already_open")
+            message = qsTr("Chitra is already open with this library.")
         return message !== "" && backend.syncPaused ? message + "\n" + qsTr("Syncing will stay paused.") : message
     }
 
@@ -513,7 +517,7 @@ ApplicationWindow {
     Component.onCompleted: openPendingSignIn()
 
     function openAuthentication() {
-        if (backend.authState === "adp_blocked")
+        if (backend.authState === "adp_blocked" || backend.authState === "already_open")
             backend.retryAuth()
         else if (backend.authState === "needs_2fa")
             twoFactorDialog.open()
@@ -4766,6 +4770,7 @@ ApplicationWindow {
                                     visible: win.signInAvailable || fillsAlbum
                                              || backend.authState === "sidecar_missing"
                                              || backend.authState === "library_not_lockable"
+                                             || backend.authState === "already_open"
                                              || (backend.authState === "authenticated" && backend.syncBusy)
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
@@ -4777,6 +4782,8 @@ ApplicationWindow {
                                             return qsTr("Part of Chitra is missing, so it can’t sync. Reinstall Chitra.")
                                         if (backend.authState === "library_not_lockable")
                                             return qsTr("Chitra can’t sync a library on this drive. Keep it on a local disk.")
+                                        if (backend.authState === "already_open")
+                                            return qsTr("Chitra is already open with this library.")
                                         if (backend.authState === "authenticated")
                                             return backend.syncBusy
                                                 ? qsTr("Syncing your library…")
