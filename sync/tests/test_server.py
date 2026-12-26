@@ -20,12 +20,11 @@ from unittest.mock import patch
 
 import requests
 from fake_cloudkit import FakeTransport, real_session
-from pyicloud.common.cloudkit.models import CKZoneChangesZoneReq, CKZoneID, CKZoneIDReq
+from pyicloud.common.cloudkit.models import CKFields, CKZoneChangesZone, CKZoneChangesZoneReq, CKZoneID, CKZoneIDReq
 from pyicloud.exceptions import PyiCloudConnectionException
 from pyicloud.services.photos.client import PhotosCloudKitClient
 from pyicloud.services.photos.exceptions import PhotosAuthError
-from pyicloud.services.photos.models import PhotoChangeEvent
-from pyicloud.services.photos.service import BasePhotoAlbum, BasePhotoLibrary, PhotoAsset, PhotoLibrary
+from pyicloud.services.photos.service import BasePhotoAlbum, PhotoAsset
 
 from chitra_sync import records as records_mod
 from chitra_sync import downloader as downloader_mod
@@ -140,12 +139,25 @@ class _FakeAsset:
 
 
 class _FakeCloudKitClient:
-    """Fake PhotosCloudKitClient supporting O(1) batched lookup(record_names=..., zone_id=...)."""
+    """Fake PhotosCloudKitClient supporting O(1) batched lookup(record_names=..., zone_id=...),
+    and changes/zone serving its library's changes as one page (and no people or faces)."""
 
     def __init__(self, assets_by_id: dict[str, _FakeAsset]) -> None:
         self._assets_by_id = assets_by_id
         self._by_master_id = {a.master_id: a for a in assets_by_id.values()}
         self.lookup_calls: list[tuple[list[str], CKZoneIDReq]] = []
+        self.feed: _FakeLibrary | None = None
+
+    def iter_changes(self, *, zone_req: CKZoneChangesZoneReq):
+        lib = self.feed
+        assert lib is not None
+        photos = zone_req.desiredRecordTypes is None
+        if photos:
+            lib.iter_changes_called += 1
+        zone_name = zone_req.zoneID.zoneName
+        yield CKZoneChangesZone.model_validate({
+            "zoneID": {"zoneName": zone_name}, "syncToken": f"tok_{zone_name}_2", "moreComing": False,
+            "records": list(lib._changes) if photos else []})
 
     def add_asset(self, asset: _FakeAsset) -> None:
         self._assets_by_id[asset.asset_id] = asset
@@ -215,13 +227,14 @@ class _FakeAlbum:
 
 
 class _FakeLibrary:
-    """Matches real pyicloud 2026.11.2 PhotoLibrary.iter_changes(*, since=...) signature."""
+    """pyicloud's PhotoLibrary as a sync reads it. ``changes`` are changes/zone records as iCloud
+    sends them, served by the library's client."""
 
     def __init__(
         self,
         zone_name: str,
         assets: list[_FakeAsset],
-        changes: list[PhotoChangeEvent] | None = None,
+        changes: list[dict[str, Any]] | None = None,
         extra_lookup: dict[str, _FakeAsset] | None = None,
     ) -> None:
         self.zone_id = {"zoneName": zone_name}
@@ -232,16 +245,22 @@ class _FakeLibrary:
                 self.all._client.add_asset(a)
         self._changes = changes or []
         self.iter_changes_called = 0
+        self.all._client.feed = self
+
+    @property
+    def _changes(self) -> list[dict[str, Any]]:
+        return self._change_records
+
+    @_changes.setter
+    def _changes(self, records: list[dict[str, Any]]) -> None:
+        # Raw changes/zone records, checked here: inside a sync a record that isn't one fails the
+        # delta, which the sync answers with a crawl, so the test would pass without reading it.
+        CKZoneChangesZone.model_validate({"zoneID": {"zoneName": "check"}, "syncToken": "check", "records": list(records)})
+        self._change_records = list(records)
 
     @property
     def _client(self) -> Any:  # pyicloud's library and its All Photos album share one client
         return self.all._client
-
-    def iter_changes(self, *, since: str | None = None):
-        del since
-        self.iter_changes_called += 1
-        self.current_sync_token = f"tok_{self.zone_id['zoneName']}_2"
-        yield from self._changes
 
 
 class _FakePhotos:
@@ -276,9 +295,10 @@ class RealPyiCloudContractTests(unittest.TestCase):
     """Pin expectations against the actual installed pyicloud classes so API drift is caught immediately."""
 
     def test_real_pyicloud_signatures_and_lookups(self) -> None:
-        sig = inspect.signature(PhotoLibrary.iter_changes)
-        self.assertIn("since", sig.parameters)
-        self.assertEqual(sig.parameters["since"].kind, inspect.Parameter.KEYWORD_ONLY)
+        sig = inspect.signature(PhotosCloudKitClient.iter_changes)
+        self.assertIn("zone_req", sig.parameters)
+        self.assertEqual(sig.parameters["zone_req"].kind, inspect.Parameter.KEYWORD_ONLY)
+        self.assertTrue(callable(getattr(CKFields, "get_value", None)))
 
         lookup_sig = inspect.signature(PhotosCloudKitClient.lookup)
         self.assertIn("record_names", lookup_sig.parameters)
@@ -290,24 +310,36 @@ class RealPyiCloudContractTests(unittest.TestCase):
         zone_req = CKZoneIDReq(zoneName="PrimarySync")
         self.assertEqual(zone_req.zoneName, "PrimarySync")
 
-        event_fields = set(PhotoChangeEvent.__annotations__.keys())
-        self.assertIn("record_name", event_fields)
-        self.assertIn("record_type", event_fields)
-        self.assertIn("deleted", event_fields)
-
         self.assertIn("thumb_image", PhotoAsset.VIDEO_VERSION_LOOKUP)
         self.assertIn("medium_image", PhotoAsset.VIDEO_VERSION_LOOKUP)
         self.assertEqual(PhotoAsset.ITEM_TYPES["com.apple.quicktime-movie"], "movie")
 
-    def test_deletions_have_no_record_type(self) -> None:
-        zone = {"zoneID": {"zoneName": "PrimarySync"}, "syncToken": "new", "moreComing": False,
-                "records": [{"recordName": "photo-IN-album", "deleted": True}]}
+    def test_changes_are_read_through_pyicloud_with_the_stand_in_flag(self) -> None:
+        sparse = {"isSparsePrivateRecord": {"type": "INT64", "value": 1},
+                  "linkedShareZoneName": {"type": "STRING", "value": "SharedSync-X"}}
+        pages = [
+            {"zoneID": {"zoneName": "PrimarySync"}, "syncToken": "mid", "moreComing": True, "records": [
+                {"recordName": "photo-IN-album", "deleted": True},  # a deletion has no record type
+                {"recordName": "A1", "recordType": "CPLAsset", "fields": {}},
+                {"recordName": "S1", "recordType": "CPLAsset", "fields": sparse},
+                {"recordName": "M1", "recordType": "CPLMaster", "deleted": True},
+                {"recordName": "A2", "serverErrorCode": "THROTTLED"}]},
+            {"zoneID": {"zoneName": "PrimarySync"}, "syncToken": "new", "moreComing": False, "records": []},
+        ]
         with tempfile.TemporaryDirectory() as tmp:
-            session = real_session(tmp, FakeTransport((200, json.dumps({"zones": [zone]}).encode())))
+            session = real_session(tmp, FakeTransport(
+                *[(200, json.dumps({"zones": [page]}).encode()) for page in pages]))
             client = PhotosCloudKitClient(base_url="https://cloudkit.invalid", session=session, base_params={})
-            lib = SimpleNamespace(zone_id={"zoneName": "PrimarySync"}, _client=client)
-            (change,) = BasePhotoLibrary.iter_changes(lib, since="old")
-        self.assertEqual((change.record_name, change.record_type, change.deleted), ("photo-IN-album", None, True))
+            lib = SimpleNamespace(zone_id={"zoneName": "PrimarySync"}, all=SimpleNamespace(_client=client),
+                                  current_sync_token="unrelated")
+            changes = list(reading_mod._zone_changes(lib, "old"))
+        self.assertEqual(changes, [
+            ("photo-IN-album", "", True, False, "mid"),
+            ("A1", "CPLAsset", False, False, "mid"),
+            ("S1", "CPLAsset", False, True, "mid"),
+            ("M1", "CPLMaster", True, False, "mid"),
+        ])
+        self.assertEqual(lib.current_sync_token, "new", "an empty last page moves the token too")
 
     @staticmethod
     def _changes_failure(answer: Any) -> Exception:
@@ -357,7 +389,9 @@ class RealPyiCloudContractTests(unittest.TestCase):
 
                     def changes(**_kwargs: Any) -> Any:
                         raise failure
-                    ok, _ = srv._sync_zone_incremental("PrimarySync", SimpleNamespace(iter_changes=changes), "old", 0)
+                    lib = SimpleNamespace(zone_id={"zoneName": "PrimarySync"},
+                                          all=SimpleNamespace(_client=SimpleNamespace(iter_changes=changes)))
+                    ok, _ = srv._sync_zone_incremental("PrimarySync", lib, "old", 0)
                     events = _parse_events(out)
                     self.assertTrue(ok)  # not a stale token: no crawl, and the token stays
                     self.assertFalse([e for e in events if e.get("event") == "auth_state"])
@@ -561,8 +595,8 @@ class SyncServerTests(unittest.TestCase):
             favorite=True,
         )
         changes = [
-            PhotoChangeEvent(kind="asset", record_name="asset-old", record_type="CPLAsset", deleted=True, modified=None),
-            PhotoChangeEvent(kind="asset", record_name="asset-added", record_type="CPLAsset", deleted=False, modified=None),
+            {"recordName": "asset-old", "recordType": "CPLAsset", "deleted": True},
+            {"recordName": "asset-added", "recordType": "CPLAsset", "deleted": False},
         ]
         shared_lib = _FakeLibrary(
             "SharedSync-TEST",
@@ -2011,7 +2045,7 @@ class SyncServerTests(unittest.TestCase):
                 lib._album_records.append(_make_album_rec("alb-sf", "San Francisco", atype=0, pos=4))
                 lib._album_members["alb-sf"] = [sf_photo]
                 lib._changes = [
-                    SimpleNamespace(record_name="alb-sf", record_type="CPLAlbum", deleted=False),
+                    {"recordName": "alb-sf", "recordType": "CPLAlbum"},
                 ]
                 with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")
@@ -2035,9 +2069,7 @@ class SyncServerTests(unittest.TestCase):
                 ):
                     with self.subTest(gone=gone):
                         remove()
-                        lib._changes = [
-                            PhotoChangeEvent(kind="deleted", record_name=gone, record_type=None, deleted=True, modified=None)
-                        ]
+                        lib._changes = [{"recordName": gone, "deleted": True}]
                         srv._run_sync("incremental")
                         self.assertEqual(photos(), [("a-kyoto", 0), ("a-sf", 0)])
                         self.assertEqual(conn.execute(

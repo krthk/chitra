@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 
 import requests
 from pyicloud.common.cloudkit.errors import status_of
-from pyicloud.common.cloudkit.models import CKZoneChangesZoneReq, CKZoneID, CKZoneIDReq
+from pyicloud.common.cloudkit.models import CKRecord, CKTombstoneRecord, CKZoneChangesZoneReq, CKZoneID, CKZoneIDReq
 from pyicloud.exceptions import (
     PyiCloudAPIResponseException,
     PyiCloudAuthRequiredException,
@@ -168,6 +168,27 @@ def _records_gone(lib: Any, zone_name: str, names: list[str]) -> dict[str, bool]
                 gone[name] = False
     return gone
 
+
+def _zone_changes(lib: Any, since: str) -> Iterator[tuple[str, str, bool, bool, str]]:
+    """The zone's changes/zone delta after ``since``, a record at a time: its name, its type
+    ("" for a tombstone), whether it is deleted, whether it is the Personal Library's stand-in
+    for a Shared Library photo (``isSparsePrivateRecord``, #793), and its page's token.
+
+    pyicloud's ``lib.iter_changes`` reads the same pages but drops the records' fields. Like it,
+    this leaves out a page's error entries and sets ``lib.current_sync_token`` to each page's
+    token as the page arrives, an empty page's too.
+    """
+    pages = _all_photos(lib)._client.iter_changes(zone_req=CKZoneChangesZoneReq(
+        zoneID=CKZoneID(**lib.zone_id), syncToken=since, reverse=False))
+    for page in pages:
+        token = page.syncToken
+        lib.current_sync_token = token
+        for rec in page.records:
+            if isinstance(rec, CKTombstoneRecord):
+                yield rec.recordName, "", True, False, token
+            elif isinstance(rec, CKRecord):
+                yield (rec.recordName, rec.recordType, bool(rec.deleted),
+                       bool(_field_val(rec, "isSparsePrivateRecord", 0)), token)
 
 
 class _RecentIds:
@@ -665,14 +686,18 @@ class CloudKitReading:
 
         Deletions are only recorded, before the token moves past them; _run_sync settles them
         once every zone is read. ``_delta_read_to_end`` says whether this one was.
+
+        A live stand-in of a Shared Library photo in the Personal Library's zone is not looked
+        up: it holds no photo. Apple's devices keep changing them, so in a library of mostly
+        Shared Library photos they are most of the delta (#793). Their tombstones are applied.
         """
         self._delta_read_to_end = False
         self._emit_sync_progress(zone_name, 0, known_total, "changes", force=True)
-        iter_changes = getattr(lib, "iter_changes", None)
-        if not callable(iter_changes):
-            return (False, False)
 
         changed: dict[str, None] = {}  # insertion-ordered set of changed asset ids
+        # Live stand-ins of Shared Library photos (#793) read since the last flush: no lookup
+        # would find a photo in them, but the zone changed all the same.
+        stand_ins = 0
         dead_assets: list[str] = []
         dead_masters: list[str] = []
         stats = {"upserted": 0, "deleted": 0, "applied": 0}
@@ -687,17 +712,21 @@ class CloudKitReading:
         people_changed = False
 
         def _flush() -> None:
-            nonlocal reread, people_changed
+            nonlocal reread, people_changed, stand_ins
             if people_changed:  # stored before the token moves past them; read after the sync
                 self.db.owe_people(zone_name)
                 people_changed = False
             if reread is None or reread:
                 self.db.mark_album_members_pending(reread)
                 reread = set()
-            if changed or dead_assets or dead_masters:
+            if changed or stand_ins or dead_assets or dead_masters:
                 self._recently_deleted_stale(zone_name)
-            if zone_name == PERSONAL_ZONE and (changed or dead_assets):
-                self.db.owe_faces(zone_name)  # before the token moves past them, like the people
+            if zone_name == PERSONAL_ZONE and (changed or stand_ins or dead_assets):
+                # Before the token moves past them, like the people. A stand-in holds the faces
+                # of its Shared Library photo.
+                self.db.owe_faces(zone_name)
+            stats["applied"] += stand_ins
+            stand_ins = 0
             if changed:
                 ids = list(changed)
                 known = self.db.lookup_assets_zone_batch(ids)
@@ -752,16 +781,12 @@ class CloudKitReading:
                 self.db.save_sync_token(zone_name, token)
 
         try:
-            # pyicloud 2026.11.2: iter_changes(*, since=...) is keyword-only and yields
-            # PhotoChangeEvent; it sets lib.current_sync_token to a page's token just
-            # before yielding that page's records.
-            # Before the first record the attribute may hold a token from an unrelated
-            # query, so only a token seen during this iteration can become safe.
+            # Only a token seen during this iteration can become safe: before the first record
+            # lib.current_sync_token may hold one from an unrelated query.
             page_token: str | None = None
-            for change in iter_changes(since=sync_token):
+            for rec_name, rec_type, deleted, sparse, tok in _zone_changes(lib, sync_token):
                 if self._sync_stopping():
                     return (True, albums_dirty)
-                tok = getattr(lib, "current_sync_token", None)
                 if tok != page_token:
                     # A new page started: every record of page_token's page has been read.
                     if page_token is not None:
@@ -769,11 +794,8 @@ class CloudKitReading:
                     page_token = tok
                 records_read += 1
                 self._run_seen += 1
-                rec_name = str(getattr(change, "record_name", "") or "")
-                rec_type = str(getattr(change, "record_type", "") or "")
                 if not rec_name:
                     continue
-                deleted = bool(getattr(change, "deleted", False))
                 # A deletion carries no record type: recognise album records by their name.
                 if rec_type in ("CPLAlbum", "CPLContainerRelation") or (
                     deleted and not rec_type and (rec_name in album_ids or _parse_relation_record_name(rec_name))
@@ -798,11 +820,14 @@ class CloudKitReading:
                         dead_masters.append(rec_name)
                     else:
                         dead_assets.append(rec_name)
+                elif sparse and rec_type == "CPLAsset":
+                    stand_ins += 1  # it has no master: a lookup would find no photo (#793)
                 elif rec_type in ("CPLAsset", ""):
                     changed[rec_name] = None
                 elif rec_type in PEOPLE_RECORD_TYPES:
                     people_changed = True
-                if len(changed) >= CHANGES_APPLY_CHUNK or len(dead_assets) + len(dead_masters) >= TOMBSTONE_APPLY_CHUNK:
+                if (len(changed) + stand_ins >= CHANGES_APPLY_CHUNK
+                        or len(dead_assets) + len(dead_masters) >= TOMBSTONE_APPLY_CHUNK):
                     # Flushes always run before the current record joins a new page,
                     # but the records collected so far may span the page boundary, so
                     # only safe_token (the previous page) can be checkpointed.

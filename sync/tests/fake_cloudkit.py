@@ -1,7 +1,7 @@
 """Deterministic fake CloudKit Photos zone for sidecar scale tests (F0.8b).
 
 Replaces pyicloud at the CloudKit boundary: the production ``SyncServer`` code
-paths (newest-first crawl via ``_get_photos_at``, ``iter_changes``, batched
+paths (newest-first crawl via ``_get_photos_at``, ``changes/zone`` pages, batched
 ``records/lookup`` + ``_process_photo_list_response`` and ``asset.download``)
 run unchanged against it. Nothing here touches the network.
 
@@ -12,9 +12,11 @@ so a larger key is newer. Assets are built on demand from their key, so a
 pyicloud objects.
 
 Every remote mutation appends to a change log; a sync token is a position in
-that log (``tok-<zone>-<n>``), and ``iter_changes(since=...)`` replays it in
-pages, moving ``current_sync_token`` forward page by page the way pyicloud
-does. Tombstones have ``record_type=None`` like pyicloud's ``CKTombstoneRecord``.
+that log (``tok-<zone>-<n>``), and the client's ``iter_changes(zone_req=...)``
+replays it in ``changes/zone`` pages of pyicloud's own models, each with the token
+of its end. A deletion without a type is a ``CKTombstoneRecord``. The Personal
+Library's stand-ins of Shared Library photos (``touch_stand_ins``) carry
+``isSparsePrivateRecord`` (#793).
 
 User albums are CPLAlbum records and one CPLContainerRelation per member, named
 ``<asset>-IN-<album>``. Assumed, not checked against a live account: a photo joining or
@@ -29,7 +31,7 @@ a query for them fails. The filtered feed also reports every deletion in the zon
 whatever type, and ``records/lookup`` returns a face crop by name (both seen live).
 
 The faces confirmed in a photo are bytes in its CPLAsset record (``set_faces``), which the filtered
-feed serves too; a photo is in it once something about it changed, as in ``iter_changes``.
+feed serves too; a photo is in it once something about it changed, as in the photo delta.
 """
 
 from __future__ import annotations
@@ -49,7 +51,6 @@ from typing import Any, Callable, Iterator
 import requests
 from pyicloud.common.cloudkit.models import CKRecord, CKTombstoneRecord, CKZoneChangesZone
 from pyicloud.services.photos.exceptions import PhotosApiError
-from pyicloud.services.photos.models import PhotoChangeEvent
 from pyicloud.session import PyiCloudSession
 from requests.adapters import BaseAdapter
 
@@ -233,9 +234,13 @@ class _FakeClient:
         raise PhotosApiError(f"no such index: {query.recordType}", status=400)
 
     def iter_changes(self, *, zone_req: Any) -> Iterator[CKZoneChangesZone]:
-        """changes/zone for the people, or for the photos' faces, whatever else changed in between."""
+        """changes/zone. Unfiltered, the photos' delta: the log as it is, a record each time it
+        changed. Filtered (``desiredRecordTypes``), for the people or for the photos' faces."""
         zone = self._zone
         token = zone_req.syncToken
+        if zone_req.desiredRecordTypes is None:
+            yield from self._photo_changes(token)
+            return
         faces = "CPLAsset" in zone_req.desiredRecordTypes
         last: dict[str, int] = {}  # where each record last changed
         logged = -1  # the length of the log when ``last`` was made
@@ -244,7 +249,7 @@ class _FakeClient:
             zone.rpc("faces" if faces else "people", 0)
             pos = zone.token_pos(token)
             if pos is None:
-                raise PhotosApiError("Zone changes failed: BAD_REQUEST (sync token)", status=400)
+                raise _stale_token()
             with zone.lock:
                 end = min(len(zone.changes), pos + zone.changes_page)
                 records = []
@@ -266,6 +271,31 @@ class _FakeClient:
                 "zoneID": {"zoneName": zone.name}, "syncToken": token, "moreComing": more, "records": records})
             if not more:
                 return
+
+    def _photo_changes(self, token: str | None) -> Iterator[CKZoneChangesZone]:
+        zone = self._zone
+        while True:
+            zone.rpc("changes", 0)
+            pos = zone.token_pos(token)
+            if pos is None:
+                raise _stale_token()
+            with zone.lock:
+                end = min(len(zone.changes), pos + zone.changes_page)
+                records = [{"recordName": name, "deleted": True} if rtype is None else {
+                    "recordName": name, "recordType": rtype, "deleted": deleted,
+                    "fields": {"isSparsePrivateRecord": {"type": "INT64", "value": 1}}
+                    if rtype == "CPLAsset" and name in zone.stand_ins else {}}
+                    for name, rtype, deleted in zone.changes[pos:end]]
+                more = end < len(zone.changes)
+            token = zone.token(end)
+            yield CKZoneChangesZone.model_validate({
+                "zoneID": {"zoneName": zone.name}, "syncToken": token, "moreComing": more, "records": records})
+            if not more:
+                return
+
+
+def _stale_token() -> PhotosApiError:
+    return PhotosApiError("Zone changes failed: BAD_REQUEST (sync token)", status=400)
 
 
 class FakeAlbum:
@@ -369,32 +399,6 @@ class FakeLibrary:
     def _convert_record_to_album(self, record: dict[str, Any]) -> FakeUserAlbum:
         return FakeUserAlbum(self.zone, record["recordName"])
 
-    def iter_changes(self, *, since: str | None = None) -> Iterator[PhotoChangeEvent]:
-        zone = self.zone
-        start = zone.token_pos(since)
-        if start is None:
-            raise RuntimeError("CloudKit: sync token expired")  # never used as an auth error
-        pos = start
-        while True:
-            with zone.lock:
-                end = min(len(zone.changes), pos + zone.changes_page)
-                page = zone.changes[pos:end]
-            zone.rpc("changes", len(page))
-            if not page:
-                self.current_sync_token = zone.token(pos)
-                return
-            # pyicloud stores the page's token before yielding its records.
-            self.current_sync_token = zone.token(end)
-            for name, rtype, deleted in page:
-                yield PhotoChangeEvent(
-                    kind="deleted" if rtype is None else "updated",
-                    record_name=name,
-                    record_type=rtype,
-                    deleted=deleted,
-                    modified=None,
-                )
-            pos = end
-
 
 class FakeZone:
     """The remote state of one CloudKit zone plus fault and latency hooks."""
@@ -452,6 +456,9 @@ class FakeZone:
         self.crop_status: dict[str, int] = {}  # crop -> the HTTP error its file answers with
         self.crop_requests: list[str] = []  # crops whose file was asked for
         self.shared_masters: dict[int, int] = {}  # a duplicated photo's key -> the key whose master it uses
+        # CPLAsset records here that stand in for a Shared Library photo (isSparsePrivateRecord), or
+        # did before they were purged: the delta replays their changes from before.
+        self.stand_ins: set[str] = set()
 
     # --- identity -------------------------------------------------------
     def asset_name(self, key: int) -> str:
@@ -671,13 +678,37 @@ class FakeZone:
     def set_faces(self, photo: int | str, faces: bytes | None) -> None:
         """Somebody confirmed or corrected faces in a photo, by key or record name; None takes
         the field away. A name not of this zone is the record iCloud keeps here of a Shared
-        Library photo: the photo delta can't read it as a photo (it has no master)."""
+        Library photo, which the photo delta passes over (it has no master)."""
         name = self.asset_name(photo) if isinstance(photo, int) else photo
         with self.lock:
+            if self.key_for_name(name) is None:
+                self.stand_ins.add(name)
             self.faces.pop(name, None)
             if faces is not None:
                 self.faces[name] = faces
             self.changes.append((name, "CPLAsset", False))
+
+    def touch_stand_ins(self, names: list[str]) -> None:
+        """Apple's devices changed the Personal Library's stand-ins of these Shared Library
+        photos, as they keep doing (#793). A stand-in has no master, so a lookup finds no photo
+        in it. A name of this zone's own photo: the photo moved to the Shared Library."""
+        with self.lock:
+            for name in names:
+                key = self.key_for_name(name)
+                if key is not None:
+                    self._drop_live({key})
+                    self.lookup_missing.add(name)
+                self.stand_ins.add(name)
+                self.changes.append((name, "CPLAsset", False))
+
+    def purge_stand_ins(self, names: list[str]) -> None:
+        """Their Shared Library photos were purged: the stand-ins go too, with a tombstone (#741)."""
+        with self.lock:
+            for name in names:
+                key = self.key_for_name(name)
+                if key is not None:
+                    self.gone.add(key)
+                self.changes.append((name, None, True))
 
     def faces_record(self, name: str, desired_keys: list[str]) -> dict[str, Any]:
         faces = self.faces.get(name)

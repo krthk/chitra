@@ -84,23 +84,25 @@ class AlbumDiscoveryTests(unittest.TestCase):
                                       initial_crawl_done=True)
         self.srv.db.upsert_zone_state(reading_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None,
                                       total_remote_count=0, initial_crawl_done=False)
-        original = self.primary.iter_changes
+        original = self.primary._client.iter_changes
         discover = self.srv._discover_user_albums
         calls = []
 
-        def changes(*, since=None):
+        def changes(*, zone_req):
+            if zone_req.desiredRecordTypes is not None:  # the people or faces
+                yield from original(zone_req=zone_req)
+                return
             calls.append("photo-delta")
             self.primary.albums["old"].name = "Renamed"
             self.primary.albums["new"] = SimpleNamespace(id="new", name="New", photos=[self.photo])
-            self.primary._changes = [SimpleNamespace(record_name=aid, record_type="CPLAlbum", deleted=False)
-                                     for aid in ("old", "new")]
-            yield from original(since=since)
+            self.primary._changes = [{"recordName": aid, "recordType": "CPLAlbum"} for aid in ("old", "new")]
+            yield from original(zone_req=zone_req)
 
         def listing(*args, **kwargs):
             calls.append("album-listing")
             return discover(*args, **kwargs)
 
-        with patch.object(self.primary, "iter_changes", changes), \
+        with patch.object(self.primary._client, "iter_changes", changes), \
                 patch.object(self.srv, "_discover_user_albums", listing):
             self.srv._run_sync("incremental")
         # The early listing is from before the delta changed the albums: it is listed again.
@@ -124,13 +126,14 @@ class AlbumDiscoveryTests(unittest.TestCase):
         self.api.photos._shared_library = PhotoStreamLibrary()
         self.srv._run_sync("incremental")
         calls.clear()
-        original = self.primary.iter_changes
+        original = self.primary._client.iter_changes
 
-        def changes(*, since=None):
-            calls.append("photo-delta")
-            yield from original(since=since)
+        def changes(*, zone_req):
+            if zone_req.desiredRecordTypes is None:  # not the people or faces
+                calls.append("photo-delta")
+            yield from original(zone_req=zone_req)
 
-        with patch.object(self.primary, "iter_changes", changes):
+        with patch.object(self.primary._client, "iter_changes", changes):
             self.srv._run_sync("incremental")
         self.assertEqual(calls, ["photo-delta", "shared-list"])
 
@@ -196,7 +199,7 @@ class AlbumDiscoveryTests(unittest.TestCase):
         with patch.object(self.primary.all, "_get_photos_at", page):
             self.srv._run_sync("incremental")
         self.assertEqual(requests, [None])
-        self.primary._changes = [SimpleNamespace(record_name="late", record_type="CPLAlbum", deleted=False)]
+        self.primary._changes = [{"recordName": "late", "recordType": "CPLAlbum"}]
         original_emit = self.srv._emit
 
         def interrupt_after_rediscovery(event, *clients):
@@ -218,7 +221,7 @@ class AlbumDiscoveryTests(unittest.TestCase):
         self.assertTrue(checkpoint.initial_crawl_done)
         # Renames and unchanged listings retain the incremental cursor.
         self.primary.albums["late"].name = "Renamed"
-        self.primary._changes = [SimpleNamespace(record_name="late", record_type="CPLAlbum", deleted=False)]
+        self.primary._changes = [{"recordName": "late", "recordType": "CPLAlbum"}]
         self.srv._run_sync("incremental")
         self.assertEqual(requests[-1], "relations-done")
         self.assertEqual(requests.count(None), 2)

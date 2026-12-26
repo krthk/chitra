@@ -640,7 +640,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.srv._ensure_libraries()
         self.hosts.failures["changes/zone"] = [failed]
         with self.assertRaises(Exception) as caught:
-            list(self.srv._libraries["root"].iter_changes(since="tok-stored"))
+            list(reading_mod._zone_changes(self.srv._libraries["root"], "tok-stored"))
         exc = caught.exception
         self.assertIn("Authentication required for Account.", str(exc))  # pyicloud's rewrite
         self.assertEqual(getattr(exc, "status", None), 500)
