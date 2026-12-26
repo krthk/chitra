@@ -256,8 +256,9 @@ class QaGateTests(unittest.TestCase):
     def test_a_source_export_carries_its_commit(self):
         # A build from `git archive` has no .git; without the commit the usage recording
         # couldn't tell one build from the next (#773).
-        if subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True).returncode:
-            self.skipTest("not a git checkout")
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=ROOT, capture_output=True, text=True)
+        if top.returncode or Path(top.stdout.strip()).resolve() != ROOT.resolve():
+            self.skipTest("not a git checkout of this tree (an export, perhaps inside another checkout)")
         exported = subprocess.run(["git", "archive", "HEAD", "share/commit"], cwd=ROOT, capture_output=True,
                                   check=True).stdout
         with tarfile.open(fileobj=io.BytesIO(exported)) as tar:
@@ -266,6 +267,27 @@ class QaGateTests(unittest.TestCase):
                               check=True).stdout.strip()
         self.assertRegex(commit, r"^[0-9a-f]{7,}$")
         self.assertTrue(head.startswith(commit), (commit, head))
+
+    def test_a_build_from_an_export_takes_the_exported_commit_and_a_newer_one(self):
+        # cmake/commit.cmake in a project with no .git and no compiler: configure, then rewrite
+        # share/commit as a newer export does and build, which must configure again (#773).
+        with tempfile.TemporaryDirectory() as tmp:
+            src, build = Path(tmp) / "src", Path(tmp) / "build"
+            (src / "share").mkdir(parents=True)
+            (src / "share/commit").write_text("1234abc\n")
+            (src / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.21)\nproject(exported NONE)\n"
+                f'include("{(ROOT / "cmake/commit.cmake").as_posix()}")\n'
+                'file(WRITE "${CMAKE_BINARY_DIR}/commit.txt" "${CHITRA_GIT_COMMIT}")\n')
+            subprocess.run(["cmake", "-S", src, "-B", build], check=True, capture_output=True)
+            self.assertEqual((build / "commit.txt").read_text(), "1234abc")
+            (src / "share/commit").write_text("5678def\n")
+            subprocess.run(["cmake", "--build", build], check=True, capture_output=True)
+            self.assertEqual((build / "commit.txt").read_text(), "5678def")
+            # An export from a tree without the attribute: no commit rather than the placeholder.
+            (src / "share/commit").write_text("$Format:%h$\n")
+            subprocess.run(["cmake", "--build", build], check=True, capture_output=True)
+            self.assertEqual((build / "commit.txt").read_text(), "")
 
     def test_unexpected_skips_fail_in_pinned_environment_and_on_unreadable_xml(self):
         reports = self.root / "reports"
