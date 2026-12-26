@@ -246,7 +246,8 @@ void printHelp(const QString &command) {
             "  --favorite\n"
             "  --camera <text>, --lens <text>      Part of the name, any case\n"
             "  --place <name>                      All of a country, state (\"Punjab, India\"), park, island\n"
-            "                                      or lake, or near a city\n"
+            "                                      or lake; the photos named after a town; or near a city.\n"
+            "                                      Repeat it for photos in any of several places\n"
             "  --near <lat>,<lon>\n"
             "  --radius <km>                       Around a city or --near (default 25)\n"
             "  --no-location                       Only photos without a location, which --place and --near\n"
@@ -352,8 +353,10 @@ int runCatalogCommand(const QStringList &args) {
         const auto given = [&parser](const char *name) { return parser.isSet(QLatin1String(name)); };
         const auto value = [&parser](const char *name) { return parser.value(QLatin1String(name)); };
         for (const char *name : {"from", "to", "album", "kind", "camera", "lens", "place"}) {
-            if (given(name) && value(name).trimmed().isEmpty())
-                return usageError(command, QStringLiteral("--%1 needs a value").arg(QLatin1String(name)));
+            for (const QString &each : parser.values(QLatin1String(name))) {
+                if (each.trimmed().isEmpty())
+                    return usageError(command, QStringLiteral("--%1 needs a value").arg(QLatin1String(name)));
+            }
         }
         if (given("from") && !parseDate(value("from"), &filters.from))
             return usageError(command, QStringLiteral("--from takes a date as YYYY-MM-DD"));
@@ -369,7 +372,7 @@ int runCatalogCommand(const QStringList &args) {
         filters.favorite = given("favorite");
         filters.camera = value("camera");
         filters.lens = value("lens");
-        filters.place = value("place");
+        filters.places = parser.values(QStringLiteral("place"));
         if (given("near")) {
             const QStringList parts = value("near").split(QLatin1Char(','));
             bool latOk = false, lonOk = false;
@@ -557,19 +560,20 @@ int runCatalogCommand(const QStringList &args) {
         noteAge(fresh);
 
     // What --place turned out to mean, when that may not be what was asked.
-    const QJsonObject area = result.value(QStringLiteral("area")).toObject();
-    const QString areaKind = area.value(QStringLiteral("kind")).toString();
-    if (!areaKind.isEmpty() && areaKind != QLatin1String("place")
-        && parser.isSet(QStringLiteral("radius")))
-        note(QStringLiteral("--radius is ignored: %1 is matched by its outline")
-                 .arg(area.value(QStringLiteral("name")).toString()));
-    if (area.contains(QStringLiteral("also"))) {
-        QStringList others;
-        for (const QJsonValue &other : area.value(QStringLiteral("also")).toArray())
-            others << QLatin1Char('"') + other.toString() + QLatin1Char('"');
-        note(QStringLiteral("matched the %1 %2; also --place %3")
-                 .arg(areaKind, area.value(QStringLiteral("name")).toString(),
-                      others.join(QStringLiteral(" or "))));
+    for (const QJsonValue &each : result.value(QStringLiteral("area")).toArray()) {
+        const QJsonObject area = each.toObject();
+        const QString areaKind = area.value(QStringLiteral("kind")).toString();
+        const QString name = area.value(QStringLiteral("name")).toString();
+        if (areaKind == QLatin1String("town") && parser.isSet(QStringLiteral("radius")))
+            note(QStringLiteral("--radius is ignored for %1: it finds the photos named after that town").arg(name));
+        else if (!areaKind.isEmpty() && areaKind != QLatin1String("place") && parser.isSet(QStringLiteral("radius")))
+            note(QStringLiteral("--radius is ignored for %1: it is matched by its outline").arg(name));
+        if (area.contains(QStringLiteral("also"))) {
+            QStringList others;
+            for (const QJsonValue &other : area.value(QStringLiteral("also")).toArray())
+                others << QLatin1Char('"') + other.toString() + QLatin1Char('"');
+            note(QStringLiteral("matched the %1 %2; also --place %3").arg(areaKind, name, others.join(QStringLiteral(" or "))));
+        }
     }
     // What a place and the dates left out.
     const QJsonObject unlocated = result.value(QStringLiteral("no_location")).toObject();

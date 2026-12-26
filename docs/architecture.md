@@ -563,6 +563,10 @@ exact reverse, from the same index, and with `--person` replaces the surest-firs
 `search` does; each is an SQL function called for every photo (`chitra_state()`, `chitra_country()`, `chitra_place()`).
 `--by person` and `--person` [read the index](#reading-the-index-559-560).
 
+`--place` may be repeated, and a photo in any of the places matches, as places typed together in the search field
+do (#697). A name that is a town of `asset_towns` (#744, below), whole, ignoring case and accents, matches the photos
+named after it, as the field's town chip does, unless it names a country or state with a photo in it
+(`Catalog::townsCalled`, #788); otherwise `Catalog::resolvePlace` reads it.
 `--place` with a country or state matches its outline: `Regions` (`src/regions.*`) reads
 the embedded `share/regions/world.crg` on first use (about 15 ms and 8 MB; the GUI only
 for the search field in Places, off its main thread, until Places closes), and is called

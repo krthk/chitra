@@ -1,6 +1,7 @@
 // Core tests: cli. Run with `chitra_tests CliTests [testFunction...]`.
 #include "chitra_test_support.h"
 #include "detached.h"
+#include "townnames.h"
 
 #include <sys/file.h>
 
@@ -120,8 +121,8 @@ private slots:
         QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{48.957, 2.502}; f.radiusKm = 14; }), QStringList());
         QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{-17.0, 180.0}; }), (QStringList{"east", "west"}));
         // Paris is a département of its own, so Versailles isn't in it.
-        QCOMPARE(ids([](auto &f) { f.place = "Paris"; }), QStringList{"a1"});
-        QCOMPARE(ids([](auto &f) { f.place = "London"; }), QStringList{"a2"});
+        QCOMPARE(ids([](auto &f) { f.places = {"Paris"}; }), QStringList{"a1"});
+        QCOMPARE(ids([](auto &f) { f.places = {"London"}; }), QStringList{"a2"});
 
         QCOMPARE(ids([](auto &f) { f.library = chitra::Library::Personal; }),
                  (QStringList{"a2", "a1", "a4", "east", "west"}));
@@ -135,7 +136,7 @@ private slots:
         all.favorite = true;
         all.camera = "apple";
         all.lens = "pro";
-        all.place = "Paris";
+        all.places = {"Paris"};
         all.album = "Trip";
         QCOMPARE(cliIds(find(all)), QStringList{"a1"});
 
@@ -172,7 +173,7 @@ private slots:
         QCOMPARE(cliGroups(catalog.stats(cliq::StatsBy::Year, unlocated, &error)), (QStringList{"2021:1:0", "2022:1:0"}));
 
         cliq::Filters unknown;
-        unknown.place = "Zzyzxqq";
+        unknown.places = {"Zzyzxqq"};
         QVERIFY(catalog.search(unknown, {}, &error).isEmpty());
         QVERIFY2(error.contains("Zzyzxqq"), qPrintable(error));
     }
@@ -444,7 +445,7 @@ private slots:
         QVERIFY2(catalog.open(&error), qPrintable(error));
         const auto find = [&](const QString &place) {
             cliq::Filters filters;
-            filters.place = place;
+            filters.places = {place};
             error.clear();
             return catalog.search(filters, {}, &error);
         };
@@ -455,16 +456,16 @@ private slots:
         QCOMPARE(cliIds(find("San Fran")), QStringList{"golden gate"});
         const QJsonObject bombay = find("Bombay");
         QCOMPARE(cliIds(bombay), QStringList{"gateway of india"});
-        QCOMPARE(bombay.value("area").toObject(), (QJsonObject{{"kind", "place"}, {"name", "Mumbai"}, {"radius_km", 25.0}}));
+        QCOMPARE(bombay.value("area")[0].toObject(), (QJsonObject{{"kind", "place"}, {"name", "Mumbai"}, {"radius_km", 25.0}}));
         QCOMPARE(cliIds(find("Mumbai")), cliIds(bombay));
         QCOMPARE(cliIds(find("Bangalore")), QStringList{"cubbon park"});
 
         const QJsonObject yosemite = find("Yosemite");
         QCOMPARE(cliIds(yosemite), QStringList{"yosemite valley"});
-        QCOMPARE(yosemite.value("area").toObject(), (QJsonObject{{"kind", "park"}, {"name", "Yosemite National Park"}}));
+        QCOMPARE(yosemite.value("area")[0].toObject(), (QJsonObject{{"kind", "park"}, {"name", "Yosemite National Park"}}));
         QCOMPARE(cliIds(find("Oahu")), QStringList{"waikiki"});
         // The town of Phuket is on the island of that name: all of the island.
-        QCOMPARE(find("Phuket Island").value("area").toObject().value("kind").toString(), QStringLiteral("island"));
+        QCOMPARE(find("Phuket Island").value("area")[0].toObject().value("kind").toString(), QStringLiteral("island"));
         QCOMPARE(cliIds(find("Phuket Island")), QStringList{"phuket south"});
 
         for (const char *none : {"Fran", "Yosem", "ondon", "Zzyzxqq"}) {
@@ -473,11 +474,112 @@ private slots:
         }
         // An album or another filter narrows an outline too.
         cliq::Filters both;
-        both.place = "Yosemite";
+        both.places = {"Yosemite"};
         both.album = "Trip";
         error.clear();
         QCOMPARE(cliIds(catalog.search(both, {}, &error)), QStringList());
         QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+
+    // #788: a town the library's photos are named after is those photos, as in the search field; several places are
+    // any of them; a city no photo is named after keeps its circle.
+    void cliPlaceIsATownOfPhotos() {
+        QTemporaryDir dir;
+        QVERIFY(writeCliCatalog(dir.path()));
+        struct Photo {
+            const char *id;
+            double lat, lon;
+        };
+        // Synthetic spots, newest first.
+        const Photo photos[] = {
+            {"monterey", 36.62, -121.84},   // 5 km from Monterey's point on the map
+            {"big sur", 36.30, -121.85},    // 34 km from it, still named after it
+            {"salinas", 36.65, -121.70},    // 18 km from Monterey, named after Salinas
+            {"santa cruz", 36.97, -122.02}, // a town with the name of an island, and of states elsewhere
+            {"yosemite", 37.7459, -119.5936},
+            {"cordoba", 37.888, -4.779}, // in Spain, whose province of that name comes after Argentina's
+            {"san jose", 37.3382, -121.8863}, // resolvePlace() reads San Jose as this city, before the province
+        };
+        QString sql;
+        int minute = 60;
+        for (const Photo &photo : photos)
+            sql += QStringLiteral("INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, "
+                                  "latitude, longitude) VALUES ('icloud','%1','PrimarySync','m-%1',%2,20250101,%3,%4);")
+                       .arg(photo.id).arg(1735689600000LL + --minute * 60000LL)
+                       .arg(photo.lat, 0, 'f', 6).arg(photo.lon, 0, 'f', 6);
+        const QString dbPath = dir.filePath("catalog.db");
+        QVERIFY(execSql(dbPath, sql.toUtf8().constData()));
+        chitra::Basemap basemap;
+        QCOMPARE(basemap.nearestTownName(36.30, -121.85), QString("Monterey"));
+        QCOMPARE(basemap.nearestTownName(36.65, -121.70), QString("Salinas"));
+        cliq::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        const auto find = [&](const QStringList &places, const std::function<void(cliq::Filters &)> &set = {}) {
+            cliq::Filters filters;
+            filters.places = places;
+            if (set)
+                set(filters);
+            error.clear();
+            const QJsonObject found = catalog.search(filters, {}, &error);
+            if (!error.isEmpty())
+                qWarning("%s", qPrintable(error));
+            return found;
+        };
+
+        // Before the towns are named, Monterey is a circle around the city.
+        QCOMPARE(cliIds(find({"Monterey"})), (QStringList{"monterey", "salinas"}));
+        QCOMPARE(find({"Cordoba"}).value("area")[0].toObject().value("country").toString(), QString("Argentina"));
+        QVERIFY(chitra::townnames::fill(dbPath, basemap, [] { return false; }).error.isEmpty());
+
+        const QJsonObject monterey = find({"monterey"}); // any case
+        QCOMPARE(cliIds(monterey), (QStringList{"monterey", "big sur"}));
+        QCOMPARE(monterey.value("area").toArray(), (QJsonArray{QJsonObject{{"kind", "town"}, {"name", "Monterey"}}}));
+        QCOMPARE(cliIds(find({"Monterey"}, [](auto &f) { f.radiusKm = 5; })), (QStringList{"monterey", "big sur"}));
+        // Not an island of that name, nor a state where the library has no photo; but a state with one, as the
+        // search field reads them.
+        QCOMPARE(cliIds(find({"Santa Cruz"})), QStringList{"santa cruz"});
+        const QJsonObject cordoba = find({"Cordoba"});
+        QCOMPARE(cliIds(cordoba), QStringList{"cordoba"});
+        QCOMPARE(cordoba.value("area")[0].toObject().value("country").toString(), QString("Spain"));
+        // The other states of that name are still told, as for any state --place chose.
+        QVERIFY(cordoba.value("area")[0].toObject().value("also").toArray().contains(QString::fromUtf8("C\u00f3rdoba, Argentina")));
+        QVERIFY(execSql(dbPath, "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, latitude, "
+                                "longitude) VALUES ('icloud','cordoba argentina','PrimarySync','m-ca',1735600000000,20241231,-31.42,-64.18);"));
+        QVERIFY(chitra::townnames::fill(dbPath, basemap, [] { return false; }).error.isEmpty());
+        QCOMPARE(cliIds(find({"Cordoba"})), QStringList{"cordoba argentina"});
+        // San Jose is a major city before it is a province elsewhere; but the search field reads a province with a photo
+        // before a town, as --place does then.
+        QCOMPARE(cliIds(find({"San Jose"})), QStringList{"san jose"});
+        QVERIFY(execSql(dbPath, "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, latitude, "
+                                "longitude) VALUES ('icloud','costa rica','PrimarySync','m-cr',1735500000000,20241230,9.9333,-84.0833);"));
+        QVERIFY(chitra::townnames::fill(dbPath, basemap, [] { return false; }).error.isEmpty());
+        const QJsonObject sanJose = find({"San Jose"});
+        QCOMPARE(cliIds(sanJose), QStringList{"costa rica"});
+        QCOMPARE(sanJose.value("area").toArray(),
+                 (QJsonArray{QJsonObject{{"kind", "state"}, {"name", QString::fromUtf8("San José")}, {"country", "Costa Rica"},
+                                                 {"also", QJsonArray{QString::fromUtf8("San José, Uruguay")}}}}));
+        // Several places: a photo in any of them, a town, a park, a state or a city.
+        QCOMPARE(cliIds(find({"Monterey", "Salinas"})), (QStringList{"monterey", "big sur", "salinas"}));
+        const QJsonObject either = find({"Monterey", "Yosemite"});
+        QCOMPARE(cliIds(either), (QStringList{"monterey", "big sur", "yosemite"}));
+        QCOMPARE(either.value("area").toArray().size(), 2);
+        QCOMPARE(either.value("area")[1].toObject().value("kind").toString(), QString("park"));
+        QCOMPARE(cliIds(find({"Salinas", "Paris"})), (QStringList{"salinas", "a1"}));
+        // A city no photo is named after keeps its circle, alone or with a town.
+        const QJsonObject watsonville = find({"Watsonville"}, [](auto &f) { f.radiusKm = 40; });
+        QCOMPARE(cliIds(watsonville), (QStringList{"monterey", "salinas", "santa cruz"}));
+        QCOMPARE(watsonville.value("area")[0].toObject().value("radius_km").toDouble(), 40.0);
+        QCOMPARE(cliIds(find({"Watsonville", "Monterey"}, [](auto &f) { f.radiusKm = 40; })),
+                 (QStringList{"monterey", "big sur", "salinas", "santa cruz"}));
+        // And the other filters still narrow them.
+        QCOMPARE(cliIds(find({"Monterey", "Salinas"}, [](auto &f) { f.from = QDate(2025, 1, 2); })), QStringList());
+        cliq::Filters inYear;
+        inYear.places = {"Monterey", "Yosemite"};
+        QCOMPARE(cliGroups(catalog.stats(cliq::StatsBy::Year, inYear, &error)), QStringList{"2025:3:0"});
+        // A name nothing has is still an error, alone or among others.
+        find({"Monterey", "Zzyzxqq"});
+        QCOMPARE(error, QStringLiteral("no place called \"Zzyzxqq\" in the offline map"));
     }
 
     void cliPlaceMatchesOutlines() {
@@ -516,7 +618,7 @@ private slots:
         QVERIFY2(catalog.open(&error), qPrintable(error));
         const auto find = [&](const QString &place, cliq::Page page = {}, double radius = cliq::kDefaultRadiusKm) {
             cliq::Filters filters;
-            filters.place = place;
+            filters.places = {place};
             filters.radiusKm = radius;
             return catalog.search(filters, page, &error);
         };
@@ -526,7 +628,7 @@ private slots:
         const QJsonObject france = find("france");
         QCOMPARE(cliIds(france), french);
         QCOMPARE(france.value("total").toInt(), 4);
-        QCOMPARE(france.value("area").toObject(), (QJsonObject{{"kind", "country"}, {"name", "France"}}));
+        QCOMPARE(france.value("area")[0].toObject(), (QJsonObject{{"kind", "country"}, {"name", "France"}}));
         QCOMPARE(cliIds(find("France", {}, 1)), french); // no radius
         QCOMPARE(cliIds(find("India")), (QStringList{"agra", "amritsar"}));
         QCOMPARE(cliIds(find("United States")), american);
@@ -541,19 +643,19 @@ private slots:
             const QJsonObject none = find(name);
             QVERIFY2(error.isEmpty(), qPrintable(error));
             QCOMPARE(none.value("total").toInt(-1), 0);
-            QCOMPARE(none.value("area").toObject().value("name").toString(), QString(name));
+            QCOMPARE(none.value("area")[0].toObject().value("name").toString(), QString(name));
             cliq::Filters there;
-            there.place = name;
+            there.places = {name};
             QCOMPARE(catalog.stats(cliq::StatsBy::Year, there, &error).value("total").toInt(-1), 0);
             QVERIFY2(error.isEmpty(), qPrintable(error));
         }
 
         const QJsonObject georgia = find("Georgia");
         QCOMPARE(cliIds(georgia), QStringList{"tbilisi"});
-        QCOMPARE(georgia.value("area").toObject().value("also").toArray(), QJsonArray{"Georgia, United States"});
+        QCOMPARE(georgia.value("area")[0].toObject().value("also").toArray(), QJsonArray{"Georgia, United States"});
         const QJsonObject state = find("Georgia, United States");
         QCOMPARE(cliIds(state), QStringList{"atlanta"});
-        QCOMPARE(state.value("area").toObject(),
+        QCOMPARE(state.value("area")[0].toObject(),
                  (QJsonObject{{"kind", "state"}, {"name", "Georgia"}, {"country", "United States"}}));
         QCOMPARE(cliIds(find("Punjab")), QStringList{"lahore"});
         QCOMPARE(cliIds(find("Punjab, India")), QStringList{"amritsar"});
@@ -561,11 +663,11 @@ private slots:
         // Cities, one of which shares its name with a province elsewhere.
         const QJsonObject london = find("London", {}, 5);
         QCOMPARE(cliIds(london), QStringList{"a2"});
-        QCOMPARE(london.value("area").toObject(),
+        QCOMPARE(london.value("area")[0].toObject(),
                  (QJsonObject{{"kind", "place"}, {"name", "London"}, {"radius_km", 5.0}}));
         const QJsonObject sanJose = find("San Jose");
         QCOMPARE(cliIds(sanJose), QStringList{"sanjose"});
-        QVERIFY(sanJose.value("area").toObject().value("also").toArray().contains(QString::fromUtf8("San José, Costa Rica")));
+        QVERIFY(sanJose.value("area")[0].toObject().value("also").toArray().contains(QString::fromUtf8("San José, Costa Rica")));
 
         // Pages of an exact match.
         const QJsonObject page = find("United States", cliq::Page{2, 3, false});
@@ -575,7 +677,7 @@ private slots:
 
         // An album narrows a place like any other filter.
         cliq::Filters trip;
-        trip.place = "France";
+        trip.places = {"France"};
         trip.album = "Trip";
         QCOMPARE(cliIds(catalog.search(trip, {}, &error)), QStringList{"a1"});
 
@@ -621,10 +723,10 @@ private slots:
         }
         QVERIFY(named.isEmpty());
         cliq::Filters inFrance;
-        inFrance.place = "France";
+        inFrance.places = {"France"};
         const QJsonObject years = catalog.stats(cliq::StatsBy::Year, inFrance, &error);
         QCOMPARE(cliGroups(years), (QStringList{"2020:2:0", "2023:1:1", "2024:1:1"}));
-        QCOMPARE(years.value("area").toObject().value("name").toString(), QStringLiteral("France"));
+        QCOMPARE(years.value("area")[0].toObject().value("name").toString(), QStringLiteral("France"));
         QCOMPARE(cliGroups(catalog.stats(cliq::StatsBy::State, inFrance, &error)),
                  (QStringList{"Alpes-Maritimes, France:1:0", "Bas-Rhin, France:1:0", "Paris, France:1:1", "Yvelines, France:1:1"}));
         QVERIFY2(error.isEmpty(), qPrintable(error));
@@ -1264,6 +1366,9 @@ private slots:
         const QString dbPath = dataDir + "/catalog.db", to = home.filePath("out");
         QVERIFY(QDir().mkpath(dataDir) && QDir().mkpath(cacheDir + "/thumbs") && QDir().mkpath(home.filePath("run")));
         QVERIFY(writeCliCatalog(dataDir));
+        // Named after its town, as the app names photos (#744): Versailles is 17 km from Paris, where a1 is.
+        QVERIFY(execSql(dbPath, "INSERT INTO asset_towns (asset_row, latitude, longitude, town) "
+                                "SELECT rowid, latitude, longitude, 'Versailles' FROM assets WHERE asset_id = 'a3';"));
         QVERIFY(write(cacheDir + "/thumbs/a1.jpg", "bytes of a1"));
         const auto snapshot = [&] {
             QFile file(dbPath);
@@ -1336,8 +1441,10 @@ private slots:
                      !QStringList({"sync", "show", "propose_album"}).contains(names.last()));
             if (names.last() == "search")
                 QCOMPARE(properties.value("oldest").toObject().value("type").toString(), QString("boolean"));
-            if (names.last() == "search" || names.last() == "stats")
+            if (names.last() == "search" || names.last() == "stats") {
                 QCOMPARE(properties.value("no_location").toObject().value("type").toString(), QString("boolean"));
+                QCOMPARE(properties.value("place").toObject().value("type").toString(), QString("array"));
+            }
             if (names.last() == "stats") {
                 QCOMPARE(properties.value("by").toObject().value("enum").toArray(),
                          (QJsonArray{"camera", "lens", "year", "month", "day", "kind", "country", "state", "place", "person"}));
@@ -1382,6 +1489,13 @@ private slots:
         QCOMPARE(cliIds(data(call("search", {{"no_location", true}, {"from", "2022-01-01"}}))), QStringList{"a4"});
         QCOMPARE(cliGroups(data(call("stats", {{"by", "year"}, {"no_location", true}}))), QStringList{"2022:1:0"});
         QVERIFY(errorText(call("search", {{"no_location", true}, {"place", "Paris"}})).contains("--no-location can't be used"));
+        // Several places, a photo in any of them (#788): the town's photos, not a circle around it, and a state.
+        const QJsonObject either = data(call("search", {{"place", QJsonArray{"Versailles", "London"}}}));
+        QCOMPARE(cliIds(either), (QStringList{"a2", "a3"}));
+        QCOMPARE(either.value("area").toArray().at(0).toObject(), (QJsonObject{{"kind", "town"}, {"name", "Versailles"}}));
+        QCOMPARE(cliGroups(data(call("stats", {{"by", "year"}, {"place", QJsonArray{"Versailles", "Paris"}}}))),
+                 (QStringList{"2023:1:1", "2024:1:1"}));
+        QCOMPARE(cliIds(data(call("search", {{"place", "Versailles"}}))), QStringList{"a3"}); // one need not come in a list
         // What --place matched is passed on.
         const QJsonObject georgia = call("search", {{"place", "Georgia"}});
         QVERIFY(georgia.value("content").toArray().at(1).toObject().value("text").toString().contains("United States"));
