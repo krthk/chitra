@@ -1868,6 +1868,7 @@ private slots:
         const QPoint elsewhere(900, 600);
         drag(elsewhere);
         QVERIFY(ui.backend->dragOutPreparing());
+        QTRY_VERIFY(QGuiApplication::overrideCursor()); // the files were looked up, and are on their way
         release(ui, elsewhere);
         QVERIFY(!ui.backend->dragOutPreparing());
         QVERIFY(ui.backend->noticeMessage().contains("Still downloading"));
