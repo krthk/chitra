@@ -125,13 +125,18 @@ QJsonObject indexStatus(const chitra::Backend::Options &paths, const chitra::con
 int status(bool json) {
     const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
     const QDir data(paths.dataDir);
-    // The server first: what it finishes meanwhile is then missing from the catalog's counts, not in both.
-    const std::optional<QJsonObject> answer = syncserver::report(paths.dataDir);
-    const QJsonObject server = answer.value_or(QJsonObject());
-
+    // Opened first, so the server is asked after anything this may do (#704): an older catalog is upgraded only
+    // with nothing else at work, and an upgrade that failed is an error.
     chitra::CatalogDb db(data.filePath(QStringLiteral("catalog.db")));
     QString error;
-    if (!db.upgradeAndOpenReadOnly(&error)) {
+    const bool opened = db.upgradeAndOpenReadOnly(&error, [&] { return chitra::whatElseUsesTheLibrary(paths.dataDir); });
+    if (!opened && db.migrationOutcome().status == chitra::MigrationOutcome::Status::Failed
+        && !db.migrationOutcome().error.isEmpty())
+        return runtimeError(error);
+    // The server before the catalog's counts: what it finishes meanwhile is then missing from them, not in both.
+    const std::optional<QJsonObject> answer = syncserver::report(paths.dataDir);
+    const QJsonObject server = answer.value_or(QJsonObject());
+    if (!opened) {
         if (!answer)
             return runtimeError(error);
         note(error);

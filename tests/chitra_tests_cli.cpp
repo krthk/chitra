@@ -1081,6 +1081,14 @@ private slots:
 
         QJsonObject json;
         QVERIFY(older());
+        { // The window's readers never upgrade.
+            cliq::Catalog reader(dataDir, home.filePath("cache/chitra"));
+            QString error;
+            QVERIFY(!reader.open(&error));
+            QVERIFY2(error.contains(QStringLiteral("schema %1").arg(current - 1)), qPrintable(error));
+            QCOMPARE(version(), current - 1);
+            QVERIFY(chitra::SchemaMigrations::listBackups(dbPath).isEmpty());
+        }
         auto process = start({"search", "--favorite", "--json"});
         QCOMPARE(finish(*process, &json), 0);
         QCOMPARE(cliIds(json), (QStringList{"a1", "a3"}));
@@ -1147,6 +1155,23 @@ private slots:
         QVERIFY(file.readAll() == newer);
         QCOMPARE(version(), current + 1);
         QCOMPARE(chitra::SchemaMigrations::listBackups(dbPath).size(), 1);
+
+        // An upgrade that runs and fails (here 020 finds its table there already): `status` and the MCP
+        // server end with it instead of going on, as a tool would try again, each time after a backup.
+        QVERIFY(older());
+        QVERIFY(execSql(dbPath, QStringLiteral("PRAGMA user_version = %1;").arg(current - 2).toUtf8()));
+        process = start({"status", "--json"});
+        QCOMPARE(finish(*process, &json), 1);
+        QVERIFY2(err.contains("Couldn’t upgrade the photo library") && err.contains("A backup is at"), err.constData());
+        {
+            McpClient mcp;
+            QVERIFY(mcp.start(home.path()));
+            QVERIFY(mcp.server.waitForFinished(30000));
+            QCOMPARE(mcp.server.exitCode(), 1);
+            QVERIFY(mcp.server.readAllStandardError().contains("Couldn’t upgrade the photo library"));
+        }
+        QCOMPARE(version(), current - 2);
+        QCOMPARE(chitra::SchemaMigrations::listBackups(dbPath).size(), 2);
     }
 
     // `chitra mcp` (#434) over its pipes, as an agent drives it.

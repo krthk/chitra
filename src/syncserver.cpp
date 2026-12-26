@@ -71,6 +71,10 @@ Fd connect(const QString &dataDir, Fd *process, bool nonBlocking) {
 // A server closes its socket first and lets go of this last.
 bool isRunning(const QString &dataDir) { return isHeld(dataDir, "chitra-sync.lock"); }
 
+bool isAtWork(const QString &dataDir) {
+    return connect(dataDir).fd >= 0 || isRunning(dataDir) || isHeld(dataDir, "chitra-sync.start.lock");
+}
+
 bool isSyncing(const QString &dataDir) {
     if (const Fd sock = connect(dataDir); sock.fd >= 0)
         return ask(sock.fd, "status", kGlanceMs).value(QStringLiteral("sync")).toObject().value(QStringLiteral("reading")).toBool();

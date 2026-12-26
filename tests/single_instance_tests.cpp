@@ -2020,16 +2020,19 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 1, 30000);
         lib.close();
         QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 2, 30000);
-        bool gone = false;
+        bool clearing = false, gone = false;
         QPointer<chitra::Backend> app;
         lib.open();
         app = lib.app.get();
+        // The fake sidecar answers at once, so the state may have passed by the time a QTRY looks.
         QObject::connect(app, &chitra::Backend::authChanged, app, [&] {
-            if (app->authState() == "clearing_library")
+            if (app->authState() == "clearing_library" && !clearing) {
+                clearing = true;
                 gone = !lib.alone();
+            }
         });
         app->signOut(true);
-        QTRY_COMPARE_WITH_TIMEOUT(app->authState(), QStringLiteral("clearing_library"), 30000);
+        QTRY_VERIFY_WITH_TIMEOUT(clearing, 30000);
         QVERIFY(gone);
         QCOMPARE(lib.asked(), 2);
         lib.close();
@@ -2048,6 +2051,15 @@ private slots:
         for (const char *suffix : {"-wal", "-shm"})
             QFile::remove(lib.options.dataDir + "/catalog.db" + suffix);
         QVERIFY(QFile::remove(lib.options.dataDir + "/catalog.db") && QFile::rename(path, lib.options.dataDir + "/catalog.db"));
+        { // A command doesn't (#704): it leaves the run and the library as they are.
+            chitra::CatalogDb db(lib.options.dataDir + "/catalog.db");
+            QString error;
+            QVERIFY(!db.upgradeAndOpenReadOnly(&error, [&] { return chitra::whatElseUsesTheLibrary(lib.options.dataDir); }));
+            QVERIFY2(error.startsWith("Getting search ready from before the update is at work"), qPrintable(error));
+            QCOMPARE(db.migrationOutcome().status, chitra::MigrationOutcome::Status::Busy);
+            QVERIFY(lib.alone());
+            QVERIFY(chitra::SchemaMigrations::listBackups(lib.options.dataDir + "/catalog.db").isEmpty());
+        }
         chitra::CatalogDb db(lib.options.dataDir + "/catalog.db");
         QVERIFY(db.open());
         QCOMPARE(db.migrationOutcome().status, chitra::MigrationOutcome::Status::Migrated);
@@ -2130,34 +2142,56 @@ private slots:
             QVERIFY(sidecarsGone());
         }
 
-        // Nor under a window. A command finds one only from before the update, whose server isn't stopped (#704).
+        // A command upgrades only alone, and stops nothing (#704): not under a window, which may have no sidecar,
+        // nor under a server, which may serve one.
+        const QString data = m_dataHome.filePath("chitra");
+        const auto command = [&] {
+            chitra::CatalogDb db(path);
+            QString error;
+            if (db.upgradeAndOpenReadOnly(&error, [&] { return chitra::whatElseUsesTheLibrary(data); }))
+                return QStringLiteral("upgraded");
+            return db.migrationOutcome().status == chitra::MigrationOutcome::Status::Busy ? error : QStringLiteral("failed: ") + error;
+        };
+        const auto unchanged = [&] {
+            sqlite3 *raw = nullptr;
+            const bool same = sqlite3_open_v2(path.toUtf8().constData(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK
+                && chitra::SchemaMigrations::userVersion(raw) == steps.last().version;
+            sqlite3_close(raw);
+            return same;
+        };
+        qsizetype backups = chitra::SchemaMigrations::listBackups(path).size();
+        QVERIFY(makeOld());
+        {
+            SingleInstance window;
+            QVERIFY(window.claim());
+            const QString error = command();
+            QVERIFY2(error.startsWith("A Chitra window from before the update is at work on the photo library"), qPrintable(error));
+            QVERIFY2(!error.contains('\n'), qPrintable(error));
+            QVERIFY(unchanged());
+        }
         QVERIFY(QFile::remove(m_dataHome.filePath("outdated")));
         {
             chitra::Backend backend(fetchingApp(fetchSidecarPath()));
             QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QStringLiteral("authenticated"), 15000);
+            QCOMPARE(chitra::SchemaMigrations::listBackups(path).size(), backups + 1); // the window upgraded that one
+            backups += 1;
             QVERIFY(makeOld());
-            chitra::CatalogDb db(path);
-            QString error;
-            QVERIFY(!db.upgradeAndOpenReadOnly(&error));
-            QVERIFY2(error.contains("the Chitra window that is open is from before the update"), qPrintable(error));
-            QVERIFY(db.migrationOutcome().backupPath.isEmpty());
+            const QString error = command();
+            QVERIFY2(error.startsWith("chitra-sync from before the update is at work on the photo library"), qPrintable(error));
+            QVERIFY(unchanged());
             QVERIFY(!sidecarsGone());
             QCOMPARE(backend.authState(), QStringLiteral("authenticated"));
         }
-        {
-            sqlite3 *raw = nullptr;
-            QCOMPARE(sqlite3_open_v2(path.toUtf8().constData(), &raw, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
-            QCOMPARE(chitra::SchemaMigrations::userVersion(raw), steps.last().version); // as it was
-            sqlite3_close(raw);
-        }
-        QCOMPARE(open(), chitra::MigrationOutcome::Status::Migrated); // once it has gone
+        QCOMPARE(chitra::SchemaMigrations::listBackups(path).size(), backups);
+        QCOMPARE(open(), chitra::MigrationOutcome::Status::Migrated); // the window's own open ends it
         QVERIFY(sidecarsGone());
 
         // One that closed its socket and hasn't let go of the library: nothing is migrated under it.
         QVERIFY(makeOld());
-        const QString data = m_dataHome.filePath("chitra");
         const int lock = ::open(qPrintable(data + "/chitra-sync.lock"), O_RDWR | O_CLOEXEC);
         QCOMPARE(::flock(lock, LOCK_EX | LOCK_NB), 0);
+        QVERIFY(command().startsWith("chitra-sync from before the update"));
+        QVERIFY(unchanged());
         {
             chitra::CatalogDb db(path);
             QString error;
@@ -2168,7 +2202,7 @@ private slots:
         }
         ::close(lock);
         QCOMPARE(chitra::syncserver::stop(data), chitra::syncserver::Stop::NotRunning);
-        QCOMPARE(open(), chitra::MigrationOutcome::Status::Migrated); // and this time it is
+        QCOMPARE(command(), QStringLiteral("upgraded")); // and this time it is, by a command alone
         QVERIFY(QFile::remove(data + "/chitra-sync.lock"));
         QCOMPARE(chitra::syncserver::stop(data), chitra::syncserver::Stop::NotRunning);
         QVERIFY(!QFile::exists(data + "/chitra-sync.lock"));

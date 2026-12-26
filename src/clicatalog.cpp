@@ -467,7 +467,7 @@ int runCatalogCommand(const QStringList &args) {
     const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
     query::Catalog catalog(paths.dataDir, paths.cacheDir);
     QString error;
-    if (!catalog.open(&error))
+    if (!catalog.open(&error, query::Catalog::Upgrade::WhenAlone))
         return runtimeError(error);
 
     const bool json = parser.isSet(QStringLiteral("json"));

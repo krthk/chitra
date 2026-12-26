@@ -364,7 +364,7 @@ int runExport(const QStringList &args) {
     const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
     chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
     QString error;
-    if (!catalog.open(&error))
+    if (!catalog.open(&error, chitra::query::Catalog::Upgrade::WhenAlone))
         return runtimeError(error);
     const QDir dir(QFileInfo(parser.value(QStringLiteral("to"))).absoluteFilePath());
     QStringList created; // the folders that aren't there yet, innermost first
@@ -431,7 +431,7 @@ int runShow(const QStringList &args) {
     const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
     chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
     QString error;
-    if (!catalog.open(&error))
+    if (!catalog.open(&error, chitra::query::Catalog::Upgrade::WhenAlone))
         return runtimeError(error);
     const CachedFile photo = catalog.find(id, {}, &error);
     if (!error.isEmpty())

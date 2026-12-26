@@ -409,8 +409,9 @@ or one of the reasons above.
 The exit code is 0 on success, 1 when a command can't answer (no library yet, an unknown
 id or album) and 2 for a mistake in the arguments. After an update that changes how the
 library is stored, the first command, or `chitra mcp` as it starts, upgrades it as the window would, with a backup
-in `~/.local/share/chitra/backups`. While a Chitra window from before the update is open, it leaves the library alone
-and says so: quit the window and open it again.
+in `~/.local/share/chitra/backups`. It does so only when nothing else uses the library: while a Chitra window from
+before the update is open, or a sync or getting search ready from before the update still runs, it changes nothing
+and says what is at work. It works once that has finished, or once you have opened and closed the Chitra window.
 
 ### Keeping up on a schedule
 

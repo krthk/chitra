@@ -28,6 +28,9 @@ bool isSyncing(const QString &dataDir);
 // Whether one has the library, also as it starts or ends.
 bool isRunning(const QString &dataDir);
 
+// Whether one answers, has the library or is being started: of any version, also one from before an update.
+bool isAtWork(const QString &dataDir);
+
 enum class Stop {
     NotRunning,
     Stopped, // the process has gone, or at least let go of the library's lock
