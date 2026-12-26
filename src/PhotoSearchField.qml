@@ -194,14 +194,15 @@ FocusScope {
         finished() // now, not when the answer comes: that can take a while
     }
 
-    // Esc: what was typed since the last search goes, and the field says again what the photos are of. A pick on its way
-    // is not something typed: it goes on.
+    // Esc: what was typed since the last search goes, and the field says again what the photos are of. A search that
+    // still runs was asked for before that and goes on (a chip taken back to its words has stopped it already).
     function revert() {
         if (!edited)
             return
         edited = false
         search.stopReading()
-        backendRef.revertSearch()
+        if (!search.running)
+            backendRef.revertSearch()
         input.text = search.text
     }
 

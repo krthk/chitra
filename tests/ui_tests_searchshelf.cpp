@@ -1569,6 +1569,74 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // What was typed after a pick, or after Enter, goes with Esc; the search still running for them goes on.
+    void escKeepsTheSearchThatRuns() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-esc-running", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QVERIFY(openShelf(ui));
+        auto *input = named(ui.root, "searchInput");
+        const auto typeAndEscape = [&] {
+            typeText(ui.window, "x");
+            QCOMPARE(input->property("text").toString(), QString("x"));
+            QVERIFY(ui.backend->search()->isRunning());
+            pressKey(ui.window, Qt::Key_Escape);
+            QVERIFY(ui.hasVisibleLibraryFocus());
+            QVERIFY(ui.backend->search()->isRunning());
+            worker.holdIndex(false);
+            QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+            QCOMPARE(input->property("text").toString(), QString());
+        };
+        worker.holdIndex(true);
+        click(ui.window, named(ui.root, "searchShelfTile_person_0"));
+        typeAndEscape();
+        if (QTest::currentTestFailed())
+            return;
+        QCOMPARE(ui.backend->activeView(), QString("search"));
+        const QString person = chipsOf(ui);
+        QVERIFY2(person.startsWith("person:"), qPrintable(person));
+
+        pressChar(ui.window, '/');
+        typeText(ui.window, "2019");
+        worker.holdIndex(true);
+        pressKey(ui.window, Qt::Key_Return);
+        pressChar(ui.window, '/');
+        QTRY_VERIFY(input->hasActiveFocus());
+        typeAndEscape();
+        if (QTest::currentTestFailed())
+            return;
+        QCOMPARE(chipsOf(ui), person + ", date:2019");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Tab leaves the date picker for the photos as it does the tiles, from its months and its days: not to its Back.
+    void tabLeavesTheDatePicker() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-tab-dates", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        for (const bool days : {false, true}) {
+            QVERIFY(openShelf(ui));
+            pressKey(ui.window, Qt::Key_Down);
+            pressKey(ui.window, Qt::Key_End);
+            pressKey(ui.window, Qt::Key_Return);
+            QTRY_VERIFY(named(ui.root, "searchDatesKeys")->hasActiveFocus());
+            if (days) {
+                pressKey(ui.window, Qt::Key_Return);
+                QTRY_VERIFY_WITH_TIMEOUT(!chipsOf(ui).isEmpty() && !ui.backend->search()->isRunning(), kWorkerMs);
+                QVERIFY(named(ui.root, "searchDatesKeys")->hasActiveFocus());
+            }
+            QVERIFY(named(ui.root, "searchDatesBack")->isVisible());
+            pressKey(ui.window, Qt::Key_Tab);
+            QVERIFY2(named(ui.root, "gridArea")->hasActiveFocus(), qPrintable(ui.window->activeFocusItem()->objectName()));
+            QTRY_VERIFY(!named(ui.root, "searchShelfLoader")->isVisible());
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // A menu that opens and closes after the search was left gives the keyboard back to the photos, and no shelf opens
     // for a moment: a press on the bar used to leave it in the field, out of sight.
     void aMenuAfterTheSearchLeavesTheShelfClosed() {

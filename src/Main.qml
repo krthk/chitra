@@ -221,8 +221,15 @@ ApplicationWindow {
 
     // Tab past the shelf: to what comes after it on the page. That is the photos, or the button of a line above them.
     function focusPastSearch() {
-        const next = searchShelfLoader.nextItemInFocusChain(true)
-        if (next)
+        const inShelf = item => {
+            while (item && item !== searchShelfLoader)
+                item = item.parent
+            return Boolean(item)
+        }
+        let next = searchShelfLoader.nextItemInFocusChain(true)
+        while (next && next !== searchShelfLoader && inShelf(next)) // the date picker's Back
+            next = next.nextItemInFocusChain(true)
+        if (next && next !== searchShelfLoader)
             next.forceActiveFocus(Qt.TabFocusReason)
         else
             takeKeyboardFromSearch()
