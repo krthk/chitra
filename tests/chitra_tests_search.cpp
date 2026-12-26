@@ -233,8 +233,24 @@ private slots:
         QCOMPARE(turnT("marina sunset", 0), QString("0:place(Marina) text(sunset)"));
         QCOMPARE(turnT("marina sunset", 0), QString("0:text(marina sunset)"));
         QVERIFY(turns.isEmpty());
-        // Preposition + phrase end, travel word, and standalone all activate the town chip.
+        // Preposition + phrase end ("to" included), quoted chips, travel word, and standalone all activate the town chip.
         QCOMPARE(pieces(readT("sunset in marina, 2024")), QString("text(sunset in) 0:place(Marina) 1:date(20240101-20241231)"));
+        QCOMPARE(pieces(readT("trip to marina")), QString("text(trip to) 0:place(Marina)"));
+        QCOMPARE(pieces(readT("marina \"boats\"")), QString("0:place(Marina) words(boats)"));
+        // Adjacent unresolved towns do not create false phrase boundaries for each other.
+        withTowns.add({"Orange"}, {chitra::SearchChip::Place, "Orange", {}, {"Orange"}, 0, 0, chitra::SearchChip::kTown});
+        QCOMPARE(pieces(readT("boats at marina orange")), QString("1:text(boats at marina orange)"));
+        QCOMPARE(turnT("boats at marina orange", 0), QString("1:text(boats at orange) 0:place(Marina)"));
+        turns.clear();
+        // Turning one town to plain does not alter another town's default chip reading.
+        QCOMPARE(pieces(readT("marina mountain view")), QString("0:place(Marina) 1:place(Mountain View)"));
+        QCOMPARE(turnT("marina mountain view", 0), QString("0:text(marina) 1:place(Mountain View)"));
+        QCOMPARE(turnT("marina mountain view", 0), QString("0:place(Marina) 1:place(Mountain View)"));
+        QVERIFY(turns.isEmpty());
+        // Even with an explicit plain turn on a plain-by-default town, the next turn still activates the Place chip.
+        turns << chitra::SearchTurn{"marina", 0, true, {}};
+        QCOMPARE(turnT("marina sunset", 0), QString("0:place(Marina) text(sunset)"));
+        turns.clear();
     }
 
     // #566: found by the catalog alone or with a description, whatever else the index would rank higher.
