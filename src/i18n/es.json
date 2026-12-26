@@ -1121,6 +1121,12 @@
     "many": "No se pudieron publicar %Ln de fotos en “%1”.",
     "other": "No se pudieron publicar %Ln fotos en “%1”."
   },
+  "%1 couldn’t be posted to “%2”.": "No se pudo publicar %1 en “%2”.",
+  "%1 and %Ln others couldn’t be posted to “%2”.": {
+    "one": "No se pudieron publicar %1 y %Ln archivo más en “%2”.",
+    "many": "No se pudieron publicar %1 y %Ln de archivos más en “%2”.",
+    "other": "No se pudieron publicar %1 y %Ln archivos más en “%2”."
+  },
   "to": "a",
   "%1 – %2": "%1 – %2",
   "Recent search: %1": "Búsqueda reciente: %1",

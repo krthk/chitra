@@ -927,6 +927,10 @@
   "%Ln photos couldn’t be posted to “%1”.": {
     "other": "사진 %Ln장을 “%1” 앨범에 게시할 수 없습니다."
   },
+  "%1 couldn’t be posted to “%2”.": "%1을(를) “%2” 앨범에 게시할 수 없습니다.",
+  "%1 and %Ln others couldn’t be posted to “%2”.": {
+    "other": "%1 외 %Ln개를 “%2” 앨범에 게시할 수 없습니다."
+  },
   "to": "~",
   "%1 – %2": "%1 – %2",
   "Recent search: %1": "최근 검색: %1",

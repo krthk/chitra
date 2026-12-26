@@ -4,6 +4,7 @@
 #include <QPointer>
 #include <QThreadPool>
 
+#include <algorithm>
 #include <utility>
 
 #include "albumproposal.h"
@@ -56,7 +57,8 @@ void AlbumPicker::uploadPostProgress(const QString &albumId, int done, int total
 // Said as after a post from the sheet, for the run's batches so far: a later one's success leaves an earlier
 // one's failures said. Photos that the sidecar posts later are in neither list.
 void AlbumPicker::uploadPostFinished(const QString &albumId, const QStringList &added,
-                                     const QMap<QString, QString> &failed, const QString &code) {
+                                     const QMap<QString, QString> &failed, const QMap<QString, QString> &names,
+                                     const QString &code) {
     if (std::exchange(m_uploadPost.running, false))
         emit postChanged();
     auto &run = m_uploadPost;
@@ -65,16 +67,18 @@ void AlbumPicker::uploadPostFinished(const QString &albumId, const QStringList &
         run.asked.clear();
         run.added.clear();
         run.failed.clear();
+        run.names.clear();
         run.code.clear();
     }
     run.asked += added + failed.keys();
     run.added += added;
     run.failed.insert(failed);
+    run.names.insert(names);
     if (!code.isEmpty())
         run.code = code;
     const AlbumWrite::Result result = AlbumWrite::resultOf(run.asked, run.added, {}, run.failed, run.code);
     const QString title = shortAlbumTitle(m_hooks.albumTitle(albumId));
-    const QString problem = postProblem(result, title);
+    const QString problem = postProblem(result, title, run.names);
     if (!problem.isEmpty())
         m_hooks.error(problem);
     else if (result.added > 0)
@@ -321,7 +325,8 @@ void AlbumPicker::written(const AlbumWrite::Result &result) {
     }
 }
 
-QString AlbumPicker::postProblem(const AlbumWrite::Result &result, const QString &title) {
+QString AlbumPicker::postProblem(const AlbumWrite::Result &result, const QString &title,
+                                 const QMap<QString, QString> &names) {
     const int missing = int(result.left.size()); // each line counts all that aren't known to be posted
     if (missing == 0)
         return {};
@@ -331,7 +336,13 @@ QString AlbumPicker::postProblem(const AlbumWrite::Result &result, const QString
         return tr("“%1” is full: %Ln photos weren’t posted.", "", missing).arg(title);
     if (result.code == QLatin1String("album_unavailable"))
         return tr("“%1” doesn’t take posts any more.").arg(title);
-    return tr("%Ln photos couldn’t be posted to “%1”.", "", missing).arg(title);
+    const auto named = std::find_if(result.left.cbegin(), result.left.cend(),
+                                    [&names](const auto &left) { return names.contains(left.first); });
+    if (named == result.left.cend())
+        return tr("%Ln photos couldn’t be posted to “%1”.", "", missing).arg(title);
+    const QString name = names.value(named->first);
+    return missing == 1 ? tr("%1 couldn’t be posted to “%2”.").arg(name, title)
+                        : tr("%1 and %Ln others couldn’t be posted to “%2”.", "", missing - 1).arg(name, title);
 }
 
 void AlbumPicker::reset() {

@@ -1024,6 +1024,11 @@
     "one": "%Ln Foto konnte nicht in „%1“ gepostet werden.",
     "other": "%Ln Fotos konnten nicht in „%1“ gepostet werden."
   },
+  "%1 couldn’t be posted to “%2”.": "%1 konnte nicht in „%2“ gepostet werden.",
+  "%1 and %Ln others couldn’t be posted to “%2”.": {
+    "one": "%1 und %Ln weitere Datei konnten nicht in „%2“ gepostet werden.",
+    "other": "%1 und %Ln weitere Dateien konnten nicht in „%2“ gepostet werden."
+  },
   "to": "bis",
   "%1 – %2": "%1 – %2",
   "Recent search: %1": "Letzte Suche: %1",
