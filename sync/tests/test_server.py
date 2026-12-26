@@ -248,6 +248,17 @@ class _FakeLibrary:
         self.all._client.feed = self
 
     @property
+    def _changes(self) -> list[dict[str, Any]]:
+        return self._change_records
+
+    @_changes.setter
+    def _changes(self, records: list[dict[str, Any]]) -> None:
+        # Raw changes/zone records, checked here: inside a sync a record that isn't one fails the
+        # delta, which the sync answers with a crawl, so the test would pass without reading it.
+        CKZoneChangesZone.model_validate({"zoneID": {"zoneName": "check"}, "syncToken": "check", "records": list(records)})
+        self._change_records = list(records)
+
+    @property
     def _client(self) -> Any:  # pyicloud's library and its All Photos album share one client
         return self.all._client
 
@@ -2034,7 +2045,7 @@ class SyncServerTests(unittest.TestCase):
                 lib._album_records.append(_make_album_rec("alb-sf", "San Francisco", atype=0, pos=4))
                 lib._album_members["alb-sf"] = [sf_photo]
                 lib._changes = [
-                    SimpleNamespace(record_name="alb-sf", record_type="CPLAlbum", deleted=False),
+                    {"recordName": "alb-sf", "recordType": "CPLAlbum"},
                 ]
                 with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")

@@ -199,7 +199,7 @@ class AlbumDiscoveryTests(unittest.TestCase):
         with patch.object(self.primary.all, "_get_photos_at", page):
             self.srv._run_sync("incremental")
         self.assertEqual(requests, [None])
-        self.primary._changes = [SimpleNamespace(record_name="late", record_type="CPLAlbum", deleted=False)]
+        self.primary._changes = [{"recordName": "late", "recordType": "CPLAlbum"}]
         original_emit = self.srv._emit
 
         def interrupt_after_rediscovery(event, *clients):
@@ -221,7 +221,7 @@ class AlbumDiscoveryTests(unittest.TestCase):
         self.assertTrue(checkpoint.initial_crawl_done)
         # Renames and unchanged listings retain the incremental cursor.
         self.primary.albums["late"].name = "Renamed"
-        self.primary._changes = [SimpleNamespace(record_name="late", record_type="CPLAlbum", deleted=False)]
+        self.primary._changes = [{"recordName": "late", "recordType": "CPLAlbum"}]
         self.srv._run_sync("incremental")
         self.assertEqual(requests[-1], "relations-done")
         self.assertEqual(requests.count(None), 2)
