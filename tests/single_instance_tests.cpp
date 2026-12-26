@@ -2150,6 +2150,9 @@ private slots:
         QCOMPARE(lib.asked(), 2);
         lib.close();
         QCOMPARE(lib.started, 1);
+        // A chitra-sync migrates an older library as it starts, as the app does; only the run may not. One the app
+        // started late goes on after it closes (#666), so the old library goes in once that has ended.
+        QTRY_VERIFY_WITH_TIMEOUT(!chitra::syncserver::isAtWork(lib.options.dataDir), 30000);
 
         chitra::indexafterclose::start(lib.options.program);
         QVERIFY(lib.alone());
