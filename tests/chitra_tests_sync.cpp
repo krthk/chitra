@@ -3382,6 +3382,15 @@ exit 1
         backend.uploads()->confirm(true);
         QTRY_COMPARE(backend.errorMessage(), QString("b.jpg and 1 others couldn’t be posted to “Party”."));
         QVERIFY(!rig.picker()->posting());
+
+        // A file's name may hold line breaks: it is said on one line, as an album's title is.
+        QVERIFY(rig.setMode("post_fails:refused"));
+        paths.last() = files + QStringLiteral("/c\u2028d\ne.jpg");
+        QVERIFY(write(paths.last(), tinyJpeg()));
+        backend.uploads()->addPaths(paths, "PARTY");
+        QTRY_VERIFY(backend.uploads()->confirmPost());
+        backend.uploads()->confirm(true);
+        QTRY_COMPARE(backend.errorMessage(), QString("c d e.jpg couldn’t be posted to “Party”."));
     }
 
     // An app newer than the sidecar it talks to (one still running from before an update): that one would

@@ -151,6 +151,9 @@ class Uploader:
                         break
                     try:
                         if not self._upload_one(row):
+                            # The uploads stop here: those done may still owe posts (#670). The pass checks
+                            # whether it may post, and waits for an album's unfinished uploads itself.
+                            self._s._start_post_waiting()
                             break
                     finally:
                         self.current = None

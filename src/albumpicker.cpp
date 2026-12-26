@@ -340,7 +340,8 @@ QString AlbumPicker::postProblem(const AlbumWrite::Result &result, const QString
                                     [&names](const auto &left) { return names.contains(left.first); });
     if (named == result.left.cend())
         return tr("%Ln photos couldn’t be posted to “%1”.", "", missing).arg(title);
-    const QString name = names.value(named->first);
+    // A file's name may be long or hold line breaks: on one line and shortened, as album titles are.
+    const QString name = shortAlbumTitle(names.value(named->first));
     return missing == 1 ? tr("%1 couldn’t be posted to “%2”.").arg(name, title)
                         : tr("%1 and %Ln others couldn’t be posted to “%2”.", "", missing - 1).arg(name, title);
 }

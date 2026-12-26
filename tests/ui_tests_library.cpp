@@ -1255,8 +1255,12 @@ private slots:
             QCOMPARE(uploads().size(), 1);
             pressKey(ui.window, post ? Qt::Key_Return : Qt::Key_Escape);
             QTRY_VERIFY(!dialog->property("visible").toBool());
-            QTest::qWait(50);
-            QCOMPARE(uploads().size(), post ? 2 : 1);
+            if (post) {
+                QTRY_COMPARE(uploads().size(), 2); // the sidecar logs it in its own time
+            } else {
+                QTest::qWait(50);
+                QCOMPARE(uploads().size(), 1);
+            }
         }
         QCOMPARE(uploads().last().value("post_album_id").toString(), QString("PARTY"));
         QVERIFY(!uploads().last().contains("album_id"));

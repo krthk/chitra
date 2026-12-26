@@ -176,6 +176,19 @@ class UploadPostTests(SharedAlbumRig):
         self.assertEqual(self.sent_names(), ["IMG1.jpg"])
         self.assertEqual(self.uploads.calls, ["IMG1.JPG"])
 
+    def test_uploads_that_stop_on_a_failure_still_let_the_posts_they_owe_go(self) -> None:
+        """A later upload's failure stops the uploads: one done before it owes a post that nothing else would start."""
+        with patch.object(self.srv, "_start_post_waiting"):
+            self.upload("IMG1.JPG")
+        self.assertEqual(self.waiting(), [("MINE", "A_IMG1")])
+        self.uploads.failures = [requests.ConnectionError("down")]
+        path = self.files / "IMG2.JPG"  # to the library only: one for the same album would hold its posts back
+        path.write_bytes(JPEG + b"IMG2")
+        self.srv.handle_command({"cmd": "upload", "id": 9, "hold": False, "files": [{"path": str(path)}]})
+        self.settle()
+        self.assertEqual(self.sql("SELECT state FROM upload_queue"), [("queued",)])
+        self.assertEqual(self.sent_names(), ["IMG1.jpg"])
+
     def test_an_upload_icloud_names_no_photo_for_says_its_post_wasnt_made(self) -> None:
         """Neither the upload's answer nor the read-back gives the photo: the user hears it wasn't posted."""
         self.uploads.unnamed = self.uploads.read_back_fails = True
