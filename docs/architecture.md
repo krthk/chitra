@@ -894,6 +894,12 @@ sidebar titles even with an empty photo catalog. Discovery results are reused
 for later membership sync; they do not mark membership checkpoints complete.
 Photo metadata still crawls newest-first, followed by album membership and
 backfills, while the bounded download workers serve thumbnails independently.
+On a slow link the crawl keeps up to four page queries in flight (`CRAWL_IN_FLIGHT`)
+so a round trip overlaps the previous page's write. A page is applied only at the
+offset it was fetched for and only if it starts with the previous page's last asset;
+a rewind drops the pages in flight. The first throttle (429) waits as long as iCloud
+asks (30 s when it doesn't say) and the rest of that crawl asks one page at a time; a
+second throttle stops the crawl, and the next sync continues from its checkpoint.
 Failed or cancelled listings leave cached album metadata and membership intact.
 Opening the libraries sends no album listing: the crawl, lookups and writes build
 the All Photos album (or take the client) directly, never through pyicloud's
