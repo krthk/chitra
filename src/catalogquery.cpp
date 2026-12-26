@@ -266,7 +266,7 @@ struct Catalog::Scope {
     QString where; // over a (and d, when detailsJoined)
     QVariantList values;
     bool detailsJoined = false;
-    QJsonObject area; // what place/near resolved to
+    QJsonArray area; // what each place, and near, resolved to
 };
 
 Catalog::Catalog(const QString &dataDir, const QString &cacheDir)
@@ -409,6 +409,57 @@ bool Catalog::resolvePlace(const QString &name, ResolvedPlace *place, QJsonObjec
     return true;
 }
 
+namespace {
+
+// Anywhere in an outline, of which contains is the SQL function: bounding boxes for idx_assets_geo, then the outline
+// itself. Widens south and north to take the boxes in.
+QString outline(const QVector<Regions::Box> &boxes, QLatin1String contains, int id, QVariantList *values, double *south,
+                double *north) {
+    if (boxes.isEmpty()) {
+        // A disputed area whose land the outlines give to a neighbor (Bir Tawil): no photo
+        // is in it, just as none has it as its country.
+        return QStringLiteral("0");
+    }
+    double boxSouth = 90.0, boxNorth = -90.0;
+    QStringList anyBox;
+    QVariantList bounds;
+    for (const Regions::Box &box : boxes) {
+        boxSouth = std::min(boxSouth, box.south);
+        boxNorth = std::max(boxNorth, box.north);
+        anyBox << QStringLiteral("(a.latitude BETWEEN ? AND ? AND a.longitude BETWEEN ? AND ?)");
+        bounds << box.south << box.north << box.west << box.east;
+    }
+    *south = std::min(*south, boxSouth);
+    *north = std::max(*north, boxNorth);
+    *values << boxSouth << boxNorth << bounds << id;
+    return QStringLiteral("(a.latitude BETWEEN ? AND ? AND (%1) AND %2(a.latitude, a.longitude, ?))")
+        .arg(anyBox.join(QStringLiteral(" OR ")), contains);
+}
+
+} // namespace
+
+bool Catalog::townsCalled(const QString &name, QStringList *towns, QString *error) {
+    // The few names of towns, from idx_asset_towns_town, then whether a photo one can see is still where it was named.
+    const QString wanted = placeKey(name);
+    Statement names(m_db->handle(), QStringLiteral("SELECT DISTINCT town FROM asset_towns WHERE town != ''"));
+    while (names.next()) {
+        const QString town = names.text(0);
+        if (placeKey(town) != wanted)
+            continue;
+        Statement seen(m_db->handle(),
+                       QStringLiteral("SELECT 1 FROM asset_towns t CROSS JOIN assets a ON a.rowid = t.asset_row "
+                                      "AND a.latitude = t.latitude AND a.longitude = t.longitude WHERE t.town = ? "
+                                      "AND a.is_deleted = 0 AND a.is_hidden = 0 AND a.source_id IN (%1) LIMIT 1")
+                           .arg(kLibrarySources),
+                       {town});
+        if (seen.next())
+            *towns << town;
+        else if (!seen.check(error))
+            return false;
+    }
+    return names.check(error);
+}
+
 bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among among) {
     const bool ranked = among == Among::Ranked;
     CatalogFilter view;
@@ -464,7 +515,7 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         // The unary + keeps SQLite on the date-order index. An index that starts with the source
         // holds all it takes to list the whole library.
         const bool unfiltered = f.kind.isEmpty() && !f.favorite && !f.from.isValid() && !f.to.isValid()
-            && f.camera.isEmpty() && f.lens.isEmpty() && f.place.isEmpty() && !f.near && !f.noLocation && f.library == Library::Both
+            && f.camera.isEmpty() && f.lens.isEmpty() && f.places.isEmpty() && !f.near && !f.noLocation && f.library == Library::Both
             && f.regions.isEmpty() && f.towns.isEmpty() && f.albums.isEmpty() && f.mediaKinds.isEmpty() && f.cameras.isEmpty();
         where << QStringLiteral("%1a.source_id IN (%2)")
                      .arg(among == Among::Indexed && unfiltered ? QString() : QStringLiteral("+"), kLibrarySources);
@@ -506,94 +557,103 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
     if (f.noLocation)
         where << QStringLiteral("(a.latitude IS NULL OR a.longitude IS NULL)");
 
-    ResolvedPlace place;
-    place.center = f.near;
-    if (!f.place.isEmpty() && !resolvePlace(f.place, &place, &scope->area)) {
-        *error = QStringLiteral("no place called \"%1\" in the offline map").arg(f.place);
-        return false;
-    }
-    const std::optional<LatLon> center = place.center;
-    bool located = center.has_value(); // idx_assets_geo narrows the search
-    // Anywhere in an outline: contains is the SQL function that tests it. Of `in`, which takes the values, in order.
-    const auto within = [&](const QVector<Regions::Box> &boxes, QLatin1String contains, int id, QStringList *in) {
-        if (boxes.isEmpty()) {
-            // A disputed area whose land the outlines give to a neighbor (Bir Tawil): no photo
-            // is in it, just as none has it as its country.
-            *in << QStringLiteral("0");
-            return;
-        }
-        located = true;
-        // Bounding boxes for idx_assets_geo, then the exact outline.
-        double south = 90.0, north = -90.0;
-        QStringList anyBox;
-        QVariantList bounds;
-        for (const Regions::Box &box : boxes) {
-            south = std::min(south, box.south);
-            north = std::max(north, box.north);
-            anyBox << QStringLiteral("(a.latitude BETWEEN ? AND ? AND a.longitude BETWEEN ? AND ?)");
-            bounds << box.south << box.north << box.west << box.east;
-        }
-        *in << QStringLiteral("(a.latitude IS NOT NULL AND a.longitude IS NOT NULL "
-                              "AND a.latitude BETWEEN ? AND ? AND (%1) "
-                              "AND %2(a.latitude, a.longitude, ?))")
-                   .arg(anyBox.join(QStringLiteral(" OR ")), contains);
-        scope->values << south << north << bounds << id;
+    // Places named together mean either one, as in the search field (#697, #788): a country or state by its
+    // outline, a town by the photos named after it, a park or another feature by its outline, a city by a circle.
+    QVector<int> regions = f.regions, features;
+    QStringList towns = f.towns;
+    QVector<LatLon> circles;
+    double south = 90.0, north = -90.0; // around all of them, what idx_assets_geo goes by
+    // The search field reads a country or state as a place only where the library has a photo, and a town after it.
+    const auto hasPhotos = [&](int region) {
+        QVariantList values;
+        double s = 90.0, n = -90.0;
+        const QString in = outline(m_regions->boxes(region), QLatin1String("chitra_in_region"), region, &values, &s, &n);
+        Statement photo(m_db->handle(),
+                        QStringLiteral("SELECT 1 FROM assets a INDEXED BY idx_assets_geo WHERE a.is_deleted = 0 AND a.is_hidden = 0 "
+                                       "AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL AND %1 AND a.source_id IN (%2) LIMIT 1")
+                            .arg(in, kLibrarySources),
+                        values);
+        return photo.next() ? 1 : photo.check(error) ? 0 : -1;
     };
-    // Places typed together mean either one (#697). Around all of them, what idx_assets_geo goes by.
-    QStringList anyRegion;
-    double south = 90.0, north = -90.0;
-    for (const int id : f.regions) {
-        const QVector<Regions::Box> boxes = m_regions->boxes(id);
-        for (const Regions::Box &box : boxes) {
-            south = std::min(south, box.south);
-            north = std::max(north, box.north);
+    for (const QString &name : f.places) {
+        ResolvedPlace place;
+        QJsonObject area;
+        const bool known = resolvePlace(name, &place, &area);
+        QStringList named;
+        if (!townsCalled(name, &named, error))
+            return false;
+        const int inRegion = place.region >= 0 && !named.isEmpty() ? hasPhotos(place.region) : 1;
+        if (inRegion < 0)
+            return false;
+        if (!named.isEmpty() && (place.region < 0 || inRegion == 0)) {
+            towns << named;
+            scope->area << QJsonObject{{QStringLiteral("kind"), QStringLiteral("town")}, {QStringLiteral("name"), named.first()}};
+            continue;
         }
-        within(boxes, QLatin1String("chitra_in_region"), id, &anyRegion);
-    }
-    // A town has the photos its asset_towns rows name, while they are still where they were named (#744).
-    if (!f.towns.isEmpty()) {
-        anyRegion << QStringLiteral("(a.rowid, a.latitude, a.longitude) IN (SELECT asset_row, latitude, longitude "
-                                    "FROM asset_towns WHERE town IN (SELECT value FROM json_each(?)))");
-        scope->values << jsonList(f.towns);
-    }
-    if (!anyRegion.isEmpty()) {
-        where << QLatin1Char('(') + anyRegion.join(QStringLiteral(" OR ")) + QLatin1Char(')');
-        where << QStringLiteral("a.latitude IS NOT NULL AND a.longitude IS NOT NULL");
-        if (f.towns.isEmpty()) {
-            where.last() += QStringLiteral(" AND a.latitude BETWEEN ? AND ?");
-            scope->values << south << north;
+        if (!known) {
+            *error = QStringLiteral("no place called \"%1\" in the offline map").arg(name);
+            return false;
         }
+        if (place.region >= 0) {
+            regions << place.region;
+        } else if (place.feature >= 0) {
+            features << place.feature;
+        } else {
+            circles << *place.center;
+            area.insert(QStringLiteral("radius_km"), f.radiusKm);
+        }
+        scope->area << area;
     }
-    if (place.region >= 0)
-        within(m_regions->boxes(place.region), QLatin1String("chitra_in_region"), place.region, &where);
-    if (place.feature >= 0)
-        within(m_places->boxes(place.feature), QLatin1String("chitra_in_feature"), place.feature, &where);
-    if (center) {
+    if (f.near) {
+        circles << *f.near;
+        scope->area << QJsonObject{{QStringLiteral("radius_km"), f.radiusKm}};
+    }
+    QStringList anyPlace;
+    for (const int id : std::as_const(regions))
+        anyPlace << outline(m_regions->boxes(id), QLatin1String("chitra_in_region"), id, &scope->values, &south, &north);
+    for (const int id : std::as_const(features))
+        anyPlace << outline(m_places->boxes(id), QLatin1String("chitra_in_feature"), id, &scope->values, &south, &north);
+    const bool located = south <= north || !circles.isEmpty(); // idx_assets_geo narrows the search
+    for (const LatLon &center : std::as_const(circles)) {
         // A bounding box for idx_assets_geo, then the exact distance.
         // A hair wider than the circle, so that rounding can't leave its edge out.
         const double angle = f.radiusKm / kEarthRadiusKm + 1e-8;
         const double dLat = angle * 180.0 / kPi;
-        const double south = center->lat - dLat, north = center->lat + dLat;
-        where << QStringLiteral("a.latitude IS NOT NULL AND a.longitude IS NOT NULL "
-                                "AND a.latitude BETWEEN ? AND ?");
-        scope->values << south << north;
+        const double circleSouth = center.lat - dLat, circleNorth = center.lat + dLat;
+        south = std::min(south, circleSouth);
+        north = std::max(north, circleNorth);
+        QString circle = QStringLiteral("a.latitude BETWEEN ? AND ?");
+        scope->values << circleSouth << circleNorth;
         // A circle that reaches a pole takes every longitude.
-        if (south > -90.0 && north < 90.0) {
-            const double dLon = std::asin(std::min(1.0, std::sin(angle) / std::cos(center->lat * kPi / 180.0)))
+        if (circleSouth > -90.0 && circleNorth < 90.0) {
+            const double dLon = std::asin(std::min(1.0, std::sin(angle) / std::cos(center.lat * kPi / 180.0)))
                 * 180.0 / kPi;
-            double west = center->lon - dLon, east = center->lon + dLon;
+            double west = center.lon - dLon, east = center.lon + dLon;
             const bool wraps = west < -180.0 || east > 180.0;
             if (west < -180.0)
                 west += 360.0;
             if (east > 180.0)
                 east -= 360.0;
-            where << QStringLiteral("(a.longitude >= ? %1 a.longitude <= ?)")
-                         .arg(wraps ? QLatin1String("OR") : QLatin1String("AND"));
+            circle += QStringLiteral(" AND (a.longitude >= ? %1 a.longitude <= ?)")
+                          .arg(wraps ? QLatin1String("OR") : QLatin1String("AND"));
             scope->values << west << east;
         }
-        where << QStringLiteral("chitra_km(a.latitude, a.longitude, ?, ?) <= ?");
-        scope->values << center->lat << center->lon << f.radiusKm;
-        scope->area.insert(QStringLiteral("radius_km"), f.radiusKm);
+        anyPlace << QStringLiteral("(%1 AND chitra_km(a.latitude, a.longitude, ?, ?) <= ?)").arg(circle);
+        scope->values << center.lat << center.lon << f.radiusKm;
+    }
+    // A town has the photos its asset_towns rows name, while they are still where they were named (#744).
+    if (!towns.isEmpty()) {
+        anyPlace << QStringLiteral("(a.rowid, a.latitude, a.longitude) IN (SELECT asset_row, latitude, longitude "
+                                   "FROM asset_towns WHERE town IN (SELECT value FROM json_each(?)))");
+        scope->values << jsonList(towns);
+    }
+    if (!anyPlace.isEmpty()) {
+        where << QLatin1Char('(') + anyPlace.join(QStringLiteral(" OR ")) + QLatin1Char(')');
+        where << QStringLiteral("a.latitude IS NOT NULL AND a.longitude IS NOT NULL");
+        if (towns.isEmpty()) { // which can be anywhere
+            where.last() += QStringLiteral(" AND a.latitude BETWEEN ? AND ?");
+            scope->values << south << north;
+        }
     }
     if (byPlace && located)
         scope->from += QStringLiteral(" INDEXED BY idx_assets_geo");
@@ -941,10 +1001,13 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, IndexReade
                                          {QStringLiteral("best_score"), *found.photos.first().score}});
         return error->isEmpty();
     };
-    const bool placed = !filters.place.isEmpty() || filters.near;
+    // Every part of the place goes, as for the window's count of #757.
+    const bool placed = !filters.places.isEmpty() || filters.near || !filters.regions.isEmpty() || !filters.towns.isEmpty();
     Filters others = filters;
-    others.place.clear();
+    others.places.clear();
     others.near.reset();
+    others.regions.clear();
+    others.towns.clear();
     if (placed) {
         others.noLocation = true;
         if (!add(QStringLiteral("no_location"), others))
