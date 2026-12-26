@@ -737,6 +737,8 @@ ApplicationWindow {
         onActivated: viewerZoom.zoomActual()
     }
     Shortcut { sequence: "D"; enabled: !win.typing; onActivated: debugDialog.opened ? debugDialog.close() : debugDialog.open() }
+    // While a recording runs (diagnostics.record): keeps what just happened for review.
+    Shortcut { objectName: "markShortcut"; sequence: "!"; enabled: backend.recording && !win.typing; onActivated: backend.markRecording() }
     // Closing it again with Ctrl+, is the sheet's own shortcut: a modal sheet blocks this one.
     Shortcut { sequence: "Ctrl+,"; enabled: !win.typing; onActivated: preferencesDialog.open() }
     Shortcut { sequences: ["/", "Ctrl+F"]; enabled: !win.typing && !backend.viewerOpen && !win.removingLibrary; onActivated: win.focusSearch() }

@@ -316,6 +316,7 @@ between fit and full detail.
 | `Shift+L` | Switch between both libraries, the Personal Library and the Shared Library (with an iCloud Shared Library) |
 | `Shift+S` | Slideshow from the current photo, in the view's order (`Esc` ends, `←` `→` step, `Space` pauses) |
 | `D` | Diagnostics and cache usage |
+| `!` | Mark that something just felt wrong, while [recording](#recording-how-chitra-performs) is on |
 | `Ctrl+,` | Preferences |
 | `Esc` | Fit a zoomed photo, then close the viewer, clear selection, or end a search or leave People |
 | `?` | Show or hide the shortcuts |
@@ -896,6 +897,7 @@ and uncomment only what you change: the rest keeps following Chitra's defaults.
 | `[slideshow]` `interval_s = 10` | | Seconds each photo stays on screen in a slideshow (`Shift+S`): 5 by default, from 1 to 600 |
 | `[icloud]` `writes = false` | `CHITRA_ICLOUD_WRITES=0` | Allow changes to iCloud: favoriting, moving photos to Recently Deleted, uploading photos and editing albums. On by default; `false` makes Chitra read-only |
 | `[icloud]` `work_after_close = false` | `CHITRA_WORK_AFTER_CLOSE=0` | [Finish a running sync, uploads and getting search ready](#after-you-close-the-window) after the window closes. On by default |
+| `[diagnostics]` `record = true` | `CHITRA_RECORD=1` | [Keep a record](#recording-how-chitra-performs) of what you do in Chitra and how fast it responds, on this computer only. Off by default. Applies at the next start |
 | `[viewer]` `videos_start_muted = true` | `CHITRA_VIDEOS_START_MUTED=1` | Start videos and Live Photos muted. If you mute or unmute in the viewer (`M`), that choice lasts until you quit |
 | `[grid]` `default_view = "months"` | `CHITRA_GRID_VIEW=months` | The grid view Chitra opens in: `years`, `months`, `days` (default) or `all`. Keys `1`-`4` switch views afterwards without changing it. Applies at the next start |
 | `[drag]` `format = "jpeg"` | `CHITRA_DRAG_FORMAT=jpeg` | The file other apps get when you drag a photo out: `auto` (default: the original when browsers and chat apps accept it, that is JPEG, PNG, GIF or WebP, else a JPEG), `jpeg` (always iCloud's JPEG rendition, with edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name) or `original` (always the original file, without edits). Videos always go out as they are |
@@ -923,6 +925,9 @@ the software that runs them from PyPI. Nothing about you or your photos is sent 
 - Photos and metadata, including the names of people and the small face pictures iCloud keeps
   of them, are stored **unencrypted** in `~/.cache/chitra` and
   `~/.local/share/chitra`.
+- [Recording how Chitra performs](#recording-how-chitra-performs), when you turn it on, keeps what you
+  click, type and search for, with the names of photos and albums, in `~/.local/state/chitra/recording`.
+  It never leaves your computer unless you share it.
 - Signing out removes the local session and saved Apple ID. It keeps the library for
   offline browsing unless you choose [Remove it](#syncing-with-icloud).
 
@@ -951,3 +956,14 @@ For questions, distro setup help, or early feedback, use
 [open a bug report](https://github.com/krthk/chitra/issues/new/choose) with your
 version, desktop environment, and steps to reproduce. Check existing issues first. Use
 synthetic photos when possible.
+
+### Recording how Chitra performs
+
+To help find slow spots and bugs, Chitra can keep a record of how you use it and how fast it responds: what
+you click and type, each wait for a photo, stutters while scrolling, messages it showed and its memory use. Turn on
+**Record how Chitra performs** under **Diagnostics** in Preferences, or set `record = true` under `[diagnostics]`
+in [Configuration](#configuration), and restart Chitra. The record stays in `~/.local/state/chitra/recording`;
+nothing is sent anywhere, and files older than 90 days are deleted.
+
+When something feels wrong, press `!`: the moment is marked, so whoever reads the record looks there first.
+`python3 scripts/recording_report.py`, from a copy of Chitra's source, prints a summary of the record.

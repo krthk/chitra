@@ -1338,6 +1338,34 @@ parsing, validation and saving all read it. Precedence is **environment variable
 
 > **Important CloudKit Rule:** Signed asset download URLs from `cvws.icloud-content.com` expire. `MASTERS` stores `recordName` and file checksums, **never** persisted signed URLs. On any `4xx` fetch failure, `chitra-sync` re-queries `records/lookup` for fresh URLs and retries once.
 
+### Usage recording (Q64)
+
+An opt-in record of real use, for an agent to find slow spots and bugs ([Q64](product.md#owner-decisions)). The
+setting `diagnostics.record` (`CHITRA_RECORD`) is off by default and takes effect at the next start. Nothing is sent
+anywhere: the files stay in `$XDG_STATE_HOME/chitra/recording` (`CHITRA_RECORD_DIR` overrides it).
+
+- **Off costs nothing.** No thread, file, event filter, signal connection or message handler exists; the few hot
+  paths that record (`ThumbImageProvider`) test one atomic flag. CI's bench runs with it off.
+- **On, recording doesn't distort what it measures.** An event is a fixed-size write into a ring of slots, claimed
+  with one atomic increment, from any thread, with no lock or allocation. Strings (object names, notice text) are
+  interned once, off the hot paths. The ring is a `MAP_SHARED` mapping of `recording/ring`, so after a crash the next
+  start recovers what the dead process recorded and marks that session as not ended cleanly.
+- **No polling.** A writer thread at the lowest priority sleeps until the window goes inactive or hidden, the ring
+  is half full, a mark is made or Chitra quits. It then turns events into JSON lines in `recording/YYYY-MM-DD.jsonl`
+  and adds a memory and CPU sample. Files older than 90 days are deleted at start.
+- **What is recorded for every feature:** each click, double-click, key and wheel gesture with the object names
+  under it and the time to the next frame; bursts of frames with the late ones; event-loop iterations over 8 ms;
+  view, viewer and search changes; image loads by tier and where they came from; notices, errors, the Diagnostics
+  log and Qt warnings; sync phases; focus; startup milestones; marks (`!`). The exact fields are the comment at the
+  top of `src/recorder.h`, which is the contract with the report.
+- **The report:** `python3 scripts/recording_report.py` reads the files and prints Markdown for an agent. It leads with
+  what got worse in the newest build compared with earlier ones, then the slowest interactions, what happened around
+  each mark, notice and error text by length, and Qt warnings. By default it reads only the installed app's sessions on
+  this computer: development and test builds run with the same settings and would mix in.
+- **Adding to it:** a feature whose slow or failing case doesn't show in those events records its own, through a typed
+  function in `chitra::rec`, behind `rec::on()`, and documents the fields in `recorder.h`. UI tests check that a real
+  input produces the events the report relies on.
+
 ---
 
 ## 6. Sidecar Control Plane Protocol (`chitra` ↔ `chitra-sync`)

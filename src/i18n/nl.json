@@ -804,5 +804,9 @@
   "Reset to default": "Herstel standaardwaarde",
   "Slideshow speed": "Snelheid diavoorstelling",
   "Couldn’t sign in to iCloud. See Diagnostics for details.": "Kan niet inloggen op iCloud. Zie Diagnostiek voor details.",
-  "Couldn’t clear the old library. See Diagnostics for details.": "Kan de oude bibliotheek niet wissen. Zie Diagnostiek voor details."
+  "Couldn’t clear the old library. See Diagnostics for details.": "Kan de oude bibliotheek niet wissen. Zie Diagnostiek voor details.",
+  "Record how Chitra performs": "Vastleggen hoe Chitra presteert",
+  "Kept on this computer, to find slow spots and bugs.": "Blijft op deze computer, om trage plekken en fouten te vinden.",
+  "Marked. What just happened is kept for review.": "Gemarkeerd. Wat er net gebeurde, wordt bewaard om na te kijken.",
+  "Mark something that felt slow or wrong": "Iets markeren dat traag of verkeerd aanvoelde"
 }

@@ -1,0 +1,129 @@
+"""scripts/recording_report.py: what the recording's report flags, from synthetic sessions."""
+from pathlib import Path
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+REPORT = ROOT / "scripts" / "recording_report.py"
+HOST = "testhost"
+
+
+def session(sid, commit, wall, installed=True, host=HOST, pid=100):
+    return {"ev": "session", "s": sid, "t": 0, "wall": wall, "commit": commit, "version": "0.9",
+            "installed": installed, "host": host, "pid": pid}
+
+
+def clicks(sid, target, frames, start=1000.0):
+    return [{"ev": "input", "s": sid, "t": start + i * 500, "kind": "click", "target": target,
+             "repeat": False, "frame_ms": ms} for i, ms in enumerate(frames)]
+
+
+class RecordingReportTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name)
+
+    def write(self, day, events, torn=""):
+        with (self.dir / f"{day}.jsonl").open("a") as f:
+            for e in events:
+                f.write(json.dumps(e) + "\n")
+            f.write(torn)
+
+    def run_report(self, *args):
+        out = subprocess.run([sys.executable, str(REPORT), "--dir", str(self.dir), "--host", HOST, "--no-coredumps",
+                              *args], capture_output=True, text=True, check=True)
+        return out.stdout
+
+    def section(self, text, title):
+        start = text.index(title)
+        end = text.find("\n## ", start + 1)
+        return text[start:end if end >= 0 else None]
+
+    def seed(self):
+        old_notice = {"ev": "notice", "s": "aaaa0001", "t": 9000, "text": "Synced.", "len": 7}
+        # The earlier build: two sessions, both quit.
+        for sid, wall in (("aaaa0001", "2026-12-01T10:00:00+05:30"), ("aaaa0002", "2026-12-02T10:00:00+05:30")):
+            self.write("2026-12-01", [session(sid, "1111111", wall)]
+                       + clicks(sid, "sidebar/navRecent", [20, 21, 22, 19, 20, 23])
+                       + clicks(sid, "grid/photoTile", [30, 31, 29, 30, 32, 30], start=5000)
+                       + [dict(old_notice, s=sid), {"ev": "quit", "s": sid, "t": 10000}])
+        # The newest: navRecent got three times slower, photoTile moved within the noise.
+        new_notice = {"ev": "notice", "s": "bbbb0001", "t": 9000,
+                      "text": "A brand new notice that says far more than anybody wants to read in one line.",
+                      "len": 79}
+        self.write("2026-12-10", [session("bbbb0001", "2222222", "2026-12-10T10:00:00+05:30")]
+                   + clicks("bbbb0001", "sidebar/navRecent", [60, 65, 70, 62, 66, 61])
+                   + clicks("bbbb0001", "grid/photoTile", [31, 33, 30, 34, 32, 33], start=5000)
+                   + [new_notice, dict(old_notice, s="bbbb0001"), {"ev": "quit", "s": "bbbb0001", "t": 10000}])
+        # Not counted by default: a build from a checkout, and another computer.
+        self.write("2026-12-11", [session("cccc0001", "3333333", "2026-12-11T11:00:00+05:30", installed=False)]
+                   + clicks("cccc0001", "sidebar/navRecent", [500] * 6) + [{"ev": "quit", "s": "cccc0001", "t": 9e3}])
+        self.write("2026-12-11", [session("dddd0001", "4444444", "2026-12-11T12:00:00+05:30", host="elsewhere")])
+        # A session of the newest build that never quit, cut off mid-line.
+        self.write("2026-12-11", [session("bbbb0002", "2222222", "2026-12-11T10:00:00+05:30", pid=4242),
+                                  {"ev": "mark", "s": "bbbb0002", "t": 2000},
+                                  {"ev": "busy", "s": "bbbb0002", "t": 1500, "ms": 40.0},
+                                  {"ev": "future_kind", "s": "bbbb0002", "t": 1600}],
+                   torn='{"ev":"input","s":"bbbb0002","t":21')
+
+    def test_flags_what_got_slower_and_not_noise(self):
+        self.seed()
+        worse = self.section(self.run_report(), "## What got worse")
+        rows = {line.split("|")[2].strip(): line for line in worse.splitlines() if line.startswith("|")}
+        self.assertIn("**worse**", rows["click sidebar/navRecent"])
+        self.assertNotIn("**worse**", rows["click grid/photoTile"])
+        self.assertIn("2222222", worse)
+        # New text is listed; text seen before isn't.
+        new_texts = self.section(worse, "### Notices, errors and Qt warnings new")
+        self.assertIn("A brand new notice", new_texts)
+        self.assertNotIn("Synced.", new_texts)
+
+    def test_reports_sessions_that_did_not_quit_and_marks(self):
+        self.seed()
+        text = self.run_report()
+        sessions = self.section(text, "## Sessions")
+        self.assertIn("`bbbb0002`", sessions)
+        self.assertNotIn("`bbbb0001`", sessions)
+        self.assertNotIn("3333333", sessions)  # a checkout's build
+        self.assertNotIn("4444444", sessions)  # another computer
+        marks = self.section(text, "## Around each mark")
+        self.assertIn("GUI thread busy 40 ms", marks)
+        self.assertIn("**long**", self.section(text, "## Text"))
+
+    def test_all_builds_adds_checkouts(self):
+        self.seed()
+        self.assertIn("3333333", self.section(self.run_report("--all-builds"), "## Sessions"))
+
+    def test_newest_build_summary_needs_no_earlier_build(self):
+        sid = "eeee0001"
+        self.write("2026-12-12", [session(sid, "5555555", "2026-12-12T10:00:00+05:30"),
+                                  {"ev": "milestone", "s": sid, "t": -50, "name": "main"},
+                                  {"ev": "milestone", "s": sid, "t": 250, "name": "first_frame"},
+                                  {"ev": "image", "s": sid, "t": 400, "tier": "display", "from": "disk", "ms": 18.0},
+                                  {"ev": "image", "s": sid, "t": 900, "tier": "display", "from": "disk", "ms": 42.0},
+                                  {"ev": "busy", "s": sid, "t": 1000, "ms": 25.0},
+                                  {"ev": "frames", "s": sid, "t": 1100, "n": 11, "ms": 180, "late": 1,
+                                   "worst_ms": 33.0, "hz": 60},
+                                  {"ev": "mem", "s": sid, "t": 2000, "rss_mb": 140, "hwm_mb": 151},
+                                  {"ev": "quit", "s": sid, "t": 3600000}])
+        text = self.run_report()
+        self.assertIn("nothing to compare yet", text)
+        rows = {line.split("|")[1].strip(): [c.strip() for c in line.split("|")[2:6]]
+                for line in self.section(text, "## How the newest build does").splitlines() if line.startswith("| ")}
+        self.assertEqual(rows["start to first frame (ms)"], ["1", "300", "300", "300"])
+        self.assertEqual(rows["image: display from disk (ms)"][0], "2")
+        self.assertEqual(rows["image: display from disk (ms)"][3], "42")
+        self.assertEqual(rows["peak memory per session (MB)"][3], "151")
+        self.assertIn("1.0 an hour", " ".join(rows))
+        self.assertIn("10.0% of frames late", " ".join(rows))
+
+    def test_nothing_recorded(self):
+        self.assertIn("No sessions", self.run_report())
+
+
+if __name__ == "__main__":
+    unittest.main()

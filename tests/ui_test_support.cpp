@@ -3,11 +3,13 @@
 
 #include "maptileprovider.h"
 #include "peoplecontroller.h"
+#include "recordprobe.h"
 #include "thumbimageprovider.h"
 
 namespace chitra_test {
 
 UiHarness::~UiHarness() {
+    chitra::rec::finish(); // as main() does: before the window and Backend go
     if (backend) {
         backend->detachImageProvider();
         backend->detachMapTileProvider();
@@ -88,6 +90,8 @@ bool UiHarness::init(const QString &prefix,
         return openerWorks;
     };
     backend = std::make_unique<chitra::Backend>(options, &picker);
+    // As main() does: CHITRA_RECORD=1 records the test's window into CHITRA_RECORD_DIR.
+    chitra::rec::startIfWanted(*backend);
     modelTester = std::make_unique<QAbstractItemModelTester>(
         backend->rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
 
@@ -104,6 +108,7 @@ bool UiHarness::init(const QString &prefix,
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return false;
+    chitra::rec::install(engine, *backend);
     window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     if (!window)
         return false;

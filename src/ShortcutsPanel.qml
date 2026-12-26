@@ -102,6 +102,7 @@ Item {
             { id: "chitra", title: "Chitra", rows: [
                 { combos: [["Ctrl", ","]], action: qsTr("Preferences") },
                 { combos: [["D"]], action: qsTr("Diagnostics and cache") },
+                { combos: [["!"]], action: qsTr("Mark something that felt slow or wrong"), hidden: !(b && b.recording) },
                 { combos: [["?"]], action: qsTr("Show or hide the shortcuts") },
                 { combos: [["Q"]], action: qsTr("Quit") }
             ] }

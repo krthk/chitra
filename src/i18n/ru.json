@@ -729,5 +729,9 @@
   "Reset to default": "Вернуть по умолчанию",
   "Slideshow speed": "Скорость слайд-шоу",
   "Couldn’t sign in to iCloud. See Diagnostics for details.": "Не удалось войти в iCloud. Подробности — в «Диагностике».",
-  "Couldn’t clear the old library. See Diagnostics for details.": "Не удалось очистить старую медиатеку. Подробности — в «Диагностике»."
+  "Couldn’t clear the old library. See Diagnostics for details.": "Не удалось очистить старую медиатеку. Подробности — в «Диагностике».",
+  "Record how Chitra performs": "Записывать работу Chitra",
+  "Kept on this computer, to find slow spots and bugs.": "Хранится на этом компьютере, чтобы находить медленные места и ошибки.",
+  "Marked. What just happened is kept for review.": "Отмечено. То, что сейчас произошло, сохранено для разбора.",
+  "Mark something that felt slow or wrong": "Отметить то, что показалось медленным или неправильным"
 }

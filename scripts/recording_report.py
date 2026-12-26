@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+"""What Chitra's recording (diagnostics.record) says, as Markdown for an agent to read.
+Standard library only.
+
+  recording_report.py [--dir DIR] [--since YYYY-MM-DD] [--all-builds] [--host H] [--no-coredumps]
+
+Reads the JSON lines src/recorder.h describes, from $CHITRA_RECORD_DIR or
+~/.local/state/chitra/recording. By default only sessions of the installed app on this
+computer count: --all-builds adds builds run from a checkout, --host reads another
+computer's sessions (copied here). Sections: sessions per build, what got worse in the
+newest build, how the newest build does, the slowest interactions, what led up to each mark (!), notice and error
+texts, and Qt's warnings. A torn last line or an event kind this script doesn't know is
+skipped.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+
+ROWS = 15  # rows per table
+SLOW_MS = 50.0  # an input over this, to its frame, is slow
+WORSE_RATIO = 1.5  # what got worse: at least this many times the earlier value...
+WORSE_MS = 10.0  # ...and at least this much more
+MIN_SAMPLES = 5
+MARK_WINDOW_MS = 30000.0
+LONG_TEXT = 60
+
+
+@dataclass
+class Session:
+    sid: str
+    info: dict = field(default_factory=dict)
+    events: list = field(default_factory=list)
+
+    @property
+    def commit(self) -> str:
+        return self.info.get("commit") or self.info.get("version") or "unknown"
+
+    @property
+    def wall(self) -> datetime | None:
+        try:
+            return datetime.fromisoformat(self.info["wall"])
+        except (KeyError, ValueError, TypeError):
+            return None
+
+    def of(self, ev: str) -> list[dict]:
+        return [e for e in self.events if e.get("ev") == ev]
+
+    @property
+    def quit(self) -> bool:
+        return any(e.get("ev") == "quit" for e in self.events)
+
+    @property
+    def ended(self) -> bool:
+        return any(e.get("ev") == "ended" for e in self.events)
+
+    @property
+    def hours(self) -> float:
+        times = [e["t"] for e in self.events if isinstance(e.get("t"), (int, float))]
+        return max(0.0, max(times, default=0.0)) / 3_600_000
+
+    def when(self, t: float) -> str:
+        """The wall time of an event at t, or t itself when the session's start is unknown."""
+        wall = self.wall
+        if wall is None:
+            return f"t={t / 1000:.1f}s"
+        return (wall + timedelta(milliseconds=t)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def default_dir() -> Path:
+    if os.environ.get("CHITRA_RECORD_DIR"):
+        return Path(os.environ["CHITRA_RECORD_DIR"])
+    state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
+    return Path(state) / "chitra/recording"
+
+
+def load(directory: Path, since: date | None) -> dict[str, Session]:
+    sessions: dict[str, Session] = {}
+    for path in sorted(directory.glob("*.jsonl")):
+        try:
+            day = date.fromisoformat(path.stem)
+        except ValueError:
+            continue
+        if since and day < since:
+            continue
+        with path.open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue  # torn: the app stopped mid-write
+                if not isinstance(event, dict) or not isinstance(event.get("s"), str):
+                    continue
+                session = sessions.setdefault(event["s"], Session(event["s"]))
+                if event.get("ev") == "session":
+                    session.info = event
+                else:
+                    session.events.append(event)
+    for session in sessions.values():
+        session.events.sort(key=lambda e: e.get("t") if isinstance(e.get("t"), (int, float)) else 0)
+    return sessions
+
+
+def chosen(sessions: dict[str, Session], host: str, all_builds: bool) -> list[Session]:
+    out = []
+    for s in sessions.values():
+        if s.info.get("host", host) != host:
+            continue
+        if not all_builds and s.info.get("installed") is not True:
+            continue
+        out.append(s)
+    return sorted(out, key=lambda s: s.wall.timestamp() if s.wall else 0)
+
+
+def percentile(values: list[float], p: float) -> float:
+    if not values:
+        return float("nan")
+    ordered = sorted(values)
+    k = (len(ordered) - 1) * p
+    lo, hi = int(k), min(int(k) + 1, len(ordered) - 1)
+    return ordered[lo] + (ordered[hi] - ordered[lo]) * (k - lo)
+
+
+def fmt(v: float, digits: int = 0) -> str:
+    return "–" if v != v else f"{v:.{digits}f}"
+
+
+def table(header: list[str], rows: list[list[str]], more: int = 0) -> str:
+    if not rows:
+        return "_None._\n"
+    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    lines += ["| " + " | ".join(cell.replace("|", "\\|").replace("\n", " ") for cell in row) + " |" for row in rows]
+    if more > 0:
+        lines.append(f"\n_{more} more not shown._")
+    return "\n".join(lines) + "\n"
+
+
+def input_key(e: dict) -> str:
+    kind = e.get("kind", "?")
+    target = e.get("target") or "?"
+    if kind == "key":
+        return f"key {e.get('key', '?')} in {target}"
+    return f"{kind} {target}"
+
+
+def coredumps() -> dict[int, dict]:
+    try:
+        out = subprocess.run(["coredumpctl", "list", "--json=short", "--no-pager"], capture_output=True,
+                             text=True, timeout=20).stdout
+        return {int(d["pid"]): d for d in json.loads(out or "[]") if "pid" in d}
+    except (OSError, ValueError, subprocess.SubprocessError, TypeError, KeyError):
+        return {}
+
+
+def builds(sessions: list[Session]) -> list[tuple[str, list[Session]]]:
+    """Sessions grouped by build, newest build (by its latest session) last."""
+    groups: dict[str, list[Session]] = defaultdict(list)
+    for s in sessions:
+        groups[s.commit].append(s)
+    return sorted(groups.items(), key=lambda kv: max((s.wall.timestamp() if s.wall else 0) for s in kv[1]))
+
+
+def section_sessions(sessions: list[Session], dumps: dict[int, dict] | None) -> str:
+    rows = []
+    unquit = []
+    for commit, group in reversed(builds(sessions)):
+        no_quit = [s for s in group if not s.quit]
+        unquit += no_quit
+        first = min((s.wall for s in group if s.wall), default=None)
+        rows.append([commit, group[0].info.get("version", "?"), str(len(group)),
+                     fmt(sum(s.hours for s in group), 1), str(len(no_quit)),
+                     str(sum(len(s.of("mark")) for s in group)), first.strftime("%Y-%m-%d") if first else "?"])
+    out = "## Sessions\n\n" + table(["build", "version", "sessions", "hours", "no quit", "marks", "first"],
+                                    rows[:ROWS], len(rows) - ROWS)
+    if unquit:
+        out += "\nSessions that didn't quit (newest first):\n\n"
+        lines = []
+        for s in reversed(unquit[-ROWS:]):
+            how = "ended without quitting" if s.ended else "still open, or not read back yet"
+            line = f"- `{s.sid}` {s.when(0)} ({s.commit}): {how}"
+            if dumps is not None:
+                dump = dumps.get(int(s.info.get("pid", -1)))
+                if dump:
+                    line += f"; core dump: {dump.get('exe') or dump.get('comm', '?')} signal {dump.get('sig', '?')}"
+            lines.append(line)
+        out += "\n".join(lines) + "\n"
+    return out
+
+
+def worse(old: float, new: float, min_delta: float) -> bool:
+    return old == old and new == new and new >= WORSE_RATIO * old and new - old >= min_delta
+
+
+def compare_rows(old: dict[str, list[float]], new: dict[str, list[float]], min_delta: float) -> list[list[str]]:
+    rows = []
+    for key in set(old) & set(new):
+        a, b = old[key], new[key]
+        if len(a) < MIN_SAMPLES or len(b) < MIN_SAMPLES:
+            continue
+        p90a, p90b = percentile(a, 0.9), percentile(b, 0.9)
+        ratio = p90b / p90a if p90a > 0 else float("inf")
+        rows.append((worse(p90a, p90b, min_delta), ratio, [
+            "**worse**" if worse(p90a, p90b, min_delta) else "", key, f"{len(a)}/{len(b)}",
+            f"{fmt(percentile(a, 0.5))} → {fmt(percentile(b, 0.5))}", f"{fmt(p90a)} → {fmt(p90b)}", fmt(ratio, 2)]))
+    rows.sort(key=lambda r: (not r[0], -r[1]))
+    return [r[2] for r in rows]
+
+
+def texts(sessions: list[Session], kinds: tuple[str, ...]) -> dict[str, int]:
+    counts: dict[str, int] = defaultdict(int)
+    for s in sessions:
+        for e in s.events:
+            if e.get("ev") in kinds:
+                counts[f"{e['ev']}: {normalise(e.get('text', ''), e.get('category'))}"] += 1
+    return counts
+
+
+def normalise(text: str, category: str | None = None) -> str:
+    text = re.sub(r"(?:qrc|file):/+\S+?(?=[:\s]|$)|(?<![\w.])/(?:[\w.@+-]+/)+[\w.@+-]*", "<path>", text)
+    text = re.sub(r"0x[0-9a-fA-F]+", "0x…", text)
+    text = re.sub(r"\d+(?:\.\d+)?", "N", text)
+    return f"[{category}] {text}" if category else text
+
+
+def section_health(sessions: list[Session]) -> str:
+    """How the newest build does on its own, so one build already says something."""
+    groups = builds(sessions)
+    if not groups:
+        return ""
+    newest, group = groups[-1]
+    hours = sum(s.hours for s in group)
+    out = f"## How the newest build does\n\n{newest}: {len(group)} sessions, {fmt(hours, 1)} hours.\n\n"
+    rows = []
+    for name in ("first_frame", "catalog_ready"):
+        times = [float(e["t"]) - main for s in group
+                 for main in [next((float(m["t"]) for m in s.of("milestone") if m.get("name") == "main"), None)]
+                 if main is not None
+                 for e in s.of("milestone") if e.get("name") == name and isinstance(e.get("t"), (int, float))]
+        if times:
+            rows.append([f"start to {name.replace('_', ' ')} (ms)", str(len(times)), fmt(percentile(times, 0.5)),
+                         fmt(percentile(times, 0.9)), fmt(max(times))])
+    by_image: dict[str, list[float]] = defaultdict(list)
+    for s in group:
+        for e in s.of("image"):
+            if isinstance(e.get("ms"), (int, float)):
+                by_image[f"image: {e.get('tier', '?')} from {e.get('from', '?')} (ms)"].append(float(e["ms"]))
+    for key in sorted(by_image):
+        v = by_image[key]
+        rows.append([key, str(len(v)), fmt(percentile(v, 0.5)), fmt(percentile(v, 0.9)), fmt(max(v))])
+    busy = [float(e["ms"]) for s in group for e in s.of("busy") if isinstance(e.get("ms"), (int, float))]
+    if busy:
+        rows.append([f"GUI thread busy over 8 ms (ms; {fmt(len(busy) / hours if hours else 0, 1)} an hour)",
+                     str(len(busy)), fmt(percentile(busy, 0.5)), fmt(percentile(busy, 0.9)), fmt(max(busy))])
+    worst = [float(e["worst_ms"]) for s in group for e in s.of("frames") if isinstance(e.get("worst_ms"), (int, float))]
+    late = sum(e.get("late", 0) for s in group for e in s.of("frames"))
+    intervals = sum(max(0, e.get("n", 0) - 1) for s in group for e in s.of("frames"))
+    if worst:
+        rows.append([f"worst frame of a burst (ms; {fmt(100 * late / intervals if intervals else 0, 1)}% of frames late)",
+                     str(len(worst)), fmt(percentile(worst, 0.5)), fmt(percentile(worst, 0.9)), fmt(max(worst))])
+    peaks = [max((float(e.get("hwm_mb", 0)) for e in s.of("mem")), default=0.0) for s in group]
+    peaks = [p for p in peaks if p > 0]
+    if peaks:
+        rows.append(["peak memory per session (MB)", str(len(peaks)), fmt(percentile(peaks, 0.5)),
+                     fmt(percentile(peaks, 0.9)), fmt(max(peaks))])
+    return out + table(["measure", "samples", "p50", "p90", "max"], rows)
+
+
+def section_worse(sessions: list[Session]) -> str:
+    out = "## What got worse\n\n"
+    groups = builds(sessions)
+    if len(groups) < 2:
+        return out + "Only one build recorded: nothing to compare yet.\n"
+    newest, new = groups[-1]
+    old = [s for _, group in groups[:-1] for s in group]
+    out += f"The newest build, {newest} ({len(new)} sessions), against {len(old)} earlier sessions. "
+    out += f"**worse**: p90 at least {WORSE_RATIO}× and {WORSE_MS:.0f} ms more.\n\n"
+
+    def frames_by_target(group: list[Session]) -> dict[str, list[float]]:
+        d: dict[str, list[float]] = defaultdict(list)
+        for s in group:
+            for e in s.of("input"):
+                if isinstance(e.get("frame_ms"), (int, float)):
+                    d[input_key(e)].append(float(e["frame_ms"]))
+        return d
+
+    rows = compare_rows(frames_by_target(old), frames_by_target(new), WORSE_MS)
+    out += "### Input to frame (ms)\n\n" + table(["", "target", "samples", "p50", "p90", "p90 ×"], rows[:ROWS],
+                                                  len(rows) - ROWS)
+
+    def images(group: list[Session]) -> dict[str, list[float]]:
+        d: dict[str, list[float]] = defaultdict(list)
+        for s in group:
+            for e in s.of("image"):
+                if isinstance(e.get("ms"), (int, float)):
+                    d[f"{e.get('tier', '?')} from {e.get('from', '?')}"].append(float(e["ms"]))
+        return d
+
+    rows = compare_rows(images(old), images(new), WORSE_MS)
+    out += "\n### Images (ms, asked to shown)\n\n" + table(["", "tier", "samples", "p50", "p90", "p90 ×"], rows)
+
+    def overall(group: list[Session]) -> tuple[float, float, float]:
+        hours = sum(s.hours for s in group)
+        busy = sum(len(s.of("busy")) for s in group)
+        late = sum(e.get("late", 0) for s in group for e in s.of("frames"))
+        intervals = sum(max(0, e.get("n", 0) - 1) for s in group for e in s.of("frames"))
+        rss = [max((e.get("hwm_mb", 0) for e in s.of("mem")), default=float("nan")) for s in group]
+        rss = [r for r in rss if r == r]
+        return (busy / hours if hours > 0 else float("nan"), late / intervals if intervals else float("nan"),
+                percentile(rss, 0.5))
+
+    (busy_a, late_a, rss_a), (busy_b, late_b, rss_b) = overall(old), overall(new)
+    rows = [
+        ["**worse**" if worse(busy_a, busy_b, 10) else "", "GUI thread busy over 8 ms, per hour",
+         fmt(busy_a, 1), fmt(busy_b, 1)],
+        ["**worse**" if worse(late_a, late_b, 0.05) else "", "late frames, % of frame intervals",
+         fmt(late_a * 100, 1), fmt(late_b * 100, 1)],
+        ["**worse**" if rss_a == rss_a and rss_b == rss_b and rss_b >= 1.2 * rss_a and rss_b - rss_a >= 50 else "",
+         "peak memory (MB, median session; worse: 1.2× and 50 MB)", fmt(rss_a), fmt(rss_b)],
+    ]
+    out += "\n### Overall\n\n" + table(["", "measure", "earlier", "newest"], rows)
+
+    before, now = texts(old, ("notice", "error", "qt")), texts(new, ("notice", "error", "qt"))
+    fresh = sorted(((n, t) for t, n in now.items() if t not in before), reverse=True)
+    out += "\n### Notices, errors and Qt warnings new in this build\n\n"
+    out += table(["count", "text"], [[str(n), t] for n, t in fresh[:ROWS]], len(fresh) - ROWS)
+    return out
+
+
+def section_slowest(sessions: list[Session]) -> str:
+    samples: dict[str, list[tuple[float, Session, dict]]] = defaultdict(list)
+    for s in sessions:
+        for e in s.of("input"):
+            if isinstance(e.get("frame_ms"), (int, float)):
+                samples[input_key(e)].append((float(e["frame_ms"]), s, e))
+    rows = []
+    for key, values in samples.items():
+        times = [v for v, _, _ in values]
+        slow = [v for v in times if v > SLOW_MS]
+        if not slow:
+            continue
+        p90 = percentile(times, 0.9)
+        worst, s, e = max(values, key=lambda v: v[0])
+        rows.append((len(slow) * p90, [key, str(len(times)), str(len(slow)), fmt(percentile(times, 0.5)), fmt(p90),
+                                       fmt(worst), f"{s.when(e.get('t', 0))} `{s.sid}`"]))
+    rows.sort(key=lambda r: -r[0])
+    return (f"## Slowest interactions\n\nInputs whose next frame took over {SLOW_MS:.0f} ms, by count × p90.\n\n"
+            + table(["target", "samples", "slow", "p50 ms", "p90 ms", "worst ms", "worst at"],
+                    [r[1] for r in rows[:ROWS]], len(rows) - ROWS))
+
+
+def describe(e: dict) -> str | None:
+    ev = e.get("ev")
+    if ev == "input":
+        frame = e.get("frame_ms")
+        return f"{input_key(e)} → " + (f"{frame:.0f} ms" if isinstance(frame, (int, float)) else "no frame")
+    if ev == "busy":
+        return f"GUI thread busy {e.get('ms', 0):.0f} ms"
+    if ev == "frames" and e.get("late"):
+        return f"{e.get('late')} of {e.get('n')} frames late, worst {e.get('worst_ms', 0):.0f} ms"
+    if ev in ("notice", "error"):
+        return f"{ev}: {e.get('text', '')}"
+    if ev == "qt":
+        return f"Qt {e.get('level')}: {e.get('text', '')}"
+    if ev == "image" and (not e.get("ok", True) or e.get("ms", 0) > 200):
+        outcome = "failed after" if not e.get("ok", True) else "took"
+        return f"{e.get('tier')} image {e.get('asset')} {outcome} {e.get('ms', 0):.0f} ms"
+    if ev == "view":
+        return f"view {e.get('view')}" + (f" viewer #{e.get('index')}" if e.get("viewer") else "")
+    return None
+
+
+def section_marks(sessions: list[Session]) -> str:
+    marks = [(s, e) for s in sessions for e in s.of("mark")]
+    out = "## Around each mark\n\n"
+    if not marks:
+        return out + "_No marks._\n"
+    for s, mark in list(reversed(marks))[:ROWS]:
+        t = mark.get("t", 0)
+        out += f"### {s.when(t)} (`{s.sid}`, {s.commit})\n\n"
+        lines = []
+        for e in s.events:
+            et = e.get("t", 0)
+            if t - MARK_WINDOW_MS <= et < t and (text := describe(e)):
+                lines.append(f"- {(et - t) / 1000:+.1f} s {text}")
+        out += ("\n".join(lines[-25:]) if lines else "_Nothing recorded in the 30 s before._") + "\n\n"
+    return out
+
+
+def section_texts(sessions: list[Session]) -> str:
+    counts: dict[tuple[str, str], int] = defaultdict(int)
+    for s in sessions:
+        for e in s.events:
+            if e.get("ev") in ("notice", "error"):
+                counts[(e["ev"], e.get("text", ""))] += 1
+    rows = sorted(counts.items(), key=lambda kv: -len(kv[0][1]))
+    return ("## Text\n\nNotices and errors, longest first. **long**: over 60 characters.\n\n"
+            + table(["", "kind", "length", "count", "text"],
+                    [["**long**" if len(text) > LONG_TEXT else "", kind, str(len(text)), str(n), text]
+                     for (kind, text), n in rows[:ROWS]], len(rows) - ROWS))
+
+
+def section_qt(sessions: list[Session]) -> str:
+    counts: dict[str, int] = defaultdict(int)
+    capped = 0
+    for s in sessions:
+        for e in s.events:
+            if e.get("ev") == "qt":
+                counts[f"{e.get('level')}: {normalise(e.get('text', ''), e.get('category'))}"] += 1
+            capped += e.get("ev") == "qt_capped"
+    rows = sorted(counts.items(), key=lambda kv: -kv[1])
+    out = "## Qt warnings\n\n" + table(["count", "warning"], [[str(n), t] for t, n in rows[:ROWS]], len(rows) - ROWS)
+    if capped:
+        out += f"\n{capped} sessions logged more than 2000 and stopped recording them.\n"
+    return out
+
+
+def report(directory: Path, since: date | None, host: str, all_builds: bool, with_coredumps: bool) -> str:
+    sessions = chosen(load(directory, since), host, all_builds)
+    head = f"# Chitra recording: {directory}\n\n"
+    if not sessions:
+        return head + (f"No sessions of {'any' if all_builds else 'the installed'} build on {host}"
+                       + (f" since {since}" if since else "") + ".\n")
+    parts = [section_sessions(sessions, coredumps() if with_coredumps else None), section_health(sessions),
+             section_worse(sessions),
+             section_slowest(sessions), section_marks(sessions), section_texts(sessions), section_qt(sessions)]
+    return head + "\n".join(parts)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--dir", type=Path, default=default_dir(), help="where the recording is")
+    parser.add_argument("--since", type=date.fromisoformat, help="only days from this one (YYYY-MM-DD)")
+    parser.add_argument("--all-builds", action="store_true", help="also builds run from a checkout")
+    parser.add_argument("--host", default=socket.gethostname(), help="sessions of this computer")
+    parser.add_argument("--no-coredumps", action="store_true", help="don't look for core dumps")
+    args = parser.parse_args(argv)
+    sys.stdout.write(report(args.dir, args.since, args.host, args.all_builds, not args.no_coredumps))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,116 @@
+// The recording (diagnostics.record): when the user turns it on, Chitra keeps a record on
+// this computer of what they do in it and how fast it answers, for an agent to read later
+// (scripts/recording_report.py) and find slow spots and bugs. Nothing leaves the computer.
+//
+// Off (the default) nothing is set up: no thread, file, filter or handler, and every hook
+// costs on(), one relaxed atomic load. On, recording an event is a fixed-size write into a
+// ring of memory: no lock, allocation or disk I/O. A writer thread at the lowest priority
+// turns the ring into JSON lines when the window loses focus or hides, the ring is half
+// full, the user marks a moment (!) or Chitra quits; it never wakes for anything else. The
+// ring is a shared mapping of <dir>/ring, so the next start writes out what a crash left.
+//
+// JSONL, <dir>/YYYY-MM-DD.jsonl (the local date of the write), files older than 90 days
+// removed at start. The report reads this; keep it stable. Every line has "ev" (the kind),
+// "s" (the session, 8 hex digits) and "t" (ms since the session started, 3 decimals; a
+// line's t is when its event began, so lines can come slightly out of order):
+//   session    first line of a session: wall (local ISO-8601 with offset), pid, version,
+//              commit, exe, installed (exe under ~/.local/lib/chitra/ or /usr/), host, qt,
+//              platform, screens [{w,h,hz,dpr}], cpus, mem_mb, process_start_ms (negative:
+//              before t=0), crash_recovery (an earlier session's events were recovered),
+//              ring ("file", or "memory" when another process holds the ring: no recovery)
+//   milestone  name: main | qml_loaded | first_frame | catalog_ready
+//   input      kind: click | dblclick | key | wheel; target "outer/inner" objectNames
+//              (at most 4) under the pointer or of the focused item, "(Type)" when none
+//              is named; key and text for keys; repeat; frame_ms: to the next frame
+//              swapped, null when none came within 1 s. Wheel: the first after 300 ms.
+//   frames     n, ms, late, worst_ms, hz: a burst of at least 3 frames (a 100 ms gap ends
+//              one); late counts intervals over 1.5x the refresh interval
+//   busy       ms: one pass of the GUI event loop over 8 ms
+//   view       view, album, viewer, index, search
+//   image      tier: thumb | preview | display | region; asset (composite key); from:
+//              memory | disk | download; ms (asked to delivered or failed); decode_ms; w;
+//              h; ok. Display and region always, thumb and preview when slow (30 ms),
+//              failed or downloaded
+//   notice     text, len        error   text, len        log   text
+//   qt         level: warning | critical | fatal; category; text (2000 a session, then
+//              one qt_capped line)
+//   sync       phase            focus   state: active | inactive | hidden | shown
+//   mark       the user pressed ! to keep what just happened
+//   mem        rss_mb, hwm_mb, user_s, sys_s, reason: written with each flush
+//   dropped    n: events lost because the ring filled faster than it was written out
+//   quit       the session ended normally
+//   ended      clean: false; the session's events were recovered after it didn't quit
+
+#pragma once
+
+#include <QJsonObject>
+#include <QString>
+#include <QStringView>
+
+#include <atomic>
+#include <cstdint>
+#include <ctime>
+
+namespace chitra::rec {
+
+namespace detail {
+inline std::atomic<bool> g_on{false};
+}
+
+// Whether a recording runs. The only cost hooks pay while it doesn't.
+inline bool on() { return detail::g_on.load(std::memory_order_relaxed); }
+
+// CLOCK_MONOTONIC in ns, the clock every event is stamped with.
+inline int64_t now() {
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
+}
+
+// First thing in main(): the main milestone's time.
+void markMainEntry();
+
+// $CHITRA_RECORD_DIR, else ~/.local/state/chitra/recording.
+QString defaultDirectory();
+
+// Maps <dir>/ring, writes out what an earlier session left in it, and starts the writer.
+// info holds what only the GUI thread knows (version, exe, screens…) for the session line.
+// False, and nothing changes, when the directory or ring can't be set up or a recording runs.
+bool start(const QString &dir, const QJsonObject &info);
+// Writes out the rest and a quit line, marks the ring written, and unmaps it.
+void stop();
+// Wakes the writer to write out what is recorded. reason is a string literal.
+void flushSoon(const char *reason);
+// The id of text in this session's strings (0 for empty text). Takes a lock: not for hot paths.
+uint32_t intern(QStringView text);
+
+enum class Milestone : uint8_t { Main, QmlLoaded, FirstFrame, CatalogReady };
+enum class InputKind : uint8_t { Click, DoubleClick, Key, Wheel };
+enum class ImageTier : uint8_t { Thumb, Preview, Display, Region };
+enum class ImageFrom : uint8_t { Memory, Disk, Download };
+enum class Focus : uint8_t { Active, Inactive, Hidden, Shown };
+
+// Each records one event when on(), and does nothing otherwise. Times are now() values.
+void milestone(Milestone name, int64_t t);
+void input(InputKind kind, uint32_t target, uint32_t key, uint32_t text, bool repeat, int64_t t);
+void inputFrame(int64_t t); // the next frame after input(): gives inputs their frame_ms
+void frames(int64_t start, uint32_t n, int64_t duration, uint32_t late, int64_t worst, uint32_t refreshMilliHz);
+void busy(int64_t start, int64_t duration);
+void view(uint32_t view, uint32_t album, bool viewer, int index, uint32_t search);
+void image(ImageTier tier, ImageFrom from, uint32_t asset, int64_t asked, int64_t decode, int w, int h, bool ok);
+void notice(const QString &text);
+void error(const QString &text);
+void log(const QString &text);
+void qtMessage(QtMsgType type, const char *category, const QString &text);
+void sync(const QString &phase);
+void focus(Focus state);
+void mark();
+
+// Tests: ends the session as a crash would, without writing out the ring or marking it.
+void abandonForTest();
+// Tests: the ring's size in events.
+uint32_t capacityForTest();
+// Tests: while held, a ring half full doesn't wake the writer.
+void holdWriterForTest(bool hold);
+
+} // namespace chitra::rec

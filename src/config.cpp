@@ -67,6 +67,9 @@ const QVector<Setting> &schema() {
         // How long each photo of a slideshow (F1.18, Shift+S) stays on screen.
         {QStringLiteral("slideshow.interval_s"), Type::Number, 5.0, 1, nullptr, true,
          "Seconds each photo stays on screen in a slideshow (Shift+S), from 1 to 600.", {}, 600},
+        // The recording an agent reads to find slow spots (recorder.h): off unless asked for.
+        {QStringLiteral("diagnostics.record"), Type::Bool, false, 0, "CHITRA_RECORD", false,
+         "Keep a record of what you do in Chitra and how fast it responds, on this computer only, to find slow spots and bugs."},
     };
     return settings;
 }

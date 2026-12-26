@@ -769,5 +769,9 @@
   "Reset to default": "恢复默认值",
   "Slideshow speed": "幻灯片放映速度",
   "Couldn’t sign in to iCloud. See Diagnostics for details.": "无法登录 iCloud。详情请查看“诊断”。",
-  "Couldn’t clear the old library. See Diagnostics for details.": "无法清除旧图库。详情请查看“诊断”。"
+  "Couldn’t clear the old library. See Diagnostics for details.": "无法清除旧图库。详情请查看“诊断”。",
+  "Record how Chitra performs": "记录 Chitra 的运行表现",
+  "Kept on this computer, to find slow spots and bugs.": "仅保存在这台电脑上，用于找出卡顿和错误。",
+  "Marked. What just happened is kept for review.": "已标记。刚才发生的情况会保留以供检查。",
+  "Mark something that felt slow or wrong": "标记感觉缓慢或不对的地方"
 }

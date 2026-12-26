@@ -52,6 +52,7 @@
 #include "peoplecontroller.h"
 #include "portalrequest.h"
 #include "previewpreparation.h"
+#include "recorder.h"
 #include "searchcontroller.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
@@ -6362,6 +6363,18 @@ void Backend::reportConfigProblem(const QString &message, bool failedSave) {
 void Backend::settleSaveProblem() {
     if (m_saveProblemShown && m_configWriter && !m_configWriter->hasPending())
         reportConfigProblem({});
+}
+
+bool Backend::recording() const {
+    return rec::on();
+}
+
+void Backend::markRecording() {
+    if (!rec::on())
+        return;
+    rec::mark();
+    rec::flushSoon("mark");
+    setNotice(tr("Marked. What just happened is kept for review."));
 }
 
 void Backend::setNotice(const QString &msg) {

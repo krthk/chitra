@@ -804,5 +804,9 @@
   "Reset to default": "Auf Standard zurücksetzen",
   "Slideshow speed": "Tempo der Diashow",
   "Couldn’t sign in to iCloud. See Diagnostics for details.": "Anmeldung bei iCloud fehlgeschlagen. Details findest du unter „Diagnose“.",
-  "Couldn’t clear the old library. See Diagnostics for details.": "Die alte Mediathek konnte nicht entfernt werden. Details findest du unter „Diagnose“."
+  "Couldn’t clear the old library. See Diagnostics for details.": "Die alte Mediathek konnte nicht entfernt werden. Details findest du unter „Diagnose“.",
+  "Record how Chitra performs": "Aufzeichnen, wie Chitra läuft",
+  "Kept on this computer, to find slow spots and bugs.": "Bleibt auf diesem Computer, um langsame Stellen und Fehler zu finden.",
+  "Marked. What just happened is kept for review.": "Markiert. Was gerade passiert ist, wird zur Prüfung aufbewahrt.",
+  "Mark something that felt slow or wrong": "Etwas markieren, das langsam oder falsch wirkte"
 }

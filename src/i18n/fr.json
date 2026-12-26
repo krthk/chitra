@@ -723,5 +723,9 @@
   "Reset to default": "Rétablir la valeur par défaut",
   "Slideshow speed": "Vitesse du diaporama",
   "Couldn’t sign in to iCloud. See Diagnostics for details.": "Impossible de se connecter à iCloud. Voir Diagnostics pour en savoir plus.",
-  "Couldn’t clear the old library. See Diagnostics for details.": "Impossible d’effacer l’ancienne photothèque. Voir Diagnostics pour en savoir plus."
+  "Couldn’t clear the old library. See Diagnostics for details.": "Impossible d’effacer l’ancienne photothèque. Voir Diagnostics pour en savoir plus.",
+  "Record how Chitra performs": "Enregistrer les performances de Chitra",
+  "Kept on this computer, to find slow spots and bugs.": "Conservé sur cet ordinateur, pour trouver les lenteurs et les bugs.",
+  "Marked. What just happened is kept for review.": "Marqué. Ce qui vient de se passer est conservé pour être examiné.",
+  "Mark something that felt slow or wrong": "Marquer ce qui a semblé lent ou anormal"
 }

@@ -106,6 +106,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 
 - [ ] CI's `bench-runtime` and `bench-static` jobs show no unaccepted regression. For changes that target performance, also paste base/head `bin/bench --base-build-dir <base>` numbers from a quiet machine into the PR.
 - [ ] No new work on the GUI thread (I/O, decoding, SQL writes); verified by the GUI-thread watchdog (F0.2).
+- [ ] The [usage recording](architecture.md#usage-recording-q64) shows the feature's speed and failures. Clicks, keys, frames, waits, image loads, notices and Qt warnings are recorded for every feature; a feature whose slow or failing case shows in none of them records an event of its own (Q63).
 - [ ] Optional subsystems are not loaded at startup (`bin/bench --startup-modules` shows an unchanged module list).
 - [ ] Acceptance-criteria table written per the chitra-qa change-risk checklist, with evidence for each row.
 - [ ] CI's `pr`, `sanitizer`, `bench-runtime` and `bench-static` jobs pass on the PR. Report any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected.
@@ -639,5 +640,17 @@ account) still asks. All text in the app follows the [rules for it](../AGENTS.md
 Cancel has the focus. The photos stay in the library, and there is no Undo. Not included: folders, which
 hold other albums; Shared Albums, because deleting one removes its photos for everyone in it. Renaming
 albums and removing photos from them stay with #33.
+
+**Q64. May Chitra keep a record of how it is used, for an agent to find slow spots and bugs (#691, #692, #693, #694)?**
+✅ **Decided (2026-12-25):** Yes, off by default, kept only on the computer, and sent nowhere. The owner turns it on for their own
+installation. It may hold anything useful, including what was searched for and the names of photos, albums and people:
+its only reader is the owner and their agents (#691). A key, `!`, marks "that felt wrong just now" (#692). An agent reviews
+the report regularly. It may file issues and open one PR at a time, each with a synthetic reproduction that fails without
+the fix, and the owner merges for the first month. After that it may merge fixes that change only speed or a crash (#693).
+Nothing from a real library goes into an issue, PR or commit, since the repository is public. Real use picks what to work on;
+the bench still decides whether a change is better. The owner's second, slower computer is covered too, as a second-order
+concern: there the bar is "usable, with most features working, a little slower" (#694). What the owner wants caught first
+is paper cuts that arrive with new features (a click that got slower, text that got longer), so the report leads with
+what got worse since a build.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
