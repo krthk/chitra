@@ -17,7 +17,6 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import Future
 from pathlib import Path
 from typing import Any, Callable, Hashable, Iterable, Iterator, Protocol, TextIO
 from urllib.parse import urlencode, urljoin
@@ -498,10 +497,7 @@ class SyncServer:
         # Lock order: _resolve_cond, then _state_lock or the downloader's lock. Those two are
         # never held together: the downloader calls nothing back while it holds its own.
         self._resolve_cond = threading.Condition()
-        # The sync waits on it for a Shared Albums listing. Its wakers take it under _state_lock
-        # (a stop sets _sync_cancel there): never take another lock while holding it.
-        self._listing_cond = threading.Condition()
-        wakers = (self._notify_resolver, lambda: self._downloader.wake(), self._notify_listing)
+        wakers = (self._notify_resolver, lambda: self._downloader.wake())
         self._stop_event = _WakingEvent(*wakers)
         self._auth_ready = _WakingEvent(*wakers)
         self._video_lock = threading.Lock()
@@ -549,7 +545,7 @@ class SyncServer:
         # `sync_stop` (the UI's Pause Sync) ends the running sync at its next checkpoint
         # without touching downloads. A `sync_start` that arrives while it winds down runs
         # once it has stopped (_sync_next_mode), so pause-then-resume is never dropped.
-        self._sync_cancel = _WakingEvent(self._notify_listing)
+        self._sync_cancel = threading.Event()
         self._sync_running = False
         self._sync_next_mode: str | None = None
         # The running sync is done with the library and only backfills what older versions
@@ -3025,8 +3021,6 @@ class SyncServer:
             if self._scope_unlisted is not None and ("root" not in libs or (
                     not any(key.startswith("shared:") for key in libs) and self.db.has_shared_library())):
                 self._sync_failure = redact_text(f"Sync discovery failed: {_sync_error_text(self._scope_unlisted)}")
-            # Sent now and answered while the photos are read; this sync alone uses the answer.
-            shared_listing = self._start_shared_albums_listing(shared_lib) if shared_lib is not None else None
 
             albums_need_sync = mode == "full"
             has_shared_library = False
@@ -3061,7 +3055,7 @@ class SyncServer:
             discover_shared_first = initial_sync or shared_state is None or not shared_state.initial_crawl_done
             shared_albums = None
             if discover_shared_first and shared_lib is not None:
-                shared_albums = self._discover_shared_albums(shared_lib, shared_listing)
+                shared_albums = self._discover_shared_albums(shared_lib)
             if self._sync_stopping() or not self._auth_ready.is_set():
                 return
 
@@ -3150,7 +3144,7 @@ class SyncServer:
 
             if not self._sync_stopping() and shared_lib is not None:
                 if not discover_shared_first:
-                    self._sync_shared_albums(shared_lib, mode=mode, listing=shared_listing)
+                    self._sync_shared_albums(shared_lib, mode=mode)
                 elif shared_albums is not None:
                     self._sync_shared_albums(shared_lib, mode=mode, discovered=shared_albums)
 
@@ -4372,43 +4366,12 @@ class SyncServer:
         albums = refresh_fn() if callable(refresh_fn) else getattr(shared_lib, "albums", None)
         return None if albums is None else list(albums.values() if isinstance(albums, dict) else albums)
 
-    def _start_shared_albums_listing(self, shared_lib: Any) -> Future:
-        """Send the Shared Albums listing now, on a thread of its own. iCloud can take half a
-        minute to answer it with nothing changed (#640): sent as the sync starts, that wait
-        overlaps the photos' reads. The sync thread takes the answer, or the error, and does
-        everything that follows from it."""
-        listing: Future = Future()
-        listing.add_done_callback(lambda _: self._notify_listing())
-
-        def send() -> None:
-            try:
-                listing.set_result(self._list_shared_albums(shared_lib))
-            except BaseException as exc:  # raised again on the sync thread, which handles it
-                listing.set_exception(exc)
-
-        threading.Thread(target=send, daemon=True, name="chitra-shared-albums").start()
-        return listing
-
-    def _notify_listing(self) -> None:
-        with self._listing_cond:
-            self._listing_cond.notify_all()
-
-    def _await_shared_albums_listing(self, listing: Future) -> list[Any] | None:
-        """The listing's albums, or its error raised here. None once the sync stops: it doesn't
-        wait for an answer it won't use, and the next sync sends a listing of its own."""
-        with self._listing_cond:
-            self._listing_cond.wait_for(lambda: listing.done() or self._sync_stopping())
-        return listing.result() if listing.done() else None
-
-    def _discover_shared_albums(self, shared_lib: Any, listing: Future | None = None) -> dict[str, Any] | None:
-        """List the Shared Albums and store their titles; ``listing``: the one this sync
-        already sent, else one is sent now."""
+    def _discover_shared_albums(self, shared_lib: Any) -> dict[str, Any] | None:
         if self._sync_stopping():
             return None
         self._emit_sync_progress("SharedStream", 0, 0, "albums", force=True)
         try:
-            shared_albums = (self._list_shared_albums(shared_lib) if listing is None
-                             else self._await_shared_albums_listing(listing))
+            shared_albums = self._list_shared_albums(shared_lib)
             if shared_albums is None:
                 return None
         except Exception as exc:
@@ -4479,12 +4442,12 @@ class SyncServer:
 
     def _sync_shared_albums(
         self, shared_lib: Any, *, mode: str = "incremental",
-        discovered: dict[str, Any] | None = None, listing: Future | None = None,
+        discovered: dict[str, Any] | None = None,
     ) -> None:
         if self._sync_stopping():
             return
         if discovered is None:
-            discovered = self._discover_shared_albums(shared_lib, listing)
+            discovered = self._discover_shared_albums(shared_lib)
         if discovered is None or self._sync_stopping():
             return
         album_map = discovered

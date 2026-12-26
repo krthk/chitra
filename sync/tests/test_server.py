@@ -1675,8 +1675,10 @@ class SyncServerTests(unittest.TestCase):
                 return [stream][offset:offset + page_size]
 
         class PhotoStreamLibrary:
-            def refresh_albums(self):  # sent as the sync starts (#640), before any phase
+            def refresh_albums(self):
                 calls.append("shared-list")
+                progress = [e for e in _parse_events(out) if e.get("event") == "sync_progress"]
+                discovery_phases.append(progress[-1]["phase"] if progress else None)
                 return [StreamAlbum()]
 
         primary = UserLibrary("PrimarySync", [personal])
@@ -1714,7 +1716,7 @@ class SyncServerTests(unittest.TestCase):
                      patch.object(shared_lib.all, "_get_photos_at", page_callback(shared_lib.all._get_photos_at)), \
                      patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")
-                self.assertEqual(discovery_phases, ["albums"])
+                self.assertEqual(discovery_phases, ["albums", "albums"])
                 self.assertTrue(snapshots)
                 for titles, notifications in snapshots:
                     self.assertEqual(titles, [

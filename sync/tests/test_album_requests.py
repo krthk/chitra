@@ -6,32 +6,17 @@ from __future__ import annotations
 import collections
 import io
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 from chitra_sync import server as server_mod
 from chitra_sync.server import SyncServer
 from test_server import _parse_events
 from test_shared_album_add import Hosts
 
-GUARD_SEC = 10.0  # against a hang, not a timing assertion
 LISTING = "webgetalbumslist"
 ALBUM_LISTING = "CPLAlbumByPositionLive"
-
-
-class _SeenWaiting(threading.Condition):
-    """A Condition that says when a thread starts to wait on it."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.waiting = threading.Event()
-
-    def wait(self, timeout: float | None = None) -> bool:
-        self.waiting.set()
-        return super().wait(timeout)
 
 
 class AlbumRequestTests(unittest.TestCase):
@@ -96,9 +81,6 @@ class AlbumRequestTests(unittest.TestCase):
         self.assertTrue(self.members_done())
         self.forget()
 
-    def listing_threads(self) -> list[threading.Thread]:
-        return [t for t in threading.enumerate() if t.name == "chitra-shared-albums"]
-
     # --- A sync with nothing new -----------------------------------------------------------
 
     def test_a_sync_with_nothing_new_asks_for_albums_no_more_than_it_must(self) -> None:
@@ -111,30 +93,7 @@ class AlbumRequestTests(unittest.TestCase):
         self.assertEqual(self.albums("icloud"), {"TRIP": ["P1"]})
         self.assertEqual(self.albums("icloud_shared"), {"MINE": ["S_S1.jpg"]})
 
-    def test_the_shared_albums_listing_is_answered_while_the_photos_are_read(self) -> None:
-        self.first_sync()
-        listing_sent, photos_asked = threading.Event(), threading.Event()
-        missed: list[str] = []
-
-        def photos(endpoint: str, _body: Any) -> None:
-            if endpoint == "changes/zone" and not photos_asked.is_set():
-                photos_asked.set()
-                if not listing_sent.wait(GUARD_SEC):
-                    missed.append("the listing was not sent before the photos were read")
-
-        def listing(_body: Any) -> None:
-            listing_sent.set()
-            if not photos_asked.wait(GUARD_SEC):
-                missed.append("the photos were not read while the listing was out")
-
-        self.hosts.on_answered = photos
-        self.hosts.on[LISTING] = listing
-        self.srv._run_sync("incremental")
-        self.assertEqual(missed, [])
-        self.assertEqual(self.hosts.endpoints(), [LISTING])
-        self.assertEqual(self.albums("icloud_shared"), {"MINE": ["S_S1.jpg"]})
-
-    # --- A listing that fails, and a stop ----------------------------------------------------
+    # --- A listing that fails ----------------------------------------------------------
 
     def test_a_failed_listing_skips_the_shared_albums_and_the_photos_still_sync(self) -> None:
         self.first_sync()
@@ -162,39 +121,6 @@ class AlbumRequestTests(unittest.TestCase):
                          ["session_expired"])
         self.assertEqual(self.albums("icloud_shared"), {"MINE": ["S_S1.jpg"]})
         self.assertEqual(self.hosts.endpoints(), [LISTING])  # nothing more is asked of the refused session
-
-    def test_a_stop_while_the_listing_is_out_ends_the_sync_without_it(self) -> None:
-        self.first_sync()
-        self.srv._listing_cond = waits = _SeenWaiting()
-        listing_sent, answer = threading.Event(), threading.Event()
-        self.hosts.stream("NEW")
-        def first_listing(_body: Any) -> Any:
-            """Answers only once let, and then that every album is gone; the next ones as usual."""
-            del self.hosts.on[LISTING]
-            listing_sent.set()
-            answer.wait(GUARD_SEC)
-            return 200, {"albums": []}
-
-        self.hosts.on[LISTING] = first_listing
-        self.addCleanup(answer.set)
-        sync = threading.Thread(target=self.srv._run_sync, args=("incremental",), daemon=True)
-        sync.start()
-        self.assertTrue(listing_sent.wait(GUARD_SEC))
-        self.assertTrue(waits.waiting.wait(GUARD_SEC))  # the sync waits for the listing
-        self.srv._sync_cancel.set()
-        sync.join(GUARD_SEC)
-        self.assertFalse(sync.is_alive())
-        self.assertFalse(answer.is_set())  # it didn't wait for the answer
-        self.assertEqual(self.albums("icloud_shared"), {"MINE": ["S_S1.jpg"]})
-
-        # The next sync sends its own listing, and is not held up by the one still out.
-        self.srv._sync_cancel.clear()
-        self.srv._run_sync("incremental")
-        self.assertEqual(self.albums("icloud_shared"), {"MINE": ["S_S1.jpg"], "NEW": []})
-        answer.set()  # the old listing's answer comes, and nothing takes it
-        for thread in self.listing_threads():
-            thread.join(GUARD_SEC)
-        self.assertEqual(self.albums("icloud_shared"), {"MINE": ["S_S1.jpg"], "NEW": []})
 
     # --- The user albums ---------------------------------------------------------------------
 
