@@ -13,6 +13,7 @@
 #include <QThread>
 
 #include <algorithm>
+#include <cerrno>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
@@ -906,14 +907,23 @@ bool openRing(State *s) {
     // ring stays where it is for a later start, and this one records in memory.
     Header h{};
     bool moved = true;
+    // Only a ring that isn't there, or isn't a ring, may be replaced unread.
     if (const int old = ::open(path.constData(), O_RDONLY | O_CLOEXEC); old >= 0) {
         struct stat st{};
-        if (::fstat(old, &st) == 0 && size_t(st.st_size) == kTotalBytes
-            && ::pread(old, &h, sizeof h, 0) == ssize_t(sizeof h) && validHeader(&h) && !h.clean) {
-            const QString name = QStringLiteral("ring.recover.%1").arg(h.session, 8, 16, QLatin1Char('0'));
-            moved = ::rename(path.constData(), QFile::encodeName(dir.filePath(name)).constData()) == 0;
+        if (::fstat(old, &st) != 0) {
+            moved = false;
+        } else if (size_t(st.st_size) == kTotalBytes) {
+            const ssize_t got = ::pread(old, &h, sizeof h, 0);
+            if (got < 0) {
+                moved = false;
+            } else if (got == ssize_t(sizeof h) && validHeader(&h) && !h.clean) {
+                const QString name = QStringLiteral("ring.recover.%1").arg(h.session, 8, 16, QLatin1Char('0'));
+                moved = ::rename(path.constData(), QFile::encodeName(dir.filePath(name)).constData()) == 0;
+            }
         }
         ::close(old);
+    } else if (errno != ENOENT) {
+        moved = false;
     }
     if (!moved || ::rename(fresh.constData(), path.constData()) != 0) {
         munmap(m, kTotalBytes);

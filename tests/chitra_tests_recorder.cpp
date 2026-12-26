@@ -913,6 +913,31 @@ private slots:
         QCOMPARE(withEv(lines, "notice").value(0).value("text").toString(), QString("Left in the ring"));
     }
 
+    // A ring that is there but can't be read isn't replaced unread: it waits for a start that can.
+    void unreadableRingStays() {
+        if (::geteuid() == 0)
+            QSKIP("root reads any file");
+        QTemporaryDir dir;
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::notice("Left in the ring");
+        rec::abandonForTest();
+        const QString ring = QDir(dir.path()).filePath("ring");
+        const QByteArray before = readFile(ring);
+        QVERIFY(QFile::setPermissions(ring, QFileDevice::Permissions()));
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::mark();
+        rec::stop();
+        QVERIFY(QFile::setPermissions(ring, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        auto lines = recordedLines(dir.path());
+        QCOMPARE(withEv(lines, "session").last().value("ring").toString(), QString("memory"));
+        QVERIFY(readFile(ring) == before);
+
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::stop();
+        lines = recordedLines(dir.path());
+        QCOMPARE(withEv(lines, "notice").value(0).value("text").toString(), QString("Left in the ring"));
+    }
+
     // What Backend said before the probe attached (the recording starts before the QML loads)
     // is recorded once when it does: the notice showing, and the Diagnostics log so far.
     void probeRecordsWhatCameBefore() {

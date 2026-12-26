@@ -234,6 +234,17 @@ class RecordingReportTests(unittest.TestCase):
         order = [t for line in slowest.splitlines() for t in ("navPeople", "navAlbums") if t in line]
         self.assertEqual(order, ["navPeople", "navAlbums"])
 
+    def test_frameless_ties_rank_by_slow_clicks(self):
+        # Both missed two frames; navPlaces also drew slowly, so it comes first, though navAlbums drew nothing at all.
+        sid = "cafe0011"
+        self.write("2026-12-01", [session(sid, "1111111", "2026-12-01T10:00:00+05:30")]
+                   + clicks(sid, "sidebar/navAlbums", [None] * 2)
+                   + clicks(sid, "sidebar/navPlaces", [None] * 2 + [300.0] * 4)
+                   + [{"ev": "quit", "s": sid, "t": 99999}])
+        slowest = self.section(self.run_report(), "## Slowest interactions")
+        order = [t for line in slowest.splitlines() for t in ("navPlaces", "navAlbums") if t in line]
+        self.assertEqual(order, ["navPlaces", "navAlbums"])
+
     def test_sessions_that_did_not_quit_newest_first(self):
         # The newer build's 10 sessions are all newer than the older build's 10.
         for i in range(20):
