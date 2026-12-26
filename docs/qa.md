@@ -338,6 +338,31 @@ boundaries. `QAbstractItemModelTester` checks the row model during UI operations
 If future exploration needs remote control, evaluate Qt automation tools such as
 Spix or Squish before maintaining a custom socket protocol.
 
+### Flake hunt
+
+A new test runs once on its PR, so a race in it tends to show up later
+on `master`. On a PR, the sanitizer profile therefore runs each Qt test function the PR
+adds or changes again (`flake-hunt`, [scripts/qa_hunt.py](../scripts/qa_hunt.py)): 10
+times, pinned to one core beside a busy loop, stopping at the first failure. ASan/UBSan on
+a starved core reproduced flakes that a quiet or merely loaded machine didn't (#747).
+`GestureUiTests` runs in real time and is left out. No run starts after 240 s; what
+wasn't reached shows as NOT_RUN in `flake-hunt.log` and doesn't fail the step. CI sets
+`CHITRA_HUNT_BASE` (the revision to compare with) to turn the step on.
+
+To reproduce a flake, build with the sanitizer's flags and name the function:
+
+```sh
+cmake -S . -B build/asan -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_FLAGS="-O1 -fsanitize=address,undefined -fno-omit-frame-pointer" \
+  -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined
+cmake --build build/asan --target chitra_tests -j6
+python3 scripts/qa_hunt.py --build build/asan --runs 50 SearchShelfTests::aRecountWaitsForTheNewNamesOfPlaces
+```
+
+How often a race shows depends on the machine and what else runs on it, so a pass doesn't
+prove there is none: raise `--runs` and `--budget`. `--changed-against origin/master`
+picks the functions your branch changes.
+
 ## Qt test suites
 
 `chitra_tests` (core) and `chitra_ui_tests` (window input against `Main.qml`) are one executable
