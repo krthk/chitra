@@ -2566,8 +2566,13 @@ class SyncServer:
                 self._emit({**reply, "ok": False, "code": "write_busy"})
                 return
             self._album_create_busy = True
-        threading.Thread(target=self._write_album_create, args=(reply,), daemon=True,
-                         name="chitra-album-create").start()
+        try:
+            threading.Thread(target=self._write_album_create, args=(reply,), daemon=True,
+                             name="chitra-album-create").start()
+        except BaseException:
+            with self._favorite_lock:
+                self._album_create_busy = False  # nothing was sent; the error goes back as command_failed
+            raise
 
     def _write_album_create(self, reply: dict[str, Any]) -> None:
         result = {**reply, "ok": False, "code": "album_create_failed"}

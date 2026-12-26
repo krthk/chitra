@@ -1618,13 +1618,15 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
     def test_a_write_whose_worker_cannot_start_leaves_the_next_one_free(self) -> None:
         album = self.album_with_photos()
         self.seed_photos("P3")
-        for cmd in ("album_add", "album_delete"):
+        for cmd in ("album_add", "album_delete", "album_create"):
             with self.subTest(cmd), patch.object(server_mod.threading.Thread, "start",
                                                  side_effect=RuntimeError("can't start new thread")):
                 with self.assertRaises(RuntimeError):  # the hub answers it as command_failed
-                    self.srv.handle_command({"cmd": cmd, "id": 9, "album_id": album, "asset_ids": ["P3"]})
+                    self.srv.handle_command({"cmd": cmd, "id": 9, "album_id": album, "asset_ids": ["P3"],
+                                             "title": "Next"})
         self.assertEqual(self.add(album, "P3")["added"], ["P3"])
         self.assertTrue(self.delete(album)["ok"])
+        self.assertTrue(self.create_album("Next")["ok"])
 
     def test_a_file_on_its_way_into_a_deleted_album_still_uploads(self) -> None:
         album = self.album_with_photos()
