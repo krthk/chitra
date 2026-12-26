@@ -4106,6 +4106,7 @@ ApplicationWindow {
                                         x: -selectTick.parent.x
                                         width: selectTick.tile ? selectTick.tile.width : 0
                                         height: selectTick.tile ? selectTick.tile.height : 0
+                                        radius: gridArea.tileRadius
                                         color: "#12FFFFFF"
                                     }
 
