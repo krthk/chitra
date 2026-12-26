@@ -2109,6 +2109,17 @@ private slots:
         QVERIFY(heart);
         QVERIFY(!badgeRect.intersects(heart->mapRectToScene(heart->boundingRect())));
 
+        // The box behind a badge lets 45% of the photo through, and has the desktop's corners.
+        auto *box = named(timedTile, "tileMediaOverlay");
+        QVERIFY(box);
+        QCOMPARE(box->property("radius").toReal(), qMin(box->height() / 2, qreal(ui.theme->radius())));
+        const QPoint boxTop = box->mapToScene(QPointF(box->width() / 2, 0)).toPoint();
+        const auto greenAt = [&](int dy) {
+            return cropScene(grabScene(ui.window), QRect(boxTop + QPoint(0, dy), QSize(1, 1))).pixelColor(0, 0).green();
+        };
+        QTRY_VERIFY2(qAbs(greenAt(1) - greenAt(-3) * 0.45) < 4,
+                     qPrintable(QStringLiteral("%1 on %2").arg(greenAt(1)).arg(greenAt(-3))));
+
         // The heart is white with a dark edge, on the photo itself: no disc fills its corners.
         auto *liveHeart = named(liveTile, "tileFavoriteBadge");
         QVERIFY(liveHeart);

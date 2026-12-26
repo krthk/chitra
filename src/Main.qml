@@ -366,6 +366,8 @@ ApplicationWindow {
         objectName: "mediaGlyphFont"
         source: "qrc:/glyphs/media.ttf"
     }
+    // Behind the badges on photos: light, and still 4.5:1 under white text on a white photo.
+    readonly property color badgeFill: "#8C000000"
     // Its icons for buttons (IconButton.glyph), as tools/build_media_glyphs.py numbers them.
     readonly property string glyphInfo: "\ue00b"
     readonly property string glyphPlus: "\ue00c"
@@ -406,10 +408,10 @@ ApplicationWindow {
             objectName: "tileDaysLeftBadge"
             readonly property var host: parent
             readonly property int daysLeft: host ? host.daysLeft : -1
-            radius: Math.min(gridArea.tileRadius, theme.radius)
-            color: "#B3000000"
+            radius: Math.min(height / 2, theme.radius)
+            color: win.badgeFill
             width: daysLeftLabel.implicitWidth + (gridArea.chromeTier === 2 ? 10 : 6)
-            height: gridArea.chromeTier === 2 ? 18 : 16
+            height: 16
             Text {
                 id: daysLeftLabel
                 objectName: "tileDaysLeftText"
@@ -4520,10 +4522,10 @@ ApplicationWindow {
                                                     anchors.bottom: parent.bottom
                                                     anchors.left: parent.left
                                                     anchors.margins: gridArea.chromeTier === 2 ? 5 : (gridArea.chromeTier === 1 ? 4 : 3)
-                                                    radius: Math.min(gridArea.tileRadius, theme.radius)
-                                                    color: "#B3000000"
+                                                    radius: Math.min(height / 2, theme.radius)
+                                                    color: win.badgeFill
                                                     width: mediaGlyph.width + hPad * 2 + (kindLbl.visible ? kindLbl.implicitWidth + 4 : 0)
-                                                    height: gridArea.chromeTier === 2 ? 18 : (gridArea.chromeTier === 1 ? 16 : 14)
+                                                    height: gridArea.chromeTier >= 1 ? 16 : 14
                                                     // At compact/dense tile sizes it hides text so it never clips or collides with
                                                     // the corner heart.
                                                     Text {
@@ -4532,7 +4534,7 @@ ApplicationWindow {
                                                         anchors.left: parent.left
                                                         anchors.leftMargin: parent.hPad
                                                         anchors.verticalCenter: parent.verticalCenter
-                                                        width: gridArea.chromeTier === 2 ? 14 : (gridArea.chromeTier === 1 ? 12 : 10)
+                                                        width: gridArea.chromeTier >= 1 ? 12 : 10
                                                         height: width
                                                         text: mediaOverlay.isVideo ? "\ue001" : mediaOverlay.isLive ? "\ue000" : ""
                                                         font.family: mediaGlyphFont.name
@@ -5839,9 +5841,7 @@ ApplicationWindow {
                                     radius: Math.min(8, theme.radius)
                                     color: backend.viewerLivePlaying
                                            ? theme.accent
-                                           : (viewerLiveBtn.hovered ? "#CC000000" : "#99000000")
-                                    border.color: backend.viewerLivePlaying ? theme.accent : "#55FFFFFF"
-                                    border.width: 1
+                                           : (viewerLiveBtn.hovered ? "#B3000000" : win.badgeFill)
                                 }
                                 contentItem: Label {
                                     text: qsTr("LIVE")
@@ -7312,7 +7312,7 @@ ApplicationWindow {
             width: sz
             height: sz
             radius: sz / 2
-            color: failed ? (theme.colors.red || theme.accent) : "#B3000000"
+            color: failed ? (theme.colors.red || theme.accent) : win.badgeFill
             Accessible.role: Accessible.StaticText
             Accessible.name: failed ? qsTr("Upload failed")
                 : uploadState === "uploading" ? qsTr("Uploading")

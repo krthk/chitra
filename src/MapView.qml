@@ -21,6 +21,7 @@ Item {
     property color accentForegroundColor: "#000000"
     property bool lightTheme: false
     property int cornerRadius: 8
+    readonly property color badgeFill: "#8C000000" // as Main.qml's
     property string languageKey: "en"
     // Shown after a link out of a photo's context (Show on map) lands here.
     property string backText: ""
@@ -781,7 +782,7 @@ Item {
                                         width: 16
                                         height: 16
                                         radius: 8
-                                        color: "#AA000000"
+                                        color: root.badgeFill
                                         Label {
                                             anchors.centerIn: parent
                                             anchors.horizontalCenterOffset: 1
@@ -1322,8 +1323,8 @@ Item {
                                 anchors.top: parent.top
                                 anchors.left: parent.left
                                 anchors.margins: 5
-                                radius: Math.min(4, root.cornerRadius)
-                                color: "#B3000000"
+                                radius: Math.min(height / 2, root.cornerRadius)
+                                color: root.badgeFill
                                 width: vidLbl.implicitWidth + 8
                                 height: 16
                                 Label {
@@ -1333,7 +1334,7 @@ Item {
                                         const _l = root.languageKey
                                         return qsTr("VIDEO")
                                     }
-                                    font.pixelSize: 9
+                                    font.pixelSize: 10
                                     font.bold: true
                                     color: "#FFFFFF"
                                 }
