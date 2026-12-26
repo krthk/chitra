@@ -47,6 +47,9 @@ public:
     CatalogDb &operator=(const CatalogDb &) = delete;
 
     bool open(QString *errorOut = nullptr);
+    // For the app's own extra writers after startup: never creates, migrates or stops
+    // chitra-sync, and refuses a catalog whose schema isn't exactly this build's (#735).
+    bool openExisting(QString *errorOut = nullptr);
     // For the app's own extra readers: never creates, migrates or writes the catalog, and
     // refuses one whose schema isn't exactly this build's. Errors are in English.
     bool openReadOnly(QString *errorOut = nullptr);

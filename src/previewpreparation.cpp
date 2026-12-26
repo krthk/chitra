@@ -69,7 +69,7 @@ void PreviewPreparation::assetReady(const QString &sourceId, const QString &asse
         CatalogDb db(m_dbPath);
         bool saved = false;
         bool writeFailed = false;
-        if (!m_stopping.load() && db.open()) {
+        if (!m_stopping.load() && db.openExisting()) {
             CacheManager cache(&db, m_cacheRoot);
             // The asset's checksum may have changed since this batch was read.
             // Only accept a working file recorded under the captured fingerprint;
@@ -122,7 +122,7 @@ void PreviewPreparation::advance() {
         CatalogDb db(m_dbPath);
         sqlite3 *reader = nullptr;
         sqlite3_stmt *scan = nullptr;
-        if (!db.open(&failure)) {
+        if (!db.openExisting(&failure)) {
             exhausted = true;
         } else if (sqlite3_open_v2(QFile::encodeName(m_dbPath).constData(), &reader, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
             failure = QStringLiteral("Could not read preview preparation catalog");

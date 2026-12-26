@@ -5190,6 +5190,9 @@ private slots:
         for (int i = 0; i < 12 && menu->property("focusedActionId").toString() != "openWith"; ++i)
             pressKey(ui.window, Qt::Key_Down);
         QCOMPARE(menu->property("focusedActionId").toString(), QString("openWith"));
+        // Viewer info arriving mid-menu rebuilds the Repeater delegates; focus must stay on
+        // openWith synchronously so an immediate Return is not dropped (#713).
+        emit ui.backend->info()->detailsChanged();
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE(opened().size(), 4);
         QCOMPARE(opened().last(), QString("IMG_4821.HEIC=original-0"));

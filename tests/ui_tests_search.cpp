@@ -1143,9 +1143,12 @@ private slots:
         }));
         ui.backend->setGridGranularity(mode);
         ui.backend->setView(view);
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        // Wait for the view's own catalog read (e.g. "recent") to finish before scrolling:
+        // "all" already has 648 photos and the same top tile, so totalCount alone can pass early (#794).
+        QTRY_VERIFY(!ui.backend->isReadingCatalog() && ui.backend->totalCount() == 648);
         auto *grid = named(ui.root, "gridList");
         QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
+        settle(ui.window);
         SearchWorker worker(ui.dir.filePath("data"));
         pressKey(ui.window, Qt::Key_PageDown);
         pressKey(ui.window, Qt::Key_PageDown);
@@ -1169,7 +1172,7 @@ private slots:
         settle(ui.window);
         pressKey(ui.window, Qt::Key_Escape);
         QCOMPARE(ui.backend->activeView(), view);
-        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 648, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->isReadingCatalog() && ui.backend->totalCount() == 648, kWorkerMs);
         settle(ui.window);
         QCOMPARE(ui.backend->focusedIndex(), focused);
         QCOMPARE(place(), before);

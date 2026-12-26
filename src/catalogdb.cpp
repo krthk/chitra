@@ -263,6 +263,46 @@ bool CatalogDb::open(QString *errorOut) {
     return true;
 }
 
+bool CatalogDb::openExisting(QString *errorOut) {
+    QMutexLocker locker(&m_mutex);
+    if (m_db)
+        return true;
+    const auto fail = [&](const QString &message) {
+        if (errorOut)
+            *errorOut = message;
+        sqlite3_close(m_db);
+        m_db = nullptr;
+        return false;
+    };
+    if (!QFileInfo(m_dbPath).isFile())
+        return fail(QStringLiteral("no photo library at %1").arg(m_dbPath));
+    if (sqlite3_open_v2(m_dbPath.toUtf8().constData(), &m_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nullptr)
+        != SQLITE_OK)
+        return fail(QStringLiteral("cannot open %1: %2")
+                        .arg(m_dbPath, QString::fromUtf8(m_db ? sqlite3_errmsg(m_db) : "out of memory")));
+    sqlite3_busy_timeout(m_db, kBusyTimeoutMs);
+
+    QString loadErr;
+    const QVector<MigrationStep> steps = SchemaMigrations::load(m_migrationsDir, &loadErr);
+    if (steps.isEmpty())
+        return fail(QStringLiteral("cannot read the schema: %1").arg(loadErr));
+    bool ok = false;
+    const int version = SchemaMigrations::userVersion(m_db, &ok);
+    if (!ok)
+        return fail(QStringLiteral("cannot read %1: %2").arg(m_dbPath, QString::fromUtf8(sqlite3_errmsg(m_db))));
+    if (version != steps.last().version)
+        return fail(QStringLiteral("photo library schema %1 does not match expected %2")
+                        .arg(version)
+                        .arg(steps.last().version));
+    if (!execSql("PRAGMA synchronous = NORMAL;", errorOut)
+        || !execSql("PRAGMA foreign_keys = ON;", errorOut)) {
+        sqlite3_close(m_db);
+        m_db = nullptr;
+        return false;
+    }
+    return true;
+}
+
 QString CatalogDb::upgradeError(const MigrationOutcome &outcome) {
     if (outcome.status == MigrationOutcome::Status::TooNew)
         return tr("This photo library was made by a newer version of Chitra (schema %1; this version "

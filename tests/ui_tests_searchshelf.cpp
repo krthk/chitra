@@ -471,16 +471,22 @@ private slots:
         waitForClicks(ui);
 
         // A click on a month: its days, and that month alone. The second click of a double-click there isn't one on
-        // what came under the pointer.
-        auto *decemberMonth = named(pictures, "searchDatesPicture_20251201");
-        const QPoint at = decemberMonth->mapToScene(QPointF(decemberMonth->width() / 2, 20)).toPoint();
-        QTest::mouseMove(ui.window, at);
-        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at);
-        QVERIFY(named(ui.root, "searchShelf")->property("clicksPaused").toBool());
-        QTRY_VERIFY(named(pictures, "searchDatesPicture_20251215"));
-        settle(ui.window);
-        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at);
-        QVERIFY(named(ui.root, "searchShelf")->property("clicksPaused").toBool()); // that click came in time
+        // what came under the pointer. Long enough for whatever this machine does in between (#743).
+        {
+            QStyleHints *hints = QGuiApplication::styleHints();
+            const int interval = hints->mouseDoubleClickInterval();
+            hints->setMouseDoubleClickInterval(10000);
+            const auto restore = qScopeGuard([&] { hints->setMouseDoubleClickInterval(interval); });
+            auto *decemberMonth = named(pictures, "searchDatesPicture_20251201");
+            const QPoint at = decemberMonth->mapToScene(QPointF(decemberMonth->width() / 2, 20)).toPoint();
+            QTest::mouseMove(ui.window, at);
+            QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at);
+            QVERIFY(named(ui.root, "searchShelf")->property("clicksPaused").toBool());
+            QTRY_VERIFY(named(pictures, "searchDatesPicture_20251215"));
+            settle(ui.window);
+            QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at);
+            QVERIFY(named(ui.root, "searchShelf")->property("clicksPaused").toBool()); // that click came in time
+        }
         QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:December 2025"), kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
         QCOMPARE(chipsOf(ui), QString("date:December 2025"));
@@ -1087,6 +1093,11 @@ private slots:
         QTRY_COMPARE(ui.backend->totalCount(), 648);
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
+        QStyleHints *hints = QGuiApplication::styleHints();
+        const int interval = hints->mouseDoubleClickInterval();
+        // Long enough for the search and shelf refresh on a slow sanitizer runner (#743).
+        hints->setMouseDoubleClickInterval(10000);
+        const auto restore = qScopeGuard([&] { hints->setMouseDoubleClickInterval(interval); });
         QVERIFY(openShelf(ui));
         auto *adams = named(ui.root, "searchShelfTile_person_0");
         const QPoint at = adams->mapToScene(QPointF(adams->width() / 2, 30)).toPoint();
@@ -1099,7 +1110,8 @@ private slots:
         QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at);
         QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
         QCOMPARE(chipsOf(ui), QString("person:John Adams"));
-        // A click after that is one of its own.
+        // Restore the normal double-click interval so the pause finishes promptly, then click again.
+        hints->setMouseDoubleClickInterval(interval);
         waitForClicks(ui);
         QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at);
         QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:John Adams, person:Thomas Jefferson"), kWorkerMs);
@@ -1148,9 +1160,12 @@ private slots:
                      qPrintable(QString::number(sceneRect(named(ui.root, "searchInput")).width())));
         };
         check(0);
-        // A narrow window: the newest chips that fit.
+        // A narrow window: the newest chips that fit. Wait until keepLater finishes
+        // positionViewAtEnd() after the layout narrows chipList's width to fitted (#782).
         ui.window->resize(760, 740);
-        QTRY_VERIFY(chips->width() < chips->property("contentWidth").toReal() && chips->width() == chips->property("fitted").toReal());
+        QTRY_VERIFY(chips->width() < chips->property("contentWidth").toReal()
+                    && chips->width() == chips->property("fitted").toReal()
+                    && chips->property("atXEnd").toBool());
         settle(ui.window);
         const qreal left = sceneRect(chips).left();
         int first = 0;

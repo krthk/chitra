@@ -336,11 +336,23 @@ private slots:
                                                             "INSERT INTO no_such_table VALUES (1);\n"}}));
         QVERIFY(writeMigrationSet(next, -1, {{nextStepName(), kNextStep}}));
 
-        { // The app's own readers still never migrate.
+        { // The app's own readers and secondary writers never migrate or create a missing DB (#735).
             CatalogDb db(path, next);
             QString err;
             QVERIFY(!db.openReadOnly(&err));
             QVERIFY2(err.contains("Open the Chitra window"), qPrintable(err));
+            QVERIFY(!db.openExisting(&err));
+            QVERIFY2(err.contains("does not match"), qPrintable(err));
+        }
+        {
+            const QString missing = dir.filePath("missing.db");
+            CatalogDb db(missing);
+            QString err;
+            QVERIFY(!db.openExisting(&err));
+            QVERIFY(!QFile::exists(missing));
+            CatalogDb current(path);
+            QVERIFY2(current.openExisting(&err), qPrintable(err));
+            QVERIFY(current.setNewPhotosCutoff(QStringLiteral("icloud"), 42));
         }
         QVERIFY(!QDir(SchemaMigrations::backupDirectory(path)).exists());
 

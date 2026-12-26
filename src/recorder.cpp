@@ -35,7 +35,7 @@ namespace chitra::rec {
 namespace {
 
 constexpr char kMagic[8] = {'C', 'H', 'I', 'T', 'R', 'E', 'C', '2'};
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 3;
 constexpr uint32_t kCapacity = 32768; // events; a power of two
 constexpr size_t kHeaderBytes = 4096;
 constexpr size_t kSessionOffset = kHeaderBytes; // the session line, kept for recovery
@@ -57,9 +57,11 @@ enum Kind : uint16_t {
     kQt, kQtCapped, kSync, kFocus, kMark, kStringsFull, kIndex, kShelf,
 };
 
-// One slot of the ring. seq is idx + 1 once the event idx is complete, written last; 0 while
-// a producer writes it. Every field is atomic (relaxed: plain moves), so the writer may read
-// a slot while a producer that lapped it writes it; seq read again tells it to drop the copy.
+// One slot of the ring. seq advances monotonically per lap: idx * 2 + 1 (odd) while a
+// producer exclusively owns the slot, and idx * 2 + 2 (even) once event idx is complete.
+// A lapped producer whose seq is already behind the slot's drops its stale write instead of
+// clobbering a newer event (#753). Every field is atomic (relaxed: plain moves), so the
+// writer may read a slot while a newer lap claims it; seq read again tells it to drop the copy.
 struct Event {
     std::atomic<uint64_t> seq;
     std::atomic<int64_t> t;
@@ -192,7 +194,21 @@ void put(State *s, uint16_t kind, int64_t t, uint8_t a = 0, uint8_t b = 0, uint3
     constexpr auto relaxed = std::memory_order_relaxed;
     const uint64_t idx = s->hdr->head.fetch_add(1, relaxed);
     Event &e = s->events[idx & (kCapacity - 1)];
-    e.seq.store(0, relaxed);
+    const uint64_t writing = idx * 2 + 1;
+    const uint64_t done = idx * 2 + 2;
+    uint64_t cur = e.seq.load(relaxed);
+    for (;;) {
+        if (cur >= writing)
+            return; // a newer lap already claimed or finished this slot; drop the lapped event
+        if (cur & 1) {
+            // An earlier producer is mid-store in this exact slot (only possible after a full lap).
+            std::this_thread::yield();
+            cur = e.seq.load(relaxed);
+            continue;
+        }
+        if (e.seq.compare_exchange_weak(cur, writing, std::memory_order_acq_rel, relaxed))
+            break;
+    }
     std::atomic_thread_fence(std::memory_order_release);
     e.t.store(t, relaxed);
     e.word.store(uint32_t(kind) | uint32_t(a) << 16 | uint32_t(b) << 24, relaxed);
@@ -203,7 +219,7 @@ void put(State *s, uint16_t kind, int64_t t, uint8_t a = 0, uint8_t b = 0, uint3
     e.n1.store(n1, relaxed);
     e.n2.store(n2, relaxed);
     e.n3.store(n3, relaxed);
-    e.seq.store(idx + 1, std::memory_order_release);
+    e.seq.store(done, std::memory_order_release);
     if (idx - s->processedHint.load(relaxed) >= kCapacity / 2 && !g_holdWriter.load(relaxed)
         && !s->halfWakeSent.exchange(true, relaxed))
         wakeWriter(s, "half");
@@ -211,15 +227,16 @@ void put(State *s, uint16_t kind, int64_t t, uint8_t a = 0, uint8_t b = 0, uint3
 
 bool copyOut(const Event &e, uint64_t idx, Copy *c) {
     constexpr auto relaxed = std::memory_order_relaxed;
+    const uint64_t expected = idx * 2 + 2;
     const uint64_t seq = e.seq.load(std::memory_order_acquire);
-    if (seq != idx + 1)
+    if (seq != expected)
         return false;
     const uint32_t word = e.word.load(relaxed);
     *c = {idx, e.t.load(relaxed), uint16_t(word & 0xffff), uint8_t(word >> 16), uint8_t(word >> 24),
           e.s0.load(relaxed), e.s1.load(relaxed), e.s2.load(relaxed), e.n0.load(relaxed), e.n1.load(relaxed),
           e.n2.load(relaxed), e.n3.load(relaxed)};
-    std::atomic_thread_fence(std::memory_order_acquire);
-    return e.seq.load(relaxed) == seq;
+    std::atomic_thread_fence(std::memory_order_acq_rel);
+    return e.seq.load(relaxed) == expected;
 }
 
 // Which half of the strings an id is in; -1 for none.
@@ -827,7 +844,7 @@ void flush(State *s, const char *reason, bool final) {
     for (; idx < head; ++idx) {
         const Event &e = s->events[idx & (kCapacity - 1)];
         const uint64_t seq = e.seq.load(std::memory_order_acquire);
-        if (seq < idx + 1 && !final)
+        if (seq < idx * 2 + 2 && !final)
             break; // a producer is still writing it: the next flush takes it
         Copy copy;
         if (!copyOut(e, idx, &copy)) {
