@@ -2866,7 +2866,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         events = _parse_events(self.out)
         self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 30, "ok": True,
-                                     "video_streaming": True, "asset_links": True})
+                                     "video_streaming": True, "asset_links": True, "upload_posts": True})
         # Not signed in yet: nothing may be offered, whatever the switch says.
         self.assertEqual(events[1], self._all(False))
         self.assertEqual(list(events[1].keys())[1:], self.KEYS)

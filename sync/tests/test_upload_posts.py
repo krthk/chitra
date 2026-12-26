@@ -65,7 +65,7 @@ class UploadPostTests(SharedAlbumRig):
         """The upload call, and no sync after an upload the read-back missed, for the server now running."""
         for patcher in (patch.object(self.srv._uploader, "_personal_library", return_value=self.uploads),
                         patch.object(self.srv, "_sync_after_upload")):
-            patcher.start()
+            self.syncs_asked = patcher.start()  # the last: the syncs asked for
             self.addCleanup(patcher.stop)
 
     def restart(self) -> None:
@@ -230,7 +230,9 @@ class UploadPostTests(SharedAlbumRig):
         self.assertEqual(self.sent_names(), ["IMG1.jpg", "IMG2.jpg"])
 
     def test_a_failure_before_the_post_request_leaves_the_photo_waiting(self) -> None:
-        """Asking for the upload URL or sending the bytes makes no post: the photo is posted by the next pass."""
+        """Asking for the upload URL or sending the bytes makes no post: the photo is posted by the next pass.
+        Nothing may be in the album, so it isn't read again and no sync starts, whose own pass would fail
+        the same way for as long as the upload host is down."""
         for endpoint, failure in (("webgetuploadurl", requests.ConnectionError("down")),
                                   ("webgetuploadurl", (503, {})),
                                   ("upload", (500, {})),
@@ -243,11 +245,37 @@ class UploadPostTests(SharedAlbumRig):
                 self.assertEqual(self.hosts.posts(), [])
                 self.assertEqual(self.waiting(), [("MINE", "A_IMG1"), ("MINE", "A_IMG2")])
                 self.assertEqual(self.answers()[0]["failed"], [])
+                self.assertEqual(self.syncs_asked.call_count, 0)
+                self.assertEqual(self.hosts.endpoints("webgetalbumslist"), ["webgetalbumslist"])  # not read again
                 self.forget()
                 self.again()
                 self.again()
                 self.assertEqual(self.sent_names(), ["IMG1.jpg", "IMG2.jpg"])  # each once
                 self.assertEqual(self.waiting(), [])
+
+    def test_a_pass_that_may_not_post_any_more_once_its_photo_is_taken_puts_it_back(self) -> None:
+        """Taking a photo off the list may wait for the catalog: if the app left meanwhile and its work
+        is not to go on, the post isn't sent, and the photo waits where it was."""
+        take = self.srv.db.take_waiting_posts
+
+        def app_leaves(album_id: str, asset_ids: Any) -> set[str]:
+            got = take(album_id, asset_ids)
+            self.srv._app_here = False  # as the app's close with work after close off
+            return got
+        with patch.object(self.srv, "_start_post_waiting"):
+            self.upload("IMG1.JPG", "IMG2.JPG")
+        before = self.srv.db.waiting_posts()
+        with patch.object(self.srv.db, "take_waiting_posts", side_effect=app_leaves):
+            self.again(read_since_ms=1)
+        self.assertEqual(self.hosts.endpoints("webputasset"), [])
+        self.assertEqual(self.srv.db.waiting_posts(), before)  # in their order, queued when they were
+        self.assertEqual(self.answers()[0]["failed"], [])  # nothing to tell: they are posted later
+        self.srv._app_here = True
+        self.again()
+        self.again()
+        # Each once; two queued in the same millisecond may swap.
+        self.assertEqual(sorted(self.sent_names()), ["IMG1.jpg", "IMG2.jpg"])
+        self.assertEqual(self.waiting(), [])
 
     def test_a_failure_of_the_post_request_drops_the_photo_for_good(self) -> None:
         for failure in (requests.ConnectionError("down"), requests.ReadTimeout("no answer"), (500, {})):

@@ -144,7 +144,11 @@ for line in sys.stdin:
     command = message.get("cmd")
     if command == "hello":
         enabled = message.get("icloud_writes") is True
-        emit({"event": "hello", "id": message["id"], "protocol": 8, "ok": True})
+        # "old_server": a sidecar from before v30, which would upload files dropped on a Shared Album
+        # and post none of them.
+        mode_file = script.with_suffix(".mode")
+        old = mode_file.exists() and mode_file.read_text().strip() == "old_server"
+        emit({"event": "hello", "id": message["id"], "protocol": 8, "ok": True, **({} if old else {"upload_posts": True})})
     elif command == "auth_resume":
         emit({"event": "auth_state", "state": "authenticated"})
         # As right after signing in, before the libraries are open: "no_albums" stays there. An
@@ -344,7 +348,7 @@ for line in sys.stdin:
             held_removal = None
         if held_cancelled and mode != "add_settles":
             end_held_post()
-        if held_upload_post and mode != "post_holds":
+        if held_upload_post and mode not in ("post_holds", "exit"):  # a crash answers nothing
             end_upload_post(*held_upload_post, [])
             held_upload_post = None
         if mode == "clear":

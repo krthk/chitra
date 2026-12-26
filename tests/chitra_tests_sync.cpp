@@ -2235,7 +2235,9 @@ exit 1
         QTest::newRow("album-closed-after-one") << QByteArray("add_closed:not_sent,not_sent") << closed;
         QTest::newRow("album-closed-and-not-confirmed") << QByteArray("add_closed:not_confirmed,not_sent") << check.arg(2);
         QTest::newRow("album-closed-and-full") << QByteArray("add_closed:album_full,not_sent") << full.arg(2);
-        QTest::newRow("busy") << QByteArray("add_turned_down:write_busy") << failed.arg(3);
+        // The posts of files dropped on a Shared Album hold the sidecar's turn: the user waits for them.
+        QTest::newRow("busy") << QByteArray("add_turned_down:write_busy")
+                              << QString("Still adding the last photos. Try again in a moment.");
         QTest::newRow("writes-off") << QByteArray("add_turned_down:writes_unavailable") << failed.arg(3);
         QTest::newRow("no-word-on-any") << QByteArray("add_turned_down:shared_album_add_failed") << check.arg(3);
         QTest::newRow("sidecar-exits") << QByteArray("add_exits") << check.arg(3);
@@ -3282,6 +3284,7 @@ exit 1
         chitra::UploadController *uploads = backend.uploads();
         chitra::AlbumPicker *picker = rig.picker();
         QTRY_VERIFY(backend.canUpload() && backend.canSharedAlbums() && backend.sharedAlbums().size() == 2);
+        QVERIFY(backend.canPostFiles()); // the sidecar's hello said it posts them
         const QString files = rig.dir.filePath("files");
         QVERIFY(QDir().mkpath(files));
         for (const char *name : {"a.jpg", "b.jpg"})
@@ -3351,6 +3354,91 @@ exit 1
         QTest::qWait(100);
         QVERIFY(uploads->confirmText().isEmpty());
         QCOMPARE(uploadsSent().size(), 2);
+    }
+
+    // An app newer than the sidecar it talks to (one still running from before an update): that one would
+    // upload files dropped on a Shared Album and post none. Without its word in hello, the album takes none.
+    void filesForASharedAlbumNeedASidecarThatPostsThem() {
+        AlbumRig rig;
+        QVERIFY(rig.start("old_server"));
+        chitra::Backend &backend = *rig.backend;
+        QTRY_VERIFY(backend.canUpload() && backend.canSharedAlbums() && backend.sharedAlbums().size() == 2);
+        QVERIFY(!backend.canPostFiles());
+        const QString file = rig.dir.filePath("a.jpg");
+        QVERIFY(write(file, tinyJpeg()));
+        backend.uploads()->addPaths({file}, "PARTY");
+        QTRY_COMPARE(backend.errorMessage(), QString("Can’t add to albums right now"));
+        QVERIFY(backend.uploads()->confirmText().isEmpty());
+        QCOMPARE(backend.icloudSource()->upload(QJsonArray{QJsonObject{{"path", file}}}, false, "PARTY", true), 0);
+        backend.uploads()->addPaths({file}, "TRIP"); // the user's own albums still take them
+        QTRY_VERIFY2(!backend.uploads()->undoText().isEmpty(), qPrintable(backend.errorMessage()));
+        QTest::qWait(50);
+        const QList<QJsonObject> sent = rig.commands();
+        QCOMPARE(sent.size(), 1);
+        QCOMPARE(sent.first().value("album_id").toString(), QString("TRIP"));
+        QVERIFY(!sent.first().contains("post_album_id"));
+    }
+
+    // Files dropped on a Shared Album with a title too long for the window: the question shortens it, so
+    // that Post and Cancel stay in a window of the smallest size.
+    void aLongSharedAlbumTitleIsShortenedInThePostQuestion() {
+        AlbumRig rig;
+        QVERIFY(rig.start({}, "UPDATE albums SET title = '" + QByteArray(500, 'x') + "' WHERE album_id = 'PARTY';"));
+        chitra::Backend &backend = *rig.backend;
+        QTRY_VERIFY(backend.canPostFiles() && backend.sharedAlbums().size() == 2);
+        const QString file = rig.dir.filePath("a.jpg");
+        QVERIFY(write(file, tinyJpeg()));
+        backend.uploads()->addPaths({file}, "PARTY");
+        QTRY_COMPARE(backend.uploads()->confirmText(),
+                     QString("Post 1 files to “%1”?").arg(QString(79, 'x') + QChar(0x2026)));
+        backend.uploads()->confirm(false);
+    }
+
+    // The sidecar ends while it posts dropped files: some may be in the album, which the user is told to
+    // check, as after the sheet's own post, and not overwritten by what is said of the sidecar's end.
+    void uploadPostsCutShortSayToCheckTheAlbum() {
+        AlbumRig rig;
+        QVERIFY(rig.start("post_holds"));
+        chitra::Backend &backend = *rig.backend;
+        QTRY_VERIFY(backend.canPostFiles() && backend.sharedAlbums().size() == 2);
+        const QString files = rig.dir.filePath("files");
+        QVERIFY(QDir().mkpath(files));
+        for (const char *name : {"a.jpg", "b.jpg"})
+            QVERIFY(write(files + "/" + name, tinyJpeg()));
+        backend.uploads()->addPaths({files + "/a.jpg", files + "/b.jpg"}, "PARTY");
+        QTRY_VERIFY(backend.uploads()->confirmPost());
+        backend.uploads()->confirm(true);
+        QTRY_VERIFY(rig.picker()->postingUploads());
+        QVERIFY(rig.setMode("exit"));
+        backend.refreshNow();
+        QTRY_VERIFY(!rig.picker()->posting());
+        const QString check("iCloud didn’t confirm posting 2 photos to “Party”. Check the album before trying again.");
+        QTRY_COMPARE(backend.errorMessage(), check);
+        QTest::qWait(100);
+        QCOMPARE(backend.errorMessage(), check);
+    }
+
+    // Remove from Album waits for the user's other album changes, also while dropped files are posted.
+    void removalWaitsForThePickerWhileDroppedFilesArePosted() {
+        RemovalRig rig;
+        QVERIFY(rig.startIn("TRIP", {"P1", "P2", "P3", "P4", "SLIB"}, "post_holds"));
+        const QString file = rig.dir.filePath("a.jpg");
+        QVERIFY(write(file, tinyJpeg()));
+        rig.backend->uploads()->addPaths({file}, "PARTY");
+        QTRY_VERIFY(rig.backend->uploads()->confirmPost());
+        rig.backend->uploads()->confirm(true);
+        QTRY_VERIFY(rig.picker()->postingUploads());
+        rig.select({"P1"});
+        rig.picker()->open();
+        QTRY_VERIFY(rig.picker()->asking());
+        rig.removal()->start();
+        QVERIFY(!rig.removal()->removing() && !rig.removal()->asking());
+        QCOMPARE(rig.backend->noticeMessage(), QString("Still saving your last change. Try again in a moment."));
+        rig.picker()->cancel();
+        rig.answer(); // the posts end
+        QTRY_VERIFY(!rig.picker()->posting());
+        QTest::qWait(50);
+        QVERIFY2(rig.sent().filter("remove").isEmpty(), qPrintable(rig.sent().join('\n')));
     }
 
     // #22: uploads go to the Personal Library (Q29), so while only the Shared Library shows they

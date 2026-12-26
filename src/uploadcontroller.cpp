@@ -1,5 +1,6 @@
 #include "uploadcontroller.h"
 
+#include "albumwrite.h"
 #include "exifreader.h"
 #include "syncbridge.h"
 
@@ -502,8 +503,8 @@ void UploadController::scanned(const uploads::Scan &scan, const QString &albumId
             setConfirm(tr("Add %Ln files to a new album?", "", n));
             return;
         }
-        QString unused;
-        const QString album = albumId.isEmpty() ? QString() : m_hooks.albumTitle(albumId, &unused);
+        QString unused; // a title from iCloud has up to 4096 bytes; the sheet's buttons must stay in the window
+        const QString album = albumId.isEmpty() ? QString() : shortAlbumTitle(m_hooks.albumTitle(albumId, &unused));
         if (post) {
             m_confirmPost = true;
             setConfirm(tr("Post %Ln files to “%1”?", "", n).arg(album));
@@ -637,7 +638,7 @@ void UploadController::onQueued(int requestId, bool ok, const QString &code, con
     if (!hold && !outOfView)
         return;
     QString unused;
-    const QString album = albumId.isEmpty() ? QString() : m_hooks.albumTitle(albumId, &unused);
+    const QString album = albumId.isEmpty() ? QString() : shortAlbumTitle(m_hooks.albumTitle(albumId, &unused));
     const int n = int(ids.size());
     // Uploads go to the Personal Library (Q29). Say so where they won't show up (#22).
     const QString text = outOfView

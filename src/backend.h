@@ -120,6 +120,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(bool canAlbums READ canAlbums NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool deletingAlbum READ deletingAlbum NOTIFY deletingAlbumChanged)
     Q_PROPERTY(bool canSharedAlbums READ canSharedAlbums NOTIFY capabilitiesChanged)
+    // Files dropped on a Shared Album can be uploaded and posted to it (v30).
+    Q_PROPERTY(bool canPostFiles READ canPostFiles NOTIFY capabilitiesChanged)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY catalogUpdated)
     // The library switcher (#22): "both", "personal" or "shared". Every view but Shared
     // Albums and every count follows it. Always "both", and not offered, without any
@@ -369,6 +371,7 @@ public:
     bool canUpload() const;
     bool canAlbums() const;
     bool canSharedAlbums() const; // posting to the Shared Albums that take the user's posts
+    bool canPostFiles() const;
     QVariantMap albumTarget() const;
     // What Remove from Album acts on: available only while an album is open. With the album's albumId and
     // albumTitle, and shared: it is a Shared Album, where the user may not remove every post counted here.
