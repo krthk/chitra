@@ -567,6 +567,7 @@ class Downloader:
         asset_id: str,
         tier: str,
         gen: int,
+        cancelled: Callable[[], bool] | None = None,
     ) -> int:
         """Stream response chunks into a temp file and atomically replace target."""
         guard_video = tier in ("thumb", "preview_source", "display")
@@ -593,7 +594,8 @@ class Downloader:
                     for chunk in iter_content(STREAM_CHUNK_BYTES):
                         if not chunk:
                             continue
-                        if self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen)):
+                        if (self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen))
+                                or (cancelled is not None and cancelled())):
                             return 0
                         if guard_video and not header_checked:
                             header_buf.extend(chunk[: max(0, 12 - len(header_buf))])
@@ -626,11 +628,14 @@ class Downloader:
                     handle.write(raw)
                     total_bytes = len(raw)
 
-                if total_bytes <= 0 or self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen)):
+                if (total_bytes <= 0 or self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen))
+                        or (cancelled is not None and cancelled())):
                     return 0
                 handle.flush()
                 os.fsync(handle.fileno())
 
+            if cancelled is not None and cancelled():
+                return 0
             os.replace(tmp_name, target)
             replaced = True
             return total_bytes

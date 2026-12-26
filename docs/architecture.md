@@ -474,13 +474,18 @@ changed sends nothing extra; a page that changes someone who has a name, or was 
 into someone who has, counts as a catalog change (`catalog_batch`), and so do the new pictures of such people, once a page.
 Most people have no name and the app shows none of those, so it isn't told of them: it would read all its counts each time.
 
-**Files.** Each crop is downloaded in the same pass, one at a time, from the URL in its record,
-or after a `records/lookup` if that expired. The file's name comes from the crop's id, so a new
+**Files.** Crops are downloaded in the same pass, up to 12 at once, from the URL in each record,
+or after a `records/lookup` if that expired. Each worker has a private CDN session (headers and
+cookies copied, transport pools shared) that cannot save the account's session files. CloudKit
+lookups and catalog updates stay on the sync thread. A pause or replaced session stops new
+GETs and discards unfinished files; every worker drains before the pass returns, including
+when a catalog update fails, so no old download can recreate a crop after a later deletion. The file's name comes from the crop's id, so a new
 version replaces the old one. Crops have no `cache_entries` row: they don't count toward the
 cache limit and are never evicted, since they are small and matching needs all of them. If the
 user deletes the `faces/` folder, the next sync downloads them again. A crop iCloud has no file for
 (HTTP 4xx, except throttling and timeouts) is passed over until something about people changes.
-After three other failures the pass stops until the next sync, which tries those crops last.
+After three other failures the pass stops scheduling GETs, drains those already in flight,
+and waits until the next sync, which tries those crops last.
 
 **Deleting.** A crop goes, file first, when iCloud reports it or its person deleted, or when the
 library is removed or replaced. Nothing else deletes people: not a failed or refused request,
