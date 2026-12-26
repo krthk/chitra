@@ -2,6 +2,8 @@
 #include "chitra_test_support.h"
 #include "detached.h"
 
+#include <sys/file.h>
+
 class CliTests : public ChitraTestBase {
     Q_OBJECT
 
@@ -875,6 +877,8 @@ private slots:
         QTemporaryDir home;
         const QString dataDir = home.filePath("data/chitra");
         const QString dbPath = dataDir + "/catalog.db";
+        PrivateBus bus; // for the upgrade at the end
+        QVERIFY(bus.start(home.filePath("run")));
         QByteArray out, err;
         const auto run = [&](const QStringList &args) {
             QProcess process;
@@ -883,11 +887,13 @@ private slots:
             env.insert("XDG_DATA_HOME", home.filePath("data"));
             env.insert("XDG_CACHE_HOME", home.filePath("cache"));
             env.insert("XDG_CONFIG_HOME", home.filePath("config"));
+            env.insert("XDG_RUNTIME_DIR", home.filePath("run"));
             env.insert("CHITRA_OFFLINE", "1"); // or a read starts a sync
             // No display at all: these commands must not need one.
             env.remove("DISPLAY");
             env.remove("WAYLAND_DISPLAY");
             env.remove("QT_QPA_PLATFORM");
+            env.remove("DBUS_SESSION_BUS_ADDRESS");
             process.setProcessEnvironment(env);
             process.start(QCoreApplication::applicationDirPath() + "/chitra", args);
             if (!process.waitForFinished(60000) || process.exitStatus() != QProcess::NormalExit)
@@ -1031,6 +1037,8 @@ private slots:
         const QString dbPath = dataDir + "/catalog.db";
         QVERIFY(QDir().mkpath(home.filePath("run")));
         const int current = chitra::SchemaMigrations::load(chitra::SchemaMigrations::defaultDirectory()).last().version;
+        auto bus = std::make_unique<PrivateBus>(); // where each process looks for one, as it has no address
+        QVERIFY(bus->start(home.filePath("run")));
         const auto start = [&](const QStringList &args) {
             auto process = std::make_unique<QProcess>();
             QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
@@ -1172,6 +1180,39 @@ private slots:
         }
         QCOMPARE(version(), current - 2);
         QCOMPARE(chitra::SchemaMigrations::listBackups(dbPath).size(), 2);
+
+        // MCP started while chitra-sync from before the update still held the library: the first tool after it
+        // let go upgrades, and when that fails, every later call says so without trying again.
+        QVERIFY(older());
+        QVERIFY(execSql(dbPath, QStringLiteral("PRAGMA user_version = %1;").arg(current - 2).toUtf8()));
+        {
+            const int lock = ::open(qPrintable(dataDir + "/chitra-sync.lock"), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+            QCOMPARE(::flock(lock, LOCK_EX | LOCK_NB), 0);
+            McpClient mcp;
+            QVERIFY(mcp.start(home.path()));
+            QCOMPARE(mcp.initialize().value("serverInfo").toObject().value("name").toString(), QString("chitra"));
+            QString error = McpClient::errorText(mcp.call("people"));
+            QVERIFY2(error.contains("chitra-sync from before the update is at work"), qPrintable(error));
+            QVERIFY(!QDir(dataDir + "/backups").exists());
+            ::close(lock);
+            for (int i = 0; i < 3; ++i) {
+                error = McpClient::errorText(mcp.call("people"));
+                QVERIFY2(error.contains("Couldn’t upgrade the photo library") && error.contains("A backup is at"), qPrintable(error));
+                QCOMPARE(chitra::SchemaMigrations::listBackups(dbPath).size(), 1);
+            }
+            mcp.server.closeWriteChannel();
+            QVERIFY(mcp.server.waitForFinished(30000));
+        }
+        QCOMPARE(version(), current - 2);
+
+        // Without a session bus, a window from before the update can't be ruled out: nothing is changed.
+        bus.reset();
+        QVERIFY(older());
+        process = start({"search", "--json"});
+        QCOMPARE(finish(*process, &json), 1);
+        QVERIFY2(err.contains("Without a session bus") && !err.trimmed().contains('\n'), err.constData());
+        QCOMPARE(version(), current - 1);
+        QVERIFY(!QDir(dataDir + "/backups").exists());
     }
 
     // `chitra mcp` (#434) over its pipes, as an agent drives it.

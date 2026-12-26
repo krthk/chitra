@@ -1415,6 +1415,23 @@ inline QStringList cliGroups(const QJsonObject &result) {
     return groups;
 }
 
+// A session bus of its own at runtimeDir/bus, which is where a process with that XDG_RUNTIME_DIR and no
+// DBUS_SESSION_BUS_ADDRESS looks for one. Without any, a command won't upgrade a library (#704): it can't
+// tell whether a window has it open.
+struct PrivateBus {
+    QProcess daemon;
+    bool start(const QString &runtimeDir) {
+        daemon.start("dbus-daemon", {"--config-file=" CHITRA_SOURCE_DIR "/tests/session-bus.conf", "--nofork",
+                                     "--address=unix:path=" + runtimeDir + "/bus", "--print-address=1"});
+        return QDir().mkpath(runtimeDir) && daemon.waitForStarted() && daemon.waitForReadyRead(10000)
+            && daemon.readLine().startsWith("unix:");
+    }
+    ~PrivateBus() {
+        daemon.terminate();
+        daemon.waitForFinished();
+    }
+};
+
 // `chitra mcp` over its pipes, on the library under `home`, with no desktop session to reach.
 struct McpClient {
     QProcess server;

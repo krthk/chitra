@@ -21,6 +21,7 @@ sys.path.insert(0, str(SYNC_TESTS))
 from index_worker import Library  # noqa: E402
 from test_after_close import WorkCase  # noqa: E402
 from test_shared_server import GUARD_SEC, Client  # noqa: E402
+from private_bus import private_bus  # noqa: E402
 
 from chitra_sync import schema  # noqa: E402
 from chitra_sync.db import LAST_SYNC_KEY  # noqa: E402
@@ -165,13 +166,25 @@ class CliSyncTests(WorkCase):
     def test_a_read_that_upgrades_the_library_still_starts_its_sync(self) -> None:
         """After an update, the read upgrades the library (#704) and goes on as any other (Q60)."""
         current = self.one_schema_behind()
-        first = self.read()
+        with private_bus(self.env, self.root / "run") as self.env:
+            first = self.read()
         self.assertEqual((first["total"], first["catalog"]["sync"]), (120, "started"))
         with contextlib.closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], current)
         self.assertEqual([path.name.endswith(f"-v{current - 1}.db") for path in (self.data / "backups").iterdir()], [True])
         self.one_sync()
         self.assertEqual(self.read()["total"], 123)
+
+    def test_a_read_without_a_session_bus_upgrades_nothing(self) -> None:
+        """A window from before the update can't be ruled out then (#704)."""
+        current = self.one_schema_behind()
+        run = subprocess.run([BINARY, "albums", "--json"], env=self.env, capture_output=True, text=True, timeout=GUARD_SEC)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("Without a session bus", run.stderr)
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], current - 1)
+        self.assertFalse((self.data / "backups").exists())
+        self.assertEqual(self.still_running(), [])
 
     def test_reads_at_the_same_time_make_one_sync(self) -> None:
         self.hold_sync.write_text("changes")

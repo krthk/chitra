@@ -411,7 +411,7 @@ id or album) and 2 for a mistake in the arguments. After an update that changes 
 library is stored, the first command, or `chitra mcp` as it starts, upgrades it as the window would, with a backup
 in `~/.local/share/chitra/backups`. It does so only when nothing else uses the library: while a Chitra window from
 before the update is open, or a sync or getting search ready from before the update still runs, it changes nothing
-and says what is at work. It works once that has finished, or once you have opened and closed the Chitra window.
+and says what is at work. Without a session bus (D-Bus), it can't tell whether a window is open, so it doesn't upgrade either. It works once that has finished, or once you have opened and closed the Chitra window.
 
 ### Keeping up on a schedule
 

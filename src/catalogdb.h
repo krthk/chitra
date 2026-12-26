@@ -30,8 +30,8 @@ QString librarySql(Library library, QLatin1String prefix);
 QString viewFilterSql(const CatalogFilter &filter, QLatin1String prefix);
 
 // What else uses the library in dataDir, which a command must not upgrade under (#704): a Chitra window
-// (of this login's data directory, SingleInstance), chitra-sync's server, also one being started, or getting
-// search ready after the window closed. With the catalog older than this build, each is from before the
+// (of this login's data directory, SingleInstance; without a session bus one can't be ruled out), chitra-sync's
+// server, also one being started, or getting search ready after the window closed. With the catalog older than this build, each is from before the
 // update. One line in English to refuse with; empty when nothing does. Stops nothing.
 QString whatElseUsesTheLibrary(const QString &dataDir);
 
@@ -53,7 +53,8 @@ public:
     // For the commands and MCP only (#704): openReadOnly(), but a catalog older than this build is
     // first upgraded with open()'s migration (backup, migration lock), unless atWork() names something
     // else that uses the library. Then nothing is changed or stopped: migrationOutcome() is Busy and
-    // the error is what atWork() said. A newer catalog is refused unchanged.
+    // the error is what atWork() said. A newer catalog is refused unchanged. One that failed to upgrade is not
+    // tried again in this process: the same error instead.
     bool upgradeAndOpenReadOnly(QString *errorOut, const std::function<QString()> &atWork);
     // The connection, for queries that live outside this class (catalogquery.cpp).
     sqlite3 *handle() const { return m_db; }
@@ -186,6 +187,8 @@ public:
     QStringList clearTiers(const QVector<CacheTier> &tiers);
 
 private:
+    // What to tell the user of a migration that was refused or failed; empty for one that wasn't.
+    static QString upgradeError(const MigrationOutcome &outcome);
     // atWork: null never upgrades.
     bool openForReading(QString *errorOut, const std::function<QString()> *atWork);
     // Brings m_db up to the schema of steps (none: loading them failed with loadErr); what to

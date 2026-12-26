@@ -992,12 +992,13 @@ int serve(bool readOnly) {
     adoptSessionEnvironment();
     // An update restarts this server: upgrade the library now, not at the first tool (#704). While something else
     // uses it, or there is none yet, each tool asks again and says why it can't answer. An upgrade that ran and
-    // failed ends the server: each tool would try again, each time after a backup.
+    // failed ends the server; one that a tool ran and that failed answers every later call with its error
+    // (CatalogDb::upgradeAndOpenReadOnly), as a try would take a backup each time.
     const QString dataDir = chitra::Backend::defaultOptions().dataDir;
     chitra::CatalogDb catalog(QDir(dataDir).filePath(QStringLiteral("catalog.db")));
     if (QString error; !catalog.upgradeAndOpenReadOnly(&error, [&] { return chitra::whatElseUsesTheLibrary(dataDir); })
         && catalog.migrationOutcome().status == chitra::MigrationOutcome::Status::Failed
-        && !catalog.migrationOutcome().error.isEmpty())
+        && !catalog.migrationOutcome().backupPath.isEmpty())
         return runtimeError(error);
     catalog.close();
 
