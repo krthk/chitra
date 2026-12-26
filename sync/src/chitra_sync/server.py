@@ -471,9 +471,12 @@ class SyncServer:
         """``on_settled`` is called when a sync, the uploads or a shared_album_add have ended. ``outlet`` takes the events, by default ``out_stream``. ``app_here`` is False on a
         server that commands may use before the app does (hub.py), until the app says hello."""
         self._app_here = previous._app_here if previous else app_here
-        # Finish the sync, the uploads and a shared_album_add when the app closes, as it says in `hello`...
+        # The `work_after_close` setting: finish the sync, the uploads and a shared_album_add when the app
+        # closes. As the app's hello or command says, or a guest's sync_start while the app isn't here.
         self._work_after_close = previous._work_after_close if previous else False
-        self._working_on = False  # ...and they are to go on now, without it
+        # The app has left and its sync, uploads and shared_album_add go on without it, by that setting.
+        # Set as it leaves; cleared by its next hello, by _rest(), and once that work has ended.
+        self._app_work_goes_on = False
         self._on_settled = on_settled
         self.db = SyncDatabase(db_path)
         self.cache_dir = cache_dir
@@ -561,18 +564,23 @@ class SyncServer:
         # didn't store: it gives way to a sync_start, queued the same way.
         self._sync_backfilling = False
         self._failed_face_crops: set[str] = set()  # not downloaded by an earlier people pass
-        # The user paused syncing: as the app's `hello` says, then sync_stop until sync_start.
-        self._sync_paused = previous._sync_paused if previous else False
-        # The same without what _rest() adds, which stops no guest's sync.
+        # The user paused syncing: as the app's `hello` says, then sync_stop until sync_start. Only these
+        # set it. It holds every sync, and turns a guest's away.
         self._user_paused = previous._user_paused if previous else False
+        # _rest() stopped what went on without the app: the app left with nothing to go on, or a refused
+        # session ended its work. No sync starts by itself (after an upload, or again under a new session)
+        # until the app's next hello or sync_start, which clear it. A guest's sync is not held (#707), but
+        # for _sync_until_done's rerun under a new session, which reads it as it read the pause before #728.
+        self._resting = previous._resting if previous else False
         # The guests that wait for a sync, each with its request's id. Under _state_lock.
         self._sync_askers: list[tuple[Hashable, Any]] = []
         # A sync that a guest or a read asked for is still to read the albums, or waits for the session to be
         # resumed: it is finished whoever leaves. Set by _sync_for_guest. Under _state_lock.
         self._sync_owed = False
-        # Without the app, the running sync that a guest asked for goes on to its passes (#707). Not
-        # _working_on, which also lets uploads go on. Under _state_lock.
-        self._guest_passes = False
+        # Without the app, the running sync that a guest asked for goes on to its passes (#707). Only the
+        # sync: not _app_work_goes_on, which also lets uploads go on. Cleared by the app's hello and as
+        # the sync ends. Under _state_lock.
+        self._guest_passes_go_on = False
         self._stopped = False  # by `chitra stop`: this process ends. Under _state_lock.
         self._sync_reading = False  # the running sync has yet to read all the photos' changes: who asks now is answered by it. Under _state_lock.
         self._sync_changes = [0, 0]  # photos that it added or changed, and deleted. Under _batch_lock.
@@ -807,7 +815,7 @@ class SyncServer:
                 note.write_text(state)
         except OSError as exc:
             self._log(f"Could not note the sign-in's state: {exc.strerror}")
-        if (self._working_on or self._guest_passes) and state != "authenticated":
+        if (self._app_work_goes_on or self._guest_passes_go_on) and state != "authenticated":
             self._log(f"The iCloud session has ended ({state}): the rest waits until Chitra is open")
 
     def capabilities(self) -> dict[str, bool]:
@@ -930,7 +938,7 @@ class SyncServer:
         A sync that a guest asked for goes on."""
         if client is None:
             with self._session_lock:
-                self._working_on = self._goes_on_without_app()
+                self._app_work_goes_on = self._goes_on_without_app()
                 self._app_here = False  # before drop_client wakes the worker that was kept for the viewer
         self._downloader.drop_client(client)
         with self._link_lock:
@@ -941,7 +949,7 @@ class SyncServer:
             self._close_video()
             # The writes it asked for finish, so the writes switch stays as it left it; a guest
             # can send none.
-            if self._working_on:
+            if self._app_work_goes_on:
                 self._log("Chitra has closed; its sync, uploads and Shared Album posts go on")
                 recording.event("server", what="alone", sync=self._sync_running, uploads=self._uploader.busy())
             else:
@@ -950,8 +958,8 @@ class SyncServer:
     def _rest(self, *, stop_sync: bool = True) -> None:
         """Stop the sync and the uploads: the next of either waits for the app's next hello, but for
         a sync that a guest asks for. A shared_album_add settles the post that is out, and sends no other."""
-        self._working_on = False
-        self._sync_paused = True
+        self._app_work_goes_on = False
+        self._resting = True
         if stop_sync:
             self._stop_sync()
 
@@ -962,14 +970,14 @@ class SyncServer:
         sent, and a shared_album_add. Not what waits for the user (a sign-in, held deletions, an upload in its Undo window),
         nor what only the window needs. Also right before client_left has run for the app.
         """
-        return (self._sync_owed or (self._guest_passes and self._sync_running)
-                or (self._goes_on_without_app() if self._app_here else self._working_on and self._has_work()))
+        return (self._sync_owed or (self._guest_passes_go_on and self._sync_running)
+                or (self._goes_on_without_app() if self._app_here else self._app_work_goes_on and self._has_work()))
 
     def _goes_on_without_app(self) -> bool:
         return self._may_go_on_without_app() and self._has_work()
 
     def _may_go_on_without_app(self) -> bool:
-        # The user's pause: the one _rest() adds once the app has left stops no guest's sync (#707).
+        # The user's pause. Not _resting: that stops no guest's sync (#707).
         return (self._work_after_close and not self._user_paused and not self._clearing
                 and self._auth_ready.is_set())
 
@@ -979,8 +987,8 @@ class SyncServer:
 
     def _work_ended(self) -> None:
         """A sync, the uploads or a shared_album_add have ended. No timer looks for that."""
-        if self._working_on and not self._has_work():
-            self._working_on = False
+        if self._app_work_goes_on and not self._has_work():
+            self._app_work_goes_on = False
             self._log("Nothing is left to do until Chitra is open")
             recording.event("server", what="work_ended")
         self._on_settled()
@@ -1044,12 +1052,16 @@ class SyncServer:
                                  msg.get("work_after_close") is True)
             return
         if cmd == "hello":
-            with self._session_lock:  # a session opens either before this or for the app
+            # A session opens either before this or for the app, and a guest's sync hands over to its
+            # passes before all of it or after. What reads the pause under _state_lock (a sync after an
+            # upload, a rerun) sees both pauses as before or both as the hello says: never neither.
+            paused = msg.get("sync_paused") is True
+            with self._session_lock, self._state_lock:
                 self._app_here = True
-                self._working_on = self._guest_passes = False
-            self._work_after_close = msg.get("work_after_close") is True
-            self._sync_paused = self._user_paused = msg.get("sync_paused") is True
-            if self._sync_paused:
+                self._app_work_goes_on = self._guest_passes_go_on = False
+                self._work_after_close = msg.get("work_after_close") is True
+                self._user_paused, self._resting = paused, False
+            if paused:
                 self._stop_sync()  # one that went on without the app
             # A v1 UI sends no icloud_writes, so writes stay off for it.
             self._icloud_writes = msg.get("icloud_writes") is True
@@ -1158,12 +1170,12 @@ class SyncServer:
             return
         if cmd == "sync_start":
             mode = str(msg.get("mode") or "incremental")
-            self._sync_paused = self._user_paused = False
+            self._user_paused = self._resting = False
             self._start_sync(mode=mode, why="app")
             self._uploader.kick()  # window focus and R also move a queue that waited
             return
         if cmd == "sync_stop":
-            self._sync_paused = self._user_paused = True  # until the UI starts a sync again (Pause Sync)
+            self._user_paused = True  # until the UI starts a sync again (Pause Sync)
             self._stop_sync()
             return
         if cmd == "libraries_open":
@@ -1659,7 +1671,7 @@ class SyncServer:
                     self._emit_adp_blocked()
                 else:
                     self._emit_session_expired()
-                if self._working_on or self._guest_passes:  # whatever was refused: nothing asks again until the user signs in
+                if self._app_work_goes_on or self._guest_passes_go_on:  # whatever was refused: nothing asks again until the user signs in
                     self._rest()
                     self._on_settled()
             elif still_open and self._auth_ready.is_set():
@@ -2077,10 +2089,10 @@ class SyncServer:
         would keep them from ever ending."""
         with self._session_lock, self._state_lock:  # the app's leaving and a guest's setting come before or after
             goes_on = self._may_go_on_without_app()  # this sync runs: it is work
-            handed_over = not self._app_here and not self._working_on
+            handed_over = not self._app_here and not self._app_work_goes_on
             if handed_over:
                 # Before _sync_owed: the hub reads works_alone() without the lock, and would see no work between.
-                self._guest_passes = goes_on
+                self._guest_passes_go_on = goes_on
                 if not goes_on:
                     self._run_passes_left = True  # recorded as read_only, not stopped
                     self._sync_cancel.set()
@@ -2162,7 +2174,7 @@ class SyncServer:
 
     def _start_sync(self, *, mode: str, unless_paused: bool = False, why: str = "app") -> None:
         with self._state_lock:
-            if not (unless_paused and self._sync_paused):
+            if not (unless_paused and (self._user_paused or self._resting)):
                 self._start_sync_locked(mode=mode, why=why)
 
     def _start_sync_locked(self, *, mode: str, for_guest: bool = False, why: str = "app") -> bool:
@@ -2188,7 +2200,7 @@ class SyncServer:
         """An uploaded photo or the posts in a Shared Album couldn't be read back: fetch them with an
         incremental pass, after the one running if any, unless the user paused syncing."""
         with self._state_lock:
-            if self._sync_paused or self._api is None:
+            if self._user_paused or self._resting or self._api is None:
                 return
             if self._sync_running and not self._sync_cancel.is_set():
                 self._sync_next_mode = self._sync_next_mode or "incremental"
@@ -2247,7 +2259,7 @@ class SyncServer:
         that this one leaves without the answer they waited for."""
         if self._sync_reading:
             self._note_unread_locked()
-        self._sync_running = self._sync_reading = self._sync_owed = self._guest_passes = False
+        self._sync_running = self._sync_reading = self._sync_owed = self._guest_passes_go_on = False
         return self._take_askers_locked()
 
     def _sync_until_done(self, mode: str) -> None:
@@ -2261,7 +2273,11 @@ class SyncServer:
                     self._sync_backfilling = False
                     # A sign-in since sent a sync_start that found this run going and was
                     # dropped: run again under its session, in full if a full run was cut short.
-                    if self._replaced_locked(self._sync_session) and not self._sync_paused:
+                    # Not while the user has paused, nor after _rest() (_resting). That also keeps a
+                    # guest's sync from running again here, which _rest() is meant not to hold (#707):
+                    # #728 left it as it was.
+                    if (self._replaced_locked(self._sync_session) and not self._user_paused
+                            and not self._resting):
                         rerun = mode if self._sync_cancel.is_set() else "incremental"
                         next_mode = "full" if "full" in (rerun, next_mode) else rerun
                     # A run queued while the session is refused waits for the sign-in's sync.
@@ -2869,7 +2885,7 @@ class SyncServer:
     def _may_write_waiting(self) -> bool:
         """Whether the pass may write now: while the app is here, or once it has left only if its work
         is to go on, as the uploads (`work_after_close`), or a guest's sync hands its passes on."""
-        return self._app_here or self._working_on or self._guest_passes
+        return self._app_here or self._app_work_goes_on or self._guest_passes_go_on
 
     def _add_waiting_batch(self, lib: Any, album_id: str, batch: list[str], authorize: Callable[[], bool],
                            changed: set[str]) -> bool:
@@ -3133,7 +3149,7 @@ class SyncServer:
         def allowed() -> bool:
             nonlocal denied
             # Once the app has left, only if its work is to go on, whoever else keeps the server.
-            denied = cancelled.is_set() or not usable() or not (self._app_here or self._working_on)
+            denied = cancelled.is_set() or not usable() or not (self._app_here or self._app_work_goes_on)
             return not denied
 
         for asset_id in asset_ids:

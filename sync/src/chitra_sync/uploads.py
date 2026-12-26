@@ -158,7 +158,7 @@ class Uploader:
     def _may_start(self) -> bool:
         """Whether another file may be sent. Not once the app has left and nothing is to go on
         without it: the file on its way still finishes, its album included, and the rest waits."""
-        return (self._s._app_here or self._s._working_on) and self._s.capabilities()["canUpload"]
+        return (self._s._app_here or self._s._app_work_goes_on) and self._s.capabilities()["canUpload"]
 
     def _yield_to_browsing(self) -> bool:
         """Hold the next file while the user waits for photos to download (#243).

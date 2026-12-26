@@ -1,8 +1,9 @@
 """Truth tables for SyncServer's lifecycle flags, as they answer today (#728).
 
-#728 will replace the overlapping flags (_sync_paused, _user_paused, _working_on, _sync_owed,
-_guest_passes, _work_after_close, _app_here, _clearing) with a smaller state model. These tables are
-written before it, so that the refactor can show it changes no decision. Each drives one server's
+#728 replaced the overlapping flags (_sync_paused, _user_paused, _working_on, _sync_owed,
+_guest_passes, _work_after_close, _app_here, _clearing) with fields of one meaning each. These tables
+were written before it, so that the refactor could show it changes no decision; their rows keep the
+old names, which given() and flags() map to the new fields. Each drives one server's
 state directly, with no network or other process, and none of the server's threads: the resolver
 and the download workers are never started (NoThreads), the uploader's ``busy()`` and the sync's
 ``_stop_sync`` are stand-ins, and _sync_running or _shared_album_add are only set, never started.
@@ -49,7 +50,7 @@ def every(*names: str) -> dict[str, tuple[bool, bool]]:
 
 def may_go_on_today(*, work_after_close: bool, user_paused: bool, clearing: bool, auth: bool, **_: Any) -> bool:
     """The app's work may go on once it has left: the setting is on, the user hasn't paused syncing,
-    no library is being cleared and the session is usable. Not _sync_paused: _rest() sets that."""
+    no library is being cleared and the session is usable. Not _resting: _rest() sets that."""
     return work_after_close and not user_paused and not clearing and auth
 
 
@@ -62,7 +63,7 @@ def works_alone_today(**row: Any) -> bool:
         return True
     if row["guest_passes"] and row["sync_running"]:  # a guest's sync, on to its passes
         return True
-    if row["app_here"]:  # what would go on if it left now; _working_on is not read
+    if row["app_here"]:  # what would go on if it left now; _app_work_goes_on is not read
         return may_go_on_today(**row) and has_work_today(**row)
     return row["working_on"] and has_work_today(**row)  # the session, the pause and clearing are not read
 
@@ -120,12 +121,14 @@ class LifecycleTables(unittest.TestCase):
               sync_paused: bool | None = None, clearing: bool = False, auth: bool = False, sync_owed: bool = False,
               guest_passes: bool = False, sync_running: bool = False, working_on: bool = False,
               uploading: bool = False, posting: bool = False) -> None:
-        """Set every flag of the row. ``sync_paused`` is ``user_paused`` unless given: they part only by _rest()."""
+        """Set every flag of the row. ``working_on`` is _app_work_goes_on and ``guest_passes``
+        _guest_passes_go_on. ``sync_paused``, the pause before #728, is the user's or _rest()'s: it is
+        ``user_paused`` unless given, and given True without ``user_paused`` it sets _resting."""
         srv = self.srv
-        srv._app_here, srv._work_after_close, srv._working_on = app_here, work_after_close, working_on
+        srv._app_here, srv._work_after_close, srv._app_work_goes_on = app_here, work_after_close, working_on
         srv._user_paused = user_paused
-        srv._sync_paused = user_paused if sync_paused is None else sync_paused
-        srv._clearing, srv._sync_owed, srv._guest_passes = clearing, sync_owed, guest_passes
+        srv._resting = bool(sync_paused) and not user_paused
+        srv._clearing, srv._sync_owed, srv._guest_passes_go_on = clearing, sync_owed, guest_passes
         srv._sync_running = sync_running
         srv._shared_album_add = ("post-1", threading.Event()) if posting else None
         (srv._auth_ready.set if auth else srv._auth_ready.clear)()
@@ -134,11 +137,12 @@ class LifecycleTables(unittest.TestCase):
         self.settled.clear()
 
     def flags(self) -> dict[str, Any]:
-        """The lifecycle flags as they are now."""
+        """The lifecycle flags as they are now, by the names given() takes."""
         srv = self.srv
-        return {"app_here": srv._app_here, "work_after_close": srv._work_after_close, "working_on": srv._working_on,
-                "user_paused": srv._user_paused, "sync_paused": srv._sync_paused, "clearing": srv._clearing,
-                "sync_owed": srv._sync_owed, "guest_passes": srv._guest_passes, "sync_running": srv._sync_running}
+        return {"app_here": srv._app_here, "work_after_close": srv._work_after_close,
+                "working_on": srv._app_work_goes_on, "user_paused": srv._user_paused,
+                "sync_paused": srv._user_paused or srv._resting, "clearing": srv._clearing,
+                "sync_owed": srv._sync_owed, "guest_passes": srv._guest_passes_go_on, "sync_running": srv._sync_running}
 
     # --- works_alone() and what it is made of ---------------------------------------------------
 
@@ -191,7 +195,7 @@ class LifecycleTables(unittest.TestCase):
 
     def test_works_alone_every_combination(self) -> None:
         """works_alone() for each of the 2048 combinations of the state it reads. Rows with the app
-        here and _working_on or _guest_passes set can't happen today (hello clears both, and neither
+        here and _app_work_goes_on or _guest_passes_go_on set can't happen today (hello clears both, and neither
         is set while the app is here): they are pinned all the same, as what the code answers."""
         for row in table(**every(*STATE)):
             with self.subTest(**row):
@@ -201,8 +205,8 @@ class LifecycleTables(unittest.TestCase):
     # --- The app leaving, and the rest -----------------------------------------------------------
 
     def test_the_app_leaving(self) -> None:
-        """client_left(None): whether the app's work goes on (_working_on), or rests: _sync_paused, and
-        the sync stopped unless a guest's is owed. _guest_passes is not read by it, so not an axis."""
+        """client_left(None): whether the app's work goes on (_app_work_goes_on), or rests: _resting, and
+        the sync stopped unless a guest's is owed. _guest_passes_go_on is not read by it, so not an axis."""
         axes = every("app_here", "working_on", "work_after_close", "user_paused", "clearing", "auth", "sync_owed",
                      "uploading", "posting", "sync_running")
         for row in table(**axes):
@@ -236,7 +240,8 @@ class LifecycleTables(unittest.TestCase):
             with self.subTest(name):
                 self.given(**state)
                 self.srv.client_left(None)
-                self.assertEqual({"working_on": self.srv._working_on, "sync_paused": self.srv._sync_paused,
+                self.assertEqual({"working_on": self.srv._app_work_goes_on,
+                                  "sync_paused": self.srv._user_paused or self.srv._resting,
                                   "stopped": bool(self.stops)}, expected)
 
     def test_a_guest_leaving_changes_no_flag(self) -> None:
@@ -254,7 +259,7 @@ class LifecycleTables(unittest.TestCase):
                 self.assertEqual(self.srv._sync_askers, [("other", 2)])
 
     def test_rest(self) -> None:
-        """_rest(): _working_on off and _sync_paused on, never _user_paused (#707); the sync stopped
+        """_rest(): _app_work_goes_on off and _resting on, never _user_paused (#707); the sync stopped
         unless stop_sync=False. #728 wants _user_paused never overloaded by it: these rows say so today."""
         for row in table(**every("working_on", "sync_paused", "user_paused", "sync_owed", "guest_passes",
                                  "work_after_close"), stop_sync=(None, True, False)):
@@ -270,12 +275,12 @@ class LifecycleTables(unittest.TestCase):
                 self.assertEqual(self.stops, [] if stop_sync is False else [True])
 
     def test_work_ended(self) -> None:
-        """_work_ended(): _working_on goes off once nothing is left, and the hub always hears of it."""
+        """_work_ended(): _app_work_goes_on goes off once nothing is left, and the hub always hears of it."""
         for row in table(**every("working_on", "uploading", "posting", "sync_running", "app_here")):
             with self.subTest(**row):
                 self.given(**row)
                 self.srv._work_ended()
-                self.assertIs(self.srv._working_on, row["working_on"] and has_work_today(**row))
+                self.assertIs(self.srv._app_work_goes_on, row["working_on"] and has_work_today(**row))
                 self.assertEqual(self.settled, [True])
 
     # --- The app arriving, and its commands -----------------------------------------------------
@@ -385,7 +390,7 @@ class LifecycleTables(unittest.TestCase):
 
     def test_the_handover_to_a_guests_passes(self) -> None:
         """_albums_read(): once a guest's sync has read the albums, with the app gone and none of its
-        work going on, the passes go on as a guest's (_guest_passes) if the app's may, else the sync
+        work going on, the passes go on as a guest's (_guest_passes_go_on) if the app's may, else the sync
         is cut short. With the app here, or its work going on, the passes are the app's own."""
         for row in table(**every("app_here", "working_on", "work_after_close", "user_paused", "clearing", "auth"),
                          sync_paused=BOTH, next_mode=(None, "incremental")):
@@ -398,14 +403,14 @@ class LifecycleTables(unittest.TestCase):
                 self.srv._albums_read()
                 handed_over = not row["app_here"] and not row["working_on"]
                 goes_on = may_go_on_today(**row)
-                self.assertIs(self.srv._guest_passes, handed_over and goes_on)
+                self.assertIs(self.srv._guest_passes_go_on, handed_over and goes_on)
                 self.assertIs(self.srv._run_passes_left, handed_over and not goes_on)
                 self.assertIs(self.srv._sync_cancel.is_set(), handed_over and not goes_on)
                 self.assertIs(self.srv._sync_owed, next_mode is not None)
 
     def test_why_a_guest_gets_no_sync(self) -> None:
         """_refuse_sync(): why a guest's sync_start (or a read) is turned away, in this order. The
-        user's pause refuses; _sync_paused alone, as _rest() leaves it, doesn't (#707)."""
+        user's pause refuses; _resting, as _rest() leaves it, doesn't (#707)."""
         for row in table(**every("clearing", "stopped", "user_paused", "auth", "reading", "cancelling", "recent"),
                          sync_paused=BOTH, auth_state=("offline", "session_expired", None)):
             with self.subTest(**row):
@@ -513,7 +518,7 @@ class LifecycleTables(unittest.TestCase):
     def test_a_refused_session_ends_the_work(self) -> None:
         """_report_refused(): iCloud refused the open session. It is told as ended (_emit_auth_state:
         no longer usable, the sign-in noted, a guest's owed sync dropped), and whatever went on without
-        the app rests, a guest's passes included (their sync stops; _rest() leaves _guest_passes to its
+        the app rests, a guest's passes included (their sync stops; _rest() leaves _guest_passes_go_on to its
         end). A session a newer sign-in has replaced only stops being usable. Only _emit is a stand-in."""
         emitted: list[tuple[str, str | None]] = []
         self.replace(self.srv, "_emit", lambda payload, clients=None: emitted.append((payload["event"],
@@ -594,7 +599,7 @@ class LifecycleTables(unittest.TestCase):
     def test_a_sync_runs_again_under_a_new_session(self) -> None:
         """_sync_until_done(): after a run, the queued run follows, paused or not. A run whose session a
         sign-in replaced runs again under the new one (in full if a full run was cut short), unless
-        _sync_paused is set: by the user, or by _rest() when the app left with nothing to go on. No run
+        paused: by the user, or by _rest() when the app left with nothing to go on (_resting). No run
         follows one during which the session was refused: the sign-in's sync is the next."""
         current, old = (object(), object()), (object(), object())
         runs: list[str] = []
@@ -633,10 +638,145 @@ class LifecycleTables(unittest.TestCase):
                 # on) keeps a guest's sync from running again under the new session, though that pause
                 # is meant to stop no guest's sync (#707), and _refuse_sync() doesn't read it.
                 self.assertEqual(runs, ["full"] + ([next_mode] if next_mode else []))
-                self.assertEqual((self.srv._sync_running, self.srv._sync_owed, self.srv._guest_passes),
+                self.assertEqual((self.srv._sync_running, self.srv._sync_owed, self.srv._guest_passes_go_on),
                                  (False, False, False))
         self.srv._api = self.srv._api_guard = None
 
+    # --- The two pauses, each on its own (#728) ---------------------------------------------------
+
+    def pauses(self, user_paused: bool, resting: bool, **row: Any) -> None:
+        """A row of given() with both pauses set as they are named, which given() can't: it never
+        rests a server the user has paused."""
+        self.given(user_paused=user_paused, **row)
+        self.srv._resting = resting
+
+    def pause_flags(self) -> tuple[bool, bool]:
+        return self.srv._user_paused, self.srv._resting
+
+    def test_what_sets_each_pause(self) -> None:
+        """Each pause on its own: _rest() sets only _resting; the app's hello sets _user_paused as it
+        says and clears _resting; sync_start clears both; sync_stop sets only _user_paused; the app
+        leaving with nothing to go on rests, whatever the user's pause."""
+        self.replace(self.srv._uploader, "announce", lambda: None)
+        self.replace(self.srv._uploader, "kick", lambda: None)
+        self.replace(self.srv, "_start_sync", lambda **kwargs: None)
+        self.srv._swept = True  # no sweep thread
+        for user_paused, resting in itertools.product(BOTH, BOTH):
+            with self.subTest("_rest()", user_paused=user_paused, resting=resting):
+                self.pauses(user_paused, resting)
+                self.srv._rest()
+                self.assertEqual(self.pause_flags(), (user_paused, True))
+            for says in BOTH:
+                with self.subTest("hello", user_paused=user_paused, resting=resting, says=says):
+                    self.pauses(user_paused, resting)
+                    self.app_says("hello", protocol=15, sync_paused=says)
+                    self.assertEqual(self.pause_flags(), (says, False))
+            with self.subTest("sync_start", user_paused=user_paused, resting=resting):
+                self.pauses(user_paused, resting, app_here=True)
+                self.app_says("sync_start")
+                self.assertEqual(self.pause_flags(), (False, False))
+            with self.subTest("sync_stop", user_paused=user_paused, resting=resting):
+                self.pauses(user_paused, resting, app_here=True)
+                self.app_says("sync_stop")
+                self.assertEqual(self.pause_flags(), (True, resting))
+            for uploading in BOTH:  # setting on and signed in: only the user's pause keeps the work from going on
+                with self.subTest("the app leaving", user_paused=user_paused, resting=resting, uploading=uploading):
+                    self.pauses(user_paused, resting, app_here=True, work_after_close=True, auth=True,
+                                uploading=uploading)
+                    self.srv.client_left(None)
+                    goes_on = uploading and not user_paused
+                    self.assertEqual(self.pause_flags(), (user_paused, resting or not goes_on))
+
+    def test_either_pause_holds_a_sync_that_starts_by_itself(self) -> None:
+        """A sync after an upload, _start_sync(unless_paused=True) and a rerun under a new session all
+        wait while either pause is set, and only then."""
+        starts: list[str] = []
+        self.replace(self.srv, "_start_sync_locked", lambda **kwargs: starts.append(kwargs["why"]) or True)
+        current, old = (object(), object()), (object(), object())
+        runs: list[str] = []
+
+        def run(mode: str) -> None:  # stands in for _run_sync: the first run's session is replaced
+            runs.append(mode)
+            self.srv._sync_session = old if len(runs) == 1 else current
+            self.srv._sync_reading = False
+
+        for user_paused, resting in itertools.product(BOTH, BOTH):
+            held = user_paused or resting
+            with self.subTest("a sync after an upload", user_paused=user_paused, resting=resting):
+                self.pauses(user_paused, resting, auth=True)
+                self.srv._api = object()
+                starts.clear()
+                self.srv._sync_after_upload()
+                self.assertEqual(starts, [] if held else ["upload"])
+            with self.subTest("_start_sync(unless_paused=True)", user_paused=user_paused, resting=resting):
+                self.pauses(user_paused, resting, auth=True)
+                starts.clear()
+                self.srv._start_sync(mode="incremental", unless_paused=True, why="asked")
+                self.srv._start_sync(mode="incremental", why="app")  # not unless_paused: always
+                self.assertEqual(starts, ["app"] if held else ["asked", "app"])
+            with self.subTest("a rerun under a new session", user_paused=user_paused, resting=resting):
+                self.pauses(user_paused, resting, auth=True, sync_running=True)
+                self.srv._api, self.srv._api_guard = current
+                self.srv._sync_cancel.clear()
+                self.srv._sync_next_mode = None
+                runs.clear()
+                with patch.object(self.srv, "_run_sync", run):
+                    self.srv._sync_until_done("incremental")
+                self.assertEqual(runs, ["incremental"] if held else ["incremental", "incremental"])
+        self.srv._api = self.srv._api_guard = None
+
+    def test_a_paused_hello_never_shows_neither_pause(self) -> None:
+        """The app's hello sets both pauses in one hold of _state_lock, where a sync after an upload and
+        a rerun read them: a paused app that comes back after _rest() is never seen unpaused between.
+        Each write of either pause is recorded with the hold of the lock it happened in, if any."""
+        self.replace(self.srv._uploader, "announce", lambda: None)
+        self.replace(self.srv._uploader, "kick", lambda: None)
+        self.srv._swept = True  # no sweep thread
+        self.pauses(False, True)
+        lock, writes = HoldCountingLock(), []
+
+        class Recording(type(self.srv)):
+            def __setattr__(self, name: str, value: Any) -> None:
+                if name in ("_user_paused", "_resting"):
+                    writes.append((name, value, lock.hold))
+                super().__setattr__(name, value)
+        self.replace(self.srv, "_state_lock", lock)
+        self.srv.__class__ = Recording
+        self.addCleanup(setattr, self.srv, "__class__", SyncServer)
+        self.app_says("hello", protocol=15, sync_paused=True)
+        self.assertEqual({(name, value) for name, value, _hold in writes}, {("_user_paused", True), ("_resting", False)})
+        holds = {hold for *_write, hold in writes}
+        self.assertEqual(len(holds), 1, writes)  # one hold for both, so no reader comes in between
+        self.assertIsNotNone(holds.pop(), writes)  # and under the lock
+        self.assertEqual(self.pause_flags(), (True, False))
+        self.assertIs(self.srv._app_here, True)
+
+
+class HoldCountingLock:
+    """A lock that says which of its holds is under way: ``hold`` is its number, or None while free."""
+
+    def __init__(self) -> None:
+        self._lock, self._holds, self.hold = threading.Lock(), 0, None
+
+    def acquire(self, *args: Any, **kwargs: Any) -> bool:
+        got = self._lock.acquire(*args, **kwargs)
+        if got:
+            self._holds += 1
+            self.hold = self._holds
+        return got
+
+    def release(self) -> None:
+        self.hold = None
+        self._lock.release()
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.release()
 
 if __name__ == "__main__":
     unittest.main()

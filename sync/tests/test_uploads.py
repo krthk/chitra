@@ -633,7 +633,7 @@ class UploadQueueTests(unittest.TestCase):
 
     def close_app(self):
         """It closed, and its uploads go on (#620)."""
-        self.server._app_here, self.server._working_on = False, True
+        self.server._app_here, self.server._app_work_goes_on = False, True
 
     def test_a_photo_that_cant_join_its_album_after_the_app_closed_is_kept_to_retry(self):
         self.album("TRIP")

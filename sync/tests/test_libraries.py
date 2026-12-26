@@ -1427,7 +1427,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         with patch.object(self.srv, "_albums_read", read_then_leave), \
                 patch.object(self.srv, "_has_work", lambda: True):  # this sync runs
             self.synced()
-        self.assertTrue(self.srv._working_on)
+        self.assertTrue(self.srv._app_work_goes_on)
         self.assertEqual(self.added_requests(), [["S1"]])
         self.assertEqual(self.srv.db.waiting_adds(), {})
 
