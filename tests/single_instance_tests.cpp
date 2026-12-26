@@ -28,6 +28,7 @@
 #include "clicatalog.h"
 #include "clifetch.h"
 #include "fixture_assets.h"
+#include "standin.h"
 #include "indexafterclose.h"
 #include "processfd.h"
 #include "schemamigrations.h"
@@ -139,7 +140,7 @@ class SingleInstanceTests : public QObject {
         if (!image.save(cacheDir + "/display/shown.png") || !fixtures::seedAssets(db, "icloud", assets)
             || !db.recordCacheEntry("icloud|a/b+c=%|d", chitra::CacheTier::Display, "display/shown.png", 1, 1))
             return false;
-        QFile sidecar(sidecarPath());
+        QFile sidecar(m_dataHome.filePath("fake-sync"));
         return sidecar.open(QIODevice::WriteOnly)
             && sidecar.write("#!/usr/bin/env python3\n"
                              "import json, os, sys, time\n"
@@ -195,9 +196,10 @@ class SingleInstanceTests : public QObject {
                              "                emit(event='asset_failed', reason='record gone', **asset)\n"
                              "    elif cmd == 'shutdown':\n"
                              "        break\n") > 0
-            && sidecar.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+            && sidecar.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)
+            && standIn(sidecar.fileName()) == sidecarPath();
     }
-    QString sidecarPath() const { return m_dataHome.filePath("fake-sync"); }
+    QString sidecarPath() const { return m_dataHome.filePath("fake-sync.standin"); }
 
     static std::unique_ptr<QProcess> chitraCli(const QStringList &args) {
         auto process = std::make_unique<QProcess>();
@@ -943,7 +945,7 @@ private slots:
                      "original of " + file.toObject().value("id").toString().toUtf8());
         const QStringList did = journal();
         // One sidecar, which was asked for the downloads only.
-        QCOMPARE(did.mid(0, 4), (QStringList{"arrive downloads-only", "start", "command hello", "command auth_resume"}));
+        QCOMPARE(did.mid(0, 4), (QStringList{"start", "arrive guest", "command hello", "command auth_resume"}));
         QCOMPARE(did.filter("command ").size(), 5);
         QCOMPARE(asked(), (QStringList{"original ok", "original bad", "original next1"}));
         QCOMPARE(did.last(), QStringLiteral("stop"));
@@ -1091,7 +1093,7 @@ private slots:
         QCOMPARE(finish(*process), 3);
         QCOMPARE(reasons(output(*process)), QStringList{
             "ok: the library's folder can't be shared between Chitra's programs, because its file system has no "
-            "file locks or no sockets: only the app can download there"});
+            "file locks or no sockets: Chitra can't sync or download there"});
         QVERIFY(sidecarsGone());
     }
 
@@ -1374,7 +1376,10 @@ private slots:
         QCOMPARE(text.count("Larger images can't be downloaded: not signed in to iCloud: open Chitra"), 1);
         QCOMPARE(asked(), QStringList());
 
-        // A folder that can't be shared is no outage, and opening the app wouldn't help.
+        // A folder that can't be shared is no outage, and opening the app wouldn't help. (No app
+        // runs a server there either.)
+        if (appRuns)
+            return;
         QVERIFY(writeFile(home.filePath("auth"), "not_lockable"));
         process = fetchingCli({"index", "--fetch", "--json"}, sidecar);
         QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);

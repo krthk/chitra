@@ -138,7 +138,7 @@ bool DownloadHarness::init(const QString &auth) {
         if (!QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
             return false;
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
     }
     backend = std::make_unique<chitra::Backend>(opts, &picker);
     provider.reset(backend->createImageProvider());

@@ -1256,7 +1256,7 @@ void Backend::requestAssetFromSource(const QString &sourceId, const QString &ass
 // asked for until the next sign-in: thumbnails may wait for that and arrive with it, but a
 // drag, a copy, the viewer or an export is someone waiting, so those end now and say why.
 bool Backend::downloadCanArrive(CacheTier tier) const {
-    if (!m_icloudSource || !m_icloudSource->isStarted())
+    if (!m_icloudSource || !m_icloudSource->isRunning())
         return false;
     return tier == CacheTier::Thumb || tier == CacheTier::PreviewSource || canDownload();
 }

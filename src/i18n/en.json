@@ -273,6 +273,7 @@
   "Chitra %1": "Chitra %1",
   "Copy Diagnostics": "Copy Diagnostics",
   "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.": "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.",
+  "Chitra can’t sync a library on this drive. Keep it on a local disk.": "Chitra can’t sync a library on this drive. Keep it on a local disk.",
   "Diagnostics": "Diagnostics",
   "Diagnostics copied. Check for private details before sharing.": "Diagnostics copied. Check for private details before sharing.",
   "Enter your Apple Account email and password.": "Enter your Apple Account email and password.",

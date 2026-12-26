@@ -1335,7 +1335,7 @@ private slots:
             "        emit(event='auth_state', state='needs_login')\n"
             "    elif cmd == 'shutdown': break\n")));
         QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        opts.syncExecutable = sidecar;
+        opts.syncExecutable = standIn(sidecar);
         opts.autoStartICloud = true;
         SearchWorker worker(opts.dataDir);
         worker.find({"p-0000-000", "p-0001-000", "p-0002-000", "s-0000-000", "s-0001-000"});
@@ -3814,6 +3814,7 @@ private slots:
             "    if msg['cmd'] == 'auth_resume': print(json.dumps({'event': 'auth_state', 'state': '" + state.toUtf8() + "', 'apple_id': 'qa@example.com'}), flush=True)\n"
             "    if msg['cmd'] == 'shutdown': break\n"));
         QVERIFY(QFile::setPermissions(opts.syncExecutable, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        opts.syncExecutable = standIn(opts.syncExecutable);
         QVERIFY(QDir().mkpath(opts.dataDir));
         QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), syncRows("s", QDate(2025, 1, 3), 3, 2)));
         SearchWorker worker(opts.dataDir);

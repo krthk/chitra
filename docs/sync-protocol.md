@@ -1,54 +1,66 @@
-# Sync Protocol v22 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v23 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
-(`chitra-sync serve`, `sync/src/chitra_sync/server.py`). The UI never talks to Apple;
+(`chitra-sync`'s server, `sync/src/chitra_sync/hub.py` and `server.py`). The UI never talks to Apple;
 everything it learns about iCloud arrives through this channel. Architecture context and
 the sidecar's scale behaviour are in [architecture.md §6](architecture.md#6-sidecar-control-plane-protocol-chitra--chitra-sync).
 
 ## Transport
 
-- The UI starts `chitra-sync serve --db <catalog.db> --cache-dir <cache root> --session-dir <dir>`.
-- `serve` does no work itself: it connects its `stdin` and `stdout` to the library's one server,
-  and starts that when there is none. See [One server, several clients](#one-server-several-clients).
-- With `--downloads-only`, which commands use whether or not the app is running, the client is a guest:
-  it may send `hello`, `auth_resume`, `fetch_assets`, `cancel_fetches`, `asset_link`,
+- The UI connects to the Unix socket `chitra-sync.sock` beside the catalog, the library's one
+  server. When nobody there welcomes it, it runs `chitra-sync start --db <catalog.db> --cache-dir
+  <cache root> --session-dir <dir>`, which starts that server, and connects again. See
+  [One server, several clients](#one-server-several-clients).
+- The commands (`export`, `index --fetch`, the MCP server's `get`, `sync`) connect as guests, whether or not the app is running:
+  a guest may send `hello`, `auth_resume`, `fetch_assets`, `cancel_fetches`, `asset_link`,
   `sync_start` and `shutdown`, and gets an `error` whose `code` is `downloads_only` for anything else.
-- Commands go to the sidecar's `stdin`, events come back on its `stdout`: one compact JSON
-  object per line, UTF-8, `\n`-terminated.
-- `stderr` is a free-form log. Every line passes through `redact_text()`; the UI shows it only
+- Commands and events are one compact JSON object per line, UTF-8, `\n`-terminated.
+- Log lines are free-form. Every line passes through `redact_text()`; the UI shows it only
   in the debug log.
 - Commands carry an increasing integer `id`. Replies to a command (`hello`, `shutdown`, some
   `error`s) echo it; most events are unsolicited and have no `id`.
 
 ## One server, several clients
 
-One server process per catalog serves the app and the commands (#617). `serve` finds it at the
-Unix socket `chitra-sync.sock` beside the catalog (mode 0600). Both ends check that the
-other is the same user's; if it isn't, `serve` sends nothing and exits with status 1. If nobody
-answers there, it starts the server, which holds `chitra-sync.lock` from before it opens the
-catalog until its process is gone. `chitra-sync.start.lock` is held while a server is looked for and started, so clients that start at once end up on the same one. While an earlier
-server is still on its way out, `serve` waits for the lock, and ends quietly if its `stdin` is
-closed meanwhile.
+One server process per catalog serves the app and the commands (#617), at the socket
+`chitra-sync.sock` beside the catalog (mode 0600). Both ends check that the other is the same
+user's; a client sends nothing to another user's process. The server holds `chitra-sync.lock`
+from before it opens the catalog until its process is gone.
 
-**On the socket.** The client's first line says who it is, `{"role": "app" | "guest", "version":
-"<chitra-sync's build>", "db": …, "cache_dir": …, "session_dir": …}`, with the canonical paths of its catalog
-and its two folders.
-The build changes with every change of `chitra-sync`'s files, not only with its version number.
-The server's first line is `welcome`. After that the client sends commands as on `stdin`. The server sends a line of one of three kinds: an event (`{…`), for
-`serve`'s `stdout`; a log line (`#…`), for its `stderr`; or `=N`, which ends the connection and is
-the status `serve` exits with. Log lines go to every client, and the first client also gets the last
-200 lines logged before it came. A connection that ends without a welcome (the server is stopping,
-or is of another build) makes `serve` start the next server.
+**Starting one.** `chitra-sync start` (`starter.py`) holds `chitra-sync.start.lock` while it looks
+for a server and starts one, so clients that start at once end up on the same one. It asks the
+socket for `status` first: a server that answers and isn't stopping is the one, and `start` exits
+with 0 at once. Else it waits for an earlier server on its way out to let go of the lock, without
+polling, and ends quietly with 0 if its `stdin` is closed meanwhile; then it starts the server, in a session of its own, and exits
+with 0 once that one takes clients. It exits with status 4 where the file system has no locks or
+no sockets, with the server's own status if that couldn't start (3: the catalog's schema, with
+the server's `error` event on `stdout`), and with 1 otherwise; its `stderr` says why. A client runs
+it at most three times in a row.
+
+**On the socket.** The client's first line says who it is, `{"role": "app" | "guest", "db": …,
+"cache_dir": …, "session_dir": …}`, with the absolute paths of its catalog and its two folders,
+which the server makes canonical. The server's first line is `welcome`. After that the client
+sends commands, and the server sends lines of three kinds: an event (`{…`); a log line (`#…`); or
+`=N`, which ends the connection with the status `N` (0, or 1 when the client was turned away). A
+connection that ends without `=N` is a crash of the server. Log lines go to every client, and the
+first client also gets the last 200 lines logged before it came. A connection that ends without a
+welcome (the server is stopping, or is of another build) has the client run `start` again.
+
+**Versions (v23).** When a client or a sync request comes, the server compares the build of
+`chitra-sync`'s files on disk with the one it started with: the version and a checksum of the
+names, sizes and times of its files (`onlyone.build_id()`, about 30 µs). If Chitra was updated
+meanwhile, the client gets no welcome and the server ends, so the client's `start` starts one of
+the new build. No client has to know the build, so the app never starts Python for that.
 
 A client whose catalog or folders aren't the server's own is refused, because it would get another
 catalog's photos, or look for downloads where this server puts none: it gets the `welcome`, an
-`error` with the code `other_folders`, and `serve` exits with status 1.
+`error` with the code `other_folders`, and `=1`.
 
 **Two roles.**
 
-| | `app` | `guest` (`--downloads-only`) |
+| | `app` | `guest` (a command) |
 |---|---|---|
-| Connections | One at a time; a second gets an `error` with the code `app_connected` and `serve` exits with status 1 | Any number |
+| Connections | One at a time; a second gets an `error` with the code `app_connected` and `=1` | Any number |
 | Commands | All | The seven above; its `sync_start` is [another one](#a-guests-sync-v20) |
 | `hello` | Tells it of a sync under way (`sync_progress`, `background_progress`), without restarting it. Starts what waits for the app: held uploads, held deletions, an unfinished library removal, the sweep of partial files left by a process that was cut short | Only the reply, without `video_streaming` |
 | `auth_resume` | Also records the library's owner, moves the upload queue and opens the libraries, whoever resumed the session | Opens nothing: the first download or link does |
@@ -68,33 +80,34 @@ catalog's photos, or look for downloads where this server puts none: it gets the
 - When the session ends by `sign_out` or `clear_library`, a guest's requests end with
   `asset_failed`, or an `asset_link` with an `error`. So do those it sends while signed out.
 
-**Lifetime.** `shutdown`, or a closed `stdin`, ends one connection. The server ends when its last
+**Lifetime.** `shutdown`, or the client's closing its end of the socket for writing, ends one connection. The server ends when its last
 client has gone and no work is left that may go on without one (see Leaving above), when no client comes within 10 s of its start, and on SIGTERM or SIGINT.
 It looks again when such work ends, not on a timer. If iCloud refuses the session meanwhile, whatever request it was, a guest's included, the work ends.
 A sign-in, held deletions and uploads still in their Undo window wait for the app. When it ends, it first
-removes the socket, then stops its work and exits within 2.5 s, whatever still hangs. The last
-client's `serve` waits for that for up to 1 s, unless work goes on: then it is let go at once, or after 2.5 s
-if a command that takes long is still running. When a client of another build connects, the
+removes the socket, then stops its work and exits within 2.5 s, whatever still hangs. A client
+that leaves waits for its `=N` for up to 1.5 s, in which it first connects if it hadn't yet, so that what it sent (a `sign_out`) still arrives: the last one gets it once the server has gone, unless work goes on: then it is let go at once, or after 2.5 s
+if a command that takes long is still running. When a client comes after an update, the
 server answers its guests' open requests with a failure and ends, and that client starts a server
-of its own build. Work under way resumes there as after any restart, from the catalog.
+of the new build. Work under way resumes there as after any restart, from the catalog.
 
 **Asking from outside (v19).** Instead of a client's first line, `{"role": "status"}` and `{"role":
-"stop"}` get one line of JSON and the end of the connection. They need no matching build and start nothing:
+"stop"}` get one line of JSON and the end of the connection. They don't check the build and start nothing:
 `{"sync": {"running", "phase", "done", "total"}, "background": {"phase", "done", "total"},
 "uploading", "auth", "app", "stopping"}`, where `app` says whether the app is connected. `stop` ends the server,
-except while `app` is true. `chitra status`, `chitra stop` and the app, before it migrates the
+except while `app` is true. `chitra status`, `chitra stop`, `chitra-sync start` and the app, before it migrates the
 catalog, use them. A `sync` that is owed to a command counts as running, also while its session is still being resumed. `sync.reading` (v22) says that the photos' changes are being read or will be, by this sync or the one queued after it: a read that sees it asks for nothing, and one that sees a sync in its later passes asks.
 
-**Asking for a sync and leaving (v22).** `{"role": "sync", "unless_within": N, "version", "db", "cache_dir",
+**Asking for a sync and leaving (v22).** `{"role": "sync", "unless_within": N, "db", "cache_dir",
 "session_dir"}` is checked like a client's first line, so a server of another build ends, and gets one line,
 `{"sync": "running"}` (one is reading the photos' changes or about to) or `{"sync": "started"}`, and the end of the connection. It is no client. The server does what it does for
 [a guest's `sync_start`](#a-guests-sync-v20), and tells nobody how it ended. If no session is open, it resumes the saved one by itself, or joins the
-resume under way, unless a sync was recent or `sign-in-needed` is there. `chitra-sync sync`, with the arguments of `serve` and
-`--unless-within`, sends it, starts the server first if there is none, and ends. A read of an old catalog starts that.
+resume under way, unless a sync was recent or `sign-in-needed` is there. `chitra-sync sync`, with the arguments of `start` and
+`--unless-within`, sends it, starts the server first as `start` does if there is none, and ends. A read of an old catalog starts that.
 
 **Where the catalog can't be shared**, because its file system has no locks or no sockets,
-`--downloads-only` exits with status 4, and for the app `serve` is the server itself, as the only
-process. It holds `chitra-sync.lock` if the file system has locks, so a command waits for it.
+`start` exits with status 4, and neither the app nor a command can sync or download there (the
+app's state `library_not_lockable`). SQLite's WAL mode, which the catalog uses, needs local
+locking anyway (v23; until v22 the app was served alone there).
 
 ## Versions and compatibility
 
@@ -122,9 +135,11 @@ process. It holds `chitra-sync.lock` if the file system has locks, so a command 
 | 20 | `sync_start` for a guest, with `unless_within`; `sync_ended` |
 | 21 | `sync_outcome`; the `error` reasons `sync_failed`, `sign_in_failed` and `clear_library` |
 | 22 | The socket's `sync`; a guest's sync goes on without it; the reason `stopped`. `sync_accepted` (v20) is gone |
+| 23 | Clients connect to the socket themselves, and run `chitra-sync start` when nobody welcomes them; `serve` is gone. The first line has no `version`: the server compares its build with the files on disk |
 
 Except for v16, which changed two commands in place (the UI and the sidecar ship together, and
-an older sidecar refuses the new form as `invalid_request` without writing anything), and v22, which dropped an event, versions
+an older sidecar refuses the new form as `invalid_request` without writing anything), v22, which dropped an event, and v23,
+which changed the transport (a server from before it gets a first line without `version`, and ends as for another build), versions
 only **add** commands, events and fields. Both ends ignore events, commands'
 extra fields and event fields they don't know, so either side can be older:
 
@@ -190,7 +205,7 @@ file-based paths. There is no adaptive quality.
 
 | Command | Fields | Effect |
 |---|---|---|
-| `hello` | `protocol` (int, the UI's version), `icloud_writes` (bool, v2), `sync_paused` (bool, v17: syncing is paused, until a `sync_start`; a guest's is ignored), `work_after_close` (bool, v19: a running sync and uploads go on once the app has left; a guest's is ignored) | Handshake; always the first command, after the first line on the socket, which `serve` sends. Replies with `hello`, then `capabilities` |
+| `hello` | `protocol` (int, the UI's version), `icloud_writes` (bool, v2), `sync_paused` (bool, v17: syncing is paused, until a `sync_start`; a guest's is ignored), `work_after_close` (bool, v19: a running sync and uploads go on once the app has left; a guest's is ignored) | Handshake; always the first command, after the first line on the socket and its `welcome`. Replies with `hello`, then `capabilities` |
 | `auth_resume` | `apple_id` (optional; else the one saved by the last sign-in) | Reuse the cached trusted session. Never prompts or sends a password. `offline` when iCloud can't be reached, `session_expired` when it refuses the session. While `offline`, window focus and `R` send it again; nothing retries on its own |
 | `auth_login` | `apple_id`, `password` | SRP login. The password lives in memory only and is never logged |
 | `auth_2fa` | `code` | Submit the 6-digit code and trust the session |

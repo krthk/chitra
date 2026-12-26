@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import shlex
 import sqlite3
@@ -164,6 +165,7 @@ class ShowcaseTests(unittest.TestCase):
             self.assertEqual(info["videos"], 1)
             self.assertEqual(info["live_photos"], 1)
             self.assertTrue((session / "mock_sidecar.py").is_file())
+            self.assertTrue(os.access(session / "mock_sidecar", os.X_OK))  # what the app runs, for the socket
             self.assertIn('mode = "light"', (session / "home/.local/state/omarchy/current/theme/colors.toml").read_text())
             self.assertEqual((session / "home/.config/omarchy/language").read_text().strip(), "da")
 
@@ -243,7 +245,7 @@ class ShowcaseTests(unittest.TestCase):
                 {"id": 6, "cmd": "fetch_assets", "tier": "preview_source", "asset_ids": ["cc0-001"]},
                 {"id": 7, "cmd": "shutdown"},
             ]
-            # Use the exact production launch arguments from ICloudSource::start() in src/syncbridge.cpp.
+            # As tests/standin_server.py runs it for each client of the app's socket.
             proc = subprocess.run(
                 [str(session / "mock_sidecar.py"), "serve", "--db", str(db_path),
                  "--cache-dir", str(cache_root), "--session-dir", str(session / "data/chitra/icloud-session")],

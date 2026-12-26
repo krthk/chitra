@@ -790,7 +790,7 @@ private slots:
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QCOMPARE(backend.totalCount(), 2);
@@ -877,7 +877,7 @@ private slots:
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QCOMPARE(backend.totalCount(), 5);

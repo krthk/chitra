@@ -321,6 +321,7 @@
   "Chitra %1": "Chitra %1",
   "Copy Diagnostics": "Kopieer diagnostiek",
   "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.": "Een onderdeel van Chitra ontbreekt, dus synchroniseren kan niet. Installeer Chitra opnieuw.",
+  "Chitra can’t sync a library on this drive. Keep it on a local disk.": "Chitra kan een bibliotheek op deze schijf niet synchroniseren. Bewaar hem op een lokale schijf.",
   "Diagnostics": "Diagnostiek",
   "Diagnostics copied. Check for private details before sharing.": "Diagnostiek gekopieerd. Controleer op privégegevens voordat je die deelt.",
   "Enter your Apple Account email and password.": "Voer zowel het e-mailadres als het wachtwoord van je Apple Account in.",

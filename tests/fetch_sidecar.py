@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stand-in for chitra-sync where the app and commands use one library at once (#500, #619).
 
-Who shares what is the real thing: chitra_sync's relay, hub and download queue. Only the session and
+Who shares what is the real thing: chitra_sync's starter, hub and download queue. Only the session and
 iCloud are made up here. $CHITRA_TEST_SIDECAR is the script that starts this with sync's Python. In $XDG_DATA_HOME, `journal` gets one
 line for each step ("PID step ..."), and these files steer it:
   auth     the answer to auth_resume, instead of "authenticated"; "crash" ends the server, and
@@ -24,8 +24,8 @@ import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sync/src"))
-from chitra_sync import relay  # noqa: E402
-if "server" in sys.argv:  # a relay stays small
+from chitra_sync import starter  # noqa: E402
+if "server" in sys.argv:
     from chitra_sync.db import SyncDatabase  # noqa: E402
     from chitra_sync.downloader import (PRIO_BACKGROUND, PRIO_EAGER_NEWEST, PRIO_EXPORT,  # noqa: E402
                                         PRIO_VIEWER_OR_EXPORT, Downloader)
@@ -170,24 +170,31 @@ class Server:
 
 
 parser = argparse.ArgumentParser()
-parser.add_argument("role", choices=["serve", "server"])
+parser.add_argument("role", choices=["start", "server"])
 for name in ("--db", "--cache-dir", "--session-dir"):
     parser.add_argument(name, type=Path)
-parser.add_argument("--downloads-only", action="store_true")
 parser.add_argument("--lock-fd", type=int)
-# The relay starts its server with `sys.executable -P -m chitra_sync.cli server ...`: that is this script.
+# `start` starts its server with `sys.executable -P -m chitra_sync.cli server ...`: that is this script.
 args = parser.parse_args([a for a in sys.argv[1:] if a not in ("-P", "-m", "chitra_sync.cli")])
 paths = {name: os.path.realpath(getattr(args, name)) for name in ("db", "cache_dir", "session_dir")}
-if args.role == "serve":
-    log("arrive", "downloads-only" if args.downloads_only else "app")
-    if args.downloads_only and auth.exists() and auth.read_text() == "not_lockable":
-        sys.exit(relay.EXIT_NOT_SHAREABLE)
+if args.role == "start":
+    if auth.exists() and auth.read_text() == "not_lockable":
+        sys.exit(starter.EXIT_NOT_SHAREABLE)
     sys.executable = os.environ["CHITRA_TEST_SIDECAR"]
     folders = ["--db", str(args.db), "--cache-dir", str(args.cache_dir), "--session-dir", str(args.session_dir)]
-    sys.exit(relay.serve(args.db.parent, folders, paths, guest=args.downloads_only))
+    sys.exit(starter.start(args.db.parent, folders))
 os.set_inheritable(args.lock_fd, False)
 if (home / "outdated").exists():
     Hub._report = lambda self, conn, stop: self._left(conn)
+
+
+def arrive(hub, conn, msg, introduce=Hub._introduce):
+    if isinstance(msg, dict) and msg.get("role") in ("app", "guest"):
+        log("arrive", msg["role"])
+    introduce(hub, conn, msg)
+
+
+Hub._introduce = arrive
 hub = Hub(args.db.parent, paths)
 log("start")
 server = Server(args, hub)

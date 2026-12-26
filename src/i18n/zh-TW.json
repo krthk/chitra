@@ -305,6 +305,7 @@
   "Chitra %1": "Chitra %1",
   "Copy Diagnostics": "拷貝診斷資訊",
   "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.": "Chitra 缺少部分元件，因此無法同步。請重新安裝 Chitra。",
+  "Chitra can’t sync a library on this drive. Keep it on a local disk.": "Chitra 無法同步此磁碟機上的圖庫。請將其放在本機磁碟上。",
   "Diagnostics": "診斷",
   "Diagnostics copied. Check for private details before sharing.": "已拷貝診斷資訊。分享前請檢查是否含有私人資訊。",
   "Enter your Apple Account email and password.": "請輸入您的 Apple 帳號電子郵件和密碼。",

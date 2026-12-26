@@ -6,10 +6,319 @@
 #include "thumbimageprovider.h"
 #include "uploadcontroller.h"
 
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+namespace {
+
+// The library's server as far as a test plays it (docs/sync-protocol.md): a socket beside the
+// catalog that the test answers itself, line by line, while the app's event loop runs.
+class ServerSocket {
+public:
+    explicit ServerSocket(const QString &dir) {
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        const QByteArray path = QFile::encodeName(dir + "/chitra-sync.sock");
+        if (path.size() >= qsizetype(sizeof addr.sun_path))
+            return;
+        memcpy(addr.sun_path, path.constData(), size_t(path.size()) + 1);
+        m_listener = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (::bind(m_listener, reinterpret_cast<sockaddr *>(&addr), sizeof addr) != 0 || ::listen(m_listener, 4) != 0) {
+            ::close(m_listener);
+            m_listener = -1;
+        }
+    }
+    ~ServerSocket() {
+        hangUp();
+        if (m_listener >= 0)
+            ::close(m_listener);
+    }
+    bool listening() const { return m_listener >= 0; }
+    bool accept() {
+        if (!readable(m_listener))
+            return false;
+        m_conn = ::accept4(m_listener, nullptr, nullptr, SOCK_CLOEXEC);
+        m_buffer.clear();
+        m_ended = false;
+        return m_conn >= 0;
+    }
+    // The next line, without its newline; empty once the client has closed its side (ended()).
+    QByteArray readLine() {
+        while (!m_buffer.contains('\n') && !m_ended && readable(m_conn)) {
+            char data[4096];
+            const ssize_t n = ::read(m_conn, data, sizeof data);
+            if (n <= 0)
+                m_ended = true;
+            else
+                m_buffer.append(data, n);
+        }
+        const qsizetype end = m_buffer.indexOf('\n');
+        if (end < 0)
+            return {};
+        const QByteArray line = m_buffer.left(end);
+        m_buffer.remove(0, end + 1);
+        return line;
+    }
+    QJsonObject readCommand() { return QJsonDocument::fromJson(readLine()).object(); }
+    bool ended() const { return m_ended && !m_buffer.contains('\n'); }
+    bool send(const QByteArray &data) { return ::send(m_conn, data.constData(), size_t(data.size()), MSG_NOSIGNAL) == data.size(); }
+    void hangUp() {
+        if (m_conn >= 0)
+            ::close(m_conn);
+        m_conn = -1;
+    }
+
+private:
+    // Runs the event loop until ``fd`` has something to read, within a generous guard.
+    static bool readable(int fd) {
+        const QDeadlineTimer guard(10000);
+        while (!guard.hasExpired()) {
+            pollfd p{fd, POLLIN, 0};
+            if (::poll(&p, 1, 10) > 0)
+                return true;
+            QCoreApplication::processEvents();
+        }
+        return false;
+    }
+
+    int m_listener = -1;
+    int m_conn = -1;
+    QByteArray m_buffer;
+    bool m_ended = false;
+};
+
+// A `chitra-sync` whose `start` only counts its runs and exits with ``code``; it starts no server.
+QString countingStarter(const QTemporaryDir &dir, int code) {
+    const QString path = dir.filePath("starter");
+    if (!write(path, QStringLiteral("#!/bin/sh\necho \"$1\" >> '%1.runs'\nexit %2\n").arg(path).arg(code).toUtf8())
+        || !QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+        return {};
+    return path;
+}
+
+} // namespace
+
 class SyncTests : public ChitraTestBase {
     Q_OBJECT
 
 private slots:
+    // #661: the app talks to the library's server over its socket itself. Its first line says who
+    // it is, the commands it sent before the welcome follow in order, `#` lines are its log, and
+    // `=0` ends the connection quietly. A server that listens is never started again.
+    void theSocketCarriesTheProtocol() {
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, dir.filePath("cache"), 1 << 20);
+        ServerSocket server(dir.path());
+        QVERIFY(server.listening());
+        const QString starter = countingStarter(dir, 1);
+        QVERIFY(!starter.isEmpty());
+        chitra::ICloudSource source(&db, &cache, dir.filePath("session"), starter);
+        QSignalSpy logs(&source, &chitra::ICloudSource::debugLogLine);
+        QSignalSpy errors(&source, &chitra::ICloudSource::errorOccurred);
+        source.start(true);
+        QVERIFY(source.isRunning());
+        QVERIFY(server.accept());
+        QCOMPARE(server.readCommand(), (QJsonObject{
+            {"role", "app"}, {"db", QFileInfo(dir.filePath("catalog.db")).absoluteFilePath()},
+            {"cache_dir", QFileInfo(dir.filePath("cache")).absoluteFilePath()},
+            {"session_dir", QFileInfo(dir.filePath("session")).absoluteFilePath()}}));
+        QVERIFY(server.send("welcome\n#Resuming the saved session\n"));
+        const QJsonObject hello = server.readCommand();
+        QCOMPARE(hello.value("cmd").toString(), QString("hello"));
+        QCOMPARE(hello.value("protocol").toInt(), chitra::kSyncProtocolVersion);
+        QCOMPARE(server.readCommand().value("cmd").toString(), QString("auth_resume"));
+        QVERIFY(server.send(QJsonDocument(QJsonObject{{"event", "hello"}, {"id", hello.value("id")}, {"ok", true}})
+                                .toJson(QJsonDocument::Compact) + "\n"
+                            + R"({"event": "auth_state", "state": "authenticated", "apple_id": "", "hint": ""})" "\n"));
+        QTRY_COMPARE(source.authState(), QString("authenticated"));
+        QVERIFY(logs.contains(QVariantList{QString("Resuming the saved session")}));
+        // A command now goes straight out.
+        source.refresh();
+        QCOMPARE(server.readCommand().value("cmd").toString(), QString("sync_start"));
+
+        QVERIFY(server.send("=0\n"));
+        QTRY_VERIFY(!source.isRunning());
+        QCOMPARE(source.authState(), QString("offline"));
+        QCOMPARE(errors.size(), 0);
+        QVERIFY(!QFile::exists(starter + ".runs"));
+    }
+
+    // A server that ends a connection with a failure, or without saying how (a crash), stops sync
+    // with a message; the app's photos stay.
+    void aConnectionThatEndsBadlyStopsSync() {
+        for (const QByteArray &ending : {QByteArray("=1\n"), QByteArray()}) {
+            QTemporaryDir dir;
+            chitra::CatalogDb db(dir.filePath("catalog.db"));
+            QVERIFY(db.open());
+            chitra::CacheManager cache(&db, dir.filePath("cache"), 1 << 20);
+            ServerSocket server(dir.path());
+            QVERIFY(server.listening());
+            chitra::ICloudSource source(&db, &cache, dir.filePath("session"), countingStarter(dir, 1));
+            QSignalSpy errors(&source, &chitra::ICloudSource::errorOccurred);
+            source.start(false);
+            QVERIFY(server.accept());
+            QVERIFY(!server.readLine().isEmpty());
+            QVERIFY(server.send("welcome\n" + ending));
+            QCOMPARE(server.readCommand().value("cmd").toString(), QString("hello"));
+            server.hangUp();
+            QTRY_VERIFY(!source.isRunning());
+            QCOMPARE(source.authState(), QString("offline"));
+            QCOMPARE(errors.size(), 1);
+        }
+    }
+
+    // Nobody listens: the app runs `start` and connects again, three times at most. Where the
+    // library's file system can't hold a server, it says so instead of "stopped unexpectedly".
+    void withoutAServerTheAppRunsStart() {
+        for (const int code : {0, 4}) {
+            QTemporaryDir dir;
+            chitra::CatalogDb db(dir.filePath("catalog.db"));
+            QVERIFY(db.open());
+            chitra::CacheManager cache(&db, dir.filePath("cache"), 1 << 20);
+            const QString starter = countingStarter(dir, code); // a 0 that leaves nobody listening
+            chitra::ICloudSource source(&db, &cache, dir.filePath("session"), starter);
+            QSignalSpy logs(&source, &chitra::ICloudSource::debugLogLine);
+            QSignalSpy errors(&source, &chitra::ICloudSource::errorOccurred);
+            source.start(true);
+            QTRY_VERIFY(!source.isRunning());
+            QCOMPARE(readFile(starter + ".runs"), code == 0 ? QByteArray("start\nstart\nstart\n") : QByteArray("start\n"));
+            QCOMPARE(source.authState(), code == 4 ? QString("library_not_lockable") : QString("offline"));
+            QCOMPARE(errors.size(), code == 4 ? 0 : 1);
+            if (code == 0)
+                QVERIFY(logs.contains(QVariantList{QString("The chitra-sync server ended as soon as it started")}));
+        }
+    }
+
+    // Leaving takes a bounded time, whether the server never answers or `start` is still waiting
+    // (for a server on its way out): the app sends `shutdown`, closes its side, and goes.
+    void leavingIsBounded() {
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, dir.filePath("cache"), 1 << 20);
+        {
+            ServerSocket server(dir.path());
+            QVERIFY(server.listening());
+            chitra::ICloudSource source(&db, &cache, dir.filePath("session"), countingStarter(dir, 1));
+            QSignalSpy errors(&source, &chitra::ICloudSource::errorOccurred);
+            source.start(false);
+            QVERIFY(server.accept());
+            QVERIFY(!server.readLine().isEmpty());
+            QVERIFY(server.send("welcome\n"));
+            QCOMPARE(server.readCommand().value("cmd").toString(), QString("hello"));
+            QElapsedTimer took;
+            took.start();
+            source.stop(); // the test answers nothing meanwhile
+            QVERIFY2(took.elapsed() < 10000, qPrintable(QString::number(took.elapsed())));
+            QVERIFY(!source.isRunning());
+            QCOMPARE(server.readCommand().value("cmd").toString(), QString("shutdown"));
+            QCOMPARE(server.readLine(), QByteArray());
+            QVERIFY(server.ended());
+            QCOMPARE(errors.size(), 0);
+        }
+        QVERIFY(QFile::remove(dir.filePath("chitra-sync.sock")));
+        const QString waiting = dir.filePath("waiting-starter");
+        QVERIFY(write(waiting, "#!/bin/sh\ncat > /dev/null\nexit 0\n")); // until its stdin closes, as start.py
+        QVERIFY(QFile::setPermissions(waiting, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        chitra::ICloudSource source(&db, &cache, dir.filePath("session"), waiting);
+        QSignalSpy errors(&source, &chitra::ICloudSource::errorOccurred);
+        source.start(false);
+        QElapsedTimer took;
+        took.start();
+        source.stop();
+        QVERIFY2(took.elapsed() < 10000, qPrintable(QString::number(took.elapsed())));
+        QVERIFY(!source.isRunning());
+        QCOMPARE(errors.size(), 0);
+    }
+
+    // Sign Out while offline, then close the window at once: the app leaves before the server's
+    // welcome has been read, and sign_out still reaches the server, or the saved session would
+    // resume on the next launch.
+    void leavingBeforeTheWelcomeSendsWhatWaits() {
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, dir.filePath("cache"), 1 << 20);
+        ServerSocket server(dir.path());
+        QVERIFY(server.listening());
+        chitra::ICloudSource source(&db, &cache, dir.filePath("session"), countingStarter(dir, 1));
+        QSignalSpy errors(&source, &chitra::ICloudSource::errorOccurred);
+        source.signOut();
+        QVERIFY(source.isRunning());
+        QVERIFY(server.accept());
+        QVERIFY(!server.readLine().isEmpty());
+        QVERIFY(server.send("welcome\n")); // which the app hasn't read when it leaves
+        QElapsedTimer took;
+        took.start();
+        source.stop();
+        QVERIFY2(took.elapsed() < 10000, qPrintable(QString::number(took.elapsed())));
+        QVERIFY(!source.isRunning());
+        QCOMPARE(server.readCommand().value("cmd").toString(), QString("hello"));
+        QCOMPARE(server.readCommand().value("cmd").toString(), QString("sign_out"));
+        QCOMPARE(server.readCommand().value("cmd").toString(), QString("shutdown"));
+        QCOMPARE(server.readLine(), QByteArray());
+        QVERIFY(server.ended());
+        QCOMPARE(errors.size(), 0);
+    }
+
+    // tests/standin_server.py, which the tests put their stand-in sidecars behind, listens however
+    // long the library folder's path is (a socket's address holds 107 bytes), and a last log line
+    // without a newline doesn't swallow how the connection ended.
+    void theStandInServerServesDeepFoldersToTheEnd() {
+        QTemporaryDir dir;
+        const QString deep = dir.filePath(QString("a-long-name-").repeated(10));
+        QVERIFY(QDir().mkpath(deep));
+        chitra::CatalogDb db(deep + "/catalog.db");
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, dir.filePath("cache"), 1 << 20);
+        const QString script = dir.filePath("ends.sh");
+        QVERIFY(write(script, "#!/bin/sh\nprintf 'Said last' >&2\nexit 0\n"));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        chitra::ICloudSource source(&db, &cache, dir.filePath("session"), standIn(script));
+        QSignalSpy logs(&source, &chitra::ICloudSource::debugLogLine);
+        QSignalSpy errors(&source, &chitra::ICloudSource::errorOccurred);
+        source.start(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!source.isRunning(), 20000);
+        QVERIFY2(logs.contains(QVariantList{QString("Said last")}), qPrintable(QDebug::toString(logs)));
+        QCOMPARE(errors.size(), 0);
+        QCOMPARE(source.authState(), QString("offline"));
+    }
+
+    // A server that closes the connection before its welcome (of another build, or on its way out)
+    // has the app run `start` and connect again; the commands it waited with go out once, in order.
+    void aConnectionClosedBeforeTheWelcomeIsTriedAgain() {
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, dir.filePath("cache"), 1 << 20);
+        ServerSocket server(dir.path());
+        QVERIFY(server.listening());
+        const QString starter = countingStarter(dir, 0); // the test's server listens on
+        chitra::ICloudSource source(&db, &cache, dir.filePath("session"), starter);
+        QSignalSpy errors(&source, &chitra::ICloudSource::errorOccurred);
+        source.start(true);
+        QVERIFY(server.accept());
+        QVERIFY(!server.readLine().isEmpty());
+        server.hangUp();
+        QVERIFY(server.accept());
+        QVERIFY(!server.readLine().isEmpty());
+        QCOMPARE(readFile(starter + ".runs"), QByteArray("start\n"));
+        QVERIFY(server.send("welcome\n"));
+        QCOMPARE(server.readCommand().value("cmd").toString(), QString("hello"));
+        QCOMPARE(server.readCommand().value("cmd").toString(), QString("auth_resume"));
+        QVERIFY(source.isRunning());
+        QVERIFY(server.send("=0\n"));
+        QTRY_VERIFY(!source.isRunning());
+        QCOMPARE(server.readLine(), QByteArray());
+        QVERIFY(server.ended());
+        QCOMPARE(readFile(starter + ".runs"), QByteArray("start\n"));
+        QCOMPARE(errors.size(), 0);
+    }
+
     // v15 contract with a mocked sidecar: what `asset_link` sends and what its answer becomes,
     // and nothing is sent to a sidecar that doesn't say it has the command.
     void assetLinksFollowTheProtocol() {
@@ -40,7 +349,7 @@ private slots:
             chitra::CatalogDb db(dir.filePath("catalog.db"));
             QVERIFY(db.open());
             chitra::CacheManager cache(&db, dir.filePath("cache"), 1 << 20);
-            chitra::ICloudSource source(&db, &cache, dir.filePath("session"), fakeSync);
+            chitra::ICloudSource source(&db, &cache, dir.filePath("session"), standIn(fakeSync));
             QSignalSpy links(&source, &chitra::ICloudSource::assetLink);
             source.start(false);
             QTRY_COMPARE(source.authState(), QString("authenticated")); // sent after hello
@@ -131,7 +440,7 @@ private slots:
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         FakeFilePicker picker;
         {
@@ -147,7 +456,7 @@ private slots:
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 22);
+            QCOMPARE(sent.first().value("protocol").toInt(), 23);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
 
             backend.signOut();
@@ -169,7 +478,7 @@ private slots:
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 22);
+            QCOMPARE(sent.first().value("protocol").toInt(), 23);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
         }
 
@@ -225,7 +534,7 @@ private slots:
         };
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         chitra::Backend::Options opts = backendOptions(dir);
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         backend.signOut(removeLibrary);
@@ -329,7 +638,7 @@ private slots:
             "        break\n")));
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         QThreadPool *pool = nullptr;
         opts.onIoPool = [&](QThreadPool *p) { pool = p; };
@@ -419,7 +728,7 @@ private slots:
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
@@ -486,7 +795,7 @@ private slots:
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(sent("auth_resume"), 1);
@@ -546,13 +855,13 @@ private slots:
         const auto syncReports = [&](const QByteArray &events) { return write(dir.filePath("deletions.events"), events); };
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = sidecar;
+        opts.syncExecutable = standIn(sidecar);
         FakeFilePicker picker;
         {
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(backend.totalCount(), 30);
-            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 22);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 23);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
             QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library
@@ -614,7 +923,7 @@ private slots:
         QVERIFY(QFile::copy(QFINDTESTDATA("../tests/deletions_sidecar.py"), sidecar));
         QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         opts.autoStartICloud = true;
-        opts.syncExecutable = sidecar;
+        opts.syncExecutable = standIn(sidecar);
         chitra::Backend backend(opts);
         const auto ids = [&] {
             QStringList out;
@@ -704,7 +1013,7 @@ private slots:
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
 
         // Not paused: signing in starts an incremental sync, as before.
@@ -779,7 +1088,7 @@ private slots:
         };
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         opts.configPath = configPath;
         FakeFilePicker picker;
         {
@@ -882,7 +1191,7 @@ private slots:
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         QSettings(dir.filePath("data/settings.ini"), QSettings::IniFormat).setValue("icloud/sync_paused", true);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         FakeFilePicker picker;
@@ -978,7 +1287,7 @@ private slots:
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = script;
+        opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const QString files = dir.filePath("files");
         QVERIFY(QDir().mkpath(files + "/Album") && QDir().mkpath(files + "/Later"));
@@ -1143,7 +1452,7 @@ private slots:
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = script;
+        opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const QString files = dir.filePath("files");
         QVERIFY(QDir().mkpath(files + "/Beach"));
@@ -1254,7 +1563,7 @@ private slots:
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = script;
+        opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const auto commands = [&] {
             QList<QJsonObject> out;
@@ -1959,7 +2268,7 @@ private slots:
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = script;
+        opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const QString files = dir.filePath("files");
         QVERIFY(QDir().mkpath(files));
@@ -2028,7 +2337,7 @@ private slots:
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = script;
+        opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const QString files = dir.filePath("files");
         QVERIFY(QDir().mkpath(files + "/Folder"));
@@ -2073,7 +2382,7 @@ private slots:
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = script;
+        opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const QString mode = script.left(script.size() - 3) + ".mode";
         chitra::Backend backend(opts, new FakeFilePicker);
@@ -2166,7 +2475,7 @@ private slots:
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = script;
+        opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = false\n"));
         QVERIFY(write(dir.filePath("a.jpg"), tinyJpeg()));
 
@@ -2196,7 +2505,7 @@ private slots:
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = script;
+        opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         QVERIFY(write(dir.filePath("a.jpg"), tinyJpeg()));
         const auto uploadedFiles = [&] {
@@ -2386,7 +2695,7 @@ private slots:
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.authState(), QString("needs_login"));
@@ -2566,7 +2875,7 @@ private slots:
         };
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = script;
+        opts.syncExecutable = standIn(script);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_VERIFY(backend.canFavorite() && backend.canDelete());

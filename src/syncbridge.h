@@ -1,4 +1,5 @@
-// Out-of-process JSONL client for chitra-sync serve: Chitra's iCloud Photos source.
+// Chitra's iCloud Photos source: a client of the library's chitra-sync server, over its socket
+// (docs/sync-protocol.md). Starts that server, through `chitra-sync start`, when none listens.
 
 #pragma once
 
@@ -14,12 +15,17 @@
 #include <QStringList>
 #include <QTimer>
 
+#include <memory>
+
+#include "processfd.h"
 #include "types.h"
+
+class QSocketNotifier;
 
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 22;
+inline constexpr int kSyncProtocolVersion = 23;
 // Photos one setFavorite() or deleteAssets() takes (the sidecar refuses more).
 inline constexpr int kMaxAssetWrite = 500;
 
@@ -52,10 +58,9 @@ public:
 
     QString sourceId() const { return QStringLiteral("icloud"); }
 
-    bool isRunning() const { return m_process.state() == QProcess::Running; }
-    // Running, or still starting: a starting sidecar takes commands (QProcess buffers them, and
-    // a failed start ends every request through workStopped).
-    bool isStarted() const { return m_process.state() != QProcess::NotRunning; }
+    // Connected, or still connecting: commands sent before the server welcomes this client wait
+    // for that, and a failed start ends every request through workStopped.
+    bool isRunning() const { return m_link != Link::Off; }
     QString authState() const { return m_authState; }
     QString authHint() const { return m_authHint; }
     QString appleId() const { return m_appleId; }
@@ -170,13 +175,23 @@ signals:
     // "reason": empty when the photos' changes were read; docs/sync-protocol.md, "A guest's sync".
     void syncEnded(const QJsonObject &answer);
 
-private slots:
-    void onReadyReadStdout();
-    void onReadyReadStderr();
-    void onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
-    void onProcessError(QProcess::ProcessError error);
-
 private:
+    enum class Link {
+        Off,
+        Greeting, // connected, until the server's welcome
+        Starting, // `chitra-sync start` runs, because nobody welcomed this client
+        Open,
+    };
+    void connectToServer();
+    void startServer();
+    void onReadable();
+    void writeUnsent();
+    void onStarterFinished(int exitCode, QProcess::ExitStatus exitStatus);
+    void onStarterError(QProcess::ProcessError error);
+    void starterOutput(bool stdErr);
+    // The connection ended, as `chitra-sync serve` once exited with status.
+    void ended(int status);
+    void closeLink();
     void sendCommand(const QString &cmd, const QJsonObject &extra = {});
     void sendUploadIds(const QString &cmd, const QList<qint64> &uploadIds);
     void handleMessage(const QJsonObject &obj);
@@ -188,9 +203,16 @@ private:
     CacheManager *m_cache = nullptr;
     QString m_sessionDir;
     QString m_syncExecutable;
-    QProcess m_process;
-    QByteArray m_stdoutBuffer;
-    QByteArray m_stderrBuffer;
+    Link m_link = Link::Off;
+    int m_rounds = 0; // of connecting, and starting a server when that found none
+    quint64 m_linkGeneration = 0; // one more whenever a connection ends
+    Fd m_socket;
+    std::unique_ptr<QSocketNotifier> m_reader;
+    std::unique_ptr<QSocketNotifier> m_writer;
+    QByteArray m_unsent; // every command, until the welcome
+    QByteArray m_received;
+    QProcess m_starter;
+    QByteArray m_starterOut[2]; // stdout, stderr
     int m_nextId = 1;
     int m_assetWrite = 0; // the request id of the setFavorite or deleteAssets under way
     bool m_assetWriteDeletes = false;

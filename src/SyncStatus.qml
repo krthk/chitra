@@ -14,7 +14,7 @@ Item {
     readonly property Item applicationMenuButton: appMenuButton
     implicitHeight: body.implicitHeight
 
-    readonly property bool needsAttention: ["needs_login", "session_expired", "needs_2fa", "adp_blocked", "account_mismatch", "sidecar_missing"].includes(backend.authState)
+    readonly property bool needsAttention: ["needs_login", "session_expired", "needs_2fa", "adp_blocked", "account_mismatch", "sidecar_missing", "library_not_lockable"].includes(backend.authState)
     // Syncing only: uploads run beside them and never hold up Sync Now or a pause.
     // The other work goes on without them, in the background and maybe for hours (#483).
     readonly property bool working: backend.syncBusy && backend.syncPhase !== "scanning"
@@ -34,7 +34,7 @@ Item {
             if (backend.authState === "needs_2fa") return qsTr("Verification required")
             if (backend.authState === "adp_blocked") return qsTr("iCloud access blocked")
             if (backend.authState === "account_mismatch") return qsTr("Different Apple Account")
-            if (backend.authState === "sidecar_missing") return qsTr("iCloud sync unavailable")
+            if (backend.authState === "sidecar_missing" || backend.authState === "library_not_lockable") return qsTr("iCloud sync unavailable")
             return qsTr("Sign in to iCloud")
         }
         if (coreState === "unreachable") return qsTr("Can’t reach iCloud")
@@ -124,7 +124,8 @@ Item {
     readonly property string attentionActionText: backend.authState === "adp_blocked" ? qsTr("Retry")
         : backend.authState === "needs_2fa" ? qsTr("Enter Code")
         : backend.authState === "account_mismatch" ? qsTr("Choose…")
-        : backend.authState === "sidecar_missing" ? qsTr("Diagnostics") : qsTr("Sign in to iCloud")
+        : backend.authState === "sidecar_missing" || backend.authState === "library_not_lockable" ? qsTr("Diagnostics")
+        : qsTr("Sign in to iCloud")
     readonly property bool controlFocused: appMenuButton.activeFocus || quickAction.activeFocus || statusButton.activeFocus || attentionAction.activeFocus
     readonly property bool detailsOpen: details.opened
     // Not only while connected: an expired session, or one iCloud can't be reached for, ends too.

@@ -59,7 +59,9 @@ bool UiHarness::init(const QString &prefix,
     options.dataDir = dir.filePath("data");
     options.cacheDir = dir.filePath("cache");
     options.sessionDir = dir.filePath("session");
-    options.syncExecutable = syncExecutable;
+    // A stand-in speaks the protocol on stdin and stdout; one named chitra-sync knows `start` itself.
+    options.syncExecutable = QFileInfo::exists(syncExecutable) && QFileInfo(syncExecutable).fileName() != "chitra-sync"
+        ? standIn(syncExecutable) : syncExecutable;
     options.autoStartICloud = autoStartICloud;
     options.configPath = dir.filePath("config/chitra/config.toml");
     if (!icloudWrites)

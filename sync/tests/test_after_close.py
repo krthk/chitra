@@ -362,7 +362,8 @@ class AfterCloseTests(WorkCase):
         self.syncing().end()
         server, = self.servers()
         self.hold_sync.write_text("nothing")
-        app = self.app(version="9.9.9").sign_in(work_after_close=True)
+        (self.root / "build").write_text("new")  # Chitra was updated
+        app = self.app().sign_in(work_after_close=True)
         self.assert_gone(server)
         self.assertEqual(len(self.journal("server")), 2)
         app.send("sync_start", mode="incremental")
@@ -447,3 +448,20 @@ class BuildIdTests(unittest.TestCase):
                 second = onlyone.build_id()
                 Path(package, "another.py").touch()
                 self.assertEqual(len({first, second, onlyone.build_id()}), 3)
+
+    def test_files_that_go_as_they_are_read_are_an_update(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            server = hub.Hub(Path(folder), {})
+            self.addCleanup(os.close, server._dir)
+            self.addCleanup(server.close)
+            mine, theirs = socket.socketpair()
+            self.addCleanup(mine.close)
+            self.addCleanup(theirs.close)
+            conn = hub._Conn(mine)
+            stopped = []
+            with patch.object(hub, "build_id", side_effect=FileNotFoundError), \
+                    patch.object(server, "_stop", lambda: stopped.append(True)):
+                server._introduce(conn, {"role": "app"})
+            self.assertEqual(stopped, [True])
+            self.assertTrue(conn.done)
+            self.assertFalse(conn.known)

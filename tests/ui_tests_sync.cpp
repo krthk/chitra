@@ -1183,6 +1183,36 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #661: where the library's folder can't hold a server (no locks or sockets), nothing syncs, the
+    // menu says why in one line, and its action opens Diagnostics, where the details are.
+    void aLibraryThatCantSyncSaysWhy() {
+        QTemporaryDir script;
+        const QString sidecar = QDir(script.path()).filePath("chitra-sync");
+        QVERIFY(writeFile(sidecar, "#!/bin/sh\nexit 4\n")); // what `start` says there
+        QVERIFY(QFile::setPermissions(sidecar, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        UiHarness ui;
+        QVERIFY(ui.init("not-lockable", "en", false, seedMultiYearCatalog, sidecar, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("library_not_lockable"));
+        QCOMPARE(ui.backend->errorMessage(), QString()); // no "stopped unexpectedly" over the photos
+        auto *header = named(ui.root, "syncHeader");
+        auto *status = named(ui.root, "syncStatusButton");
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        QVERIFY(header && status && popup);
+        QCOMPARE(header->property("coreState").toString(), QString("attention"));
+        QCOMPARE(header->property("statusText").toString(), QString("iCloud sync unavailable"));
+        QCOMPARE(header->property("detailText").toString(),
+                 QString("Chitra can’t sync a library on this drive. Keep it on a local disk."));
+        click(ui.window, status);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        auto *attentionAction = named(ui.root, "syncAttentionAction");
+        QVERIFY(attentionAction);
+        QCOMPARE(attentionAction->property("text").toString(), QString("Diagnostics"));
+        click(ui.window, attentionAction);
+        auto *diagnostics = ui.window->findChild<QObject *>("debugDialog");
+        QVERIFY(diagnostics);
+        QTRY_VERIFY(diagnostics->property("opened").toBool());
+    }
+
     void syncStatusActionsAndDetails_data() { scrubberViewportAndReflow_data(); }
 
     void syncStatusActionsAndDetails() {

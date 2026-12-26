@@ -17,8 +17,9 @@ In $FAKE_ICLOUD, `journal` gets a line for each thing the server does, and these
   refuse_downloads  the same, of downloads only
   hold_upload  while it exists, uploads don't end
   signals_elsewhere  if it exists, the kernel gives SIGTERM to another thread than the main one
-$FAKE_VERSION, if set, is the version of the process, and $FAKE_HUB, as JSON, replaces constants
-of hub.py, $FAKE_DB those of db.py.
+  build    if it exists, the build of chitra-sync's files on disk as a server sees it: write
+           another one for an update
+$FAKE_HUB, as JSON, replaces constants of hub.py, $FAKE_DB those of db.py.
 """
 
 import json
@@ -29,11 +30,6 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-
-if version := os.environ.get("FAKE_VERSION"):
-    import chitra_sync
-
-    chitra_sync.__version__ = version
 
 if "server" in sys.orig_argv:
     from fake_apple import FakeApple, _Service
@@ -151,6 +147,7 @@ if "server" in sys.orig_argv:
             raise RuntimeError("out of order")
 
     vars(hub).update(json.loads(os.environ.get("FAKE_HUB", "{}")))
+    hub.build_id = lambda built=hub.build_id: (home / "build").read_text() if (home / "build").exists() else built()
     vars(db).update(json.loads(os.environ.get("FAKE_DB", "{}")))
     server.SyncServer.shutdown = shutdown
     server.SyncServer.handle_command = handle_command

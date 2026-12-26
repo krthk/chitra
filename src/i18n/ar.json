@@ -385,6 +385,7 @@
   "Chitra %1": "Chitra %1",
   "Copy Diagnostics": "نسخ التشخيص",
   "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.": "جزء من Chitra مفقود، لذا تتعذّر المزامنة. أعد تثبيت Chitra.",
+  "Chitra can’t sync a library on this drive. Keep it on a local disk.": "لا يستطيع Chitra مزامنة مكتبة على هذا القرص. احتفظ بها على قرص محلي.",
   "Diagnostics": "التشخيص",
   "Diagnostics copied. Check for private details before sharing.": "تم نسخ التشخيص. تأكد من خلوّه من التفاصيل الخاصة قبل مشاركته.",
   "Enter your Apple Account email and password.": "أدخل بريد حساب Apple وكلمة السر.",
