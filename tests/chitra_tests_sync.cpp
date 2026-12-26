@@ -2118,6 +2118,35 @@ private slots:
         QCOMPARE(rig.commands().size(), before + 1);
     }
 
+    // #686: Cancel Adding is offered only while it can be sent: when the sidecar stops, what waits is
+    // forgotten until the next one's hello says it again.
+    void waitingAlbumAddsAreForgottenWhenTheSidecarStops() {
+        AlbumRig rig;
+        QVERIFY(rig.start("add_waits:1"));
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        QTRY_VERIFY(rig.backend->canAlbums() && !rig.backend->userAlbums().isEmpty());
+        chitra::AlbumPicker *picker = rig.picker();
+        rig.select({"P1", "SLIB"});
+        picker->open();
+        QTRY_VERIFY(picker->asking());
+        picker->addTo("TRIP");
+        QTRY_COMPARE(rig.backend->waitingAlbumAdds(), 1);
+        QCOMPARE(rig.backend->waitingAlbumTitle(), QString("Trip"));
+        QTRY_VERIFY(picker->idle());
+
+        QVERIFY(rig.setMode("add_exits"));
+        rig.select({"P2"});
+        picker->open();
+        QTRY_VERIFY(picker->asking());
+        picker->addTo("TRIP");
+        QTRY_COMPARE(rig.backend->waitingAlbumAdds(), 0);
+        QCOMPARE(rig.backend->waitingAlbumTitle(), QString());
+        const int before = rig.commands().size();
+        rig.backend->cancelWaitingAlbumAdds(); // nothing is offered: nothing is sent
+        QTest::qWait(100);
+        QCOMPARE(rig.commands().size(), before);
+    }
+
     // #632: photos are posted to a Shared Album. Only postTo() sends, once: the album and the photos
     // of the open sheet.
     void postedToASharedAlbumOnce() {
@@ -2924,6 +2953,31 @@ private slots:
         QVERIFY(rig.backend->dropDragOnAlbum("TRIP"));
         QTRY_COMPARE(rig.backend->errorMessage(), QString("2 photos couldn’t be added to “Trip”."));
         QCOMPARE(rig.commands().size(), 1);
+        QCOMPARE(AlbumRig::ids(rig.commands().first()), (QStringList{"P1", "P3"}));
+    }
+
+    // #686: a drop that left photos out, and whose other photos wait, never says "Added" when none was.
+    void albumDropThatLeftPhotosOutSaysWhatWaits_data() {
+        QTest::addColumn<QByteArray>("mode");
+        QTest::addColumn<QString>("message");
+        QTest::newRow("some added") << QByteArray("add_waits:1") << QString("Added to “Trip”; 1 photos were left out.");
+        QTest::newRow("none added") << QByteArray("add_waits:2")
+                                    << QString("2 photos will be added to “Trip” later; the others were left out.");
+    }
+
+    void albumDropThatLeftPhotosOutSaysWhatWaits() {
+        QFETCH(QByteArray, mode);
+        QFETCH(QString, message);
+        AlbumRig rig;
+        QVERIFY(rig.start(mode));
+        QTRY_VERIFY(rig.backend->canAlbums() && !rig.backend->userAlbums().isEmpty() && rig.backend->totalCount() == 7);
+        rig.backend->setDragLauncher([](const QList<QUrl> &, const QImage &) {});
+        rig.select({"P1", "P3", "HID"});
+        QVERIFY(execSql(rig.dbPath(), "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'HID';"));
+        rig.backend->beginDragOut(rig.index("P1"));
+        QVERIFY(rig.backend->dropDragOnAlbum("TRIP"));
+        QTRY_COMPARE(rig.backend->noticeMessage(), message);
+        QCOMPARE(rig.backend->errorMessage(), QString());
         QCOMPARE(AlbumRig::ids(rig.commands().first()), (QStringList{"P1", "P3"}));
     }
 

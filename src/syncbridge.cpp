@@ -640,6 +640,7 @@ void ICloudSource::ended(int status) {
     // A sidecar that isn't there can't perform any write.
     setCapabilities({});
     emit deletionsHeld(0, 0, false); // nor apply deletions; the next one says what it holds
+    emit albumWaiting(0, {}); // nor cancel the photos waiting for albums; the next one's hello says them again
 
     if (m_stopping)
         return;

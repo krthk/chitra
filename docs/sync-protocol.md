@@ -283,20 +283,26 @@ so are a request's photos when it fails without any answer per record. Either en
 after that batch: iCloud may have stored those photos, so they are never sent again, and the
 batches not sent yet are `not_confirmed` too. The next album sync shows which are in. One `album_add` or `album_delete` runs at a time; another gets `write_busy`.
 
-**Photos that wait (v27, #686).** At the end of each sync that read every photo library's changes, with
-`canAlbums` on, the photos in `album_adds_waiting` get one pass, also in a sync that goes on after the app
-has closed. Those that are no longer live, unhidden photos whose deletion iCloud hasn't reported, and those
-whose album no longer takes photos, wait no more and are not sent. The others go to their album as
-`album_add` sends them, with the same lookup, batches and busy handling: a photo iCloud confirmed is in the
-catalog's album (`albums_updated`) and waits no more; one still without its record goes on waiting; one
-refused, or that iCloud may have taken without saying so, waits no more and is never sent again (the next
-album sync shows whether it is in). An answer that leaves a photo out, or a request that fails, ends the
-pass. The pass takes turns with `album_add` and `album_delete`: if one runs, the pass waits for the next
-sync. Nothing else starts it, and waiting photos keep no server running: they may wait for hours. Chitra
-never makes the record itself. `album_waiting` tells the app when the waiting photos change, and at its
-`hello`; `album_waiting_cancel` forgets them. An `album_add` of a photo that waits for that album
-decides for it: unless it is in `waiting` again, it waits no more. Deleting an album forgets the photos
-waiting for it, and removing the library forgets them all.
+**Photos that wait (v27, #686).** At the end of each sync that read every photo library's changes, and
+whose listing of the user albums, if it ran, succeeded, with `canAlbums` on, the photos in
+`album_adds_waiting` get one pass, also in a sync that goes on after the app has closed. Before each batch,
+those that are no longer live, unhidden photos whose deletion iCloud hasn't reported, and those whose album
+no longer takes photos, wait no more and are not sent. The others go to their album as `album_add` sends
+them, with the same lookup, batches and busy handling: a photo iCloud confirmed is in the catalog's album
+(`albums_updated`) and waits no more; one still without its record goes on waiting; one refused, or that
+iCloud may have taken without saying so, waits no more and is never sent again (the next album sync shows
+whether it is in). An answer that leaves a photo out, or a request that fails, ends the pass. So do
+`album_waiting_cancel`, `sync_stop` and the end of the session, before the next request, also between a
+lookup and its write and before a busy photo goes again: a photo the pass never sent, or that iCloud
+turned down as busy, keeps waiting (unless cancelled). A refusal of the session ends the sync too. The pass
+takes turns with `album_add` and `album_delete`: if one runs, the pass waits for the next sync. A
+`sync_start` that comes during the pass runs once the sync is over, as during the backfills. Nothing else
+starts it, and waiting photos keep no server running: they may wait for hours. Chitra never makes the
+record itself. `album_waiting` tells the app when the waiting photos change, and at its `hello`;
+`album_waiting_cancel` forgets them. An `album_add` of a photo that waits for that album decides for it:
+unless it is in `waiting` again, it waits no more. Deleting an album forgets the photos waiting for it
+(`album_waiting` says so), and removing the library forgets them all. The app forgets what waits when its
+link to the server drops, and learns it again at the next `hello`.
 
 ### Deleting an album (v24)
 

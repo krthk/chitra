@@ -1970,6 +1970,13 @@ class SyncDatabase:
             waiting.setdefault(str(album_id), []).append(str(asset_id))
         return waiting
 
+    def still_waiting(self, album_id: str, asset_ids: Iterable[str]) -> list[str]:
+        """Those of these photos that still wait to be added to this album, in the order given."""
+        with self._lock:
+            return [asset_id for asset_id in asset_ids if self._conn.execute(
+                "SELECT 1 FROM album_adds_waiting WHERE album_id = ? AND asset_id = ?",
+                (album_id, asset_id)).fetchone()]
+
     def stop_waiting(self, album_id: str, asset_ids: Iterable[str]) -> None:
         with self._write() as cur:
             cur.executemany("DELETE FROM album_adds_waiting WHERE album_id = ? AND asset_id = ?",

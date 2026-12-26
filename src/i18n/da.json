@@ -1019,5 +1019,9 @@
     "one": "%Ln billede venter på at blive føjet til album",
     "other": "%Ln billeder venter på at blive føjet til album"
   },
-  "Cancel Adding": "Annuller tilføjelse"
+  "Cancel Adding": "Annuller tilføjelse",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "one": "%Ln billede føjes til “%1” senere; de andre blev udeladt.",
+    "other": "%Ln billeder føjes til “%1” senere; de andre blev udeladt."
+  }
 }

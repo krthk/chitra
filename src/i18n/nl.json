@@ -1019,5 +1019,9 @@
     "one": "%Ln foto wacht om te worden toegevoegd aan albums",
     "other": "%Ln foto’s wachten om te worden toegevoegd aan albums"
   },
-  "Cancel Adding": "Toevoegen annuleren"
+  "Cancel Adding": "Toevoegen annuleren",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "one": "%Ln foto wordt later toegevoegd aan “%1”; de andere zijn overgeslagen.",
+    "other": "%Ln foto’s worden later toegevoegd aan “%1”; de andere zijn overgeslagen."
+  }
 }

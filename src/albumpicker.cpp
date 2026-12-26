@@ -243,6 +243,8 @@ void AlbumPicker::written(const AlbumWrite::Result &result) {
     const int waiting = int(result.waiting.size()); // the iCloud menu shows them until then
     if (posting) {
         m_hooks.notice(tr("Posted %Ln photos to “%1”.", "", result.added).arg(title));
+    } else if (!creating && leftOut > 0 && result.added == 0 && waiting > 0) { // nothing was added yet
+        m_hooks.notice(tr("%Ln photos will be added to “%1” later; the others were left out.", "", waiting).arg(title));
     } else if (!creating && leftOut > 0) {
         m_hooks.notice(tr("Added to “%1”; %Ln photos were left out.", "", leftOut).arg(title));
     } else if (!creating && waiting > 0) {

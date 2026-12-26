@@ -926,5 +926,8 @@
   "%Ln photos waiting to be added to albums": {
     "other": "写真 %Ln 枚がアルバムへの追加待ちです"
   },
-  "Cancel Adding": "追加をキャンセル"
+  "Cancel Adding": "追加をキャンセル",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "other": "写真 %Ln 枚は後で「%1」に追加されます。ほかの写真は除外されました。"
+  }
 }

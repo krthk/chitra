@@ -1019,5 +1019,9 @@
     "one": "%Ln Foto wartet darauf, zu Alben hinzugefügt zu werden",
     "other": "%Ln Fotos warten darauf, zu Alben hinzugefügt zu werden"
   },
-  "Cancel Adding": "Hinzufügen abbrechen"
+  "Cancel Adding": "Hinzufügen abbrechen",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "one": "%Ln Foto wird später zu „%1“ hinzugefügt; die anderen wurden ausgelassen.",
+    "other": "%Ln Fotos werden später zu „%1“ hinzugefügt; die anderen wurden ausgelassen."
+  }
 }

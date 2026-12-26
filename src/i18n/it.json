@@ -1112,5 +1112,10 @@
     "many": "%Ln foto in attesa di essere aggiunte ad album",
     "other": "%Ln foto in attesa di essere aggiunte ad album"
   },
-  "Cancel Adding": "Annulla aggiunta"
+  "Cancel Adding": "Annulla aggiunta",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "one": "%Ln foto verrà aggiunta a “%1” più tardi; le altre sono state escluse.",
+    "many": "%Ln foto verranno aggiunte a “%1” più tardi; le altre sono state escluse.",
+    "other": "%Ln foto verranno aggiunte a “%1” più tardi; le altre sono state escluse."
+  }
 }

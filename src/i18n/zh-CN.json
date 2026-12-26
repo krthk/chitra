@@ -926,5 +926,8 @@
   "%Ln photos waiting to be added to albums": {
     "other": "%Ln 张照片等待添加到相册"
   },
-  "Cancel Adding": "取消添加"
+  "Cancel Adding": "取消添加",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "other": "%Ln 张照片将稍后添加到“%1”；其他照片未添加。"
+  }
 }

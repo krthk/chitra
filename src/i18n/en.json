@@ -1019,5 +1019,9 @@
     "one": "%Ln photo waiting to be added to albums",
     "other": "%Ln photos waiting to be added to albums"
   },
-  "Cancel Adding": "Cancel Adding"
+  "Cancel Adding": "Cancel Adding",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "one": "%Ln photo will be added to “%1” later; the others were left out.",
+    "other": "%Ln photos will be added to “%1” later; the others were left out."
+  }
 }
