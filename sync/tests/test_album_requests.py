@@ -7,6 +7,7 @@ import collections
 import io
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -140,9 +141,20 @@ class AlbumRequestTests(unittest.TestCase):
                                       total_remote_count=0, initial_crawl_done=False)
         self.hosts.member("P2", "TRIP")
         self.hosts.relations = [self.hosts.members["P2-IN-TRIP"]]
-        self.srv._run_sync("incremental")
+        photos_read = self.srv._photos_read
+        told_at: list[int] = []
+
+        def told() -> None:  # where a waiting guest hears that the library is up to date
+            told_at.append(len(self.sent()))
+            photos_read()
+
+        with unittest.mock.patch.object(self.srv, "_photos_read", told):
+            self.srv._run_sync("incremental")
         sent = self.sent()
-        self.assertLess(sent.index("changes PrimarySync"), sent.index(ALBUM_LISTING))
+        listed = sent.index(ALBUM_LISTING)
+        self.assertEqual([kind for kind in sent[listed:] if kind.startswith("changes ")], [])  # every zone's first
+        self.assertEqual(len(told_at), 1)
+        self.assertLessEqual(told_at[0], listed)
         self.assertEqual(sent.count(ALBUM_LISTING), 1)
         self.assertTrue(self.members_done())
         self.assertEqual(self.albums("icloud"), {"TRIP": ["P1", "P2"]})

@@ -78,23 +78,32 @@ class AlbumDiscoveryTests(unittest.TestCase):
         self.assertIsNone(db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY))
 
     def test_early_listing_is_refreshed_when_zone_delta_changes_albums(self):
-        self.srv.db.sync_albums_metadata("icloud", [AlbumRow(
-            source_id="icloud", album_id="old", zone_name="PrimarySync", kind="album", title="Old")])
+        # A crawled zone but no albums kept yet: the albums are listed before the photos' changes.
         self.srv.db.upsert_zone_state("PrimarySync", sync_token="before", total_remote_count=1,
                                       initial_crawl_done=True)
         self.srv.db.upsert_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None,
                                       total_remote_count=0, initial_crawl_done=False)
         original = self.primary.iter_changes
+        discover = self.srv._discover_user_albums
+        calls = []
 
         def changes(*, since=None):
+            calls.append("photo-delta")
             self.primary.albums["old"].name = "Renamed"
             self.primary.albums["new"] = SimpleNamespace(id="new", name="New", photos=[self.photo])
             self.primary._changes = [SimpleNamespace(record_name=aid, record_type="CPLAlbum", deleted=False)
                                      for aid in ("old", "new")]
             yield from original(since=since)
 
-        with patch.object(self.primary, "iter_changes", changes):
+        def listing(*args, **kwargs):
+            calls.append("album-listing")
+            return discover(*args, **kwargs)
+
+        with patch.object(self.primary, "iter_changes", changes), \
+                patch.object(self.srv, "_discover_user_albums", listing):
             self.srv._run_sync("incremental")
+        # The early listing is from before the delta changed the albums: it is listed again.
+        self.assertEqual(calls, ["album-listing", "photo-delta", "album-listing"])
         # No more remote album records: an advanced zone token must not hide the change.
         self.primary._changes = []
         self.srv._run_sync("incremental")
