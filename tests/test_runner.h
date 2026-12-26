@@ -31,6 +31,7 @@ struct Registration {
 };
 
 // After the application object; returns the exit status, non-zero if any class failed.
+// TMPDIR is a folder of this run's own while it lasts; the next run removes it if this one dies.
 int run(int argc, char *argv[]);
 
 } // namespace chitra_test_runner

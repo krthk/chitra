@@ -403,6 +403,11 @@ Both headers are compiled into every class, so keep includes of the app's header
 include a type in the `.cpp` that uses it, and define a shared helper that needs it in the
 matching `*_test_support.cpp`.
 
+Each run of a suite (these two and `chitra_single_instance_tests`) points `TMPDIR` at a
+`chitra-run-*` folder of its own, so `QTemporaryDir` and child processes write inside it. A run
+removes it when it ends. A killed or crashed run leaves it behind, and the next run of any of
+these suites removes it: to look at what a dead run left, copy it first.
+
 ```bash
 export QT_QPA_PLATFORM=offscreen
 build/chitra_ui_tests goToDateBox                 # a function, in whichever class has it

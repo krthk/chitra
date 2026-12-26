@@ -1,15 +1,74 @@
 #include "test_runner.h"
 
+#include <QDir>
 #include <QFileInfo>
 #include <QMetaMethod>
+#include <QTemporaryDir>
 #include <QtTest>
 
 #include <algorithm>
 #include <cstdio>
 #include <memory>
+#include <optional>
+
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 namespace chitra_test_runner {
 namespace {
+
+// A temporary folder is removed by the object that made it, which a killed or crashed run
+// never gets to do. So a run keeps everything temporary, its child processes' too, inside a
+// folder of its own, which it holds locked, and first removes the folders no run holds any
+// more. The kernel drops the lock however a process ends.
+class RunDirectory {
+public:
+    RunDirectory() {
+        const QDir temp(QDir::tempPath());
+        for (const QString &name : temp.entryList({"chitra-run-*"}, QDir::Dirs | QDir::NoSymLinks)) {
+            const QString left = temp.filePath(name);
+            const int fd = lock(left, LOCK_NB);
+            if (fd < 0)
+                continue;
+            QDir(left).removeRecursively();
+            ::close(fd);
+        }
+        // Another run may remove the new folder before it is locked: then make another.
+        do {
+            unlock();
+            m_dir.emplace(temp.filePath("chitra-run-XXXXXX"));
+            if (!m_dir->isValid())
+                return; // the tests report it themselves
+            m_lock = lock(m_dir->path(), 0);
+        } while (!QFileInfo::exists(m_dir->path()));
+        qputenv("TMPDIR", QFile::encodeName(m_dir->path()));
+    }
+    ~RunDirectory() {
+        m_dir.reset(); // while still locked
+        unlock();
+    }
+    Q_DISABLE_COPY_MOVE(RunDirectory)
+
+private:
+    // The folder's descriptor, holding its lock, or -1.
+    static int lock(const QString &path, int flags) {
+        const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd >= 0 && ::flock(fd, LOCK_EX | flags) == 0)
+            return fd;
+        if (fd >= 0)
+            ::close(fd);
+        return -1;
+    }
+    void unlock() {
+        if (m_lock >= 0)
+            ::close(m_lock);
+        m_lock = -1;
+    }
+
+    std::optional<QTemporaryDir> m_dir;
+    int m_lock = -1;
+};
 
 // Qt Test's own rule for what is a test function: a private void() slot that is no fixture
 // or data function. Inherited ones count.
@@ -80,6 +139,7 @@ int exec(const TestClass &testClass, QList<QByteArray> arguments) {
 } // namespace
 
 int run(int argc, char *argv[]) {
+    const RunDirectory runDirectory;
     QList<TestClass> classes = testClasses();
     // Registration order is link order; names don't depend on it.
     std::sort(classes.begin(), classes.end(),
