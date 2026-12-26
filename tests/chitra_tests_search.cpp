@@ -236,6 +236,9 @@ private slots:
         // Preposition + phrase end ("to" included), quoted chips, travel word, and standalone all activate the town chip.
         QCOMPARE(pieces(readT("sunset in marina, 2024")), QString("text(sunset in) 0:place(Marina) 1:date(20240101-20241231)"));
         QCOMPARE(pieces(readT("trip to marina")), QString("text(trip to) 0:place(Marina)"));
+        QCOMPARE(pieces(readT("near marina")), QString("0:place(Marina)"));
+        QCOMPARE(pieces(readT("around marina")), QString("0:place(Marina)"));
+        QCOMPARE(pieces(readT("to marina")), QString("0:place(Marina)"));
         QCOMPARE(pieces(readT("marina \"boats\"")), QString("0:place(Marina) words(boats)"));
         // Adjacent unresolved towns do not create false phrase boundaries for each other.
         withTowns.add({"Orange"}, {chitra::SearchChip::Place, "Orange", {}, {"Orange"}, 0, 0, chitra::SearchChip::kTown});

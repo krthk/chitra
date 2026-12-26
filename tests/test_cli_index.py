@@ -894,6 +894,25 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual([a["id"] for a in json.loads(words["content"][0]["text"])["assets"]], ["ana", "old", "new"])
         info_asset = json.loads(info_mcp["content"][0]["text"])["assets"][0]
         self.assertEqual((info_asset["ocr"], [p["name"] for p in info_asset["people"]]), ("Total", ["Ana"]))
+        # info --ocr and people enrichment still work when embeddings belong to another model/revision/dim,
+        # while an incompatible format_version is refused.
+        index_db = self.library.data / "index.db"
+        with contextlib.closing(sqlite3.connect(index_db)) as db, db:
+            saved = dict(db.execute("SELECT key, value FROM meta WHERE key IN ('format_version', 'model', 'revision', 'dim')"))
+            db.executemany("UPDATE meta SET value = ? WHERE key = ?", [("other", "model"), ("999", "revision"), ("12", "dim")])
+        try:
+            other = self.run_cli("info", "ana", "--ocr", "--json", **worker)
+            self.assertEqual(other.returncode, 0, other.stderr)
+            a = json.loads(other.stdout)["assets"][0]
+            self.assertEqual((a["ocr"], [p["name"] for p in a["people"]]), ("Total", ["Ana"]))
+            with contextlib.closing(sqlite3.connect(index_db)) as db, db:
+                db.execute("UPDATE meta SET value = '99' WHERE key = 'format_version'")
+            bad_fmt = self.run_cli("info", "ana", "--ocr", "--json", **worker)
+            self.assertEqual(bad_fmt.returncode, 1)
+            self.assertIn("another version", bad_fmt.stderr)
+        finally:
+            with contextlib.closing(sqlite3.connect(index_db)) as db, db:
+                db.executemany("UPDATE meta SET value = ? WHERE key = ?", [(v, k) for k, v in saved.items()])
         self.assertEqual([a["id"] for a in json.loads(person["content"][0]["text"])["assets"]], ["ana"])
         self.assertEqual([p["photos"] for p in json.loads(people["content"][0]["text"])["people"]], [1])
         self.assertEqual(self.run_cli("people", "--photos", "--json", **worker).stderr, "")

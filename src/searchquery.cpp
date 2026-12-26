@@ -47,7 +47,7 @@ bool isUnspaced(const QString &text) {
 const QSet<QString> &joiningWords() {
     static const QSet<QString> words = [] {
         const auto list = QStringLiteral(
-            "and with in from on at of or & + , ; - "
+            "and with in from near around on at to of or & + , ; - "
             "und mit im am von aus et avec en de du des le la les y con del e com em do da della di nel "
             "met van uit og med i fra af \u0438 \u0441 \u0432 \u0438\u0437 "
             "\u0648 \u0645\u0639 \u0641\u064a \u0645\u0646 \u0914\u0930 \u0915\u0947 \u0938\u093e\u0925 \u092e\u0947\u0902 "
