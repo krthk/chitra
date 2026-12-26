@@ -274,8 +274,10 @@ void InfoPanel::request(const LightAsset &a) {
         return;
     m_inFlight.insert(key);
     QPointer<InfoPanel> self(this);
-    m_pool.start([self, this, a, key, generation = m_fetchGeneration] {
+    m_pool.start([self, this, a, key, generation = m_fetchGeneration.load()] {
         // `this` outlives the job: the destructor and setBasemap(nullptr) wait for the pool.
+        if (generation != m_fetchGeneration.load())
+            return; // still queued when the albums changed: a burst of changes reads the photo once
         const Fetched f = fetch(a);
         QMetaObject::invokeMethod(
             self.data(),
@@ -288,7 +290,7 @@ void InfoPanel::request(const LightAsset &a) {
 }
 
 void InfoPanel::onFetched(const QString &key, const Fetched &f, quint64 generation) {
-    if (generation != m_fetchGeneration)
+    if (generation != m_fetchGeneration.load())
         return; // read before the albums changed; a new read is on its way if it is shown
     m_inFlight.remove(key);
     cachePut(key, f);

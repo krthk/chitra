@@ -129,7 +129,7 @@ private:
     QHash<QString, Fetched> m_fetched; // LRU by m_fetchOrder
     QStringList m_fetchOrder;
     QSet<QString> m_inFlight;
-    quint64 m_fetchGeneration = 0; // drops reads started before albumsChanged()
+    std::atomic<quint64> m_fetchGeneration{0}; // drops reads asked for before albumsChanged() (read by the worker)
 
     int m_peekHoldMs = kPeekHoldMs;
     qint64 m_keyDownAtMs = -1;

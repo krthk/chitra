@@ -1558,6 +1558,23 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual((self.live_albums(), self.members(album)), ({}, []))
         self.assertEqual(self.srv.db.pending_uploads(), [])
 
+    def test_a_file_whose_album_is_deleted_while_icloud_is_busy_is_not_sent_into_it_again(self) -> None:
+        album = self.album_with_photos()
+        self.hosts.record_errors = {f"N1-IN-{album}": ["ZONE_BUSY"]}
+
+        def deleted_while_busy(endpoint: str, body: dict[str, Any]) -> None:
+            if endpoint == "records/modify" and body["operations"][0]["record"]["recordType"] == "CPLContainerRelation":
+                self.hosts.on_answered = lambda endpoint, body: None
+                self.assertTrue(self.delete(album)["ok"])
+        self.hosts.on_answered = deleted_while_busy
+        with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
+            self.assertTrue(self.upload_into(album, "N1")["ok"])
+        state = self.events("upload_state")[-1]
+        self.assertEqual((state["state"], state.get("code")), ("done", None))
+        self.assertEqual(len(self.relation_writes()), 1)  # the busy one, not again
+        self.assertEqual((self.live_albums(), self.members(album), self.events("auth_state")), ({}, [], []))
+        self.assertEqual(self.srv.db.pending_uploads(), [])
+
     def relation_writes(self) -> list[dict[str, Any]]:
         """The album memberships written to iCloud."""
         return [op["record"] for _, ep, body in self.hosts.requests if ep.endswith("/records/modify")

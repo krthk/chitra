@@ -270,10 +270,14 @@ class Uploader:
             return "album_failed"
         try:
             add_to_album(lib, asset_id, album_id, authorize=lambda: self._s._api is api
-                         and self._s.capabilities()["canAlbums"] and not self._s._stop_event.is_set(),
+                         and self._s.capabilities()["canAlbums"] and not self._s._stop_event.is_set()
+                         and not self._s.db.deleted_here(album_id),  # also between tries
                          on_busy=lambda code: self._s._log(f"Upload: iCloud was busy ({code}); adding to the "
                                                            "album again shortly"))
         except Exception as exc:
+            if self._s.db.deleted_here(album_id):  # deleted meanwhile: the photo is uploaded, and that is all
+                self._s._log(f"Upload: the album was deleted while the photo went into it: {exc}")
+                return ""
             self._s._log(f"Upload: could not add to the album: {exc}")
             self._s._report_refused(session, exc)  # if that is why: no further file is sent under it
             return "album_failed"
