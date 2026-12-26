@@ -542,6 +542,8 @@ private slots:
         const QJsonObject cordoba = find({"Cordoba"});
         QCOMPARE(cliIds(cordoba), QStringList{"cordoba"});
         QCOMPARE(cordoba.value("area")[0].toObject().value("country").toString(), QString("Spain"));
+        // The other states of that name are still told, as for any state --place chose.
+        QVERIFY(cordoba.value("area")[0].toObject().value("also").toArray().contains(QString::fromUtf8("C\u00f3rdoba, Argentina")));
         QVERIFY(execSql(dbPath, "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, latitude, "
                                 "longitude) VALUES ('icloud','cordoba argentina','PrimarySync','m-ca',1735600000000,20241231,-31.42,-64.18);"));
         QVERIFY(chitra::townnames::fill(dbPath, basemap, [] { return false; }).error.isEmpty());
@@ -555,7 +557,8 @@ private slots:
         const QJsonObject sanJose = find({"San Jose"});
         QCOMPARE(cliIds(sanJose), QStringList{"costa rica"});
         QCOMPARE(sanJose.value("area").toArray(),
-                 (QJsonArray{QJsonObject{{"kind", "state"}, {"name", QString::fromUtf8("San José")}, {"country", "Costa Rica"}}}));
+                 (QJsonArray{QJsonObject{{"kind", "state"}, {"name", QString::fromUtf8("San José")}, {"country", "Costa Rica"},
+                                                 {"also", QJsonArray{QString::fromUtf8("San José, Uruguay")}}}}));
         // Several places: a photo in any of them, a town, a park, a state or a city.
         QCOMPARE(cliIds(find({"Monterey", "Salinas"})), (QStringList{"monterey", "big sur", "salinas"}));
         const QJsonObject either = find({"Monterey", "Yosemite"});

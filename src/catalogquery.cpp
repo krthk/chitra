@@ -612,6 +612,15 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
                         {QStringLiteral("name"), match.name}};
                 if (!match.isCountry())
                     area.insert(QStringLiteral("country"), m_regions->region(match.country).name);
+                // The other states of that name, as resolvePlace() lists them.
+                QJsonArray also;
+                for (const int id : std::as_const(candidates)) {
+                    const Regions::Region other = m_regions->region(id);
+                    if (id != region && !other.isCountry())
+                        also << other.name + QStringLiteral(", ") + m_regions->region(other.country).name;
+                }
+                if (!also.isEmpty())
+                    area.insert(QStringLiteral("also"), also);
             }
         }
         if (!known) {
