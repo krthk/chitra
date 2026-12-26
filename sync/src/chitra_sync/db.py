@@ -1692,10 +1692,23 @@ class SyncDatabase:
             cur.execute("UPDATE sync_zones SET faces_backfilled = 1 WHERE source_id = 'icloud' AND zone_name = ?",
                         (zone_name,))
 
-    def store_faces_page(self, zone_name: str, sync_token: str, faces: dict[str, list[AssetFace]]) -> int:
+    def store_faces_page(self, zone_name: str, sync_token: str, faces: dict[str, list[AssetFace]],
+                         deleted: Iterable[str] = ()) -> int:
         """Make each of these photos have exactly these faces, and move the zone's position past
-        the page that said so. Returns how many photos that changed."""
+        the page that said so. Returns how many photos that changed.
+
+        A photo gone for good (deleted, and not in Recently Deleted) has none, whatever its record
+        says: a Shared Library photo's record in the Personal zone may outlive it. The ``deleted``
+        records lose theirs unless they are a live photo's, whose deletion waits for the
+        mass-delete guard (drop_faces_of_gone_photos); their faces may have come before the photo."""
         with self._write() as cur:
+            gone = cur.execute(
+                "SELECT value FROM json_each(?1) WHERE NOT EXISTS (SELECT 1 FROM assets a WHERE a.source_id = 'icloud'"
+                " AND a.asset_id = value AND a.is_deleted = 0) AND (value IN (SELECT value FROM json_each(?2))"
+                " OR EXISTS (SELECT 1 FROM assets a WHERE a.source_id = 'icloud' AND a.asset_id = value"
+                " AND a.in_recently_deleted = 0))",
+                (json.dumps(list(faces) + list(deleted)), json.dumps(list(deleted)))).fetchall()
+            faces = faces | {r[0]: [] for r in gone}
             stored: dict[str, list[AssetFace]] = {}
             for asset_id, *face in cur.execute(
                     "SELECT asset_id, person_id, center_x, center_y, size, not_person_id FROM asset_faces"

@@ -260,10 +260,56 @@ class FacesTests(unittest.TestCase):
             self.sync()
         self.assertEqual(self.sql("SELECT COUNT(*) FROM pending_deletions WHERE held = 1"), [(2,)])
         self.assertEqual(self.stored(), stored)
+        # Applying them takes the faces at once, before the app is told: no sync may follow.
+        batches = len(self.sink.batches)
         self.srv.handle_command({"cmd": "deletions_apply", "revision": self.srv.db.held_deletions()[1]})
         self.srv._apply_thread.join(timeout=30)
-        self.sync()  # the faces go at the next sync
         self.assertEqual(set(self.stored()), {"A0000008", "A0000011"})
+        self.assertGreater(len(self.sink.batches), batches)
+
+    def test_an_apply_that_fails_partway_still_takes_the_faces_of_what_it_deleted(self) -> None:
+        self.sync()
+        with patch.object(db_mod, "MASS_DELETE_MIN", 0), patch.object(db_mod, "MASS_DELETE_PERCENT", 0):
+            self.zone.remove_permanently([2, 5])
+            self.sync()
+        apply = db_mod.SyncDatabase.apply_held_deletions
+
+        def then_fail(db: Any, revision: int, on_applied: Any) -> bool:
+            apply(db, revision, on_applied)  # committed
+            raise sqlite3.OperationalError("disk I/O error")
+        with patch.object(db_mod.SyncDatabase, "apply_held_deletions", then_fail):
+            self.srv.handle_command({"cmd": "deletions_apply", "revision": self.srv.db.held_deletions()[1]})
+            self.srv._apply_thread.join(timeout=30)
+        self.assertEqual(set(self.stored()), {"A0000008", "A0000011"})
+
+    def test_a_photo_deleted_with_its_faces_counts_as_deleted_not_changed(self) -> None:
+        """For whoever waits for the sync's answer (sync_ended)."""
+        self.sync()
+        counted = []
+        photos_read = S.SyncServer._photos_read
+
+        def count(srv: Any) -> None:
+            counted.append(tuple(srv._sync_changes))
+            photos_read(srv)
+        with patch.object(S.SyncServer, "_photos_read", count):
+            for key in (3, 2):  # without faces, then with
+                self.zone.remove_permanently([key])
+                self.sync()
+        self.assertNotIn("A0000002", self.stored())
+        self.assertEqual(counted[0], counted[1])
+
+    def test_faces_of_a_record_deleted_before_its_photo_was_stored_go_with_it(self) -> None:
+        self.sync()
+        self.zone.set_faces("NEWER-PHOTO", TWO)  # e.g. taken after the photo delta read the zone
+        self.sync()
+        self.assertIn("NEWER-PHOTO", self.stored())
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM assets WHERE asset_id = 'NEWER-PHOTO'"), [(0,)])
+        self.sync()
+        self.assertIn("NEWER-PHOTO", self.stored(), "faces that come before their photo stay")
+        del self.zone.faces["NEWER-PHOTO"]
+        self.zone.changes.append(("NEWER-PHOTO", None, True))
+        self.sync()
+        self.assert_complete()
 
     def test_an_interrupted_reading_goes_on_where_it_stopped(self) -> None:
         for label, stop in (("offline", self.raising(Fault("offline"))),
@@ -372,6 +418,20 @@ class SharedLibraryFacesTests(unittest.TestCase):
                 shared.soft_delete([3])  # in Recently Deleted
                 sync()
                 self.assertEqual(rows(), [("PrimarySync", "A0000001"), ("SharedSync-1A2B", "SA0000003")])
+                # A reading from the start finds the Personal zone's record of the photo gone for good
+                # still there, and stores nothing for it; Recently Deleted and held ones keep theirs.
+                personal.set_faces(shared.asset_name(4), TWO)
+                sync()
+                with patch.object(db_mod, "MASS_DELETE_MIN", 0), patch.object(db_mod, "MASS_DELETE_PERCENT", 0):
+                    shared.remove_permanently([4])
+                    sync()
+                self.assertEqual(srv.db.held_deletions()[0], 1)
+                srv.db.owe_faces("PrimarySync", from_start=True)
+                before = len(personal.faces_requests)
+                sync()
+                self.assertEqual(personal.faces_requests[before], None)
+                self.assertEqual(rows(), [("PrimarySync", "A0000001"), ("SharedSync-1A2B", "SA0000003"),
+                                          ("SharedSync-1A2B", "SA0000004")])
             finally:
                 srv.shutdown()
 

@@ -501,9 +501,14 @@ minutes for a large library; later ones go only through what changed. A position
 replaces rows and deletes none it isn't told of. The app is told once a pass, if any photo's
 faces changed (`catalog_batch`).
 
-**Deleting.** A record's deletion is left to its photo's: when the photo is gone for good
-(deleted, and no longer in Recently Deleted), its faces go when the deletions are settled, so the
-mass-delete guard holds them too. Removing or replacing the library deletes them all.
+**Deleting.** A live photo's deletion is left to the photo's: when it is gone for good (deleted,
+and no longer in Recently Deleted), its faces go when the deletions are settled or the user
+applies the ones the mass-delete guard held, so the guard holds them too. The app hears of
+those rows, but a sync's answer (`sync_ended`) doesn't count them as changes. A pass stores no
+faces for a photo already gone for good, though the Personal zone's record of a Shared Library
+photo may outlive it. A deletion in the faces' feed takes a record's faces at once if no live
+photo has its name: faces can come before their photo does, so rows without a photo are
+otherwise kept. Removing or replacing the library deletes them all.
 
 ### Library switcher (Both, Personal, Shared)
 

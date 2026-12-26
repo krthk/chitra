@@ -2746,7 +2746,7 @@ class SyncServer:
         applied, newly_held = self.db.settle_deletions()
         if applied:
             self._note_catalog_change(0, 0, applied)
-        self._note_catalog_change(0, self.db.drop_faces_of_gone_photos())
+        self._drop_faces_of_gone_photos()
         if newly_held:
             self._log(f"Mass-delete guard: holding {newly_held} deletions")
         # Photos iCloud reports live again leave the held set on their own.
@@ -2771,6 +2771,7 @@ class SyncServer:
             self.db.apply_held_deletions(revision, lambda n: self._note_catalog_change(0, 0, n))
         except Exception as exc:  # the steps before it are committed, the rest stays held
             self._log(f"Could not apply the held deletions: {exc}")
+        self._drop_faces_of_gone_photos()  # no sync need follow
         self._flush_catalog_batch()
         self._emit({"event": "albums_updated"})  # their counts
         if self._retired or self._stop_event.is_set():  # the successor announces what is left
@@ -2782,7 +2783,15 @@ class SyncServer:
     # ------------------------------------------------------------------
     # catalog_batch coalescing
     # ------------------------------------------------------------------
-    def _note_catalog_change(self, inserted: int, updated: int = 0, deleted: int = 0) -> None:
+    def _drop_faces_of_gone_photos(self) -> None:
+        """Drop the faces of photos deleted for good. The photos' deletion is what changed: the
+        app hears of the rows, and whoever waits for the sync's answer doesn't count them."""
+        try:
+            self._note_catalog_change(0, self.db.drop_faces_of_gone_photos(), counted=False)
+        except Exception as exc:  # the next settling tries again
+            self._log(f"Could not drop the faces of deleted photos: {exc}")
+
+    def _note_catalog_change(self, inserted: int, updated: int = 0, deleted: int = 0, *, counted: bool = True) -> None:
         """Record committed catalog changes and emit a coalesced ``catalog_batch``.
 
         The first change after a quiet period is emitted at once (the UI shows the
@@ -2791,12 +2800,13 @@ class SyncServer:
         previous event, so consumers that sum them see the same totals as before.
         Called after every crawl page and delta step, with zeros when nothing changed,
         so held-back changes go out within about a second even if no more arrive.
+        ``counted``: whether these are photos a sync added, changed or deleted (sync_ended).
         """
         with self._batch_lock:
             self._batch_pending[0] += max(0, inserted)
             self._batch_pending[1] += max(0, updated)
             self._batch_pending[2] += max(0, deleted)
-            if self._sync_reading:  # for the answer to whoever waits; the albums and passes come after it
+            if self._sync_reading and counted:  # for the answer to whoever waits; the albums and passes come after it
                 self._sync_changes[0] += max(0, inserted) + max(0, updated)
                 self._sync_changes[1] += max(0, deleted)
             if time.monotonic() - self._batch_last_emit_mono < CATALOG_BATCH_MIN_INTERVAL_SEC:
@@ -4403,12 +4413,12 @@ class SyncServer:
                                             what="faces",
                                             stop=lambda: self._sync_stopping() or self._sync_next_mode is not None,
                                             start_over=lambda: self.db.owe_faces(zone_name, from_start=True)):
-                # A deletion is left to the photo's: it waits for the mass-delete guard, and then
-                # its faces go (drop_faces_of_gone_photos).
+                # A live photo's deletion waits for the mass-delete guard, and then its faces go.
                 faces = {rec.recordName: _confirmed_faces(rec) for rec in page.records
                          if getattr(rec, "recordType", None) == "CPLAsset" and not getattr(rec, "deleted", None)
                          and not getattr(rec, "serverErrorCode", None)}
-                changed += self.db.store_faces_page(zone_name, page.syncToken, faces)
+                deleted = [rec.recordName for rec in page.records if getattr(rec, "deleted", None)]
+                changed += self.db.store_faces_page(zone_name, page.syncToken, faces, deleted)
                 self.db.pace_bulk_write()
                 if not page.moreComing:
                     self.db.faces_done(zone_name)
