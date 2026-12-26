@@ -144,14 +144,23 @@ std::optional<SearchChip> readDates(const QString &text, const QLocale &locale, 
     if (left.isEmpty() || right.isEmpty())
         return std::nullopt;
     DateQuery start = readDate(left, locale, thisYear), end = readDate(right, locale, thisYear);
-    if (!start.isValid() && end.isValid()) { // the first end has the year of the second: "sep – nov 2025", or "dec – jan 2026" the one before
-        start = readDate(left + QLatin1Char(' ') + QString::number(end.year), locale, thisYear);
+    // A year in front, and how it is written there: "2025年", "2025년 ", "2025 ".
+    static const QRegularExpression leadingYear(QStringLiteral("^\\d{4}(\\s*[\u5e74\ub144]?\\s*)"), QRegularExpression::UseUnicodePropertiesOption);
+    if (!start.isValid() && end.isValid()) {
+        // The first end has the year of the second: "sep – nov 2025", or "dec – jan 2026" the one before; in front, as
+        // the second has it, where a sign says it is the year: "9月12日 – 2025年11月8日".
+        const auto lead = leadingYear.match(right);
+        const bool marked = lead.hasMatch() && !lead.captured(1).trimmed().isEmpty();
+        const auto inYear = [&](int year) {
+            return readDate(marked ? QString::number(year) + lead.captured(1) + left : left + QLatin1Char(' ') + QString::number(year),
+                            locale, thisYear);
+        };
+        start = inYear(end.year);
         if (start.isValid() && start.firstLocalDay() > end.lastLocalDay())
-            start = readDate(left + QLatin1Char(' ') + QString::number(end.year - 1), locale, thisYear);
+            start = inYear(end.year - 1);
     } else if (start.isValid() && !end.isValid()) {
         // The second has the year of the first, where the year comes first: "2025年9月 – 11月", "2025 sep – nov"; or else
         // "sep 2025 – nov". "2025年12月 – 1月" ends in the year after.
-        static const QRegularExpression leadingYear(QStringLiteral("^\\d{4}(\\s*[\u5e74\ub144]?\\s*)"), QRegularExpression::UseUnicodePropertiesOption);
         const auto lead = leadingYear.match(left);
         const auto inYear = [&](int year) {
             return readDate(lead.hasMatch() ? QString::number(year) + lead.captured(1) + right : right + QLatin1Char(' ') + QString::number(year),

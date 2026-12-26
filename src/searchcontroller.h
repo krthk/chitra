@@ -166,7 +166,8 @@ private:
     void findInCatalog();
     void showHits(int generation, const query::Matches &matches, bool ranked, const QString &error);
     query::Filters filters() const { return filtersFor(m_query.chips, m_library); }
-    bool pick(SearchQuery query, const QVariant &typed); // searches for it, if it is another
+    bool pick(SearchQuery query); // searches for it, if it is another
+    bool pick(const SearchChip &chip, const QVariant &typed); // what was picked, with this
     const SearchQuery &picked() const; // what the shelf's picks add to
     void end(IndexProblem problem, const QString &detail = {});
     void endWith(SearchResult result);
@@ -195,7 +196,7 @@ private:
     std::atomic<int> m_generation = 0; // changed on the GUI thread only
     DescriptionHelper m_helper; // starts nothing before the first description
     QVector<NamedPerson> m_named;
-    std::unique_ptr<SearchSuggestions> m_suggestions; // null until the shelf asks for it, or there is a search to remember
+    std::unique_ptr<SearchSuggestions> m_suggestions; // null until the shelf asks for it, or there is a search to remember; a child
     QThreadPool m_pool; // one thread
     QThreadPool m_namesPool; // one too, so that no search waits for names it has no use for
 };

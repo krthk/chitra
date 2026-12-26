@@ -6,6 +6,7 @@
 #include "searchsuggestions.h"
 #include "translator.h"
 
+#include <QSemaphore>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QUrl>
@@ -82,6 +83,19 @@ int placeId(chitra::SearchSuggestions *shelf, const QString &label) {
             return place.toMap().value("id").toInt();
     }
     return -1;
+}
+
+// The names of the catalog's places, as SearchController gives them to the shelf.
+std::shared_ptr<const chitra::SearchNames> placeNames(const chitra::Backend::Options &opts) {
+    chitra::query::Catalog catalog(opts.dataDir, opts.cacheDir);
+    QString error;
+    chitra::query::Names found;
+    if (catalog.open(&error))
+        found = catalog.names(&error);
+    auto names = std::make_shared<chitra::SearchNames>();
+    for (const chitra::query::Names::Place &place : found.places)
+        names->add(place.names, {chitra::SearchChip::Place, place.label, {}, {}, 0, 0, place.region});
+    return names;
 }
 
 bool searchEnds(chitra::SearchController *search) {
@@ -239,6 +253,15 @@ private slots:
         const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&spanish); });
         QCOMPARE(described(parseSearch("12 de septiembre de 2025 a 8 de noviembre de 2025", {}, {}, QLocale("es_ES"), 2026)),
                  QString("date(20250912-20251108)"));
+        // The year only at the end, in front of it as these languages write it (#710).
+        for (const auto &[locale, typed] : {std::pair{"ja_JP", "9\u670812\u65e5 \u2013 2025\u5e7411\u67088\u65e5"},
+                                            std::pair{"zh_CN", "9\u670812\u65e5\u20142025\u5e7411\u67088\u65e5"},
+                                            std::pair{"ko_KR", "9\uc6d4 12\uc77c \u2013 2025\ub144 11\uc6d4 8\uc77c"},
+                                            std::pair{"ja_JP", "12\u6708 \u2013 2026\u5e741\u6708"}}) {
+            const QString expected = QString(locale) == "ja_JP" && QString::fromUtf8(typed).startsWith("12") ? "date(20251201-20260131)" : "date(20250912-20251108)";
+            QCOMPARE(described(parseSearch(QString::fromUtf8(typed), {}, {}, QLocale(locale), 2026)) + " | " + QString::fromUtf8(typed),
+                     expected + " | " + QString::fromUtf8(typed));
+        }
     }
 
     // What a date chip says, typed as it shows it, searches for the same days, in every language Chitra speaks:
@@ -314,8 +337,7 @@ private slots:
         chitra::SearchController *search = backend.search();
         chitra::SearchSuggestions *shelf = search->suggestions();
         QVERIFY(!shelf->isReady());
-        QTest::qWait(100);
-        QVERIFY(!shelf->isReady()); // nothing is counted while the shelf isn't open
+        QCOMPARE(shelf->countsBegun(), 0); // nothing is counted while the shelf isn't open
         shelf->setActive(true);
         QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->places().isEmpty(), kWorkerMs);
         const auto &rows = library.rows;
@@ -352,6 +374,9 @@ private slots:
         QCOMPARE(ShelfLibrary::listed(shelf->people(), {"name", "photos", "together"}), QString("Ben 2 true, Cy 1 true"));
         QCOMPARE(ShelfLibrary::listed(shelf->places(), {"label", "photos"}), QString("Canada 2, Japan 3")); // in their places
         QCOMPARE(ShelfLibrary::listed(shelf->years(), {"year", "photos"}), QString("2026 3, 2025 2"));
+        // Her months for the picker; under them, the timeline of the whole library still (#710).
+        QCOMPARE(ShelfLibrary::listed(shelf->months(), {"firstDay", "photos"}), QString("20251201 2, 20260101 3"));
+        QCOMPARE(ShelfLibrary::listed(shelf->bars(), {"firstDay", "photos"}), QString("20251101 6, 20251201 31, 20260101 3"));
         QVERIFY(!search->pickPerson("Anna")); // there already
 
         // Both of them: only photos with both. A place, and the shelf offers no other.
@@ -579,6 +604,42 @@ private slots:
             QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QString("needs_login"), kWorkerMs);
             QTRY_VERIFY_WITH_TIMEOUT(!QSettings(ini, QSettings::IniFormat).contains("search/recents"), kWorkerMs);
         }
+
+        // And a shelf made right after that reads none of them, however long the app's other work holds up forgetting
+        // them: here every worker of Backend's is busy (#710).
+        const QByteArray kept = QStringLiteral("[{\"chips\":[%1,%1],\"text\":\"\",\"cover\":\"\"}]")
+                                    .arg(R"({"kind":0,"label":"Anna","typed":"anna","names":["Anna"],"firstDay":0,"lastDay":0,"id":0})")
+                                    .toUtf8();
+        QSettings(ini, QSettings::IniFormat).setValue("search/recents", QString::fromUtf8(kept));
+        {
+            chitra::SearchSuggestions shown({library.opts.dataDir, library.opts.cacheDir, false});
+            QSignalSpy loaded(&shown, &chitra::SearchSuggestions::recentsChanged);
+            QVERIFY(loaded.wait(kWorkerMs));
+            QCOMPARE(shown.recents().size(), 1); // what is there to forget
+        }
+        QThreadPool *pool = nullptr;
+        library.opts.onIoPool = [&](QThreadPool *p) { pool = p; };
+        {
+            chitra::Backend backend(library.opts, nullptr);
+            QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QString("authenticated"), kWorkerMs);
+            QVERIFY(pool && pool->waitForDone(kWorkerMs));
+            QSemaphore started, release;
+            const auto unpark = qScopeGuard([&] {
+                release.release(64);
+                pool->waitForDone(kWorkerMs); // they use the semaphores
+            });
+            const int workers = pool->maxThreadCount();
+            for (int i = 0; i < workers; ++i)
+                pool->start([&] { started.release(); release.tryAcquire(1, kWorkerMs); });
+            QVERIFY(started.tryAcquire(workers, kWorkerMs));
+            backend.signOut(true);
+            QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QString("needs_login"), kWorkerMs);
+            chitra::SearchSuggestions *shelf = backend.search()->suggestions();
+            QSignalSpy loaded(shelf, &chitra::SearchSuggestions::recentsChanged);
+            QVERIFY(loaded.wait(kWorkerMs));
+            QCOMPARE(shelf->recents(), QVariantList());
+            QTRY_VERIFY_WITH_TIMEOUT(!QSettings(ini, QSettings::IniFormat).contains("search/recents"), kWorkerMs);
+        }
     }
 
     // What would find nothing new is not offered: someone in none of the photos, the one year all of them are in,
@@ -745,8 +806,9 @@ private slots:
         chitra::SearchSuggestions *shelf = backend.search()->suggestions();
         library.worker->holdIndex(true); // the count waits for the index
         shelf->setActive(true);
-        QTest::qWait(200); // on its way to the index, where it waits
-        QVERIFY(shelf->isCounting());
+        // It begins once the recent searches are read, and then goes on until it is stopped: on its way to the index or
+        // waiting for it, a count that wasn't stopped would still be counting below.
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isCounting(), kWorkerMs);
         shelf->setActive(false);
         QTRY_VERIFY(!shelf->isCounting()); // while the index is still held
         QVERIFY(!shelf->isReady());
@@ -799,21 +861,29 @@ private slots:
         QVERIFY(!library.opts.syncExecutable.isEmpty());
         library.opts.autoStartICloud = true;
         chitra::Backend backend(library.opts, nullptr);
-        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
-        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QString("authenticated"), kWorkerMs);
-        QTRY_COMPARE_WITH_TIMEOUT(backend.syncPhase(), QString("idle"), kWorkerMs);
+        // Each sync, from its first busy phase to the idle that ends it.
+        int syncs = 0;
+        bool busy = false;
+        connect(&backend, &chitra::Backend::syncChanged, this, [&] {
+            if (backend.syncPhase() != "idle")
+                busy = true;
+            else if (std::exchange(busy, false))
+                ++syncs;
+        });
         chitra::SearchSuggestions *shelf = backend.search()->suggestions();
         shelf->setActive(true);
-        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting() && !shelf->places().isEmpty(), kWorkerMs);
-        QTest::qWait(300); // whatever the start still had to say
-        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
+        // All is said and done: the sync, the reads of the catalog after it, and the count they brought.
+        const auto settled = [&](int synced) {
+            return syncs == synced && !backend.isReadingCatalog() && shelf->isReady() && !shelf->isCounting();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(settled(1) && !shelf->places().isEmpty(), kWorkerMs);
+        QCOMPARE(backend.authState(), QString("authenticated"));
+        QCOMPARE(backend.totalCount(), 40);
         const int begun = shelf->countsBegun();
         QVERIFY(write(library.dir.filePath("batch-1.sql"), syncUpsertSql(syncRows("new", QDate(2026, 1, 4), 1, 1))));
         backend.refreshNow();
-        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 41, kWorkerMs);
-        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
-        QTest::qWait(300); // the end of the sync, and the reads that follow it
-        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(settled(2), kWorkerMs);
+        QCOMPARE(backend.totalCount(), 41);
         QCOMPARE(shelf->countsBegun(), begun + 1);
         QCOMPARE(ShelfLibrary::listed(shelf->years(), {"year", "photos"}), QString("2026 4, 2025 37"));
     }
@@ -956,6 +1026,167 @@ private slots:
                         "UPDATE assets SET latitude = -12.05, longitude = -77.04 WHERE asset_id = '" + library.rows[30].id.toUtf8() + "';"));
         search->catalogChanged();
         QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(shelf->places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2, Peru 1"), kWorkerMs);
+    }
+
+    // A date chosen in the picker wins over one typed and not searched for yet (#710).
+    void aPickedDateWinsOverATypedOne() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        search->read("anna 2025");
+        QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(search->reading(), {"kind", "label"}), QString("person Anna, date 2025"), kWorkerMs);
+        QVERIFY(search->pickDates(20251201, 20251231, QString("anna 2025")));
+        search->stopReading();
+        QVERIFY(searchEnds(search));
+        QCOMPARE(ShelfLibrary::listed(search->chips(), {"kind", "label"}), QString("person Anna, date December 2025"));
+        QCOMPARE(library.shown(backend), QString("5 6"));
+    }
+
+    // Enter, a chip's × and Backspace right after a pick, before its photos came, keep the pick (#710).
+    void whatFollowsAPickBuildsOnIt() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::SearchSuggestions *shelf = search->suggestions();
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->places().isEmpty(), kWorkerMs);
+        const int japan = placeId(shelf, "Japan");
+        search->run("anna ben");
+        QVERIFY(searchEnds(search));
+        QCOMPARE(library.shown(backend), QString("1 2"));
+
+        // Enter.
+        library.worker->holdIndex(true); // the photos of the pick wait for the index
+        QVERIFY(search->pickPlace(japan));
+        search->run({});
+        library.worker->holdIndex(false);
+        QVERIFY(searchEnds(search));
+        QCOMPARE(ShelfLibrary::listed(search->chips(), {"label"}), QString("Anna, Ben, Japan"));
+
+        // The × of a chip in the field: Ben, the second.
+        library.worker->holdIndex(true);
+        QVERIFY(search->pickPerson("Cy"));
+        search->removeChip(1, {});
+        library.worker->holdIndex(false);
+        QVERIFY(searchEnds(search));
+        QCOMPARE(ShelfLibrary::listed(search->chips(), {"label"}), QString("Anna, Cy, Japan"));
+        QCOMPARE(library.shown(backend), QString("2"));
+
+        // Backspace takes the last chip of the pick.
+        library.worker->holdIndex(true);
+        QVERIFY(search->pickDates(20260101, 20261231));
+        QCOMPARE(search->takeLastChipAsText(), QString("2026"));
+        library.worker->holdIndex(false);
+        QCOMPARE(ShelfLibrary::listed(search->chips(), {"label"}), QString("Anna, Cy, Japan"));
+    }
+
+    // A count that failed is tried again when the shelf opens again, rather than its empty lists kept (#710).
+    void aFailedCountIsTriedAgain() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        const QString db = QDir(library.opts.dataDir).filePath("catalog.db");
+        for (const char *suffix : {"", "-wal", "-shm"})
+            QVERIFY(!QFile::exists(db + suffix) || QFile::rename(db + suffix, db + suffix + ".away"));
+        chitra::SearchSuggestions shelf({library.opts.dataDir, library.opts.cacheDir, false});
+        shelf.setNames(std::make_shared<const chitra::SearchNames>());
+        QSignalSpy logged(&shelf, &chitra::SearchSuggestions::logged);
+        shelf.setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!logged.isEmpty(), kWorkerMs);
+        QVERIFY(shelf.isReady() && !shelf.isCounting());
+        QCOMPARE(shelf.years(), QVariantList());
+        shelf.setActive(false);
+        for (const char *suffix : {"", "-wal", "-shm"})
+            QVERIFY(!QFile::exists(db + suffix + ".away") || QFile::rename(db + suffix + ".away", db + suffix));
+        shelf.setActive(true);
+        QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(shelf.years(), {"year", "photos"}), QString("2026 3, 2025 37"), kWorkerMs);
+    }
+
+    // The lists are ready once the places have their names too: not first without places, and then places that move
+    // the other tiles under the pointer (#710).
+    void listsWaitForTheNamesOfPlaces() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        chitra::SearchSuggestions shelf({library.opts.dataDir, library.opts.cacheDir, false});
+        QSignalSpy readiness(&shelf, &chitra::SearchSuggestions::readyChanged);
+        shelf.setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!shelf.years().isEmpty() && !shelf.isCounting(), kWorkerMs); // counted
+        QVERIFY(!shelf.isReady());
+        QCOMPARE(readiness.size(), 0);
+        shelf.setNames(placeNames(library.opts));
+        QVERIFY(shelf.isReady());
+        QCOMPARE(ShelfLibrary::listed(shelf.places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2"));
+    }
+
+    // A recent search's picture that was hidden or deleted since is not shown, here or after a restart: checked on
+    // each count, while the shelf is open and when it opens again (#710).
+    void recentPicturesHiddenSinceGo() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        const QString dbPath = QDir(library.opts.dataDir).filePath("catalog.db");
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::SearchSuggestions *shelf = search->suggestions();
+        QSignalSpy loaded(shelf, &chitra::SearchSuggestions::recentsChanged);
+        QVERIFY(loaded.wait(kWorkerMs));
+        using Chip = chitra::SearchChip;
+        const Chip anna{Chip::Person, "Anna", "anna", {"Anna"}}, ben{Chip::Person, "Ben", "ben", {"Ben"}};
+        shelf->remember({{anna, ben}, {}}, "icloud|" + library.rows[1].id);
+        shelf->endSearch();
+        shelf->remember({{anna, chitra::dateChip(20260101, 20261231, QLocale())}, {}}, "icloud|" + library.rows[0].id);
+        shelf->endSearch();
+        const auto covers = [&] { return ShelfLibrary::listed(shelf->recents(), {"cover"}); };
+        QCOMPARE(covers(), thumb(library.rows[0].id) + ", " + thumb(library.rows[1].id));
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
+        QCOMPARE(covers(), thumb(library.rows[0].id) + ", " + thumb(library.rows[1].id));
+
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + library.rows[0].id.toUtf8() + "';"));
+        search->catalogChanged();
+        QTRY_COMPARE_WITH_TIMEOUT(covers(), ", " + thumb(library.rows[1].id), kWorkerMs);
+        // Closed while the other is deleted: gone when it opens again.
+        shelf->setActive(false);
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_deleted = 1 WHERE asset_id = '" + library.rows[1].id.toUtf8() + "';"));
+        search->catalogChanged();
+        shelf->setActive(true);
+        QTRY_COMPARE_WITH_TIMEOUT(covers(), QString(", "), kWorkerMs);
+        QCOMPARE(shelf->recents().size(), 2); // the searches stay
+        QTRY_VERIFY_WITH_TIMEOUT(!QSettings(QDir(library.opts.dataDir).filePath("settings.ini"), QSettings::IniFormat)
+                                      .value("search/recents").toString().contains(library.rows[1].id), kWorkerMs);
+    }
+
+    // Every place with photos is offered, however many there are: one with few photos can be typed and found (#710).
+    void everyPlaceIsOffered() {
+        QTemporaryDir dir;
+        chitra::Backend::Options opts = backendOptions(dir);
+        // The capitals of 48 states of the United States, a photo in each, and two photos without a place.
+        static const double kCapitals[][2] = {
+            {32.38, -86.30}, {33.45, -112.07}, {34.75, -92.29}, {38.58, -121.49}, {39.74, -104.99}, {41.76, -72.68},
+            {39.16, -75.52}, {30.44, -84.28}, {33.75, -84.39}, {43.62, -116.20}, {39.80, -89.64}, {39.77, -86.16},
+            {41.59, -93.62}, {39.05, -95.68}, {38.20, -84.87}, {30.45, -91.15}, {44.31, -69.78}, {38.98, -76.50},
+            {42.36, -71.06}, {42.73, -84.56}, {44.95, -93.09}, {32.30, -90.18}, {38.58, -92.17}, {46.59, -112.04},
+            {40.81, -96.70}, {39.16, -119.77}, {43.21, -71.54}, {40.22, -74.76}, {35.69, -105.94}, {42.65, -73.76},
+            {35.78, -78.64}, {46.81, -100.78}, {39.96, -83.00}, {35.47, -97.52}, {44.94, -123.04}, {40.27, -76.88},
+            {41.82, -71.41}, {34.00, -81.03}, {44.37, -100.35}, {36.16, -86.78}, {30.27, -97.74}, {40.76, -111.89},
+            {44.26, -72.58}, {37.54, -77.43}, {47.04, -122.90}, {38.35, -81.63}, {43.07, -89.40}, {41.14, -104.82}};
+        const QVector<SyncRow> rows = syncRows("s", QDate(2026, 1, 3), 50, 1);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir) && seedICloudCatalog(dbPath, rows));
+        QByteArray sql;
+        for (int i = 0; i < 48; ++i)
+            sql += "UPDATE assets SET latitude = " + QByteArray::number(kCapitals[i][0]) + ", longitude = " + QByteArray::number(kCapitals[i][1])
+                + " WHERE asset_id = '" + rows[i].id.toUtf8() + "';";
+        QVERIFY(execSql(dbPath, sql));
+        chitra::SearchSuggestions shelf({opts.dataDir, opts.cacheDir, false});
+        shelf.setNames(placeNames(opts));
+        shelf.setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf.isReady() && !shelf.isCounting(), kWorkerMs);
+        QVERIFY2(shelf.places().size() > 40, qPrintable(ShelfLibrary::listed(shelf.places(), {"label"})));
+        QVERIFY(ShelfLibrary::listed(shelf.places(), {"label"}).contains("Wyoming"));
     }
 };
 

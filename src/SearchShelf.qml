@@ -85,19 +85,20 @@ FocusScope {
     readonly property bool clicksPaused: clickPause.running
 
     // A key that types, or Backspace, goes to the field with the keyboard.
-    function typeIntoField(event) {
+    function types(event) {
         if (!field || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))
             return false
-        if (event.key === Qt.Key_Backspace) {
-            field.typeFromShelf("")
-            return true
-        }
         const text = event.text
-        if (text.length === 0 || text.charCodeAt(0) < 32 || text === "\u007f")
+        return event.key === Qt.Key_Backspace || (text.length > 0 && text.charCodeAt(0) >= 32 && text !== "\u007f")
+    }
+    function typeIntoField(event) {
+        if (!types(event))
             return false
-        field.typeFromShelf(text)
+        field.typeFromShelf(event.key === Qt.Key_Backspace ? "" : event.text)
         return true
     }
+    // Before the window's shortcuts: "?" is typed here as in the field, not the shortcuts.
+    Keys.onShortcutOverride: event => event.accepted = types(event)
 
     function setActive() {
         if (suggestions)
@@ -383,8 +384,10 @@ FocusScope {
             return
         monthsJson = json
         const first = monthsModel.length === 0
-        monthsModel = suggestions.months
-        barsModel = suggestions.bars
+        keepPlace("months", () => {
+            root.monthsModel = root.suggestions.months
+            root.barsModel = root.suggestions.bars
+        })
         if (first && mode === "months") // opened before the months were counted
             Qt.callLater(() => root.scrollTo(root.chosenFirst > 0 ? root.chosenFirst : root.newest))
     }
@@ -393,7 +396,23 @@ FocusScope {
         if (json === daysJson)
             return
         daysJson = json
-        daysModel = suggestions.days
+        keepPlace("days", () => { root.daysModel = root.suggestions.days })
+    }
+    // The row shown gets another list (a sync counted again): the dates in sight stay there, and the keyboard on its
+    // date, rather than both going back to the start of the row.
+    function keepPlace(row, replace) {
+        const shown = mode === row && pictures.count > 0
+        const current = shown ? pictureModel[pictures.currentIndex] : undefined
+        const middle = shown ? pictureModel[pictureAt(pictures.width / 2)] : undefined
+        replace()
+        const at = entry => {
+            const index = pictureModel.findIndex(other => other.lastDay >= entry.firstDay)
+            return index < 0 ? pictureModel.length - 1 : index
+        }
+        if (current)
+            pictures.currentIndex = at(current)
+        if (middle)
+            pictures.positionViewAtIndex(at(middle), ListView.Center)
     }
 
     readonly property var pictureModel: mode === "days" ? daysModel : monthsModel
@@ -459,6 +478,7 @@ FocusScope {
     readonly property int newest: 99991231
     // The picture of this day, or the first after it (or else the last), in sight.
     function scrollTo(day) {
+        pictureKeys.anchorIndex = -1 // Shift and the arrows begin again where it is now
         const model = pictureModel
         let index = model.findIndex(entry => entry.lastDay >= day)
         if (index < 0)
@@ -491,11 +511,14 @@ FocusScope {
             field.pickedFrom(-1)
     }
 
-    // A click on a picture: a month shows its days, a day is chosen.
+    // A click on a picture, Enter or a screen reader's press: a month shows its days, a day is chosen. The keyboard is
+    // there now, and Shift and the arrows begin again from it.
     function choose(index) {
         const entry = pictureModel[index]
         if (!entry)
             return
+        pictureKeys.anchorIndex = -1
+        pictures.currentIndex = index
         pickStretch(entry.firstDay, entry.lastDay)
         if (mode === "months")
             showDays(entry.firstDay, entry.lastDay, entry.firstDay)
@@ -1203,7 +1226,8 @@ FocusScope {
                 }
             }
 
-            // Press and drag along it: whole months; an edge of the chosen stretch moves that edge.
+            // Press and drag along it: whole months; an edge of the chosen stretch moves that edge, to the start or end of
+            // a month, and the other keeps its day.
             MouseArea {
                 id: timelineMouse
                 objectName: "searchDatesTimelineMouse"
@@ -1211,8 +1235,21 @@ FocusScope {
                 anchors.topMargin: -4
                 property int anchorBar: -1
                 property int endBar: -1
+                // An edge moving: the day the other one keeps (at anchorBar), and the bar and day the edge began on.
+                property int keptDay: 0
+                property int edgeBar: -1
+                property int edgeDay: 0
                 cursorShape: Qt.SizeHorCursor
                 function pend() {
+                    if (keptDay > 0) {
+                        const bar = timeline.bars[endBar]
+                        // Where it began it stays; elsewhere, the end of a month after the day kept, the start before it.
+                        const after = endBar > anchorBar || (endBar === anchorBar && keptDay < edgeDay)
+                        const moved = endBar === edgeBar ? edgeDay : after ? bar.lastDay : bar.firstDay
+                        root.pendingFirst = Math.min(keptDay, moved)
+                        root.pendingLast = Math.max(keptDay, moved)
+                        return
+                    }
                     const a = timeline.bars[Math.min(anchorBar, endBar)], b = timeline.bars[Math.max(anchorBar, endBar)]
                     root.pendingFirst = a.firstDay
                     root.pendingLast = b.lastDay
@@ -1222,14 +1259,19 @@ FocusScope {
                         return
                     const at = timeline.indexAt(mouse.x)
                     anchorBar = endBar = at
+                    keptDay = 0
                     if (root.dateChip) {
-                        const first = root.barOf(root.dateChip.firstDay), last = root.barOf(root.dateChip.lastDay)
+                        const chip = root.dateChip
+                        const first = root.barOf(chip.firstDay), last = root.barOf(chip.lastDay)
                         const startX = root.mirrored ? timeline.xOf(first) + timeline.step : timeline.xOf(first)
                         const endX = root.mirrored ? timeline.xOf(last) : timeline.xOf(last) + timeline.step
-                        if (Math.abs(mouse.x - startX) <= 6)
-                            anchorBar = last
-                        else if (Math.abs(mouse.x - endX) <= 6)
-                            anchorBar = first
+                        const edge = Math.abs(mouse.x - startX) <= 6 ? -1 : Math.abs(mouse.x - endX) <= 6 ? 1 : 0
+                        if (edge !== 0) {
+                            anchorBar = edge < 0 ? last : first
+                            keptDay = edge < 0 ? chip.lastDay : chip.firstDay
+                            edgeBar = edge < 0 ? first : last
+                            edgeDay = edge < 0 ? chip.firstDay : chip.lastDay
+                        }
                     }
                     pend()
                 }
@@ -1243,13 +1285,15 @@ FocusScope {
                     if (anchorBar < 0)
                         return
                     const first = root.pendingFirst, last = root.pendingLast
-                    anchorBar = endBar = -1
+                    anchorBar = endBar = edgeBar = -1
+                    keptDay = 0
                     root.pendingFirst = root.pendingLast = 0
                     root.pickStretch(first, last)
                     root.showStretch(first, last)
                 }
                 onCanceled: {
-                    anchorBar = endBar = -1
+                    anchorBar = endBar = edgeBar = -1
+                    keptDay = 0
                     root.pendingFirst = root.pendingLast = 0
                 }
             }

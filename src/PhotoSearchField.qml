@@ -153,10 +153,12 @@ FocusScope {
     }
 
     function removeChip(index) {
+        // What the rest finds, or the photos when nothing is left, is for the user to go on with in the field: the
+        // next Backspace or Delete is the field's too.
+        keepsKeyboard = true
+        input.forceActiveFocus(Qt.OtherFocusReason) // the chip's button is about to go
         if (!ended(1)) {
             edited = false
-            keepsKeyboard = true // what the rest finds is for the user to go on with
-            input.forceActiveFocus(Qt.OtherFocusReason) // the chip's button is about to go
             search.removeChip(index, input.text)
         }
     }
@@ -167,8 +169,11 @@ FocusScope {
         if (input.selectedText !== "") {
             input.remove(input.selectionStart, input.selectionEnd)
         } else if (text === "") {
-            if (input.cursorPosition > 0) {
-                input.remove(input.cursorPosition - 1, input.cursorPosition)
+            const at = input.cursorPosition
+            if (at > 0) {
+                // A character outside the first plane (an emoji) is two units: both go.
+                const pair = at > 1 && /[\uDC00-\uDFFF]/.test(input.text[at - 1]) && /[\uD800-\uDBFF]/.test(input.text[at - 2])
+                input.remove(at - (pair ? 2 : 1), at)
             } else {
                 if (chipList.count > 0)
                     unchip()

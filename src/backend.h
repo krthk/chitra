@@ -378,6 +378,10 @@ public:
     bool hasUnseenNewPhotos() const { return m_newPhotoCount > 0 && m_newestAddedMs > m_seenAddedMs; }
     bool viewerOpen() const { return m_viewerOpen; }
     bool viewLoading() const { return m_awaitingFirstPart; }
+    // Tests: the grid's photos are being read again, or will be soon, after a change to the catalog.
+    bool isReadingCatalog() const {
+        return m_loadInFlight || m_pendingReload != ReloadKind::None || m_reloadCoalesceTimer.isActive();
+    }
     bool slideshowRunning() const { return m_slideshowRunning; }
     int slideshowIntervalMs() const;
     // The portal holds idle off for the running slideshow.

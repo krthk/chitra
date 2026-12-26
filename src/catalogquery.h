@@ -8,6 +8,7 @@
 #include <QByteArray>
 #include <QDate>
 #include <QHash>
+#include <QSet>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
@@ -203,6 +204,8 @@ public:
     // {"assets": [...]} in the order asked; an unknown id (also: hidden or deleted) is
     // {"id", "found": false}.
     QJsonObject info(const QStringList &ids, bool withGps, QString *error);
+    // Which of these photos, as "source|id", are neither hidden nor deleted.
+    QSet<QString> visible(const QStringList &keys, QString *error);
     // The first of `tiers` that is cached. No tiers: only whether the photo exists.
     CachedFile find(const QString &id, const QVector<CacheTier> &tiers, QString *error);
 

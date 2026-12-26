@@ -125,7 +125,7 @@ SearchController::~SearchController() {
 
 SearchSuggestions *SearchController::suggestions() {
     if (!m_suggestions) {
-        m_suggestions = std::make_unique<SearchSuggestions>(m_paths);
+        m_suggestions = std::make_unique<SearchSuggestions>(m_paths, this); // a child too, so that it can be found
         m_suggestions->setLibrary(m_library);
         m_suggestions->setNamed(m_named);
         m_suggestions->setNames(m_names);
@@ -288,12 +288,13 @@ void SearchController::loadNames() {
 
 void SearchController::namesLoaded(std::shared_ptr<const SearchNames> names, const QString &error) {
     m_loadingNames = false;
-    if (names) {
+    if (names)
         m_names = std::move(names);
-        if (m_suggestions)
-            m_suggestions->setNames(m_names);
-    } else
+    else
         m_namesOutdated = true; // for the next keystroke or search
+    // The shelf waits for them to show its lists; without any, it names no place.
+    if (m_suggestions)
+        m_suggestions->setNames(m_names ? m_names : std::make_shared<const SearchNames>());
     if (m_typed && m_names)
         setReading(readNow(*m_typed, m_query.chips));
     // The catalog changed while these were read. A search waits for one more reading only, or a
@@ -313,24 +314,27 @@ void SearchController::namesLoaded(std::shared_ptr<const SearchNames> names, con
     }
 }
 
+// These three start from what was picked last, also before it is in the field: a pick and then at once Enter, a
+// chip's × or Backspace keep it.
 void SearchController::run(const QString &text) {
-    start(text, m_query.chips);
+    start(text, picked().chips);
 }
 
 void SearchController::removeChip(int index, const QString &text) {
-    QVector<SearchChip> chips = m_query.chips;
-    if (index < 0 || index >= chips.size())
+    if (index < 0 || index >= m_query.chips.size())
         return;
-    chips.remove(index);
+    QVector<SearchChip> chips = picked().chips;
+    const SearchChip going = m_query.chips[index]; // as the field shows them
+    chips.removeIf([&](const SearchChip &chip) { return chip.sameAs(going); });
     start(text, chips);
 }
 
 QString SearchController::takeLastChipAsText() {
-    if (m_query.chips.isEmpty())
+    SearchQuery query = picked();
+    if (query.chips.isEmpty())
         return {};
     stop();
     emit superseded();
-    SearchQuery query = m_query;
     const SearchChip chip = query.chips.takeLast();
     // A chip from the shelf, or from a recent search kept before chips had them, may have no typed words: its name then.
     const QString words = chip.typed.simplified().isEmpty() ? chip.label : chip.typed;
@@ -348,12 +352,7 @@ const SearchQuery &SearchController::picked() const {
     return m_picked ? *m_picked : m_query;
 }
 
-bool SearchController::pick(SearchQuery query, const QVariant &typed) {
-    if (typed.typeId() == QMetaType::QString) {
-        // Typed in place of the description: read with the chips, as Enter would read it.
-        const QString text = typed.toString();
-        query = m_names ? readNow(text, query.chips).query : SearchQuery{query.chips, text.simplified()};
-    }
+bool SearchController::pick(SearchQuery query) {
     groupChips(&query.chips);
     const SearchQuery &before = picked();
     if (query.text == before.text && query.chips.size() == before.chips.size()
@@ -364,10 +363,23 @@ bool SearchController::pick(SearchQuery query, const QVariant &typed) {
     return true;
 }
 
-bool SearchController::pickPerson(const QString &name, const QVariant &typed) {
+bool SearchController::pick(const SearchChip &chip, const QVariant &typed) {
     SearchQuery query = picked();
-    query.chips << SearchChip{SearchChip::Person, name, name, {name}};
-    return !people(picked()).contains(QStringList{name}) && pick(query, typed);
+    if (typed.typeId() == QMetaType::QString) {
+        // Typed in place of the description: read with the chips, as Enter would read it, before the pick, which
+        // wins over what it says (a month chosen in the picker over the year typed).
+        const QString text = typed.toString();
+        query = m_names ? readNow(text, query.chips).query : SearchQuery{query.chips, text.simplified()};
+    }
+    if (chip.kind == SearchChip::Date) // in place of the date there is
+        query.chips.removeIf([](const SearchChip &other) { return other.kind == SearchChip::Date; });
+    if (std::none_of(query.chips.cbegin(), query.chips.cend(), [&](const SearchChip &other) { return other.sameAs(chip); }))
+        query.chips << chip;
+    return pick(query);
+}
+
+bool SearchController::pickPerson(const QString &name, const QVariant &typed) {
+    return !people(picked()).contains(QStringList{name}) && pick(SearchChip{SearchChip::Person, name, name, {name}}, typed);
 }
 
 bool SearchController::pickPlace(int id, const QVariant &typed) {
@@ -375,23 +387,18 @@ bool SearchController::pickPlace(int id, const QVariant &typed) {
     if (!place || std::any_of(picked().chips.cbegin(), picked().chips.cend(), [&](const SearchChip &chip) { return chip.sameAs(*place); }))
         return false;
     place->typed = place->label; // what Backspace turns it back into
-    SearchQuery query = picked();
-    query.chips << *place;
-    return pick(query, typed);
+    return pick(*place, typed);
 }
 
 bool SearchController::pickDates(int firstDay, int lastDay, const QVariant &typed) {
     if (!dateOf(firstDay).isValid() || !dateOf(lastDay).isValid())
         return false;
-    SearchQuery query = picked();
-    query.chips.removeIf([](const SearchChip &chip) { return chip.kind == SearchChip::Date; });
-    query.chips << dateChip(firstDay, lastDay, QLocale());
-    return pick(query, typed);
+    return pick(dateChip(firstDay, lastDay, QLocale()), typed);
 }
 
 bool SearchController::pickRecent(int index) {
     const SearchSuggestions::Recent *recent = m_suggestions ? m_suggestions->recent(index) : nullptr;
-    return recent && pick(recent->query, {});
+    return recent && pick(recent->query);
 }
 
 void SearchController::openPerson(const QString &personId, const QString &name) {

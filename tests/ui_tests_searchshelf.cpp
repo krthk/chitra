@@ -41,8 +41,8 @@ class SearchShelfUiTests : public UiTestBase {
         [&] {
             QTRY_VERIFY_WITH_TIMEOUT((shelf = named(ui.root, "searchShelf")), kWorkerMs);
             QTRY_VERIFY_WITH_TIMEOUT(shelf->property("shown").toBool() && suggestions(ui)->isReady(), kWorkerMs);
-            // Places come with the library's names, which may be read after the first lists.
-            QTRY_VERIFY_WITH_TIMEOUT(!suggestions(ui)->property("places").toList().isEmpty(), kWorkerMs);
+            // Places with the first lists, not after them (#710).
+            QVERIFY(!suggestions(ui)->property("places").toList().isEmpty());
             settle(ui.window);
         }();
         return QTest::currentTestFailed() ? nullptr : shelf;
@@ -137,6 +137,7 @@ private slots:
 
         QQuickItem *shelf = openShelf(ui);
         QVERIFY(shelf);
+        QVERIFY(ui.backend->search()->findChild<chitra::SearchSuggestions *>()); // made now
         QVERIFY(named(ui.root, "searchInput")->hasActiveFocus());
         const QRectF shelfRect = sceneRect(shelf);
         QCOMPARE(shelfRect.height(), 116.0);
@@ -444,6 +445,26 @@ private slots:
         drag(timeline->mapToScene(QPointF(18 * step - 1, 8)).toPoint(), at(15));
         QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:Mar \u2013 Apr 2019"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 12, kWorkerMs);
+
+        // A stretch of days: the edge dragged goes to the start or end of a month, the other keeps its day (#710).
+        chitra::SearchController *search = ui.backend->search();
+        const auto stretch = [&] {
+            QVERIFY(search->pickDates(20190316, 20190408));
+            QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:Mar 16 \u2013 Apr 8, 2019"), kWorkerMs);
+            QTRY_VERIFY_WITH_TIMEOUT(!search->isRunning(), kWorkerMs);
+            QTRY_VERIFY(timeline->isVisible());
+            settle(ui.window);
+        };
+        stretch();
+        drag(timeline->mapToScene(QPointF(16 * step - 1, 8)).toPoint(), at(17)); // the end to June
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:Mar 16 \u2013 Jun 30, 2019"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 18, kWorkerMs);
+        QCOMPARE(shownIds(ui).value(0), QString("2019-04-0")); // not March 15th's
+        stretch();
+        drag(timeline->mapToScene(QPointF(14 * step + 1, 8)).toPoint(), at(12)); // the start to January
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:Jan 1 \u2013 Apr 8, 2019"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 18, kWorkerMs);
+        QCOMPARE(shownIds(ui).value(17), QString("2019-03-5"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -791,6 +812,20 @@ private slots:
         QTRY_COMPARE(chipsOf(ui), QString("person:John Adams"));
         QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString("2019"));
         QVERIFY(!ui.window->findChild<QObject *>("deleteDialog")->property("opened").toBool());
+
+        // The only chip, with nothing typed: the photos are back, and the keyboard stays in the field (#710).
+        for (int i = 0; i < 4; ++i)
+            pressKey(ui.window, Qt::Key_Backspace);
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString());
+        QCOMPARE(chipsOf(ui), QString("person:John Adams"));
+        click(ui.window, named(ui.root, "searchChipRemove0"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
+        QCOMPARE(chipsOf(ui), QString());
+        settle(ui.window);
+        QVERIFY(named(ui.root, "searchInput")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Backspace);
+        settle(ui.window);
+        QVERIFY(!ui.window->findChild<QObject *>("deleteDialog")->property("opened").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -803,8 +838,24 @@ private slots:
         seedFaces(worker);
         QVERIFY(openShelf(ui));
         auto *input = named(ui.root, "searchInput");
+        // "?" too, which is typed, not the window's shortcut for the list of shortcuts (#710).
         pressKey(ui.window, Qt::Key_Down);
         QVERIFY(named(ui.root, "searchShelfTiles")->hasActiveFocus());
+        pressChar(ui.window, '?');
+        QVERIFY(input->hasActiveFocus());
+        QCOMPARE(input->property("text").toString(), QString("?"));
+        QVERIFY(!ui.window->findChild<QObject *>("help")->property("opened").toBool());
+        // Backspace takes a whole emoji, not half of it (#710).
+        input->setProperty("text", QString::fromUtf8("?\xF0\x9F\x98\x80"));
+        input->setProperty("cursorPosition", 3);
+        pressKey(ui.window, Qt::Key_Down);
+        QTRY_VERIFY(named(ui.root, "searchShelfTiles")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Backspace);
+        QCOMPARE(input->property("text").toString(), QString("?"));
+        pressKey(ui.window, Qt::Key_Backspace);
+        QCOMPARE(input->property("text").toString(), QString());
+        pressKey(ui.window, Qt::Key_Down);
+        QTRY_VERIFY(named(ui.root, "searchShelfTiles")->hasActiveFocus());
         typeText(ui.window, "thox");
         QVERIFY(input->hasActiveFocus());
         QCOMPARE(input->property("text").toString(), QString("thox"));
@@ -1240,6 +1291,108 @@ private slots:
         QCOMPARE(pictures->property("currentIndex").toInt(), 0);
         pressKey(ui.window, Qt::Key_Right, Qt::ShiftModifier);
         QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QStringLiteral("date:Nov 15 \u2013 Dec 15, 2026"), kWorkerMs);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A day chosen by a screen reader is where the keyboard is now: Shift and an arrow choose from there (#710).
+    void shiftChoosesFromADayPressed() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-anchor-press", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QVERIFY(openShelf(ui));
+        QVERIFY(ui.backend->search()->pickDates(20251115, 20260115)); // the days of November to January
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QStringLiteral("date:Nov 15, 2025 \u2013 Jan 15, 2026"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+        pressChar(ui.window, '/'); // the photos took the keyboard
+        QTRY_VERIFY(named(ui.root, "searchShelfLoader")->isVisible());
+        waitForLists(ui);
+        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_End);
+        pressKey(ui.window, Qt::Key_Return);
+        auto *pictures = named(ui.root, "searchDatesPictures");
+        QTRY_VERIFY(named(ui.root, "searchDatesKeys")->hasActiveFocus());
+        QTRY_COMPARE(pictures->property("count").toInt(), 3);
+        QTRY_COMPARE(pictures->property("currentIndex").toInt(), 0);
+        pressKey(ui.window, Qt::Key_Right, Qt::ShiftModifier);
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QStringLiteral("date:Nov 15 \u2013 Dec 15, 2025"), kWorkerMs);
+        QAccessibleInterface *january = QAccessible::queryAccessibleInterface(named(pictures, "searchDatesPicture_20260115"));
+        QVERIFY(january && january->actionInterface());
+        january->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QStringLiteral("date:Thursday, January 15, 2026"), kWorkerMs);
+        QCOMPARE(pictures->property("currentIndex").toInt(), 2);
+        pressKey(ui.window, Qt::Key_Left, Qt::ShiftModifier);
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QStringLiteral("date:Dec 15, 2025 \u2013 Jan 15, 2026"), kWorkerMs);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A recent search picked after a word was typed and taken back: the field shows its description, and Enter keeps
+    // it (#710).
+    void aRecentPickedAfterErasedWordsShowsItsDescription() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-recent-typed", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        worker.find({"2019-03-0", "2021-07-0", "2022-02-0"}); // snow
+        chitra::SearchSuggestions *shelf = suggestions(ui);
+        using Chip = chitra::SearchChip;
+        shelf->remember({{Chip{Chip::Person, "John Adams", "john adams", {"John Adams"}}, chitra::dateChip(20190101, 20191231, QLocale())}, "snow"},
+                        "icloud|2019-03-0");
+        shelf->endSearch();
+        QVERIFY(openShelf(ui));
+        auto *input = named(ui.root, "searchInput");
+        typeText(ui.window, "x");
+        pressKey(ui.window, Qt::Key_Backspace);
+        QTRY_COMPARE(tilesShown(ui).first(), QString("recent"));
+        click(ui.window, named(ui.root, "searchShelfTile_recent_0"));
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:John Adams, date:2019"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(shownIds(ui), QStringList{"2019-03-0"}, kWorkerMs);
+        QCOMPARE(ui.backend->search()->text(), QString("snow"));
+        QCOMPARE(input->property("text").toString(), QString("snow"));
+        QVERIFY(input->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+        QCOMPARE(ui.backend->search()->text(), QString("snow"));
+        QCOMPARE(shownIds(ui), QStringList{"2019-03-0"});
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A count again while the date picker is open (a sync): the dates in sight and the keyboard's stay where they
+    // were (#710).
+    void aRecountKeepsTheDatesInSight() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-recount", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QVERIFY(openShelf(ui));
+        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_End);
+        pressKey(ui.window, Qt::Key_Return);
+        auto *pictures = named(ui.root, "searchDatesPictures");
+        QTRY_VERIFY(named(ui.root, "searchDatesKeys")->hasActiveFocus());
+        QTRY_COMPARE(pictures->property("currentIndex").toInt(), pictures->property("count").toInt() - 1);
+        for (int i = 0; i < 30; ++i)
+            pressKey(ui.window, Qt::Key_Left);
+        settle(ui.window);
+        const int current = pictures->property("currentIndex").toInt();
+        QCOMPARE(current, pictures->property("count").toInt() - 31);
+        const QString currentName = QStringLiteral("searchDatesPicture_%1").arg(20240601);
+        QVERIFY(named(pictures, currentName) && named(pictures, currentName)->property("current").toBool());
+        QVERIFY(inViewport(named(pictures, currentName), pictures));
+
+        // A photo of January 2018 moves to February: the months are counted again.
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET local_day = 20180216 WHERE asset_id = '2018-01-0';"));
+        ui.backend->search()->catalogChanged();
+        QTRY_VERIFY_WITH_TIMEOUT(suggestions(ui)->isReady() && suggestions(ui)->months().first().toMap().value("photos").toInt() == 5, kWorkerMs);
+        settle(ui.window);
+        QCOMPARE(pictures->property("currentIndex").toInt(), current);
+        QVERIFY(named(pictures, currentName) && named(pictures, currentName)->property("current").toBool());
+        QVERIFY(inViewport(named(pictures, currentName), pictures));
+        QVERIFY(named(ui.root, "searchDatesKeys")->hasActiveFocus());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

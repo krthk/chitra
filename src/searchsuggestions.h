@@ -10,6 +10,7 @@
 #pragma once
 
 #include <QObject>
+#include <QSet>
 #include <QThreadPool>
 #include <QVariantList>
 #include <QVector>
@@ -31,8 +32,9 @@ class SearchSuggestions : public QObject {
     Q_OBJECT
     // Set while the shelf or the date picker is on screen: only then do the lists follow the chips and the catalog.
     Q_PROPERTY(bool active READ isActive WRITE setActive NOTIFY activeChanged)
-    // The lists are those of the chips in the field now. While false they are still those of before (empty at
-    // first), and new ones are on their way: show the old ones, or nothing at first, rather than half of either.
+    // The lists are those of the chips in the field now, with the places named (setNames()). While false they are
+    // still those of before (empty at first), and new ones are on their way: show the old ones, or nothing at first,
+    // rather than half of either.
     Q_PROPERTY(bool ready READ isReady NOTIFY readyChanged)
     // [{"name", "face", "photos", "together"}]. Without a person chip: everyone named in some of the photos of the
     // chips, in the order of the whole library (those in most of its photos first), whatever the chips. With person
@@ -45,8 +47,10 @@ class SearchSuggestions : public QObject {
     // The face of the person chosen last, for the tiles of those in photos with them (`together`); "" without one.
     Q_PROPERTY(QString chosenFace READ chosenFace NOTIFY chosenFaceChanged)
     // [{"id", "label", "photos", "cover"}]: countries and states, those with most photos in the whole library first
-    // whatever the chips (Q63: they stay put), at most 40; "id" is for pickPlace(). A place that has every photo of the chips narrows nothing and is left out, and so is a
-    // state that has all of its country's. Empty when a place is chosen: the shelf offers one, though two can be typed.
+    // whatever the chips (Q63: they stay put); "id" is for pickPlace(). All of them, for what is typed to find any:
+    // the shelf shows as many as fit. A place that has every photo of the chips narrows nothing and is left out, and
+    // so is a state that has all of its country's. Empty when a place is chosen: the shelf offers one, though two can
+    // be typed.
     // Without the image index, the places and dates of what the chips but the people find, and "photos" -1 in
     // these lists, `months` and `days`: the people's photos can't be known.
     Q_PROPERTY(QVariantList places READ places NOTIFY changed)
@@ -57,19 +61,20 @@ class SearchSuggestions : public QObject {
     // [{"firstDay", "lastDay", "year", "month" (1-12), "label", "photos", "cover"}], each month with photos,
     // oldest first. The label is the month's name, with its year on the first month of each year in the list.
     Q_PROPERTY(QVariantList months READ months NOTIFY changed)
-    // [{"firstDay", "lastDay", "year", "month", "photos"}]: every month from the first of `months` to the last,
-    // also those without photos (0), for the timeline under the picker.
+    // [{"firstDay", "lastDay", "year", "month", "photos"}]: every month of the whole library, whatever the chips, from
+    // its first month with photos to its last, also those without (0), for the timeline under the picker. Of the last
+    // count without chips, which may be of the catalog before a sync.
     Q_PROPERTY(QVariantList bars READ bars NOTIFY changed)
     // [{"firstDay", "lastDay", "label", "name", "photos", "cover"}]: each day with photos in what loadDays() asked
     // for, oldest first, of the same photos as `months`. "label" is the day of the month, "name" the day with its
     // month ("Sep 12"), and its year on the first day of each year in the list ("Jan 1, 2026").
     Q_PROPERTY(QVariantList days READ days NOTIFY daysChanged)
     // [{"label", "cover", "chips"}]: searches of two chips or more, newest first, at most 8, kept between runs.
-    // "label" lists their chips (and the description, if there was one); "chips" is how many there were.
+    // "label" lists their chips (and the description, if there was one); "chips" is how many there were. Each count
+    // checks the pictures: one hidden or deleted since goes ("").
     Q_PROPERTY(QVariantList recents READ recents NOTIFY recentsChanged)
 
 public:
-    static constexpr int kMaxPlaces = 40;
     static constexpr int kMaxRecents = 8;
 
     SearchSuggestions(const IndexQuestion::Paths &paths, QObject *parent = nullptr);
@@ -95,7 +100,9 @@ public:
     void setChips(const QVector<SearchChip> &chips);
     void setLibrary(Library library);
     void setNamed(const QVector<NamedPerson> &named);
-    void setNames(std::shared_ptr<const SearchNames> names); // for places by their region
+    // For places by their region; null: not read yet, and the lists aren't ready until they are. None could be read:
+    // empty names, and no place is offered.
+    void setNames(std::shared_ptr<const SearchNames> names);
     // The catalog or the image index changed. A count under way finishes, and one more follows it for all the
     // changes it may have missed; while the shelf is closed, the lists are only marked old.
     void catalogChanged();
@@ -108,8 +115,9 @@ public:
     void endSearch();
     // The library was removed: nothing of it stays, here or in settings.ini.
     void forgetLibrary();
-    // The same for settings.ini alone, when no shelf was made in this run: on pool, never on the GUI thread.
-    static void forgetRecents(QThreadPool &pool, const QString &dataDir);
+    // The same for settings.ini alone, when no shelf was made in this run: never on the GUI thread, and before a shelf
+    // made afterwards reads it.
+    static void forgetRecents(const QString &dataDir);
     struct Recent {
         SearchQuery query;
         QString cover;
@@ -136,6 +144,8 @@ private:
         query::Shelf undated; // of every chip but the date: the same as `all` without one
         bool counted = false; // the people of `all` were counted
         bool guessed = false; // without the index: of the chips but the people, so their numbers aren't those of the search
+        QStringList checkedCovers;   // of the recent searches, as "source|id"
+        QSet<QString> visibleCovers; // those of them neither hidden nor deleted
     };
     // On the counting thread: what the chips find, or nothing and *error.
     static std::shared_ptr<Answer> count(const QVector<SearchChip> &chips, Library library, const IndexQuestion::Paths &paths,
@@ -177,8 +187,7 @@ private:
     int m_recentsEpoch = 0; // a read of settings.ini begun before forgetLibrary() is for nothing
     std::atomic<int> m_generation = 0; // changed on the main thread only
     int m_countsBegun = 0;
-    QThreadPool m_pool;      // one thread, for counts
-    QThreadPool m_ioPool;    // one too, for settings.ini: in order, and never behind a count
+    QThreadPool m_pool; // one thread, for counts; settings.ini has another, never behind a count
 };
 
 } // namespace chitra

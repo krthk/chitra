@@ -321,6 +321,13 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchChipRemove0")->hasActiveFocus(), kWorkerMs);
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
+        // The only chip gone, the keyboard is still in the field, as after a click on its × (#710). Esc closes the
+        // shelf under it, and then leaves the field.
+        QTRY_VERIFY(named(ui.root, "searchInput")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.root->property("searchShelfOpen").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!named(ui.root, "searchInput")->hasActiveFocus());
 
         // In Places both keys go to its own field.
         pressChar(ui.window, 'P');

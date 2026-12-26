@@ -6075,7 +6075,7 @@ void Backend::onLibraryCleared() {
         m_people->clear();
     // What the shelf under the search field offers, and recent searches, without making either now.
     if (!(m_search && m_search->forgetLibrary()))
-        SearchSuggestions::forgetRecents(m_ioPool, m_opts.dataDir);
+        SearchSuggestions::forgetRecents(m_opts.dataDir);
     if (!m_favoriteAssets.isEmpty())
         clearFavoriteWrite();
     if (!m_deleteKeys.isEmpty()) {
