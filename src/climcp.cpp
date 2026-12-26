@@ -34,6 +34,7 @@
 #include "albumproposal.h"
 #include "backend.h"
 #include "buildinfo.h"
+#include "catalogdb.h"
 #include "catalogquery.h"
 #include "clicatalog.h"
 #include "clifetch.h"
@@ -989,6 +990,10 @@ int serve(bool readOnly) {
     if (output < 0 || ::dup2(STDERR_FILENO, STDOUT_FILENO) < 0)
         return runtimeError(QStringLiteral("could not set up standard output"));
     adoptSessionEnvironment();
+    // An update restarts this server: upgrade the library now, not at the first tool (#704). A tool that
+    // can't open it says why.
+    chitra::CatalogDb(QDir(chitra::Backend::defaultOptions().dataDir).filePath(QStringLiteral("catalog.db")))
+        .upgradeAndOpenReadOnly();
 
     // The first search by description starts it, and it ends by itself. An agent often asks several times in a row.
     chitra::DescriptionHelper helper;

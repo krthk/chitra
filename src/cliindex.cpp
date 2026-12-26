@@ -590,7 +590,7 @@ int runIndex(const QStringList &args) {
     }
 
     QString outdated;
-    if (!chitra::CatalogDb(QDir(chitra::Backend::defaultOptions().dataDir).filePath(QStringLiteral("catalog.db"))).openReadOnly(&outdated))
+    if (!chitra::CatalogDb(QDir(chitra::Backend::defaultOptions().dataDir).filePath(QStringLiteral("catalog.db"))).upgradeAndOpenReadOnly(&outdated))
         return runtimeError(outdated); // before hours of work that a later stage couldn't finish
 
     if (pipe2(g_stopPipe, O_CLOEXEC | O_NONBLOCK) != 0)

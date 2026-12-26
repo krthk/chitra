@@ -131,7 +131,7 @@ int status(bool json) {
 
     chitra::CatalogDb db(data.filePath(QStringLiteral("catalog.db")));
     QString error;
-    if (!db.openReadOnly(&error)) {
+    if (!db.upgradeAndOpenReadOnly(&error)) {
         if (!answer)
             return runtimeError(error);
         note(error);

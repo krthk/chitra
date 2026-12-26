@@ -407,8 +407,10 @@ If iCloud refuses the saved sign-in, no command asks it again until you have ope
 or one of the reasons above.
 
 The exit code is 0 on success, 1 when a command can't answer (no library yet, an unknown
-id or album) and 2 for a mistake in the arguments. After an update that changes the
-catalog, open the Chitra window once before using these commands.
+id or album) and 2 for a mistake in the arguments. After an update that changes how the
+library is stored, the first command, or `chitra mcp` as it starts, upgrades it as the window would, with a backup
+in `~/.local/share/chitra/backups`. While a Chitra window from before the update is open, it leaves the library alone
+and says so: quit the window and open it again.
 
 ### Keeping up on a schedule
 

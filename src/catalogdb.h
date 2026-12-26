@@ -41,15 +41,19 @@ public:
     CatalogDb &operator=(const CatalogDb &) = delete;
 
     bool open(QString *errorOut = nullptr);
-    // For the CLI: never creates, migrates or writes the catalog, and refuses one whose
-    // schema isn't exactly this build's. Errors are in English.
+    // For the app's own extra readers: never creates, migrates or writes the catalog, and
+    // refuses one whose schema isn't exactly this build's. Errors are in English.
     bool openReadOnly(QString *errorOut = nullptr);
+    // For the commands and MCP (#704): openReadOnly(), but a catalog older than this build is
+    // first upgraded as open() does it, with the same backup, lock and ending of what works on
+    // it from before the update. A newer one is refused unchanged.
+    bool upgradeAndOpenReadOnly(QString *errorOut = nullptr);
     // The connection, for queries that live outside this class (catalogquery.cpp).
     sqlite3 *handle() const { return m_db; }
     void close();
     bool isOpen() const { return m_db != nullptr; }
     QString dbPath() const { return m_dbPath; }
-    // What the last open() found and did to the schema (see SchemaMigrations).
+    // What the last open() or upgradeAndOpenReadOnly() found and did to the schema (see SchemaMigrations).
     const MigrationOutcome &migrationOutcome() const { return m_migration; }
 
     // Source registry
@@ -175,6 +179,10 @@ public:
     QStringList clearTiers(const QVector<CacheTier> &tiers);
 
 private:
+    bool openForReading(QString *errorOut, bool upgrade);
+    // Brings m_db up to the schema of steps (none: loading them failed with loadErr); what to
+    // tell the user when it can't, or empty. Holds m_mutex.
+    QString migrateLocked(const QVector<MigrationStep> &steps, const QString &loadErr);
     bool execSql(const char *sql, QString *errorOut = nullptr);
     bool hasSharedAlbumsSourceLocked() const;
     sqlite3_stmt *prepareKeptLocked(sqlite3_stmt *&kept, const char *sql) const;

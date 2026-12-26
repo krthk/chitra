@@ -2130,6 +2130,29 @@ private slots:
             QVERIFY(sidecarsGone());
         }
 
+        // Nor under a window. A command finds one only from before the update, whose server isn't stopped (#704).
+        QVERIFY(QFile::remove(m_dataHome.filePath("outdated")));
+        {
+            chitra::Backend backend(fetchingApp(fetchSidecarPath()));
+            QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QStringLiteral("authenticated"), 15000);
+            QVERIFY(makeOld());
+            chitra::CatalogDb db(path);
+            QString error;
+            QVERIFY(!db.upgradeAndOpenReadOnly(&error));
+            QVERIFY2(error.contains("the Chitra window that is open is from before the update"), qPrintable(error));
+            QVERIFY(db.migrationOutcome().backupPath.isEmpty());
+            QVERIFY(!sidecarsGone());
+            QCOMPARE(backend.authState(), QStringLiteral("authenticated"));
+        }
+        {
+            sqlite3 *raw = nullptr;
+            QCOMPARE(sqlite3_open_v2(path.toUtf8().constData(), &raw, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+            QCOMPARE(chitra::SchemaMigrations::userVersion(raw), steps.last().version); // as it was
+            sqlite3_close(raw);
+        }
+        QCOMPARE(open(), chitra::MigrationOutcome::Status::Migrated); // once it has gone
+        QVERIFY(sidecarsGone());
+
         // One that closed its socket and hasn't let go of the library: nothing is migrated under it.
         QVERIFY(makeOld());
         const QString data = m_dataHome.filePath("chitra");

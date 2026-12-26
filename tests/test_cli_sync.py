@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 import select
+import sqlite3
 import subprocess
 import sys
 import time
@@ -21,6 +22,7 @@ from index_worker import Library  # noqa: E402
 from test_after_close import WorkCase  # noqa: E402
 from test_shared_server import GUARD_SEC, Client  # noqa: E402
 
+from chitra_sync import schema  # noqa: E402
 from chitra_sync.db import LAST_SYNC_KEY  # noqa: E402
 
 BINARY = os.environ.get("CHITRA_BINARY", "")
@@ -141,6 +143,35 @@ class CliSyncTests(WorkCase):
         self.assertEqual((after["total"], after["catalog"]["sync"]), (123, "current"))
         self.assertGreater(after["catalog"]["synced_at"], first["catalog"]["synced_at"])
         self.assertEqual(self.journal("sync"), ["incremental"])
+
+    def one_schema_behind(self) -> int:
+        """The library as the build before the last migration left it, with the same rows. The current schema."""
+        steps, old = schema.load_migrations(), self.root / "old.db"
+        schema.migrate(old, migrations=steps[:-1])
+        with contextlib.closing(sqlite3.connect(old)) as db, db:
+            db.execute("ATTACH ? AS now", (str(self.db),))
+            tables = db.execute("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+                                "AND name IN (SELECT name FROM now.sqlite_master WHERE type = 'table')").fetchall()
+            for (table,) in tables:
+                columns = ", ".join(f'"{name}"' for (name,) in db.execute(
+                    "SELECT name FROM pragma_table_info(?, 'main') WHERE name IN (SELECT name FROM pragma_table_info(?, 'now'))",
+                    (table, table)))
+                db.execute(f'INSERT OR REPLACE INTO main."{table}" ({columns}) SELECT {columns} FROM now."{table}"')
+        for suffix in ("", "-wal", "-shm"):
+            Path(f"{self.db}{suffix}").unlink(missing_ok=True)
+        old.rename(self.db)
+        return steps[-1].version
+
+    def test_a_read_that_upgrades_the_library_still_starts_its_sync(self) -> None:
+        """After an update, the read upgrades the library (#704) and goes on as any other (Q60)."""
+        current = self.one_schema_behind()
+        first = self.read()
+        self.assertEqual((first["total"], first["catalog"]["sync"]), (120, "started"))
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], current)
+        self.assertEqual([path.name.endswith(f"-v{current - 1}.db") for path in (self.data / "backups").iterdir()], [True])
+        self.one_sync()
+        self.assertEqual(self.read()["total"], 123)
 
     def test_reads_at_the_same_time_make_one_sync(self) -> None:
         self.hold_sync.write_text("changes")

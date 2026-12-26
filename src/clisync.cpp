@@ -240,7 +240,7 @@ int runSync(const QStringList &args) {
     const Backend::Options paths = Backend::defaultOptions();
     chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
     QString error;
-    if (!catalog.open(&error)) // also: only a catalog chitra-sync has nothing to migrate in
+    if (!catalog.open(&error)) // also: chitra-sync then has nothing to migrate
         return runtimeError(error);
 
     Outcome outcome;

@@ -203,40 +203,12 @@ bool CatalogDb::open(QString *errorOut) {
 
     sqlite3_busy_timeout(m_db, kBusyTimeoutMs);
 
-    // The UI opens the catalog before it starts chitra-sync, so it is the process
-    // that normally applies pending migrations (before any other PRAGMA, so a
-    // too-new database is never written to).
+    // The UI opens the catalog before it starts chitra-sync, so it is the process that
+    // normally applies pending migrations, or a command does (openForReading). Before any
+    // other PRAGMA, so a too-new database is never written to.
     QString loadErr;
     const QVector<MigrationStep> steps = SchemaMigrations::load(m_migrationsDir, &loadErr);
-    if (steps.isEmpty()) {
-        m_migration = MigrationOutcome();
-        m_migration.error = loadErr.isEmpty() ? QStringLiteral("no migrations in %1").arg(m_migrationsDir) : loadErr;
-    } else {
-        m_migration = SchemaMigrations::migrate(
-            m_db, m_dbPath, steps, SchemaMigrations::kMaxBackups, kBusyTimeoutMs, [this] {
-                // A chitra-sync that works on after an update, for an app closed before it, has the old schema.
-                // The same of an index run (#641), which ends first: it has the server download.
-                const QString dataDir = QFileInfo(m_dbPath).absolutePath();
-                if (indexafterclose::stop(dataDir) == indexafterclose::Stop::Failed)
-                    return QStringLiteral("getting search ready is still at work from before the update; try again in a moment");
-                return syncserver::stop(dataDir, /*insist=*/true) == syncserver::Stop::Failed
-                    ? QStringLiteral("chitra-sync is still at work from before the update; try again in a moment")
-                    : QString();
-            });
-    }
-    QString schemaErr;
-    if (m_migration.status == MigrationOutcome::Status::TooNew) {
-        schemaErr = tr("This photo library was made by a newer version of Chitra (schema %1; this version "
-                       "supports up to %2). Update Chitra to open it. The library was not changed.")
-                        .arg(m_migration.fromVersion)
-                        .arg(m_migration.toVersion);
-    } else if (m_migration.status == MigrationOutcome::Status::Failed) {
-        schemaErr = tr("Couldn’t upgrade the photo library: %1. Nothing was changed.").arg(m_migration.error);
-        if (!m_migration.backupPath.isEmpty())
-            schemaErr += QLatin1Char(' ') + tr("A backup is at %1.").arg(m_migration.backupPath);
-    }
-    if (!schemaErr.isEmpty()) {
-        qWarning("catalog.db: %s", qPrintable(schemaErr));
+    if (const QString schemaErr = migrateLocked(steps, loadErr); !schemaErr.isEmpty()) {
         if (errorOut)
             *errorOut = schemaErr;
         sqlite3_close(m_db);
@@ -256,7 +228,53 @@ bool CatalogDb::open(QString *errorOut) {
     return true;
 }
 
+QString CatalogDb::migrateLocked(const QVector<MigrationStep> &steps, const QString &loadErr) {
+    if (steps.isEmpty()) {
+        m_migration = MigrationOutcome();
+        m_migration.error = loadErr.isEmpty() ? QStringLiteral("no migrations in %1").arg(m_migrationsDir) : loadErr;
+    } else {
+        m_migration = SchemaMigrations::migrate(
+            m_db, m_dbPath, steps, SchemaMigrations::kMaxBackups, kBusyTimeoutMs, [this] {
+                // A chitra-sync that works on after an update, for an app closed before it, has the old schema.
+                // The same of an index run (#641), which ends first: it has the server download.
+                const QString dataDir = QFileInfo(m_dbPath).absolutePath();
+                if (indexafterclose::stop(dataDir) == indexafterclose::Stop::Failed)
+                    return QStringLiteral("getting search ready is still at work from before the update; try again in a moment");
+                switch (syncserver::stop(dataDir, /*insist=*/true)) {
+                case syncserver::Stop::Failed:
+                    return QStringLiteral("chitra-sync is still at work from before the update; try again in a moment");
+                case syncserver::Stop::AppOpen: // only a window from before the update, for a command (#704)
+                    return QStringLiteral("the Chitra window that is open is from before the update; quit it and open it again");
+                default:
+                    return QString();
+                }
+            });
+    }
+    QString schemaErr;
+    if (m_migration.status == MigrationOutcome::Status::TooNew) {
+        schemaErr = tr("This photo library was made by a newer version of Chitra (schema %1; this version "
+                       "supports up to %2). Update Chitra to open it. The library was not changed.")
+                        .arg(m_migration.fromVersion)
+                        .arg(m_migration.toVersion);
+    } else if (m_migration.status == MigrationOutcome::Status::Failed) {
+        schemaErr = tr("Couldn’t upgrade the photo library: %1. Nothing was changed.").arg(m_migration.error);
+        if (!m_migration.backupPath.isEmpty())
+            schemaErr += QLatin1Char(' ') + tr("A backup is at %1.").arg(m_migration.backupPath);
+    }
+    if (!schemaErr.isEmpty())
+        qWarning("catalog.db: %s", qPrintable(schemaErr));
+    return schemaErr;
+}
+
 bool CatalogDb::openReadOnly(QString *errorOut) {
+    return openForReading(errorOut, false);
+}
+
+bool CatalogDb::upgradeAndOpenReadOnly(QString *errorOut) {
+    return openForReading(errorOut, true);
+}
+
+bool CatalogDb::openForReading(QString *errorOut, bool upgrade) {
     QMutexLocker locker(&m_mutex);
     if (m_db)
         return true;
@@ -283,17 +301,36 @@ bool CatalogDb::openReadOnly(QString *errorOut) {
     const int version = SchemaMigrations::userVersion(m_db, &ok);
     if (!ok)
         return fail(QStringLiteral("cannot read %1: %2").arg(m_dbPath, QString::fromUtf8(sqlite3_errmsg(m_db))));
-    if (version < steps.last().version)
-        return fail(QStringLiteral("the photo library is at schema %1 and this version needs %2. "
-                                   "Open the Chitra window once to upgrade it.")
-                        .arg(version)
-                        .arg(steps.last().version));
     if (version > steps.last().version)
         return fail(QStringLiteral("the photo library was made by a newer version of Chitra (schema %1; this "
                                    "version supports up to %2). Update Chitra.")
                         .arg(version)
                         .arg(steps.last().version));
-    return true;
+    if (version == steps.last().version) {
+        if (upgrade) {
+            m_migration = MigrationOutcome();
+            m_migration.status = MigrationOutcome::Status::UpToDate;
+            m_migration.fromVersion = m_migration.toVersion = version;
+        }
+        return true;
+    }
+    if (!upgrade)
+        return fail(QStringLiteral("the photo library is at schema %1 and this version needs %2. "
+                                   "Open the Chitra window once to upgrade it.")
+                        .arg(version)
+                        .arg(steps.last().version));
+    // Upgraded on a connection that may write, as the window would, and read on one that can't.
+    sqlite3_close(std::exchange(m_db, nullptr));
+    if (sqlite3_open_v2(m_dbPath.toUtf8().constData(), &m_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nullptr)
+        != SQLITE_OK)
+        return fail(QStringLiteral("cannot open %1 to upgrade it: %2")
+                        .arg(m_dbPath, QString::fromUtf8(m_db ? sqlite3_errmsg(m_db) : "out of memory")));
+    sqlite3_busy_timeout(m_db, kBusyTimeoutMs);
+    if (const QString why = migrateLocked(steps, loadErr); !why.isEmpty())
+        return fail(why);
+    sqlite3_close(std::exchange(m_db, nullptr));
+    locker.unlock();
+    return openForReading(errorOut, false);
 }
 
 void CatalogDb::close() {

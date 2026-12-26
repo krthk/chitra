@@ -141,7 +141,8 @@ public:
     Catalog(const QString &dataDir, const QString &cacheDir);
     ~Catalog();
 
-    // False, with a message, when the catalog is missing or not at this build's schema.
+    // False, with a message, when the catalog is missing, newer than this build or can't be
+    // upgraded to it (CatalogDb::upgradeAndOpenReadOnly).
     bool open(QString *error);
 
     // When a sync last read all that iCloud had changed; nullopt: never. Costs one row.

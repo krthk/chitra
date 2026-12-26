@@ -124,7 +124,7 @@ void Fetcher::start() {
     if (QFile marker(QDir(m_paths.dataDir).filePath(QStringLiteral("sign-in-needed"))); marker.open(QIODevice::ReadOnly))
         return fail(whyNoSession(QString::fromLatin1(marker.readAll().trimmed())));
     m_db = std::make_unique<chitra::CatalogDb>(QDir(m_paths.dataDir).filePath(QStringLiteral("catalog.db")));
-    if (QString why; !m_db->openReadOnly(&why)) // also: only a catalog chitra-sync has nothing to migrate in
+    if (QString why; !m_db->upgradeAndOpenReadOnly(&why)) // also: chitra-sync then has nothing to migrate
         return fail(why);
     m_cache = std::make_unique<chitra::CacheManager>(m_db.get(), m_paths.cacheDir);
     m_source = std::make_unique<chitra::ICloudSource>(m_db.get(), m_cache.get(), m_paths.sessionDir, m_paths.syncExecutable);

@@ -1291,10 +1291,20 @@ struct ViewportThumbFixture {
 namespace cliq = chitra::query;
 
 // A small catalog with every case `chitra search` has to tell apart (#18). Returns false
-// with the SQLite message on stderr.
-inline bool writeCliCatalog(const QString &dataDir) {
+// with the SQLite message on stderr. oneSchemaBehind: as the build before the last migration
+// left it, for a command to upgrade (#704).
+inline bool writeCliCatalog(const QString &dataDir, bool oneSchemaBehind = false) {
     const QString dbPath = QDir(dataDir).filePath(QStringLiteral("catalog.db"));
-    {
+    if (oneSchemaBehind) {
+        QVector<chitra::MigrationStep> steps = chitra::SchemaMigrations::load(chitra::SchemaMigrations::defaultDirectory());
+        steps.removeLast();
+        sqlite3 *raw = nullptr;
+        const bool made = sqlite3_open(dbPath.toUtf8().constData(), &raw) == SQLITE_OK
+            && chitra::SchemaMigrations::migrate(raw, dbPath, steps).status == chitra::MigrationOutcome::Status::Migrated;
+        sqlite3_close(raw);
+        if (!made)
+            return false;
+    } else {
         chitra::CatalogDb db(dbPath);
         QString error;
         if (!db.open(&error)) {
