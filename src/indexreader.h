@@ -152,8 +152,12 @@ public:
         QString name;
         double score = 0;
     };
-    // The named people matched in one photo, surest first.
+    // The named people matched in one photo, surest first (full People fallback when stored names are missing).
     bool readPeopleOf(const People &people, const QString &source, const QString &id, QVector<PhotoPerson> *out);
+    // Fast path when face_names are stored: avoids loading reference crop vectors or scanning the face_names table.
+    bool hasStoredNames(bool *has);
+    bool readNamedPeopleOf(const QHash<QByteArray, QString> &personNames, const QString &source, const QString &id,
+                           QVector<PhotoPerson> *out);
     bool hasFaces(bool *has);
 
     bool storedVector(const QString &source, const QString &id, QByteArray *vector);

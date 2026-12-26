@@ -723,6 +723,11 @@ private slots:
         const QJsonObject cachedPlaces = catalog.stats(cliq::StatsBy::Place, {}, &error);
         QCOMPARE(error, QString());
         QCOMPARE(cliGroups(cachedPlaces), expectedPlaces);
+        // After a basemap update (mismatched asset_towns_map digest), stale cached towns are ignored.
+        QVERIFY(execSql(dbPath, "UPDATE asset_towns SET town = 'Oldtown'; UPDATE asset_towns_map SET digest = 'stale';"));
+        const QJsonObject staleDigestPlaces = catalog.stats(cliq::StatsBy::Place, {}, &error);
+        QCOMPARE(error, QString());
+        QCOMPARE(cliGroups(staleDigestPlaces), expectedPlaces);
         QHash<QString, int> named;
         for (const QJsonValue &photo : catalog.search({}, {}, &error).value("assets").toArray())
             ++named[photo.toObject().value("place").toString()];

@@ -557,8 +557,8 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
 
     if (f.noLocation)
         where << QStringLiteral("(a.latitude IS NULL OR a.longitude IS NULL)");
-    if (f.windowMs > 0 && f.aroundMs > 0) {
-        where << QStringLiteral("a.capture_epoch_ms BETWEEN ? AND ?");
+    if (f.windowMs > 0 && f.aroundMs != 0) {
+        where << QStringLiteral("a.capture_epoch_ms != 0 AND a.capture_epoch_ms BETWEEN ? AND ?");
         scope->values << (f.aroundMs - f.windowMs) << (f.aroundMs + f.windowMs);
     }
     if (!f.excludeId.isEmpty()) {
@@ -742,7 +742,7 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, QString *e
     if (!count.check(error))
         return {};
 
-    const bool byProximity = filters.windowMs > 0 && filters.aroundMs > 0 && !page.oldestFirst;
+    const bool byProximity = filters.windowMs > 0 && filters.aroundMs != 0 && !page.oldestFirst;
     const QString orderSql = byProximity
         ? QStringLiteral("ABS(a.capture_epoch_ms - %1) ASC, a.capture_epoch_ms ASC, a.asset_id DESC").arg(filters.aroundMs)
         : QString(page.oldestFirst ? kOldestFirst : kNewestFirst);
@@ -1188,7 +1188,6 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error, I
         break;
     case StatsBy::Place:
         byName = QStringLiteral("place");
-        key = QStringLiteral("'', COALESCE(NULLIF(t.town, ''), chitra_place(a.latitude, a.longitude))");
         break;
     case StatsBy::Person: // no column: each photo, to be looked up in the index
         byName = QStringLiteral("person");
@@ -1196,8 +1195,21 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error, I
     }
     if ((by == StatsBy::Camera || by == StatsBy::Lens) && !scope.detailsJoined)
         scope.from += QStringLiteral(" LEFT JOIN asset_details d ON d.source_id = a.source_id AND d.asset_id = a.asset_id");
-    if (by == StatsBy::Place)
-        scope.from += QStringLiteral(" LEFT JOIN asset_towns t ON t.asset_row = a.rowid AND t.latitude = a.latitude AND t.longitude = a.longitude");
+    if (by == StatsBy::Place) {
+        bool townsCurrent = false;
+        Statement mapRow(m_db->handle(), QStringLiteral("SELECT digest FROM asset_towns_map LIMIT 1"));
+        if (mapRow.next()) {
+            const std::string_view stored = mapRow.bytes(0);
+            const QByteArray digest = basemap().labelsDigest();
+            townsCurrent = !digest.isEmpty() && stored == std::string_view(digest.constData(), size_t(digest.size()));
+        }
+        if (townsCurrent) {
+            key = QStringLiteral("'', COALESCE(NULLIF(t.town, ''), chitra_place(a.latitude, a.longitude))");
+            scope.from += QStringLiteral(" LEFT JOIN asset_towns t ON t.asset_row = a.rowid AND t.latitude = a.latitude AND t.longitude = a.longitude");
+        } else {
+            key = QStringLiteral("'', chitra_place(a.latitude, a.longitude)");
+        }
+    }
 
     Statement rows(m_db->handle(),
                    with + (by == StatsBy::Person
@@ -1810,18 +1822,49 @@ bool Catalog::addInfoPeople(QJsonObject *result, IndexReader &index, QString *er
     }
     if (!has)
         return true;
-    const ReadTransaction transaction(*m_db);
-    IndexReader::People everyone;
-    if (!readFaces({}, index, &everyone, error))
+    bool named = false;
+    if (!index.hasStoredNames(&named)) {
+        *error = index.failure().message;
         return false;
+    }
+    const ReadTransaction transaction(*m_db);
+    QHash<QByteArray, QString> personNames;
+    IndexReader::People everyone;
+    if (named) {
+        struct Entry {
+            QString name;
+            bool pet = false;
+        };
+        QHash<QString, Entry> entries;
+        QHash<QString, QString> targets;
+        Statement rows(m_db->handle(),
+                       QStringLiteral("SELECT person_id, CASE WHEN full_name <> '' THEN full_name ELSE display_name END, "
+                                      "merge_target, detection_type FROM people WHERE source_id = 'icloud'"));
+        while (rows.next()) {
+            entries.insert(rows.text(0), {rows.text(1), rows.integer(3) == 3});
+            targets.insert(rows.text(0), rows.text(2));
+        }
+        if (!rows.check(error))
+            return false;
+        for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
+            const Entry &root = entries.value(CatalogDb::mergedInto(targets, it.key()));
+            if (!root.pet && !root.name.isEmpty())
+                personNames.insert(it.key().toUtf8(), root.name);
+        }
+    } else if (!readFaces({}, index, &everyone, error)) {
+        return false;
+    }
     QJsonArray assets = result->value(QStringLiteral("assets")).toArray();
     for (QJsonValueRef value : assets) {
         QJsonObject asset = value.toObject();
         if (!asset.value(QStringLiteral("found")).toBool())
             continue;
+        const QString source = asset.value(QStringLiteral("source")).toString();
+        const QString id = asset.value(QStringLiteral("id")).toString();
         QVector<IndexReader::PhotoPerson> found;
-        if (!index.readPeopleOf(everyone, asset.value(QStringLiteral("source")).toString(),
-                                asset.value(QStringLiteral("id")).toString(), &found)) {
+        const bool ok = named ? index.readNamedPeopleOf(personNames, source, id, &found)
+                              : index.readPeopleOf(everyone, source, id, &found);
+        if (!ok) {
             *error = index.failure().message;
             return false;
         }

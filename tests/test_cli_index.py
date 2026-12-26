@@ -194,6 +194,12 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual(self.ids("--around", "best", "--window-minutes", "15", "--oldest"), ["weak", "paris"])
         self.assertEqual(self.run_cli("search", "--around", "opposite").returncode, 1)
         self.assertEqual(self.run_cli("search", "--window-minutes", "10").returncode, 2)
+        # Historical pre-1970 negative timestamps are valid capture times and work with --around.
+        hist = -143510400000  # 1965-06-15T00:00:00Z
+        self.library.sql("UPDATE assets SET local_day = 19650615, capture_epoch_ms = ? WHERE asset_id = 'best'", hist)
+        self.library.sql("UPDATE assets SET local_day = 19650615, capture_epoch_ms = ? WHERE asset_id = 'paris'", hist + 3 * 60000)
+        self.library.sql("UPDATE assets SET local_day = 19650615, capture_epoch_ms = ? WHERE asset_id = 'weak'", hist - 8 * 60000)
+        self.assertEqual(self.ids("--around", "best", "--window-minutes", "15"), ["paris", "weak"])
 
     def test_filters_and_paging_keep_the_ranking(self):
         self.build()

@@ -453,6 +453,44 @@ bool IndexReader::hasFaces(bool *has) {
     return hasMeta("faces", has);
 }
 
+bool IndexReader::hasStoredNames(bool *has) {
+    const FaceModel model = faceModel();
+    Statement stored(m_db, "SELECT value FROM meta WHERE key = 'names'");
+    *has = stored.next() && stored.text(0) == view(model.name);
+    return stored.failed() ? failRead() : true;
+}
+
+bool IndexReader::readNamedPeopleOf(const QHash<QByteArray, QString> &personNames, const QString &source,
+                                    const QString &id, QVector<PhotoPerson> *out) {
+    out->clear();
+    const FaceModel model = faceModel();
+    const QByteArray s = source.toUtf8(), a = id.toUtf8();
+    Statement photo(m_db, "SELECT id FROM face_photos WHERE source_id = ? AND asset_id = ? AND model = ?");
+    photo.bind(1, view(s));
+    photo.bind(2, view(a));
+    photo.bind(3, view(model.name));
+    if (!photo.next())
+        return photo.failed() ? failRead() : true;
+    QHash<QString, double> best;
+    Statement rows(m_db, "SELECT person, score FROM face_names WHERE photo = ?");
+    rows.bind(1, photo.integer(0));
+    while (rows.next()) {
+        const std::string_view pid = rows.text(0);
+        const QString name = personNames.value(QByteArray::fromRawData(pid.data(), qsizetype(pid.size())));
+        const double score = rows.real(1);
+        if (!name.isEmpty() && score >= model.threshold)
+            best[name] = std::max(best.value(name, -1.0), score);
+    }
+    if (rows.failed())
+        return failRead();
+    for (auto it = best.cbegin(); it != best.cend(); ++it)
+        out->append({it.key(), rounded(it.value())});
+    std::sort(out->begin(), out->end(), [](const PhotoPerson &a, const PhotoPerson &b) {
+        return a.score != b.score ? a.score > b.score : a.name < b.name;
+    });
+    return true;
+}
+
 bool IndexReader::readPeople(const QVector<PersonFaces> &everyone, const QString &cacheDir, const QVector<QStringList> &names,
                              People *people) {
     people->names = names;

@@ -508,7 +508,7 @@ int runCatalogCommand(const QStringList &args) {
             return runtimeError(error);
         if (ref.source.isEmpty())
             return runtimeError(QStringLiteral("no photo with id %1").arg(aroundId));
-        if (ref.captureEpochMs <= 0)
+        if (ref.captureEpochMs == 0)
             return runtimeError(QStringLiteral("photo %1 has no capture time").arg(aroundId));
         filters.aroundMs = ref.captureEpochMs;
         filters.excludeId = ref.id;
@@ -577,8 +577,10 @@ int runCatalogCommand(const QStringList &args) {
         result = catalog.info(ids, page.withGps, &error);
         if (error.isEmpty()) {
             chitra::IndexReader index(paths.dataDir);
-            if (index.open(/*needsText=*/false, /*checkEmbeddingModel=*/false))
-                catalog.addInfoPeople(&result, index, &error);
+            QString peopleError;
+            if (index.open(/*needsText=*/false, /*checkEmbeddingModel=*/false)
+                && !catalog.addInfoPeople(&result, index, &peopleError) && !peopleError.isEmpty())
+                note(QStringLiteral("can't read people: %1").arg(peopleError));
         }
         if (error.isEmpty() && parser.isSet(QStringLiteral("ocr")))
             addText(&result, paths.dataDir, &error);
