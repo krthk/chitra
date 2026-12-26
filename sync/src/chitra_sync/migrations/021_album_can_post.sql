@@ -1,0 +1,1 @@
+../../../../share/migrations/021_album_can_post.sql

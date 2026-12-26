@@ -11,6 +11,13 @@
 
 namespace chitra {
 
+namespace {
+// A title can have 4096 bytes; what is said of it has to fit the window. As Backend::deleteAlbum().
+QString shortened(const QString &title) {
+    return title.size() > 80 ? title.left(79) + QChar(0x2026) : title;
+}
+} // namespace
+
 AlbumPicker::AlbumPicker(QThreadPool *pool, CatalogDb *db, ICloudSource *source, Hooks hooks, QObject *parent)
     : QObject(parent), m_pool(pool), m_db(db), m_hooks(std::move(hooks)),
       m_write(source, [this](const AlbumWrite::Result &result) { written(result); }) {
@@ -19,10 +26,19 @@ AlbumPicker::AlbumPicker(QThreadPool *pool, CatalogDb *db, ICloudSource *source,
         if (m_state == State::Checking || m_state == State::Asking)
             reset();
     });
+    connect(&m_write, &AlbumWrite::postProgress, this, [this](int done, int total) {
+        m_postDone = done;
+        m_postTotal = total;
+        emit postChanged();
+    });
 }
 
 QString AlbumPicker::blocked() const {
     return m_hooks.canAlbums() ? QString() : tr("Connecting to iCloud…");
+}
+
+QString AlbumPicker::postBlocked() const {
+    return m_hooks.canSharedAlbums() ? QString() : tr("Connecting to iCloud…");
 }
 
 QString AlbumPicker::notConnected() const {
@@ -130,15 +146,38 @@ void AlbumPicker::openNew() {
 void AlbumPicker::addTo(const QString &albumId) {
     if (m_state != State::Asking || m_ids.isEmpty() || !m_hooks.canAlbums())
         return;
-    for (const QVariant &value : std::as_const(m_albums)) {
-        const QVariantMap album = value.toMap();
-        if (album.value(QStringLiteral("albumId")).toString() != albumId)
-            continue;
-        const QString title = album.value(QStringLiteral("title")).toString();
-        if (m_write.add(albumId, m_ids))
-            sent(title, false, tr("Adding %Ln photos to “%1”…", "", count()).arg(title));
+    const auto title = offered(albumId, false);
+    if (title && m_write.add(albumId, m_ids))
+        sent(shortened(*title), false, tr("Adding %Ln photos to “%1”…", "", count()).arg(shortened(*title)));
+}
+
+void AlbumPicker::postTo(const QString &albumId) {
+    if (m_state != State::Asking || m_ids.isEmpty() || !m_hooks.canSharedAlbums())
         return;
+    const auto title = offered(albumId, true);
+    if (!title || !m_write.post(albumId, m_ids))
+        return;
+    m_posting = true;
+    sent(shortened(*title), false, tr("Posting %Ln photos to “%1”…", "", count()).arg(shortened(*title)));
+    emit postChanged();
+}
+
+void AlbumPicker::stopPosting() {
+    if (!m_posting || m_stopping)
+        return;
+    m_stopping = true;
+    m_write.stopPost();
+    emit postChanged();
+}
+
+std::optional<QString> AlbumPicker::offered(const QString &albumId, bool shared) const {
+    for (const QVariant &value : m_albums) {
+        const QVariantMap album = value.toMap();
+        if (album.value(QStringLiteral("albumId")).toString() == albumId
+            && album.value(QStringLiteral("shared")).toBool() == shared)
+            return album.value(QStringLiteral("title")).toString();
     }
+    return std::nullopt;
 }
 
 void AlbumPicker::create(const QString &title) {
@@ -148,7 +187,7 @@ void AlbumPicker::create(const QString &title) {
     if (m_write.create(name, m_ids)) {
         if (m_ids.isEmpty())
             m_hooks.makingEmpty();
-        sent(name, true, tr("Creating “%1” in iCloud…").arg(name));
+        sent(shortened(name), true, tr("Creating “%1” in iCloud…").arg(shortened(name)));
     }
 }
 
@@ -167,19 +206,25 @@ void AlbumPicker::cancel() {
 
 void AlbumPicker::written(const AlbumWrite::Result &result) {
     const QString title = m_title;
-    const bool creating = m_creating;
+    const bool creating = m_creating, posting = m_posting;
     const int missing = int(result.left.size());
     const int leftOut = m_dropAlbum.isEmpty() ? 0 : m_leftOut; // the sheet has said it already
     reset();
 
+    if (posting && missing > 0 && result.count("cancelled") == missing) { // as the user asked
+        m_hooks.notice(tr("Stopped: %Ln photos were posted to “%1”.", "", result.added).arg(title));
+        return;
+    }
     QString problem;
-    if (result.createProblem == QLatin1String("interrupted")
+    if (posting) {
+        problem = postProblem(result, title);
+    } else if (result.createProblem == QLatin1String("interrupted")
         || result.createProblem == QLatin1String("album_create_failed")) {
         // iCloud may have made it all the same.
         problem = tr("iCloud didn’t confirm “%1”. Check your albums before trying again.").arg(title);
     } else if (!result.createProblem.isEmpty()) {
         problem = tr("Couldn’t create “%1” in iCloud. Nothing was added.").arg(title);
-    } else if (result.unconfirmed > 0) {
+    } else if (result.count("not_confirmed") > 0) {
         // Some may be in the album: the count is of all that aren't known to be, also those turned down.
         problem = (creating ? tr("Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.",
                                  "", missing)
@@ -195,7 +240,9 @@ void AlbumPicker::written(const AlbumWrite::Result &result) {
         QMetaObject::invokeMethod(this, [this, problem] { m_hooks.error(problem); }, Qt::QueuedConnection);
         return;
     }
-    if (!creating && leftOut > 0) {
+    if (posting) {
+        m_hooks.notice(tr("Posted %Ln photos to “%1”.", "", result.added).arg(title));
+    } else if (!creating && leftOut > 0) {
         m_hooks.notice(tr("Added to “%1”; %Ln photos were left out.", "", leftOut).arg(title));
     } else if (!creating) {
         m_hooks.notice(tr("Added %Ln photos to “%1”.", "", result.added).arg(title));
@@ -207,6 +254,19 @@ void AlbumPicker::written(const AlbumWrite::Result &result) {
     }
 }
 
+QString AlbumPicker::postProblem(const AlbumWrite::Result &result, const QString &title) {
+    const int missing = int(result.left.size()); // each line counts all that aren't known to be posted
+    if (missing == 0)
+        return {};
+    if (result.count("not_confirmed") > 0)
+        return tr("iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.", "", missing).arg(title);
+    if (result.count("album_full") > 0)
+        return tr("“%1” is full: %Ln photos weren’t posted.", "", missing).arg(title);
+    if (result.code == QLatin1String("album_unavailable"))
+        return tr("“%1” doesn’t take posts any more.").arg(title);
+    return tr("%Ln photos couldn’t be posted to “%1”.", "", missing).arg(title);
+}
+
 void AlbumPicker::reset() {
     m_state = State::Idle;
     m_ids.clear();
@@ -215,7 +275,12 @@ void AlbumPicker::reset() {
     m_title.clear();
     m_dropAlbum.clear();
     m_creating = false;
+    m_postDone = m_postTotal = 0;
+    m_stopping = false;
+    const bool posted = std::exchange(m_posting, false);
     emit changed();
+    if (posted)
+        emit postChanged();
 }
 
 } // namespace chitra

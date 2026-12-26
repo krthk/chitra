@@ -386,6 +386,20 @@ class MigrateTests(unittest.TestCase):
                 self.assertEqual(query(db, "SELECT zone_name, initial_crawl_done FROM sync_zones"),
                                  [("PrimarySync:AlbumMembers", 1)])
 
+    def test_can_post_step_offers_no_album_until_a_listing_says_so(self) -> None:
+        for start in (V01, 20):
+            with self.subTest(start):
+                db = self.tmp / f"can-post-from-{start}.db"
+                schema.migrate(db, migrations=migration_set(self.tmp, start))
+                conn = sqlite3.connect(str(db))
+                conn.execute("INSERT INTO albums (source_id, album_id, title, sync_tag) VALUES"
+                             " ('icloud', 'trip', 'Trip', 't1'), ('icloud_shared', 'friends', 'Friends', 't2')")
+                conn.commit()
+                conn.close()
+                self.assertIn(21, schema.migrate(db).applied)
+                self.assertEqual(query(db, "SELECT album_id, title, sync_tag, can_post FROM albums ORDER BY 1"),
+                                 [("friends", "Friends", "t2", 0), ("trip", "Trip", "t1", 0)])
+
     def test_next_step_runs_only_the_new_step_after_a_backup(self) -> None:
         make_populated_db(self.db)
         data_before = data_dump(self.db)

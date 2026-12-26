@@ -1712,7 +1712,7 @@ for line in sys.stdin:
         print(json.dumps({'event': 'hello', 'protocol': 3, 'ok': True}), flush=True)
     elif cmd == 'auth_resume':
         print(json.dumps({'event': 'auth_state', 'state': 'authenticated'}), flush=True)
-        print(json.dumps({'event': 'capabilities', 'canAlbums': True}), flush=True)
+        print(json.dumps({'event': 'capabilities', 'canAlbums': True, 'canSharedAlbums': True}), flush=True)
     elif cmd == 'sync_start':
         print('tall entry ' + 'x' * 1500, file=sys.stderr, flush=True)
         print(json.dumps({'event': 'sync_progress', 'phase': 'idle', 'synced': 1, 'total': 1}), flush=True)
@@ -1730,6 +1730,9 @@ for line in sys.stdin:
                                         "INSERT INTO albums (source_id, album_id, zone_name, kind, title) "
                                         "SELECT 'icloud', 'long' || i, 'PrimarySync', 'album', "
                                         "substr(replace(hex(zeroblob(120)), '00', 'Wide '), 1, 250) || i FROM n;"
+                                        "INSERT INTO sources (source_id, kind, label) VALUES ('icloud_shared', 'icloud_shared', 'Shared');"
+                                        "INSERT INTO albums (source_id, album_id, zone_name, kind, title, can_post) VALUES ('icloud_shared', "
+                                        "'theirs', '', 'shared', 'Family ' || substr(replace(hex(zeroblob(120)), '00', 'Wide '), 1, 240), 1);"
                                         "UPDATE assets SET zone_name = 'Elsewhere' WHERE asset_id = '2026-12-0';");
         }, sidecar, true));
         const auto failureShot = qScopeGuard([&] {
@@ -1761,9 +1764,10 @@ for line in sys.stdin:
             QTRY_VERIFY(!dialog->property("visible").toBool());
         }
 
-        // Add to Album, in both its steps.
+        // Add to Album, in each of its steps.
         QTRY_VERIFY(ui.backend->canAlbums());
         QTRY_COMPARE(ui.backend->userAlbums().size(), 200);
+        QTRY_COMPARE(ui.backend->sharedAlbums().size(), 1);
         for (const char *key : {"icloud|2026-12-0", "icloud|2026-12-1"})
             ui.backend->toggleSelected(ui.backend->rowModel()->indexForKey(key));
         ui.root->forceActiveFocus();
@@ -1790,7 +1794,7 @@ for line in sys.stdin:
         };
         QCOMPARE(inOrder({"albumPickerFilter", "albumPickerList", "albumPickerNewRow", "albumPickerLeftOut",
                           "albumPickerCancelButton"}), QString());
-        QCOMPARE(named(ui.root, "albumPickerList")->property("count").toInt(), 200);
+        QCOMPARE(named(ui.root, "albumPickerList")->property("count").toInt(), 201);
         QVERIFY(named(ui.root, "albumPickerList")->height() >= 60);
         auto *longTitle = named(ui.root, "albumPickerRowTitle");
         QVERIFY(longTitle && longTitle->property("truncated").toBool());
@@ -1803,6 +1807,16 @@ for line in sys.stdin:
         QTRY_VERIFY(named(ui.root, "albumPickerName")->hasActiveFocus());
         QCOMPARE(inOrder({"albumPickerName", "albumPickerCount", "albumPickerCreateButton"}), QString());
         QVERIFY(ui.snapshot("album-picker-name"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!picker->property("visible").toBool());
+        ui.root->forceActiveFocus();
+        pressChar(ui.window, 'a');
+        QTRY_VERIFY(picker->property("opened").toBool());
+        typeText(ui.window, "family");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(named(ui.root, "albumPickerPostButton")->hasActiveFocus());
+        QCOMPARE(inOrder({"albumPickerPostAudience", "albumPickerPostLocation", "albumPickerPostLeftOut", "albumPickerPostButton"}), QString());
+        QVERIFY(ui.snapshot("album-picker-post"));
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!picker->property("visible").toBool());
         ui.backend->clearSelection();

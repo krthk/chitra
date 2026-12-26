@@ -773,5 +773,19 @@
   "Record how Chitra performs": "记录 Chitra 的运行表现",
   "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "将你的点击、输入和搜索保存在这台电脑上，用于找出卡顿和错误。",
   "Marked. What just happened is kept for review.": "已标记。刚才发生的情况会保留以供检查。",
-  "Mark something that felt slow or wrong": "标记感觉缓慢或不对的地方"
+  "Mark something that felt slow or wrong": "标记感觉缓慢或不对的地方",
+  "Post": "发布",
+  "Everyone in this album will see them.": "此相簿中的所有人都会看到。",
+  "The location saved in a photo is shared with it.": "照片中保存的位置会随照片一起共享。",
+  "Posting %1 of %2 to “%3”…": "正在发布到“%3”：%1 / %2…",
+  "Posting to “%1”…": "正在发布到“%1”…",
+  "Stop Posting": "停止发布",
+  "“%1” doesn’t take posts any more.": "“%1”不再接受发布内容。",
+  "Post %Ln Photos to “%1”?": { "other": "将 %Ln 张照片发布到“%1”？" },
+  "Posting %Ln photos to “%1”…": { "other": "正在将 %Ln 张照片发布到“%1”…" },
+  "Posted %Ln photos to “%1”.": { "other": "已将 %Ln 张照片发布到“%1”。" },
+  "Stopped: %Ln photos were posted to “%1”.": { "other": "已停止：%Ln 张照片已发布到“%1”。" },
+  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": { "other": "iCloud 未确认将 %Ln 张照片发布到“%1”。请先查看相簿，再重试。" },
+  "“%1” is full: %Ln photos weren’t posted.": { "other": "“%1”已满：%Ln 张照片未发布。" },
+  "%Ln photos couldn’t be posted to “%1”.": { "other": "%Ln 张照片无法发布到“%1”。" }
 }

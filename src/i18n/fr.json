@@ -727,5 +727,19 @@
   "Record how Chitra performs": "Enregistrer les performances de Chitra",
   "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "Conserve vos clics, votre saisie et vos recherches sur cet ordinateur, pour trouver les lenteurs et les bugs.",
   "Marked. What just happened is kept for review.": "Marqué. Ce qui vient de se passer est conservé pour être examiné.",
-  "Mark something that felt slow or wrong": "Marquer ce qui a semblé lent ou anormal"
+  "Mark something that felt slow or wrong": "Marquer ce qui a semblé lent ou anormal",
+  "Post": "Publier",
+  "Everyone in this album will see them.": "Toutes les personnes de cet album les verront.",
+  "The location saved in a photo is shared with it.": "Le lieu enregistré dans une photo est partagé avec elle.",
+  "Posting %1 of %2 to “%3”…": "Publication de %1 sur %2 dans « %3 »…",
+  "Posting to “%1”…": "Publication dans « %1 »…",
+  "Stop Posting": "Arrêter la publication",
+  "“%1” doesn’t take posts any more.": "« %1 » n’accepte plus de publications.",
+  "Post %Ln Photos to “%1”?": { "one": "Publier %Ln photo dans « %1 » ?", "many": "Publier %Ln de photos dans « %1 » ?", "other": "Publier %Ln photos dans « %1 » ?" },
+  "Posting %Ln photos to “%1”…": { "one": "Publication de %Ln photo dans « %1 »…", "many": "Publication de %Ln de photos dans « %1 »…", "other": "Publication de %Ln photos dans « %1 »…" },
+  "Posted %Ln photos to “%1”.": { "one": "%Ln photo a été publiée dans « %1 ».", "many": "%Ln de photos ont été publiées dans « %1 ».", "other": "%Ln photos ont été publiées dans « %1 »." },
+  "Stopped: %Ln photos were posted to “%1”.": { "one": "Arrêté : %Ln photo a été publiée dans « %1 ».", "many": "Arrêté : %Ln de photos ont été publiées dans « %1 ».", "other": "Arrêté : %Ln photos ont été publiées dans « %1 »." },
+  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": { "one": "iCloud n’a pas confirmé la publication de %Ln photo dans « %1 ». Vérifiez l’album avant de réessayer.", "many": "iCloud n’a pas confirmé la publication de %Ln de photos dans « %1 ». Vérifiez l’album avant de réessayer.", "other": "iCloud n’a pas confirmé la publication de %Ln photos dans « %1 ». Vérifiez l’album avant de réessayer." },
+  "“%1” is full: %Ln photos weren’t posted.": { "one": "« %1 » est plein : %Ln photo n’a pas été publiée.", "many": "« %1 » est plein : %Ln de photos n’ont pas été publiées.", "other": "« %1 » est plein : %Ln photos n’ont pas été publiées." },
+  "%Ln photos couldn’t be posted to “%1”.": { "one": "%Ln photo n’a pas pu être publiée dans « %1 ».", "many": "%Ln de photos n’ont pas pu être publiées dans « %1 ».", "other": "%Ln photos n’ont pas pu être publiées dans « %1 »." }
 }

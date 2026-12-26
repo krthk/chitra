@@ -808,5 +808,19 @@
   "Record how Chitra performs": "Aufzeichnen, wie Chitra läuft",
   "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "Speichert deine Klicks, Eingaben und Suchen auf diesem Computer, um langsame Stellen und Fehler zu finden.",
   "Marked. What just happened is kept for review.": "Markiert. Was gerade passiert ist, wird zur Prüfung aufbewahrt.",
-  "Mark something that felt slow or wrong": "Etwas markieren, das langsam oder falsch wirkte"
+  "Mark something that felt slow or wrong": "Etwas markieren, das langsam oder falsch wirkte",
+  "Post": "Posten",
+  "Everyone in this album will see them.": "Alle in diesem Album werden sie sehen.",
+  "The location saved in a photo is shared with it.": "Der in einem Foto gespeicherte Standort wird mit ihm geteilt.",
+  "Posting %1 of %2 to “%3”…": "%1 von %2 wird in „%3“ gepostet…",
+  "Posting to “%1”…": "Wird in „%1“ gepostet…",
+  "Stop Posting": "Posten stoppen",
+  "“%1” doesn’t take posts any more.": "„%1“ nimmt keine Beiträge mehr an.",
+  "Post %Ln Photos to “%1”?": { "one": "%Ln Foto in „%1“ posten?", "other": "%Ln Fotos in „%1“ posten?" },
+  "Posting %Ln photos to “%1”…": { "one": "%Ln Foto wird in „%1“ gepostet…", "other": "%Ln Fotos werden in „%1“ gepostet…" },
+  "Posted %Ln photos to “%1”.": { "one": "%Ln Foto wurde in „%1“ gepostet.", "other": "%Ln Fotos wurden in „%1“ gepostet." },
+  "Stopped: %Ln photos were posted to “%1”.": { "one": "Gestoppt: %Ln Foto wurde in „%1“ gepostet.", "other": "Gestoppt: %Ln Fotos wurden in „%1“ gepostet." },
+  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": { "one": "iCloud hat das Posten von %Ln Foto in „%1“ nicht bestätigt. Prüfe das Album, bevor du es erneut versuchst.", "other": "iCloud hat das Posten von %Ln Fotos in „%1“ nicht bestätigt. Prüfe das Album, bevor du es erneut versuchst." },
+  "“%1” is full: %Ln photos weren’t posted.": { "one": "„%1“ ist voll: %Ln Foto wurde nicht gepostet.", "other": "„%1“ ist voll: %Ln Fotos wurden nicht gepostet." },
+  "%Ln photos couldn’t be posted to “%1”.": { "one": "%Ln Foto konnte nicht in „%1“ gepostet werden.", "other": "%Ln Fotos konnten nicht in „%1“ gepostet werden." }
 }

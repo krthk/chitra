@@ -1667,6 +1667,7 @@ class SyncServerTests(unittest.TestCase):
             id = "stream"
             name = "Friends"
             _album_ctag = "tag-1"
+            sharing_type = "owned"
 
             def _get_photos_at(self, offset, direction, page_size):
                 record_album_state()
@@ -1758,7 +1759,8 @@ class SyncServerTests(unittest.TestCase):
 
                     def listing():
                         listing_calls.append(1)
-                        yield SimpleNamespace(id="new", name="New album", photos=[photo], _album_ctag="new-tag")
+                        yield SimpleNamespace(id="new", name="New album", photos=[photo], _album_ctag="new-tag",
+                                              sharing_type="owned")
                         if broken:
                             if failure == "pause":
                                 srv._sync_cancel.set()
@@ -1895,6 +1897,7 @@ class SyncServerTests(unittest.TestCase):
                 self.id = guid
                 self.name = name
                 self._album_ctag = ctag
+                self.sharing_type = "owned"
                 self.assets = list(assets)
                 self.crawl_calls = 0
 
@@ -2333,6 +2336,7 @@ class SyncServerTests(unittest.TestCase):
                 self.id = "guid-big"
                 self.name = "Big Trip"
                 self._album_ctag = "ctag-same"
+                self.sharing_type = "owned"
                 self.creation_date = now
                 self.refreshed_urls = False
 
@@ -2434,6 +2438,7 @@ class SyncServerTests(unittest.TestCase):
                     id = "album"
                     name = "Trip"
                     _album_ctag = "current"
+                    sharing_type = "owned"
                     creation_date = base
                     interrupt = True
 
@@ -2582,6 +2587,7 @@ class SyncServerTests(unittest.TestCase):
             id = "guid-tail"
             name = "Tail Album"
             _album_ctag = "ctag-tail"
+            sharing_type = "owned"
             creation_date = base
 
             def _get_len(self) -> int:
@@ -2769,7 +2775,7 @@ class SyncPauseTests(unittest.TestCase):
 class SyncProtocolV2Tests(unittest.TestCase):
     """Sync Protocol v2 contract (docs/sync-protocol.md): hello and the capabilities event."""
 
-    KEYS = ["canFavorite", "canHide", "canDelete", "canUpload", "canAlbums"]
+    KEYS = ["canFavorite", "canHide", "canDelete", "canUpload", "canAlbums", "canSharedAlbums"]
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -2784,11 +2790,17 @@ class SyncProtocolV2Tests(unittest.TestCase):
             session_dir=root / "sess",
             out_stream=self.out,
             err_stream=io.StringIO(),
-            service_factory=lambda *a, **kw: _FakeService({"root": self.personal}),
+            service_factory=self._service,
             load_apple_id_fn=lambda: "alice@example.com",
             save_apple_id_fn=lambda _: True,
             clear_apple_id_fn=lambda: True,
         )
+
+    def _service(self, *_: Any, **__: Any) -> _FakeService:
+        """An account with a Personal library and Shared Albums."""
+        service = _FakeService({"root": self.personal})
+        service.photos._shared_library = SimpleNamespace(albums=[])
+        return service
 
     def tearDown(self) -> None:
         self.srv.shutdown()
@@ -2819,7 +2831,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
     def test_hello_announces_its_version_and_a_baseline_with_everything_off(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         events = _parse_events(self.out)
-        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 25, "ok": True,
+        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 26, "ok": True,
                                      "video_streaming": True, "asset_links": True})
         # Not signed in yet: nothing may be offered, whatever the switch says.
         self.assertEqual(events[1], self._all(False))
@@ -2834,7 +2846,9 @@ class SyncProtocolV2Tests(unittest.TestCase):
         self.assertEqual([events[i]["state"] for i in auth], ["authenticated"])
         # Favorites, single-asset delete and upload are implemented; hide remains off. Albums
         # wait for the Personal library to open: only it can say whether it takes a new album.
-        self.assertEqual(events[auth[0] + 1], {**self._all(True), "canHide": False, "canAlbums": False})
+        # Shared Albums wait for the same discovery.
+        self.assertEqual(events[auth[0] + 1], {**self._all(True), "canHide": False, "canAlbums": False,
+                                                       "canSharedAlbums": False})
         self.assertEqual(self._last_caps(), {**self._all(True), "canHide": False})
         self.assertFalse(self.srv._sync_running)
         # Opening them again changes nothing, so says nothing.
@@ -3286,7 +3300,8 @@ class SyncProtocolV2Tests(unittest.TestCase):
 
     def test_writes_switch_session_and_support_all_gate_a_capability(self) -> None:
         with patch.dict(server_mod.WRITE_SUPPORT, {"canFavorite": True, "canHide": True, "canDelete": True,
-                                                   "canUpload": False, "canAlbums": False}):
+                                                   "canUpload": False, "canAlbums": False,
+                                                   "canSharedAlbums": False}):
             self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
             self._resume()
             caps = self._last_caps()

@@ -75,6 +75,8 @@ void print(const QJsonObject &status) {
         out(QStringLiteral("  %1: %2 left").arg(uploads.value(QStringLiteral("running")).toBool()
                                                      ? QStringLiteral("Uploading") : QStringLiteral("Uploads waiting"),
                                                  items(left, "file")));
+    if (on("posting"))
+        out(QStringLiteral("  Posting to a Shared Album"));
     const QJsonObject index = status.value(QStringLiteral("index")).toObject();
     const QString indexWaits = index.value(QStringLiteral("waiting_for")).toString();
     if (index.value(QStringLiteral("running")).toBool()) {
@@ -153,6 +155,7 @@ int status(bool json) {
     sync.insert(QStringLiteral("paused"), QSettings(data.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat)
                                               .value(QStringLiteral("icloud/sync_paused"), false).toBool());
     const bool uploading = left > 0 && server.value(QStringLiteral("uploading")).toBool();
+    const bool posting = server.value(QStringLiteral("posting")).toBool();
     QJsonArray waiting;
     if (data.exists(QStringLiteral("sign-in-needed")))
         waiting << QStringLiteral("sign_in");
@@ -163,12 +166,13 @@ int status(bool json) {
     const QJsonObject index = indexStatus(paths, config, window, counted);
     const QJsonObject status{
         {QStringLiteral("window"), window},
-        {QStringLiteral("working"), sync.value(QStringLiteral("running")).toBool() || uploading
+        {QStringLiteral("working"), sync.value(QStringLiteral("running")).toBool() || uploading || posting
                                         || index.value(QStringLiteral("running")).toBool()},
         {QStringLiteral("after_close"), config.value(QStringLiteral("icloud.work_after_close")).toBool()},
         {QStringLiteral("sync"), sync},
         {QStringLiteral("uploads"), QJsonObject{{QStringLiteral("running"), uploading}, {QStringLiteral("left"), left},
                                                 {QStringLiteral("failed"), failed}}},
+        {QStringLiteral("posting"), posting},
         {QStringLiteral("index"), index},
         {QStringLiteral("held_deletions"), held},
         {QStringLiteral("waiting_for"), waiting},
@@ -218,11 +222,12 @@ int runStatus(const QStringList &args) {
         return usageError(command, parser.errorText());
     if (parser.isSet(QStringLiteral("help"))) {
         out(isStatus ? QStringLiteral("Usage: chitra status [--json]\n\n"
-                                      "Shows whether a sync, uploads or search setup are still running after the window has closed,\n"
+                                      "Shows whether a sync, uploads, posts to a Shared Album or search setup are still running after the window has closed,\n"
                                       "and what waits for you. Starts nothing.")
                      : QStringLiteral("Usage: chitra stop\n\n"
                                       "Stops what is still running after the Chitra window has closed. Chitra continues from there\n"
-                                      "the next time it starts. Changes nothing while the window is open."));
+                                      "the next time it starts, except a post to a Shared Album: check the album before posting\n"
+                                      "again. Changes nothing while the window is open."));
         return 0;
     }
     if (!parser.positionalArguments().isEmpty())

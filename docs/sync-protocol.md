@@ -1,4 +1,4 @@
-# Sync Protocol v25 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v26 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync`'s server, `sync/src/chitra_sync/hub.py` and `server.py`). The UI never talks to Apple;
@@ -65,7 +65,7 @@ catalog's photos, or look for downloads where this server puts none: it gets the
 | `hello` | Tells it of a sync under way (`sync_progress`, `background_progress`), without restarting it. Starts what waits for the app: held uploads, held deletions, an unfinished library removal, the sweep of partial files left by a process that was cut short | Only the reply, without `video_streaming` |
 | `auth_resume` | Also records the library's owner, moves the upload queue and opens the libraries, whoever resumed the session | Opens nothing: the first download or link does |
 | Receives | Every event but the answers to a guest's commands. Also `asset_ready` for what a guest had downloaded (v18): it is new in the cache, whose limit the app keeps | The answers to its own commands, `auth_state`, `sync_ended`, and `asset_ready`, `asset_failed` and `asset_progress` for what it asked for and hasn't cancelled |
-| Leaving | Its video and downloads stop. A running sync and the released uploads go on if `hello` said so (`work_after_close`, v19), updates aren't paused, the session is usable and no library is being removed; else they stop too, but for [a sync that a command asked for](#a-guests-sync-v20). An upload or other write that is already running finishes in any case | Its downloads and links stop. A sync it asked for goes on (v21) |
+| Leaving | Its video and downloads stop. A running sync, the released uploads and a `shared_album_add` (v26) go on if `hello` said so (`work_after_close`, v19), syncing isn't paused, the session is usable and no library is being removed; else they stop too, but for [a sync that a command asked for](#a-guests-sync-v20). An upload or other write that is already running finishes in any case | Its downloads and links stop. A sync it asked for goes on (v21) |
 
 - Commands of all clients run one at a time, in the order they arrive. `id` and `request_id`
   belong to a connection: two clients may use the same ones.
@@ -93,7 +93,7 @@ of the new build. Work under way resumes there as after any restart, from the ca
 **Asking from outside (v19).** Instead of a client's first line, `{"role": "status"}` and `{"role":
 "stop"}` get one line of JSON and the end of the connection. They don't check the build and start nothing:
 `{"sync": {"running", "phase", "done", "total"}, "background": {"phase", "done", "total"},
-"uploading", "auth", "app", "stopping"}`, where `app` says whether the app is connected. `stop` ends the server,
+"uploading", "posting", "auth", "app", "stopping"}`, where `posting` (v26) says whether a `shared_album_add` runs and `app` says whether the app is connected. `stop` ends the server,
 except while `app` is true. `chitra status`, `chitra stop`, `chitra-sync start` and the app, before it migrates the
 catalog, use them. A `sync` that is owed to a command counts as running, also while its session is still being resumed. `sync.reading` (v22) says that the photos' changes are being read or will be, by this sync or the one queued after it: a read that sees it asks for nothing, and one that sees a sync in its later passes asks.
 
@@ -138,6 +138,7 @@ locking anyway (v23; until v22 the app was served alone there).
 | 23 | Clients connect to the socket themselves, and run `chitra-sync start` when nobody welcomes them; `serve` is gone. The first line has no `version`: the server compares its build with the files on disk |
 | 24 | `album_delete`; correlated `album_deleted` |
 | 25 | A guest's `sync_start` and the socket's `sync` take `work_after_close`: without the app, the passes after the sync go on |
+| 26 | `shared_album_add`, `shared_album_cancel`; `shared_album_progress`, `shared_album_added`; `canSharedAlbums` capability |
 
 Except for v16, which changed two commands in place (the UI and the sidecar ship together, and
 an older sidecar refuses the new form as `invalid_request` without writing anything), v22, which dropped an event, and v23,
@@ -153,7 +154,7 @@ extra fields and event fields they don't know, so either side can be older:
 
 A change that would break an older peer (renaming or removing anything, changing a
 field's meaning) needs a new major design, not a version bump. Any change here must also
-update both ends' contract tests: `SharedServerTests` in `sync/tests/test_shared_server.py`, `AfterCloseTests` in `sync/tests/test_after_close.py`, `GuestSyncTests` in `sync/tests/test_sync_for_guests.py`, `CliSyncTests` in `tests/test_cli_sync.py`, `AccountMismatchTests` and `RemoveLibraryTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` and `BatchWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `AssetLinkTests` in `sync/tests/test_asset_links.py`, `DecisionTests` in `sync/tests/test_mass_delete.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
+update both ends' contract tests: `SharedServerTests` in `sync/tests/test_shared_server.py`, `AfterCloseTests` in `sync/tests/test_after_close.py`, `GuestSyncTests` in `sync/tests/test_sync_for_guests.py`, `CliSyncTests` in `tests/test_cli_sync.py`, `AccountMismatchTests` and `RemoveLibraryTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` and `BatchWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `AssetLinkTests` in `sync/tests/test_asset_links.py`, `SharedAlbumAddTests` in `sync/tests/test_shared_album_add.py`, `DecisionTests` in `sync/tests/test_mass_delete.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
 `sync/tests/test_server.py`, and `syncProtocolV2CapabilitiesComeFromTheSidecar`,
 `pauseSyncStopsCatalogSyncAndSurvivesRestart`, `workAfterCloseIsToldAndARunningSyncShown`, `pausedFocusOpensTheLibrariesButNeverSyncs`, `heldDeletionsAreAskedAboutUntilDecided` `uploadsShowAtOnceWaitForUndoAndRetryFailures` and `selectionFavoriteAndDeleteFollowEachPhotosAnswer` in
 `tests/chitra_tests_sync.cpp`, and `favoritePhotoAndVideoWriteAndRollback` and `uploadDropPasteImportAndUndoInTheWindow`
@@ -207,7 +208,7 @@ file-based paths. There is no adaptive quality.
 
 | Command | Fields | Effect |
 |---|---|---|
-| `hello` | `protocol` (int, the UI's version), `icloud_writes` (bool, v2), `sync_paused` (bool, v17: syncing is paused, until a `sync_start`; a guest's is ignored), `work_after_close` (bool, v19: a running sync and uploads go on once the app has left; a guest's is ignored) | Handshake; always the first command, after the first line on the socket and its `welcome`. Replies with `hello`, then `capabilities` |
+| `hello` | `protocol` (int, the UI's version), `icloud_writes` (bool, v2), `sync_paused` (bool, v17: syncing is paused, until a `sync_start`; a guest's is ignored), `work_after_close` (bool, v19: a running sync, uploads and a `shared_album_add` go on once the app has left; a guest's is ignored) | Handshake; always the first command, after the first line on the socket and its `welcome`. Replies with `hello`, then `capabilities` |
 | `auth_resume` | `apple_id` (optional; else the one saved by the last sign-in) | Reuse the cached trusted session. Never prompts or sends a password. `offline` when iCloud can't be reached, `session_expired` when it refuses the session. While `offline`, window focus and `R` send it again; nothing retries on its own |
 | `auth_login` | `apple_id`, `password` | SRP login. The password lives in memory only and is never logged |
 | `auth_2fa` | `code` | Submit the 6-digit code and trust the session |
@@ -226,6 +227,8 @@ file-based paths. There is no adaptive quality.
 | `album_create` | `title` (non-blank, no control characters, at most 4096 bytes) | v8. Create a user album at the top of the Personal library (needs `canAlbums`). Replies `album_created` |
 | `album_add` | `album_id`, `asset_ids` (1 to 500 distinct ids) | v13. Add photos already in the Personal or the Shared Library to a live user album of the Personal library (needs `canAlbums`); see [Adding photos to an album](#adding-photos-to-an-album-v13). Replies `album_added` |
 | `album_delete` | `album_id` | v24. Delete a live user album of the Personal library, not the photos in it (needs `canAlbums`); see [Deleting an album](#deleting-an-album-v22). Replies `album_deleted` |
+| `shared_album_add` | `album_id`, `asset_ids` (1 to 500 distinct ids) | v26. Post photos and videos of the Personal or the Shared Library to a Shared Album that takes the user's posts (needs `canSharedAlbums`); see [Posting to a Shared Album](#posting-to-a-shared-album-v26). Sends `shared_album_progress`, then replies `shared_album_added` |
+| `shared_album_cancel` | `id` (that of the `shared_album_add`) | v26. Stop that command before its next post. No reply of its own; ignored when no such command runs |
 | `upload` | `files` (each: `path`, and optional ints `capture_ms`, `tz_offset_sec`, `width`, `height`), `hold` (bool), optional `album_id` | v8. Queue files for upload to the Personal library, and into a user album with `album_id` (needs `canAlbums`); see [Uploads](#uploads-v8). Replies `upload_queued` |
 | `upload_release` | `upload_ids` | v8. The Undo window closed: held files may upload |
 | `upload_retry` | `upload_ids` | v8. Queue failed uploads again |
@@ -286,6 +289,52 @@ next album sync shows it. An answer that doesn't say `isDeleted = 1` is settled 
 The catalog keeps the albums deleted this way as `is_deleted = 2`, so that an album listing that began
 before the deletion, or lags it (#272), doesn't bring one back, also after a restart. An upload on its
 way into the album, or queued for it, still uploads its photo, but no longer adds it to the album.
+
+### Posting to a Shared Album (v26)
+
+`shared_album_add` posts one file per photo, one at a time and in the order asked, the way
+icloud.com does (#632). Other people see a post and Chitra can't take one back, so the UI asks
+before it sends the command, and no post is ever sent twice.
+
+- **Which albums**: those the last listing marked `albums.can_post`: the user's own, and those
+  open to subscribers, if iCloud takes uploads from the web for them (`iswebuploadsupported`). The album is listed once more before the first post. If it is gone or takes
+  no posts any more, nothing is sent. The same goes for the rest of a run whose post iCloud refuses for that
+  reason (HTTP 403 or 404). Those photos are `not_sent`, the `code` of the answer is `album_unavailable`,
+  `can_post` goes to 0 and `albums_updated` is sent.
+- **What is posted**: iCloud's screen-size file of the photo or video, or else the full-size one; a Live
+  Photo goes as a still. With edits, only a file that has them: the photo as taken could show what the user
+  cut away. iCloud's thumbnail or smallest video never goes. If there is no such file, the photo is `no_file`.
+  Each file is downloaded for its post, under a new lookup, into `posting/` in the cache's folder, and deleted
+  once its photo has settled. The cache is neither read nor filled: it doesn't say which version a file is.
+  The name is the photo's own with that file's extension: `IMG_0001.HEIC` goes as `IMG_0001.jpg`. The location in the file stays.
+- **Added** means that iCloud took the post and has processed it. That is waited for before the
+  next photo, up to 2 minutes for a photo and 15 for a video.
+- **Codes** of the photos in `failed`:
+
+| Code | Meaning | The run |
+|---|---|---|
+| `not_addable` | Not a live, unhidden photo of the user's library whose deletion iCloud hasn't reported. Found before anything is sent, and not in `total` | goes on |
+| `no_file` | No file that may be posted could be had | goes on |
+| `refused` | iCloud turned this file down, or couldn't process it | goes on |
+| `not_confirmed` | It may be in the album or not: iCloud was busy or didn't answer clearly, or hadn't processed it in time | ends, unless iCloud was still processing it when the wait was over |
+| `album_full` | The album is at its limit; so is every photo after it | ends |
+| `not_sent` | Not posted, because the run ended before it: after a `not_confirmed`, when the album refuses posts, or when the session, the writes switch or the sidecar ended | — |
+| `cancelled` | Not posted, because the user stopped the run | — |
+
+- **Stopping** (`shared_album_cancel`): no further request that leads to a post leaves. A file
+  already posted is settled as usual, so the answer can take as long as iCloud's processing. A
+  download under way is finished first.
+- **The catalog**: after a run that added something, or left a photo `not_confirmed`, the sidecar reads the album again, paused or
+  not, and sends `albums_updated` before the answer. If that fails, or an error ended the run, an
+  incremental sync does it, unless syncing is paused. In any case the next sync reads the album
+  once more, should iCloud's listing have lagged.
+- **After the app has left** a run goes on as uploads do (see Leaving [above](#one-server-several-clients)). If they may not,
+  the post that is out is settled and the rest are `not_sent`, also when a guest keeps the server.
+  Nobody gets its answer, and an app that comes back meanwhile isn't told of it: its own
+  `shared_album_add` gets `write_busy` until that run has ended.
+- One `shared_album_add` runs at a time; another gets `write_busy`. It is independent of
+  `album_add` and the other writes, which go to other lists on another host.
+- A session that iCloud refuses is reported after the answer. Upload links and receipts are never logged.
 
 Other iCloud writes (hide, renaming albums, removing from albums)
 arrive in P2 as new commands, each gated by its capability below.
@@ -361,9 +410,11 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `album_created` | `id`, `title`, `ok`, `album_id` or `code` (`invalid_request`, `writes_unavailable`, `write_busy`, `album_create_failed`) | v8. Reply to `album_create`. On success the album is already in the catalog (`albums_updated` comes first), so an `upload` with this `album_id` is accepted at once. A failed create is never retried by the sidecar: iCloud may have made the album anyway, and the next album sync shows it if so. The sidecar sends the create pyicloud would send, under a record name it chooses. A reply that lacks something pyicloud checks (iCloud leaves `isDeleted` out of album records) is settled by looking that record up: a live album with the exact title is the new album, and anything else is `album_create_failed` |
 | `album_added` | `id`, `album_id`, `ok`, `added` (asset ids), `failed` (each: `asset_id`, `code`: `not_addable` \| `refused` \| `not_confirmed`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `album_add_failed`) | v13. Reply to `album_add`, once for the whole command. Every photo is in `added` or `failed` once the command was accepted. Photos in `added` are already in the catalog's album (`albums_updated` comes first) |
 | `album_deleted` | `id`, `album_id`, `ok`, and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `album_delete_failed`, `not_confirmed`) | v24. Reply to `album_delete`. On success the album is already gone from the catalog (`albums_updated` comes first). `not_confirmed`: iCloud may have deleted it |
+| `shared_album_progress` | `id`, `album_id`, `done`, `total` (photos) | v26. How far a `shared_album_add` is: once before its first post, then after each photo that was posted or failed on its own. `total` leaves out the `not_addable` ones; a run that ends early never reaches it |
+| `shared_album_added` | `id`, `album_id`, `ok`, `added` (asset ids), `failed` (each: `asset_id`, `code`: `not_addable` \| `no_file` \| `refused` \| `album_full` \| `not_confirmed` \| `not_sent` \| `cancelled`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `shared_album_add_failed`) | v26. Reply to `shared_album_add`, once for the whole command. Every photo is in `added` or `failed` once the command was accepted; the codes are explained [above](#posting-to-a-shared-album-v26) |
 | `upload_queued` | `id`, `ok`, `uploads` (`upload_id`, `path` each, in order) or `code` (`invalid_request`, `writes_unavailable`, `album_unavailable`) | v8. Reply to `upload`. Nothing is queued unless `ok` |
 | `upload_state` | `upload_id`, `path`, `state`, `code` (optional), `asset_id` (with `done` and `duplicate`) | v8. One upload changed state; see [Uploads](#uploads-v8) |
-| `capabilities` | `canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums` (bools) | v2. The writes the UI may offer right now. See below |
+| `capabilities` | `canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums`, `canSharedAlbums` (v26) (bools) | v2. The writes the UI may offer right now. See below |
 | `auth_state` | `state`: `authenticated` \| `needs_login` \| `needs_2fa` \| `adp_blocked` \| `session_expired` \| `offline` \| `account_mismatch` \| `clearing_library` (both v6), `apple_id`, `hint`, `hint_code` (optional) | Session state for the sign-in, 2FA and status UI. `authenticated` makes the UI start an incremental sync. `session_expired` and `adp_blocked` come only from the session that is current: a request refused under a session that a newer sign-in has since replaced reports nothing. Its sync reports no other failure either (an `error` event), and a sync running when a sign-in lands runs again under the new session, its download is queued again, its upload stays queued, and its write fails with its usual code. When `hint_code` is one of `adp_blocked`, `adp_web_access`, `credentials_required`, `enter_2fa_code` or `sign_in_first`, the UI translates it locally and falls back to `hint` otherwise |
 | `sync_progress` | `zone`, `synced`, `total`, `phase`: `crawl` \| `changes` \| `albums` \| `idle` | Status-bar progress, throttled. `idle` ends a sync, including one that failed. The media types, asset details, people and faces passes run after it, with no other phase in between (see `background_progress`), and end with a second `idle`; a `sync_start` meanwhile runs at their next batch. The media types and people ones send `catalog_batch` as they go |
 | `background_progress` | `phase`: `media_types` \| `details` \| `people` \| `faces` \| `""`, `done`, `total` (photos; both 0 for `people` and `faces`) | v14. The pass that runs after a sync, throttled like `sync_progress`. It is no sync: `sync_start` and a pause work as without it. The first pass comes before the `idle`, one follows another directly, and one that gives way to a sync is ended by that sync's first phase, so there is no gap in which nothing seems to run. `""` once none runs, however it ended |
@@ -429,7 +480,7 @@ plain `sign_out` they are an `error` with code `auth` before `needs_login`.
 ## Capabilities (v2)
 
 ```json
-{"event":"capabilities","canFavorite":false,"canHide":false,"canDelete":false,"canUpload":false,"canAlbums":false}
+{"event":"capabilities","canFavorite":false,"canHide":false,"canDelete":false,"canUpload":false,"canAlbums":false,"canSharedAlbums":false}
 ```
 
 A capability is true only when all of these hold:
@@ -438,17 +489,21 @@ A capability is true only when all of these hold:
    else `writes` under `[icloud]` in `config.toml`; on by default) and sends it with `hello`.
 2. **The session is usable**: signed in, not expired, not offline, not blocked by
    Advanced Data Protection.
-3. **The sidecar implements that write.** `canFavorite`, `canDelete`, `canUpload` and
-   `canAlbums` (adding uploads or photos to a user album, and creating or deleting one) are implemented today. Hide remains false. `WRITE_SUPPORT` in `server.py`
+3. **The sidecar implements that write.** `canFavorite`, `canDelete`, `canUpload`,
+   `canAlbums` (adding uploads or photos to a user album, and creating or deleting one) and `canSharedAlbums`
+   (posting to a Shared Album) are implemented today. Hide remains false. `WRITE_SUPPORT` in `server.py`
    declares the implemented commands.
 4. **For `canAlbums` only: the Personal library can take a new album.** pyicloud answers
    this for the opened `PrimarySync` library (`correlated_album_creation_available`), with
    no request. The sidecar opens its libraries right after signing in, whether or not
    syncing is paused; until then `canAlbums` stays false. If that fails (offline,
    a timeout), the next sync opens them, or while paused the next `libraries_open`.
+5. **For `canSharedAlbums` only: the account has Shared Albums.** pyicloud knows their host from
+   the sign-in, with no request; the flag turns on when the libraries open, as `canAlbums` does.
+   Which albums take posts is each album's `can_post` in the catalog.
 
 When it is sent: after every `hello`, right after every `auth_state` event, and whenever
-opening the libraries changes a flag (in practice `canAlbums`, just after signing in). So the UI
+opening the libraries changes a flag (in practice `canAlbums` and `canSharedAlbums`, just after signing in). So the UI
 always holds the capabilities that match the current session, and losing the session
 (sign-out, expiry, ADP, offline) takes every write away in the same breath.
 

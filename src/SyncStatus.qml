@@ -18,11 +18,12 @@ Item {
     // Syncing only: uploads run beside them and never hold up Sync Now or a pause.
     // The other work goes on without them, in the background and maybe for hours (#483).
     readonly property bool working: backend.syncBusy && backend.syncPhase !== "scanning"
+    readonly property bool posting: Boolean(backend.albumPicker && backend.albumPicker.posting)
     readonly property string coreState: needsAttention ? "attention"
         : backend.authState === "offline" ? "unreachable"
         : backend.authState === "resuming" || backend.authState === "signing_in" || backend.authState === "verifying_2fa" || backend.authState === "clearing_library" ? "syncing"
-        : backend.syncPaused ? (working || backend.uploads.uploading ? "syncing" : "paused")
-        : working || backend.uploads.uploading ? "syncing"
+        : backend.syncPaused ? (working || backend.uploads.uploading || posting ? "syncing" : "paused")
+        : working || backend.uploads.uploading || posting ? "syncing"
         : indexText !== "" || backgroundText !== "" ? "background" : "connected"
     readonly property color stateColor: coreState === "attention"
         ? (theme.light ? Qt.darker(theme.colors.yellow || theme.accent, 1.7) : theme.colors.yellow || theme.accent)
@@ -49,6 +50,7 @@ Item {
                 : qsTr("Syncing library…")
         if (backend.syncPhase === "changes") return qsTr("Checking for new photos…")
         if (backend.syncPhase === "albums") return qsTr("Syncing albums…")
+        if (posting) return postText
         if (backend.uploads.uploading) return backend.uploads.statusText
         if (syncFailed) return qsTr("Couldn’t finish syncing")
         return indexText || backgroundText || connectedText
@@ -68,6 +70,16 @@ Item {
             : minutes < 60 ? qsTr("Checked %Ln minutes ago", "", minutes)
             : minutes < 48 * 60 ? qsTr("Checked %Ln hours ago", "", Math.floor(minutes / 60))
             : qsTr("Checked %Ln days ago", "", Math.floor(minutes / 1440))
+    }
+    // Photos on their way to a Shared Album (#632).
+    readonly property string postText: {
+        const _lang = translator.language
+        if (!posting) return ""
+        const picker = backend.albumPicker
+        const count = n => n.toLocaleString(Qt.locale(), 'f', 0)
+        return picker.postTotal > 0
+            ? qsTr("Posting %1 of %2 to “%3”…").arg(count(Math.min(picker.postDone + 1, picker.postTotal))).arg(count(picker.postTotal)).arg(picker.postTitle)
+            : qsTr("Posting to “%1”…").arg(picker.postTitle)
     }
     readonly property string indexText: {
         const _lang = translator.language
@@ -109,7 +121,7 @@ Item {
         }
     }
     // Under the headline, in the menu's order: the time stays next to what it is about.
-    readonly property var otherLines: [statusText === indexText ? indexTime : "", backend.uploads.statusText,
+    readonly property var otherLines: [statusText === indexText ? indexTime : "", postText, backend.uploads.statusText,
                                        indexText, statusText !== indexText ? indexTime : "", indexLeft, indexHeld, backgroundText]
         .filter(line => line !== "" && line !== statusText)
     readonly property string detailText: needsAttention ? authMessage
@@ -274,9 +286,14 @@ Item {
                 Accessible.name: qsTr("iCloud status: %1").arg(status.coreLabel(status.coreState))
                 Accessible.description: [status.statusText, ...status.otherLines, qsTr("Show account and sync details")]
                     .filter(line => line !== status.coreLabel(status.coreState)).join("\n")
-                ToolTip.visible: hovered && !details.opened // the menu says it, and the tooltip would cover it
-                ToolTip.delay: 400
-                ToolTip.text: status.statusText // the rest is in the menu
+                ToolTip { // its own, as the attached one shows an album's title as HTML
+                    id: statusTip
+                    objectName: "syncStatusTip"
+                    visible: statusButton.hovered && !details.opened // the menu says it, and the tooltip would cover it
+                    delay: 400
+                    text: status.statusText // the rest is in the menu
+                    Binding { target: statusTip.contentItem; property: "textFormat"; value: Text.PlainText }
+                }
                 onClicked: details.opened ? details.close() : details.open()
                 contentItem: Item {
                     SyncIcon {
@@ -354,7 +371,7 @@ Item {
         }
         function actions() {
             // In the order the popup shows them.
-            return [uploadRetryAction, uploadDiscardAction, indexStopAction, indexResumeAction, attentionAction, refreshAction, updatesAction,
+            return [stopPostingAction, uploadRetryAction, uploadDiscardAction, indexStopAction, indexResumeAction, attentionAction, refreshAction, updatesAction,
                     signOutAction, removeLibraryAction]
                 .filter(action => action.visible && action.enabled)
         }
@@ -475,6 +492,27 @@ Item {
                 color: theme.foreground
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
+            }
+            Label {
+                objectName: "postStatusLabel"
+                visible: text !== "" && text !== status.statusText
+                textFormat: Text.PlainText
+                text: status.postText
+                Layout.fillWidth: true
+                color: theme.foreground
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            MenuAction {
+                id: stopPostingAction
+                objectName: "stopPostingAction"
+                visible: status.posting
+                enabled: status.posting && !backend.albumPicker.stopping
+                text: status.posting && backend.albumPicker.stopping ? qsTr("Stopping…") : qsTr("Stop Posting")
+                onClicked: {
+                    details.close()
+                    backend.albumPicker.stopPosting()
+                }
             }
             // Files on their way to iCloud (F3.7): why they wait, and what failed (Q29).
             Label {

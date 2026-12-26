@@ -212,7 +212,7 @@ int main(int argc, char *argv[]) {
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,
-    // press the keys in OMARCHY_LOOK_KEYS through the window's Shortcuts,
+    // press the keys in OMARCHY_LOOK_KEYS (through the window's Shortcuts where one has the key),
     // save it once it has settled, and quit.
     if (const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT"); !shot.isEmpty()) {
         const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
@@ -279,8 +279,15 @@ int main(int argc, char *argv[]) {
                     }
                     if (matched) {
                         QMetaObject::invokeMethod(shortcut, "activated");
-                        break;
+                        return;
                     }
+                }
+                // Nobody's shortcut: a key for what has the focus, such as a sheet's search field.
+                const int code = key[0].key();
+                const QString text = code < 0x80 ? QString(QChar(code)).toLower() : QString();
+                for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+                    QKeyEvent event(type, code, key[0].keyboardModifiers(), text);
+                    QCoreApplication::sendEvent(engine.rootObjects().constFirst(), &event);
                 }
             });
         }

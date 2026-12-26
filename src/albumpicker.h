@@ -1,7 +1,7 @@
-// Add to Album (#573): puts the photos the user chose in Chitra in one of their albums, or in a
-// new one, and makes empty albums. Nothing is written to iCloud before addTo() or create(),
-// which only a row and the Create button of AlbumPickerSheet.qml lead to; each then writes once
-// (AlbumWrite). See docs/architecture.md, "Adding to albums".
+// Add to Album (#573): puts the photos the user chose in Chitra in one of their albums, in a new
+// one, or in a Shared Album (#632), and makes empty albums. Nothing is written to iCloud before
+// addTo(), create() or postTo(), which only a row, the Create button and the Post button of
+// AlbumPickerSheet.qml lead to; each then writes once (AlbumWrite). See docs/architecture.md, "Adding to albums".
 
 #pragma once
 
@@ -10,6 +10,7 @@
 #include <QVariant>
 
 #include <functional>
+#include <optional>
 
 #include "albumwrite.h"
 #include "catalogdb.h"
@@ -24,17 +25,27 @@ class AlbumPicker : public QObject {
     Q_OBJECT
     // The photos are being looked up; the sheet comes next.
     Q_PROPERTY(bool checking READ checking NOTIFY changed)
-    // The sheet is up, waiting for addTo(), create() or cancel().
+    // The sheet is up, waiting for addTo(), create(), postTo() or cancel().
     Q_PROPERTY(bool asking READ asking NOTIFY changed)
     // How many photos would be added; none when it only makes an album.
     Q_PROPERTY(int count READ count NOTIFY changed)
     // How many of the chosen photos can't be added.
     Q_PROPERTY(int leftOut READ leftOut NOTIFY changed)
     // The albums to choose from, as they were when the sheet opened, so that no row moves under
-    // the pointer: {albumId, title, itemCount, coverKey, coverUrl}.
+    // the pointer: {albumId, title, itemCount, coverKey, coverUrl, shared}. The Shared Albums
+    // (shared), which only postTo() takes, come last.
     Q_PROPERTY(QVariantList albums READ albums NOTIFY changed)
     // Why nothing can be added right now, or "" when it can.
     Q_PROPERTY(QString blocked READ blocked NOTIFY blockedChanged)
+    // The same for posting to a Shared Album.
+    Q_PROPERTY(QString postBlocked READ postBlocked NOTIFY blockedChanged)
+    // Photos are on their way to a Shared Album, until iCloud settled the last one: this many of
+    // postTotal, which is 0 until the first word on it.
+    Q_PROPERTY(bool posting READ posting NOTIFY postChanged)
+    Q_PROPERTY(int postDone READ postDone NOTIFY postChanged)
+    Q_PROPERTY(int postTotal READ postTotal NOTIFY postChanged)
+    Q_PROPERTY(QString postTitle READ postTitle NOTIFY postChanged)
+    Q_PROPERTY(bool stopping READ stopping NOTIFY postChanged) // the user stopped it
 public:
     struct Target {
         QStringList ids; // photos of the iCloud library, in order
@@ -42,6 +53,7 @@ public:
     };
     struct Hooks {
         std::function<bool()> canAlbums;  // the sidecar's canAlbums, right now
+        std::function<bool()> canSharedAlbums;
         std::function<bool()> connecting; // under way, so canAlbums may still turn on
         std::function<bool()> busy;       // an album another program proposed is asked about or written
         std::function<Target()> target;   // what to add, right now; no ids when nothing can be
@@ -61,6 +73,12 @@ public:
     int leftOut() const { return m_leftOut; }
     QVariantList albums() const { return m_albums; }
     QString blocked() const;
+    QString postBlocked() const;
+    bool posting() const { return m_posting; }
+    int postDone() const { return m_postDone; }
+    int postTotal() const { return m_postTotal; }
+    QString postTitle() const { return m_posting ? m_title : QString(); }
+    bool stopping() const { return m_stopping; }
 
     // As AlbumProposal's.
     void connectionChanged();
@@ -74,7 +92,10 @@ public:
     Q_INVOKABLE void open();
     // Asks for the name of an empty album.
     Q_INVOKABLE void openNew();
-    Q_INVOKABLE void addTo(const QString &albumId);
+    Q_INVOKABLE void addTo(const QString &albumId); // one of the user's own
+    // A Shared Album: other people see the photos, and Chitra can't take them back yet.
+    Q_INVOKABLE void postTo(const QString &albumId);
+    Q_INVOKABLE void stopPosting();
     Q_INVOKABLE void create(const QString &title);
     Q_INVOKABLE void cancel();
     Q_INVOKABLE bool titleOk(const QString &title) const;
@@ -82,6 +103,7 @@ public:
 signals:
     void changed();
     void blockedChanged();
+    void postChanged();
 
 private:
     enum class State { Idle, Checking, Asking, Writing };
@@ -90,8 +112,12 @@ private:
     bool stillAdding();
     void lookUp(const QStringList &ids);
     void checked(const QVector<CatalogDb::AlbumCandidate> &candidates);
+    // The title of that album if the sheet offers it, as a Shared Album or as one of the user's own.
+    std::optional<QString> offered(const QString &albumId, bool shared) const;
     void sent(const QString &title, bool creating, const QString &notice);
     void written(const AlbumWrite::Result &result);
+    // The line about photos that weren't posted.
+    static QString postProblem(const AlbumWrite::Result &result, const QString &title);
     void reset();
     bool unreachable() const { return !m_hooks.canAlbums() && !m_hooks.connecting(); }
     QString notConnected() const;
@@ -109,6 +135,10 @@ private:
     QString m_title; // of the album being written to
     QString m_dropAlbum; // the photos were dropped on it
     bool m_creating = false;
+    bool m_posting = false;
+    bool m_stopping = false;
+    int m_postDone = 0;
+    int m_postTotal = 0;
 };
 
 } // namespace chitra

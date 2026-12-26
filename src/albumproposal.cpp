@@ -201,7 +201,7 @@ void AlbumProposal::written(const AlbumWrite::Result &result) {
         else
             skip(id, QStringLiteral("not confirmed by iCloud: it may be in the album"));
     }
-    const int unconfirmed = result.unconfirmed; // iCloud may have taken these
+    const int unconfirmed = result.count("not_confirmed"); // iCloud may have taken these
     const int missing = int(m_ids.size()) - m_added;
     if (unconfirmed > 0) {
         // The count is of all that aren't known to be in it, also those turned down. Said after

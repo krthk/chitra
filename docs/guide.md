@@ -165,12 +165,13 @@ Work continues after the window closes (icloud.work_after_close).
 - `chitra status` shows what goes on and what waits for you. It starts nothing. `--json` prints
   `{"window", "working", "after_close", "sync": {"running", "phase", "done", "total", "pass":
   {"phase", "done", "total"}, "paused"}, "uploads": {"running", "left", "failed"},
-  "index": {"running", "phase", "done", "total", "waiting_for"},
-  "held_deletions", "waiting_for": ["sign_in", "deletions"]}`. `index` is about getting search ready without the window;
+  "posting", "index": {"running", "phase", "done", "total", "waiting_for"},
+  "held_deletions", "waiting_for": ["sign_in", "deletions"]}`. `posting` is true while photos are posted to a Shared Album. `index` is about getting search ready without the window;
   while that is open, look in its iCloud menu. If photos wait although it isn't running, its `waiting_for` says for
   what: `app` (the next start of Chitra), `battery`, `offline`, `room` (in the cache), `setting` (it may not
   download photos) or `downloads` (they didn't help lately).
-- `chitra stop` ends the work, within a few seconds. The next start of Chitra goes on from there.
+- `chitra stop` ends the work, within a few seconds. The next start of Chitra goes on from there,
+  except a post to a Shared Album: it ends, so check the album before posting the rest again.
   It leaves alone a sidecar that an open Chitra window is connected to: it then changes nothing, says so,
   and exits with 1.
 - To have the work end with the window, turn off **Finish work after closing** in Preferences.
@@ -236,6 +237,11 @@ effect at the next start. With writes on, you can:
   otherwise just the one you drag (also the photo in the viewer). A closed folder opens when you
   hold over it. Originals that aren't on this computer don't need to download for it, and the
   same limit of 500 applies.
+- **Post to a Shared Album**: the same sheet lists the Shared Albums you may post to below your
+  own. Choosing one asks first, as everyone in that album will see the photos. What is posted is
+  the photo with its Photos edits at about screen size, or the video; a Live Photo goes as a still. The
+  location saved in a photo goes with it. The sidebar's iCloud menu shows how far it is, and
+  **Stop Posting** there ends it. Chitra can't take a post back yet.
 - **Create an album**: choose **New Album…** in that sheet, or the **+** beside **My Albums**
   for an empty one, which opens once iCloud has made it.
 - **Delete an album**: right-click it in the sidebar and choose **Delete Album…**. Chitra asks

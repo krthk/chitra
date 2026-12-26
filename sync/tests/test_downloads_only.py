@@ -144,8 +144,9 @@ class DownloadsOnlyTests(AccountTestCase):
         self.start_command()
         self.wait(self.auth_states, "the session")
         refused = ["auth_login", "auth_2fa", "sign_out", "clear_library", "set_favorite", "delete_asset",
-                   "deletions_apply", "album_create", "album_add", "album_delete", "upload", "upload_release",
-                   "upload_retry", "upload_discard", "sync_stop", "libraries_open", "open_video", "close_video"]
+                   "deletions_apply", "album_create", "album_add", "album_delete", "shared_album_add",
+                   "shared_album_cancel", "upload", "upload_release", "upload_retry", "upload_discard",
+                   "sync_stop", "libraries_open", "open_video", "close_video"]
         before = self.session_bytes()
         for cmd in refused:
             self.send(cmd, apple_id=ALICE, password="pw", code="123456", asset_ids=[self.photo])

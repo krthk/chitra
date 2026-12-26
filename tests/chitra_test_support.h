@@ -1557,6 +1557,7 @@ struct ProposalRig {
 // A backend whose sidecar is upload_sidecar.py, with photos and albums of every kind (#573).
 // Newest first: P1..P4 and HID (Personal Library), SLIB (Shared Library), u1 (still uploading); elsewhere
 // SALB (in Shared Album SH1) and GONE (Recently Deleted). Albums: TRIP (with P4), INNER inside folder FOLD.
+// Shared Albums: SH1, which takes no posts of the user, and PARTY, which does (#632).
 struct AlbumRig {
     QTemporaryDir dir;
     chitra::Backend::Options opts;
@@ -1598,7 +1599,9 @@ struct AlbumRig {
             " ('icloud', 'TRIP', 'PrimarySync', 'album', 'Trip', ''),"
             " ('icloud', 'FOLD', 'PrimarySync', 'folder', 'Travel', ''),"
             " ('icloud', 'INNER', 'PrimarySync', 'album', 'Inner', 'FOLD'),"
-            " ('icloud_shared', 'SH1', '', 'shared', 'Family', '');"
+            " ('icloud_shared', 'SH1', '', 'shared', 'Family', ''),"
+            " ('icloud_shared', 'PARTY', '', 'shared', 'Party', '');"
+            "UPDATE albums SET can_post = 1 WHERE album_id = 'PARTY';"
             "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES"
             " ('icloud', 'TRIP', 'P4'), ('icloud_shared', 'SH1', 'SALB');";
         if (!execSql(dbPath(), sql + extraSql)
