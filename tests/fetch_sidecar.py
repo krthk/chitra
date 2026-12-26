@@ -135,7 +135,10 @@ class Server:
                 asking, asked = self.links.pop()
                 self.hub.send({"event": "asset_link", "source_id": "icloud", **asked,
                                "error": "offline or signed out of iCloud"}, (asking,))
-            self.hub.send({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""}, None)
+            # As chitra-sync: removing the library takes a while, and only then is a sign-in needed. This one
+            # removes nothing, so it stays there: a window that closed after needs_login would leave photos to index.
+            state = "clearing_library" if msg.get("remove_library") is True else "needs_login"
+            self.hub.send({"event": "auth_state", "state": state, "apple_id": "", "hint": ""}, None)
         elif cmd == "fetch_assets":
             priority = {"high": PRIO_VIEWER_OR_EXPORT, "normal": PRIO_BACKGROUND,
                         "export": PRIO_EAGER_NEWEST if tier == "thumb" else PRIO_EXPORT}[msg["priority"]]

@@ -2020,19 +2020,16 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 1, 30000);
         lib.close();
         QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 2, 30000);
-        bool clearing = false, gone = false;
+        bool gone = false;
         QPointer<chitra::Backend> app;
         lib.open();
         app = lib.app.get();
-        // The fake sidecar answers at once, so the state may have passed by the time a QTRY looks.
         QObject::connect(app, &chitra::Backend::authChanged, app, [&] {
-            if (app->authState() == "clearing_library" && !clearing) {
-                clearing = true;
+            if (app->authState() == "clearing_library")
                 gone = !lib.alone();
-            }
         });
         app->signOut(true);
-        QTRY_VERIFY_WITH_TIMEOUT(clearing, 30000);
+        QTRY_COMPARE_WITH_TIMEOUT(app->authState(), QStringLiteral("clearing_library"), 30000);
         QVERIFY(gone);
         QCOMPARE(lib.asked(), 2);
         lib.close();
