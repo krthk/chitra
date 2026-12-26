@@ -238,7 +238,8 @@ Record the load average it prints next to any numbers you quote.
 The `bench*` profiles compare this commit with its base on the same machine (see
 [benchmarking.md](benchmarking.md)); nothing is compared with numbers recorded on another machine. The base
 is the merge-base with `origin/master` (CI: master's tip, `CHITRA_BENCH_BASE` overrides
-it); `bin/qa --container` reads the PR body and labels with `gh` on the host,
+it). If two PRs landed with the same migration number, no catalog opens in a build of it, so the
+base is the newest commit before that, and the PR that repairs it can be measured; `bin/qa --container` reads the PR body and labels with `gh` on the host,
 so a `Perf-Accepted` line counts locally as it does on CI. Each threshold is the larger of
 a policy floor and 4× the noise in `bench/noise.json`. To recalibrate after a toolchain
 or scenario change, push a branch carrying a temporary A/A workflow (one commit

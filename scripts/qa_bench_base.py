@@ -16,7 +16,9 @@ Which base:
                             in master's history), mode "drift"; without one, the first
                             first-parent commit introducing bench/noise.json
   pull request / local      merge-base of HEAD and origin/master (CI checks out the
-                            PR merged into master, so that is master's tip)
+                            PR merged into master, so that is master's tip), or
+                            if that commit's migrations clash, the newest one before
+                            it whose don't: no catalog opens in a build of the other
 
 The base is built from `git archive` into <build-root>/bench-base/src, at the same
 relative depth as the head build, so ccache's base_dir turns both builds' paths into
@@ -28,6 +30,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -58,6 +61,24 @@ def latest_anchor(root: Path, rev: str = "HEAD") -> str | None:
     return max(tags, key=lambda t: int(t[0]))[1]
 
 
+def migrations_clash(root: Path, sha: str) -> bool:
+    """Whether sha's catalog migrations have a gap or a duplicate, as after two pull requests that took
+    the same number (#792). chitra-sync refuses them (schema.load_migrations), so such a build can't make
+    the bench's catalog, and the pull request that repairs it would have nothing to compare with."""
+    names = (_try_git(root, "ls-tree", "--name-only", sha, "share/migrations/") or "").splitlines()
+    numbers = sorted(int(Path(n).name[:3]) for n in names if re.fullmatch(r"\d{3}_\w+\.sql", Path(n).name))
+    return bool(numbers) and numbers != list(range(numbers[0], numbers[0] + len(numbers)))
+
+
+def before_a_clash(root: Path, base: str, upstream: str) -> dict[str, str]:
+    reason = f"merge-base with {upstream}"
+    if migrations_clash(root, base):
+        for sha in git(root, "rev-list", "--first-parent", "--max-count=50", base).splitlines():
+            if not migrations_clash(root, sha):
+                return {"sha": sha, "mode": "pr", "reason": f"{reason} is {base[:12]}, whose migrations clash; this is before it"}
+    return {"sha": base, "mode": "pr", "reason": reason}
+
+
 def resolve(root: Path, env: dict[str, str]) -> dict[str, str]:
     """{"sha", "mode", "reason"} for this run."""
     if env.get("CHITRA_BENCH_BASE"):
@@ -82,11 +103,11 @@ def resolve(root: Path, env: dict[str, str]) -> dict[str, str]:
         upstream = f"origin/{env['GITHUB_BASE_REF']}"
         base = _try_git(root, "merge-base", "HEAD", upstream)
         if base:
-            return {"sha": base, "mode": "pr", "reason": f"merge-base with {upstream}"}
+            return before_a_clash(root, base, upstream)
     for upstream in ("origin/master", "master", "origin/main", "main"):
         base = _try_git(root, "merge-base", "HEAD", upstream)
         if base:
-            return {"sha": base, "mode": "pr", "reason": f"merge-base with {upstream}"}
+            return before_a_clash(root, base, upstream)
     raise SystemExit("bench: no master to compare with (fetch origin/master or set CHITRA_BENCH_BASE)")
 
 

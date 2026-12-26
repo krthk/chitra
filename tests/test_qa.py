@@ -472,6 +472,39 @@ class BenchBaseTests(TempRepoTestCase):
         got = qa_bench_base.resolve(self.repo, {"GITHUB_BASE_REF": "feat/base"})
         self.assertEqual((got["sha"], got["reason"]), (stacked_on, "merge-base with origin/feat/base"))
 
+    def migration(self, *names):
+        folder = self.repo / "share/migrations"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (folder / name).write_text("SELECT 1;\n")
+        self.git("add", "share")
+
+    def test_a_base_whose_migrations_clash_gives_way_to_the_newest_before_it(self):
+        self.migration("007_baseline.sql")
+        self.commit("start", "2026-01-01T00:00:00")
+        self.migration("008_towns.sql")
+        good = self.commit("one PR's 008", "2026-01-02T00:00:00")
+        self.migration("008_albums.sql")
+        self.commit("the other PR's 008", "2026-01-03T00:00:00")
+        self.commit("landed on top of it", "2026-01-04T00:00:00")
+        self.git("switch", "-q", "-c", "fix/number")
+        self.git("mv", "share/migrations/008_albums.sql", "share/migrations/009_albums.sql")
+        self.commit("fix: number it 009", "2026-01-05T00:00:00")
+        got = qa_bench_base.resolve(self.repo, {})
+        self.assertEqual((got["sha"], got["mode"]), (good, "pr"))
+        self.assertIn("migrations clash", got["reason"])
+        # Its repair landed: master's tip is the base again.
+        self.git("branch", "-f", "master", "HEAD")
+        self.git("switch", "-q", "-c", "feat/next")
+        self.commit("next", "2026-01-06T00:00:00")
+        self.assertEqual(qa_bench_base.resolve(self.repo, {})["sha"], self.git("rev-parse", "master"))
+
+    def test_a_gap_is_a_clash_and_no_usable_commit_keeps_the_base(self):
+        self.migration("007_baseline.sql", "009_later.sql")
+        base = self.commit("a gap from the start", "2026-01-01T00:00:00")
+        self.assertTrue(qa_bench_base.migrations_clash(self.repo, base))
+        self.assertEqual(qa_bench_base.resolve(self.repo, {})["sha"], base)
+
     def test_explicit_base_for_aa_runs(self):
         head = self.commit("one", "2026-01-01T00:00:00")
         got = qa_bench_base.resolve(self.repo, {"CHITRA_BENCH_BASE": "HEAD"})

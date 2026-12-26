@@ -1,0 +1,1 @@
+../../../../share/migrations/024_album_members_removable.sql
