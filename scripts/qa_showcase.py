@@ -127,6 +127,14 @@ VIEW_PRESETS: dict[str, dict] = {
     "album-picker": {"keys": "X Right X Right X A", "delay_ms": 2000, "info_open": False},
     # And its question before posting them to a Shared Album (Weekend Table).
     "album-post": {"keys": "X Right X Right X A W E E K Return", "delay_ms": 2600, "info_open": False},
+    # Three photos of an open album ("album": source and title): what Del asks there, the notice once
+    # they are out of it, and the question before posts leave a Shared Album, where one isn't the user's.
+    "album-delete": {"keys": "X Right X Right X Del", "delay_ms": 1800, "info_open": False,
+                     "album": ("icloud", "Nordic Coast")},
+    "album-removed": {"keys": "X Right X Right X Del Shift+Tab Return", "delay_ms": 1800, "info_open": False,
+                      "album": ("icloud", "Nordic Coast")},
+    "post-remove": {"keys": "X Right X Right X Del", "delay_ms": 1800, "info_open": False,
+                    "album": ("icloud_shared", "Weekend Table")},
 }
 
 # Days until iCloud removes each showcase photo in Recently Deleted; None is a photo iCloud
@@ -438,6 +446,21 @@ for line in sys.stdin:
             emit({{"event": "albums_updated"}})
         emit({{"event": "album_added", "id": message["id"], "album_id": album_id, "ok": ok, "added": added,
               "failed": [] if ok else [{{"asset_id": i, "code": "refused"}} for i in message["asset_ids"]]}})
+    elif cmd in ("album_remove", "shared_album_remove"):
+        shared, ids = cmd == "shared_album_remove", message["asset_ids"]
+        ok = can_write and auth_state == "authenticated" and db is not None
+        if ok:
+            source_id = "icloud_shared" if shared else "icloud"
+            with sqlite3.connect(db) as conn:
+                conn.executemany("DELETE FROM album_assets WHERE source_id=? AND album_id=? AND asset_id=?",
+                                 [(source_id, message["album_id"], asset_id) for asset_id in ids])
+                conn.execute("UPDATE albums SET item_count=(SELECT COUNT(*) FROM album_assets a WHERE "
+                             "a.source_id=albums.source_id AND a.album_id=albums.album_id) "
+                             "WHERE source_id=? AND album_id=?", (source_id, message["album_id"]))
+            emit({{"event": "albums_updated"}})
+        emit({{"event": "shared_album_removed" if shared else "album_removed", "id": message["id"],
+              "album_id": message["album_id"], "ok": ok, "removed": ids if ok else [],
+              "failed": [] if ok else [{{"asset_id": i, "code": "refused"}} for i in ids]}})
     elif cmd == "shared_album_add":
         ids = message["asset_ids"]
         reply = {{"id": message["id"], "album_id": message["album_id"]}}
@@ -734,9 +757,9 @@ def build_showcase_profile(
                      (cache_root / f"display/cc0/{entry['file']}").stat().st_size, max_capture),
                 )
                 db.execute(
-                    "INSERT OR IGNORE INTO album_assets (source_id, album_id, asset_id, position, added_epoch_ms) "
-                    "VALUES ('icloud_shared', ?, ?, ?, ?)",
-                    (salbum_id, aid, m_pos, ts),
+                    "INSERT OR IGNORE INTO album_assets (source_id, album_id, asset_id, position, added_epoch_ms, "
+                    "can_remove) VALUES ('icloud_shared', ?, ?, ?, ?, ?)",
+                    (salbum_id, aid, m_pos, ts, m_pos % 3 != 1),  # every third is someone else's
                 )
             db.execute(
                 "INSERT INTO albums (source_id, album_id, zone_name, kind, title, parent_id, position, "
@@ -1002,6 +1025,12 @@ def capture_shot(
             env["OMARCHY_LOOK_KEYS"] = actual_keys
         if preset.get("view"):
             env["CHITRA_LOOK_VIEW"] = preset["view"]
+        if preset.get("album"):
+            source_id, title = preset["album"]
+            with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as conn:
+                album_id = conn.execute("SELECT album_id FROM albums WHERE source_id = ? AND title = ?",
+                                        (source_id, title)).fetchone()[0]
+            env["CHITRA_LOOK_ALBUM"] = f"{source_id}/{album_id}"
         if preset.get("open"):
             env["CHITRA_LOOK_OPEN"] = preset["open"]
         if preset.get("open_with"):

@@ -221,6 +221,12 @@ int main(int argc, char *argv[]) {
         // bin/qa shot: a sidebar view that no key opens (Recently Deleted, Edited, a media type).
         if (const QString view = qEnvironmentVariable("CHITRA_LOOK_VIEW"); !view.isEmpty())
             backend.setView(view);
+        // Or an album, as source/id, once the list has its title; the keys come after it.
+        if (const QString album = qEnvironmentVariable("CHITRA_LOOK_ALBUM"); !album.isEmpty()) {
+            QTimer::singleShot(400, &app, [&backend, album] {
+                backend.openAlbum(album.section(u'/', 0, 0), album.section(u'/', 1));
+            });
+        }
         // A search, as if typed and entered.
         if (const QString search = qEnvironmentVariable("CHITRA_LOOK_SEARCH"); !search.isEmpty())
             backend.search()->run(search);
