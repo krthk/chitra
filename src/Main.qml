@@ -2442,7 +2442,8 @@ ApplicationWindow {
                                              || backend.authState === "session_expired"
                                              || backend.authState === "needs_2fa"
                                              || backend.authState === "adp_blocked"
-                                    text: backend.authState === "adp_blocked"
+                                             || backend.authState === "already_open"
+                                    text: backend.authState === "adp_blocked" || backend.authState === "already_open"
                                           ? qsTr("Retry")
                                           : (backend.authState === "needs_2fa" ? qsTr("Enter Code") : qsTr("Sign In"))
                                     focusPolicy: Qt.StrongFocus

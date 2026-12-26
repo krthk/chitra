@@ -1463,6 +1463,17 @@ private slots:
             auto *button = named(ui.root, name);
             QVERIFY2(button && !button->isVisible(), name);
         }
+        if (alreadyOpen) { // with the sidebar closed, the banner says so and offers Retry too (#729)
+            pressChar(ui.window, 'S');
+            QTRY_VERIFY(!named(ui.root, "sidebar")->isVisible());
+            auto *banner = named(ui.root, "bannerActionButton");
+            QTRY_VERIFY(banner->isVisible());
+            QVERIFY(inViewport(banner, ui.root));
+            QCOMPARE(banner->property("text").toString(), QString("Retry"));
+            pressChar(ui.window, 'S');
+            QTRY_VERIFY(named(ui.root, "sidebar")->isVisible());
+            settle(ui.window);
+        }
         QCOMPARE(quick->isVisible(), !alreadyOpen);
         click(ui.window, status);
         QTRY_VERIFY(popup->property("opened").toBool());

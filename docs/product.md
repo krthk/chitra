@@ -723,4 +723,11 @@ mostly short, so something that turns at every focus draws the eye for nothing. 
 and a status line at the foot of the sidebar. This updates Q24's paused text ("Photos you open still download",
 once, under "Sync paused").
 
+**Q72. Does a newer Chitra upgrade the library while an older Chitra window has it open (#729)?**
+✅ **Decided (2026-12-26):** No. A window on another session bus can't be seen as a second launch is, but the
+library's server knows of it. The newer window then changes nothing, says "Chitra is already open with this
+library." and offers **Retry**, which starts it again, to upgrade once the older window has closed. Commands say
+the same and change nothing either. Not chosen: upgrading under the older window, whose app and sidecar would then
+meet a schema they don't know.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

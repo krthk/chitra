@@ -27,7 +27,8 @@ struct MigrationStep {
 };
 
 struct MigrationOutcome {
-    // Busy: not tried, as something else uses the library (CatalogDb::upgradeAndOpenReadOnly).
+    // Busy: not tried, as something else uses the library (CatalogDb::upgradeAndOpenReadOnly, or open() under
+    // another Chitra window).
     enum class Status { UpToDate, Migrated, TooNew, Failed, Busy };
     Status status = Status::Failed;
     int fromVersion = 0;

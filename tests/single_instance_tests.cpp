@@ -2293,9 +2293,26 @@ private slots:
             QCOMPARE(chitra::SchemaMigrations::listBackups(path).size(), backups + 1); // the window upgraded that one
             backups += 1;
             QVERIFY(makeOld());
+            // The server says a window has it, which may be on another session bus, out of SingleInstance's sight (#729).
             const QString error = command();
-            QVERIFY2(error.startsWith("chitra-sync from before the update is at work on the photo library"), qPrintable(error));
+            QVERIFY2(error.startsWith("A Chitra window from before the update is at work on the photo library"), qPrintable(error));
             QVERIFY(unchanged());
+            { // Nor does a newer window there upgrade it under this one: it says Chitra is open, and Retry starts it again.
+                chitra::CatalogDb db(path);
+                QString openError;
+                QVERIFY(!db.open(&openError));
+                QCOMPARE(openError, QStringLiteral("Chitra is already open with this library."));
+                QCOMPARE(db.migrationOutcome().status, chitra::MigrationOutcome::Status::Busy);
+                chitra::Backend newer(fetchingApp(fetchSidecarPath()));
+                QCOMPARE(newer.authState(), QStringLiteral("already_open"));
+                QCOMPARE(newer.errorMessage(), QString()); // said once, not in a notice too
+                QSignalSpy relaunched(&newer, &chitra::Backend::relaunchRequested);
+                newer.retryAuth();
+                QCOMPARE(relaunched.size(), 1);
+                QCOMPARE(relaunched.first().first().toStringList(), QStringList());
+            }
+            QVERIFY(unchanged());
+            QCOMPARE(chitra::SchemaMigrations::listBackups(path).size(), backups);
             QVERIFY(!sidecarsGone());
             QCOMPARE(backend.authState(), QStringLiteral("authenticated"));
         }

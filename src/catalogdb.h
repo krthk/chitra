@@ -46,6 +46,8 @@ public:
     CatalogDb(const CatalogDb &) = delete;
     CatalogDb &operator=(const CatalogDb &) = delete;
 
+    // Applies pending migrations first. Refuses to while another Chitra window has the library open
+    // (one from before an update, on another session bus): then migrationOutcome() is Busy (#729).
     bool open(QString *errorOut = nullptr);
     // For the app's own extra readers: never creates, migrates or writes the catalog, and
     // refuses one whose schema isn't exactly this build's. Errors are in English.
