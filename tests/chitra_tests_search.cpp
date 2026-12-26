@@ -4049,12 +4049,15 @@ private slots:
         QVERIFY(write(opts.syncExecutable, "#!/usr/bin/env python3\n"
             "import json, sys\n"
             "from pathlib import Path\n"
+            "def runs():\n" // #705: a process on its way out may vanish between two reads, fail one, or show as X
+            "    try:\n"
+            "        pid = Path('" + QDir(opts.dataDir).filePath("build-pid").toUtf8() + "').read_text().strip()\n"
+            "        return bool(pid) and Path('/proc', pid, 'stat').read_text().rsplit(')')[-1].split()[0] not in ('Z', 'X')\n"
+            "    except OSError:\n" // gone, or going (ESRCH)
+            "        return False\n"
             "for line in sys.stdin:\n"
             "    msg = json.loads(line)\n"
-            "    pid = Path('" + QDir(opts.dataDir).filePath("build-pid").toUtf8() + "')\n"
-            "    stat = Path('/proc', pid.read_text(), 'stat') if pid.exists() else pid\n"
-            "    runs = stat.exists() and stat.read_text().rsplit(')')[-1].split()[0] != 'Z'\n"
-            "    said = msg['cmd'] + (' while the build runs' if runs and msg['cmd'] != 'auth_resume' else '')\n"
+            "    said = msg['cmd'] + (' while the build runs' if msg['cmd'] != 'auth_resume' and runs() else '')\n"
             "    with Path(sys.argv[0]).with_name('commands').open('a') as log: log.write(said + '\\n')\n"
             "    if msg['cmd'] == 'hello': print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True, 'protocol': 15}), flush=True)\n"
             "    if msg['cmd'] == 'auth_resume': print(json.dumps({'event': 'auth_state', 'state': '" + state.toUtf8() + "', 'apple_id': 'qa@example.com'}), flush=True)\n"
@@ -4333,11 +4336,10 @@ private slots:
             worker.holdStop(hangs);
             QFile pid(QDir(opts.dataDir).filePath("build-pid"));
             QVERIFY(pid.open(QIODevice::ReadOnly));
-            QFile stat("/proc/" + QString::fromLatin1(pid.readAll()) + "/stat");
-            QVERIFY(stat.exists());
+            const qint64 build = pid.readAll().trimmed().toLongLong();
+            QVERIFY(SearchWorker::lives(build));
             backend.reset();
-            // Gone with the app, or on its way: a dead process waits for its parent to notice.
-            QVERIFY(!stat.open(QIODevice::ReadOnly) || stat.readAll().split(')').last().trimmed().startsWith('Z'));
+            QVERIFY(!SearchWorker::lives(build)); // gone with the app, or on its way (#705)
             QCOMPARE(worker.stopped(), hangs ? 0 : 1);
             return;
         } else {
