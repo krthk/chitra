@@ -80,12 +80,14 @@
 //              one ran) | owed (a guest's or read's, once the session was resumed)), window (an
 //              app was connected); phase end, at the start's t: also outcome (done | failed |
 //              stopped | error | read_only: the photos and albums were read and the app's later
-//              passes left, as no window was open), ms, seen, changed, deleted, skipped;
+//              passes left, as no window was open | yielded: its passes gave way to a sync
+//              queued meanwhile), ms, seen, changed, deleted, skipped;
 //              partial (both lines): recording started while the run went on, so it is
 //              timed from then, though seen, changed and deleted count the whole run
 //   zone       one step of a run in one zone, at its start: zone, how (changes | crawl |
 //              albums_listed | albums | recently_deleted | a backfill phase), ms, seen;
-//              complete: false when the step raised, or the run's stop or failure cut it short
+//              complete: false when the step raised, the run's stop or failure cut it short,
+//              or a pass gave way to a queued sync
 //   request    one HTTP request to Apple: endpoint (an API's operation, the last two parts of
 //              a CloudKit, sign-in or setup path such as records/query; "asset" for a file on
 //              iCloud's servers; else the host alone), zone, ms, status, bytes, attempt and

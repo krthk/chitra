@@ -436,12 +436,14 @@ class RecordingReportTests(unittest.TestCase):
         self.assertIn("| sync runs with no window open | 1 | done 1;", alone)
 
     def test_only_runs_and_zone_steps_that_were_done_are_timed(self):
-        # The older build's runs were all stopped part way (100 ms); the newer one's were done (1000 ms).
+        # The older build's runs were all stopped part way or gave way to a queued sync (100 ms); the
+        # newer one's were done (1000 ms).
         def server(sid, commit, wall, ms, outcome, complete):
             events = [dict(session(sid, commit, wall), proc="sync")]
             for i in range(6):
+                ended = "yielded" if outcome == "stopped" and i % 2 else outcome
                 events += [{"ev": "run", "s": sid, "t": 1000 * i, "phase": "end", "mode": "incremental",
-                            "why": "app", "window": outcome == "done", "outcome": outcome, "ms": ms},
+                            "why": "app", "window": ended == "done", "outcome": ended, "ms": ms},
                            dict({"ev": "zone", "s": sid, "t": 1000 * i, "zone": "PrimarySync", "how": "crawl",
                                  "ms": ms, "seen": 10}, **({} if complete else {"complete": False}))]
             return events + [{"ev": "quit", "s": sid, "t": 99999}]
@@ -453,7 +455,7 @@ class RecordingReportTests(unittest.TestCase):
         report = self.section(self.run_report(), "## Sync")
         runs = self.section(report, "### Runs and zones")
         alone = self.section(report, "### While no window was open")
-        self.assertIn("| sync runs with no window open | 6 | stopped 6; p50 – ms, max – ms |", alone)
+        self.assertIn("| sync runs with no window open | 6 | stopped 3, yielded 3; p50 – ms, max – ms |", alone)
         for step in ("run incremental", "crawl PrimarySync"):
             row = [c.strip() for c in next(line for line in runs.splitlines() if step in line).split("|")[1:-1]]
             self.assertEqual((row[0], row[2], row[3]), ("", "–/6", "– → 1000"))  # nothing earlier to compare with

@@ -3079,7 +3079,7 @@ class SyncServer:
         try:
             self._run_sync_steps(mode)
             outcome = ("failed" if self._sync_failure else ("read_only" if self._run_passes_left else "stopped")
-                       if self._sync_stopping() else "done")
+                       if self._sync_stopping() else "yielded" if self._yielded() else "done")
         finally:
             with self._run_lock:
                 began, partial = self._run_began, self._run_partial or None
@@ -3091,14 +3091,19 @@ class SyncServer:
                                 deleted=self._run_deleted, skipped=skipped, partial=partial)
                 recording.flush()
 
+    def _yielded(self) -> bool:
+        """Whether the run's passes give way to a sync queued meanwhile, so end short."""
+        return self._sync_backfilling and self._sync_next_mode is not None
+
     def _zone_step(self, how: str, zone_name: str, step: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
         """One step of a run for one zone, timed in the recording. One that raised, or that the run's
-        stop or failure cut short, is marked ``complete: false``: its time isn't the step's."""
+        stop or failure cut short, or a pass that gave way to a queued sync, is marked
+        ``complete: false``: its time isn't the step's."""
         began = recording.clock()
         seen, failure, complete = self._run_seen, self._sync_failure, False
         try:
             result = step(*args, **kwargs)
-            complete = not self._sync_stopping() and self._sync_failure == failure
+            complete = not self._sync_stopping() and self._sync_failure == failure and not self._yielded()
             return result
         finally:
             recording.timed("zone", began, zone=zone_name, how=how, seen=self._run_seen - seen,
@@ -4431,6 +4436,7 @@ class SyncServer:
                 page = []
             if not page:
                 break
+            self._run_pages += 1  # an album's pages are a run's progress too, for stalls
 
             page_unique_ids: set[str] = set()
             new_in_page = 0

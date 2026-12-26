@@ -1488,7 +1488,8 @@ anywhere: the files stay in `$XDG_STATE_HOME/chitra/recording` (`CHITRA_RECORD_D
   records is per request, run, zone, batch or download, never per photo: HTTP requests to Apple (by patching
   `requests.Session.send` once it is on, with the attempt and wait of a request sent again; only an API's path is kept,
   anything else is named by its host), runs and each zone step (a run under way when recording starts is marked
-  partial, a step that raised or that the run's stop or failure cut short is marked incomplete),
+  partial; a step that raised, that the run's stop or failure cut short or a pass that gave way to a queued sync is
+  marked incomplete, and such a run ends `yielded`),
   catalog write batches with their wait for the write lock, records skipped (summed per reason at a run's end, with
   three examples, each run its own), downloads by tier and the queue's depth, iCloud writes, the server's clients and
   why it exits, a stall (sync or downloads pending 60 s without progress, checked only while they are pending), and

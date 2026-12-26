@@ -4,10 +4,12 @@ up while it is off, and that no sign-in secret reaches it."""
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import fcntl
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -445,6 +447,46 @@ class ServerTests(RecordingCase):
             finally:
                 srv._sync_running = False
         self.assertEqual(sorted(e["what"] for e in self.of("stall")), ["downloads", "sync"])
+
+    def test_an_album_read_page_by_page_is_no_stall(self) -> None:
+        """A big album's members come a page at a time; each page is progress."""
+        srv = self.server()
+
+        class Album:
+            def _get_photos_at(self, offset: int, direction: Any, limit: int) -> list[Any]:
+                time.sleep(0.1)
+                return [SimpleNamespace(asset_id=f"M{offset + i}") for i in range(limit)] if offset < 300 else []
+
+        with patch.object(recording, "STALL_SEC", 0.3):
+            srv._sync_running = True
+            try:
+                srv.handle_command({"cmd": "hello", "id": 1, "record": True})
+                with patch.object(S, "_asset_to_row", lambda asset, zone_name, **kw: SimpleNamespace(
+                        asset_id=asset.asset_id, added_epoch_ms=0)):
+                    members, _ = srv._crawl_album_members(Album(), "PrimarySync", source_id="icloud", page_size=20)
+                self.assertEqual(len(members), 300)  # 16 pages, 1.6 s
+                self.assertEqual(self.of("stall"), [])
+            finally:
+                srv._sync_running = False
+
+    def test_a_pass_that_gives_way_to_a_queued_sync_is_no_whole_run(self) -> None:
+        srv = self.server()
+        srv._run_sync("incremental")
+        with contextlib.closing(sqlite3.connect(self.tmp / "catalog.db")) as conn, conn:
+            conn.execute("UPDATE sync_zones SET details_backfilled = 0, details_backfill_rowid = 0")
+        srv.handle_command({"cmd": "hello", "id": 1, "record": True})
+        backfill = srv._backfill_zone_details
+
+        def queued_meanwhile(*args: Any) -> Any:
+            srv._sync_next_mode = "incremental"  # as a sync_start while the pass runs
+            return backfill(*args)
+
+        with patch.object(srv, "_backfill_zone_details", queued_meanwhile):
+            srv._run_sync("incremental")
+        (details,) = self.of("zone", how="details")
+        self.assertIs(details["complete"], False)
+        (end,) = self.of("run", phase="end")
+        self.assertEqual(end["outcome"], "yielded")
 
     def test_a_batch_has_its_own_wait_for_the_write_lock(self) -> None:
         srv = self.server()
