@@ -25,6 +25,7 @@ from pyicloud.services.photos.exceptions import PhotosAuthError
 from test_server import _FakeAsset, _FakeLibrary, _FakeService, _parse_events
 
 from chitra_sync import records as records_mod
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as server_mod
 from chitra_sync.server import SyncServer
 
@@ -294,7 +295,7 @@ class ReplacedSessionTests(unittest.TestCase):
                 self._sign_in_again()
                 raise PhotosAuthError("401 Unauthorized")
             return dict.fromkeys(names, False)
-        with patch.object(server_mod, "_records_gone", side_effect=records_gone):
+        with patch.object(reading_mod, "_records_gone", side_effect=records_gone):
             self._sync()
         self._assert_new_session_signed_in()
         self.assertEqual(looked_up, [self.old_lib, self.new_lib])

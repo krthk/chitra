@@ -22,6 +22,7 @@ from fake_cloudkit import Fault, FakeZone
 from scale_harness import EventSink, make_server
 
 from chitra_sync import records as records_mod
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as S
 from chitra_sync.db import AssetDetails, SyncDatabase
 
@@ -122,7 +123,7 @@ class DetailSyncTests(unittest.TestCase):
     def sync_once(self, zone: FakeZone) -> EventSink:
         srv, sink, _ = make_server(self.tmp, [zone])
         try:
-            with patch.object(S, "EAGER_THUMB_PREFETCH", 0):
+            with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                 srv._run_sync("incremental")
         finally:
             srv.shutdown()
@@ -227,7 +228,7 @@ class DetailSyncTests(unittest.TestCase):
                 if lookups["n"] == 3:
                     raise Fault("network down")
 
-        with patch.object(S, "LOOKUP_BATCH_ASSETS", 100):
+        with patch.object(S, "LOOKUP_BATCH_ASSETS", 100), patch.object(reading_mod, "LOOKUP_BATCH_ASSETS", 100):
             zone.fault_hook = drop_third_lookup
             sink = self.sync_once(zone)
             expected = self.expected(zone)
@@ -258,7 +259,7 @@ class DetailSyncTests(unittest.TestCase):
         client = service.library("PrimarySync").all._client
         lookup = client.lookup
         client.lookup = lambda **kw: asked.append(kw.get("desired_keys")) or lookup(**kw)
-        with patch.object(S, "EAGER_THUMB_PREFETCH", 0):
+        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
             srv._run_sync("incremental")
         self.assertEqual(asked, [records_mod.DETAIL_KEYS] * 2)  # 25 assets, then 5
         self.assertEqual(self.stored(), self.expected(zone))
@@ -269,7 +270,7 @@ class DetailSyncTests(unittest.TestCase):
         self.make_pre_017()
         order = [r[0] for r in self.sql("SELECT asset_id FROM assets ORDER BY rowid")]
         expected = self.expected(zone)
-        with patch.object(S, "LOOKUP_BATCH_ASSETS", 100):
+        with patch.object(S, "LOOKUP_BATCH_ASSETS", 100), patch.object(reading_mod, "LOOKUP_BATCH_ASSETS", 100):
             for name in (order[150], order[150].replace("A", "M")):  # the asset's record, or its master's
                 with self.subTest(name):
                     zone.record_errors = {name: "THROTTLED"}

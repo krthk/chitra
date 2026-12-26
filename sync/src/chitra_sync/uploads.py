@@ -292,7 +292,7 @@ class Uploader:
     def _interrupted(self, row: dict[str, Any], exc: Exception, session: Session, *,
                      otherwise: str | None = None) -> bool:
         """A request failed: wait for sign-in or the network, or (otherwise=None) fail the file."""
-        from .server import _is_auth_error, _is_refusal, _is_transient_error
+        from .reading import _is_auth_error, _is_refusal, _is_transient_error
 
         if isinstance(exc, (requests.ConnectionError, requests.Timeout)) and not _is_auth_error(exc):
             return self._wait(row, "network")

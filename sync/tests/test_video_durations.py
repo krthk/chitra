@@ -12,6 +12,7 @@ from fake_cloudkit import FakeZone
 from scale_harness import EventSink, make_server
 
 from chitra_sync import records as records_mod
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as server_mod
 from chitra_sync.db import AssetRow, SyncDatabase
 
@@ -116,7 +117,7 @@ class DurationSyncTests(unittest.TestCase):
     def sync_once(self, zone: FakeZone, sink: EventSink | None = None) -> EventSink:
         srv, sink, _ = make_server(self.tmp, [zone], sink)
         try:
-            with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+            with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                 srv._run_sync("incremental")
         finally:
             srv.shutdown()

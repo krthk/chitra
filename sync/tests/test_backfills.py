@@ -20,6 +20,7 @@ from pyicloud.services.photos.exceptions import PhotosAuthError
 from scale_harness import make_server
 
 from chitra_sync import records as records_mod
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as S
 
 MEDIA, DETAILS = "media_kinds", "details"  # as in sync_zones' columns, in the order they run
@@ -43,7 +44,7 @@ class BackfillTests(unittest.TestCase):
 
     def crawl(self, zone: FakeZone) -> None:
         srv, _, _ = make_server(self.tmp, [zone])
-        with patch.object(S, "EAGER_THUMB_PREFETCH", 0):
+        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
             srv._run_sync("incremental")
         srv.shutdown()
 
@@ -128,7 +129,7 @@ class BackfillTests(unittest.TestCase):
         return shown
 
     def start_and_join(self, srv: Any) -> None:
-        with patch.object(S, "EAGER_THUMB_PREFETCH", 0):
+        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
             srv.handle_command(START)
             # The class's join: a test may stand in for the thread's own while shutdown() runs on it.
             threading.Thread.join(srv._sync_thread, timeout=30)  # a guard against a hang

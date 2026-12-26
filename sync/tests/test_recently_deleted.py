@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from chitra_sync import db as db_mod
 from chitra_sync import records as records_mod
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as server_mod
 from fake_cloudkit import FakeAsset, Fault, FakeZone
 from scale_harness import EventSink, make_server
@@ -127,9 +128,9 @@ class RecentlyDeletedTests(unittest.TestCase):
 
         zone.fault_hook = fail_second_page
         logs: list[str] = []
-        from chitra_sync import server as server_mod
+        from chitra_sync import reading as reading_mod
         from unittest.mock import patch
-        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 2):
+        with patch.object(reading_mod, "CRAWL_PAGE_SIZE", 2):
             sink = self.sync_once(zone, logs=logs)
         after = self.rows()
         self.assertEqual({k: v for k, v in after.items() if k in before}, before)
@@ -211,7 +212,7 @@ class RecentlyDeletedTests(unittest.TestCase):
         try:
             with conn:
                 conn.execute("UPDATE sync_zones SET initial_crawl_done = 0 WHERE zone_name = ?",
-                             (zone.name + server_mod.RECENTLY_DELETED_SENTINEL_SUFFIX,))
+                             (zone.name + reading_mod.RECENTLY_DELETED_SENTINEL_SUFFIX,))
         finally:
             conn.close()
 
@@ -299,7 +300,7 @@ class RecentlyDeletedTests(unittest.TestCase):
                 raise Fault("down")
 
         zone.fault_hook = fail_crawl_after_its_first_page
-        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 4):
+        with patch.object(reading_mod, "CRAWL_PAGE_SIZE", 4):
             self.sync_once(zone)
         # Every stored row is the crawl's, so it resumes from the oldest of them.
         self.assertNotIn("deleted_query", zone.rpc_counts)

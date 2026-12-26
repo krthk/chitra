@@ -23,6 +23,7 @@ from fake_cloudkit import FakeService, FakeZone
 from scale_harness import EventSink
 
 from chitra_sync import downloader as downloader_mod
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as server_mod
 from chitra_sync.server import SyncServer
 
@@ -138,7 +139,7 @@ class IdleWaitTests(unittest.TestCase):
         fake_threading.Condition = self.waits.condition_class()
         for p in (patch.object(server_mod, "threading", fake_threading),
                   patch.object(downloader_mod, "threading", fake_threading),
-                  patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0)):
+                  patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0)):
             p.start()
             self.addCleanup(p.stop)
         self.zone = FakeZone(count=40)

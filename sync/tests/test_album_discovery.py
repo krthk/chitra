@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as server_mod
 from chitra_sync.db import AlbumRow
 from chitra_sync.server import SyncServer
@@ -30,7 +31,7 @@ class AlbumDiscoveryTests(unittest.TestCase):
         self.out = io.StringIO()
         self.srv = self.new_server()
         self.addCleanup(lambda: self.srv.shutdown())
-        p = patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0)
+        p = patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0)
         p.start()
         self.addCleanup(p.stop)
 
@@ -53,35 +54,35 @@ class AlbumDiscoveryTests(unittest.TestCase):
         db.sync_albums_metadata("icloud", [old])
 
         def checkpoint():
-            db.upsert_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY, sync_token="known",
+            db.upsert_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY, sync_token="known",
                                  total_remote_count=1, initial_crawl_done=True)
 
         checkpoint()
         old.title = "Renamed"
         db.sync_albums_metadata("icloud", [old])
-        self.assertEqual(db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "known")
+        self.assertEqual(db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "known")
         with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as conn:
             conn.execute("CREATE TRIGGER reject_new BEFORE INSERT ON albums WHEN NEW.album_id='new' "
                          "BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END")
             with self.assertRaises(sqlite3.IntegrityError):
                 db.sync_albums_metadata("icloud", [old, new])
             # The rewind rolls back with the failed metadata transaction.
-            self.assertEqual(db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "known")
+            self.assertEqual(db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "known")
             self.assertEqual(self.rows("SELECT album_id FROM albums"), [("old",)])
             conn.execute("DROP TRIGGER reject_new")
         db.sync_albums_metadata("icloud", [old, new])
-        self.assertIsNone(db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY))
+        self.assertIsNone(db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY))
         checkpoint()
         db.sync_albums_metadata("icloud", [old], gone=["new"])
-        self.assertEqual(db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "known")
+        self.assertEqual(db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "known")
         db.sync_albums_metadata("icloud", [old, new])
-        self.assertIsNone(db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY))
+        self.assertIsNone(db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY))
 
     def test_early_listing_is_refreshed_when_zone_delta_changes_albums(self):
         # A crawled zone but no albums kept yet: the albums are listed before the photos' changes.
         self.srv.db.upsert_zone_state("PrimarySync", sync_token="before", total_remote_count=1,
                                       initial_crawl_done=True)
-        self.srv.db.upsert_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None,
+        self.srv.db.upsert_zone_state(reading_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None,
                                       total_remote_count=0, initial_crawl_done=False)
         original = self.primary.iter_changes
         discover = self.srv._discover_user_albums
@@ -206,14 +207,14 @@ class AlbumDiscoveryTests(unittest.TestCase):
         with patch.object(self.srv, "_emit", interrupt_after_rediscovery):
             self.srv._run_sync("incremental")
         # Publishing the new album and invalidating the old cursor must be atomic.
-        self.assertIsNone(self.srv.db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY))
+        self.assertIsNone(self.srv.db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY))
         self.srv.shutdown()
         self.srv = self.new_server()
         self.primary._changes = []
         self.srv._run_sync("incremental")
         self.assertEqual(self.rows("SELECT asset_id FROM album_assets WHERE album_id='late'"), [("shared-photo",)])
         self.assertEqual(requests, [None, None])
-        checkpoint = self.srv.db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY)
+        checkpoint = self.srv.db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY)
         self.assertTrue(checkpoint.initial_crawl_done)
         # Renames and unchanged listings retain the incremental cursor.
         self.primary.albums["late"].name = "Renamed"
@@ -221,6 +222,6 @@ class AlbumDiscoveryTests(unittest.TestCase):
         self.srv._run_sync("incremental")
         self.assertEqual(requests[-1], "relations-done")
         self.assertEqual(requests.count(None), 2)
-        self.assertEqual(self.srv.db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token,
+        self.assertEqual(self.srv.db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token,
                          checkpoint.sync_token)
         self.assertEqual(self.rows("SELECT title FROM albums WHERE album_id='late'"), [("Renamed",)])

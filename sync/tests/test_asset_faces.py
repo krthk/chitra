@@ -22,6 +22,7 @@ from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 from scale_harness import make_server
 
 from chitra_sync import db as db_mod
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as S
 from chitra_sync.db import AssetFace
 from chitra_sync.records import _confirmed_faces
@@ -128,7 +129,7 @@ class FacesTests(unittest.TestCase):
             self.restart()
         asked = len(self.zone.faces_requests)
         self.zone.fault_hook = (lambda kind, _offset: on_rpc(kind)) if on_rpc else None
-        with patch.object(S, "EAGER_THUMB_PREFETCH", 0):
+        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
             self.srv.handle_command(START)
             self.srv._sync_thread.join(timeout=30)  # a guard against a hang
         self.assertFalse(self.srv._sync_thread.is_alive())
@@ -464,7 +465,7 @@ class SharedLibraryFacesTests(unittest.TestCase):
             srv, _sink, _ = make_server(tmp, [personal, shared])
             try:
                 def sync() -> None:
-                    with patch.object(S, "EAGER_THUMB_PREFETCH", 0):
+                    with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                         srv.handle_command(START)
                         srv._sync_thread.join(timeout=30)
 

@@ -14,6 +14,7 @@ from fake_cloudkit import FakeAsset, Fault, FakeZone
 from scale_harness import EventSink, make_server
 
 from chitra_sync import records as records_mod
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as server_mod
 from chitra_sync.db import SyncDatabase
 
@@ -125,7 +126,7 @@ class MediaKindSyncTests(unittest.TestCase):
     def sync_once(self, zone: FakeZone, sink: EventSink | None = None) -> EventSink:
         srv, sink, _ = make_server(self.tmp, [zone], sink)
         try:
-            with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+            with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                 srv._run_sync("incremental")
         finally:
             srv.shutdown()
@@ -154,7 +155,7 @@ class MediaKindSyncTests(unittest.TestCase):
                     raise Fault("network down")
 
         zone.fault_hook = drop_third_page
-        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 100):
+        with patch.object(reading_mod, "CRAWL_PAGE_SIZE", 100):
             self.sync_once(zone)
             conn = sqlite3.connect(str(self.db))
             done = conn.execute("SELECT initial_crawl_done FROM sync_zones WHERE zone_name = 'PrimarySync'").fetchone()
@@ -187,7 +188,7 @@ class MediaKindSyncTests(unittest.TestCase):
         self.assertNotEqual(_stored(self.db), expected)
         order = _rowid_keys(self.db, zone)
 
-        with patch.object(server_mod, "LOOKUP_BATCH_ASSETS", 100):
+        with patch.object(server_mod, "LOOKUP_BATCH_ASSETS", 100), patch.object(reading_mod, "LOOKUP_BATCH_ASSETS", 100):
             calls = {"n": 0}
 
             def drop_third_lookup(kind: str, _offset: int) -> None:
@@ -231,7 +232,7 @@ class MediaKindSyncTests(unittest.TestCase):
         expected = _expected(zone)
         _make_pre_008(self.db)
         order = _rowid_keys(self.db, zone)
-        with patch.object(server_mod, "LOOKUP_BATCH_ASSETS", 100):
+        with patch.object(server_mod, "LOOKUP_BATCH_ASSETS", 100), patch.object(reading_mod, "LOOKUP_BATCH_ASSETS", 100):
             # Throttled inside a successful lookup: nothing of that batch is committed.
             throttled = zone.asset_name(order[150])
             zone.record_errors[throttled] = "THROTTLED"

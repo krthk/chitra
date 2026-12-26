@@ -11,6 +11,7 @@ import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as server_mod
 from chitra_sync.server import SyncServer
 from test_server import _parse_events
@@ -72,7 +73,7 @@ class AlbumRequestTests(unittest.TestCase):
                     "SELECT album_id FROM albums WHERE source_id = ? AND is_deleted = 0", (source,))}
 
     def members_done(self) -> bool:
-        state = self.srv.db.get_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL)
+        state = self.srv.db.get_zone_state(reading_mod.USER_ALBUMS_SYNC_SENTINEL)
         return bool(state and state.initial_crawl_done)
 
     def first_sync(self) -> None:
@@ -135,9 +136,9 @@ class AlbumRequestTests(unittest.TestCase):
     def test_members_owed_on_a_crawled_catalog_are_read_after_the_photos(self) -> None:
         self.first_sync()
         # A relations read that failed leaves the members owed (#667); meanwhile P2 joined the album.
-        self.srv.db.upsert_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None,
+        self.srv.db.upsert_zone_state(reading_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None,
                                       total_remote_count=0, initial_crawl_done=False)
-        self.srv.db.upsert_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY, sync_token=None,
+        self.srv.db.upsert_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY, sync_token=None,
                                       total_remote_count=0, initial_crawl_done=False)
         self.hosts.member("P2", "TRIP")
         self.hosts.relations = [self.hosts.members["P2-IN-TRIP"]]
