@@ -22,6 +22,7 @@ from fake_cloudkit import Fault, FakeZone
 from scale_harness import EventSink, make_server
 
 from chitra_sync import db as db_mod
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as server_mod
 from chitra_sync.db import AssetRow
 
@@ -49,7 +50,7 @@ class GuardCase(unittest.TestCase):
         self._td = tempfile.TemporaryDirectory()
         self.tmp = Path(self._td.name)
         self.addCleanup(self._td.cleanup)
-        patcher = patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0)  # no downloads in the way
+        patcher = patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0)  # no downloads in the way
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(self.quit)
@@ -152,7 +153,7 @@ class ThresholdTests(GuardCase):
         personal.remove_permanently(list(range(0, 150)))
         personal.soft_delete(list(range(150, 300)))
         shared.remove_permanently(list(range(300)), typed_masters=True)
-        with patch.object(server_mod, "TOMBSTONE_APPLY_CHUNK", 30), patch.object(server_mod, "CHANGES_APPLY_CHUNK", 30):
+        with patch.object(reading_mod, "TOMBSTONE_APPLY_CHUNK", 30), patch.object(reading_mod, "CHANGES_APPLY_CHUNK", 30):
             self.sync()
         self.assertEqual(len(self.live()), 1800)
         self.assertEqual(self.pending(1), self.names(personal, range(300)) | self.names(shared, range(300)))
@@ -239,7 +240,7 @@ class InterruptedTests(GuardCase):
     def test_a_wave_over_syncs_that_were_cut_short_counts_as_one(self) -> None:
         zone = self.library(1200, changes_page=50)
         zone.remove_permanently(list(range(600)))
-        with patch.object(server_mod, "TOMBSTONE_APPLY_CHUNK", 100):
+        with patch.object(reading_mod, "TOMBSTONE_APPLY_CHUNK", 100):
             for _ in range(3):
                 calls = 0
 

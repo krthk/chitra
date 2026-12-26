@@ -237,7 +237,7 @@ def _status(exc: BaseException) -> int | None:
 
 def _signed_out(exc: BaseException) -> bool:
     """The session was refused: by the status when there is one, never by pyicloud's wording."""
-    from .server import _is_auth_error
+    from .reading import _is_auth_error
 
     if isinstance(exc, (PyiCloudAuthRequiredException, PhotosAuthError)):
         return True

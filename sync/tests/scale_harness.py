@@ -47,6 +47,7 @@ sys.path.insert(0, os.environ.get("CHITRA_SYNC_SRC") or str(HERE.parent / "src")
 from fake_cloudkit import FakeService, FakeZone, build_zone_at_epoch  # noqa: E402
 
 from chitra_sync import downloader as downloader_mod  # noqa: E402
+from chitra_sync import reading as reading_mod  # noqa: E402
 from chitra_sync import records as records_mod  # noqa: E402
 from chitra_sync import server as server_mod  # noqa: E402
 from chitra_sync.server import SyncServer  # noqa: E402
@@ -545,7 +546,7 @@ SCENARIOS = {
 
 def tuning_constants() -> dict[str, int]:
     """The sidecar's integer settings, so two reports show what differed between them."""
-    return {k: v for mod in (records_mod, downloader_mod, server_mod)
+    return {k: v for mod in (records_mod, downloader_mod, server_mod, reading_mod)
             for k, v in vars(mod).items() if k.isupper() and isinstance(v, int)}
 
 

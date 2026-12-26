@@ -29,6 +29,7 @@ from pyicloud.services.photos.exceptions import PhotosApiError
 from pyicloud.services.photos.service import PhotoLibrary
 
 from chitra_sync import records as records_mod
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as server_mod
 from chitra_sync import writes as writes_mod
 from chitra_sync.db import SyncDatabase
@@ -602,7 +603,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertIn("Authentication required for Account.", str(exc))  # pyicloud's rewrite
         self.assertFalse(server_mod._is_auth_error(exc))
         # A sync that meets it tries again next time, rather than recrawling or signing out.
-        self.assertTrue(server_mod._is_transient_error(exc))
+        self.assertTrue(reading_mod._is_transient_error(exc))
 
     def test_a_refused_session_still_ends_it(self) -> None:
         self.srv._ensure_libraries()
@@ -629,7 +630,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         db = self.srv.db
         db.upsert_zone_state("PrimarySync", sync_token="tok-stored", total_remote_count=1, initial_crawl_done=True,
                              media_kinds_backfilled=True)
-        db.upsert_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
+        db.upsert_zone_state(reading_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
                              initial_crawl_done=True)
         self.srv._upsert_asset_batch([records_mod._asset_to_row(
             _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
@@ -644,7 +645,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertIn("Authentication required for Account.", str(exc))  # pyicloud's rewrite
         self.assertEqual(getattr(exc, "status", None), 500)
         self.assertFalse(server_mod._is_refusal(exc))
-        self.assertTrue(server_mod._is_transient_error(exc))
+        self.assertTrue(reading_mod._is_transient_error(exc))
 
         self.hosts.failures["changes/zone"] = [failed]
         self.srv._run_sync("incremental")
@@ -671,7 +672,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.hosts.shared_zones = []
         db = self.srv.db
         db.upsert_zone_state("PrimarySync", sync_token="tok-stored", total_remote_count=2, initial_crawl_done=True)
-        db.upsert_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
+        db.upsert_zone_state(reading_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
                              initial_crawl_done=True)
         when = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
         self.srv._upsert_asset_batch([records_mod._asset_to_row(_FakeAsset(a, f"{a}.jpg", when), "PrimarySync")
@@ -683,9 +684,9 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
             self.hosts.asset(name)
         self.hosts.assets_in["PrimarySync"]["A1"]["fields"]["someCount"] = {"type": "INT64", "value": "not a number"}
         self.hosts.assets_in["PrimarySync"]["A2"]["fields"]["assetSubtypeV2"] = {"type": "INT64", "value": 3}
-        client = server_mod._all_photos(self.srv._ensure_libraries()["root"])._client
+        client = reading_mod._all_photos(self.srv._ensure_libraries()["root"])._client
         with self.assertRaises(PhotosApiError):
-            client.lookup(record_names=["A1", "A2"], zone_id=server_mod._make_zone_id_req("PrimarySync"))
+            client.lookup(record_names=["A1", "A2"], zone_id=reading_mod._make_zone_id_req("PrimarySync"))
 
         self.srv._run_sync("incremental")
         state = db.get_zone_state("PrimarySync")
@@ -701,7 +702,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         db = self.srv.db
         db.upsert_zone_state("PrimarySync", sync_token="tok-stored", total_remote_count=1, initial_crawl_done=True,
                              media_kinds_backfilled=True)
-        db.upsert_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
+        db.upsert_zone_state(reading_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
                              initial_crawl_done=True)
         self.srv._upsert_asset_batch([records_mod._asset_to_row(
             _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
@@ -1190,7 +1191,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         lib = self.srv._libraries["root"]
 
         def timeout(**kwargs: Any) -> Any:
-            raise server_mod.requests.Timeout("read timed out")
+            raise reading_mod.requests.Timeout("read timed out")
 
         with patch.object(lib._client, "modify", timeout):
             self.add_waiting()
@@ -1627,7 +1628,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
         def timeout(*, operations: list[Any], **kwargs: Any) -> Any:
             sent.append([op.record.recordName for op in operations])
-            raise server_mod.requests.Timeout("read timed out")
+            raise reading_mod.requests.Timeout("read timed out")
 
         with patch.object(lib._client, "modify", timeout):
             reply = self.add(album, "P1", "S1")
@@ -1756,7 +1757,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
         def timeout(**kwargs: Any) -> Any:
             sent.append(1)
-            raise server_mod.requests.Timeout("read timed out")
+            raise reading_mod.requests.Timeout("read timed out")
 
         with patch.object(lib._client, "modify", timeout):
             reply = self.add(album, "P1")
@@ -1915,7 +1916,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 def modify(**kwargs: Any) -> Any:
                     sent.append(kwargs)
                     if how == "no answer":
-                        raise server_mod.requests.Timeout("read timed out")
+                        raise reading_mod.requests.Timeout("read timed out")
                     return real(**kwargs)
                 self.hosts.modify_answers = [answer]
                 with patch.object(lib._client, "modify", modify):
@@ -2344,7 +2345,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
         def timeout(**kwargs: Any) -> Any:
             sent.append(1)
-            raise server_mod.requests.Timeout("read timed out")
+            raise reading_mod.requests.Timeout("read timed out")
 
         with patch.object(lib._client, "modify", timeout):
             reply = self.remove(album, "P1")
@@ -2526,7 +2527,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def test_a_photo_added_again_elsewhere_that_icloud_could_not_be_asked_about_comes_with_the_next_sync(self) -> None:
         """What showed it must not be left behind: neither the album's mark nor the feed's token moves on."""
-        key = server_mod.ALBUM_RELATIONS_ZONE_KEY
+        key = reading_mod.ALBUM_RELATIONS_ZONE_KEY
         for name in ("P2", "ours"):
             with self.subTest(name):
                 self.setUp()
@@ -2845,14 +2846,14 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def test_a_photo_added_while_its_album_is_being_listed_stays(self) -> None:
         self.upload_an_unlisted_member()
-        records_gone = server_mod._records_gone
+        records_gone = reading_mod._records_gone
 
         def then_another_is_added(lib: Any, zone_name: str, names: list[str]) -> dict[str, bool]:
             # The upload thread stores another member after this sync asked about the first.
             answers = records_gone(lib, zone_name, names)
             self.srv.db.add_album_member("TRIP", "N2")
             return answers
-        with patch.object(server_mod, "_records_gone", side_effect=then_another_is_added):
+        with patch.object(reading_mod, "_records_gone", side_effect=then_another_is_added):
             self.sync_album_change()
         self.assertEqual(self.live_albums(), {"TRIP": ["N1", "N2", "P1"]})
 
@@ -2902,7 +2903,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         db = self.srv.db
         db.upsert_zone_state("PrimarySync", sync_token="tok-stored", total_remote_count=0, initial_crawl_done=True,
                              media_kinds_backfilled=True)
-        db.upsert_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
+        db.upsert_zone_state(reading_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
                              initial_crawl_done=True)
         self.hosts.private_zones = self.hosts.private_zones[:1]
         self.hosts.shared_zones = []
@@ -2947,7 +2948,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
             return dict(self.srv.db._conn.execute("SELECT asset_id, zone_name FROM assets WHERE NOT is_deleted"))
 
     def albums_synced(self) -> bool:
-        state = self.srv.db.get_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL)
+        state = self.srv.db.get_zone_state(reading_mod.USER_ALBUMS_SYNC_SENTINEL)
         return bool(state and state.initial_crawl_done)
 
     def recently_deleted(self) -> dict[str, tuple[str, int]]:
@@ -2963,7 +2964,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
     def test_recently_deleted_is_the_album_pyicloud_lists(self) -> None:
         lib = _discover_libraries(self.hosts.photos)["root"]
         sent = []
-        for album in (server_mod._recently_deleted(lib), lib.albums[SmartAlbumEnum.RECENTLY_DELETED]):
+        for album in (reading_mod._recently_deleted(lib), lib.albums[SmartAlbumEnum.RECENTLY_DELETED]):
             list(album._get_photos_at(0, DirectionEnum.ASCENDING, 5))
             sent.append(self.hosts.sent("/records/query")[-1])
         self.assertEqual(sent[0], sent[1])
@@ -3063,7 +3064,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         for key, lib in _discover_libraries(self.hosts.photos).items():
             with self.subTest(key):
                 sent = []
-                for album in (server_mod._all_photos(lib), lib.all):
+                for album in (reading_mod._all_photos(lib), lib.all):
                     list(album._get_photos_at(0, DirectionEnum.ASCENDING, 5))
                     sent.append(self.hosts.sent("/records/query")[-1])
                 self.assertEqual(sent[0], sent[1])

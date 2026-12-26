@@ -29,6 +29,7 @@ from pyicloud.services.photos.service import BasePhotoAlbum, BasePhotoLibrary, P
 
 from chitra_sync import records as records_mod
 from chitra_sync import downloader as downloader_mod
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as server_mod
 from chitra_sync.db import PARTIAL_PREFIX, compute_local_day, sharded_rel_path
 from chitra_sync.redact import redact_text
@@ -343,7 +344,7 @@ class RealPyiCloudContractTests(unittest.TestCase):
                 with self.assertRaises(Exception) as caught:
                     list(client.iter_changes(zone_req=req))
                 self.assertFalse(server_mod._is_auth_error(caught.exception))
-                self.assertEqual(server_mod._is_transient_error(caught.exception), transient)
+                self.assertEqual(reading_mod._is_transient_error(caught.exception), transient)
 
     def test_a_409_on_changes_keeps_the_token_and_the_session(self) -> None:
         for body in (json.dumps({"serverErrorCode": "TRY_AGAIN_LATER"}).encode(), b""):
@@ -430,7 +431,7 @@ class SyncServerTests(unittest.TestCase):
                              load_apple_id_fn=lambda: "fixture@example.com", save_apple_id_fn=lambda _: True)
             try:
                 srv._do_auth_resume("fixture@example.com")
-                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")
                 asked.clear()
                 srv._downloader.download_one("edited", "original")
@@ -513,7 +514,7 @@ class SyncServerTests(unittest.TestCase):
                              load_apple_id_fn=lambda: "fixture@example.com", save_apple_id_fn=lambda _: True)
             try:
                 srv._do_auth_resume("fixture@example.com")
-                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")
                 srv._downloader.download_one("preview-photo", "preview_source")
                 ready = [e for e in _parse_events(out) if e.get("event") == "asset_ready"
@@ -793,7 +794,7 @@ class SyncServerTests(unittest.TestCase):
                 )
 
                 srv._do_auth_resume("alice@example.com")
-                with patch.object(server_mod, "CRAWL_PAGE_SIZE", 2), patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 4):
+                with patch.object(reading_mod, "CRAWL_PAGE_SIZE", 2), patch.object(reading_mod, "DB_COMMIT_BATCH_SIZE", 4):
                     srv._run_sync("incremental")
 
                 # Must fetch page 0 first, then resume at the stored offset 6, starting
@@ -856,7 +857,7 @@ class SyncServerTests(unittest.TestCase):
                 )
 
                 srv._do_auth_resume("alice@example.com")
-                with patch.object(server_mod, "CRAWL_PAGE_SIZE", 2), patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 4):
+                with patch.object(reading_mod, "CRAWL_PAGE_SIZE", 2), patch.object(reading_mod, "DB_COMMIT_BATCH_SIZE", 4):
                     srv._run_sync("incremental")
 
                 # Must fetch page 0 first, then jump straight to the 8 existing rows, one
@@ -916,9 +917,9 @@ class SyncServerTests(unittest.TestCase):
 
                 srv._do_auth_resume("alice@example.com")
                 with (
-                    patch.object(server_mod, "CRAWL_PAGE_SIZE", 2),
-                    patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 2),
-                    patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0),
+                    patch.object(reading_mod, "CRAWL_PAGE_SIZE", 2),
+                    patch.object(reading_mod, "DB_COMMIT_BATCH_SIZE", 2),
+                    patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0),
                 ):
                     srv._run_sync("incremental")
 
@@ -940,9 +941,9 @@ class SyncServerTests(unittest.TestCase):
                 out.truncate(0)
                 out.seek(0)
                 with (
-                    patch.object(server_mod, "CRAWL_PAGE_SIZE", 2),
-                    patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 4),
-                    patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0),
+                    patch.object(reading_mod, "CRAWL_PAGE_SIZE", 2),
+                    patch.object(reading_mod, "DB_COMMIT_BATCH_SIZE", 4),
+                    patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0),
                 ):
                     srv._run_sync("full")
                 noop_batches = [e for e in _parse_events(out) if e.get("event") == "catalog_batch"]
@@ -973,8 +974,9 @@ class SyncServerTests(unittest.TestCase):
             try:
                 srv._do_auth_resume("alice@example.com")
                 with (
-                    patch.object(server_mod, "CRAWL_PAGE_SIZE", 2),
+                    patch.object(reading_mod, "CRAWL_PAGE_SIZE", 2),
                     patch.object(server_mod, "PINNED_HEAD_ASSET_LIMIT", 3),
+                    patch.object(reading_mod, "PINNED_HEAD_ASSET_LIMIT", 3),
                     patch.object(server_mod, "MAX_LIVE_ASSET_CACHE", 4),
                 ):
                     srv._run_sync("incremental")
@@ -1059,7 +1061,7 @@ class SyncServerTests(unittest.TestCase):
             )
             try:
                 srv._do_auth_resume("alice@example.com")
-                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")
 
                 # 1. Refuses MP4 payload in thumb tier!
@@ -1647,8 +1649,8 @@ class SyncServerTests(unittest.TestCase):
                         "albumType": {"value": kind}, "parentId": {"value": parent},
                     }}
                     for aid, title, kind, parent in (
-                        ("folder", "Trips", server_mod.AlbumTypeEnum.FOLDER.value, "----Root-Folder----"),
-                        ("album", "Winter", server_mod.AlbumTypeEnum.ALBUM.value, "folder"),
+                        ("folder", "Trips", reading_mod.AlbumTypeEnum.FOLDER.value, "----Root-Folder----"),
+                        ("album", "Winter", reading_mod.AlbumTypeEnum.ALBUM.value, "folder"),
                     )
                 ]
 
@@ -1714,7 +1716,7 @@ class SyncServerTests(unittest.TestCase):
                 srv._do_auth_resume("fixture@example.com")
                 with patch.object(primary.all, "_get_photos_at", page_callback(primary.all._get_photos_at)), \
                      patch.object(shared_lib.all, "_get_photos_at", page_callback(shared_lib.all._get_photos_at)), \
-                     patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                     patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")
                 self.assertEqual(discovery_phases, ["albums", "albums"])
                 self.assertTrue(snapshots)
@@ -1765,7 +1767,7 @@ class SyncServerTests(unittest.TestCase):
                             if failure == "pause":
                                 srv._sync_cancel.set()
                             elif failure == "auth":
-                                raise server_mod.PyiCloudAuthRequiredException("fixture@example.com", requests.Response())
+                                raise reading_mod.PyiCloudAuthRequiredException("fixture@example.com", requests.Response())
                             else:
                                 raise requests.ConnectionError("Synthetic listing failure")
 
@@ -1805,7 +1807,7 @@ class SyncServerTests(unittest.TestCase):
                             source_id=source, album_id="cached", zone_name=zone,
                             kind="shared" if shared else "album", title="Cached album", sync_tag="old-tag")])
                         srv.db.replace_album_members(source, "cached", [AlbumMemberRow(asset_id="cached-photo", position=0)])
-                        with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                             srv._run_sync("incremental")
                         self.assertEqual(len(listing_calls), 1)
                         self.assertEqual(conn.execute(
@@ -1814,7 +1816,7 @@ class SyncServerTests(unittest.TestCase):
                         self.assertEqual(conn.execute(
                             "SELECT asset_id FROM album_assets WHERE source_id = ?", (source,)
                         ).fetchall(), [("cached-photo",)])
-                        sentinel = server_mod.SHARED_STREAM_SYNC_SENTINEL if shared else server_mod.USER_ALBUMS_SYNC_SENTINEL
+                        sentinel = reading_mod.SHARED_STREAM_SYNC_SENTINEL if shared else reading_mod.USER_ALBUMS_SYNC_SENTINEL
                         state = srv.db.get_zone_state(sentinel, source_id=source)
                         self.assertTrue(state is None or not state.initial_crawl_done)
                         self.assertEqual([e for e in _parse_events(out) if e.get("event") == "sync_progress"][-1]["phase"], "idle")
@@ -1830,7 +1832,7 @@ class SyncServerTests(unittest.TestCase):
                         srv._sync_cancel.clear()
                         if failure == "auth":
                             srv._do_auth_resume("fixture@example.com")
-                        with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                             srv._run_sync("incremental")
                         self.assertEqual(len(listing_calls), 2)
                         self.assertEqual(conn.execute(
@@ -1956,7 +1958,7 @@ class SyncServerTests(unittest.TestCase):
             )
             try:
                 srv._do_auth_resume("alice@example.com")
-                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")
 
                 conn = sqlite3.connect(str(db_path))
@@ -2011,7 +2013,7 @@ class SyncServerTests(unittest.TestCase):
                 lib._changes = [
                     SimpleNamespace(record_name="alb-sf", record_type="CPLAlbum", deleted=False),
                 ]
-                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")
                 self.assertEqual(shared_alb.crawl_calls, 1)  # unchanged ctag skipped!
 
@@ -2252,7 +2254,7 @@ class SyncServerTests(unittest.TestCase):
             try:
                 srv._do_auth_resume("alice@example.com")
                 with patch.object(srv._downloader, "queue_fetches", side_effect=_record_sync_fetches):
-                    with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                    with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                         srv._run_sync("incremental")
 
                     srv.db.sync_albums_metadata("icloud", [
@@ -2262,7 +2264,7 @@ class SyncServerTests(unittest.TestCase):
 
                 # Only sh-1 remains after page 2 tombstone; relation token checkpointed & done.
                 self.assertEqual(srv.db.get_album_counts("icloud")["alb-mix"], 1)
-                rel_state = srv.db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY)
+                rel_state = srv.db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY)
                 self.assertIsNotNone(rel_state)
                 self.assertEqual(rel_state.sync_token, "rel-tok-2")
                 self.assertTrue(rel_state.initial_crawl_done)
@@ -2272,7 +2274,7 @@ class SyncServerTests(unittest.TestCase):
                     srv._sync_primary_album_relations("PrimarySync", primary_lib, active_album_ids={"alb-mix"})
                 self.assertEqual(post_calls[2].get("syncToken"), "rel-tok-2")
                 self.assertNotIn("syncToken", post_calls[3])
-                self.assertEqual(srv.db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "rel-tok-3")
+                self.assertEqual(srv.db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "rel-tok-3")
 
                 # The relation sync asked for the new cover; nothing has downloaded it.
                 self.assertIn("sh-1", sync_queued)
@@ -2393,7 +2395,7 @@ class SyncServerTests(unittest.TestCase):
                 )
 
                 # SharedStream:v2 count verification detects 1 != 5 and crawls ALL 5 despite identical ctag!
-                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._sync_shared_albums(fake_api.photos._shared_library, mode="incremental")
                 self.assertEqual(srv.db.get_album_counts("icloud_shared")["guid-big"], 5)
                 self.assertEqual(srv.db.lookup_shared_album_positions("guid-big", ["sa-4"]), {"sa-4": 4})
@@ -2457,7 +2459,7 @@ class SyncServerTests(unittest.TestCase):
                     if shared:
                         srv.db.ensure_shared_albums_source()
                         srv.db.upsert_zone_state(
-                            server_mod.SHARED_STREAM_SYNC_SENTINEL, sync_token=None,
+                            reading_mod.SHARED_STREAM_SYNC_SENTINEL, sync_token=None,
                             total_remote_count=1, initial_crawl_done=True, source_id=source,
                         )
                     else:
@@ -2477,7 +2479,7 @@ class SyncServerTests(unittest.TestCase):
                         else:
                             srv._run_sync("full" if album.interrupt else "incremental")
 
-                    with patch.object(srv._downloader, "queue_fetches"), patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                    with patch.object(srv._downloader, "queue_fetches"), patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                         sync()
                         with srv.db._lock:
                             stored = srv.db._conn.execute(
@@ -2537,14 +2539,14 @@ class SyncServerTests(unittest.TestCase):
                     kind="album", title="Album",
                 )])
                 srv.db.upsert_zone_state(
-                    server_mod.ALBUM_RELATIONS_ZONE_KEY, sync_token="relation-old",
+                    reading_mod.ALBUM_RELATIONS_ZONE_KEY, sync_token="relation-old",
                     total_remote_count=1, initial_crawl_done=True,
                 )
                 with patch.object(srv._downloader, "queue_fetches"):
                     srv._sync_user_albums("PrimarySync", lib, has_shared_library=True)
                 self.assertTrue(srv._stop_event.is_set())
-                self.assertFalse(srv.db.get_zone_state(server_mod.USER_ALBUMS_SYNC_SENTINEL).initial_crawl_done)
-                self.assertEqual(srv.db.get_zone_state(server_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "relation-old")
+                self.assertFalse(srv.db.get_zone_state(reading_mod.USER_ALBUMS_SYNC_SENTINEL).initial_crawl_done)
+                self.assertEqual(srv.db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "relation-old")
             finally:
                 srv.shutdown()
 
@@ -2621,7 +2623,7 @@ class SyncServerTests(unittest.TestCase):
             )
             try:
                 srv._do_auth_resume("alice@example.com")
-                with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")
 
                 # Warm URL cache from sync -> downloading newest item sh-399 needs 0 webgetassets calls.
@@ -2671,8 +2673,8 @@ class SyncPauseTests(unittest.TestCase):
             save_apple_id_fn=lambda _: True,
         )
         self.srv._do_auth_resume("alice@example.com")
-        self._patches = [patch.object(server_mod, "CRAWL_PAGE_SIZE", 2),
-                         patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 2)]
+        self._patches = [patch.object(reading_mod, "CRAWL_PAGE_SIZE", 2),
+                         patch.object(reading_mod, "DB_COMMIT_BATCH_SIZE", 2)]
         for p in self._patches:
             p.start()
 
@@ -3117,7 +3119,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
             return {"root": newer_library}
 
         with patch("chitra_sync.server._discover_libraries", side_effect=discover), \
-                patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+                patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
             self.srv._run_sync("incremental")
             self._discovered()
         self.assertIs(searched[0], old_api.photos)

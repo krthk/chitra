@@ -28,6 +28,7 @@ from scale_harness import make_server
 from test_accounts import ALICE, AccountTestCase
 
 from chitra_sync import recording, writes
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as S
 from chitra_sync.redact import redact_text
 
@@ -124,7 +125,7 @@ class SyncTests(RecordingCase):
     def test_a_sync_records_its_run_each_zones_time_a_skipped_record_and_a_failed_download(self) -> None:
         fast, slow = FakeZone(count=120), FakeZone("SharedSync-1", count=250, prefix="s-", rpc_latency=0.05)
         bad = fast.asset_name(5)
-        parse = S._asset_to_row
+        parse = reading_mod._asset_to_row
 
         def broken(asset: Any, zone_name: str, **kwargs: Any) -> Any:
             if getattr(asset, "asset_id", None) == bad:
@@ -134,7 +135,7 @@ class SyncTests(RecordingCase):
         srv, _, _ = make_server(self.tmp, [fast, slow])
         self.addCleanup(srv.shutdown)
         srv.handle_command({"cmd": "hello", "id": 1, "record": True})
-        with patch.object(S, "_asset_to_row", broken), patch.object(S, "EAGER_THUMB_PREFETCH", 0):
+        with patch.object(reading_mod, "_asset_to_row", broken), patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
             srv._run_sync("incremental")
 
         start, end = self.of("run", phase="start"), self.of("run", phase="end")
@@ -190,7 +191,7 @@ class SyncTests(RecordingCase):
         zone = FakeZone(count=30)
         srv, _, _ = make_server(self.tmp, [zone])
         self.addCleanup(srv.shutdown)
-        with patch.object(S, "EAGER_THUMB_PREFETCH", 0):  # no downloads but these
+        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):  # no downloads but these
             srv._run_sync("incremental")
         here, refused = zone.asset_name(8), zone.asset_name(7)
         srv._downloader.download_one(here, "thumb")  # on disk from now on
@@ -502,7 +503,7 @@ class ServerTests(RecordingCase):
             srv._sync_running = True
             try:
                 srv.handle_command({"cmd": "hello", "id": 1, "record": True})
-                with patch.object(S, "_asset_to_row", lambda asset, zone_name, **kw: SimpleNamespace(
+                with patch.object(reading_mod, "_asset_to_row", lambda asset, zone_name, **kw: SimpleNamespace(
                         asset_id=asset.asset_id, added_epoch_ms=0)):
                     members, _ = srv._crawl_album_members(Album(), "PrimarySync", source_id="icloud", page_size=20)
                 self.assertEqual(len(members), 300)  # 16 pages, 1.6 s
@@ -558,7 +559,7 @@ class ServerTests(RecordingCase):
         zone = FakeZone(count=30)
         bad = zone.asset_name(20)
         srv = self.server(zone)
-        crawl, parse = srv._crawl_zone_newest_first, S._asset_to_row
+        crawl, parse = srv._crawl_zone_newest_first, reading_mod._asset_to_row
 
         def started_now(*args: Any, **kwargs: Any) -> Any:
             srv.handle_command({"cmd": "hello", "id": 1, "record": True})
@@ -569,7 +570,7 @@ class ServerTests(RecordingCase):
                 raise ValueError("no assetDate")
             return parse(asset, zone_name, **kwargs)
 
-        with patch.object(srv, "_crawl_zone_newest_first", started_now), patch.object(S, "_asset_to_row", broken):
+        with patch.object(srv, "_crawl_zone_newest_first", started_now), patch.object(reading_mod, "_asset_to_row", broken):
             srv._run_sync("incremental")
         (start,), (end,) = self.of("run", phase="start"), self.of("run", phase="end")
         self.assertEqual((start["partial"], end["partial"], end["outcome"], end["skipped"]), (True, True, "done", 1))
@@ -589,7 +590,7 @@ class ServerTests(RecordingCase):
         self.addCleanup(older.shutdown)
         self.addCleanup(newer.shutdown)
         newer.handle_command({"cmd": "hello", "id": 1, "record": True})
-        parse = S._asset_to_row
+        parse = reading_mod._asset_to_row
 
         def broken(asset: Any, zone_name: str, **kwargs: Any) -> Any:
             if getattr(asset, "asset_id", None) in (older_bad, newer_bad):
@@ -618,7 +619,7 @@ class ServerTests(RecordingCase):
             newer_crawled.set()
             older_runs.join(10)
 
-        with patch.object(S, "_asset_to_row", broken), \
+        with patch.object(reading_mod, "_asset_to_row", broken), \
                 patch.object(older, "_crawl_zone_newest_first", crawled_then(older, older_waits)), \
                 patch.object(newer, "_crawl_zone_newest_first", crawled_then(newer, newer_waits)):
             older_runs.start()

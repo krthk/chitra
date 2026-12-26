@@ -14,6 +14,7 @@ from unittest.mock import patch
 from fake_cloudkit import FakeZone
 from scale_harness import make_server
 
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as S
 from chitra_sync.db import AlbumRow, SyncDatabase
 
@@ -25,7 +26,7 @@ class AlbumMembersTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.tmp = Path(folder.name)
-        patcher = patch.object(S, "EAGER_THUMB_PREFETCH", 0)
+        patcher = patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.zone = FakeZone(count=30)
@@ -249,7 +250,7 @@ class AlbumMembersTests(unittest.TestCase):
         self.sync()
         added = self.zone.asset_name(25)
         self.srv.db.add_album_member("AL1", added)  # as an upload into the album does
-        with patch.object(S, "_records_gone", side_effect=lambda _lib, _zone, names: dict.fromkeys(names, False)):
+        with patch.object(reading_mod, "_records_gone", side_effect=lambda _lib, _zone, names: dict.fromkeys(names, False)):
             self.zone.add_to_album("AL1", [22])
             self.assertEqual(self.sync(), ["AL1"])
             self.assertIn(added, self.stored()["AL1"])
@@ -294,7 +295,7 @@ class AlbumMembersTests(unittest.TestCase):
                 self.sql("DROP TABLE asset_towns_map")
                 self.sql("PRAGMA user_version = 17")
                 self.sql(f"UPDATE sync_zones SET initial_crawl_done = {done}"
-                         f" WHERE zone_name = '{S.USER_ALBUMS_SYNC_SENTINEL}'")
+                         f" WHERE zone_name = '{reading_mod.USER_ALBUMS_SYNC_SENTINEL}'")
                 self.restart()
                 self.assertEqual(self.stored(), before)
                 if done:  # nothing is owed until an album changes, as before

@@ -23,6 +23,7 @@ from scale_harness import make_server
 from test_after_close import WorkCase
 from test_shared_server import GUARD_SEC, Client
 
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as server_mod
 from chitra_sync.db import LAST_SYNC_KEY
 
@@ -487,7 +488,7 @@ class WhatASyncReadTests(unittest.TestCase):
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        patcher = patch.multiple(server_mod, EAGER_THUMB_PREFETCH=0, CRAWL_PAGE_SIZE=100)
+        patcher = patch.multiple(reading_mod, EAGER_THUMB_PREFETCH=0, CRAWL_PAGE_SIZE=100)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.zone = FakeZone(count=600)

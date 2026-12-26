@@ -28,6 +28,7 @@ from scale_harness import EventSink, db_active_names, make_server, tuning_consta
 
 from chitra_sync import db as db_mod
 from chitra_sync import downloader as downloader_mod
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as server_mod
 
 HARNESS = Path(__file__).resolve().parent / "scale_harness.py"
@@ -78,7 +79,7 @@ class _Tmp(unittest.TestCase):
 class ReportTests(unittest.TestCase):
     def test_a_report_names_the_settings_of_every_sidecar_module(self) -> None:
         constants = tuning_constants()
-        for name, value in (("CRAWL_PAGE_SIZE", server_mod.CRAWL_PAGE_SIZE),
+        for name, value in (("CRAWL_PAGE_SIZE", reading_mod.CRAWL_PAGE_SIZE),
                             ("DOWNLOAD_WORKERS", downloader_mod.DOWNLOAD_WORKERS),
                             ("QUEUE_COMPACT_MIN_STALE", downloader_mod.QUEUE_COMPACT_MIN_STALE),
                             ("READ_AHEAD_DOWNLOADS", downloader_mod.READ_AHEAD_DOWNLOADS),
@@ -101,7 +102,7 @@ class CrawlResumeTests(_Tmp):
         self.sync_once(zone)
         state = _query_one(self.db, "SELECT initial_crawl_done, crawl_offset FROM sync_zones WHERE source_id = 'icloud' AND zone_name = 'PrimarySync'")
         self.assertEqual(state[0], 0, "an interrupted crawl must not be marked done")
-        self.assertGreaterEqual(state[1], min(stop_rank, n) - server_mod.CRAWL_PAGE_SIZE)
+        self.assertGreaterEqual(state[1], min(stop_rank, n) - reading_mod.CRAWL_PAGE_SIZE)
 
         # While the app was closed: new photos, and many removals above the crawl cursor.
         zone = build_zone_at_epoch(n, 1, churn_pct=churn_pct)
@@ -113,7 +114,7 @@ class CrawlResumeTests(_Tmp):
         self.assert_matches_remote(zone)
 
     def test_resume_after_interruption_at_many_points(self) -> None:
-        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 50), patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 100):
+        with patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50), patch.object(reading_mod, "DB_COMMIT_BATCH_SIZE", 100):
             for stop in (50, 400, 1150, 1950):
                 with self.subTest(stop=stop):
                     self.tearDown()
@@ -123,12 +124,12 @@ class CrawlResumeTests(_Tmp):
     def test_resume_survives_more_remote_deletions_than_a_page(self) -> None:
         # 300 removals above the cursor shift every later asset up by six 50-item pages.
         # Resuming at the stored offset (or one page before it) would skip them for good.
-        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 50), patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 100):
+        with patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50), patch.object(reading_mod, "DB_COMMIT_BATCH_SIZE", 100):
             self._interrupted_then_resumed(1500, churn_pct=0.5, removed=300)
 
     def test_clean_crawl_makes_one_query_per_page(self) -> None:
         zone = FakeZone(count=900)
-        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 50):
+        with patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50):
             self.sync_once(zone)
         self.assert_matches_remote(zone)
         # 49 new ranks per page (one overlap rank), plus the final probe; no gap rewinds.
@@ -143,7 +144,7 @@ class CrawlResumeTests(_Tmp):
                 added.append(zone.add_new(40))
 
         zone.fault_hook = add_during_crawl
-        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 50):
+        with patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50):
             self.sync_once(zone)
             self.sync_once(zone)
         self.assert_matches_remote(zone)
@@ -204,7 +205,7 @@ class DeltaTests(_Tmp):
 
         srv._batch_lookup_assets = spy  # type: ignore[method-assign]
         try:
-            with patch.object(server_mod, "CHANGES_APPLY_CHUNK", 200):
+            with patch.object(reading_mod, "CHANGES_APPLY_CHUNK", 200):
                 srv._run_sync("incremental")
         finally:
             srv.shutdown()
@@ -235,7 +236,7 @@ class DeltaTests(_Tmp):
         zone.fault_hook = fail_on_page
         queries_before = zone.rpc_counts["query"]
         # Chunks larger than the delta: only the error path can apply and checkpoint.
-        with patch.object(server_mod, "CHANGES_APPLY_CHUNK", 10**6), patch.object(server_mod, "TOMBSTONE_APPLY_CHUNK", 10**6):
+        with patch.object(reading_mod, "CHANGES_APPLY_CHUNK", 10**6), patch.object(reading_mod, "TOMBSTONE_APPLY_CHUNK", 10**6):
             self.sync_once(zone)
         token = _query_one(self.db, "SELECT sync_token FROM sync_zones WHERE source_id = 'icloud' AND zone_name = 'PrimarySync'")[0]
         # The 8th page request failed: pages 1-7 were read, and page 6 is the last one
@@ -270,7 +271,7 @@ class DeltaTests(_Tmp):
                     raise exc
 
         zone.fault_hook = hook
-        with patch.object(server_mod, "CHANGES_APPLY_CHUNK", chunk):
+        with patch.object(reading_mod, "CHANGES_APPLY_CHUNK", chunk):
             sink = self.sync_once(zone)
         zone.fault_hook = None
         return zone, sink
@@ -396,7 +397,7 @@ class DeltaTests(_Tmp):
         # A re-crawl where only the two newest pages hold changes: the second page's
         # change must not wait for the end of a long run of unchanged pages.
         zone = FakeZone(count=600)
-        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 50), patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 50):
+        with patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50), patch.object(reading_mod, "DB_COMMIT_BATCH_SIZE", 50):
             self.sync_once(zone)
             zone.edit([539, 349])  # ranks 60 and 250: two separate early flushes
             seen_at_slow_page: list[int] = []
@@ -427,7 +428,7 @@ class DeltaTests(_Tmp):
 
     def test_catalog_batch_coalesced_and_flushed_before_idle(self) -> None:
         zone = FakeZone(count=900)
-        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 50), patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 50):
+        with patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50), patch.object(reading_mod, "DB_COMMIT_BATCH_SIZE", 50):
             sink = self.sync_once(zone)
         self.assertLessEqual(len(sink.batches), 3, "crawl pages are coalesced")
         self._assert_flushed_before_idle(sink, 900)
@@ -435,7 +436,7 @@ class DeltaTests(_Tmp):
     def test_catalog_batch_flushed_before_idle_when_crawl_fails(self) -> None:
         zone = FakeZone(count=900)
         zone.fault_hook = lambda kind, offset: (_ for _ in ()).throw(Fault("down")) if kind == "query" and offset > 400 else None
-        with patch.object(server_mod, "CRAWL_PAGE_SIZE", 50), patch.object(server_mod, "DB_COMMIT_BATCH_SIZE", 50):
+        with patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50), patch.object(reading_mod, "DB_COMMIT_BATCH_SIZE", 50):
             sink = self.sync_once(zone)
         self._assert_flushed_before_idle(sink, len(_all_rows(self.db)))
 
@@ -447,7 +448,7 @@ class DownloadQueueTests(_Tmp):
         self.sync_once(zone)
         zone.downloads.clear()
         zone.rpc_counts = {k: 0 for k in zone.rpc_counts}
-        with patch.object(downloader_mod, "DOWNLOAD_WORKERS", workers), patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
+        with patch.object(downloader_mod, "DOWNLOAD_WORKERS", workers), patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
             srv, sink, _ = make_server(self.tmp, [zone])
         return srv, sink
 

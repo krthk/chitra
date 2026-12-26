@@ -21,6 +21,7 @@ from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 from scale_harness import make_server
 
 from chitra_sync import records as records_mod
+from chitra_sync import reading as reading_mod
 from chitra_sync import server as S
 from chitra_sync.db import FaceCropRow, PersonRow, face_crop_rel_path
 
@@ -74,7 +75,7 @@ class PeopleTests(unittest.TestCase):
             self.restart()
         asked = len(self.zone.people_requests)
         self.zone.fault_hook = (lambda kind, _offset: on_rpc(kind)) if on_rpc else None
-        with patch.object(S, "EAGER_THUMB_PREFETCH", 0):
+        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
             self.srv.handle_command(START)
             self.srv._sync_thread.join(timeout=30)  # a guard against a hang
         self.assertFalse(self.srv._sync_thread.is_alive())
@@ -335,7 +336,7 @@ class PeopleTests(unittest.TestCase):
         stored = self.people(), self.crops(), self.files()
         self.sql("UPDATE sync_zones SET people_backfilled = 0, people_sync_token = NULL")
         with patch.object(self.zone, "person_record", side_effect=AssertionError):
-            with patch.object(S, "PEOPLE_RECORD_TYPES", ("CPLOther",)):
+            with patch.object(reading_mod, "PEOPLE_RECORD_TYPES", ("CPLOther",)):
                 self.sync()
         self.assertEqual((self.people(), self.crops(), self.files()), stored)
 
@@ -375,7 +376,7 @@ class PeopleTests(unittest.TestCase):
             self.zone.set_crop(f"C{n}", "P1")
         self.zone.crop_status = {c: 503 for c in self.zone.people if c.startswith("C")}
         self.sync()
-        self.assertEqual(len(self.zone.crop_requests), S.FACE_CROP_MAX_FAILURES)
+        self.assertEqual(len(self.zone.crop_requests), reading_mod.FACE_CROP_MAX_FAILURES)
         self.assertEqual(self.state()[0], 0)
         self.zone.crop_status = {"C1": 503}  # one that keeps failing doesn't hold the others up
         self.sync()
