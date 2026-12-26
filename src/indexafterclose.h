@@ -24,10 +24,16 @@ std::optional<config::Values> allowed(const Backend::Options &options);
 void start(const QStringList &program);
 // The same after a command's sync, unless the window is open or nothing waits that it may do something about.
 void startAfterSync(const Backend::Options &options);
-// Is it: returns the exit code once nothing is left that it may do.
-int run();
+// The same for a sync that a command leaves running (#759): it waits for that to end (cli::waitForSync()), then looks
+// as startAfterSync() does. Started only when the settings allow a run and the window isn't open, and not waited
+// for: a second one finds the lock taken and ends. starter: the `chitra-sync sync` that asks for the sync, or 0.
+void startWhenSynced(const Backend::Options &options, qint64 starter);
+// Is it: returns the exit code once nothing is left that it may do. args: its command line, with
+// `--after-sync <starter>` as startWhenSynced() starts it.
+int run(const QStringList &args);
 
-// How far it is ("phase", "done", "total", as IndexJob::progress()); nullopt when none runs.
+// How far it is ("phase", "done", "total", as IndexJob::progress()); nullopt when none runs. Its "phase" is
+// "sync" while it waits for that (#759).
 std::optional<QJsonObject> report(const QString &dataDir);
 
 enum class Stop { NotRunning, Stopped, Failed };

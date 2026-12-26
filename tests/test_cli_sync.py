@@ -452,8 +452,107 @@ class CliSyncTests(WorkCase):
         self.read("sync")
         self.assertTrue(done.exists())
         self.wait_until(lambda: not self.is_held("index-after-close.lock", fcntl.lockf), "the index run to end")
+        self.assertEqual(self.indexed(), {self.a, self.b})
+
+    def indexed(self) -> set[str]:
+        """The photos in the index; a read now starts no sync."""
         self.synced(ago=RECENT)
-        self.assertEqual({a["id"] for a in self.read("search", "--text", "1 0 0 0")["assets"]}, {self.a, self.b})
+        return {a["id"] for a in self.read("search", "--text", "1 0 0 0")["assets"]}
+
+    def index_waits(self) -> None:
+        """An index of one photo, and another with an image here that the next index run adds."""
+        self.env["CHITRA_SEARCH_INDEX"] = "auto"
+        self.index_with_one_photo()
+        self.cache_thumbnail(self.b, b"0 1 0 0")
+        (self.data / "settings.ini").write_text("[index]\nintroduced=true\n")
+
+    def joined(self) -> None:
+        """Until an index run waits as a guest for the sync: the second request, after the one that started it."""
+        self.wait_until(lambda: len(self.journal("guest_sync")) >= 2, "the index run to wait for the sync")
+
+    def test_the_index_catches_up_after_a_sync_that_a_read_started(self) -> None:
+        """#759: an agent's reads may be all that syncs the library."""
+        self.index_waits()
+        self.hold_sync.write_text("changes")
+        self.assertEqual(self.read()["catalog"]["sync"], "started")
+        self.joined()
+        # It only waits: search isn't being prepared yet.
+        status = self.read("status")["index"]
+        self.assertEqual((status["running"], status["phase"], status["waiting_for"]), (False, "", "sync"))
+        self.assertIn("\n  Indexing waits for the sync to end.\n", self.run_cli("status").stdout)
+        self.hold_sync.unlink()
+        self.wait_until(lambda: not self.still_running(), "the index run to end")
+        self.assertEqual(self.indexed(), {self.a, self.b})
+
+    def test_the_index_catches_up_after_a_sync_that_outlived_its_timeout(self) -> None:
+        self.index_waits()
+        self.hold_sync.write_text("changes")
+        self.assertEqual(self.read("sync", "--timeout", "1")["outcome"], "running")
+        self.joined()
+        self.hold_sync.unlink()
+        self.wait_until(lambda: not self.still_running(), "the index run to end")
+        self.assertEqual(self.indexed(), {self.a, self.b})
+
+    def test_no_index_run_follows_a_reads_sync_where_none_may_run(self) -> None:
+        self.index_waits()
+        battery = self.root / "on-battery"
+        for name, kind, status in (("AC", "Mains", None), ("BAT0", "Battery", "Discharging")):
+            (battery / name).mkdir(parents=True)
+            (battery / name / "type").write_text(f"{kind}\n")
+            (battery / name / ("status" if status else "online")).write_text(f"{status or 0}\n")
+        for case, env in (("manual", {"CHITRA_SEARCH_INDEX": "manual"}), ("on battery", {"CHITRA_POWER_SUPPLIES": str(battery)}),
+                          ("the app open", {})):
+            with self.subTest(case):
+                app = self.open() if case == "the app open" else None
+                self.synced(ago=OLD)
+                before = self.last_sync()
+                self.assertEqual(self.read(**env)["catalog"]["sync"], "started")
+                self.wait_until(lambda: not self.still_running(), "what the read started to end")
+                self.wait_until(lambda: self.last_sync() > before, "the sync")
+                if app:
+                    app.end()
+                self.all_end()
+                self.assertEqual(self.indexed(), {self.a})
+
+    def last_sync(self) -> int:
+        (synced,), = self.rows(f"SELECT last_sync_epoch_ms FROM sync_zones WHERE zone_name = '{LAST_SYNC_KEY}'")
+        return synced
+
+    def test_after_a_recent_sync_it_indexes_without_asking_the_server(self) -> None:
+        self.index_waits()
+        self.synced(ago=RECENT)
+        run = self.run_cli("index-after-close", "--after-sync", "0", CHITRA_SEARCH_INDEX="local")  # downloads nothing
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(self.journal("server"), [])
+        self.assertEqual(self.indexed(), {self.a, self.b})
+
+    def test_after_a_sync_that_fails_it_indexes_nothing(self) -> None:
+        self.index_waits()
+        self.hold_sync.write_text("changes")
+        self.assertEqual(self.read(CHITRA_SEARCH_INDEX="manual")["catalog"]["sync"], "started")  # with no index run after it
+        self.wait_until(lambda: self.journal("request"), "the sync's request")
+        waiting = subprocess.Popen([BINARY, "index-after-close", "--after-sync", "0"], env=self.env, pass_fds=(self.running,))
+        self.joined()
+        (self.root / "break_sync").touch()
+        self.hold_sync.unlink()
+        self.assertEqual(waiting.wait(GUARD_SEC), 0)
+        self.all_end()
+        self.assertEqual(self.read()["catalog"]["sync"], "failed")
+        self.assertEqual(self.indexed(), {self.a})
+
+    def test_chitra_stop_ends_one_that_waits_for_the_sync(self) -> None:
+        """As the app does when it opens."""
+        self.index_waits()
+        self.hold_sync.write_text("changes")
+        self.assertEqual(self.read()["catalog"]["sync"], "started")
+        self.joined()
+        self.assertTrue(self.is_held("index-after-close.lock", fcntl.lockf))
+        run = self.run_cli("stop")  # which gives up on it after 10 s
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(self.is_held("index-after-close.lock", fcntl.lockf))
+        self.hold_sync.unlink()
+        self.all_end()
+        self.assertEqual(self.indexed(), {self.a})
 
 
 if __name__ == "__main__":

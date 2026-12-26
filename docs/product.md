@@ -730,4 +730,14 @@ library." and offers **Retry**, which starts it again, to upgrade once the older
 the same and change nothing either. Not chosen: upgrading under the older window, whose app and sidecar would then
 meet a schema they don't know.
 
+**Q73. Does an agent's read get new photos indexed without the app (#759)?** ✅ **Decided (2026-12-26):** Yes. A
+command that starts a sync it doesn't wait for (a read's, or `chitra sync`'s past `--timeout`) also starts the index
+run after the window, in a mode that first waits for that sync to end, then applies the conditions it has after
+`chitra sync`: not on battery, search not manual, the app not open, photos waiting. It waits as a guest of the
+library's server for the sync's end, not for the server to exit, which would miss one still being started, wait
+through hours of later passes, and lose the server its downloads use. It never starts a sync or a server itself: after
+a recent sync it doesn't wait, and it ends when none can run. The command doesn't wait for it, and starts it only
+when the settings allow a run. `chitra status` doesn't say search is being prepared while it only waits, and the
+app's opening stops it then too.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

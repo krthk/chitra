@@ -141,6 +141,10 @@ void ICloudSource::connectToServer() {
 }
 
 void ICloudSource::startServer() {
+    if (m_startsNoServer) {
+        ended(1);
+        return;
+    }
     if (m_rounds > kRounds) {
         emit debugLogLine(QStringLiteral("The chitra-sync server ended as soon as it started"));
         ended(1);

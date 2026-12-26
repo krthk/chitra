@@ -645,8 +645,13 @@ the server finishes by itself, albums included, and then ends. Nothing is reside
 - **A refused session is asked once.** The sidecar leaves `sign-in-needed`, and while that is there neither a read nor
   `chitra sync` starts anything, nor does a download for a command (`Fetcher::start`). Only a sign-in in the app, or a session that works again there, removes it. The same goes for a pause, a removal and `CHITRA_OFFLINE`.
 - **The index** catches up as after the window: once the sync it waited for has ended, `chitra sync` starts `index-after-close`
-  under the same conditions (`startAfterSync()`), unless the app is open, which looks for itself. After a sync that a read started, or that
-  outlived `--timeout`, nothing does (#759). A sync without the app
+  under the same conditions (`startAfterSync()`), unless the app is open, which looks for itself. A sync that a read started, or that
+  outlived `--timeout`, is followed the same way (#759, Q73): the command starts `index-after-close --after-sync` if the settings allow
+  a run and the app isn't open, and waits for nothing. That process takes the lock, waits for the `chitra-sync sync` it was given to
+  end, and then as a guest for the sync's `sync_ended`, if one reads the photos' changes (`cli::waitForSync()`). Its `sync_start`
+  has an `unless_within` that makes every earlier sync recent, so it joins one and starts none, and it starts no server
+  either. Then, if the last sync is recent, it runs as after `chitra sync`; else it ends. While it waits it reports the phase `sync`,
+  which `chitra status` shows as waiting, not indexing, and `indexafterclose::stop()` ends it as any run. A sync without the app
   downloads no thumbnails, so a photo that arrived this way has no image here. The index's `Thumbnails` step downloads them
   (#650): `larger thumb` lists every photo without a thumbnail or larger image, with a preview or none, within the
   thumbnail share of the cache limit, and the build that follows each batch looks at them for everything, their description too.

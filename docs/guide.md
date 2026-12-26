@@ -177,7 +177,8 @@ files added within the last seconds, which you could still undo, and photos that
 which you can retry. While syncing is paused,
 nothing goes on. New photos in iCloud are only looked for while Chitra is open, or when
 [a command or an agent](#how-current-the-answers-are) asks about your library. Such a sync also finishes
-what Chitra reads after the photos, such as the people and the faces you confirmed in Apple Photos.
+what Chitra reads after the photos, such as the people and the faces you confirmed in Apple Photos, and then gets
+the new photos ready for search, as after you close the window.
 
 ```console
 $ chitra status
@@ -194,7 +195,7 @@ Work continues after the window closes (icloud.work_after_close).
   "posting", "index": {"running", "phase", "done", "total", "waiting_for"},
   "held_deletions", "waiting_for": ["sign_in", "deletions"]}`. `posting` is true while photos are posted to a Shared Album. `index` is about getting search ready without the window;
   while that is open, look in its iCloud menu. If photos wait although it isn't running, its `waiting_for` says for
-  what: `app` (the next start of Chitra), `battery`, `offline`, `room` (in the cache), `setting` (it may not
+  what: `sync` (indexing waits for the sync to end), `app` (the next start of Chitra), `battery`, `offline`, `room` (in the cache), `setting` (it may not
   download photos) or `downloads` (they didn't help lately).
 - `chitra stop` ends the work, within a few seconds. The next start of Chitra goes on from there,
   except a post to a Shared Album: it ends, so check the album before posting the rest again.
