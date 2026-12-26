@@ -484,7 +484,7 @@ exit 1
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 29);
+            QCOMPARE(sent.first().value("protocol").toInt(), 30);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
             QCOMPARE(sent.first().value("record"), QJsonValue(false)); // diagnostics.record is off
 
@@ -507,7 +507,7 @@ exit 1
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 29);
+            QCOMPARE(sent.first().value("protocol").toInt(), 30);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
             QCOMPARE(sent.first().value("record"), QJsonValue(true));
         }
@@ -891,7 +891,7 @@ exit 1
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(backend.totalCount(), 30);
-            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 29);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 30);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
             QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library
@@ -3261,15 +3261,96 @@ exit 1
         QTRY_COMPARE(shownIds(backend), QStringList({"A_a"}));
         QVERIFY(!uploadCommands().last().contains("album_id"));
 
-        // Shared albums and folders refuse with the reason and send nothing.
+        // A Shared Album that takes no posts and folders refuse with the reason and send nothing.
         const int sent = uploadCommands().size();
         uploads->addPaths({files + "/c.jpg"}, "SH1");
-        QTRY_VERIFY2(backend.errorMessage().contains("Shared albums"), qPrintable(backend.errorMessage()));
+        QTRY_COMPARE(backend.errorMessage(), QString("This Shared Album doesn’t take photos from Chitra."));
         uploads->addPaths({files + "/c.jpg"}, "FOLD");
         QTRY_VERIFY2(backend.errorMessage().contains("Folders hold albums"), qPrintable(backend.errorMessage()));
         uploads->importFiles("SH1");
         QTest::qWait(50);
         QCOMPARE(uploadCommands().size(), sent);
+    }
+
+    // #670 (Q73): files dropped on a Shared Album upload to the library, which keeps them at full quality,
+    // and the sidecar then posts each to the album. Other people see a post, so it always asks first, with
+    // no Undo window; Cancel sends nothing. The sidecar's answers say how the posts went, as for the sheet's.
+    void filesForASharedAlbumAskThenUploadAndPost() {
+        AlbumRig rig;
+        QVERIFY(rig.start("post_holds"));
+        chitra::Backend &backend = *rig.backend;
+        chitra::UploadController *uploads = backend.uploads();
+        chitra::AlbumPicker *picker = rig.picker();
+        QTRY_VERIFY(backend.canUpload() && backend.canSharedAlbums() && backend.sharedAlbums().size() == 2);
+        const QString files = rig.dir.filePath("files");
+        QVERIFY(QDir().mkpath(files));
+        for (const char *name : {"a.jpg", "b.jpg"})
+            QVERIFY(write(files + "/" + name, tinyJpeg()));
+        const auto uploadsSent = [&] {
+            QList<QJsonObject> out;
+            for (const QJsonObject &c : rig.commands())
+                if (c.value("cmd").toString() == "upload")
+                    out << c;
+            return out;
+        };
+
+        // One file asks too, and Cancel sends nothing.
+        uploads->addPaths({files + "/a.jpg"}, "PARTY");
+        QTRY_COMPARE(uploads->confirmText(), QString("Post 1 files to “Party”?"));
+        QVERIFY(uploads->confirmPost());
+        QVERIFY(uploads->undoText().isEmpty());
+        uploads->confirm(false);
+        QVERIFY(uploads->confirmText().isEmpty() && !uploads->confirmPost());
+        QTest::qWait(100);
+        QVERIFY(uploadsSent().isEmpty());
+
+        // Post: one upload, to the library and for the album.
+        uploads->addPaths({files + "/a.jpg", files + "/b.jpg"}, "PARTY");
+        QTRY_COMPARE(uploads->confirmText(), QString("Post 2 files to “Party”?"));
+        uploads->confirm(true);
+        QTRY_COMPARE(uploadsSent().size(), 1);
+        const QJsonObject sent = uploadsSent().first();
+        QCOMPARE(sent.value("post_album_id").toString(), QString("PARTY"));
+        QVERIFY(!sent.contains("album_id"));
+        QCOMPARE(sent.value("hold").toBool(true), false);
+        QCOMPARE(sent.value("files").toArray().size(), 2);
+        QVERIFY(uploads->undoText().isEmpty());
+
+        // While the sidecar posts them, the iCloud menu says so, with nothing to stop.
+        QTRY_VERIFY(picker->posting());
+        QVERIFY(picker->postingUploads() && picker->idle());
+        QCOMPARE(picker->postDone(), 1);
+        QCOMPARE(picker->postTotal(), 2);
+        QCOMPARE(picker->postTitle(), QString("Party"));
+        QVERIFY(rig.setMode(""));
+        backend.refreshNow();
+        QTRY_VERIFY(!picker->posting());
+        QVERIFY(!picker->postingUploads() && picker->postTitle().isEmpty());
+        QTRY_VERIFY2(rig.said.contains("Posted 2 photos to “Party”."), qPrintable(rig.said.join('|')));
+        QTRY_COMPARE(rig.shown().filter(QRegularExpression("^A_[ab]$")).size(), 2); // and in the library
+
+        // What wasn't posted is said as after the sheet's posts.
+        QVERIFY(rig.setMode("post_fails:not_confirmed"));
+        uploads->addPaths({files + "/a.jpg", files + "/b.jpg"}, "PARTY");
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true);
+        QTRY_COMPARE(backend.errorMessage(),
+                     QString("iCloud didn’t confirm posting 1 photos to “Party”. Check the album before trying again."));
+        QVERIFY(!picker->posting());
+
+        // A Shared Album that takes no posts, or none while posting is off, refuses and sends nothing.
+        uploads->addPaths({files + "/a.jpg"}, "SH1");
+        QTRY_COMPARE(backend.errorMessage(), QString("This Shared Album doesn’t take photos from Chitra."));
+        QVERIFY(rig.setMode("shared_closed"));
+        backend.refreshNow();
+        QTRY_VERIFY(!backend.canSharedAlbums());
+        QVERIFY(backend.canUpload());
+        uploads->addPaths({files + "/a.jpg"}, "PARTY");
+        QTRY_COMPARE(backend.errorMessage(), QString("Can’t add to albums right now"));
+        uploads->paste("PARTY");
+        QTest::qWait(100);
+        QVERIFY(uploads->confirmText().isEmpty());
+        QCOMPARE(uploadsSent().size(), 2);
     }
 
     // #22: uploads go to the Personal Library (Q29), so while only the Shared Library shows they

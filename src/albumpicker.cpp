@@ -24,6 +24,31 @@ AlbumPicker::AlbumPicker(QThreadPool *pool, CatalogDb *db, ICloudSource *source,
         m_postTotal = total;
         emit postChanged();
     });
+    connect(source, &ICloudSource::uploadPostProgress, this, &AlbumPicker::uploadPostProgress);
+    connect(source, &ICloudSource::uploadPostFinished, this, &AlbumPicker::uploadPostFinished);
+    connect(source, &ICloudSource::workStopped, this, [this] { // its answer won't come
+        if (std::exchange(m_uploadPost.running, false))
+            emit postChanged();
+    });
+}
+
+void AlbumPicker::uploadPostProgress(const QString &albumId, int done, int total) {
+    m_uploadPost = {true, done, total, shortAlbumTitle(m_hooks.albumTitle(albumId))};
+    emit postChanged();
+}
+
+// Said as after a post from the sheet. Photos that the sidecar posts later are in neither list.
+void AlbumPicker::uploadPostFinished(const QString &albumId, const QStringList &added,
+                                     const QMap<QString, QString> &failed, const QString &code) {
+    if (std::exchange(m_uploadPost.running, false))
+        emit postChanged();
+    const AlbumWrite::Result result = AlbumWrite::resultOf(added + failed.keys(), added, {}, failed, code);
+    const QString title = shortAlbumTitle(m_hooks.albumTitle(albumId));
+    const QString problem = postProblem(result, title);
+    if (!problem.isEmpty())
+        m_hooks.error(problem);
+    else if (result.added > 0)
+        m_hooks.notice(tr("Posted %Ln photos to “%1”.", "", result.added).arg(title));
 }
 
 QString AlbumPicker::blocked() const {

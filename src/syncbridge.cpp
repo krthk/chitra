@@ -320,14 +320,14 @@ void ICloudSource::finishAssetWrite(const QStringList &done) {
         emit favoriteFinished(done);
 }
 
-int ICloudSource::upload(const QJsonArray &files, bool hold, const QString &albumId) {
+int ICloudSource::upload(const QJsonArray &files, bool hold, const QString &albumId, bool post) {
     if (!m_icloudWrites || !m_capabilities.upload || !isRunning() || files.isEmpty()
-        || (!albumId.isEmpty() && !m_capabilities.albums))
+        || (!albumId.isEmpty() && !(post ? m_capabilities.sharedAlbums : m_capabilities.albums)))
         return 0;
     const int id = m_nextId;
     QJsonObject args{{QStringLiteral("files"), files}, {QStringLiteral("hold"), hold}};
     if (!albumId.isEmpty())
-        args.insert(QStringLiteral("album_id"), albumId);
+        args.insert(post ? QStringLiteral("post_album_id") : QStringLiteral("album_id"), albumId);
     sendCommand(QStringLiteral("upload"), args);
     return id;
 }
@@ -748,6 +748,12 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         return;
     }
 
+    const bool fromUpload = obj.value(QStringLiteral("from_upload")).toBool(false); // v30
+    if (event == QLatin1String("shared_album_progress") && fromUpload) {
+        emit uploadPostProgress(obj.value(QStringLiteral("album_id")).toString(), obj.value(QStringLiteral("done")).toInt(),
+                                obj.value(QStringLiteral("total")).toInt());
+        return;
+    }
     if (event == QLatin1String("shared_album_progress")) {
         emit sharedAlbumProgress(obj.value(QStringLiteral("id")).toInt(), obj.value(QStringLiteral("done")).toInt(),
                                  obj.value(QStringLiteral("total")).toInt());
@@ -760,8 +766,12 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
             added << id.toString();
         for (const QJsonValue &id : obj.value(QStringLiteral("waiting")).toArray())
             waiting << id.toString();
-        emit albumAdded(obj.value(QStringLiteral("id")).toInt(), added, waiting, failures(obj),
-                        obj.value(QStringLiteral("code")).toString());
+        if (fromUpload && event == QLatin1String("shared_album_added"))
+            emit uploadPostFinished(obj.value(QStringLiteral("album_id")).toString(), added, failures(obj),
+                                    obj.value(QStringLiteral("code")).toString());
+        else
+            emit albumAdded(obj.value(QStringLiteral("id")).toInt(), added, waiting, failures(obj),
+                            obj.value(QStringLiteral("code")).toString());
         return;
     }
 

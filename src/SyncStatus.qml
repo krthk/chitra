@@ -633,8 +633,9 @@ Item {
             MenuAction {
                 id: stopPostingAction
                 objectName: "stopPostingAction"
-                visible: status.posting
-                enabled: status.posting && !backend.albumPicker?.stopping
+                // The posts of files dropped on a Shared Album can't be stopped from here.
+                visible: status.posting && !backend.albumPicker?.postingUploads
+                enabled: status.posting && !backend.albumPicker?.postingUploads && !backend.albumPicker?.stopping
                 text: status.posting && backend.albumPicker?.stopping ? qsTr("Stopping…") : qsTr("Stop Posting")
                 onClicked: {
                     details.close()

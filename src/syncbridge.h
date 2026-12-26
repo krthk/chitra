@@ -25,7 +25,7 @@ class QSocketNotifier;
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 29;
+inline constexpr int kSyncProtocolVersion = 30;
 // Photos one setFavorite(), deleteAssets(), removeFromAlbum() or removeFromSharedAlbum() takes (the sidecar
 // refuses more).
 inline constexpr int kMaxAssetWrite = 500;
@@ -126,8 +126,9 @@ public:
     bool deleteAssets(const QStringList &assetIds);
     // Uploads (v8, docs/sync-protocol.md#uploads-v8). upload() returns the request id that
     // its uploadQueued answer carries, or 0 when nothing was sent.
-    // albumId: a user album to add the files to (needs canAlbums), else the Library.
-    int upload(const QJsonArray &files, bool hold, const QString &albumId = {});
+    // albumId: a user album to add the files to (needs canAlbums), else the Library. With post, a
+    // Shared Album to post each photo to once iCloud holds it (v30, needs canSharedAlbums).
+    int upload(const QJsonArray &files, bool hold, const QString &albumId = {}, bool post = false);
     // Creates a user album at the top of the Personal library (needs canAlbums). Returns the
     // request id its albumCreated answer carries, or 0 when nothing was sent.
     int createAlbum(const QString &title);
@@ -197,6 +198,11 @@ signals:
     void albumRemoved(int requestId, const QStringList &removed, const QMap<QString, QString> &failed,
                       const QString &code);
     void sharedAlbumProgress(int requestId, int done, int total);
+    // The same for the photos uploaded to be posted to a Shared Album (v30, #670), which no request
+    // of this process asked for: how far a run is, and how it ended (as albumAdded).
+    void uploadPostProgress(const QString &albumId, int done, int total);
+    void uploadPostFinished(const QString &albumId, const QStringList &added, const QMap<QString, QString> &failed,
+                            const QString &code);
     void uploadStateChanged(qint64 uploadId, const QString &state, const QString &code, const QString &path);
     // The upload's placeholder became this iCloud photo (a new one, or the one iCloud already had).
     void uploadReplaced(qint64 uploadId, const QString &assetId);

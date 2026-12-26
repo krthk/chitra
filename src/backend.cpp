@@ -464,9 +464,14 @@ void Backend::initialize(bool autoStartICloud) {
                 for (const AlbumInfo &a : std::as_const(m_albums)) {
                     if (a.albumId != albumId)
                         continue;
-                    if (a.kind == QLatin1String("shared"))
-                        *why = tr("Shared albums can’t take photos from Chitra yet.");
-                    else if (a.kind == QLatin1String("folder"))
+                    if (a.kind == QLatin1String("shared")) { // files are uploaded, then posted (#670)
+                        if (!a.canPost)
+                            *why = tr("This Shared Album doesn’t take photos from Chitra.");
+                        else if (!canSharedAlbums())
+                            *why = tr("Can’t add to albums right now");
+                        else
+                            return a.title.isEmpty() ? tr("Untitled Album") : a.title;
+                    } else if (a.kind == QLatin1String("folder"))
                         *why = tr("Folders hold albums, not photos. Drop on an album inside it.");
                     else if (a.sourceId != QLatin1String("icloud") || !canAlbums())
                         *why = cannot;
@@ -479,6 +484,11 @@ void Backend::initialize(bool autoStartICloud) {
             },
             [this] { return canAlbums(); },
             [this] { return m_hasSharedLibrary && m_library == Library::Shared; },
+            [this](const QString &albumId) {
+                return std::any_of(m_albums.cbegin(), m_albums.cend(), [&](const AlbumInfo &a) {
+                    return a.albumId == albumId && a.kind == QLatin1String("shared");
+                });
+            },
         });
     m_uploads->setSource(m_icloudSource.get());
     const auto connecting = [this] {
@@ -547,6 +557,11 @@ void Backend::initialize(bool autoStartICloud) {
                     return; // the user went elsewhere while iCloud made it
                 m_albumToOpen = albumId;
                 openNewAlbum();
+            },
+            [this](const QString &albumId) {
+                const auto album = std::find_if(m_albums.cbegin(), m_albums.cend(),
+                                                [&](const AlbumInfo &a) { return a.albumId == albumId; });
+                return album == m_albums.cend() || album->title.isEmpty() ? tr("Untitled Album") : album->title;
             },
         });
     connect(this, &Backend::authChanged, m_albumPicker.get(), &AlbumPicker::connectionChanged);
@@ -1941,6 +1956,7 @@ void Backend::rebuildAlbumsLists() {
         if (!a.coverAssetId.isEmpty())
             row.coverKey = a.sourceId + QLatin1Char('|') + a.coverAssetId;
         row.coverUrl = makeCoverUrl(a.sourceId, a.coverAssetId);
+        row.canPost = a.canPost;
         if (a.canPost)
             m_postableAlbums.push_back(row);
         sharedList.push_back(std::move(row));

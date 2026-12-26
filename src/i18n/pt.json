@@ -523,7 +523,12 @@
     "other": "Largue para adicionar %Ln elementos a Fotografias em iCloud"
   },
   "This album can’t take photos. Choose an album of your own.": "Este álbum não aceita fotografias. Escolha um dos seus álbuns.",
-  "Shared albums can’t take photos from Chitra yet.": "Os álbuns partilhados ainda não aceitam fotografias a partir do Chitra.",
+  "Post %Ln files to “%1”?": {
+    "one": "Publicar %Ln ficheiro em “%1”?",
+    "many": "Publicar %Ln ficheiros em “%1”?",
+    "other": "Publicar %Ln ficheiros em “%1”?"
+  },
+  "They’re also added to your iCloud Photos library.": "Também são adicionados à sua fototeca em iCloud.",
   "Folders hold albums, not photos. Drop on an album inside it.": "As pastas contêm álbuns, não fotografias. Largue num álbum dentro da pasta.",
   "Untitled Album": "Álbum sem título",
   "%1 was added to iCloud, but not to the album.": "%1 foi adicionado a iCloud, mas não ao álbum.",
@@ -1074,6 +1079,7 @@
   "Marked. What just happened is kept for review.": "Marcado. O que acabou de acontecer fica guardado para revisão.",
   "Mark something that felt slow or wrong": "Marcar algo que pareceu lento ou errado",
   "Post": "Publicar",
+  "Post to Shared Album": "Publicar em álbum partilhado",
   "Everyone in this album will see them.": "Todas as pessoas neste álbum vão vê-las.",
   "The location saved in a photo is shared with it.": "A localização guardada numa fotografia é partilhada com ela.",
   "Posting %1 of %2 to “%3”…": "A publicar %1 de %2 em “%3”…",

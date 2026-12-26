@@ -1136,8 +1136,9 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // Q29 album targets (#237): a drop on a sidebar album goes into it; a shared album says
-    // why it can't take photos while the drag is over it, and nothing is sent.
+    // Q29 album targets (#237): a drop on a sidebar album goes into it. A Shared Album that takes posts
+    // asks, then the files upload and are posted to it (#670, Q73); one that takes none says why while
+    // the drag is over it, and nothing is sent.
     void uploadDropOnASidebarAlbumAddsToItAndSharedAlbumsSayWhy() {
         UiHarness ui;
         const QString script = ui.dir.filePath("upload.py");
@@ -1152,12 +1153,13 @@ private slots:
             }
             return execCatalog(dataDir,
                                "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
-                               " ('icloud-shared', 'icloud_shared', 'Shared');"
-                               "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES"
-                               " ('icloud', 'TRIP', 'PrimarySync', 'album', 'Trip'),"
-                               " ('icloud-shared', 'SH1', '', 'shared', 'Family');");
+                               " ('icloud-shared', 'icloud_shared', 'Shared'), ('icloud_shared', 'icloud_shared', 'Shared');"
+                               "INSERT INTO albums (source_id, album_id, zone_name, kind, title, can_post) VALUES"
+                               " ('icloud', 'TRIP', 'PrimarySync', 'album', 'Trip', 0),"
+                               " ('icloud-shared', 'SH1', '', 'shared', 'Family', 0),"
+                               " ('icloud_shared', 'PARTY', '', 'shared', 'Party', 1);");
         }, script, true));
-        QTRY_VERIFY(ui.backend->canUpload() && ui.backend->canAlbums());
+        QTRY_VERIFY(ui.backend->canUpload() && ui.backend->canAlbums() && ui.backend->canSharedAlbums());
         const QString photo = QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg");
         const auto uploads = [&] {
             QList<QJsonObject> out;
@@ -1171,9 +1173,14 @@ private slots:
         const auto dropOn = [&](QQuickItem *row, const std::function<void()> &whileOver) {
             QMimeData mime;
             mime.setUrls({QUrl::fromLocalFile(photo)});
-            const QPointF at = row->mapToScene(QPointF(row->width() / 2, row->height() / 2));
+            QPointF at = row->mapToScene(QPointF(row->width() / 2, row->height() / 2));
             QDragEnterEvent enter(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
             QCoreApplication::sendEvent(ui.window, &enter);
+            // Files over the window show the New Album row, which moves the rows below it.
+            auto *newRow = named(ui.root, "newAlbumDropRow");
+            QTRY_VERIFY(newRow && newRow->isVisible() && newRow->height() > 0);
+            ui.window->grabWindow(); // lays the sidebar out
+            at = row->mapToScene(QPointF(row->width() / 2, row->height() / 2));
             QDragMoveEvent move(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
             QCoreApplication::sendEvent(ui.window, &move);
             whileOver();
@@ -1193,18 +1200,61 @@ private slots:
         QCOMPARE(uploads().first().value("album_id").toString(), QString("TRIP"));
         QVERIFY(!trip->property("isDropTarget").toBool());
 
+        const auto sharedRow = [&](const QString &albumId) -> QQuickItem * {
+            for (int i = 0; i < 2; ++i) {
+                QQuickItem *row = named(ui.root, QString("sharedAlbum_%1").arg(i));
+                if (row && row->isVisible() && row->property("modelData").toMap().value("albumId").toString() == albumId)
+                    return row;
+            }
+            return nullptr;
+        };
         QQuickItem *family = nullptr;
-        QTRY_VERIFY((family = named(ui.root, "sharedAlbum_0")) && family->isVisible());
+        QTRY_VERIFY((family = sharedRow("SH1")));
         dropOn(family, [&] {
-            QTRY_COMPARE(label->property("text").toString(), QString("Shared albums can’t take photos from Chitra yet."));
-            QVERIFY(!family->property("isDropTarget").toBool()); // files aren't taken there (#670)
+            QTRY_COMPARE(label->property("text").toString(), QString("This Shared Album doesn’t take photos from Chitra."));
+            QVERIFY(!family->property("isDropTarget").toBool()); // files aren't taken there
         });
-        QTRY_VERIFY2(ui.backend->errorMessage().contains("Shared albums"), qPrintable(ui.backend->errorMessage()));
+        QTRY_COMPARE(ui.backend->errorMessage(), QString("This Shared Album doesn’t take photos from Chitra."));
         QTest::qWait(50);
         QCOMPARE(uploads().size(), 1);
 
+        // One that takes posts lights up, and asks before anything is sent: Escape sends nothing, Post
+        // uploads the file to the library for the album.
+        QQuickItem *party = sharedRow("PARTY");
+        QVERIFY(party);
+        auto *dialog = ui.window->findChild<QObject *>("uploadConfirmDialog");
+        for (const bool post : {false, true}) {
+            dropOn(party, [&] {
+                QTRY_COMPARE(label->property("text").toString(), QString("Drop to post 1 item to “Party”"));
+                QVERIFY(party->property("isDropTarget").toBool());
+                if (post)
+                    QVERIFY(ui.snapshot("shared-album-drop"));
+            });
+            QTRY_VERIFY2(dialog && dialog->property("opened").toBool(),
+                         qPrintable(QString("post %1, asks “%2”, error “%3”").arg(post).arg(ui.backend->property("uploads").value<QObject *>()->property("confirmText").toString(),
+                                                                                    ui.backend->errorMessage())));
+            QCOMPARE(named(ui.root, "uploadConfirmText")->property("text").toString(), QString("Post 1 file to “Party”?"));
+            QCOMPARE(dialog->property("title").toString(), QString("Post to Shared Album"));
+            auto *button = named(ui.root, "uploadConfirmAddButton");
+            QCOMPARE(button->property("text").toString(), QString("Post"));
+            QTRY_VERIFY(button->hasActiveFocus());
+            QCOMPARE(named(ui.root, "uploadConfirmDetail")->property("text").toString(),
+                     QString("They’re also added to your iCloud Photos library."));
+            for (const char *line : {"uploadConfirmAudience", "uploadConfirmLocation"})
+                QVERIFY(named(ui.root, line)->isVisible());
+            if (post)
+                QVERIFY(ui.snapshot("shared-album-post"));
+            pressKey(ui.window, post ? Qt::Key_Return : Qt::Key_Escape);
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+            QTest::qWait(50);
+            QCOMPARE(uploads().size(), post ? 2 : 1);
+        }
+        QCOMPARE(uploads().last().value("post_album_id").toString(), QString("PARTY"));
+        QVERIFY(!uploads().last().contains("album_id"));
+        QTRY_VERIFY2(ui.backend->noticeMessage() == "Posted 1 photo to “Party”.", qPrintable(ui.backend->noticeMessage()));
+
         // While files are over the window a New Album row appears. A drop on it asks for the
-        // album's name first (#237); what is typed names the album, Return adds.
+        // album's name first (#237); what is typed names the album, Return adds. Its question is no post.
         auto *newRow = named(ui.root, "newAlbumDropRow");
         QVERIFY(newRow && !newRow->isVisible());
         {
@@ -1224,8 +1274,10 @@ private slots:
             QCoreApplication::sendEvent(ui.window, &drop);
         }
         QTRY_VERIFY(!newRow->isVisible());
-        auto *dialog = ui.window->findChild<QObject *>("uploadConfirmDialog");
-        QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(named(ui.root, "uploadConfirmAddButton")->property("text").toString(), QString("Add"));
+        QCOMPARE(dialog->property("title").toString(), QString("Add to iCloud"));
+        QVERIFY(!named(ui.root, "uploadConfirmAudience")->isVisible());
         auto *name = named(ui.root, "uploadConfirmAlbumName");
         QVERIFY(name && name->isVisible());
         QTRY_VERIFY(name->hasActiveFocus());
@@ -1235,7 +1287,7 @@ private slots:
             pressChar(ui.window, ch);
         pressKey(ui.window, Qt::Key_Return);
         QTRY_VERIFY(!dialog->property("visible").toBool());
-        QTRY_COMPARE(uploads().size(), 2);
+        QTRY_COMPARE(uploads().size(), 3);
         // The upload command and the worker's refreshed album list arrive independently.
         const auto createdAlbum = [&]() {
             for (const QVariant &a : ui.backend->userAlbums())
@@ -1309,11 +1361,12 @@ private slots:
         ui.backend->retryAuth();
         QTRY_VERIFY(ui.backend->sharedAlbums().size() == 1
                     && ui.backend->sharedAlbums().first().toMap().value("albumId").toString() == "SH1");
-        QTRY_COMPARE(label->property("text").toString(), QString("Shared albums can’t take photos from Chitra yet."));
+        // One that takes no posts (#670).
+        QTRY_COMPARE(label->property("text").toString(), QString("This Shared Album doesn’t take photos from Chitra."));
 
         QDropEvent drop(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(ui.window, &drop);
-        QTRY_VERIFY2(ui.backend->errorMessage().contains("Shared albums"), qPrintable(ui.backend->errorMessage()));
+        QTRY_COMPARE(ui.backend->errorMessage(), QString("This Shared Album doesn’t take photos from Chitra."));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

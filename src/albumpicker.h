@@ -41,8 +41,10 @@ class AlbumPicker : public QObject {
     // The same for posting to a Shared Album.
     Q_PROPERTY(QString postBlocked READ postBlocked NOTIFY blockedChanged)
     // Photos are on their way to a Shared Album, until iCloud settled the last one: this many of
-    // postTotal, which is 0 until the first word on it.
+    // postTotal, which is 0 until the first word on it. Also those of files dropped on a Shared
+    // Album (postingUploads), which the sidecar posts once they are uploaded (#670).
     Q_PROPERTY(bool posting READ posting NOTIFY postChanged)
+    Q_PROPERTY(bool postingUploads READ postingUploads NOTIFY postChanged) // nothing here can stop those
     Q_PROPERTY(int postDone READ postDone NOTIFY postChanged)
     Q_PROPERTY(int postTotal READ postTotal NOTIFY postChanged)
     Q_PROPERTY(QString postTitle READ postTitle NOTIFY postChanged)
@@ -67,6 +69,7 @@ public:
         std::function<void(const QString &)> error;
         std::function<void()> makingEmpty;                     // an album without photos is being created
         std::function<void(const QString &albumId)> madeEmpty; // and here it is
+        std::function<QString(const QString &albumId)> albumTitle; // as the sidebar shows it
     };
 
     AlbumPicker(QThreadPool *pool, CatalogDb *db, ICloudSource *source, Hooks hooks, QObject *parent = nullptr);
@@ -79,10 +82,11 @@ public:
     QVariantList albums() const { return m_albums; }
     QString blocked() const;
     QString postBlocked() const;
-    bool posting() const { return m_posting; }
-    int postDone() const { return m_postDone; }
-    int postTotal() const { return m_postTotal; }
-    QString postTitle() const { return m_posting ? m_title : QString(); }
+    bool posting() const { return m_posting || m_uploadPost.running; }
+    bool postingUploads() const { return !m_posting && m_uploadPost.running; }
+    int postDone() const { return m_posting ? m_postDone : m_uploadPost.done; }
+    int postTotal() const { return m_posting ? m_postTotal : m_uploadPost.total; }
+    QString postTitle() const { return m_posting ? m_title : m_uploadPost.running ? m_uploadPost.title : QString(); }
     bool stopping() const { return m_stopping; }
     QString dropPost() const { return m_dropPost; }
 
@@ -125,6 +129,10 @@ private:
     void written(const AlbumWrite::Result &result);
     // The line about photos that weren't posted.
     static QString postProblem(const AlbumWrite::Result &result, const QString &title);
+    // The sidecar posts files dropped on a Shared Album once they are uploaded (#670).
+    void uploadPostProgress(const QString &albumId, int done, int total);
+    void uploadPostFinished(const QString &albumId, const QStringList &added, const QMap<QString, QString> &failed,
+                            const QString &code);
     void reset();
     // A drop on a Shared Album needs only posting, which iCloud may allow while the user's own
     // albums can't be written.
@@ -152,6 +160,12 @@ private:
     bool m_stopping = false;
     int m_postDone = 0;
     int m_postTotal = 0;
+    struct {
+        bool running = false;
+        int done = 0;
+        int total = 0;
+        QString title;
+    } m_uploadPost;
 };
 
 } // namespace chitra

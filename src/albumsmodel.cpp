@@ -43,7 +43,7 @@ bool AlbumRow::operator==(const AlbumRow &o) const {
     return albumId == o.albumId && sourceId == o.sourceId && kind == o.kind && title == o.title
         && parentId == o.parentId && depth == o.depth && itemCount == o.itemCount
         && lastUpdatedEpochMs == o.lastUpdatedEpochMs && coverKey == o.coverKey && coverUrl == o.coverUrl
-        && expanded == o.expanded && hasChildren == o.hasChildren;
+        && expanded == o.expanded && hasChildren == o.hasChildren && canPost == o.canPost;
 }
 
 QVariantMap AlbumRow::toMap() const {
@@ -57,7 +57,9 @@ QVariantMap AlbumRow::toMap() const {
         {QStringLiteral("coverKey"), coverKey},
         {QStringLiteral("coverUrl"), coverUrl},
     };
-    if (kind != QLatin1String("shared")) { // Shared Albums don't nest
+    if (kind == QLatin1String("shared")) {
+        map.insert(QStringLiteral("canPost"), canPost);
+    } else { // Shared Albums don't nest
         map.insert(QStringLiteral("parentId"), parentId);
         map.insert(QStringLiteral("depth"), depth);
         map.insert(QStringLiteral("expanded"), expanded);
@@ -86,6 +88,11 @@ QVariantList AlbumsModel::rows() const {
 
 bool AlbumsModel::contains(const QString &albumId) const {
     return std::any_of(m_rows.cbegin(), m_rows.cend(), [&](const AlbumRow &row) { return row.albumId == albumId; });
+}
+
+bool AlbumsModel::canPost(const QString &albumId) const {
+    return std::any_of(m_rows.cbegin(), m_rows.cend(),
+                       [&](const AlbumRow &row) { return row.albumId == albumId && row.canPost; });
 }
 
 void AlbumsModel::setRows(const QVector<AlbumRow> &rows) {
