@@ -174,6 +174,7 @@ public:
             const QString stage = e.value(QStringLiteral("stage")).toString();
             line((stage == QLatin1String("text")    ? QStringLiteral("Reading the text in %1 photos on the %2")
                   : stage == QLatin1String("faces") ? QStringLiteral("Looking for faces in %1 photos on the %2")
+                  : stage == QLatin1String("names") ? QStringLiteral("Naming the faces, in %1 steps on the %2")
                                                     : QStringLiteral("Indexing %1 photos on the %2"))
                      .arg(number(e, "total"), processor(e)));
         } else if (kind == QLatin1String("progress")) {
@@ -386,9 +387,9 @@ int runWorker(const QStringList &arguments, Progress &progress, const ShowLine &
 
 // After a build: has `fetcher` download a larger image of the photos that need one, and has the
 // worker look at those again. `done` is the last build's last event, and is replaced. *goOn is
-// false when asking for more is of no use now.
+// false when asking for more is of no use now. *lookedAgain is set when the worker looked at some.
 int fetchLarger(const Fetch &what, Fetcher &fetcher, QJsonObject *done, int limit, bool cpu, bool json,
-                Progress &progress, const ShowLine &show, bool *goOn) {
+                Progress &progress, const ShowLine &show, bool *goOn, bool *lookedAgain) {
     const bool thumbnails = what.tier == chitra::CacheTier::Thumb;
     const QString size = QLatin1String(what.size);
     const auto emitEvent = [&](const QJsonObject &event) {
@@ -499,6 +500,7 @@ int fetchLarger(const Fetch &what, Fetcher &fetcher, QJsonObject *done, int limi
                 if (event.value(QStringLiteral("code")).toString() == QLatin1String("gpu_runtime"))
                     cpu = true; // the GPU won't do for the next batch either
             }, &last);
+            *lookedAgain = true;
             if (code != 0)
                 return code;
             *done = last;
@@ -618,13 +620,22 @@ int runIndex(const QStringList &args) {
         printStatus(last);
     if (code == 0 && isBuild && !json)
         progress.suggestFetch(last, !parser.isSet(QStringLiteral("fetch")), !parser.isSet(QStringLiteral("fetch-thumbnails")));
-    bool goOn = true;
+    bool goOn = true, lookedAgain = false;
     Fetcher fetcher(chitra::Backend::defaultOptions(), parser.isSet(QStringLiteral("make-way")));
     for (const Fetch &what : kFetches) {
         if (code == 0 && goOn && parser.isSet(QLatin1String(what.flag)))
             code = g_stopped ? kCancelled
                              : fetchLarger(what, fetcher, &last, fetchLimit > 0 ? fetchLimit : what.defaultLimit,
-                                           parser.isSet(QStringLiteral("cpu")), json, progress, show, &goOn);
+                                           parser.isSet(QStringLiteral("cpu")), json, progress, show, &goOn, &lookedAgain);
+    }
+    // The photos looked at again lost the names of their faces, if those changed: name them, once, at the end.
+    if (lookedAgain && code == 0 && !g_stopped) {
+        QJsonObject named;
+        code = runWorker({QStringLiteral("name"), QStringLiteral("--json-progress")}, progress,
+                         [&](const QByteArray &text, const QJsonObject &event) {
+            if (event.value(QStringLiteral("event")).toString() != QLatin1String("done")) // fetch_done ends the output
+                show(text, event);
+        }, &named);
     }
     progress.end();
     return code;

@@ -1018,33 +1018,45 @@ otherwise contact Microsoft. The worker is the only one that writes
   - <a id="names-679"></a>*Names (#679):* one picture of a person, or several of them as a baby, is too little to go by
     on its own: with today's rule one of two siblings was given the other's baby photos.
     Somebody's own corrections in Apple Photos reach iCloud as confirmed faces (`asset_faces`, #695). So the last
-    step of a `build` without `--photo` (`name_faces` in the worker) names every face at once, in numpy:
+    step of a `build` without `--photo`, and `name` after builds of some photos, names every face at once
+    (`name_faces` in the worker, in numpy). Without a reference picture or a confirmed face it has nothing to start
+    from and doesn't read the faces.
     1. Each face with a date is linked to the 10 faces most like it, 0.65 or more, among those of photos taken within
        half a year, never of its own photo. The step compares 512 faces with 8,192 of their window at a time and keeps
-       10 links a face, so what it holds is bounded whatever the library: one child's thousands of faces in a year,
-       all alike, once made a version that kept every pair above a bar run the machine out of memory.
+       10 links a face: one child's thousands of faces in a year, all alike, once made a version that kept every pair
+       above a bar run the machine out of memory.
     2. Names start at the confirmed faces (weight 1), each placed on the index's face of that photo whose centre is
        nearest, if within 0.08 of the picture, and at the 5 faces most like each reference picture (0.6 or more,
-       weighted by likeness). They spread along the links (label propagation: 0.9 kept a round, 40 rounds). A face
-       takes a name that holds half or more of what reaches it.
+       weighted by likeness). They spread along the links (label propagation: 0.9 kept a round, 40 rounds), for as
+       many people at a time as 16 M numbers hold (55 at 300,000 faces): one person's name doesn't change another's.
+       A face takes a name that holds half or more of what reaches it.
     3. A face no name reaches goes by today's rule. A face somebody said is not someone ("Not Ana") is never theirs.
        A confirmed face is its person.
-    4. A person is in a photo once: the surest face keeps the name (a confirmed one first), the others take their next
-       best.
+    4. A person is in a photo once: the surest face keeps the name (a confirmed one first, then one a name reached,
+       then by the pictures), the others take their next best by the pictures (0.46 or more), or nobody.
+
+    Likeness to the pictures is worked out for pieces of faces of at most 8 M numbers, never as a matrix of every face
+    by every person, so what the step holds doesn't grow with the people named.
 
     `face_names(photo, n, person, score)` holds the faces with a name: `person` is the `people.person_id` they went to,
-    merges followed then; `score` is the likeness search reports and `--min-person` compares, 1 for a confirmed face,
-    for one a name reached along links its strongest link to a face with that name (0.65 at least), else the
-    likeness to the person's nearest reference picture. Faces under 0.46 have no name, so a lower `--min-person`
-    finds no more. `meta` holds `names` (the face model they are of) and `names_inputs`, a fingerprint of the named
+    merges followed then; `score` is the likeness search reports and `--min-person` compares:
+    - 1 for a confirmed face;
+    - for a face that kept the name that reached it and has links, its strongest link to a face with that name, at
+      least 0.65 (not its likeness to a picture, which can be higher);
+    - for any other (one no name reached, a face most like a picture without a link, one that took its next best in a
+      photo), its likeness to the person's nearest reference picture.
+
+    Faces under 0.46 have no name, so a lower `--min-person` finds no more. `meta` holds `names` (the face model they are of) and `names_inputs`, a fingerprint of the named
     people and their merges, the reference pictures with their vectors, the confirmed faces and the dates of the
-    photos looked at. Writing a photo's faces removes its names and that fingerprint; a build names again only when
+    photos with faces. Faces that change when a photo is looked at again (found, gone or moved) remove its names and
+    that fingerprint; the same faces, or none again, change nothing. A build names again only when
     the fingerprint differs, and `status` says `faces.names_due` then, which the app counts as work for a build of its
     own (as it does `faces.crops`). Measured on faces confirmed by hand in a real library, with a fifth of them hidden
     at a time: wrong names 24% → 2%, none 15% → 9%, a person twice in a photo 3.8% → 0. Windows of 3, 6 and 12
     months gave the same within a point or two; links of 0.6 named one of two siblings twice in 7% to 9% of their
     photos. For about 300,000 faces the step took some 3 minutes and under 1 GB on a busy desktop; the time grows
-    with the faces in a window.
+    with the faces in a window, and with the people named whose names spread. Its `start` and `progress` events
+    (`stage` `names`, in steps: link pieces, then rounds) let the app stop it, as any stage, when it runs on battery.
   - *Privacy:* the vectors exist only in `index.db`. Only people named in iCloud can be searched for;
     nothing groups or names the faces of others.
 - **What is in it:** `icloud` photos and videos that are neither hidden nor deleted and have a
@@ -1059,7 +1071,8 @@ otherwise contact Microsoft. The worker is the only one that writes
 
 | Command | Prints with `--json` (`build`: `--json-progress`) |
 |---|---|
-| `build [--limit N] [--batch B] [--cpu] [--photo ID]...` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`, `again`: how many of `total` were looked at before and now have a better image), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `sharpened`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `indexed` counts new and edited photos, `sharpened` those embedded again from their thumbnail. `failed` counts unreadable images: new and edited photos stay `pending`, the others keep the vector they have. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped`, `waiting`, `needs_larger`, `no_image` and `thumbnail_only` in the whole index, as in `status` but only of photos chosen for their text (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting`, `needs_larger` and `no_image` in the whole index as in `status`, `provider`, `seconds`. `done.names`: the faces `named` and those `confirmed` in Apple Photos that were placed on one, `seconds`; null when the [names](#names-679) were current, and always with `--photo`. `--limit` applies to each stage. `--photo` (repeatable) only looks at these photos again: it embeds those in the index that have a thumbnail now and a vector not made from one, then reads the text and finds the faces where a file large enough or a better one is cached now. It indexes nothing new, so `indexed`, `pending` and `skipped_no_image` are 0, and without the model, which it doesn't download, it embeds nothing |
+| `build [--limit N] [--batch B] [--cpu] [--photo ID]...` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`, `again`: how many of `total` were looked at before and now have a better image), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `sharpened`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `indexed` counts new and edited photos, `sharpened` those embedded again from their thumbnail. `failed` counts unreadable images: new and edited photos stay `pending`, the others keep the vector they have. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped`, `waiting`, `needs_larger`, `no_image` and `thumbnail_only` in the whole index, as in `status` but only of photos chosen for their text (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting`, `needs_larger` and `no_image` in the whole index as in `status`, `provider`, `seconds`. `done.names`: the faces `named` and those `confirmed` in Apple Photos that were placed on one, `seconds`; null when the [names](#names-679) were current, and always with `--photo`: `chitra index --fetch` and `--fetch-thumbnails` run `name` once they are done. `--limit` applies to each stage. `--photo` (repeatable) only looks at these photos again: it embeds those in the index that have a thumbnail now and a vector not made from one, then reads the text and finds the faces where a file large enough or a better one is cached now. It indexes nothing new, so `indexed`, `pending` and `skipped_no_image` are 0, and without the model, which it doesn't download, it embeds nothing |
+| `name` | The [names](#names-679), if what they are named from changed: `start` and `progress` (`stage` `names`), then `done` with `names` as in `build` |
 | `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `sharper` (those of `indexed` that the next `build` embeds again: their thumbnail is cached now, and the vector isn't known to be from one), `index_bytes`, `model`, `revision`, `model_downloaded`, `missing_bytes` (still to download: `model`, and `face_model` for faces), `provider`, `provider_reason`, `gpu_runtime_downloaded` (a GPU can be used and its software starts without the network), `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged), `larger_here` (those of `thumbnail_only` with a larger image cached since: the next `build` reads it); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with nothing larger than a preview cached), `no_image` (as for text), `found`, the faces in those `read`, `crops`, the reference pictures of people with a name that a build has yet to look at, and `names_due`: whether the next `build` names the faces again |
 | `embed --text T` | `{"model", "revision", "vector"}`: the description's vector as `embeddings` stores those of photos, in base64. It needs the model, not the index |
 | `embed --serve` | The same for each line `{"text": T}` it reads from standard input, one line each, in order. [Ends by itself](#the-description-helper-561) |

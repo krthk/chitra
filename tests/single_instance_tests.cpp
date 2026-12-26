@@ -1543,6 +1543,100 @@ private slots:
         QCOMPARE(asked(), QStringList());
     }
 
+    // #679: the faces found in thumbnails `--fetch-thumbnails` downloads are named before it ends, so a search by name
+    // finds them; the builds of the photos fetched, a batch at a time, name nothing.
+    void indexFetchNamesTheFacesItFinds() {
+        if (!*CHITRA_NAMING_PYTHON)
+            QSKIP("No Python with numpy for the worker's naming (CMakeLists.txt, CHITRA_NAMING_PYTHON)");
+        LibraryHome home;
+        QVERIFY(home.isValid());
+        const QList<const char *> names{"XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "CHITRA_INDEX_WORKER",
+                                        "CHITRA_INDEX_MODEL", "CHITRA_INDEX_FACE_MODEL", "INDEX_NAMES"};
+        QList<QByteArray> values;
+        for (const char *name : names)
+            values << qgetenv(name);
+        const auto restore = qScopeGuard([&] {
+            for (qsizetype i = 0; i < names.size(); ++i)
+                values.at(i).isNull() ? qunsetenv(names.at(i)) : qputenv(names.at(i), values.at(i));
+        });
+        qputenv("XDG_DATA_HOME", home.path().toUtf8());
+        qputenv("XDG_CACHE_HOME", home.filePath("cache").toUtf8());
+        qputenv("XDG_CONFIG_HOME", home.filePath("config").toUtf8());
+        qputenv("CHITRA_INDEX_WORKER", "\"" CHITRA_NAMING_PYTHON "\" \"" CHITRA_SOURCE_DIR "/tests/index_worker.py\"");
+        qputenv("CHITRA_INDEX_MODEL", "fake 1 4");
+        qputenv("CHITRA_INDEX_FACE_MODEL", "fake-faces 4 0.46");
+        qputenv("INDEX_NAMES", "1");
+        const QDir cache(home.filePath("cache/chitra"));
+        QVERIFY(QDir().mkpath(home.filePath("chitra")) && cache.mkpath("files"));
+        const auto writeFile = [](const QString &path, const QByteArray &data) {
+            return QDir().mkpath(QFileInfo(path).path()) && [&] {
+                QFile file(path);
+                return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+            }();
+        };
+        // Ana's face is in "shown", whose thumbnail is here; "face0" and "face1" have only a preview.
+        const QStringList ids{"face0", "face1", "shown"};
+        {
+            chitra::CatalogDb db(home.filePath("chitra/catalog.db"));
+            QVERIFY(db.open() && db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            for (const QString &id : ids) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = id;
+                a.filename = QStringLiteral("IMG.HEIC");
+                a.captureEpochMs = 1783641600000LL + assets.size() * 1000;
+                a.localDay = 20260710;
+                a.width = a.height = 400;
+                assets.push_back(a);
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+            for (const QString &id : ids) {
+                const bool shown = id == "shown";
+                QVERIFY(writeFile(cache.filePath("files/" + id), shown ? "1 0 0 0\nface 1 0 0 0" : "1 0 0 0"));
+                QVERIFY(db.recordCacheEntry("icloud|" + id, shown ? chitra::CacheTier::Thumb : chitra::CacheTier::Preview,
+                                            "files/" + id, 1, 1));
+            }
+            QCOMPARE(sqlite3_exec(db.handle(), "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'ana', 'Ana');"
+                                               "INSERT INTO face_crops (source_id, crop_id, person_id, cached) VALUES ('icloud', 'c1', 'ana', 1);",
+                                  nullptr, nullptr, nullptr), SQLITE_OK);
+        }
+        QVERIFY(writeFile(chitra::CacheManager::faceCropPath(cache.path(), "c1"), "1 1 1 1\nface 1 0 0 0"));
+        const QString sidecar = home.filePath("fetch-sync");
+        QVERIFY(makeFetchSidecar(sidecar));
+        QVERIFY(writeFile(home.filePath("images"), "{\"face\": \"0 1 0 0\\nface 1 0 0 0\"}"));
+
+        SingleInstance running;
+        QVERIFY(running.claim());
+        chitra::Backend backend(fetchingApp(sidecar));
+        backend.serve(&running);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QStringLiteral("authenticated"), 15000);
+
+        QByteArray output;
+        const auto index = [&](const QStringList &flags) {
+            auto process = fetchingCli(QStringList{"index"} + flags, sidecar);
+            const bool done = QTest::qWaitFor([&] { return ended(*process); }, 60000);
+            output = process->readAllStandardOutput() + process->readAllStandardError();
+            return done && process->exitCode() == 0;
+        };
+        const auto found = [&] {
+            auto search = chitraCli({"search", "--person", "Ana", "--json"});
+            if (!search->waitForFinished(15000))
+                return QStringList{"timed out"};
+            QStringList ids;
+            for (const QJsonValue asset : QJsonDocument::fromJson(search->readAllStandardOutput()).object()["assets"].toArray())
+                ids << asset["id"].toString();
+            ids.sort();
+            return ids;
+        };
+        QVERIFY2(index({"--json"}), output.constData());
+        QCOMPARE(found(), QStringList{"shown"});
+        QVERIFY2(index({"--fetch-thumbnails", "--json"}), output.constData());
+        const QByteArray fetched = output;
+        QCOMPARE(found(), (QStringList{"face0", "face1", "shown"}));
+        QVERIFY2(fetched.contains("\"stage\": \"names\""), fetched.constData()); // how far it is, which the app shows
+    }
+
     // A stand-in for uv, which `chitra index` starts its worker with: "text" lists one photo (or
     // hangs), and reading the downloaded image needs the GPU runtime first.
     void indexFetchStopsAndReportsLikeTheBuild() {

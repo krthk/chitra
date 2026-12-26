@@ -30,12 +30,19 @@ chitra_index = importlib.util.module_from_spec(spec)
 sys.modules["chitra_index"] = chitra_index
 spec.loader.exec_module(chitra_index)
 
-# Naming the faces needs numpy, which the worker's own environment has (its script header) and the sidecar's, which runs
-# most of these tests, doesn't. There a build names nothing, as one from before names did: tests/test_index_names.py
-# runs where it can (CMakeLists.txt gives it the worker's numpy).
+# Naming the faces (#679) is for the suites that test it to choose, whatever is installed: in the others a build names
+# nothing, as one from before names did, and the app reads the faces without names. tests/test_index_names.py chooses
+# it, in this process with `naming()` and in a worker process with INDEX_NAMES=1. It needs numpy, which the worker's
+# own environment has (its script header); CMakeLists.txt runs that suite with a Python that has it.
 HAS_NUMPY = importlib.util.find_spec("numpy") is not None
-if not HAS_NUMPY:
-    chitra_index.name_all_faces = lambda db, faces, args: None
+name_all_faces = chitra_index.name_all_faces
+if os.environ.get("INDEX_NAMES") != "1":
+    chitra_index.name_all_faces = lambda db, faces, args, report=None: None
+
+
+def naming() -> mock._patch:
+    """The worker names the faces, in this process."""
+    return mock.patch.object(chitra_index, "name_all_faces", name_all_faces)
 
 
 def vector(text: str) -> bytes:

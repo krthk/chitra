@@ -8,10 +8,11 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
+import tracemalloc
 import unittest
 from unittest import mock
 
-from index_worker import HAS_NUMPY, WorkerTest, chitra_index
+from index_worker import HAS_NUMPY, WorkerTest, chitra_index, naming
 
 if HAS_NUMPY:
     import numpy as np
@@ -156,6 +157,73 @@ class NameFacesTest(unittest.TestCase):
                                                np.zeros((0, 16), np.float32), [], [], [], 0)
         self.assertEqual((set(owner), set(score)), ({NOBODY}, {0}))
 
+    def test_a_face_linked_to_a_name_taken_in_its_photo_takes_its_next_best(self):
+        # Two faces of the photo are reached by A's name along links; the weaker one is like B's picture too.
+        faces = Faces()
+        faces.ref(axis(0), 0)
+        faces.ref(axis(1), 1)
+        for i in range(5):
+            faces.add(like(axis(0), 0.99, axis(8 + i)), 2020.0)
+        strong = faces.add(like(axis(0), 0.97, axis(13)), 2020.1, photo=7)
+        weak = faces.add(unit(0.78, 0.55, *[0] * 11, 0.298, 0, 0), 2020.1, photo=7)
+        self.assertGreater(float(faces.vectors[weak] @ axis(1)), 0.46)
+        self.assertGreater(0.65, float(faces.vectors[weak] @ axis(1)))
+        owner, score = faces.name()
+        self.assertEqual(list(owner[[strong, weak]]), [0, 1])
+        self.assertAlmostEqual(float(score[weak]), float(faces.vectors[weak] @ axis(1)), places=5)  # by B's picture
+        # So also when the other was confirmed as A.
+        owner, score = faces.name(labels=[(strong, 0)])
+        self.assertEqual((list(owner[[strong, weak]]), float(score[strong])), ([0, 1], 1))
+
+    def test_how_sure_a_name_is(self):
+        faces = Faces()
+        faces.ref(axis(0), 0)
+        faces.ref(axis(1), 1)
+        lone = faces.add(like(axis(0), 0.62, axis(5)), 2010.0)  # one of the 5 most like A's picture, linked to nothing
+        undated = faces.add(like(axis(1), 0.63, axis(6)), np.nan)  # one of B's, without a date
+        seeds = [faces.add(like(axis(0), 0.8, axis(8 + i)), 2020.0) for i in range(3)]  # not linked to each other
+        reached = faces.add(like(axis(0), 0.9, axis(14)), 2020.1)  # linked to them, at 0.72
+        faint = faces.add(like(axis(1), 0.5, axis(7)), 2030.0)  # nothing reaches it: B by the picture
+        owner, score = faces.name()
+        self.assertEqual(list(owner[[lone, undated, reached, faint]]), [0, 1, 0, 1])
+        self.assertAlmostEqual(float(score[lone]), 0.62, places=5)
+        self.assertAlmostEqual(float(score[undated]), 0.63, places=5)
+        # Linked: the strongest link to a face of A's, also where the picture is more alike (0.9).
+        self.assertAlmostEqual(float(score[reached]), 0.72, places=5)
+        self.assertEqual([round(float(score[s]), 5) for s in seeds], [0.72] * 3)
+        self.assertAlmostEqual(float(score[faint]), 0.5, places=5)
+
+    def test_without_a_picture_or_a_confirmed_face_no_links_are_made(self):
+        faces, _, _ = siblings()
+        with mock.patch.object(chitra_index, "face_links", side_effect=AssertionError("linked")):
+            owner, score = chitra_index.name_faces(np.array(faces.vectors), np.array(faces.years), np.array(faces.photos),
+                                                   np.zeros((0, 16), np.float32), [], [], [(0, 1)], 2)
+        self.assertEqual((set(owner), set(score)), ({NOBODY}, {0}))
+
+    def test_memory_is_bounded_however_many_people_are_named(self):
+        # Of 400 people, every face like one of them: once, every face by every person, several times over.
+        rng = np.random.default_rng(2)
+        n, people, dim = 3000, 400, 16
+        refs = rng.normal(size=(people, dim)).astype(np.float32)
+        refs /= np.linalg.norm(refs, axis=1, keepdims=True)
+        who = rng.integers(0, people, n)
+        vec = refs[who] + 0.1 * rng.normal(size=(n, dim)).astype(np.float32)
+        vec /= np.linalg.norm(vec, axis=1, keepdims=True)
+        args = vec, rng.uniform(2015, 2025, n), np.arange(n), refs, list(range(people)), [], [], people
+        expected = chitra_index.name_faces(*args)
+        tracemalloc.start()
+        try:
+            with mock.patch.object(chitra_index, "NAME_PIECE", 16 * 1024), mock.patch.object(chitra_index, "NAME_STATE", 8 * n), \
+                    mock.patch.object(chitra_index, "LINK_ROWS", 64), mock.patch.object(chitra_index, "LINK_COLUMNS", 256):
+                owner, score = chitra_index.name_faces(*args)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertTrue(np.array_equal(owner, expected[0]))
+        self.assertTrue(np.allclose(score, expected[1]))
+        self.assertGreater(np.mean(owner == who), 0.9)
+        self.assertLess(peak, n * people * 4 / 2, "half of one matrix of every face by every person")
+
     def test_links_hold_a_few_pairs_of_each_face_however_alike_they_all_are(self):
         # A child with thousands of faces in a few months, all alike: once, every pair above the bar was kept.
         n, rows, columns = 3000, 64, 256
@@ -185,6 +253,9 @@ A, B = "face 1 0 0 0", "face 0 1 0 0"
 class NamesInBuildTest(WorkerTest):
     def setUp(self):
         super().setUp()
+        patcher = naming()
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.library.add_person("ana", "Ana", b"1 1 1 1\n" + A.encode())
         self.library.add_person("bo", "Bo", b"1 1 1 1\n" + B.encode())
 
@@ -245,8 +316,9 @@ class NamesInBuildTest(WorkerTest):
         # 0.07 from the centre of B's face, counting from the top: iCloud's y from the bottom is turned by the sidecar.
         self.confirm("p", 0, "ana", 0.7, 0.7)
         self.assertEqual(self.build()["names"]["confirmed"], 1)
-        # Confirmed, it is the surest: Ana is in a photo once.
-        self.assertEqual(self.names(), {("p", 1): ("ana", 1.0), ("q", 0): ("ana", 1.0)})
+        # Confirmed, it is the surest: Ana is in a photo once. q's face is linked to the one that isn't Ana now, so
+        # it is as sure as a link to a face of hers can be at least, not as like her picture as it is.
+        self.assertEqual(self.names(), {("p", 1): ("ana", 1.0), ("q", 0): ("ana", 0.65)})
         self.assertEqual(before["names"]["confirmed"], 0)
 
     def test_a_correction_keeps_a_face_from_whom_it_is_not(self):
@@ -255,7 +327,7 @@ class NamesInBuildTest(WorkerTest):
         self.build()
         self.confirm("p", 0, "", 0.15, 0.15, not_person="ana")
         self.build()
-        self.assertEqual(self.names(), {("q", 0): ("ana", 1.0)})
+        self.assertEqual(self.names(), {("q", 0): ("ana", 0.65)})  # its one link is to a face that isn't hers
 
     def test_names_of_faces_read_again_are_forgotten_until_the_next_build_names_them(self):
         self.photo("p", f"{A} @ 10 10")
@@ -276,6 +348,55 @@ class NamesInBuildTest(WorkerTest):
         self.assertEqual((self.names(), self.status()["faces"]["names_due"]), ({("p", 0): ("bo", 1.0)}, True))
         self.build()
         self.assertEqual(self.names(), {("p", 0): ("bo", 1.0), ("q", 0): ("ana", 1.0)})
+
+    def test_a_face_read_again_as_it_was_keeps_its_name(self):
+        self.photo("p", f"{A} @ 10 10")
+        self.photo("none", "nobody here")
+        self.build()
+        named = self.names()
+        # Larger images of both, which show the same: a photo without faces, and the same face where it was.
+        self.library.cache_image("icloud|none", "display", b"1 1 0 0\nsize 100 100\nnobody here either")
+        self.library.cache_image("icloud|p", "display", b"1 1 0 0\nsize 100 100\n" + f"{A} @ 10 10".encode())
+        self.assertEqual(self.build("--photo", "none", "--photo", "p")["faces"]["read"], 2)
+        self.assertEqual((self.names(), self.status()["faces"]["names_due"]), (named, False))
+        # Nor does another photo without a face.
+        self.photo("none2", "nobody")
+        done = self.build()
+        self.assertEqual((done["faces"]["read"], done["names"]), (1, None))  # nothing to name again
+
+    def test_names_come_once_fetching_is_done(self):
+        self.photo("p", f"{A} @ 10 10")
+        self.photo("q", "1 1 0 0")  # no face, until a larger image shows one
+        self.build()
+        self.assertEqual(self.names(), {("p", 0): ("ana", 1.0)})
+        self.library.cache_image("icloud|q", "display", b"1 1 0 0\nsize 100 100\n" + f"{A} @ 10 10".encode())
+        self.assertIsNone(self.build("--photo", "q")["names"])
+        self.assertEqual(self.status()["faces"]["names_due"], True)
+        code, lines = self.run_worker("name", "--json-progress")
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(lines[-1], {"event": "done", "names": {"named": 2, "confirmed": 0, "seconds": mock.ANY}})
+        self.assertEqual(self.names(), {("p", 0): ("ana", 1.0), ("q", 0): ("ana", 1.0)})
+        self.assertEqual(self.run_worker("name", "--json-progress")[1], [{"event": "done", "names": None}])
+
+    def test_naming_says_how_far_it_is(self):
+        for i in range(3):
+            self.photo(f"p{i}", f"{A} @ 10 10")
+        with mock.patch.object(chitra_index, "LINK_ROWS", 1):
+            code, lines = self.run_worker("build", "--json-progress")
+        self.assertEqual(code, 0, lines)
+        events = [(line["event"], line.get("done")) for line in lines if line.get("stage") == "names"]
+        rounds = chitra_index.NAME_ROUNDS
+        self.assertEqual(events[0], ("start", None))
+        self.assertEqual(lines[[line.get("stage") for line in lines].index("names")]["total"], 3 + rounds)
+        self.assertEqual(events[-1], ("progress", 3 + rounds))  # the last always; those between at most twice a second
+        self.assertEqual(lines[-1]["event"], "done")
+
+    def test_without_a_picture_or_a_confirmed_face_the_faces_are_not_even_read(self):
+        self.library.sql("DELETE FROM face_crops")
+        self.photo("p", f"{A} @ 10 10")
+        with mock.patch.object(chitra_index, "name_faces", side_effect=AssertionError("named")):
+            self.assertEqual(self.build()["names"]["named"], 0)
+        self.assertEqual(self.status()["faces"]["names_due"], False)
 
     def test_a_build_of_some_photos_names_nothing(self):
         self.photo("p", f"{A} @ 10 10")
@@ -303,6 +424,16 @@ class NamesInBuildTest(WorkerTest):
             self.assertEqual(self.index("SELECT value FROM meta WHERE key = 'names'"), [("fake-faces-2",)])
 
 
+@unittest.skipUnless(HAS_NUMPY, "naming the faces needs numpy")
+class OtherSuitesTest(WorkerTest):
+    def test_other_suites_build_without_names_whatever_is_installed(self):
+        # They test what a build did before names, and what the app reads then: numpy here changes nothing for them.
+        self.library.add_person("ana", "Ana", b"1 1 1 1\n" + A.encode())
+        self.library.add("p", b"1 1 0 0\nsize 100 100\n" + f"{A} @ 10 10".encode())
+        self.assertIsNone(self.build()["names"])
+        self.assertEqual(self.index("SELECT COUNT(*) FROM face_names"), [(0,)])
+
+
 # --- what the app finds: the real binary, reading the names a real worker process stored --------------------------
 
 import test_cli_index as cli  # noqa: E402  (a module: its tests don't run again here)
@@ -314,6 +445,7 @@ class NamesFoundTest(unittest.TestCase):
     assertEqual = unittest.TestCase.assertEqual
 
     def make(self, confirmed: bool) -> None:
+        self.env["INDEX_NAMES"] = "1"  # the worker process names the faces
         self.env["CHITRA_INDEX_FACE_MODEL"] = "fake-faces 4 0.46"  # the real threshold, for the stand-in's vectors
         self.library.add_person("ana", "Ana", b"1 1 1 1\n" + A.encode())
         self.library.add_person("bo", "Bo", b"1 1 1 1\n" + B.encode())

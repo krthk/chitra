@@ -1020,13 +1020,14 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
             return [(row.id,) for photo_id, row in rows.items() if photo_id in gone or photo_id in edited]
 
         forget, forget_faces = to_forget(texts), to_forget(seen)
+        with_faces = [row for row in forget_faces if db.execute("SELECT 1 FROM faces WHERE photo = ? LIMIT 1", row).fetchone()]
         with db:
             db.executemany("DELETE FROM embeddings WHERE source_id = ? AND asset_id = ?", gone)
             db.executemany("DELETE FROM ocr_text WHERE rowid = ?", forget)
             db.executemany("DELETE FROM ocr WHERE id = ?", forget)
             db.executemany("DELETE FROM faces WHERE photo = ?", forget_faces)
             db.executemany("DELETE FROM face_photos WHERE id = ?", forget_faces)
-            forget_names(db, forget_faces)
+            forget_names(db, with_faces)
             # So that a search knows how many it lacks without counting: these, and those above newest.
             db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [
                 ("newest", str(newest)), ("lacking", str(sum(not embedded(known.get(p.id), p) for p in photos)))])
@@ -1075,8 +1076,20 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
         done["text"] = read_text(db, ocr, photos, args, may_use_gpu, report)
         done["faces"] = read_faces(db, faces, models, photos, args, may_use_gpu, report)
         # Not in a build of some photos: that comes again and again as larger images are fetched.
-        done["names"] = None if args.photo else name_all_faces(db, faces, args)
+        done["names"] = None if args.photo else name_all_faces(db, faces, args, report)
         report({"event": "done", **done})
+
+
+def name_now(args: argparse.Namespace, model, faces, report: Callable[[dict], None]) -> None:
+    """Names the faces, if what they are named from changed: after builds of some photos (`build --photo`), which
+    don't, as those come one after another while larger images are fetched."""
+    index = Index(args.data_dir / "index.db", model)
+    names = None
+    if index.state() == "ok":
+        with take_lock(args.data_dir), closing(index.open_for_build()) as db:
+            if has_faces(db):
+                names = name_all_faces(db, faces, args, report)
+    report({"event": "done", "names": names})
 
 
 def embed_photos(db: sqlite3.Connection, model, models: Path, new: list[tuple[Photo, str, str]],
@@ -1353,10 +1366,12 @@ def read_faces(db: sqlite3.Connection, faces, models: Path, photos: list[Photo],
                         "bad_medium = excluded.bad_medium RETURNING id",
                         (*photo.id, "failed" if found is None else "read", photo.image_key, faces.name,
                          file and file.rendition, file and file.key, *size, bad)).fetchone()
-                    db.execute("DELETE FROM faces WHERE photo = ?", (photo_id,))
-                    db.executemany("INSERT INTO faces VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                                   [(photo_id, n, *face) for n, face in enumerate(found or ())])
-                    forget_names(db, [(photo_id,)])
+                    rows = [(photo_id, n, *face) for n, face in enumerate(found or ())]
+                    before = db.execute("SELECT * FROM faces WHERE photo = ? ORDER BY n", (photo_id,)).fetchall()
+                    if before != rows:  # found, gone or moved: the names of the faces were of others
+                        db.execute("DELETE FROM faces WHERE photo = ?", (photo_id,))
+                        db.executemany("INSERT INTO faces VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+                        forget_names(db, [(photo_id,)])
                 elif row and bad:
                     db.execute("UPDATE face_photos SET bad_medium = ? WHERE id = ?", (bad, row.id))
             counts["failed" if found is None else "read"] += 1
@@ -1427,7 +1442,7 @@ def embed_crops(session: Session, cache: Path, crops: list[str]) -> Iterator[tup
 # person is in a photo once. Measured on faces confirmed by hand: wrong names 24% -> 2%. Windows of 3 to 12 months
 # gave the same within a point or two; links weaker than 0.65 let one sibling be named twice in a photo.
 
-NAMING = "names-1"  # change it with anything that changes who a face is
+NAMING = "names-2"  # change it with anything that changes who a face is, or how sure
 NAME_WINDOW = 0.5   # years
 NAME_LINKS = 10     # links a face keeps, the strongest
 NAME_STRONG = 0.65  # the least likeness of a link
@@ -1439,16 +1454,19 @@ NAME_SHARE = 0.5
 NAME_LEAST_MASS = 1e-4
 FACE_THRESHOLD = 0.46  # the app's (kFaceModel in src/indexreader.cpp)
 NEAR_LABEL = 0.08   # a confirmed face is the index's face nearest it, if its centre is this near, a share of the picture
-# The memory a step holds is bounded by these: faces compared with their window at a time, and how many of its faces
-# at a time. A child can have thousands of faces in half a year, all alike: keeping every pair above a likeness ran a
-# machine out of memory.
+# What a step holds is bounded by these, however many faces and people there are: faces compared with their window
+# at a time; numbers (floats) in a piece of faces by people, or of links by people; and in the names spreading, for
+# as many people at a time as fit. A child can have thousands of faces in half a year, all alike: keeping every pair
+# above a likeness ran a machine out of memory, and so would a matrix of every face by every person named.
 LINK_ROWS, LINK_COLUMNS = 512, 8192
-SPREAD_FLOATS = 8 << 20  # numbers a step of the spreading holds
+NAME_PIECE = 8 << 20
+NAME_STATE = 16 << 20
 
 
-def face_links(vec, year, photo):
+def face_links(vec, year, photo, step=lambda: None):
     """Undirected links (lo, hi, likeness): each dated face with the NAME_LINKS faces most like it among those of
-    photos within NAME_WINDOW years, never of its own photo, NAME_STRONG or more."""
+    photos within NAME_WINDOW years, never of its own photo, NAME_STRONG or more. `step` is called after each
+    LINK_ROWS faces."""
     import numpy as np
 
     dated = np.flatnonzero(~np.isnan(year))
@@ -1479,6 +1497,7 @@ def face_links(vec, year, photo):
         out_i.append(order[np.broadcast_to(np.arange(a, b)[:, None], best.shape)[keep]])
         out_j.append(order[best_at[keep]])
         out_w.append(best[keep])
+        step()
     if not out_i:
         return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float32)
     i, j, w = np.concatenate(out_i), np.concatenate(out_j), np.concatenate(out_w)
@@ -1492,119 +1511,202 @@ def link_piece(rows, columns):
     return rows @ columns.T
 
 
-def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int):
+class Likeness:
+    """How alike faces are to each person's reference pictures (the nearest of them), a piece of faces at a time, of at
+    most NAME_PIECE numbers: never a matrix of every face by every person. -9 for people without a picture."""
+
+    def __init__(self, vec, refs, ref_person, people: int):
+        import numpy as np
+
+        self.vec, self.people = vec, people
+        self.order = order = np.argsort(np.asarray(ref_person, np.int64), kind="stable")
+        self.refs = refs[order]
+        persons = np.asarray(ref_person, np.int64)[order]
+        self.firsts = np.flatnonzero(np.r_[True, persons[1:] != persons[:-1]]) if len(persons) else persons
+        self.persons = persons[self.firsts]  # those with a picture, in order
+        self.rows = max(1, NAME_PIECE // max(1, len(refs) + len(self.persons) + people))
+
+    def pieces(self, faces):
+        """(faces of the piece, their likeness to each picture, to each person with one: self.persons)."""
+        import numpy as np
+
+        for a in range(0, len(faces), self.rows):
+            some = faces[a:a + self.rows]
+            like = self.vec[some] @ self.refs.T if len(self.refs) else np.zeros((len(some), 0), np.float32)
+            yield some, like, np.maximum.reduceat(like, self.firsts, axis=1) if len(self.refs) else like
+
+    def of(self, faces):
+        """Pieces of (faces, faces x people): the likeness to everyone."""
+        import numpy as np
+
+        for some, _, each in self.pieces(faces):
+            full = np.full((len(some), self.people), -9, np.float32)
+            full[:, self.persons] = each
+            yield some, full
+
+
+def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, report=lambda done, total: None):
     """vec: faces x dim, of unit length. year: of each face's photo, nan without a date. photo: an id per face.
     refs, ref_person: the reference pictures and whose each is (0 .. people - 1). labels: (face, person) somebody
     confirmed; nots: (face, person) somebody said a face is not. Returns the person of each face (-1: nobody) and how
-    sure that is, as a likeness: 1 for a confirmed face, at least NAME_STRONG for one a name reached along links,
-    else the likeness to the person's nearest reference picture."""
+    sure that is, as a likeness: 1 for a confirmed face; for a face a name reached along its links, the strongest of
+    them to a face with that name, at least NAME_STRONG; else the likeness to the person's nearest reference picture.
+    `report(done, total)` says how far it is. What it holds is bounded by the NAME_* sizes, whatever `people` is."""
     import numpy as np
 
     n = len(vec)
-    if not people:
-        return np.full(n, -1, np.int64), np.zeros(n, np.float32)
-    # The best likeness to each person's reference pictures, and the faces most like each picture.
-    plain = np.full((n, people), -9, np.float32)
-    seeds = [[] for _ in ref_person]
-    for a in range(0, n, 65536):
-        like = vec[a:a + 65536] @ refs.T if len(refs) else np.zeros((min(n, a + 65536) - a, 0), np.float32)
-        for k, p in enumerate(ref_person):
-            np.maximum(plain[a:a + 65536, p], like[:, k], out=plain[a:a + 65536, p])
-            top = np.argpartition(-like[:, k], min(NAME_SEEDS, len(like)) - 1)[:NAME_SEEDS]
-            seeds[k] += [(float(like[t, k]), a + int(t)) for t in top]
-
-    lo, hi, w = face_links(vec, year, photo)
-    src, dst, raw = np.concatenate([lo, hi]), np.concatenate([hi, lo]), np.concatenate([w, w])
-    by = np.argsort(src, kind="stable")
-    src, dst, raw = src[by], dst[by], raw[by]
-    degree = np.bincount(src, weights=raw, minlength=n)
-    degree[degree == 0] = 1
-    weight = (raw / np.sqrt(degree[src] * degree[dst])).astype(np.float32)
+    nobody = np.full(n, -1, np.int64), np.zeros(n, np.float32)
+    if not people or (not len(refs) and not labels):
+        return nobody  # no name to start from
+    likeness = Likeness(vec, refs, ref_person, people)
+    everyone = np.arange(n)
+    # Each face's nearest person by the pictures, and the faces most like each picture.
+    fallback, fallback_like = np.full(n, -1, np.int64), np.full(n, -9, np.float32)
+    seed_like = np.full((NAME_SEEDS, len(refs)), -np.inf, np.float32)  # of each picture (in likeness.refs' order)
+    seed_face = np.full((NAME_SEEDS, len(refs)), -1, np.int64)
+    for some, like, each in likeness.pieces(everyone):
+        if each.shape[1]:
+            fallback[some] = likeness.persons[each.argmax(1)]
+            fallback_like[some] = each.max(1)
+            # The faces most like each picture: of these, and of those before.
+            top = np.argpartition(-like, min(NAME_SEEDS, len(like)) - 1, axis=0)[:NAME_SEEDS]
+            seed_like = np.concatenate([seed_like, np.take_along_axis(like, top, axis=0)])
+            seed_face = np.concatenate([seed_face, some[top]])
+            best = np.lexsort((seed_face, seed_like), axis=0)[-NAME_SEEDS:]
+            seed_like, seed_face = np.take_along_axis(seed_like, best, axis=0), np.take_along_axis(seed_face, best, axis=0)
+    not_of: dict[int, set[int]] = {}
+    for face, p in nots:
+        not_of.setdefault(face, set()).add(p)
+    for some, full in likeness.of(np.array(sorted(not_of), np.int64)):  # a few: their nearest but whom they aren't
+        for face, row in zip(some, full):
+            row[list(not_of[face])] = -9
+            fallback[face], fallback_like[face] = int(row.argmax()), float(row.max())
+    fallback[fallback_like < FACE_THRESHOLD] = -1
 
     start: dict[int, dict[int, float]] = {}  # face: person: how much of a name starts there
-    for k, p in enumerate(ref_person):
-        for like, face in sorted(seeds[k])[-NAME_SEEDS:]:
+    for k, p in enumerate(np.asarray(ref_person, np.int64)[likeness.order]):
+        for like, face in zip(seed_like[:, k].tolist(), seed_face[:, k].tolist()):
             if like >= NAME_SEED_LEAST:
-                start.setdefault(face, {})[p] = max(start.get(face, {}).get(p, 0), like)
+                start.setdefault(face, {})[int(p)] = max(start.get(face, {}).get(int(p), 0), like)
     for face, p in labels:
         start[face] = {p: 1.0}
     for face, p in nots:
         start.get(face, {}).pop(p, None)
     cols = np.array(sorted({p for named in start.values() for p in named}), np.int64)  # only those a name starts from
-    col = {p: c for c, p in enumerate(cols)}
     starts = np.array(sorted(start), np.int64)
-    first = np.zeros((len(starts), len(cols)), np.float32)
-    for r, face in enumerate(starts):
-        for p, mass in start[face].items():
-            first[r, col[p]] = mass
-    spread_ = np.zeros((n, len(cols)), np.float32)
-    spread_[starts] = first
-    if len(src) and len(cols):
-        nodes, edge_at = np.unique(src, return_index=True)
-        ends = np.append(edge_at, len(src))
-        per_step = max(1, SPREAD_FLOATS // len(cols))
-        for _ in range(NAME_ROUNDS):
-            new = np.zeros_like(spread_)
-            a = 0
-            while a < len(nodes):  # steps of about per_step links, to bound the memory
-                b = max(a + 1, int(np.searchsorted(ends, ends[a] + per_step, side="right")) - 1)
-                b = min(b, len(nodes))
-                e0, e1 = ends[a], ends[b]
-                part = weight[e0:e1, None] * spread_[dst[e0:e1]]
-                new[nodes[a:b]] = np.add.reduceat(part, edge_at[a:b] - e0, axis=0)
-                a = b
-            spread_ = NAME_KEEP * new
-            spread_[starts] += (1 - NAME_KEEP) * first
-    for face, p in nots:
-        if p in col:
-            spread_[face, col[p]] = 0
-    if len(cols):
-        top, total = spread_.max(1), spread_.sum(1)
-        reached = (top >= NAME_LEAST_MASS) & (top >= NAME_SHARE * np.maximum(total, 1e-12))
-        spread = np.where(reached, cols[spread_.argmax(1)], -1)
-    else:
-        top = total = np.zeros(n, np.float32)
-        spread = np.full(n, -1, np.int64)
-    del spread_
+    at_once = max(1, NAME_STATE // max(n, 1))  # people whose names spread together
+    groups = [cols[c:c + at_once] for c in range(0, len(cols), at_once)]
+    link_steps = -(-int(np.count_nonzero(~np.isnan(year))) // LINK_ROWS)
+    total, done = link_steps + NAME_ROUNDS * len(groups), 0
 
-    sure = plain.copy()
-    sure[plain < FACE_THRESHOLD] = -9
-    for face, p in nots:
-        sure[face, p] = -9
-    named = np.flatnonzero(spread >= 0)
-    sure[named] = -9
-    sure[named, spread[named]] = 1 + top[named] / np.maximum(total[named], 1e-12)
-    for face, p in labels:  # whom somebody confirmed is who it is, and surer than any other
-        sure[face] = -9
-        sure[face, p] = 3
-    owner = np.where(sure.max(1) > -9, sure.argmax(1), -1)
+    def step():
+        nonlocal done
+        done += 1
+        report(done, total)
+
+    report(0, total)
+    lo, hi, w = face_links(vec, year, photo, step)
+    src, dst, raw = np.concatenate([lo, hi]), np.concatenate([hi, lo]), np.concatenate([w, w])
+    del lo, hi, w
+    by = np.argsort(src, kind="stable")
+    src, dst, raw = src[by], dst[by], raw[by]
+    del by
+    degree = np.bincount(src, weights=raw, minlength=n)
+    linked = degree > 0
+    degree[~linked] = 1
+    weight = (raw / np.sqrt(degree[src] * degree[dst])).astype(np.float32)
+    del degree
+    nodes, edge_at = np.unique(src, return_index=True)
+    ends = np.append(edge_at, len(src))
+
+    # The names spread along the links (label propagation), for a few people at a time: one person's name doesn't
+    # change another's. What is kept of each face: the most of one name, whose, and of all.
+    top, total_mass, spread = np.zeros(n, np.float32), np.zeros(n, np.float32), np.full(n, -1, np.int64)
+    for group in groups:
+        col = {int(p): c for c, p in enumerate(group)}
+        first = np.zeros((len(starts), len(group)), np.float32)
+        for r, face in enumerate(starts):
+            for p, mass in start[face].items():
+                if p in col:
+                    first[r, col[p]] = mass
+        state = np.zeros((n, len(group)), np.float32)
+        state[starts] = first
+        per_step = max(1, NAME_PIECE // len(group))
+        for _ in range(NAME_ROUNDS):
+            if len(src):
+                new = np.zeros_like(state)
+                a = 0
+                while a < len(nodes):  # pieces of about per_step links
+                    b = min(len(nodes), max(a + 1, int(np.searchsorted(ends, ends[a] + per_step, side="right")) - 1))
+                    e0, e1 = ends[a], ends[b]
+                    new[nodes[a:b]] = np.add.reduceat(weight[e0:e1, None] * state[dst[e0:e1]], edge_at[a:b] - e0, axis=0)
+                    a = b
+                state = new
+                state *= NAME_KEEP
+                state[starts] += (1 - NAME_KEEP) * first
+            step()
+        for face, p in nots:
+            if p in col:
+                state[face, col[p]] = 0
+        most = state.max(1)
+        surer = most > top
+        spread[surer] = group[state.argmax(1)[surer]]
+        top[surer] = most[surer]
+        total_mass += state.sum(1)
+        del state
+    reached = (top >= NAME_LEAST_MASS) & (top >= NAME_SHARE * np.maximum(total_mass, 1e-12))
+    spread[~reached] = -1
+    share = np.where(reached, top / np.maximum(total_mass, 1e-12), 0).astype(np.float32)
+    del top, total_mass
+
+    # Who each face is, and how sure: confirmed (3); a name that reached it (1 + its share); its nearest picture.
+    owner = np.where(spread >= 0, spread, fallback)
+    for face, p in labels:
+        owner[face] = p
     # A person is in a photo once: the surest face keeps the name, the others take their next best.
     mine = np.flatnonzero(owner >= 0)
     mine = mine[np.lexsort((owner[mine], photo[mine]))]
     twice = (photo[mine][1:] == photo[mine][:-1]) & (owner[mine][1:] == owner[mine][:-1])
-    again = np.isin(photo[mine], photo[mine][1:][twice])
-    mine = mine[again]
-    for faces in np.split(mine, np.flatnonzero(np.diff(photo[mine])) + 1) if len(mine) else ():
-        faces = np.sort(faces)
-        choice = sure[faces].copy()
-        owner[faces] = -1
-        while True:
-            f, q = np.unravel_index(choice.argmax(), choice.shape)
-            if choice[f, q] <= -9:
-                break
-            owner[faces[f]] = q
-            choice[f, :] = -9
-            choice[:, q] = -9
-    del sure
+    mine = mine[np.isin(photo[mine], photo[mine][1:][twice])]
+    label_of = dict(labels)
+    if len(mine):
+        mine = np.sort(mine)  # a photo's faces are next to each other
+        choices = {}  # face: {person: how sure}, of those it could be
+        for some, full in likeness.of(mine):
+            for face, row in zip(some, full):
+                face = int(face)
+                if face in label_of:  # whom somebody confirmed is who it is, and surer than any other
+                    choices[face] = {label_of[face]: 3.0}
+                    continue
+                row[list(not_of.get(face, ()))] = -9
+                could = {int(q): float(row[q]) for q in np.flatnonzero(row >= FACE_THRESHOLD)}
+                if spread[face] >= 0:  # surer than any picture says, but not the only one it could be
+                    could[int(spread[face])] = 1 + float(share[face])
+                choices[face] = could
+        for faces in np.split(mine, np.flatnonzero(np.diff(photo[mine])) + 1):
+            persons = sorted({q for f in faces for q in choices[int(f)]})
+            choice = np.full((len(faces), len(persons)), -9, np.float32)
+            for r, f in enumerate(faces):
+                for q, sure in choices[int(f)].items():
+                    choice[r, persons.index(q)] = sure
+            owner[faces] = -1
+            while choice.size:
+                f, q = np.unravel_index(choice.argmax(), choice.shape)
+                if choice[f, q] <= -9:
+                    break
+                owner[faces[f]] = persons[q]
+                choice[f, :] = -9
+                choice[:, q] = -9
 
-    score = np.where(owner >= 0, plain[np.arange(n), np.maximum(owner, 0)], 0).astype(np.float32)
-    along = (spread >= 0) & (owner == spread)
-    score[along] = np.maximum(score[along], NAME_STRONG)
-    same = (owner[src] >= 0) & (owner[src] == owner[dst]) & (spread[src] >= 0)
-    if same.any():
-        best = np.zeros(n, np.float32)
-        np.maximum.at(best, src[same], raw[same])
-        score = np.maximum(score, best)
+    # How sure: confirmed 1; a name that reached a face with links, the strongest link to a face of that name (at
+    # least NAME_STRONG); otherwise, also for a face that kept its own name without a link, the nearest picture.
+    score = np.zeros(n, np.float32)
+    along = (owner >= 0) & (owner == spread) & linked
+    score[along] = NAME_STRONG
+    same = (owner[src] >= 0) & (owner[src] == owner[dst]) & along[src]
+    np.maximum.at(score, src[same], raw[same])
+    for some, full in likeness.of(np.flatnonzero((owner >= 0) & ~along)):
+        score[some] = full[np.arange(len(some)), owner[some]]
     for face, p in labels:
         if owner[face] == p:
             score[face] = 1
@@ -1629,7 +1731,8 @@ def naming_inputs(db: sqlite3.Connection, faces, known_crops: set[str]) -> tuple
         labels = [label for label in labels if label[2] or label[3]]
     taken = db.execute(
         "SELECT p.id, COALESCE(a.capture_epoch_ms, 0) FROM face_photos p LEFT JOIN catalog.assets a "
-        "ON a.source_id = p.source_id AND a.asset_id = p.asset_id WHERE p.model = ? ORDER BY p.id", (faces.name,)).fetchall()
+        "ON a.source_id = p.source_id AND a.asset_id = p.asset_id WHERE p.model = ? "
+        "AND EXISTS (SELECT 1 FROM faces f WHERE f.photo = p.id) ORDER BY p.id", (faces.name,)).fetchall()
     digest = hashlib.sha256(repr((NAMING, faces.name, people, [ref[:2] for ref in refs], labels)).encode())
     for _, _, vector in refs:
         digest.update(vector)
@@ -1657,7 +1760,8 @@ def reading(args: argparse.Namespace, index: Path) -> sqlite3.Connection:
     return db
 
 
-def name_all_faces(db: sqlite3.Connection, faces, args: argparse.Namespace) -> dict | None:
+def name_all_faces(db: sqlite3.Connection, faces, args: argparse.Namespace,
+                   report: Callable[[dict], None] = lambda event: None) -> dict | None:
     """Names the faces again when what they are named from changed. None when it didn't."""
     import numpy as np
 
@@ -1674,7 +1778,8 @@ def name_all_faces(db: sqlite3.Connection, faces, args: argparse.Namespace) -> d
             "SELECT COUNT(*), MAX(LENGTH(f.vector)) FROM faces f JOIN face_photos p ON p.id = f.photo WHERE p.model = ?",
             (faces.name,)).fetchone()
         dim = (size or 0) // 2
-        if not count:
+        # Without a reference picture or a confirmed face, no name has anywhere to start: not even the faces are read.
+        if not count or not (inputs["refs"] or any(label[2] for label in inputs["labels"])):
             with db:
                 db.execute("DELETE FROM face_names")
                 db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [("names", faces.name), ("names_inputs", digest)])
@@ -1713,7 +1818,13 @@ def name_all_faces(db: sqlite3.Connection, faces, args: argparse.Namespace) -> d
             placed[near[1]] = (near[0], who, other)
     labels = [(face, person[who]) for face, (_, who, _) in placed.items() if who]
     nots = [(face, person[other]) for face, (_, who, other) in placed.items() if other and other != who]
-    owner, score = name_faces(vec, year, photo, refs, ref_person, labels, nots, len(person))
+    begun = time.monotonic()
+
+    def told(done: int, total: int) -> None:  # also how the app knows to stop on battery
+        report({"event": "start", "stage": "names", "total": total, "provider": "cpu"} if done == 0
+               else progress("names", done, total, begun, "cpu"))
+
+    owner, score = name_faces(vec, year, photo, refs, ref_person, labels, nots, len(person), told)
     del vec
     found = np.flatnonzero(owner >= 0)
     with db:
@@ -1891,11 +2002,13 @@ def reporter(as_json: bool) -> Callable[[dict], None]:
             "download": "Downloading the model: {done_bytes:,} of {total_bytes:,} bytes",
             "gpu_runtime_download": "Installing the GPU runtime (about 2.4 GB, once)",
             "warning": "{message}",
-            "start": {"images": "Indexing", "text": "Reading the text in", "faces": "Looking for faces in"}.get(
-                event.get("stage"), "") + " {total} photos on {provider}",
+            "start": "Naming the faces: {total} steps" if event.get("stage") == "names" else
+                     {"images": "Indexing", "text": "Reading the text in", "faces": "Looking for faces in"}.get(
+                         event.get("stage"), "") + " {total} photos on {provider}",
             "progress": "{done} of {total} ({rate} a second)",
             "done": "Indexed {indexed}, again from a thumbnail {sharpened}, removed {removed}, unreadable {failed}, "
-                    "no cached image {skipped_no_image}; read the text in {text[read]}, found {faces[found]} faces in {faces[read]}",
+                    "no cached image {skipped_no_image}; read the text in {text[read]}, found {faces[found]} faces in {faces[read]}"
+                    if "indexed" in event else "Named {names[named]} faces" if event.get("names") else "The names were current",
         }[kind].format(**event), flush=True)
     return report
 
@@ -1933,6 +2046,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
                               "faces and, if it is indexed, what it shows; index nothing new")
     command.add_argument("--cpu", action="store_true", help="don't use the GPU")
     command.add_argument("--json-progress", dest="json", action="store_true")
+    command = commands.add_parser("name", parents=[common], help="name the faces again, if what they are named from "
+                                  "changed (a build of all does, a build of some photos doesn't)")
+    command.add_argument("--json-progress", dest="json", action="store_true")
     command = commands.add_parser("status", parents=[common], help="what is indexed")
     command.add_argument("--json", action="store_true")
     command = commands.add_parser("embed", parents=[common], help="the vector of a description, in base64")
@@ -1967,6 +2083,8 @@ def main(argv: list[str], model=None, ocr=None, faces=None) -> int:
         args = parse(argv)
         if args.command == "build":
             build(args, model, ocr, faces, argv, reporter(as_json))
+        elif args.command == "name":
+            name_now(args, model, faces, reporter(as_json))
         elif args.command == "status":
             result = status(args, model, ocr, faces)
             print(json.dumps(result) if as_json else "\n".join(f"{k}: {v}" for k, v in result.items()))
