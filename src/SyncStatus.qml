@@ -330,6 +330,8 @@ Item {
         Accessible.name: text
         Keys.onTabPressed: details.moveFocus(1, false)
         Keys.onBacktabPressed: details.moveFocus(-1, false)
+        // Gone while it has the focus (the last waiting photo added, posting done): the next one takes it.
+        onVisibleChanged: if (!visible && activeFocus) details.focusAction(0)
         background: Rectangle {
             radius: Math.min(5, theme.radius)
             color: action.prominent ? (action.down ? Qt.darker(theme.accent, 1.1) : theme.accent)

@@ -268,6 +268,9 @@ for line in sys.stdin:
             emit({"event": "capabilities", "canAlbums": enabled})
         elif mode == "albums_updated":  # the test changed them in the catalog
             emit({"event": "albums_updated"})
+        elif mode == "waiting_added":  # the sync added every photo that waited
+            waiting.clear()
+            announce_waiting()
         elif mode == "shared_closed":  # canSharedAlbums alone goes off
             emit({"event": "capabilities", "canUpload": enabled, "canAlbums": enabled})
         elif mode == "libraries_fail":  # as when discovery times out: still signed in

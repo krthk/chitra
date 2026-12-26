@@ -1387,6 +1387,22 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(reply["failed"], [{"asset_id": "S1", "code": "not_addable"}])
         self.assertEqual(self.srv.db.waiting_adds(), {})
 
+    def test_cancel_adding_before_an_accepted_add_has_started_covers_it(self) -> None:
+        """A Cancel Adding between accepting the add and its worker's first step counts too."""
+        self.seed_photos("S1", zone="SharedSync-A")
+        album = self.new_album()
+        real = self.srv._current_session
+
+        def cancel_first():
+            self.srv.handle_command({"cmd": "album_waiting_cancel", "id": 9})
+            return real()
+
+        with patch.object(self.srv, "_current_session", cancel_first):
+            reply = self.add(album, "S1")
+        self.assertEqual(reply["waiting"], [])
+        self.assertEqual(reply["failed"], [{"asset_id": "S1", "code": "not_addable"}])
+        self.assertEqual(self.srv.db.waiting_adds(), {})
+
     def test_a_pass_writes_nothing_once_the_app_has_left_unless_its_work_goes_on(self) -> None:
         """As uploads: a guest's sync, queued meanwhile, keeps this one from stopping when the app
         leaves, but its pass mustn't write while the setting says to stop."""

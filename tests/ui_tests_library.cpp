@@ -2682,6 +2682,30 @@ private slots:
         QCOMPARE(cancel->property("text").toString(), QString("Cancel Adding"));
         settle(ui.window);
         QVERIFY(ui.snapshot("menu"));
+        // A sync adds them while the menu is open: the focus goes to what is still there.
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "waiting_added"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(!cancel->isVisible());
+        QVERIFY(popup->property("opened").toBool());
+        auto *refresh = popup->findChild<QQuickItem *>("syncRefreshAction");
+        QTRY_VERIFY(refresh && refresh->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        // Waiting again; Cancel Adding sends the cancel.
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "add_waits:2"));
+        QTRY_COMPARE(ui.backend->selectedCount(), 2); // still the two of the first add
+        pressChar(ui.window, 'a');
+        QVERIFY(pickerOpens(ui));
+        typeText(ui.window, "inner");
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(pickerClosed(ui));
+        want << "album_add INNER sel-002,sel-004";
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_COMPARE(ui.backend->waitingAlbumAdds(), 2);
+        status->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QTRY_VERIFY(cancel->isVisible() && cancel->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Return);
         want << "album_waiting_cancel";
         QTRY_COMPARE(albumWrites(ui), want);

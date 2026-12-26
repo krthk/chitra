@@ -2699,14 +2699,16 @@ class SyncServer:
             self._emit({**reply, "ok": False, "code": code, "added": [], "failed": []})
             return
         try:
-            threading.Thread(target=self._write_album_add, args=(reply, list(dict.fromkeys(ids))), daemon=True,
+            with self._waiting_lock:  # as the add is accepted: a Cancel Adding from now on covers it
+                cancels = self._waiting_cancels
+            threading.Thread(target=self._write_album_add, args=(reply, list(dict.fromkeys(ids)), cancels), daemon=True,
                              name="chitra-album-add").start()
         except BaseException:
             with self._favorite_lock:
                 self._album_add_busy = False  # nothing was sent; the error goes back as command_failed
             raise
 
-    def _write_album_add(self, reply: dict[str, Any], ids: list[str]) -> None:
+    def _write_album_add(self, reply: dict[str, Any], ids: list[str], cancels: int) -> None:
         """Put photos of the Personal or the Shared Library in an album of the Personal library, a
         batch at a time. The relation goes to the Personal zone for both, and only for photos that
         have a record there: a Shared Library photo may have none yet (#684). Such a photo waits,
@@ -2723,8 +2725,6 @@ class SyncServer:
         session = self._current_session()  # before any request
         api = session[0]
         began = recording.clock()
-        with self._waiting_lock:
-            cancels = self._waiting_cancels
 
         def record(confirmed: list[str]) -> None:
             added.extend(confirmed)
