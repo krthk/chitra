@@ -134,6 +134,12 @@ as a PR that bumps `ci/arch-snapshot`, never as a surprise on an unrelated PR. E
 scorecard names the snapshot and a hash of the installed package list
 (`packages.txt` in the evidence); host runs say "unpinned".
 
+The image's fonts differ from a host's, so text-sized layout can sit on half pixels in CI
+where it lands on whole ones on the host: a UI test that reads positions can fail only in
+CI (#714). While the host's Qt is the snapshot's version, one test of a host build runs in
+the image in seconds: `podman run --rm --userns=keep-id -v "$PWD:$PWD" -w "$PWD/build"
+-e QT_QPA_PLATFORM=offscreen localhost/chitra-ci:<tag> ./chitra_ui_tests <Class> <function>`.
+
 CI caches the downloaded packages (`/var/cache/pacman/pkg`) so a job rarely needs
 archive.archlinux.org. The floating `archlinux:base` image moves, so which packages must
 be downgraded to the snapshot moves too; the setup step logs how many packages the
