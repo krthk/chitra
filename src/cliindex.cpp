@@ -589,9 +589,12 @@ int runIndex(const QStringList &args) {
         arguments << QStringLiteral("--limit") << QString::number(limit);
     }
 
-    QString outdated;
-    if (!chitra::CatalogDb(QDir(chitra::Backend::defaultOptions().dataDir).filePath(QStringLiteral("catalog.db"))).openReadOnly(&outdated))
-        return runtimeError(outdated); // before hours of work that a later stage couldn't finish
+    // Before hours of work that a later stage couldn't finish. Started by index-after-close, whose run uses the
+    // library, it never upgrades (#704): it ends with the refusal, as on any other failure.
+    const QString dataDir = chitra::Backend::defaultOptions().dataDir;
+    if (QString why; !chitra::CatalogDb(QDir(dataDir).filePath(QStringLiteral("catalog.db")))
+                           .upgradeAndOpenReadOnly(&why, [&] { return chitra::whatElseUsesTheLibrary(dataDir); }))
+        return runtimeError(why);
 
     if (pipe2(g_stopPipe, O_CLOEXEC | O_NONBLOCK) != 0)
         return runtimeError(qt_error_string());

@@ -274,8 +274,10 @@ Catalog::Catalog(const QString &dataDir, const QString &cacheDir)
 
 Catalog::~Catalog() = default;
 
-bool Catalog::open(QString *error) {
-    if (!m_db->openReadOnly(error))
+bool Catalog::open(QString *error, Upgrade upgrade) {
+    const QString dataDir = QFileInfo(m_db->dbPath()).absolutePath();
+    if (upgrade == Upgrade::WhenAlone ? !m_db->upgradeAndOpenReadOnly(error, [&] { return whatElseUsesTheLibrary(dataDir); })
+                                      : !m_db->openReadOnly(error))
         return false;
     sqlite3_create_function(m_db->handle(), "chitra_km", 4, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nullptr,
                             sqlDistanceKm, nullptr, nullptr);

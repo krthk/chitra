@@ -2,6 +2,8 @@
 #include "chitra_test_support.h"
 #include "detached.h"
 
+#include <sys/file.h>
+
 class CliTests : public ChitraTestBase {
     Q_OBJECT
 
@@ -875,6 +877,8 @@ private slots:
         QTemporaryDir home;
         const QString dataDir = home.filePath("data/chitra");
         const QString dbPath = dataDir + "/catalog.db";
+        PrivateBus bus; // for the upgrade at the end
+        QVERIFY(bus.start(home.filePath("run")));
         QByteArray out, err;
         const auto run = [&](const QStringList &args) {
             QProcess process;
@@ -883,11 +887,13 @@ private slots:
             env.insert("XDG_DATA_HOME", home.filePath("data"));
             env.insert("XDG_CACHE_HOME", home.filePath("cache"));
             env.insert("XDG_CONFIG_HOME", home.filePath("config"));
+            env.insert("XDG_RUNTIME_DIR", home.filePath("run"));
             env.insert("CHITRA_OFFLINE", "1"); // or a read starts a sync
             // No display at all: these commands must not need one.
             env.remove("DISPLAY");
             env.remove("WAYLAND_DISPLAY");
             env.remove("QT_QPA_PLATFORM");
+            env.remove("DBUS_SESSION_BUS_ADDRESS");
             process.setProcessEnvironment(env);
             process.start(QCoreApplication::applicationDirPath() + "/chitra", args);
             if (!process.waitForFinished(60000) || process.exitStatus() != QProcess::NormalExit)
@@ -1005,17 +1011,224 @@ private slots:
         QCOMPARE(run({"search", "--place", "Bir Tawil", "--json"}), 0);
         QCOMPARE(run({"stats", "--by=year", "--place", "Bir Tawil", "--json"}), 0);
 
-        // An older schema is refused, not migrated.
+        // An upgrade that fails (here 017 finds what it adds there already) changes nothing, and says
+        // where the backup is (#704).
         sqlite3 *raw = nullptr;
         QCOMPARE(sqlite3_open(dbPath.toUtf8().constData(), &raw), SQLITE_OK);
         QCOMPARE(sqlite3_exec(raw, "PRAGMA user_version = 16;", nullptr, nullptr, nullptr), SQLITE_OK);
         sqlite3_close(raw);
         const QByteArray old = snapshot();
         QCOMPARE(run({"search", "--json"}), 1);
-        QVERIFY2(err.contains("schema 16"), err.constData());
         QVERIFY(out.isEmpty());
         QCOMPARE(snapshot(), old);
-        QVERIFY(!QFileInfo::exists(dataDir + "/backups"));
+        const QStringList backups = chitra::SchemaMigrations::listBackups(dbPath);
+        QCOMPARE(backups.size(), 1);
+        QVERIFY2(err.contains("Couldn’t upgrade the photo library: 017_") && err.contains("Nothing was changed")
+                     && err.contains("A backup is at " + backups.first().toUtf8()),
+                 err.constData());
+    }
+
+    // After an update that adds a migration, the commands and the MCP server upgrade the library as
+    // the window does, without it (#704): with a backup, once however many start together, and never
+    // one that a newer Chitra made.
+    void cliUpgradesAnOlderLibrary() {
+        QTemporaryDir home;
+        const QString dataDir = home.filePath("data/chitra");
+        const QString dbPath = dataDir + "/catalog.db";
+        QVERIFY(QDir().mkpath(home.filePath("run")));
+        const int current = chitra::SchemaMigrations::load(chitra::SchemaMigrations::defaultDirectory()).last().version;
+        auto bus = std::make_unique<PrivateBus>(); // where each process looks for one, as it has no address
+        QVERIFY(bus->start(home.filePath("run")));
+        const auto start = [&](const QStringList &args) {
+            auto process = std::make_unique<QProcess>();
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("HOME", home.path());
+            env.insert("XDG_DATA_HOME", home.filePath("data"));
+            env.insert("XDG_CACHE_HOME", home.filePath("cache"));
+            env.insert("XDG_CONFIG_HOME", home.filePath("config"));
+            env.insert("XDG_RUNTIME_DIR", home.filePath("run"));
+            env.insert("CHITRA_OFFLINE", "1"); // tests/test_cli_sync.py has the sync that follows
+            for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM", "DBUS_SESSION_BUS_ADDRESS"})
+                env.remove(QLatin1String(name));
+            process->setProcessEnvironment(env);
+            process->start(QCoreApplication::applicationDirPath() + "/chitra", args);
+            return process;
+        };
+        // Its exit code, and what it printed: JSON on standard output.
+        QByteArray err;
+        const auto finish = [&err](QProcess &process, QJsonObject *json) {
+            if (!process.waitForFinished(60000) || process.exitStatus() != QProcess::NormalExit)
+                return -1;
+            *json = QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+            err = process.readAllStandardError();
+            if (process.exitCode() != 0)
+                qWarning("%s", err.constData());
+            return process.exitCode();
+        };
+        const auto version = [&] {
+            sqlite3 *raw = nullptr;
+            int found = -1;
+            if (sqlite3_open_v2(dbPath.toUtf8().constData(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK)
+                found = chitra::SchemaMigrations::userVersion(raw);
+            sqlite3_close(raw);
+            return found;
+        };
+        const auto older = [&] {
+            return (!QFileInfo::exists(dataDir) || QDir(dataDir).removeRecursively()) && QDir().mkpath(dataDir) && writeCliCatalog(dataDir, true)
+                && execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud','p1','Ana');"
+                                   "INSERT INTO face_crops (source_id, crop_id, person_id, cached) VALUES ('icloud','c1','p1',1);"
+                                   "INSERT INTO upload_queue (path, state, created_ms) VALUES ('/a', 'queued', 1);")
+                && version() == current - 1;
+        };
+        const auto upgradedOnce = [&] {
+            const QStringList backups = chitra::SchemaMigrations::listBackups(dbPath);
+            return version() == current && backups.size() == 1
+                && backups.first().endsWith(QStringLiteral("-v%1.db").arg(current - 1));
+        };
+        const QJsonArray people{QJsonObject{{"id", "p1"}, {"name", "Ana"}, {"crops", 1}, {"cached_crops", 1}}};
+
+        QJsonObject json;
+        QVERIFY(older());
+        { // The window's readers never upgrade.
+            cliq::Catalog reader(dataDir, home.filePath("cache/chitra"));
+            QString error;
+            QVERIFY(!reader.open(&error));
+            QVERIFY2(error.contains(QStringLiteral("schema %1").arg(current - 1)), qPrintable(error));
+            QCOMPARE(version(), current - 1);
+            QVERIFY(chitra::SchemaMigrations::listBackups(dbPath).isEmpty());
+        }
+        auto process = start({"search", "--favorite", "--json"});
+        QCOMPARE(finish(*process, &json), 0);
+        QCOMPARE(cliIds(json), (QStringList{"a1", "a3"}));
+        QVERIFY(upgradedOnce());
+
+        QVERIFY(older());
+        process = start({"people", "--json"});
+        QCOMPARE(finish(*process, &json), 0);
+        QCOMPARE(json.value("people").toArray(), people);
+        QVERIFY(upgradedOnce());
+
+        QVERIFY(older());
+        process = start({"status", "--json"});
+        QCOMPARE(finish(*process, &json), 0);
+        QCOMPARE(json.value("uploads").toObject().value("left").toInt(), 1); // it read the catalog
+        QVERIFY(upgradedOnce());
+
+        { // The MCP server as it starts, before any tool is called.
+            QVERIFY(older());
+            McpClient mcp;
+            QVERIFY(mcp.start(home.path()));
+            QCOMPARE(mcp.initialize().value("serverInfo").toObject().value("name").toString(), QString("chitra"));
+            QVERIFY(upgradedOnce());
+            QCOMPARE(McpClient::data(mcp.call("people")).value("people").toArray(), people);
+            mcp.server.closeWriteChannel();
+            QVERIFY(mcp.server.waitForFinished(30000));
+            QCOMPARE(mcp.server.exitCode(), 0);
+        }
+
+        // Two at once, both held at the lock the upgrade takes until each has the library open: one
+        // upgrades, the other finds it done.
+        QVERIFY(older());
+        sqlite3 *writer = nullptr;
+        QCOMPARE(sqlite3_open(dbPath.toUtf8().constData(), &writer), SQLITE_OK);
+        QCOMPARE(sqlite3_exec(writer, "BEGIN IMMEDIATE;", nullptr, nullptr, nullptr), SQLITE_OK);
+        std::unique_ptr<QProcess> both[] = {start({"search", "--favorite", "--json"}), start({"albums", "--json"})};
+        const QString shm = QDir(dataDir).canonicalPath() + "/catalog.db-shm";
+        const auto hasLibraryOpen = [&](const QProcess &p) {
+            for (const QFileInfo &fd : QDir(QStringLiteral("/proc/%1/fd").arg(p.processId())).entryInfoList(QDir::AllEntries | QDir::System))
+                if (fd.symLinkTarget() == shm)
+                    return true;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(hasLibraryOpen(*both[0]) && hasLibraryOpen(*both[1]), 30000);
+        QCOMPARE(sqlite3_exec(writer, "ROLLBACK;", nullptr, nullptr, nullptr), SQLITE_OK);
+        QCOMPARE(sqlite3_close(writer), SQLITE_OK);
+        QCOMPARE(finish(*both[0], &json), 0);
+        QCOMPARE(cliIds(json), (QStringList{"a1", "a3"}));
+        QCOMPARE(finish(*both[1], &json), 0);
+        QCOMPARE(json.value("albums").toArray().size(), 5);
+        QVERIFY(upgradedOnce());
+
+        // A library from a newer Chitra is refused, and left as it is.
+        QVERIFY(execSql(dbPath, QStringLiteral("PRAGMA user_version = %1; PRAGMA wal_checkpoint(TRUNCATE);")
+                                    .arg(current + 1).toUtf8()));
+        QFile file(dbPath);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray newer = file.readAll();
+        file.close();
+        process = start({"search", "--json"});
+        QCOMPARE(finish(*process, &json), 1);
+        QVERIFY2(err.contains("newer version of Chitra"), err.constData());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(file.readAll() == newer);
+        QCOMPARE(version(), current + 1);
+        QCOMPARE(chitra::SchemaMigrations::listBackups(dbPath).size(), 1);
+
+        // An upgrade that runs and fails (here 020 finds its table there already): `status` and the MCP
+        // server end with it instead of going on, as a tool would try again, each time after a backup.
+        QVERIFY(older());
+        QVERIFY(execSql(dbPath, QStringLiteral("PRAGMA user_version = %1;").arg(current - 2).toUtf8()));
+        process = start({"status", "--json"});
+        QCOMPARE(finish(*process, &json), 1);
+        QVERIFY2(err.contains("Couldn’t upgrade the photo library") && err.contains("A backup is at"), err.constData());
+        {
+            McpClient mcp;
+            QVERIFY(mcp.start(home.path()));
+            QVERIFY(mcp.server.waitForFinished(30000));
+            QCOMPARE(mcp.server.exitCode(), 1);
+            QVERIFY(mcp.server.readAllStandardError().contains("Couldn’t upgrade the photo library"));
+        }
+        QCOMPARE(version(), current - 2);
+        QCOMPARE(chitra::SchemaMigrations::listBackups(dbPath).size(), 2);
+
+        // `chitra index` run by hand from before the update, whose worker holds index.lock: nothing is changed.
+        QVERIFY(older());
+        {
+            const int lock = ::open(qPrintable(dataDir + "/index.lock"), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+            QCOMPARE(::flock(lock, LOCK_EX | LOCK_NB), 0);
+            process = start({"search", "--json"});
+            QCOMPARE(finish(*process, &json), 1);
+            QVERIFY2(err.contains("Getting search ready from before the update is at work"), err.constData());
+            ::close(lock);
+        }
+        QCOMPARE(version(), current - 1);
+        QVERIFY(!QDir(dataDir + "/backups").exists());
+        process = start({"search", "--json"}); // and once it has finished, it is upgraded
+        QCOMPARE(finish(*process, &json), 0);
+        QVERIFY(upgradedOnce());
+
+        // MCP started while chitra-sync from before the update still held the library: the first tool after it
+        // let go upgrades, and when that fails, every later call says so without trying again.
+        QVERIFY(older());
+        QVERIFY(execSql(dbPath, QStringLiteral("PRAGMA user_version = %1;").arg(current - 2).toUtf8()));
+        {
+            const int lock = ::open(qPrintable(dataDir + "/chitra-sync.lock"), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+            QCOMPARE(::flock(lock, LOCK_EX | LOCK_NB), 0);
+            McpClient mcp;
+            QVERIFY(mcp.start(home.path()));
+            QCOMPARE(mcp.initialize().value("serverInfo").toObject().value("name").toString(), QString("chitra"));
+            QString error = McpClient::errorText(mcp.call("people"));
+            QVERIFY2(error.contains("chitra-sync from before the update is at work"), qPrintable(error));
+            QVERIFY(!QDir(dataDir + "/backups").exists());
+            ::close(lock);
+            for (int i = 0; i < 3; ++i) {
+                error = McpClient::errorText(mcp.call("people"));
+                QVERIFY2(error.contains("Couldn’t upgrade the photo library") && error.contains("A backup is at"), qPrintable(error));
+                QCOMPARE(chitra::SchemaMigrations::listBackups(dbPath).size(), 1);
+            }
+            mcp.server.closeWriteChannel();
+            QVERIFY(mcp.server.waitForFinished(30000));
+        }
+        QCOMPARE(version(), current - 2);
+
+        // Without a session bus, a window from before the update can't be ruled out: nothing is changed.
+        bus.reset();
+        QVERIFY(older());
+        process = start({"search", "--json"});
+        QCOMPARE(finish(*process, &json), 1);
+        QVERIFY2(err.contains("Without a session bus") && !err.trimmed().contains('\n'), err.constData());
+        QCOMPARE(version(), current - 1);
+        QVERIFY(!QDir(dataDir + "/backups").exists());
     }
 
     // `chitra mcp` (#434) over its pipes, as an agent drives it.

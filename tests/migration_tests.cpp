@@ -322,6 +322,116 @@ private slots:
         QCOMPARE(dataDump(kept.last()), dataBefore);
     }
 
+    // A command (#704) upgrades as the window does, then reads on a connection that can't write.
+    void commandOpenUpgradesAndReads() {
+        const auto alone = [] { return QString(); };
+        QTemporaryDir dir;
+        const QString path = dir.filePath("catalog.db");
+        QVERIFY(makePopulatedDatabase(path));
+        const QStringList schemaBefore = schemaDump(path);
+        const QStringList dataBefore = dataDump(path);
+        const QString brokenName = QStringLiteral("%1_broken.sql").arg(latestVersion() + 1, 3, 10, QLatin1Char('0'));
+        const QString broken = dir.filePath("broken"), next = dir.filePath("next");
+        QVERIFY(writeMigrationSet(broken, -1, {{brokenName, "CREATE TABLE half_done (x);\n"
+                                                            "INSERT INTO no_such_table VALUES (1);\n"}}));
+        QVERIFY(writeMigrationSet(next, -1, {{nextStepName(), kNextStep}}));
+
+        { // The app's own readers still never migrate.
+            CatalogDb db(path, next);
+            QString err;
+            QVERIFY(!db.openReadOnly(&err));
+            QVERIFY2(err.contains("Open the Chitra window"), qPrintable(err));
+        }
+        QVERIFY(!QDir(SchemaMigrations::backupDirectory(path)).exists());
+
+        { // A step that fails: nothing changed, and the error names the backup.
+            CatalogDb db(path, broken);
+            QString err;
+            QVERIFY(!db.upgradeAndOpenReadOnly(&err, alone));
+            QVERIFY(!db.isOpen());
+            const QString backup = db.migrationOutcome().backupPath;
+            QVERIFY2(err.contains(brokenName) && err.contains("Nothing was changed") && !backup.isEmpty()
+                         && err.contains(backup), qPrintable(err));
+            QCOMPARE(dataDump(backup), dataBefore);
+        }
+        QCOMPARE(userVersion(path), latestVersion());
+        QCOMPARE(schemaDump(path), schemaBefore);
+        QCOMPARE(dataDump(path), dataBefore);
+
+        CatalogDb db(path, next);
+        QString err;
+        QVERIFY2(db.upgradeAndOpenReadOnly(&err, alone), qPrintable(err));
+        QCOMPARE(db.migrationOutcome().status, MigrationOutcome::Status::Migrated);
+        QCOMPARE(db.migrationOutcome().fromVersion, latestVersion());
+        QCOMPARE(SchemaMigrations::userVersion(db.handle()), latestVersion() + 1);
+        QCOMPARE(sqlite3_exec(db.handle(), "UPDATE assets SET next_step = 8;", nullptr, nullptr, nullptr), SQLITE_READONLY);
+        db.close();
+        QCOMPARE(query(path, "SELECT next_step FROM assets;"), QStringList{"7"});
+        QCOMPARE(dataDump(path), dataBefore);
+        QCOMPARE(SchemaMigrations::listBackups(path).size(), 2); // the failed attempt's, and this one's
+        QCOMPARE(dataDump(SchemaMigrations::listBackups(path).last()), dataBefore);
+    }
+
+    // While something else uses the library, a command changes nothing, stops nothing and says so (#704);
+    // once another has upgraded it meanwhile, it reads.
+    void commandOpenLeavesALibraryInUseAlone() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("catalog.db");
+        QVERIFY(makePopulatedDatabase(path));
+        const QStringList schemaBefore = schemaDump(path);
+        const QStringList dataBefore = dataDump(path);
+        const QString next = dir.filePath("next");
+        QVERIFY(writeMigrationSet(next, -1, {{nextStepName(), kNextStep}}));
+        int asked = 0;
+        {
+            CatalogDb db(path, next);
+            QString err;
+            QVERIFY(!db.upgradeAndOpenReadOnly(&err, [&] { ++asked; return QStringLiteral("something is at work"); }));
+            QCOMPARE(err, QStringLiteral("something is at work"));
+            QVERIFY(!db.isOpen());
+            QCOMPARE(db.migrationOutcome().status, MigrationOutcome::Status::Busy);
+        }
+        QCOMPARE(asked, 1);
+        QCOMPARE(userVersion(path), latestVersion());
+        QCOMPARE(schemaDump(path), schemaBefore);
+        QCOMPARE(dataDump(path), dataBefore);
+        QVERIFY(!QDir(SchemaMigrations::backupDirectory(path)).exists());
+
+        CatalogDb db(path, next);
+        QString err;
+        QVERIFY2(db.upgradeAndOpenReadOnly(&err, [&] {
+            CatalogDb other(path, next); // the one at work upgrades it meanwhile
+            return other.open() ? QStringLiteral("something is at work") : QStringLiteral("it couldn't");
+        }), qPrintable(err));
+        QCOMPARE(db.migrationOutcome().status, MigrationOutcome::Status::UpToDate);
+        QCOMPARE(SchemaMigrations::userVersion(db.handle()), latestVersion() + 1);
+        QCOMPARE(SchemaMigrations::listBackups(path).size(), 1);
+    }
+
+    void commandOpenNeverWritesANewerDatabase() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("catalog.db");
+        {
+            CatalogDb db(path);
+            QVERIFY(db.open());
+        }
+        QVERIFY(execRaw(path, QByteArray("PRAGMA user_version = ") + QByteArray::number(latestVersion() + 1)));
+        QVERIFY(execRaw(path, "PRAGMA wal_checkpoint(TRUNCATE);"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray before = file.readAll();
+        file.close();
+
+        CatalogDb db(path);
+        QString err;
+        QVERIFY(!db.upgradeAndOpenReadOnly(&err, [] { return QString(); }));
+        QVERIFY2(err.contains("newer version of Chitra"), qPrintable(err));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(file.readAll() == before);
+        QVERIFY(!QDir(SchemaMigrations::backupDirectory(path)).exists());
+        QCOMPARE(userVersion(path), latestVersion() + 1);
+    }
+
     void tooNewDatabaseIsNeverWritten() {
         QTemporaryDir dir;
         const QString path = dir.filePath("catalog.db");
@@ -354,10 +464,11 @@ private slots:
         const QString next = dir.filePath("next");
         QVERIFY(writeMigrationSet(next, -1, {{nextStepName(), kNextStep}}));
         QList<QFuture<MigrationOutcome::Status>> runs;
-        for (int i = 0; i < 6; ++i) {
-            runs << QtConcurrent::run([path, next] {
+        for (int i = 0; i < 6; ++i) { // the window and commands (#704)
+            runs << QtConcurrent::run([path, next, i] {
                 CatalogDb db(path, next);
-                return db.open() ? db.migrationOutcome().status : MigrationOutcome::Status::Failed;
+                return (i % 2 ? db.upgradeAndOpenReadOnly(nullptr, [] { return QString(); }) : db.open()) ? db.migrationOutcome().status
+                                                                         : MigrationOutcome::Status::Failed;
             });
         }
         int migrated = 0;

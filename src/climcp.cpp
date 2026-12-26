@@ -34,6 +34,7 @@
 #include "albumproposal.h"
 #include "backend.h"
 #include "buildinfo.h"
+#include "catalogdb.h"
 #include "catalogquery.h"
 #include "clicatalog.h"
 #include "clifetch.h"
@@ -316,7 +317,7 @@ QJsonObject getFiles(const QJsonObject &arguments) {
     const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
     chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
     QString error;
-    if (!catalog.open(&error))
+    if (!catalog.open(&error, chitra::query::Catalog::Upgrade::WhenAlone))
         return toolError(error);
 
     const QJsonObject fresh = freshness(paths, catalog);
@@ -890,7 +891,7 @@ private:
                                        "medium or original"));
         const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
         chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
-        if (!catalog.open(&error))
+        if (!catalog.open(&error, chitra::query::Catalog::Upgrade::WhenAlone))
             return fail(id, InternalError, error);
         const chitra::query::CachedFile file = catalog.find(asset, {tier}, &error);
         if (!error.isEmpty())
@@ -989,6 +990,17 @@ int serve(bool readOnly) {
     if (output < 0 || ::dup2(STDERR_FILENO, STDOUT_FILENO) < 0)
         return runtimeError(QStringLiteral("could not set up standard output"));
     adoptSessionEnvironment();
+    // An update restarts this server: upgrade the library now, not at the first tool (#704). While something else
+    // uses it, or there is none yet, each tool asks again and says why it can't answer. An upgrade that ran and
+    // failed ends the server; one that a tool ran and that failed answers every later call with its error
+    // (CatalogDb::upgradeAndOpenReadOnly), as a try would take a backup each time.
+    const QString dataDir = chitra::Backend::defaultOptions().dataDir;
+    chitra::CatalogDb catalog(QDir(dataDir).filePath(QStringLiteral("catalog.db")));
+    if (QString error; !catalog.upgradeAndOpenReadOnly(&error, [&] { return chitra::whatElseUsesTheLibrary(dataDir); })
+        && catalog.migrationOutcome().status == chitra::MigrationOutcome::Status::Failed
+        && !catalog.migrationOutcome().backupPath.isEmpty())
+        return runtimeError(error);
+    catalog.close();
 
     // The first search by description starts it, and it ends by itself. An agent often asks several times in a row.
     chitra::DescriptionHelper helper;

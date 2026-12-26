@@ -27,7 +27,8 @@ struct MigrationStep {
 };
 
 struct MigrationOutcome {
-    enum class Status { UpToDate, Migrated, TooNew, Failed };
+    // Busy: not tried, as something else uses the library (CatalogDb::upgradeAndOpenReadOnly).
+    enum class Status { UpToDate, Migrated, TooNew, Failed, Busy };
     Status status = Status::Failed;
     int fromVersion = 0;
     int toVersion = 0;

@@ -16,6 +16,7 @@ import time
 import unittest
 
 from index_worker import WORKER, FakeModel, Library, chitra_index, vector as index_vector
+from private_bus import private_bus
 
 BINARY = os.environ.get("CHITRA_BINARY", "")
 PARIS = {"latitude": 48.857, "longitude": 2.352}
@@ -676,13 +677,15 @@ class CliIndexTest(unittest.TestCase):
             text = self.run_cli("index", CHITRA_INDEX_WORKER=self.fake_worker(json.dumps(done | {"sharpened": count}), 0)).stdout
             self.assertEqual("1,200 were indexed again" in text, count > 0, text)
 
-    def test_a_catalog_to_upgrade_is_refused_before_any_work(self):
-        self.library.sql("PRAGMA user_version = 18")
+    def test_a_catalog_that_cannot_be_upgraded_is_refused_before_any_work(self):
+        self.library.sql("PRAGMA user_version = 18")  # and 019 finds what it adds there already
         worker = self.fake_worker("{}", 0)
-        for args in (("index",), ("index", "--json"), ("index", "status")):
-            run = self.run_cli(*args, CHITRA_INDEX_WORKER=worker)
+        with private_bus(self.env, self.root / "run") as self.env:
+            runs = [self.run_cli(*args, CHITRA_INDEX_WORKER=worker) for args in (("index",), ("index", "--json"), ("index", "status"))]
+        for run in runs:
             self.assertEqual((run.returncode, run.stdout), (1, ""))
-            self.assertIn("Open the Chitra window once to upgrade it", run.stderr)
+            self.assertIn("Couldn’t upgrade the photo library: 019_", run.stderr)
+            self.assertIn("A backup is at ", run.stderr)
         self.assertFalse((self.root / "argv").exists())
 
     def test_info_shows_the_whole_text_on_request(self):

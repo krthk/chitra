@@ -1291,10 +1291,20 @@ struct ViewportThumbFixture {
 namespace cliq = chitra::query;
 
 // A small catalog with every case `chitra search` has to tell apart (#18). Returns false
-// with the SQLite message on stderr.
-inline bool writeCliCatalog(const QString &dataDir) {
+// with the SQLite message on stderr. oneSchemaBehind: as the build before the last migration
+// left it, for a command to upgrade (#704).
+inline bool writeCliCatalog(const QString &dataDir, bool oneSchemaBehind = false) {
     const QString dbPath = QDir(dataDir).filePath(QStringLiteral("catalog.db"));
-    {
+    if (oneSchemaBehind) {
+        QVector<chitra::MigrationStep> steps = chitra::SchemaMigrations::load(chitra::SchemaMigrations::defaultDirectory());
+        steps.removeLast();
+        sqlite3 *raw = nullptr;
+        const bool made = sqlite3_open(dbPath.toUtf8().constData(), &raw) == SQLITE_OK
+            && chitra::SchemaMigrations::migrate(raw, dbPath, steps).status == chitra::MigrationOutcome::Status::Migrated;
+        sqlite3_close(raw);
+        if (!made)
+            return false;
+    } else {
         chitra::CatalogDb db(dbPath);
         QString error;
         if (!db.open(&error)) {
@@ -1404,6 +1414,24 @@ inline QStringList cliGroups(const QJsonObject &result) {
     }
     return groups;
 }
+
+// A session bus of its own at runtimeDir/bus, which is where a process with that XDG_RUNTIME_DIR and no
+// DBUS_SESSION_BUS_ADDRESS looks for one. Without any, a command won't upgrade a library (#704): it can't
+// tell whether a window has it open.
+struct PrivateBus {
+    QProcess daemon;
+    bool start(const QString &runtimeDir) {
+        if (!QDir().mkpath(runtimeDir)) // first: the daemon binds its socket there
+            return false;
+        daemon.start("dbus-daemon", {"--config-file=" CHITRA_SOURCE_DIR "/tests/session-bus.conf", "--nofork",
+                                     "--address=unix:path=" + runtimeDir + "/bus", "--print-address=1"});
+        return daemon.waitForStarted() && daemon.waitForReadyRead(10000) && daemon.readLine().startsWith("unix:");
+    }
+    ~PrivateBus() {
+        daemon.terminate();
+        daemon.waitForFinished();
+    }
+};
 
 // `chitra mcp` over its pipes, on the library under `home`, with no desktop session to reach.
 struct McpClient {

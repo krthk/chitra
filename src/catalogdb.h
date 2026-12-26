@@ -29,6 +29,12 @@ namespace chitra {
 QString librarySql(Library library, QLatin1String prefix);
 QString viewFilterSql(const CatalogFilter &filter, QLatin1String prefix);
 
+// What else uses the library in dataDir, which a command must not upgrade under (#704): a Chitra window
+// (of this login's data directory, SingleInstance; without a session bus one can't be ruled out), chitra-sync's
+// server, also one being started, or getting search ready: after the window closed, or a build's worker. With the catalog older than this build, each is from before the
+// update. One line in English to refuse with; empty when nothing does. Stops nothing.
+QString whatElseUsesTheLibrary(const QString &dataDir);
+
 class CatalogDb {
     Q_DECLARE_TR_FUNCTIONS(CatalogDb)
 
@@ -41,15 +47,21 @@ public:
     CatalogDb &operator=(const CatalogDb &) = delete;
 
     bool open(QString *errorOut = nullptr);
-    // For the CLI: never creates, migrates or writes the catalog, and refuses one whose
-    // schema isn't exactly this build's. Errors are in English.
+    // For the app's own extra readers: never creates, migrates or writes the catalog, and
+    // refuses one whose schema isn't exactly this build's. Errors are in English.
     bool openReadOnly(QString *errorOut = nullptr);
+    // For the commands and MCP only (#704): openReadOnly(), but a catalog older than this build is
+    // first upgraded with open()'s migration (backup, migration lock), unless atWork() names something
+    // else that uses the library. Then nothing is changed or stopped: migrationOutcome() is Busy and
+    // the error is what atWork() said. A newer catalog is refused unchanged. One that failed to upgrade is not
+    // tried again in this process: the same error instead.
+    bool upgradeAndOpenReadOnly(QString *errorOut, const std::function<QString()> &atWork);
     // The connection, for queries that live outside this class (catalogquery.cpp).
     sqlite3 *handle() const { return m_db; }
     void close();
     bool isOpen() const { return m_db != nullptr; }
     QString dbPath() const { return m_dbPath; }
-    // What the last open() found and did to the schema (see SchemaMigrations).
+    // What the last open() or upgradeAndOpenReadOnly() found and did to the schema (see SchemaMigrations).
     const MigrationOutcome &migrationOutcome() const { return m_migration; }
 
     // Source registry
@@ -175,6 +187,14 @@ public:
     QStringList clearTiers(const QVector<CacheTier> &tiers);
 
 private:
+    // What to tell the user of a migration that was refused or failed; empty for one that wasn't.
+    static QString upgradeError(const MigrationOutcome &outcome);
+    // atWork: null never upgrades.
+    bool openForReading(QString *errorOut, const std::function<QString()> *atWork);
+    // Brings m_db up to the schema of steps (none: loading them failed with loadErr); what to
+    // tell the user when it can't, or empty. Holds m_mutex.
+    QString migrateLocked(const QVector<MigrationStep> &steps, const QString &loadErr,
+                          const std::function<QString()> &beforeUpgrade);
     bool execSql(const char *sql, QString *errorOut = nullptr);
     bool hasSharedAlbumsSourceLocked() const;
     sqlite3_stmt *prepareKeptLocked(sqlite3_stmt *&kept, const char *sql) const;

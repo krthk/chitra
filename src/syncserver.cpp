@@ -1,5 +1,7 @@
 #include "syncserver.h"
 
+#include "processlock.h"
+
 #include <QFile>
 #include <QJsonDocument>
 
@@ -43,8 +45,7 @@ QJsonObject ask(int sock, const QByteArray &role, int answerMs = kAnswerMs) {
 
 // Of chitra-sync, which locks with flock().
 bool isHeld(const QString &dataDir, const char *name) {
-    const Fd lock(::open(QFile::encodeName(dataDir + QLatin1Char('/') + QLatin1String(name)).constData(), O_RDWR | O_CLOEXEC));
-    return lock.fd >= 0 && ::flock(lock.fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    return flockHeld(QFile::encodeName(dataDir + QLatin1Char('/') + QLatin1String(name)).constData());
 }
 
 } // namespace
@@ -70,6 +71,10 @@ Fd connect(const QString &dataDir, Fd *process, bool nonBlocking) {
 
 // A server closes its socket first and lets go of this last.
 bool isRunning(const QString &dataDir) { return isHeld(dataDir, "chitra-sync.lock"); }
+
+bool isAtWork(const QString &dataDir) {
+    return connect(dataDir).fd >= 0 || isRunning(dataDir) || isHeld(dataDir, "chitra-sync.start.lock");
+}
 
 bool isSyncing(const QString &dataDir) {
     if (const Fd sock = connect(dataDir); sock.fd >= 0)
