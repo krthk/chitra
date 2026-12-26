@@ -731,7 +731,8 @@ the same and change nothing either. Not chosen: upgrading under the older window
 meet a schema they don't know.
 
 **Q73. How do the badges on photos look (#811)?** ✅ **Decided (2026-12-26):** Icon and text in a box of 55% black,
-the lightest that still gives white text 4.5:1 on a white photo. Its corners follow Hyprland's rounding. The text is
+the lightest that still gives white text 4.5:1 on a white photo. Its corners follow Hyprland's rounding; marks
+without text (an upload's arrow, the play sign on a map pin) stay round. The text is
 10 px at every tile size, and the box is kept small by its icon (12 px) and height (16 px). Why not 9 px text: on a
 monitor at scale 1 a capital is then under 7 pixels tall, and Chinese fills in, for a badge 2 px narrower. Not
 chosen: no box, over a darkened edge of the photo (hard to read on snow), and LIVE as its icon alone, which only

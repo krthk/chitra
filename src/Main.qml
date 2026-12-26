@@ -5746,7 +5746,7 @@ ApplicationWindow {
                                                  : qsTr("Play Live Photo")
                                 onClicked: backend.toggleLivePhotoPlayback()
                                 background: Rectangle {
-                                    radius: Math.min(8, theme.radius)
+                                    radius: Math.min(height / 2, theme.radius)
                                     color: backend.viewerLivePlaying
                                            ? theme.accent
                                            : (viewerLiveBtn.hovered ? "#B3000000" : win.badgeFill)
@@ -7267,7 +7267,7 @@ ApplicationWindow {
             readonly property real tileRadius: tile ? tile.radius : 0
             readonly property string compositeKey: tile ? tile.compositeKey : ""
             readonly property string uploadId: tile ? tile.uploadId : ""
-            readonly property int badgeSize: gridArea.chromeTier === 2 ? 20 : (gridArea.chromeTier === 1 ? 16 : 14)
+            readonly property int badgeSize: gridArea.chromeTier >= 1 ? 16 : 14
             readonly property string uploadState: uploadId !== ""
                 ? (backend.uploads?.tileStates[uploadId] || "waiting") : ""
 
