@@ -125,7 +125,11 @@ private:
     // The line about photos that weren't posted.
     static QString postProblem(const AlbumWrite::Result &result, const QString &title);
     void reset();
-    bool unreachable() const { return !m_hooks.canAlbums() && !m_hooks.connecting(); }
+    // A drop on a Shared Album needs only posting, which iCloud may allow while the user's own
+    // albums can't be written.
+    bool unreachable() const {
+        return !(m_dropShared ? m_hooks.canSharedAlbums() : m_hooks.canAlbums()) && !m_hooks.connecting();
+    }
     QString notConnected() const;
 
     QThreadPool *m_pool;

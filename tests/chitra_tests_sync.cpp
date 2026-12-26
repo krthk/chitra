@@ -3058,6 +3058,40 @@ private slots:
         QVERIFY(rig.backend->errorMessage() != problem);
     }
 
+    // #779: posting needs neither the user's own albums nor the files. With only Shared Albums open
+    // to writes, photos whose files couldn't be prepared still drop on one and reach the Post step.
+    void albumDropOnASharedAlbumNeedsOnlyPosting() {
+        AlbumRig rig;
+        QVERIFY(rig.start("only_shared"));
+        QTRY_VERIFY(rig.backend->canSharedAlbums() && rig.backend->sharedAlbums().size() == 2
+                    && rig.backend->totalCount() == 7);
+        QVERIFY(!rig.backend->canAlbums());
+        {
+            chitra::CatalogDb db(rig.dbPath());
+            QVERIFY(db.open());
+            chitra::CacheManager cache(&db, rig.opts.cacheDir);
+            for (const auto tier : {chitra::CacheTier::Display, chitra::CacheTier::Original})
+                QVERIFY(!cache.storeBytes("icloud|P1", tier, "jpg", tinyJpeg()).isEmpty());
+        }
+        QVERIFY(write(rig.opts.cacheDir + "/drag", "in the way of the folder for the copies"));
+        rig.backend->setDragLauncher([](const QList<QUrl> &, const QImage &) { QFAIL("nothing to hand out"); });
+        chitra::AlbumPicker *picker = rig.picker();
+
+        rig.backend->beginDragOut(rig.index("P1"));
+        QTRY_VERIFY(rig.backend->dragOutFailed());
+        QVERIFY(rig.backend->dragOutPreparing()); // the drag goes on inside the window
+        QCOMPARE(rig.backend->dragAlbumProblem("PARTY"), QString());
+        QVERIFY(rig.backend->dropDragOnAlbum("PARTY"));
+        QTRY_VERIFY(picker->asking());
+        QCOMPARE(picker->dropPost(), QString("PARTY"));
+        QTest::qWait(100);
+        QVERIFY(picker->asking()); // not turned away as if iCloud were out of reach
+        picker->postTo("PARTY");
+        QTRY_COMPARE(rig.commands().size(), 1);
+        QCOMPARE(rig.commands().first().value("cmd").toString(), QString("shared_album_add"));
+        QCOMPARE(AlbumRig::ids(rig.commands().first()), QStringList{"P1"});
+    }
+
     // #779: photos dragged onto a Shared Album that takes the user's posts open the sheet at the step
     // that asks first; only Post sends them, Shared Library photos too. Cancel sends nothing.
     void albumDropOnASharedAlbumAsksBeforePosting() {

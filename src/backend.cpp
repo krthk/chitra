@@ -5694,7 +5694,9 @@ void Backend::endDragGesture() {
 // The files can't go out. While the photos can still be dropped on an album, which needs no
 // files, the drag goes on inside the window and the reason waits for the release.
 void Backend::failDragOut(const QString &message, bool isError) {
-    if (!canAlbums() || m_ownAlbums.isEmpty()) {
+    const bool albumsTakeIt = (canAlbums() && !m_ownAlbums.isEmpty())
+                              || (canSharedAlbums() && !m_postableAlbums.isEmpty());
+    if (!albumsTakeIt) {
         resetDragOut();
         isError ? setError(message) : setNotice(message);
         return;
