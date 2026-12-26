@@ -152,8 +152,10 @@ void SearchSuggestions::findChosenFace() {
 void SearchSuggestions::setNames(std::shared_ptr<const SearchNames> names) {
     m_names = std::move(names);
     m_namesOld = m_waitsForNames = false;
+    if (m_counting)
+        return; // its answer comes with them: the old lists stay whole until then
     rebuild();
-    if (m_names && m_answer && !m_outdated && !m_counting)
+    if (m_names && m_answer && !m_outdated)
         setReady(true); // the count was there first
 }
 

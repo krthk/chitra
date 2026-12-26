@@ -1307,6 +1307,36 @@ private slots:
         QCOMPARE(changed.size(), 1); // all at once
     }
 
+    // The names of places that come before the count of the shelf opened again leave the old lists as they were:
+    // a place whose photos were all hidden goes with the count, not before the rest has changed too (#738).
+    void namesBeforeTheCountKeepTheListsWhole() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        chitra::SearchSuggestions shelf({library.opts.dataDir, library.opts.cacheDir, false});
+        shelf.setNames(placeNames(library.opts));
+        shelf.setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf.isReady() && !shelf.isCounting(), kWorkerMs);
+        QCOMPARE(ShelfLibrary::listed(shelf.places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2"));
+        // Both photos in Chile are hidden.
+        QVERIFY(execSql(QDir(library.opts.dataDir).filePath("catalog.db"),
+                        "UPDATE assets SET is_hidden = 1 WHERE asset_id IN ('" + library.rows[10].id.toUtf8() + "', '"
+                            + library.rows[11].id.toUtf8() + "');"));
+        shelf.catalogChanged();
+        shelf.setActive(false);
+        library.worker->holdIndex(true); // the count waits for the index
+        shelf.setActive(true);
+        QVERIFY(shelf.isCounting());
+        QSignalSpy changed(&shelf, &chitra::SearchSuggestions::changed);
+        shelf.setNames(placeNames(library.opts)); // without Chile
+        QCOMPARE(ShelfLibrary::listed(shelf.places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2"));
+        QCOMPARE(changed.size(), 0);
+        QVERIFY(shelf.isReady());
+        library.worker->holdIndex(false);
+        QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(shelf.places(), {"label", "photos"}), QString("Canada 5, Japan 5"), kWorkerMs);
+        QCOMPARE(changed.size(), 1); // all at once
+        QVERIFY(shelf.isReady());
+    }
+
     // A recent search's picture in the other library than the one chosen isn't shown, nor forgotten: it shows again
     // when both are (#710).
     void recentPicturesFollowTheLibrary() {

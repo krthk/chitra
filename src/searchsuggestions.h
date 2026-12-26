@@ -105,7 +105,7 @@ public:
     void setLibrary(Library library);
     void setNamed(const QVector<NamedPerson> &named);
     // For places by their region; null: not read yet, and the lists aren't ready until they are. None could be read:
-    // empty names, and no place is offered.
+    // empty names, and no place is offered. During a count the lists take them with its answer.
     void setNames(std::shared_ptr<const SearchNames> names);
     // The catalog changed (a sync's batch): the lists are only marked old, and nothing on screen changes. The shelf
     // counts again when it next opens, as SearchController reads the names again: the old lists stay until both are here.
