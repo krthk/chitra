@@ -701,7 +701,6 @@
   "Kind: %1": "Tipo: %1",
   "Camera: %1": "Câmera: %1",
   "Change how this is understood": "Mudar como isto é interpretado",
-  "Change how a word is understood": "Mudar como uma palavra da busca é interpretada",
   "Searching…": "Buscando…",
   "Remove %1": "Remover %1",
   "Search photos": "Buscar fotos",
@@ -1071,5 +1070,17 @@
     "other": "Não foi possível publicar %Ln fotos em “%1”."
   },
   "to": "a",
-  "%1 – %2": "%1 – %2"
+  "%1 – %2": "%1 – %2",
+  "Recent search: %1": "Busca recente: %1",
+  "%1, in %Ln photos with %2": { "one": "%1, em %Ln foto com %2", "many": "%1, em %Ln fotos com %2", "other": "%1, em %Ln fotos com %2" },
+  "%1, %Ln photos": { "one": "%1, %Ln foto", "many": "%1, %Ln fotos", "other": "%1, %Ln fotos" },
+  "Dates…": "Datas…",
+  "%1 %2": "%2 de %1",
+  "Suggestions": "Sugestões",
+  "Remove from Recent Searches": "Remover das buscas recentes",
+  "and %1": "e %1",
+  "or %1": "ou %1",
+  "and": "e",
+  "or": "ou",
+  "Suggestions, or another meaning": "Sugestões ou outro significado"
 }

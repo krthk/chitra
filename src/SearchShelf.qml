@@ -1,0 +1,1208 @@
+// The shelf under the search field (#697): recent searches, people, places and years to pick from, and
+// Dates…, which opens the date picker in the shelf's place. Main.qml loads it when the field is first used,
+// between the bar and the photos, which move down for it: nothing covers them. A pick adds its chip to the
+// field and searches at once (backend.search.pick*()), and the keyboard stays where it was. The lists are
+// search.suggestions', counted only while this is open (`active`); until new ones are there the old stay.
+
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Templates as T
+
+FocusScope {
+    id: root
+    objectName: "searchShelf"
+
+    property var field: null // PhotoSearchField
+    property var themeObj: null
+    property var translatorRef: null // for lists of names
+    property string languageKey: "en"
+    property string glyphFamily: ""
+    property string glyphBack: "" // pointing back, in the direction the language reads
+    property bool open: false // the field is in use
+
+    readonly property var search: field ? field.search : null
+    readonly property var suggestions: search ? search.suggestions : null
+    readonly property var chips: search ? search.chips : []
+    readonly property bool mirrored: LayoutMirroring.enabled
+
+    readonly property color fg: themeObj ? themeObj.foreground : "white"
+    readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
+    readonly property color accent: themeObj ? themeObj.accent : "#4DA3FF"
+    readonly property color surface: themeObj ? (themeObj.colors.lighter_background || themeObj.colors.selection) : "#333"
+    readonly property color line: themeObj ? (themeObj.colors.selection || muted) : "#444"
+    readonly property color background: themeObj ? themeObj.background : "black"
+
+    // "" shows the tiles; "months" or "days" the date picker.
+    property string mode: ""
+    readonly property bool picking: mode !== ""
+
+    // Shown once there is something to show: at first, when the first lists are here.
+    property bool everReady: false
+    readonly property bool hasContent: Boolean(suggestions) && (suggestions.people.length > 0 || suggestions.places.length > 0
+                                                               || suggestions.years.length > 0 || suggestions.months.length > 0
+                                                               || suggestions.recents.length > 0)
+    readonly property bool shown: open && everReady && hasContent
+    // Esc closes it, also before it is drawn: what one Esc does doesn't depend on how fast the lists came.
+    readonly property bool escapable: !everReady || hasContent
+    readonly property bool menuOpen: recentMenu.visible
+    // The window counts the field as in use while the keyboard is here.
+    readonly property bool holdsKeyboard: activeFocus || menuOpen
+
+    implicitHeight: picking ? 126 : 104
+    clip: true
+
+    function setActive() {
+        if (suggestions)
+            suggestions.active = open
+    }
+    onOpenChanged: {
+        setActive()
+        if (!open) // after a moment: a menu that takes the keyboard closes it for no longer than that
+            Qt.callLater(() => { if (!root.open) root.reset() })
+    }
+    onSuggestionsChanged: {
+        setActive()
+        if (suggestions && suggestions.ready)
+            everReady = true
+    }
+    Component.onCompleted: {
+        if (field)
+            field.shelf = root
+        setActive()
+        if (suggestions && suggestions.ready)
+            everReady = true
+        syncMonths()
+    }
+    Component.onDestruction: {
+        if (field && field.shelf === root)
+            field.shelf = null
+        if (suggestions)
+            suggestions.active = false
+    }
+
+    function reset() {
+        mode = ""
+        currentTile = 0
+        pendingFirst = 0
+        pendingLast = 0
+    }
+
+    Connections {
+        target: root.suggestions
+        function onReadyChanged() {
+            if (root.suggestions.ready)
+                root.everReady = true
+        }
+        function onChanged() { root.syncMonths() }
+        function onDaysChanged() { root.syncDays() }
+    }
+    Connections {
+        target: root.field
+        function onTyped() { // back to the tiles, which follow what is typed
+            if (root.picking)
+                root.mode = ""
+        }
+    }
+
+    // Up or Esc: back to the field.
+    function focusField() {
+        if (field)
+            field.focusInput()
+    }
+
+    // Tab and Shift+Tab: the shelf is one stop, after the field.
+    function tab(event) {
+        if (!field)
+            return
+        if (event.key === Qt.Key_Backtab)
+            field.focusClear()
+        else
+            field.focusPastField()
+    }
+
+    // From the field (Down, Tab): the first tile, or the picker.
+    function focusTiles() {
+        if (!picking)
+            currentTile = Math.min(currentTile, tiles.length - 1)
+        root.forceActiveFocus(Qt.TabFocusReason)
+        return true
+    }
+
+    // Esc: the days go back to their months, the months to the tiles, the tiles to the field, and the field
+    // closes the shelf (the next Esc is the field's own).
+    function stepBack() {
+        if (picking) {
+            back()
+        } else if (activeFocus) {
+            focusField()
+        } else if (field) {
+            field.shelfDismissed = true
+        }
+        return true
+    }
+
+    // What is typed narrows the tiles: names with a word that starts with the last word typed, in capitals or
+    // not, with accents or without.
+    function fold(text) {
+        return String(text).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase()
+    }
+    readonly property string typedWord: {
+        if (!field || !field.edited)
+            return ""
+        const last = /(\S+)$/.exec(field.text)
+        return last ? fold(last[1]) : ""
+    }
+    function matches(label) {
+        const word = typedWord
+        return word === "" || String(label).split(/\s+/).some(part => root.fold(part).startsWith(word))
+    }
+
+    // The tiles that fit, by kind.
+    readonly property var recentItems: suggestions && chips.length === 0 && field && field.text.trim() === "" ? suggestions.recents : []
+    readonly property var peopleItems: suggestions ? suggestions.people.filter(person => root.matches(person.name)) : []
+    readonly property var placeItems: suggestions ? suggestions.places.filter(place => root.matches(place.label)) : []
+    readonly property var yearItems: suggestions ? suggestions.years.filter(year => root.matches(year.year)) : []
+
+    readonly property int tileWidth: 88
+    readonly property int tileGap: 8
+    readonly property int groupGap: 20
+    readonly property int sideMargin: 16
+
+    // As many as fit, without scrolling: the first of every kind before a second of any, and then people first.
+    // The order of each kind is the one the lists have.
+    function fill(lengths, room) {
+        const counts = lengths.map(() => 0)
+        let used = 0
+        const add = kind => {
+            if (counts[kind] >= lengths[kind])
+                return true
+            const cost = root.tileWidth + (used === 0 ? 0 : counts[kind] === 0 ? root.groupGap : root.tileGap)
+            if (used + cost > room)
+                return false
+            used += cost
+            ++counts[kind]
+            return true
+        }
+        for (let kind = 0; kind < lengths.length; ++kind) {
+            if (!add(kind))
+                return counts
+        }
+        for (;;) {
+            const before = used
+            for (const kind of [1, 0, 2, 3]) {
+                if (!add(kind))
+                    return counts
+            }
+            if (used === before)
+                return counts
+        }
+    }
+
+    readonly property var tiles: {
+        const kinds = [{ kind: "recent", items: recentItems }, { kind: "person", items: peopleItems },
+                       { kind: "place", items: placeItems }, { kind: "year", items: yearItems }]
+        const room = width - 2 * sideMargin - tileWidth - groupGap // Dates… is always there
+        const counts = fill(kinds.map(kind => kind.items.length), room)
+        const out = []
+        kinds.forEach((kind, k) => {
+            for (let i = 0; i < counts[k]; ++i)
+                out.push({ kind: kind.kind, data: kind.items[i], index: i, lead: out.length === 0 ? 0 : i === 0 ? groupGap : tileGap })
+        })
+        out.push({ kind: "dates", data: null, index: 0, lead: out.length === 0 ? 0 : groupGap })
+        return out
+    }
+    property int currentTile: 0
+    onTilesChanged: currentTile = Math.max(0, Math.min(currentTile, tiles.length - 1))
+
+    // Who is chosen already, and how they look: the tiles of those in photos with them show the last one.
+    readonly property var chosenPeople: chips.filter(chip => chip.kind === "person").map(chip => chip.label)
+    property var faces: ({})
+    readonly property var allPeople: suggestions ? suggestions.people : []
+    onAllPeopleChanged: {
+        const known = faces
+        for (const person of allPeople) {
+            if (person.face !== "")
+                known[person.name] = person.face
+        }
+        faces = known
+    }
+    // A chip can have the first name that was typed.
+    readonly property string chosenFace: {
+        const chosen = chosenPeople[chosenPeople.length - 1]
+        if (chosen === undefined)
+            return ""
+        const name = chosen in faces ? chosen : Object.keys(faces).find(known => known.split(/\s+/).includes(chosen))
+        return name ? faces[name] : ""
+    }
+
+    function count(photos) {
+        return Number(photos).toLocaleString(Qt.locale(), 'f', 0)
+    }
+
+    function tileName(tile) {
+        const _lang = root.languageKey
+        const data = tile.data
+        switch (tile.kind) {
+        case "recent":
+            return qsTr("Recent search: %1").arg(data.label)
+        case "person":
+            if (data.photos < 0)
+                return data.name
+            if (data.together && chosenPeople.length > 0) {
+                const others = translatorRef ? translatorRef.formatList(chosenPeople) : chosenPeople.join(", ")
+                return qsTr("%1, in %Ln photos with %2", "", data.photos).arg(data.name).arg(others)
+            }
+            return qsTr("%1, %Ln photos", "", data.photos).arg(data.name)
+        case "place":
+            return qsTr("%1, %Ln photos", "", data.photos).arg(data.label)
+        case "year":
+            return qsTr("%1, %Ln photos", "", data.photos).arg(data.year)
+        }
+        return qsTr("Dates…")
+    }
+
+    // A tile was picked: its chip, and the search for it, at once. A tile that the last typed word found
+    // takes that word: it is the chip now.
+    function pickTile(tile, byKeyboard) {
+        if (!tile || !search)
+            return
+        if (tile.kind === "dates") {
+            const date = chips.find(chip => chip.kind === "date")
+            openDates(date ? date.firstDay : 0, date ? date.lastDay : 0, byKeyboard)
+            return
+        }
+        const typed = typedWord !== ""
+        if (field)
+            field.shelfPicked = true
+        let picked = false
+        if (tile.kind === "recent")
+            picked = search.pickRecent(tile.index)
+        else if (tile.kind === "person")
+            picked = search.pickPerson(tile.data.name)
+        else if (tile.kind === "place")
+            picked = search.pickPlace(tile.data.id)
+        else if (tile.kind === "year")
+            picked = search.pickDates(tile.data.firstDay, tile.data.lastDay)
+        if (picked && typed && field)
+            field.takeLastWord()
+    }
+
+    function forgetRecent(index, focusAfter) {
+        suggestions.forgetRecent(index)
+        if (focusAfter)
+            focusAfter.forceActiveFocus(Qt.OtherFocusReason)
+    }
+
+    function openMenu(tile, sceneX, sceneY, byKeyboard) {
+        recentMenu.recent = tile.index
+        recentMenu.focusAfter = byKeyboard || !field ? root : field
+        recentMenu.openAt(sceneX, sceneY, byKeyboard, recentMenu.focusAfter)
+    }
+
+    // The date picker.
+
+    property var monthsModel: []
+    property var daysModel: []
+    property var barsModel: []
+    property string monthsJson: ""
+    property string daysJson: ""
+    // Only another list is a new model: the row would jump back to its start for the same one.
+    function syncMonths() {
+        if (!suggestions)
+            return
+        const json = JSON.stringify([suggestions.months, suggestions.bars])
+        if (json === monthsJson)
+            return
+        monthsJson = json
+        const first = monthsModel.length === 0
+        monthsModel = suggestions.months
+        barsModel = suggestions.bars
+        if (first && mode === "months") // opened before the months were counted
+            Qt.callLater(() => root.scrollTo(root.chosenFirst > 0 ? root.chosenFirst : root.newest))
+    }
+    function syncDays() {
+        const json = JSON.stringify(suggestions.days)
+        if (json === daysJson)
+            return
+        daysJson = json
+        daysModel = suggestions.days
+    }
+
+    readonly property var pictureModel: mode === "days" ? daysModel : monthsModel
+    // The days shown, of the months from one to another.
+    property int daysFirst: 0
+    property int daysLast: 0
+
+    // The chosen stretch: the date chip's, or what a drag would choose.
+    readonly property var dateChip: chips.find(chip => chip.kind === "date") || null
+    property int pendingFirst: 0
+    property int pendingLast: 0
+    readonly property int chosenFirst: pendingFirst > 0 ? pendingFirst : dateChip ? dateChip.firstDay : 0
+    readonly property int chosenLast: pendingFirst > 0 ? pendingLast : dateChip ? dateChip.lastDay : 0
+
+    function dateOf(day) {
+        return new Date(Math.floor(day / 10000), Math.floor(day / 100) % 100 - 1, day % 100)
+    }
+    function monthStart(day) {
+        return Math.floor(day / 100) * 100 + 1
+    }
+    function monthEnd(day) {
+        const date = dateOf(day)
+        return Math.floor(day / 100) * 100 + new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate()
+    }
+    function spanDays(first, last) {
+        return Math.round((dateOf(last) - dateOf(first)) / 86400000) + 1
+    }
+
+    function dayLabel(day) {
+        const _lang = root.languageKey
+        return qsTr("%1 %2", "a short month and a day of it: Sep 12").arg(
+            Qt.locale().standaloneMonthName(Math.floor(day.firstDay / 100) % 100 - 1, Locale.ShortFormat)).arg(day.label)
+    }
+
+    // Opens on the chosen stretch, or else the newest months.
+    function openDates(first, last, byKeyboard) {
+        syncMonths()
+        mode = "months"
+        if (first > 0)
+            showStretch(first, last)
+        else
+            Qt.callLater(() => root.scrollTo(root.newest))
+        if (byKeyboard)
+            root.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    // A stretch shorter than about two months is shown as days, a longer one as months.
+    function showStretch(first, last) {
+        if (spanDays(first, last) <= 62)
+            showDays(monthStart(first), monthEnd(last), first)
+        else
+            showMonths(first)
+    }
+    function showDays(first, last, at) {
+        daysFirst = first
+        daysLast = last
+        mode = "days"
+        suggestions.loadDays(first, last)
+        syncDays()
+        Qt.callLater(() => root.scrollTo(at))
+    }
+    function showMonths(at) {
+        mode = "months"
+        Qt.callLater(() => root.scrollTo(at))
+    }
+    readonly property int newest: 99991231
+    // The picture of this day, or the first after it (or else the last), in sight.
+    function scrollTo(day) {
+        const model = pictureModel
+        let index = model.findIndex(entry => entry.lastDay >= day)
+        if (index < 0)
+            index = model.length - 1
+        pictures.currentIndex = index
+        if (day === newest)
+            pictures.positionViewAtEnd()
+        else
+            pictures.positionViewAtIndex(index, ListView.Center)
+    }
+
+    // Back: days to their months, months to the tiles.
+    function back() {
+        if (mode === "days") {
+            mode = "months"
+            const at = daysFirst
+            Qt.callLater(() => root.scrollTo(at))
+        } else {
+            mode = ""
+            currentTile = tiles.length - 1 // Dates…
+        }
+    }
+
+    function pickStretch(first, last) {
+        if (field)
+            field.shelfPicked = true
+        if (search)
+            search.pickDates(Math.min(first, last), Math.max(first, last))
+    }
+
+    // A click on a picture: a month shows its days, a day is chosen.
+    function choose(index) {
+        const entry = pictureModel[index]
+        if (!entry)
+            return
+        pickStretch(entry.firstDay, entry.lastDay)
+        if (mode === "months")
+            showDays(entry.firstDay, entry.lastDay, entry.firstDay)
+    }
+
+    // Shift: from the chosen stretch to this one.
+    function extend(index) {
+        const entry = pictureModel[index]
+        if (!entry)
+            return
+        if (chosenFirst <= 0)
+            pickStretch(entry.firstDay, entry.lastDay)
+        else
+            pickStretch(Math.min(chosenFirst, entry.firstDay), Math.max(chosenLast, entry.lastDay))
+    }
+
+    // The picture at a point of the row, or -1.
+    function pictureAt(x) {
+        for (const dx of [0, -pictures.spacing, pictures.spacing]) {
+            const index = pictures.indexAt(pictures.contentX + x + dx, pictures.contentY + pictures.height / 2)
+            if (index >= 0)
+                return index
+        }
+        return -1
+    }
+
+    // The row scrolls with the wheel; down goes on to newer pictures.
+    function scrollPictures(by) {
+        const max = pictures.originX + Math.max(0, pictures.contentWidth - pictures.width)
+        pictures.contentX = Math.max(pictures.originX, Math.min(max, pictures.contentX + by))
+    }
+
+    // Where in the timeline the row is: the bars of the first and last pictures in sight.
+    function barOf(day) {
+        const bars = barsModel
+        if (bars.length === 0 || day <= 0)
+            return -1
+        const first = bars[0]
+        const index = (Math.floor(day / 10000) - first.year) * 12 + Math.floor(day / 100) % 100 - first.month
+        return Math.max(0, Math.min(bars.length - 1, index))
+    }
+
+    // The tiles.
+    Item {
+        id: tileKeys
+        objectName: "searchShelfTiles"
+        anchors.fill: parent
+        visible: !root.picking
+        focus: !root.picking
+        Accessible.role: Accessible.List
+        Accessible.name: {
+            const _lang = root.languageKey
+            return qsTr("Suggestions")
+        }
+
+        Keys.onPressed: event => {
+            const tile = root.tiles[root.currentTile]
+            const forward = (event.key === Qt.Key_Right) !== root.mirrored
+            if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
+                root.currentTile = Math.max(0, Math.min(root.tiles.length - 1, root.currentTile + (forward ? 1 : -1)))
+            } else if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                root.currentTile = (event.key === Qt.Key_Home) ? 0 : root.tiles.length - 1
+            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                root.pickTile(tile, true)
+            } else if (event.key === Qt.Key_Up) {
+                root.focusField()
+            } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+                root.tab(event)
+            } else if (event.key === Qt.Key_Delete && tile && tile.kind === "recent") {
+                root.forgetRecent(tile.index, null)
+            } else if (tile && tile.kind === "recent" && (event.key === Qt.Key_Menu
+                                                          || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)))) {
+                const item = tileRepeater.itemAt(root.currentTile)
+                const at = item.mapToItem(null, item.width / 2, item.height / 2)
+                root.openMenu(tile, at.x, at.y, true)
+            } else {
+                return
+            }
+            event.accepted = true
+        }
+
+        Row {
+            anchors.left: parent.left
+            anchors.leftMargin: root.sideMargin
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+
+            Repeater {
+                id: tileRepeater
+                model: root.tiles
+
+                delegate: Item {
+                    id: tile
+                    required property var modelData
+                    required property int index
+                    readonly property var entry: modelData.data
+                    readonly property bool person: modelData.kind === "person"
+                    readonly property bool current: root.currentTile === index && tileKeys.activeFocus
+                    objectName: "searchShelfTile_" + modelData.kind + "_" + modelData.index
+                    width: modelData.lead + root.tileWidth
+                    height: parent ? parent.height : 104
+                    Accessible.role: Accessible.Button
+                    Accessible.name: root.tileName(modelData)
+                    Accessible.focusable: true
+                    Accessible.focused: current
+                    Accessible.onPressAction: root.pickTile(tile.modelData, false)
+
+                    Item {
+                        id: body
+                        anchors.right: parent.right
+                        width: root.tileWidth
+                        height: parent.height
+
+                        Rectangle {
+                            id: frame
+                            y: 8
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: tile.person ? 64 : root.tileWidth
+                            height: 64
+                            radius: tile.person ? 32 : Math.min(6, root.themeObj ? root.themeObj.radius : 6)
+                            color: tile.person && picture.status === Image.Ready ? "transparent" : root.surface
+                            clip: !tile.person
+                            border.width: tile.current ? 2 : 0
+                            border.color: root.accent
+
+                            Image {
+                                id: picture
+                                objectName: "picture"
+                                anchors.fill: parent
+                                anchors.margins: tile.current && !tile.person ? 2 : 0 // inside the focus border
+                                visible: source !== ""
+                                source: !tile.entry ? "" : tile.person ? tile.entry.face : (tile.entry.cover || "")
+                                asynchronous: true
+                                fillMode: Image.PreserveAspectCrop
+                                sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
+                                opacity: hover.hovered ? 0.88 : 1
+                            }
+                            // Someone without a picture: the initial.
+                            Text {
+                                visible: tile.person && (picture.status === Image.Null || picture.status === Image.Error)
+                                anchors.centerIn: parent
+                                textFormat: Text.PlainText
+                                text: tile.person ? Array.from(tile.entry.name)[0].toLocaleUpperCase() : ""
+                                font.pixelSize: 28
+                                color: root.muted
+                                Accessible.ignored: true
+                            }
+                            CalendarIcon {
+                                visible: tile.modelData.kind === "dates"
+                                anchors.centerIn: parent
+                            }
+                        }
+                        // A focus ring round a face.
+                        Rectangle {
+                            visible: tile.person && tile.current
+                            anchors.centerIn: frame
+                            width: frame.width + 6
+                            height: width
+                            radius: width / 2
+                            color: "transparent"
+                            border.width: 2
+                            border.color: root.accent
+                        }
+                        // In photos with the one chosen last: their face, small, at the corner.
+                        Rectangle {
+                            objectName: "togetherFace"
+                            visible: tile.person && tile.entry.together && root.chosenFace !== ""
+                            anchors.right: frame.right
+                            anchors.bottom: frame.bottom
+                            anchors.rightMargin: -6
+                            anchors.bottomMargin: -2
+                            width: 26
+                            height: 26
+                            radius: 13
+                            color: root.background
+                            Image {
+                                anchors.fill: parent
+                                anchors.margins: 2
+                                source: parent.visible ? root.chosenFace : ""
+                                asynchronous: true
+                                sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
+                            }
+                        }
+                        // A recent search: a clock in the corner.
+                        Rectangle {
+                            visible: tile.modelData.kind === "recent"
+                            anchors.right: frame.right
+                            anchors.bottom: frame.bottom
+                            anchors.margins: 4
+                            width: 18
+                            height: 18
+                            radius: 9
+                            color: root.background
+                            opacity: 0.9
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 12
+                                height: 12
+                                radius: 6
+                                color: "transparent"
+                                border.width: 1.5
+                                border.color: root.fg
+                            }
+                            Rectangle { // the hands
+                                x: parent.width / 2 - 0.75
+                                y: 5
+                                width: 1.5
+                                height: 4.5
+                                color: root.fg
+                            }
+                            Rectangle {
+                                x: parent.width / 2 - 0.75
+                                y: parent.height / 2 - 0.75
+                                width: 3.5
+                                height: 1.5
+                                color: root.fg
+                            }
+                        }
+
+                        Row {
+                            id: label
+                            anchors.top: frame.bottom
+                            anchors.topMargin: 5
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            spacing: 4
+                            readonly property string name: {
+                                const _lang = root.languageKey
+                                const data = tile.entry
+                                switch (tile.modelData.kind) {
+                                case "recent": return data.label
+                                case "person": return data.name
+                                case "place": return data.label
+                                case "year": return String(data.year)
+                                }
+                                return qsTr("Dates…")
+                            }
+                            readonly property string photos: tile.entry && tile.entry.photos !== undefined && tile.entry.photos >= 0
+                                                             && tile.modelData.kind !== "recent" ? root.count(tile.entry.photos) : ""
+
+                            Text {
+                                width: Math.min(implicitWidth, root.tileWidth - (countText.visible ? countText.implicitWidth + 4 : 0))
+                                textFormat: Text.PlainText
+                                text: label.name
+                                elide: Text.ElideRight
+                                font.pixelSize: 12
+                                color: root.fg
+                                Accessible.ignored: true
+                            }
+                            Text {
+                                id: countText
+                                visible: label.photos !== ""
+                                textFormat: Text.PlainText
+                                text: label.photos
+                                font.pixelSize: 12
+                                color: root.muted
+                                Accessible.ignored: true
+                            }
+                        }
+
+                        HoverHandler {
+                            id: hover
+                            cursorShape: Qt.PointingHandCursor
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: tile.modelData.kind === "recent" ? Qt.LeftButton | Qt.RightButton : Qt.LeftButton
+                            onClicked: mouse => {
+                                root.currentTile = tile.index
+                                if (mouse.button === Qt.RightButton) {
+                                    const at = mapToItem(null, mouse.x, mouse.y)
+                                    root.openMenu(tile.modelData, at.x, at.y, false)
+                                } else {
+                                    root.pickTile(tile.modelData, false)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The date picker: Back, then the months (or days) as pictures in one row, with the timeline under them.
+    Item {
+        id: picker
+        objectName: "searchDates"
+        anchors.fill: parent
+        visible: root.picking
+
+        function open() { // bin/qa shot opens it so
+            root.openDates(0, 0, false)
+        }
+
+        T.Button {
+            id: backButton
+            objectName: "searchDatesBack"
+            anchors.left: parent.left
+            anchors.leftMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            focusPolicy: Qt.TabFocus
+            implicitWidth: backRow.implicitWidth + 16
+            implicitHeight: 30
+            text: {
+                const _lang = root.languageKey
+                return qsTr("Back")
+            }
+            Accessible.role: Accessible.Button
+            Accessible.name: text
+            Keys.onReturnPressed: clicked()
+            Keys.onEnterPressed: clicked()
+            onClicked: root.back()
+            background: Rectangle {
+                radius: Math.min(6, root.themeObj ? root.themeObj.radius : 6)
+                color: backButton.hovered ? root.surface : "transparent"
+                border.width: backButton.activeFocus ? 2 : 1
+                border.color: backButton.activeFocus ? root.accent : root.line
+            }
+            contentItem: Item {
+                Row {
+                    id: backRow
+                    anchors.centerIn: parent
+                    spacing: 4
+                    Text {
+                        text: root.glyphBack
+                        font.family: root.glyphFamily
+                        font.pixelSize: 12
+                        color: root.fg
+                        anchors.verticalCenter: parent.verticalCenter
+                        Accessible.ignored: true
+                    }
+                    Text {
+                        text: backButton.text
+                        font.pixelSize: 12
+                        color: root.fg
+                        anchors.verticalCenter: parent.verticalCenter
+                        Accessible.ignored: true
+                    }
+                }
+            }
+        }
+
+        Item {
+            id: pictureKeys
+            objectName: "searchDatesKeys"
+            anchors.fill: pictures
+            focus: root.picking
+            property int anchorIndex: -1 // where Shift and the arrows began
+            Accessible.role: Accessible.List
+            Accessible.name: {
+                const _lang = root.languageKey
+                return qsTr("Dates")
+            }
+
+            Keys.onPressed: event => {
+                const forward = (event.key === Qt.Key_Right) !== root.mirrored
+                if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
+                    const next = Math.max(0, Math.min(pictures.count - 1, pictures.currentIndex + (forward ? 1 : -1)))
+                    if (event.modifiers & Qt.ShiftModifier) {
+                        if (anchorIndex < 0)
+                            anchorIndex = pictures.currentIndex
+                        const from = root.pictureModel[anchorIndex], to = root.pictureModel[next]
+                        if (from && to)
+                            root.pickStretch(Math.min(from.firstDay, to.firstDay), Math.max(from.lastDay, to.lastDay))
+                    } else {
+                        anchorIndex = -1
+                    }
+                    pictures.currentIndex = next
+                    pictures.positionViewAtIndex(next, ListView.Contain)
+                } else if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                    pictures.currentIndex = event.key === Qt.Key_Home ? 0 : pictures.count - 1
+                    pictures.positionViewAtIndex(pictures.currentIndex, ListView.Contain)
+                } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                    anchorIndex = -1
+                    root.choose(pictures.currentIndex)
+                } else if (event.key === Qt.Key_Up) {
+                    root.focusField()
+                } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+                    root.tab(event)
+                } else {
+                    return
+                }
+                event.accepted = true
+            }
+        }
+
+        ListView {
+            id: pictures
+            objectName: "searchDatesPictures"
+            anchors.left: backButton.right
+            anchors.leftMargin: 12
+            anchors.right: parent.right
+            anchors.rightMargin: root.sideMargin
+            y: 8
+            height: 80
+            orientation: ListView.Horizontal
+            interactive: false // a drag chooses; the wheel scrolls
+            spacing: 6
+            clip: true
+            cacheBuffer: 320
+            model: root.pictureModel
+            highlightFollowsCurrentItem: false
+
+            delegate: Item {
+                id: cell
+                required property var modelData
+                required property int index
+                readonly property bool chosen: root.chosenFirst > 0 && modelData.lastDay >= root.chosenFirst && modelData.firstDay <= root.chosenLast
+                readonly property bool current: ListView.isCurrentItem && pictureKeys.activeFocus
+                // Where a year (or among days, a month) begins.
+                readonly property bool turn: {
+                    const before = root.pictureModel[index - 1]
+                    return Boolean(before) && (root.mode === "days" ? Math.floor(before.firstDay / 100) !== Math.floor(modelData.firstDay / 100)
+                                                                     : before.year !== modelData.year)
+                }
+                readonly property string label: root.mode === "days" ? root.dayLabel(modelData) : modelData.label
+                objectName: "searchDatesPicture_" + modelData.firstDay
+                width: 72
+                height: pictures.height
+                Accessible.role: Accessible.ListItem
+                Accessible.name: {
+                    const _lang = root.languageKey
+                    return qsTr("%1, %Ln photos", "", cell.modelData.photos).arg(cell.label)
+                }
+                Accessible.selectable: true
+                Accessible.selected: chosen
+                Accessible.focusable: true
+                Accessible.focused: current
+
+                Rectangle {
+                    objectName: "yearTurn"
+                    visible: cell.turn
+                    anchors.right: parent.left
+                    anchors.rightMargin: 2
+                    y: 4
+                    width: 1
+                    height: 48
+                    color: root.line
+                }
+                Rectangle {
+                    id: cover
+                    width: parent.width
+                    height: 56
+                    radius: Math.min(5, root.themeObj ? root.themeObj.radius : 5)
+                    color: root.surface
+                    clip: true
+                    Image {
+                        anchors.fill: parent
+                        anchors.margins: cell.chosen || cell.current ? 2 : 0
+                        source: cell.modelData.cover
+                        asynchronous: true
+                        fillMode: Image.PreserveAspectCrop
+                        sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: parent.radius
+                        color: "transparent"
+                        border.width: cell.chosen || cell.current ? 2 : 0
+                        border.color: cell.chosen ? root.accent : root.fg
+                    }
+                }
+                Row {
+                    anchors.top: cover.bottom
+                    anchors.topMargin: 4
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    spacing: 3
+                    Text {
+                        width: Math.min(implicitWidth, cell.width - photosText.implicitWidth - 3)
+                        textFormat: Text.PlainText
+                        text: cell.label
+                        elide: Text.ElideRight
+                        font.pixelSize: 11
+                        font.bold: cell.chosen
+                        color: cell.chosen ? root.accent : root.fg
+                        Accessible.ignored: true
+                    }
+                    Text {
+                        id: photosText
+                        textFormat: Text.PlainText
+                        text: root.count(cell.modelData.photos)
+                        font.pixelSize: 11
+                        color: root.muted
+                        Accessible.ignored: true
+                    }
+                }
+            }
+        }
+
+        // Press, drag across and let go: the stretch from the first to the last; Shift: from the one chosen.
+        MouseArea {
+            id: picturesMouse
+            objectName: "searchDatesPicturesMouse"
+            anchors.fill: pictures
+            property int from: -1
+            property int to: -1
+            property bool extending: false
+            cursorShape: Qt.PointingHandCursor
+
+            function pend() {
+                const a = root.pictureModel[Math.min(from, to)], b = root.pictureModel[Math.max(from, to)]
+                if (!a || !b)
+                    return
+                if (extending && root.dateChip) {
+                    root.pendingFirst = Math.min(root.dateChip.firstDay, a.firstDay)
+                    root.pendingLast = Math.max(root.dateChip.lastDay, b.lastDay)
+                } else {
+                    root.pendingFirst = a.firstDay
+                    root.pendingLast = b.lastDay
+                }
+            }
+            onPressed: mouse => {
+                from = to = root.pictureAt(mouse.x)
+                extending = (mouse.modifiers & Qt.ShiftModifier) && root.dateChip !== null
+                if (from >= 0) {
+                    pictures.currentIndex = from
+                    pictureKeys.anchorIndex = -1
+                }
+            }
+            onPositionChanged: mouse => {
+                if (from < 0)
+                    return
+                if (mouse.x < 24) // at the ends the row moves on
+                    root.scrollPictures(-16)
+                else if (mouse.x > width - 24)
+                    root.scrollPictures(16)
+                const at = root.pictureAt(Math.max(0, Math.min(width - 1, mouse.x)))
+                if (at >= 0 && at !== to)
+                    to = at
+                if (to !== from || extending)
+                    pend()
+            }
+            onReleased: {
+                const first = from, last = to
+                const wasExtending = extending
+                from = to = -1
+                root.pendingFirst = root.pendingLast = 0
+                if (first < 0)
+                    return
+                if (wasExtending)
+                    root.extend(last)
+                else if (first === last)
+                    root.choose(first)
+                else
+                    root.pickStretch(root.pictureModel[Math.min(first, last)].firstDay, root.pictureModel[Math.max(first, last)].lastDay)
+            }
+            onCanceled: {
+                from = to = -1
+                root.pendingFirst = root.pendingLast = 0
+            }
+            onWheel: wheel => {
+                const delta = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : -wheel.angleDelta.x
+                root.scrollPictures((root.mirrored ? 1 : -1) * delta)
+            }
+        }
+
+        // Photos per month of the whole library, the part the row shows, and the chosen stretch.
+        Item {
+            id: timeline
+            objectName: "searchDatesTimeline"
+            anchors.left: pictures.left
+            anchors.right: pictures.right
+            anchors.top: pictures.bottom
+            anchors.topMargin: 6
+            height: 30
+            readonly property var bars: root.barsModel
+            readonly property real step: bars.length > 0 ? width / bars.length : 0
+            readonly property int most: bars.reduce((most, bar) => Math.max(most, bar.photos), 1)
+            readonly property int barHeight: 16
+            function xOf(index) {
+                return root.mirrored ? width - (index + 1) * step : index * step
+            }
+            function indexAt(x) {
+                const index = Math.floor((root.mirrored ? width - x : x) / Math.max(step, 0.0001))
+                return Math.max(0, Math.min(bars.length - 1, index))
+            }
+            // The bars from one to another, as x and width.
+            function span(a, b) {
+                const left = Math.min(xOf(a), xOf(b))
+                return { x: left, width: Math.max(xOf(a), xOf(b)) + step - left }
+            }
+            // The pictures in sight.
+            readonly property var shown: {
+                const _x = pictures.contentX, _w = pictures.width, _n = pictures.count, _m = root.pictureModel
+                const first = root.pictureAt(2), last = root.pictureAt(pictures.width - 2)
+                const a = root.pictureModel[first < 0 ? 0 : first], b = root.pictureModel[last < 0 ? root.pictureModel.length - 1 : last]
+                return a && b ? span(root.barOf(Math.min(a.firstDay, b.firstDay)), root.barOf(Math.max(a.lastDay, b.lastDay))) : null
+            }
+            readonly property var chosen: root.chosenFirst > 0 && bars.length > 0 ? span(root.barOf(root.chosenFirst), root.barOf(root.chosenLast)) : null
+            // A year label every so many years, so that they don't run into each other.
+            readonly property int yearsApart: Math.max(1, Math.ceil(34 / Math.max(1, step * 12)))
+
+            Rectangle {
+                objectName: "searchDatesInSight"
+                visible: timeline.shown !== null
+                x: timeline.shown ? timeline.shown.x : 0
+                width: timeline.shown ? timeline.shown.width : 0
+                height: timeline.barHeight + 2
+                radius: 2
+                color: root.line
+                opacity: 0.6
+            }
+            Repeater {
+                model: timeline.bars
+                delegate: Rectangle {
+                    required property var modelData
+                    required property int index
+                    x: timeline.xOf(index) + (timeline.step > 3 ? 0.5 : 0)
+                    width: Math.max(1, timeline.step - (timeline.step > 3 ? 1 : 0))
+                    height: modelData.photos > 0 ? Math.max(2, Math.round(timeline.barHeight * modelData.photos / timeline.most)) : 0
+                    y: timeline.barHeight + 2 - height
+                    color: root.muted
+                    opacity: 0.75
+                }
+            }
+            Rectangle {
+                objectName: "searchDatesChosen"
+                visible: timeline.chosen !== null
+                x: timeline.chosen ? timeline.chosen.x : 0
+                width: timeline.chosen ? Math.max(2, timeline.chosen.width) : 0
+                height: timeline.barHeight + 2
+                radius: 2
+                color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.3)
+                border.width: 1
+                border.color: root.accent
+            }
+            // Years: a tick where each begins, and its number now and then.
+            Repeater {
+                model: timeline.bars.length > 0 ? timeline.bars[timeline.bars.length - 1].year - timeline.bars[0].year + 1 : 0
+                delegate: Item {
+                    id: yearMark
+                    required property int index
+                    readonly property int year: timeline.bars[0].year + index
+                    readonly property int bar: Math.max(0, index * 12 - timeline.bars[0].month + 1)
+                    x: root.mirrored ? timeline.xOf(bar) + timeline.step : timeline.xOf(bar)
+                    y: timeline.barHeight + 2
+                    Rectangle {
+                        width: 1
+                        height: 3
+                        color: root.muted
+                    }
+                    Text {
+                        visible: yearMark.year % timeline.yearsApart === 0 || timeline.yearsApart === 1
+                        x: root.mirrored ? -implicitWidth - 2 : 2
+                        y: 1
+                        text: yearMark.year
+                        font.pixelSize: 9
+                        color: root.muted
+                        Accessible.ignored: true
+                    }
+                }
+            }
+
+            // Press and drag along it: whole months; an edge of the chosen stretch moves that edge.
+            MouseArea {
+                id: timelineMouse
+                objectName: "searchDatesTimelineMouse"
+                anchors.fill: parent
+                anchors.topMargin: -4
+                property int anchorBar: -1
+                property int endBar: -1
+                cursorShape: Qt.SizeHorCursor
+                function pend() {
+                    const a = timeline.bars[Math.min(anchorBar, endBar)], b = timeline.bars[Math.max(anchorBar, endBar)]
+                    root.pendingFirst = a.firstDay
+                    root.pendingLast = b.lastDay
+                }
+                onPressed: mouse => {
+                    if (timeline.bars.length === 0)
+                        return
+                    const at = timeline.indexAt(mouse.x)
+                    anchorBar = endBar = at
+                    if (root.dateChip) {
+                        const first = root.barOf(root.dateChip.firstDay), last = root.barOf(root.dateChip.lastDay)
+                        const startX = root.mirrored ? timeline.xOf(first) + timeline.step : timeline.xOf(first)
+                        const endX = root.mirrored ? timeline.xOf(last) : timeline.xOf(last) + timeline.step
+                        if (Math.abs(mouse.x - startX) <= 6)
+                            anchorBar = last
+                        else if (Math.abs(mouse.x - endX) <= 6)
+                            anchorBar = first
+                    }
+                    pend()
+                }
+                onPositionChanged: mouse => {
+                    if (anchorBar < 0)
+                        return
+                    endBar = timeline.indexAt(mouse.x)
+                    pend()
+                }
+                onReleased: {
+                    if (anchorBar < 0)
+                        return
+                    const first = root.pendingFirst, last = root.pendingLast
+                    anchorBar = endBar = -1
+                    root.pendingFirst = root.pendingLast = 0
+                    root.pickStretch(first, last)
+                    root.showStretch(first, last)
+                }
+                onCanceled: {
+                    anchorBar = endBar = -1
+                    root.pendingFirst = root.pendingLast = 0
+                }
+                onWheel: wheel => {
+                    const delta = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : -wheel.angleDelta.x
+                    root.scrollPictures((root.mirrored ? 1 : -1) * delta)
+                }
+            }
+        }
+    }
+
+    PhotoContextMenu {
+        id: recentMenu
+        objectName: "searchRecentMenu"
+        parent: Overlay.overlay
+        themeObj: root.themeObj
+        rightToLeft: root.mirrored
+        property int recent: -1
+        property Item focusAfter: null
+        items: {
+            const _lang = root.languageKey
+            return [{ id: "forget", text: qsTr("Remove from Recent Searches") }]
+        }
+        onTriggered: actionId => {
+            if (actionId === "forget")
+                root.forgetRecent(recent, focusAfter)
+        }
+    }
+
+    // A calendar, drawn: a page with two rings and a few days.
+    component CalendarIcon: Item {
+        width: 30
+        height: 28
+        Rectangle {
+            y: 3
+            width: parent.width
+            height: parent.height - 3
+            radius: 4
+            color: "transparent"
+            border.width: 1.5
+            border.color: root.fg
+        }
+        Rectangle {
+            y: 3
+            width: parent.width
+            height: 7
+            radius: 4
+            color: root.fg
+        }
+        Repeater {
+            model: 2
+            delegate: Rectangle {
+                required property int index
+                x: index === 0 ? 7 : 21
+                width: 2
+                height: 6
+                radius: 1
+                color: root.fg
+            }
+        }
+        Grid {
+            x: 5
+            y: 13
+            columns: 4
+            spacing: 3
+            Repeater {
+                model: 8
+                delegate: Rectangle {
+                    width: 3
+                    height: 3
+                    radius: 1
+                    color: root.muted
+                }
+            }
+        }
+    }
+}

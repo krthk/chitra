@@ -655,7 +655,6 @@
   "Kind: %1": "Kind: %1",
   "Camera: %1": "Camera: %1",
   "Change how this is understood": "Change how this is understood",
-  "Change how a word is understood": "Change how a word is understood",
   "Searching…": "Searching…",
   "Remove %1": "Remove %1",
   "Search photos": "Search photos",
@@ -983,5 +982,17 @@
     "other": "%Ln photos couldn’t be posted to “%1”."
   },
   "to": "to",
-  "%1 – %2": "%1 – %2"
+  "%1 – %2": "%1 – %2",
+  "Recent search: %1": "Recent search: %1",
+  "%1, in %Ln photos with %2": { "one": "%1, in %Ln photo with %2", "other": "%1, in %Ln photos with %2" },
+  "%1, %Ln photos": { "one": "%1, %Ln photo", "other": "%1, %Ln photos" },
+  "Dates…": "Dates…",
+  "%1 %2": "%1 %2",
+  "Suggestions": "Suggestions",
+  "Remove from Recent Searches": "Remove from Recent Searches",
+  "and %1": "and %1",
+  "or %1": "or %1",
+  "and": "and",
+  "or": "or",
+  "Suggestions, or another meaning": "Suggestions, or another meaning"
 }

@@ -38,6 +38,8 @@ public:
     static QString formatYearMonth(const QLocale &locale, const QDate &date, bool full = false);
     static QString formatYearMonthRange(const QLocale &locale, const QDate &start, const QDate &end, bool full = false);
     Q_INVOKABLE QString formatYearMonth(const QDateTime &dateTime, bool full = false) const;
+    // "Anna, Ben and Cy", as the language joins them.
+    Q_INVOKABLE QString formatList(const QStringList &items) const;
 
 signals:
     void changed();

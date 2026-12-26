@@ -609,7 +609,6 @@
   "Kind: %1": "種類: %1",
   "Camera: %1": "カメラ: %1",
   "Change how this is understood": "解釈のしかたを変更",
-  "Change how a word is understood": "検索語の解釈のしかたを変更",
   "Searching…": "検索中…",
   "Remove %1": "%1 を取り除く",
   "Search photos": "写真を検索",
@@ -895,5 +894,17 @@
     "other": "写真 %Ln 枚を「%1」に投稿できませんでした。"
   },
   "to": "から",
-  "%1 – %2": "%1 – %2"
+  "%1 – %2": "%1 – %2",
+  "Recent search: %1": "最近の検索: %1",
+  "%1, in %Ln photos with %2": { "other": "%1、%2 と一緒の写真 %Ln 枚" },
+  "%1, %Ln photos": { "other": "%1、写真 %Ln 枚" },
+  "Dates…": "日付…",
+  "%1 %2": "%1%2日",
+  "Suggestions": "候補",
+  "Remove from Recent Searches": "最近の検索から削除",
+  "and %1": "かつ %1",
+  "or %1": "または %1",
+  "and": "かつ",
+  "or": "または",
+  "Suggestions, or another meaning": "候補、または別の意味"
 }

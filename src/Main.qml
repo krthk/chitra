@@ -133,8 +133,16 @@ ApplicationWindow {
     // Its photos are in order of how well they match a description, so nothing goes by date.
     readonly property bool rankedSearch: inSearch && backend.search.ranked
     readonly property var searchField: searchFieldLoader.item
+    // The field, how what is typed is read, or the shelf under the bar has the keyboard.
     readonly property bool searchFocused: Boolean(searchField && (searchField.activeFocus
-                                                                  || (searchField.reading && searchField.reading.activeFocus)))
+                                                                  || (searchField.reading && searchField.reading.activeFocus)
+                                                                  || (searchShelf && searchShelf.holdsKeyboard)))
+    // The shelf under the bar (#697): loaded when the field is first used, open while it is in use.
+    property bool searchShelfUsed: false
+    onSearchFocusedChanged: if (searchFocused) searchShelfUsed = true
+    readonly property var searchShelf: searchShelfLoader.item
+    readonly property bool searchShelfOpen: searchFocused && Boolean(searchField) && !searchField.shelfDismissed
+                                            && !backend.viewerOpen && !win.inMap
     // Typed in, and not searched for yet: the bar says how it is read (#566).
     readonly property bool searchReading: Boolean(searchField && searchField.showsReading)
 
@@ -765,6 +773,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         enabled: !win.dialogTyping && !sidebar.syncDetailsOpen && !photoContextMenu.opened && !applicationMenu.opened
+                 && !(win.searchShelf && win.searchShelf.menuOpen)
         onActivated: {
             if (backend.dragOutPreparing)
                 uploadDrop.release(true)
@@ -772,6 +781,8 @@ ApplicationWindow {
                 help.close()
             else if (win.inMap && win.activeMapView && win.activeMapView.searchInputFocused)
                 win.activeMapView.dismissSearch()
+            else if (win.searchShelfOpen && win.searchShelf && win.searchShelf.escapable)
+                win.searchShelf.stepBack() // a level back, and then the shelf closes
             else if (win.searchFocused) {
                 win.searchField.clear()
                 win.focusVisibleContent()
@@ -2096,8 +2107,10 @@ ApplicationWindow {
                                             // the user is typing the next search already.
                                             onDeparted: Qt.callLater(win.takeKeyboardFromSearch)
                                             onAnswered: {
-                                                if (backend.totalCount > 0 && activeFocus && !edited)
+                                                // Not for a pick from the shelf: the next pick is the user's.
+                                                if (backend.totalCount > 0 && activeFocus && !edited && !shelfPicked)
                                                     win.focusVisibleContent()
+                                                shelfPicked = false
                                                 const state = searchStateLoader.item as SearchState
                                                 searchBox.Accessible.announce(state ? state.heading : photoCountLabel.text,
                                                                               Accessible.Polite)
@@ -2224,6 +2237,26 @@ ApplicationWindow {
                                            ? Math.round(parent.width * Math.max(0.02, Math.min(1.0, backend.syncSynced / backend.syncTotal)))
                                            : Math.round(parent.width * 0.25)
                                 }
+                            }
+                        }
+
+                        // The shelf under the search field (#697): what to search for, in pictures. It moves the photos
+                        // down and covers none of them; nothing of it is loaded until the field is first used.
+                        Loader {
+                            id: searchShelfLoader
+                            objectName: "searchShelfLoader"
+                            active: win.searchShelfUsed && Boolean(win.searchField)
+                            visible: Boolean(item) && (item as SearchShelf).shown
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: visible ? (item as SearchShelf).implicitHeight : 0
+                            sourceComponent: SearchShelf {
+                                field: win.searchField
+                                themeObj: theme
+                                translatorRef: translator
+                                languageKey: translator.language
+                                glyphFamily: mediaGlyphFont.name
+                                glyphBack: win.rightToLeft ? win.glyphChevronRight : win.glyphChevronLeft
+                                open: win.searchShelfOpen
                             }
                         }
 

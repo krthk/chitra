@@ -302,6 +302,7 @@ private slots:
             stretch << QString::number(row);
         QCOMPARE(library.shown(backend), stretch.join(' '));
         QCOMPARE(ShelfLibrary::listed(search->chips(), {"label"}), QStringLiteral("December 2025 \u2013 January 2026"));
+        QCOMPARE(ShelfLibrary::listed(search->chips(), {"firstDay", "lastDay"}), QString("20251201 20260131")); // for the picker
         QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady(), kWorkerMs);
         QCOMPARE(shelf->years(), QVariantList());
         QCOMPARE(ShelfLibrary::listed(shelf->months(), {"firstDay", "photos"}), QString("20251101 6, 20251201 31, 20260101 3"));

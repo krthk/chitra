@@ -371,6 +371,26 @@ inline void pressKey(QQuickWindow *window, Qt::Key key, Qt::KeyboardModifiers mo
     QTest::keyClick(window, key, modifiers);
 }
 
+// Esc until the search is over and the field has let go of the keyboard: the first Esc may only close the shelf
+// under the field (#697).
+inline void clearSearch(QQuickWindow *window, QQuickItem *root) {
+    QQuickItem *input = named(root, "searchInput"); // none until the field is first used
+    const auto inUse = [&] {
+        return input->hasActiveFocus() || !input->property("text").toString().isEmpty() || named(root, "searchChip0");
+    };
+    for (int i = 0; input && i < 4 && inUse(); ++i)
+        pressKey(window, Qt::Key_Escape);
+}
+
+// The field is in use and the shelf under the bar has opened (#697), once its first lists were counted: from
+// then on the photos stay where they are while the field is typed in. Its height, by which they moved down.
+inline qreal waitForSearchShelf(QQuickWindow *window, QQuickItem *root) {
+    QQuickItem *shelf = nullptr;
+    [&] { QTRY_VERIFY_WITH_TIMEOUT((shelf = named(root, "searchShelf")) && shelf->property("shown").toBool(), 30000); }();
+    settle(window);
+    return shelf && shelf->property("shown").toBool() ? shelf->height() : -1;
+}
+
 inline void pressChar(QQuickWindow *window, char ch, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
     if (!window->isActive()) {
         window->requestActivate();

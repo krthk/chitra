@@ -609,7 +609,6 @@
   "Kind: %1": "종류: %1",
   "Camera: %1": "카메라: %1",
   "Change how this is understood": "이해 방식 변경",
-  "Change how a word is understood": "검색어 이해 방식 변경",
   "Searching…": "검색 중…",
   "Remove %1": "%1 제거",
   "Search photos": "사진 검색",
@@ -895,5 +894,17 @@
     "other": "사진 %Ln장을 “%1” 앨범에 게시할 수 없습니다."
   },
   "to": "~",
-  "%1 – %2": "%1 – %2"
+  "%1 – %2": "%1 – %2",
+  "Recent search: %1": "최근 검색: %1",
+  "%1, in %Ln photos with %2": { "other": "%1, %2 님과 함께 사진 %Ln장" },
+  "%1, %Ln photos": { "other": "%1, 사진 %Ln장" },
+  "Dates…": "날짜…",
+  "%1 %2": "%1 %2일",
+  "Suggestions": "제안",
+  "Remove from Recent Searches": "최근 검색에서 제거",
+  "and %1": "그리고 %1",
+  "or %1": "또는 %1",
+  "and": "그리고",
+  "or": "또는",
+  "Suggestions, or another meaning": "제안 또는 다른 의미"
 }

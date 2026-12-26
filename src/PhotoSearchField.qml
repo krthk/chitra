@@ -27,6 +27,13 @@ FocusScope {
     // What is typed is not searched for yet: the bar shows how it is read (SearchReading).
     readonly property bool showsReading: edited && search !== null && search.reading.length > 0
     property var reading: null // SearchReading, while it is there
+    property var shelf: null // SearchShelf, once the field has been used
+    // Esc or Enter closed the shelf: it opens again with a keystroke, a click or Down, or the next time the field is used.
+    property bool shelfDismissed: false
+    // The search running is a pick from the shelf: its answer leaves the keyboard where it is, even if the shelf
+    // has closed since. Enter's answer takes it to the photos.
+    property bool shelfPicked: false
+    readonly property string text: input.text
 
     // All the room there is, but for the text being typed or already there: some of that stays readable.
     readonly property bool hasText: input.text !== "" || input.activeFocus
@@ -34,8 +41,10 @@ FocusScope {
 
     signal answered() // they are there, or why there are none
     signal departed() // the user went elsewhere: the keyboard is for what is there
+    signal typed()
 
     function focusText() {
+        shelfDismissed = false
         input.forceActiveFocus(Qt.ShortcutFocusReason)
         input.selectAll()
     }
@@ -45,7 +54,44 @@ FocusScope {
     }
 
     function focusClear() {
-        clearButton.forceActiveFocus(Qt.TabFocusReason)
+        if (clearButton.visible)
+            clearButton.forceActiveFocus(Qt.TabFocusReason)
+        else
+            input.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    // Down or Tab into the shelf, also one that Esc closed.
+    function focusShelf() {
+        shelfDismissed = false
+        return shelf !== null && shelf.shown && shelf.focusTiles()
+    }
+
+    // Tab from the shelf: on to what follows the field in the window.
+    function focusPastField() {
+        const next = (clearButton.visible ? clearButton : input).nextItemInFocusChain(true)
+        if (next)
+            next.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    // A tile of the shelf took the last word typed: the chip is there now. The rest is still read.
+    function takeLastWord() {
+        const rest = input.text.replace(/\s*\S+\s*$/, "")
+        if (rest === "") {
+            edited = false
+            search.stopReading()
+            input.text = search.text
+        } else {
+            input.text = rest
+            search.read(rest)
+        }
+    }
+
+    // A click on a date chip: the date picker, on its days.
+    function openDates(chip) {
+        shelfDismissed = false
+        input.forceActiveFocus(Qt.MouseFocusReason)
+        if (shelf)
+            shelf.openDates(chip.firstDay, chip.lastDay, false)
     }
 
     // The next reading of a part of what is typed; -1: of the last one with others.
@@ -58,6 +104,8 @@ FocusScope {
     }
 
     function submit() {
+        shelfDismissed = true
+        shelfPicked = false
         if (!ended(0)) {
             edited = false
             search.run(input.text)
@@ -103,6 +151,25 @@ FocusScope {
         clearing = true // whoever clears it says where the keyboard goes
         backendRef.endSearch()
         clearing = false
+    }
+
+    // How a chip combines with the one before it: people must all be there ("and"), places are either ("or").
+    function connector(index) {
+        const chips = search ? search.chips : []
+        const chip = chips[index], before = chips[index - 1]
+        if (!before || before.kind !== chip.kind)
+            return ""
+        return chip.kind === "person" ? "and" : chip.kind === "place" ? "or" : ""
+    }
+
+    // Read out with the word before it, as the bar shows it.
+    function spokenChip(index) {
+        const _lang = root.languageKey
+        const chip = search.chips[index]
+        const joined = connector(index)
+        return joined === "and" ? qsTr("and %1", "a person chip after another: all of them are in the photos").arg(chipName(chip))
+             : joined === "or" ? qsTr("or %1", "a place chip after another: photos from either").arg(chipName(chip))
+             : chipName(chip)
     }
 
     function chipName(chip) {
@@ -182,55 +249,88 @@ FocusScope {
             Accessible.role: Accessible.List
             Accessible.name: qsTr("Search")
 
-            delegate: Rectangle {
-                id: chip
+            delegate: Row {
+                id: chipCell
                 required property var modelData
                 required property int index
-                objectName: "searchChip" + index
-                width: chipRow.implicitWidth + 12
-                height: 22
-                radius: Math.min(5, root.themeObj ? root.themeObj.radius : 5)
-                color: root.themeObj ? root.themeObj.colors.selection : "#333"
-                border.width: chipRemove.activeFocus ? 1 : 0
-                border.color: root.accent
-                Accessible.role: Accessible.ListItem
-                Accessible.name: root.chipName(modelData)
+                readonly property string joined: root.connector(index)
+                spacing: 4
 
-                Row {
-                    id: chipRow
-                    anchors.centerIn: parent
-                    spacing: 5
-
-                    Text {
-                        width: Math.min(implicitWidth, 130, Math.max(0, root.chipRoom - 29)) // the "×" after it fits too
-                        textFormat: Text.PlainText
-                        // Quoted as typed: that is what tells words in a photo from a name.
-                        text: chip.modelData.kind === "words" ? "“" + chip.modelData.label + "”" : chip.modelData.label
-                        elide: Text.ElideRight
-                        font.pixelSize: 12
-                        color: root.fg
-                        Accessible.ignored: true
+                // "and" between people, "or" between places; nothing between chips of different kinds.
+                Text {
+                    objectName: "searchChipJoin" + chipCell.index
+                    visible: chipCell.joined !== ""
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: {
+                        const _lang = root.languageKey
+                        return chipCell.joined === "and" ? qsTr("and", "between person chips: all of them are in the photos")
+                                                         : qsTr("or", "between place chips: photos from either")
                     }
-                    T.Button {
-                        id: chipRemove
-                        objectName: "searchChipRemove" + chip.index
-                        width: 12
-                        height: 16
-                        focusPolicy: Qt.TabFocus
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("Remove %1").arg(root.chipName(chip.modelData))
-                        onActiveFocusChanged: chipList.focused = activeFocus ? chip.index : -1
-                        Keys.onReturnPressed: clicked()
-                        Keys.onEnterPressed: clicked()
-                        Keys.onDeletePressed: clicked()
-                        onClicked: root.removeChip(chip.index)
-                        contentItem: Text {
-                            text: "×"
-                            font.pixelSize: 13
-                            color: chipRemove.hovered || chipRemove.activeFocus ? root.fg : root.muted
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
+                    font.pixelSize: 11
+                    color: root.muted
+                    Accessible.ignored: true
+                }
+
+                Rectangle {
+                    id: chip
+                    readonly property var modelData: chipCell.modelData
+                    readonly property int index: chipCell.index
+                    objectName: "searchChip" + index
+                    width: chipRow.implicitWidth + 12
+                    height: 22
+                    radius: Math.min(5, root.themeObj ? root.themeObj.radius : 5)
+                    color: root.themeObj ? root.themeObj.colors.selection : "#333"
+                    border.width: chipRemove.activeFocus ? 1 : 0
+                    border.color: root.accent
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: root.spokenChip(index)
+
+                    Row {
+                        id: chipRow
+                        anchors.centerIn: parent
+                        spacing: 5
+
+                        Text {
+                            width: Math.min(implicitWidth, 130, Math.max(0, root.chipRoom - 29)) // the "×" after it fits too
+                            textFormat: Text.PlainText
+                            // Quoted as typed: that is what tells words in a photo from a name.
+                            text: chip.modelData.kind === "words" ? "“" + chip.modelData.label + "”" : chip.modelData.label
+                            elide: Text.ElideRight
+                            font.pixelSize: 12
+                            color: root.fg
                             Accessible.ignored: true
+
+                            // A date opens the date picker on its days.
+                            HoverHandler {
+                                enabled: chip.modelData.kind === "date"
+                                cursorShape: Qt.PointingHandCursor
+                            }
+                            TapHandler {
+                                enabled: chip.modelData.kind === "date"
+                                onTapped: root.openDates(chip.modelData)
+                            }
+                        }
+                        T.Button {
+                            id: chipRemove
+                            objectName: "searchChipRemove" + chip.index
+                            width: 12
+                            height: 16
+                            focusPolicy: Qt.TabFocus
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("Remove %1").arg(root.chipName(chip.modelData))
+                            onActiveFocusChanged: chipList.focused = activeFocus ? chip.index : -1
+                            Keys.onReturnPressed: clicked()
+                            Keys.onEnterPressed: clicked()
+                            Keys.onDeletePressed: clicked()
+                            onClicked: root.removeChip(chip.index)
+                            contentItem: Text {
+                                text: "×"
+                                font.pixelSize: 13
+                                color: chipRemove.hovered || chipRemove.activeFocus ? root.fg : root.muted
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                Accessible.ignored: true
+                            }
                         }
                     }
                 }
@@ -262,18 +362,29 @@ FocusScope {
             maximumLength: 500 // read anew on every keystroke
             onTextEdited: {
                 root.edited = true
+                root.shelfDismissed = false
                 root.search.read(text)
+                root.typed()
             }
-            onActiveFocusChanged: if (activeFocus) root.search.prepare()
+            onActiveFocusChanged: {
+                if (activeFocus)
+                    root.search.prepare()
+                else
+                    root.shelfDismissed = false // the next time it is used
+            }
+            onPressed: root.shelfDismissed = false
             onAccepted: root.submit()
             Keys.onPressed: event => {
                 if (event.key === Qt.Key_Backspace && cursorPosition === 0 && selectedText === "" && chipList.count > 0) {
                     event.accepted = true
                     root.unchip()
-                } else if (event.key === Qt.Key_Down && root.showsReading) {
-                    event.accepted = root.turn(-1)
+                } else if (event.key === Qt.Key_Down) {
+                    // Readings first (#566), then the shelf.
+                    event.accepted = (root.showsReading && root.turn(-1)) || root.focusShelf()
                 } else if (event.key === Qt.Key_Tab && root.showsReading && root.reading) {
                     event.accepted = root.reading.focusEnd(true)
+                } else if (event.key === Qt.Key_Tab && !clearButton.visible) {
+                    event.accepted = root.focusShelf()
                 }
             }
 
@@ -303,6 +414,7 @@ FocusScope {
             Keys.onReturnPressed: clicked()
             Keys.onEnterPressed: clicked()
             Keys.onBacktabPressed: event => event.accepted = root.showsReading && root.reading && root.reading.focusEnd(false)
+            Keys.onTabPressed: event => event.accepted = root.focusShelf()
             onClicked: {
                 input.forceActiveFocus(Qt.OtherFocusReason)
                 root.clear()

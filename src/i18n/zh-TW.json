@@ -609,7 +609,6 @@
   "Kind: %1": "類型：%1",
   "Camera: %1": "相機：%1",
   "Change how this is understood": "更改解讀方式",
-  "Change how a word is understood": "更改搜尋字詞的解讀方式",
   "Searching…": "正在搜尋…",
   "Remove %1": "移除%1",
   "Search photos": "搜尋照片",
@@ -895,5 +894,17 @@
     "other": "%Ln 張照片無法發佈到「%1」。"
   },
   "to": "至",
-  "%1 – %2": "%1 – %2"
+  "%1 – %2": "%1 – %2",
+  "Recent search: %1": "最近搜尋：%1",
+  "%1, in %Ln photos with %2": { "other": "%1，與%2同在 %Ln 張照片中" },
+  "%1, %Ln photos": { "other": "%1，%Ln 張照片" },
+  "Dates…": "日期…",
+  "%1 %2": "%1%2日",
+  "Suggestions": "建議",
+  "Remove from Recent Searches": "從最近搜尋中移除",
+  "and %1": "且 %1",
+  "or %1": "或 %1",
+  "and": "且",
+  "or": "或",
+  "Suggestions, or another meaning": "建議，或其他含義"
 }

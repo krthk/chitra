@@ -655,7 +655,6 @@
   "Kind: %1": "Art: %1",
   "Camera: %1": "Kamera: %1",
   "Change how this is understood": "Ändern, wie das verstanden wird",
-  "Change how a word is understood": "Ändern, wie ein Suchwort verstanden wird",
   "Searching…": "Suche läuft…",
   "Remove %1": "%1 entfernen",
   "Search photos": "Fotos suchen",
@@ -983,5 +982,17 @@
     "other": "%Ln Fotos konnten nicht in „%1“ gepostet werden."
   },
   "to": "bis",
-  "%1 – %2": "%1 – %2"
+  "%1 – %2": "%1 – %2",
+  "Recent search: %1": "Letzte Suche: %1",
+  "%1, in %Ln photos with %2": { "one": "%1, auf %Ln Foto mit %2", "other": "%1, auf %Ln Fotos mit %2" },
+  "%1, %Ln photos": { "one": "%1, %Ln Foto", "other": "%1, %Ln Fotos" },
+  "Dates…": "Zeitraum…",
+  "%1 %2": "%2. %1",
+  "Suggestions": "Vorschläge",
+  "Remove from Recent Searches": "Aus letzten Suchen entfernen",
+  "and %1": "und %1",
+  "or %1": "oder %1",
+  "and": "und",
+  "or": "oder",
+  "Suggestions, or another meaning": "Vorschläge oder eine andere Bedeutung"
 }

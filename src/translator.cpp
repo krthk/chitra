@@ -111,6 +111,10 @@ QString Translator::formatYearMonth(const QDateTime &dateTime, bool full) const 
     return dateTime.isValid() ? formatYearMonth(QLocale(), dateTime.date(), full) : QString();
 }
 
+QString Translator::formatList(const QStringList &items) const {
+    return QLocale().createSeparatedList(items);
+}
+
 Translator::Translator(const QString &languageFile, const QString &catalogDirectory, QObject *parent)
     : QTranslator(parent),
       m_languageFile(languageFile.isEmpty() ? QDir::homePath() + "/.config/omarchy/language" : languageFile),

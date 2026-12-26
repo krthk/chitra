@@ -149,8 +149,14 @@ void SearchController::setNamed(const QVector<NamedPerson> &named) {
 
 QVariantList SearchController::chips() const {
     QVariantList list;
-    for (const SearchChip &chip : m_query.chips)
-        list << QVariantMap{{QStringLiteral("kind"), QLatin1String(kindKey(chip.kind))}, {QStringLiteral("label"), chip.label}};
+    for (const SearchChip &chip : m_query.chips) {
+        QVariantMap entry{{QStringLiteral("kind"), QLatin1String(kindKey(chip.kind))}, {QStringLiteral("label"), chip.label}};
+        if (chip.kind == SearchChip::Date) { // the date picker opens on them
+            entry.insert(QStringLiteral("firstDay"), chip.firstDay);
+            entry.insert(QStringLiteral("lastDay"), chip.lastDay);
+        }
+        list << entry;
+    }
     return list;
 }
 

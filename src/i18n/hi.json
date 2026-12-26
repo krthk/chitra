@@ -655,7 +655,6 @@
   "Kind: %1": "प्रकार: %1",
   "Camera: %1": "कैमरा: %1",
   "Change how this is understood": "इसे समझने का तरीका बदलें",
-  "Change how a word is understood": "खोज के किसी शब्द को समझने का तरीका बदलें",
   "Searching…": "खोजा जा रहा है…",
   "Remove %1": "%1 हटाएँ",
   "Search photos": "फ़ोटो खोजें",
@@ -983,5 +982,17 @@
     "other": "“%1” में %Ln फ़ोटो पोस्ट नहीं किए जा सके।"
   },
   "to": "से",
-  "%1 – %2": "%1 – %2"
+  "%1 – %2": "%1 – %2",
+  "Recent search: %1": "हाल की खोज: %1",
+  "%1, in %Ln photos with %2": { "one": "%1, %2 के साथ %Ln फ़ोटो में", "other": "%1, %2 के साथ %Ln फ़ोटो में" },
+  "%1, %Ln photos": { "one": "%1, %Ln फ़ोटो", "other": "%1, %Ln फ़ोटो" },
+  "Dates…": "तिथियाँ…",
+  "%1 %2": "%2 %1",
+  "Suggestions": "सुझाव",
+  "Remove from Recent Searches": "हाल की खोजों से हटाएँ",
+  "and %1": "और %1",
+  "or %1": "या %1",
+  "and": "और",
+  "or": "या",
+  "Suggestions, or another meaning": "सुझाव, या कोई दूसरा अर्थ"
 }

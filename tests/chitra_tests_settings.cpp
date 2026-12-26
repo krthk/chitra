@@ -1108,6 +1108,17 @@ private slots:
         }
     }
 
+    void listsFollowTheLanguage() {
+        const QLocale before;
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language", dir.path());
+        QLocale::setDefault(QLocale(QStringLiteral("en_US")));
+        QCOMPARE(translator.formatList({"Anna", "Ben", "Cy"}), QString("Anna, Ben, and Cy"));
+        QLocale::setDefault(QLocale(QStringLiteral("de_DE")));
+        QCOMPARE(translator.formatList({"Anna", "Ben"}), QString("Anna und Ben"));
+        QLocale::setDefault(before);
+    }
+
     void monthLabelsFollowLocaleOrder() {
         const QDate date(2026, 12, 1);
         const QDate jan(2026, 1, 1);

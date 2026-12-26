@@ -655,7 +655,6 @@
   "Kind: %1": "Soort: %1",
   "Camera: %1": "Camera: %1",
   "Change how this is understood": "Wijzig hoe dit wordt begrepen",
-  "Change how a word is understood": "Wijzig hoe een zoekwoord wordt begrepen",
   "Searching…": "Zoeken…",
   "Remove %1": "Verwijder %1",
   "Search photos": "Zoek foto’s",
@@ -983,5 +982,17 @@
     "other": "%Ln foto’s konden niet in “%1” worden geplaatst."
   },
   "to": "tot",
-  "%1 – %2": "%1 – %2"
+  "%1 – %2": "%1 – %2",
+  "Recent search: %1": "Recente zoekopdracht: %1",
+  "%1, in %Ln photos with %2": { "one": "%1, op %Ln foto met %2", "other": "%1, op %Ln foto's met %2" },
+  "%1, %Ln photos": { "one": "%1, %Ln foto", "other": "%1, %Ln foto's" },
+  "Dates…": "Datums…",
+  "%1 %2": "%2 %1",
+  "Suggestions": "Suggesties",
+  "Remove from Recent Searches": "Verwijderen uit recente zoekopdrachten",
+  "and %1": "en %1",
+  "or %1": "of %1",
+  "and": "en",
+  "or": "of",
+  "Suggestions, or another meaning": "Suggesties, of een andere betekenis"
 }

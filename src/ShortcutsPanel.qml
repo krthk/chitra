@@ -89,7 +89,7 @@ Item {
             ] },
             { id: "search", title: qsTr("Search and add"), rows: [
                 { combos: [["/"], ["Ctrl", "F"]], action: qsTr("Search photos, or places in Places") },
-                { combos: [["↓"]], action: qsTr("Change how a word is understood") },
+                { combos: [["↓"]], action: qsTr("Suggestions, or another meaning") },
                 { combos: [["Esc"]], action: qsTr("Clear the search") },
                 { combos: [["Ctrl", "Shift", "I"]], action: qsTr("Add photos to iCloud"), hidden: !canUpload },
                 { combos: [["Ctrl", "V"]], action: qsTr("Add copied photos or files"), hidden: !canUpload },

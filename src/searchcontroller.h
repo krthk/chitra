@@ -38,6 +38,7 @@ class SearchSuggestions;
 class SearchController : public QObject {
     Q_OBJECT
     // What is searched for: [{"kind": "person"|"date"|"words"|"place"|"album"|"kind"|"camera", "label"}], and the description.
+    // A date also has its "firstDay" and "lastDay" (yyyymmdd).
     Q_PROPERTY(QVariantList chips READ chips NOTIFY queryChanged)
     Q_PROPERTY(QString text READ text NOTIFY queryChanged)
     // How what is typed is read, as Enter would search for it: [{"kind", "label", "part"}], in the order
