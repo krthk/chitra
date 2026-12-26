@@ -202,7 +202,7 @@ class AlbumMembersTests(unittest.TestCase):
         self.sync()
         name = self.zone.asset_name
         self.assertFalse(self.srv.db.any_photo_not_live([name(1), name(2), "unknown"]))
-        self.srv.db.record_deletions([name(2)], [])
+        self.srv.db.record_deletions(self.zone.name, [name(2)])
         self.assertTrue(self.srv.db.any_photo_not_live([name(1), name(2)]))
 
     def test_the_cover_of_an_album_left_unread_follows_a_deletion(self) -> None:

@@ -3377,7 +3377,7 @@ class SyncServer:
                 changed.clear()
             if dead_assets or dead_masters:
                 # After the upserts: a record changed and then deleted in one delta ends deleted.
-                self.db.record_deletions(dead_assets, dead_masters)
+                self.db.record_deletions(zone_name, dead_assets, dead_masters)
                 # A deletion doesn't say what it was. People go when their own reading gets to
                 # it: by then it knows of any crop that moved to someone else before.
                 if zone_name == PERSONAL_ZONE and any(self.db.people_named(dead_assets)):

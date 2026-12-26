@@ -606,9 +606,17 @@ class SyncDatabase:
 
         A row marked deleted never takes down a photo that is live in the catalog: that
         deletion is recorded for ``settle_deletions()``. A live row brings a photo back and
-        withdraws its recorded deletion.
+        withdraws its recorded deletion. A row marked deleted in one zone changes nothing about
+        a photo stored under another: the Personal zone holds a private record, named like the
+        photo, for many Shared Library photos (#699).
         """
         batch = list(rows)
+        if deleted := [(r.source_id, r.asset_id) for r in batch if r.is_deleted]:
+            with self._lock:
+                stored = {key: row[0] for key in deleted if (row := self._conn.execute(
+                    "SELECT zone_name FROM assets WHERE source_id = ? AND asset_id = ?", key).fetchone())}
+            batch = [r for r in batch
+                     if not r.is_deleted or stored.get((r.source_id, r.asset_id), r.zone_name) == r.zone_name]
         if not batch:
             if zone_name is not None and crawl_offset is not None:
                 now_ms = int(time.time() * 1000)
@@ -799,29 +807,33 @@ class SyncDatabase:
 
     def record_deletions(
         self,
+        zone_name: str,
         asset_ids: Iterable[str] = (),
         master_ids: Iterable[str] = (),
         *,
         source_id: str = "icloud",
     ) -> None:
-        """Record that iCloud reports these assets, and every asset of these masters, deleted.
+        """Record that iCloud reports these assets, and every asset of these masters, deleted
+        in ``zone_name``.
 
+        Only photos of that zone match: the Personal zone holds a private record, named like
+        the photo, for many Shared Library photos, and its deletion leaves the photo (#699).
         The photos stay live until ``settle_deletions()``. Work is split into transactions of
         at most TOMBSTONE_TXN_ROWS names, so a mass-delete delta never holds the write lock
         for long.
         """
         insert = ("INSERT OR IGNORE INTO pending_deletions (source_id, asset_id) SELECT source_id, asset_id "
-                  "FROM assets WHERE source_id = ? AND is_deleted = 0 AND ")
+                  "FROM assets WHERE source_id = ? AND zone_name = ? AND is_deleted = 0 AND ")
         for by_asset, names in ((True, asset_ids), (False, master_ids)):
             ids = list(dict.fromkeys(n for n in names if n))
             for start in range(0, len(ids), TOMBSTONE_TXN_ROWS):
                 chunk = ids[start : start + TOMBSTONE_TXN_ROWS]
                 with self._write() as cur:
                     if by_asset:  # one at a time: for a list SQLite reads the whole is_deleted index
-                        cur.executemany(insert + "asset_id = ?", [(source_id, i) for i in chunk])
+                        cur.executemany(insert + "asset_id = ?", [(source_id, zone_name, i) for i in chunk])
                     else:  # no index on assets.master_id: one scan per chunk, not one per master
                         cur.execute(insert + "master_id IN (SELECT value FROM json_each(?))",
-                                    (source_id, json.dumps(chunk)))
+                                    (source_id, zone_name, json.dumps(chunk)))
                 if len(ids) > TOMBSTONE_TXN_ROWS:
                     self.pace_bulk_write()
 
